@@ -1590,7 +1590,7 @@ Protocol 2 is the skill. Protocol 1, version 58's behavior, was removed one rele
 
 ## Version 58 contract (sections 3 to 21)
 
-This part holds sections 3 to 21 of #9096 as version 58 shipped them, with their numbers, because the briefs and `SKILL.md` cite them by number. Where it describes protocol 1's own working, it says how version 58 ran a loop, which the migration reads; that working is removed (#9212). A `§` reference inside it names a section of #9096.
+This part keeps the numbers of sections 3 to 21 of #9096, because the session brief and `SKILL.md` cite them by number. Where a section above says otherwise, that section holds. Section 8.1 is version 58's hand-back form, which `record` still reads for a run pinned to 1 ([Epics run by larch 58](#epics-run-by-larch-58)). A `§` reference inside this part names one of its numbered sections.
 
 ### 3. Agent topology
 
@@ -1641,7 +1641,7 @@ Tab-separated with a header, `-` for empty:
 | `head` | one SHA per PR: the commit the review agreed to |
 | `review` | `-`, `agreed`, `disputed` |
 | `rounds` | the most fix rounds any finding took |
-| `blocking`, `other` | the **first review's** blocking and non-blocking finding counts (never a checker's; a lower value is refused without `-f`) |
+| `blocking`, `other` | the **first review's** blocking and non-blocking finding counts (never a check's; a lower value is refused without `-f`) |
 | `capped` | findings still open after 2 rounds |
 | `red_after` | CI runs that failed after agreement (accumulates across owners and sessions) |
 | `note` | one line, no `\|`. Carries step instructions such as `never rebased`, `commits kept`, `reformat: <why>`, `skill: <name> [<args>]`, or `left: <what it waits for>` |
@@ -1966,7 +1966,7 @@ This is the largest cost lever after "never resume".
 - **The run owns every child of its epic.** Each issue it files becomes a step at once, inserted first:
   - `bug`: an `issue` step named `b<issue number>`, labeled `bug`;
   - `work`: a step named `w<issue number>`, for work left undone or a finding left for later;
-  - `person`: a step named `p<issue number>` on the waiting list, also holding the steps it is told to hold. This covers decisions, findings disputed after 2 rounds, and settings only a person can change.
+  - `person`: a step named `p<issue number>` on the waiting list, also holding the steps it is told to hold. This covers decisions and settings only a person can change; a review finding never becomes one ([Caps and the end path](#caps-and-the-end-path)).
 
   A name that clashes gets `-2`, `-3` and so on.
 - Filing deduplicates by title: if an open issue with the same title exists, the run comments on it instead, and if a step already works that issue, adds no step.
