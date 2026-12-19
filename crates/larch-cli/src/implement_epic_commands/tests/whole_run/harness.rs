@@ -16,6 +16,7 @@ use crate::implement_epic_commands::{
     ImplementEpicCommand, Outcome, Run,
     binding::{Pace, normalize_epic, set_test_checkout},
     bindings::{self, set_test_var},
+    cleaning::CLONES,
     dispatch,
     fixing::await_file_paced,
     ledger::v2_loop_dir,
@@ -570,8 +571,10 @@ pub fn description_ok_v58(description: &str) -> bool {
     }
 }
 
-/// Rust build output (a `target` directory or an `.rlib`) anywhere under `root` but inside a step's clone
-/// (`<run>/steps/<step>/clone-*`): what #9329 acceptance 3 forbids.
+/// Rust build output (a `target` directory or an `.rlib`) anywhere under
+/// `root` but inside a step's clones (`<run>/steps/<step>/clones/`, where
+/// `clone` makes them and `clean` deletes them): what #9329 acceptance 3
+/// forbids.
 pub fn builds_outside_clones(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut pending = vec![root.to_path_buf()];
@@ -582,10 +585,10 @@ pub fn builds_outside_clones(root: &Path) -> Vec<PathBuf> {
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
-            let in_clone = dir.parent().and_then(Path::file_name)
+            let step_clones = dir.parent().and_then(Path::file_name)
                 == Some(std::ffi::OsStr::new("steps"))
-                && name.starts_with("clone-");
-            if in_clone {
+                && name == CLONES;
+            if step_clones {
                 continue;
             }
             let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
@@ -652,10 +655,13 @@ mod tests {
     fn a_build_outside_a_step_clone_is_found() {
         let temp = tempfile::tempdir().expect("tmp"); // lint-tempfile-dir: ok a disposable tree per test
         let root = temp.path();
-        let clone = root.join("run/steps/s1/clone-s1-implement-1");
+        let clone = root.join("run/steps/s1/clones/s1-implement-1");
         std::fs::create_dir_all(clone.join("target/debug")).expect("clone build");
+        std::fs::write(clone.join("target/debug/liby.rlib"), "").expect("clone rlib");
         std::fs::create_dir_all(root.join("run/steps/s1/notes")).expect("step dir");
         assert_eq!(builds_outside_clones(root), Vec::<PathBuf>::new());
+        std::fs::create_dir_all(root.join("run/steps/s1/clone-x/target/debug"))
+            .expect("not a clone");
         std::fs::create_dir_all(root.join("run/target/debug")).expect("outside");
         std::fs::write(root.join("run/steps/s1/notes/libx.rlib"), "").expect("rlib");
         let mut found = builds_outside_clones(root);
@@ -663,6 +669,7 @@ mod tests {
         assert_eq!(
             found,
             [
+                root.join("run/steps/s1/clone-x/target"),
                 root.join("run/steps/s1/notes/libx.rlib"),
                 root.join("run/target")
             ]
