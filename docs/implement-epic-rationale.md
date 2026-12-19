@@ -8,7 +8,7 @@ The agent that owns a step writes its code and its fixes itself. An owner that o
 
 ## Why a panel of other vendors
 
-Each PR is reviewed by command-line reviewers from other vendors (Codex and Cursor, with Claude Opus or Fable added where a rule of the run adds them), never by agents of the owner's own model alone. A model reviewing its own vendor's code tends to share that code's blind spots: the same habits that wrote a fault read past it. Reviewers trained apart miss different things, so their union finds more, and their agreement means more.
+Each PR is reviewed by command-line reviewers from other vendors (Codex and Cursor, with Claude Opus on a hard or risky step and Fable where a rule of the run adds it), never by agents of the owner's own model alone. A model reviewing its own vendor's code tends to share that code's blind spots: the same habits that wrote a fault read past it. Reviewers trained apart miss different things, so their union finds more, and their agreement means more.
 
 ## Why one session a member a step
 
