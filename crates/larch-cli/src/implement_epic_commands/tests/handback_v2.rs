@@ -24,7 +24,7 @@ mod handback_v2_tests {
     const KEPT: &str = "89abcdef0123456789abcdef0123456789abcdef";
     /// The head of a step's second PR, so that a kept head shows its PR.
     const KEPT_SECOND: &str = "fedcba9876543210fedcba9876543210fedcba98";
-    const COMMIT: &str = "c0ffee1";
+    const COMMIT: &str = "c0ffee1c0ffee1c0ffee1c0ffee1c0ffee1c0ffe";
 
     fn issue(kind: ForgeKind, number: u32) -> String {
         format!("{}#{number}", names(kind).app)
@@ -644,6 +644,15 @@ mod handback_v2_tests {
                 form(kind, "s4", "merged", &[("risk", "-"), ("merged", COMMIT), ("landing", "merged s4")]),
                 "merged needs a level of risk: want risk: <easy|moderate|hard|risky> <reason>".to_owned(),
             ),
+            // #9212: version 58's `disputed` and short SHAs stay for a run pinned to 1.
+            (
+                form(kind, "s4", "escalate", &[("escalate", "disputed findings-3.md 1")]),
+                "a review item is never escalated: the step's panel decides it, then its owner".to_owned(),
+            ),
+            (
+                form(kind, "s4", "merged", &[("merged", "c0ffee1"), ("landing", "merged s4")]),
+                "`c0ffee1` is no full commit SHA: want its 40 hex digits".to_owned(),
+            ),
         ] {
             assert_eq!(refused(&world, "s4", &text), want);
         }
@@ -674,11 +683,10 @@ mod handback_v2_tests {
                 dir: started[0].strip_prefix("run ").expect("run line").into(),
             };
             assert_eq!(run.protocol(), Ok(1));
-            // An owner brief in version 58's shape (#9212 removed its file).
+            // #9212: `brief` is refused for a run pinned to 1; `record` stays.
             let template = world.scratch().join("owner.md");
-            std::fs::write(&template, "You own {{step}} of {{epic}}.\n{{note_line}}\n")
-                .expect("template");
-            let brief = lines(steps::brief(&BriefArgs {
+            std::fs::write(&template, "You own {{step}} of {{epic}}.\n").expect("template");
+            let refused = steps::brief(&BriefArgs {
                 run: run.dir.clone(),
                 step: "s2".to_owned(),
                 work: None,
@@ -691,8 +699,13 @@ mod handback_v2_tests {
                 values: Vec::new(),
                 size: None,
                 reviewer: None,
-            }));
-            assert!(brief[0].starts_with("brief "), "{brief:?}");
+            })
+            .map(|_| ())
+            .expect_err("brief is refused on a run pinned to 1");
+            assert!(
+                refused.starts_with("protocol 1 was removed in larch "),
+                "{refused}"
+            );
             let pr2 = format!("{}{}12", n.app, n.change);
             let handback = format!(
                 "step: s2\nverdict: escalate\nmr: {pr2}\nhead: b2b2b2b\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 3\nblocking: 2\nother: 1\ncapped: 1\nescalate: disputed findings-4.md 1\nfound: none\n"
