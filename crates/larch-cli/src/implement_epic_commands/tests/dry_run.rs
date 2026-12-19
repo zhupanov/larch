@@ -794,7 +794,10 @@ mod dry_run_tests {
             text,
             format!("Run `\"{ROOT}/scripts/larch.sh\" implement-epic log`.\n{land}\n")
         );
-        assert!(larch_core::implement_epic::brief::lint_filled(&text).is_empty());
+        assert_eq!(
+            larch_core::implement_epic::brief::lint_filled(&text),
+            Vec::<String>::new()
+        );
     }
 
     /// Protocol 2's owner lands in any state, naming its PRs and heads
