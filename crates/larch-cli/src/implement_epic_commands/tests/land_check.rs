@@ -348,6 +348,49 @@ mod land_check_tests {
         }
     }
 
+    /// A migrated step's PRs in two projects, the first merged (#9407): the
+    /// open PR is checked with its own project's settings, the one its
+    /// landing locks. The merged PR's project has none on the fake forge.
+    #[test]
+    fn a_merged_pr_of_another_project_is_skipped() {
+        for kind in KINDS {
+            let (world, pr) = agreed(kind);
+            let alone = checked(&world, &pr);
+            let n = names(kind);
+            let merged = format!("{}{}6", n.app, n.change);
+            let earlier = "b".repeat(40);
+            world.forge.add_change(&merged, "earlier", &earlier);
+            world
+                .forge
+                .state()
+                .changes
+                .get_mut(&merged)
+                .expect("pr")
+                .state = ChangeState::Merged;
+            let mut table = world.run.table().expect("table");
+            let row = table.get_mut("s1").expect("s1");
+            row.mr = vec![merged.clone(), pr.clone()];
+            row.head = vec![earlier.clone(), head()];
+            world.run.save_table(&table).expect("table");
+            reviewed_at(
+                &world.run.step_dir("s1").expect("dir"),
+                &format!("{earlier},{}", head()),
+            );
+            let outcome = land_verb(&LandArgs {
+                run: world.run.dir.clone(),
+                step: "s1".to_owned(),
+                prs: vec![merged.clone(), pr],
+                heads: vec![earlier, head()],
+                check: true,
+            })
+            .expect("check");
+            assert_eq!(outcome.code, 0, "{kind:?} {:?}", outcome.lines);
+            let mut expected = vec![format!("merged - {}", url(&world, &merged))];
+            expected.extend(alone);
+            assert_eq!(outcome.lines, expected, "{kind:?}");
+        }
+    }
+
     #[test]
     fn a_kept_requirement_is_review_required_with_its_reason() {
         let (world, pr) = agreed(ForgeKind::GitLab);

@@ -445,9 +445,11 @@ pub fn lock_pid(line: &str) -> Option<u32> {
 
 /// Check the PRs and heads an owner gives `land` (`--prs`, `--heads`).
 ///
-/// They are given together, one 40-hex head a PR, all PRs in one
+/// They are given together, one 40-hex head a PR, each PR naming its
 /// project, the row's own PRs when it names any, and a step that is `doing`,
-/// `review` or `agreed`. Only a protocol-2 run takes them.
+/// `review` or `agreed`. Only a protocol-2 run takes them. That the PRs not
+/// yet merged are in one project is [`landing_project`]'s check, after the
+/// forge is read.
 ///
 /// # Errors
 /// The refusal's reason.
@@ -477,9 +479,8 @@ pub fn check_given(
     {
         return Err(format!("head `{head}` is not 40 hex"));
     }
-    let projects: Vec<Option<&str>> = prs.iter().map(|pr| project_of(pr)).collect();
-    if projects.iter().any(Option::is_none) || projects.windows(2).any(|pair| pair[0] != pair[1]) {
-        return Err("the PRs are not all PRs of one project".to_owned());
+    if let Some(pr) = prs.iter().find(|pr| project_of(pr).is_none()) {
+        return Err(format!("`{pr}` names no project"));
     }
     if !recorded.is_empty() && recorded != prs {
         return Err(format!(
@@ -495,6 +496,39 @@ pub fn check_given(
         return Err(format!("the step is {state}, not doing, review or agreed"));
     }
     Ok(())
+}
+
+/// The project whose lock a protocol-2 landing of `prs` takes.
+///
+/// It is the one project of the PRs not yet merged (`merged`, in the same
+/// order), or the first PR's when every one is merged. A merged PR is
+/// skipped, so a step migrated from version 58 whose PRs span two projects,
+/// those of one already merged, lands the rest (#9407).
+///
+/// # Errors
+/// No PR, a PR naming no project, or PRs not yet merged in two projects.
+pub fn landing_project(prs: &[String], merged: &[bool]) -> Result<String, String> {
+    let first = prs.first().ok_or("the step has no PR")?;
+    let open: Vec<&str> = prs
+        .iter()
+        .zip(merged)
+        .filter(|(_, merged)| !**merged)
+        .map(|(pr, _)| pr.as_str())
+        .collect();
+    let projects: Vec<Option<&str>> = open.iter().map(|pr| project_of(pr)).collect();
+    if projects.iter().any(Option::is_none) || projects.windows(2).any(|pair| pair[0] != pair[1]) {
+        return Err(format!(
+            "the PRs not yet merged, {}, are not all PRs of one project",
+            open.join(",")
+        ));
+    }
+    projects
+        .first()
+        .copied()
+        .flatten()
+        .or_else(|| project_of(first))
+        .map(str::to_owned)
+        .ok_or_else(|| format!("`{first}` names no project"))
 }
 
 /// The queue directory beside a lock: `<host>_<repo>.tickets`.
@@ -1010,12 +1044,23 @@ mod tests {
         assert!(check_given(2, StepState::Review, &[], &[pr(1)], &[]).is_err());
         assert!(check_given(2, StepState::Review, &[], &[pr(1)], &["abc".to_owned()]).is_err());
         assert!(check_given(2, StepState::Review, &[], &[pr(1)], &["g".repeat(40)]).is_err());
-        assert!(
+        // PRs of two projects pass here: `landing_project` judges them.
+        assert_eq!(
             check_given(
                 2,
                 StepState::Review,
                 &[],
                 &[pr(1), "other/repo#2".to_owned()],
+                &[head.clone(), head.clone()]
+            ),
+            Ok(())
+        );
+        assert!(
+            check_given(
+                2,
+                StepState::Review,
+                &[],
+                &[pr(1), "no-project".to_owned()],
                 &[head.clone(), head.clone()]
             )
             .is_err()
@@ -1030,6 +1075,43 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_landing_locks_the_one_project_of_its_prs_not_yet_merged() {
+        let prs = |items: &[&str]| {
+            items
+                .iter()
+                .map(|item| (*item).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let two = prs(&["a/app#14", "a/lib#15"]);
+        assert_eq!(
+            landing_project(&two, &[true, false]),
+            Ok("a/lib".to_owned())
+        );
+        assert_eq!(
+            landing_project(&two, &[false, true]),
+            Ok("a/app".to_owned())
+        );
+        assert_eq!(landing_project(&two, &[true, true]), Ok("a/app".to_owned()));
+        assert_eq!(
+            landing_project(&two, &[false, false]),
+            Err(
+                "the PRs not yet merged, a/app#14,a/lib#15, are not all PRs of one project"
+                    .to_owned()
+            )
+        );
+        let stack = prs(&["a/app#14", "a/lib#15", "a/lib#16"]);
+        assert_eq!(
+            landing_project(&stack, &[true, false, false]),
+            Ok("a/lib".to_owned())
+        );
+        assert_eq!(
+            landing_project(&prs(&["a/lib!15"]), &[false]),
+            Ok("a/lib".to_owned())
+        );
+        assert!(landing_project(&[], &[]).is_err());
     }
 
     #[test]
