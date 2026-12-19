@@ -740,7 +740,7 @@ mod grants_tests {
     fn protocol_one_has_no_standing_grant() {
         let looped = Loop::new(ForgeKind::GitHub);
         looped
-            .start_limited(&looped.scratch(), None, &[], None, None)
+            .start_limited(&looped.scratch(), Some("1"), &[], None, None)
             .expect("protocol-1 start");
         let dir = loop_dir(&looped.scratch(), looped.epic);
         assert_eq!(file(&dir.join("protocol")), "1\n");

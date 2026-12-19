@@ -7326,12 +7326,12 @@ rust = ["fluff-analysis analyze"]
 [[callers]]
 path = "skills/implement-epic/SKILL.md"
 kind = "skill"
-rust = ["implement-epic loop-answer", "implement-epic loop-end", "implement-epic loop-start"]
+rust = ["implement-epic loop-answer", "implement-epic loop-end", "implement-epic loop-grant", "implement-epic loop-hold", "implement-epic loop-start"]
 
 [[callers]]
-path = "skills/implement-epic/references/v2/driver.md"
+path = "skills/implement-epic/references/v1/driver.md"
 kind = "skill"
-rust = ["implement-epic loop-answer", "implement-epic loop-end", "implement-epic loop-grant", "implement-epic loop-hold", "implement-epic loop-start"]
+rust = ["implement-epic loop-answer", "implement-epic loop-end", "implement-epic loop-start"]
 
 [[callers]]
 path = "skills/implement-epic/references/v2/fix.md"

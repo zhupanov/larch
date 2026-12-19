@@ -222,6 +222,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
                 root: &root,
                 workdir: &scratch,
                 limit: None,
+                warn: &|_| {},
             },
             None,
             &|| Ok(scratch.join("driver.jsonl")),

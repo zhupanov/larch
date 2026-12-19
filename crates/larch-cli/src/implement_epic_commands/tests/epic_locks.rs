@@ -618,6 +618,7 @@ mod epic_locks_tests {
                     root: self.root.path(),
                     workdir: &scratch,
                     limit: None,
+                    warn: &|_| {},
                 },
                 None,
                 &|| Ok(scratch.join("driver.jsonl")),
@@ -998,7 +999,11 @@ mod epic_locks_tests {
         let (a, b) = (Sleeper::new(), Sleeper::new());
         for (name, pid) in [("one", a.pid()), ("two", b.pid())] {
             let lines = loops
-                .start_with(name, &[("LOOP_PID", pid.to_string())], &NoStops)
+                .start_with(
+                    name,
+                    &[("PROTOCOL", "1".to_owned()), ("LOOP_PID", pid.to_string())],
+                    &NoStops,
+                )
                 .expect("protocol 1 start");
             assert!(lines[0].starts_with("loop "), "{lines:?}");
         }

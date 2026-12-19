@@ -1,7 +1,9 @@
 //! Acceptance 6 (#9210), on both fake forges: with
-//! `LARCH_IMPLEMENT_EPIC_PROTOCOL` unset, scenario a's epic runs under
-//! protocol 1 as version 58 runs it. A version-58 loop driver starts the
-//! loop and gets version 58's eight `loop-start` lines; the session agent
+//! `LARCH_IMPLEMENT_EPIC_PROTOCOL=1` (unset until the switch, #9211),
+//! scenario a's epic runs under protocol 1 as version 58 runs it. A
+//! version-58 loop driver starts the loop and gets version 58's eight
+//! `loop-start` lines and, on stderr, the warning that protocol 1 is
+//! removed in the next release, once, for the new loop; the session agent
 //! plays version 58's `references/session.md` and each owner its
 //! `references/owner.md`, with reviewer agents and no panel. Version 58 has
 //! no `<step>:agreed` blocker, so the session's draft of the plan is refused
@@ -15,7 +17,10 @@ use super::{
     play::{Owner, Session},
     scenario_a::{Acts, PLAN, children, draft},
 };
-use crate::implement_epic_commands::{looping::loop_dir, watching::project_key};
+use crate::implement_epic_commands::{
+    looping::{PROTOCOL_1_WARNING, loop_dir},
+    watching::project_key,
+};
 use larch_core::implement_epic::{
     blocks,
     forge::{ChildStatus, ForgeKind},
@@ -273,7 +278,7 @@ fn last_session(
 /// The scenario on one forge; the harness, for the coverage gate.
 pub fn protocol_one(kind: ForgeKind) -> Harness {
     let mut harness = Harness::new(kind);
-    harness.protocol = None;
+    harness.protocol = Some("1");
     let mut acts = Acts::new(&harness, kind, children(&harness, kind), BTreeMap::new());
     acts.v58 = true;
     let old = loop_dir(&harness.scratch(), harness.epic);
@@ -311,6 +316,13 @@ pub fn protocol_one(kind: ForgeKind) -> Harness {
     seen.extend(end_blocked(&harness, &session, &old));
     drop(session);
     let ended = last_session(&harness, &mut acts, &old, (&mut printed, &mut seen));
+    // The new loop's start warned once; its second session's start did not.
+    assert_eq!(*harness.warnings.borrow(), [PROTOCOL_1_WARNING]);
+    assert_eq!(
+        fs::read_to_string(old.join("protocol")).expect("pin"),
+        "1\n",
+        "the new loop is pinned to protocol 1"
+    );
     for line in printed.iter().chain(&seen).chain(&ended) {
         assert!(!line.starts_with("protocol"), "{line}");
     }

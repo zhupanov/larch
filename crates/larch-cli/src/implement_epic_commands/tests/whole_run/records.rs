@@ -74,7 +74,8 @@ pub fn read_back(harness: &Harness) {
 /// The state, waiting and found tables, read under the run's protocol's
 /// rules, are those the last checkpoint or sync wrote.
 fn tables(harness: &Harness, body: &str) {
-    let protocol = if harness.protocol == Some("2") { 2 } else { 1 };
+    // Unset or blank is protocol 2 since the switch (#9211).
+    let protocol = if harness.protocol == Some("1") { 1 } else { 2 };
     let read = blocks::read_state(body, protocol)
         .expect("the state block reads")
         .expect("the epic has a state block");

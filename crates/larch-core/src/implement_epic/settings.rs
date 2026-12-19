@@ -16,7 +16,7 @@ pub const SETTINGS: [(&str, &str); 25] = [
     ("MERGE_METHOD", "squash,merge,rebase"),
     ("LAND_LOCKS", "$TMPDIR/implement-epic-locks.<uid>"),
     ("SKILL_BUGS_REPO", "-"),
-    ("PROTOCOL", "1"),
+    ("PROTOCOL", "2"),
     ("LOOP_PID", "-"),
     ("PRICES", "-"),
     ("ROUND_LOCK_SECONDS", "60"),
@@ -228,7 +228,8 @@ pub fn parse_protocol(text: &str) -> Option<u8> {
     }
 }
 
-/// The protocol a new loop takes: `PROTOCOL`, unset or blank meaning 1.
+/// The protocol a new loop takes: `PROTOCOL`, unset or blank meaning 2
+/// (#9211); `1` is the way back for this release only.
 ///
 /// Kept apart from [`Settings`] because only a new loop reads it: a loop
 /// already pinned never consults the setting again.
@@ -238,7 +239,7 @@ pub fn parse_protocol(text: &str) -> Option<u8> {
 pub fn protocol_setting(lookup: impl Fn(&str) -> Option<String>) -> Result<u8, String> {
     lookup(&format!("{ENV_PREFIX}PROTOCOL"))
         .filter(|text| !text.trim().is_empty())
-        .map_or(Ok(1), |text| {
+        .map_or(Ok(2), |text| {
             parse_protocol(&text).ok_or_else(|| format!("{ENV_PREFIX}PROTOCOL must be 1 or 2"))
         })
 }
@@ -504,8 +505,8 @@ mod tests {
 
     #[test]
     fn protocol_setting_takes_one_or_two() {
-        assert_eq!(protocol_setting(lookup(&[])), Ok(1));
-        assert_eq!(protocol_setting(lookup(&[("PROTOCOL", " ")])), Ok(1));
+        assert_eq!(protocol_setting(lookup(&[])), Ok(2));
+        assert_eq!(protocol_setting(lookup(&[("PROTOCOL", " ")])), Ok(2));
         assert_eq!(protocol_setting(lookup(&[("PROTOCOL", "1")])), Ok(1));
         assert_eq!(protocol_setting(lookup(&[("PROTOCOL", "2")])), Ok(2));
         for value in ["3", "two", "0", "12"] {
