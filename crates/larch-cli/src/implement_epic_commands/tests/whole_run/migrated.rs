@@ -253,17 +253,8 @@ mod tests {
         super::super::coverage::passes("7. the finished v58 epic");
     }
 
-    use larch_core::implement_epic::forge::ForgeKind;
-
-    /// Off the coverage gate's list until `land` takes the migrated s4,
-    /// whose two PRs are in two projects: today it refuses the open PR
-    /// alone (`the step's PRs are …`) and both (`the PRs are not all PRs of
-    /// one project`). Run it with `--ignored`.
     #[test]
-    #[ignore = "land refuses the migrated s4, whose PRs are in two projects"]
     fn the_live_version_58_epic_migrates_and_resumes_to_done() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            super::live(kind);
-        }
+        super::super::coverage::passes("7. the live v58 epic");
     }
 }

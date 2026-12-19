@@ -6,7 +6,7 @@ use super::{
     body_cap::body_cap,
     children::children,
     harness::{Harness, plugin_root},
-    migrated::finished,
+    migrated::{finished, live},
     plan_to_done::plan_to_done,
     protocol_one::protocol_one,
     review_calls::review_calls,
@@ -18,6 +18,7 @@ use super::{
     scenario_f::scenario_f,
     scenario_g::scenario_g,
     scenario_h::scenario_h,
+    switch::across_the_switch,
 };
 use larch_core::implement_epic::{brief::verbs_named, forge::ForgeKind};
 use std::{
@@ -49,6 +50,8 @@ const SCENARIOS: &[Scenario] = &[
     ("child issues", children),
     ("6. the body cap's worst case", body_cap),
     ("7. the finished v58 epic", finished),
+    ("7. the live v58 epic", live),
+    ("8. across the switch", across_the_switch),
 ];
 
 /// The verbs the v2 briefs name that no scenario calls yet, each owed by a

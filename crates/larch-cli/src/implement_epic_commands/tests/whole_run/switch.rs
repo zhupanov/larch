@@ -144,9 +144,18 @@ pub fn across_the_switch(kind: ForgeKind) -> Harness {
     session.end_with(n, &verdict, "every step left waits on a person");
     drop(session);
     drop(acts);
+    // Every step left waits on a person: `loop-end` asks the operator,
+    // b102's disputed escalation among the questions.
     let ended = harness.loop_end().expect("loop-end");
+    assert_eq!(
+        ended[0],
+        format!("ask\t{verdict}\tevery step left waits on a person"),
+        "{ended:?}"
+    );
     assert!(
-        ended[0].starts_with(&format!("stop\t{verdict}")),
+        ended
+            .iter()
+            .any(|line| line.starts_with("question\t") && line.contains("\tb102\t")),
         "{ended:?}"
     );
     harness.finish();
@@ -155,15 +164,8 @@ pub fn across_the_switch(kind: ForgeKind) -> Harness {
 
 #[cfg(test)]
 mod tests {
-    use larch_core::implement_epic::forge::ForgeKind;
-
-    /// Off the coverage gate's list until `land` takes the migrated s4, as
-    /// rule 7's live run. Run it with `--ignored`.
     #[test]
-    #[ignore = "land refuses the migrated s4, whose PRs are in two projects"]
     fn a_version_58_loop_crosses_the_switch_into_a_new_protocol_2_loop() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            super::across_the_switch(kind);
-        }
+        super::super::coverage::passes("8. across the switch");
     }
 }
