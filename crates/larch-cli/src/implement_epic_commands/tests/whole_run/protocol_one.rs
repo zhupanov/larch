@@ -340,17 +340,8 @@ pub fn protocol_one(kind: ForgeKind) -> Harness {
 
 #[cfg(test)]
 mod tests {
-    use larch_core::implement_epic::forge::ForgeKind;
-
-    /// Off the coverage gate's list until it passes. It runs to `done` on
-    /// both forges, but the audit's `collect` finds a fault in session 2,
-    /// which only finishes and so posts no timeline comment. Run it with
-    /// `--ignored`.
     #[test]
-    #[ignore = "the audit faults version 58's session 2, which logs nothing"]
     fn scenario_a_runs_under_protocol_1_as_version_58_runs_it() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            super::protocol_one(kind);
-        }
+        super::super::coverage::passes("a. under protocol 1");
     }
 }

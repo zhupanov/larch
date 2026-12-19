@@ -243,7 +243,10 @@ fn ended_blocked(session: &Session, question: &str) {
     let kills = fs::read_to_string(dir.join("bgjob/green-4.kill.log.jsonl")).expect("kill log");
     assert!(kills.contains("SIGKILL"), "{kills}");
     let log = fs::read_to_string(dir.join("log.md")).expect("log");
-    assert!(log.contains(" note: stopped green-4: "), "{log}");
+    assert!(
+        log.contains(" note: stopped green-4: left running when the session ended"),
+        "the sweep notes its own reason: {log}"
+    );
 }
 
 /// `loop-end` asks the operator the stop question, and the loop driver
