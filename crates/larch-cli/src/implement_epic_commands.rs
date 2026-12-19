@@ -1525,9 +1525,22 @@ fn refuse_protocol_one(command: &ImplementEpicCommand) -> Result<(), String> {
             dir.parent().and_then(Path::parent)
         }
         C::Reports(ReportsArgs { step_dir, .. }) => step_dir.parent().and_then(Path::parent),
+        C::Checks(args) => checks::run_of(args),
         // `record` and `checkpoint` drain a protocol-1 run; the loop verbs
-        // judge their loop themselves.
-        _ => None,
+        // and `migrate` judge their loop themselves; the rest name no run.
+        // No catch-all: a new verb must be placed here.
+        C::StartRun(_)
+        | C::Record(_)
+        | C::Checkpoint(_)
+        | C::LoopStart(_)
+        | C::LoopEnd(_)
+        | C::LoopAnswer(_)
+        | C::LoopGrant(_)
+        | C::LoopHold(_)
+        | C::Migrate(_)
+        | C::Rule(_)
+        | C::LiftSection(_)
+        | C::Approvals(ApprovalsCommand::Restore(_)) => None,
     };
     // A path that is no run directory is left to the verb to refuse.
     match run.map(Run::open) {
