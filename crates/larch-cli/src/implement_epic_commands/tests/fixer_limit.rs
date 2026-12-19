@@ -481,8 +481,13 @@ mod fixer_limit_tests {
         assert_eq!(run.protocol(), Ok(1));
         let step = run.table().expect("table").steps[0].name.clone();
         let step_dir = run.step_dir(&step).expect("step dir");
-        let template = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../skills/implement-epic/references/fixer.md");
+        // A fixer brief in version 58's shape (#9212 removed its file).
+        let template = world.scratch().join("fixer.md");
+        fs::write(
+            &template,
+            "{{description}}: fix {{prs}} at {{heads}}.\n{{findings}}\n",
+        )
+        .expect("template");
         let findings = world.scratch().join("findings.md");
         fs::write(&findings, "## 1. blocking: a\n").expect("findings");
         // No context reading, no decisions file: a fixer brief every round.

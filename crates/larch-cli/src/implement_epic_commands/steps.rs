@@ -849,9 +849,10 @@ fn template_text(template: &Path, role: brief::Role, root: Option<&str>) -> Resu
 }
 
 /// The template an owner's brief is filled from: under protocol 2 (`v2`),
-/// the shipped `references/owner.md` gives way to its `references/v2/owner.md`
-/// (#9207), so a run pinned to protocol 2 never fills version 58's brief.
-/// Any other template, and every template under protocol 1, is used as given.
+/// `references/owner.md` gives way to its `references/v2/owner.md` (#9207).
+/// #9212 removed version 58's `references/owner.md`, but a session brief
+/// filled before then still names it. Any other template, and every
+/// template under protocol 1, is used as given.
 fn owner_template(template: &Path, role: brief::Role, v2: bool) -> PathBuf {
     let parent = template.parent();
     let shipped = template.file_name().is_some_and(|name| name == "owner.md")

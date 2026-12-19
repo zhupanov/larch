@@ -39,7 +39,7 @@ A leading `--lifecycle-parent-context <path>` pair from a parent skill belongs t
 Every later pass runs `loop-start` with the epic alone:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic loop-start --scratch "$SCRATCH" --epic "$EPIC"
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic loop-start --scratch "$SCRATCH" --epic "$EPIC" # lint-consecutive-bash: ok the first pass and each later pass run apart
 ```
 
 Its lines are tab-separated, `<key><TAB><value…>`, `protocol<TAB>2` first. Bind `LOOP` from the `loop` line. Report to the operator, in a few lines:

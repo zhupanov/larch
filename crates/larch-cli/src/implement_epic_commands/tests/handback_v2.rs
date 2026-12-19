@@ -18,7 +18,6 @@ mod handback_v2_tests {
         table::{Review, StateTable, Step, StepKind, StepState},
     };
     use std::fmt::Write as _;
-    use std::path::Path;
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -658,8 +657,7 @@ mod handback_v2_tests {
     }
 
     /// Acceptance 10: protocol 1 records version 58's hand-back, a disputed
-    /// escalation at a short head, on a resumed version-58 fixture with
-    /// version 58's owner brief.
+    /// escalation at a short head, on a resumed version-58 fixture.
     #[test]
     fn protocol_one_records_a_version_58_hand_back_as_before() {
         for kind in KINDS {
@@ -676,8 +674,10 @@ mod handback_v2_tests {
                 dir: started[0].strip_prefix("run ").expect("run line").into(),
             };
             assert_eq!(run.protocol(), Ok(1));
-            let template = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../skills/implement-epic/references/owner.md");
+            // An owner brief in version 58's shape (#9212 removed its file).
+            let template = world.scratch().join("owner.md");
+            std::fs::write(&template, "You own {{step}} of {{epic}}.\n{{note_line}}\n")
+                .expect("template");
             let brief = lines(steps::brief(&BriefArgs {
                 run: run.dir.clone(),
                 step: "s2".to_owned(),

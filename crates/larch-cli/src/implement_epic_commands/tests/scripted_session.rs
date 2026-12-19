@@ -59,7 +59,7 @@ mod scripted_session_tests {
 
     fn owner_template() -> String {
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../skills/implement-epic/references/owner.md")
+            .join("../../skills/implement-epic/references/v2/owner.md")
             .display()
             .to_string()
     }

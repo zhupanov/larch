@@ -8,10 +8,8 @@
 //! writes them again.
 #[cfg(test)]
 mod owner_brief_v2_tests {
-    use super::super::{World, lines, names, v58_fixtures::v58_fixture_tests};
-    use crate::implement_epic_commands::{
-        BriefArgs, ImplementEpicCommand, Run, checkpoint::start_run, steps,
-    };
+    use super::super::{World, lines, names};
+    use crate::implement_epic_commands::{BriefArgs, ImplementEpicCommand, Run, steps};
     use clap::Subcommand as _;
     use larch_core::implement_epic::{
         brief::{self, Role},
@@ -75,8 +73,9 @@ mod owner_brief_v2_tests {
             .replace(&world.scratch().display().to_string(), "<scratch>")
     }
 
-    // Acceptance 1: under protocol 2 the shipped `references/owner.md` gives
-    // way to `references/v2/owner.md`, filled whole.
+    // Acceptance 1: under protocol 2 `references/owner.md`, which a session
+    // brief filled before #9212 removed that file still names, gives way to
+    // `references/v2/owner.md`, filled whole.
     #[test]
     fn protocol_two_fills_the_v2_owner_brief_whole() {
         for kind in KINDS {
@@ -115,49 +114,6 @@ mod owner_brief_v2_tests {
             }
             assert_eq!(brief::lint_filled(&text), Vec::<String>::new());
             golden(kind, "owner.md", &text);
-        }
-    }
-
-    // Acceptance 1: under protocol 1, on the version-58 fixture, the owner's
-    // brief is version 58's `references/owner.md` filled (with #9325's land
-    // line), as its golden file freezes it.
-    #[test]
-    fn protocol_one_fills_version_58s_owner_brief_on_the_fixture() {
-        for kind in KINDS {
-            let n = names(kind);
-            let dir = v58_fixture_tests::fixture_dir(kind, "live");
-            let world = v58_fixture_tests::load(kind, &dir);
-            let started = lines(start_run(&v58_fixture_tests::start_run_v58(
-                &world.scratch().join("s2"),
-                n.epic,
-                2,
-                &[],
-            )));
-            let run = Run {
-                dir: started[0].strip_prefix("run ").expect("run line").into(),
-            };
-            assert_eq!(run.protocol(), Ok(1));
-            let printed = lines(steps::brief_at(
-                &owner_args(&run, "s2", Some("other")),
-                Some(ROOT),
-            ));
-            let text = filled(&world, &printed);
-            let key = run
-                .dir
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.rsplit('-').next())
-                .expect("run key")
-                .to_owned();
-            let text = text.replace(&key, "<key>");
-            assert!(
-                text.contains("You implement, review, and fix nothing yourself"),
-                "{text}"
-            );
-            assert!(!text.contains("You are its implementor"), "{text}");
-            assert!(text.contains("${CLAUDE_PLUGIN_ROOT}"), "{text}");
-            assert!(!text.contains("v2/"), "{text}");
-            golden(kind, "owner-protocol-1.md", &text);
         }
     }
 

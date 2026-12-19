@@ -1,7 +1,7 @@
 //! The backbone every rule-5 scenario builds on, on both fake forges: an
 //! epic of one issue step taken from its plan to `done` in one session.
 //! The loop driver starts the loop and the session; the session agent
-//! plays `references/v2/session.md`; the owner plays `references/owner.md`
+//! plays `references/v2/session.md`; the owner plays `references/v2/owner.md`
 //! with the fake panel reviewing; `loop-end` reads the session's
 //! hand-back and ends the loop `done`.
 use super::{

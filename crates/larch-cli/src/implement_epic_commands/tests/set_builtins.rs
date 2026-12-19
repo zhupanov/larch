@@ -12,13 +12,30 @@ mod set_builtins_tests {
         forge::ForgeKind,
         table::{StateTable, Step, StepKind},
     };
-    use std::{fs, path::Path};
+    use std::{fs, path::PathBuf};
 
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 
+    /// A worker brief of `role` in the shape version 58's had (#9212 removed
+    /// those files): the fixer's and implementer's without `{{heads}}`.
+    fn template(world: &World, role: &str) -> PathBuf {
+        let text = match role {
+            "fixer" => {
+                "{{description}}: fix {{step}} of {{issue}} on {{prs}} in {{clone}}.\n{{findings}}\n"
+            }
+            "implementer" => "{{description}}: implement {{issue}} on {{prs}}.\n{{context_line}}\n",
+            "reviewer" => "{{description}}: review {{prs}} at {{heads}}, round {{round}}.\n",
+            _ => {
+                "{{description}}: check {{prs}} at {{heads}}, {{findings_file}} since {{before}}, into {{next}}.\n"
+            }
+        };
+        let path = world.scratch().join(format!("{role}.md"));
+        fs::write(&path, text).expect("template");
+        path
+    }
+
     fn brief(world: &World, role: &str, values: &[String]) -> Result<String, String> {
-        let template = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("../../skills/implement-epic/references/{role}.md"));
+        let template = template(world, role);
         let findings = world.scratch().join("findings-1.md");
         fs::write(&findings, "1. a finding\n").expect("findings");
         let fixer = role == "fixer";

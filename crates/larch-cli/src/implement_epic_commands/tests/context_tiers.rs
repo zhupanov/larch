@@ -5,7 +5,7 @@
 //! `brief` and reasons. On both forges where a forge is touched.
 #[cfg(test)]
 mod context_tier_tests {
-    use super::super::{World, lines, names};
+    use super::super::{World, names};
     use crate::implement_epic_commands::{
         BriefArgs, ContextArgs, JobWaitArgs, Run,
         bindings::set_test_var,
@@ -522,8 +522,8 @@ mod context_tier_tests {
         );
     }
 
-    /// Acceptance 9: protocol 1 on the resumed version-58 fixture, with
-    /// version 58's owner brief.
+    /// Acceptance 9: protocol 1 on the resumed version-58 fixture. Version
+    /// 58's owner brief went with protocol 1 (#9212).
     fn protocol_one(kind: ForgeKind) {
         use super::super::v58_fixtures::v58_fixture_tests::{fixture_dir, load, start_run_v58};
         let n = names(kind);
@@ -577,63 +577,15 @@ mod context_tier_tests {
             .is_err()
         );
         assert_eq!(log(&run, "s2"), "");
-
-        // `brief` with version 58's owner brief: today's reasons, start line and log.
-        let template = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../skills/implement-epic/references/owner.md");
-        let owner = |why: Option<&str>, set: &[&str]| {
-            steps::brief(&BriefArgs {
-                run: run.dir.clone(),
-                step: "s2".to_owned(),
-                work: None,
-                role: "owner".to_owned(),
-                template: template.clone(),
-                why: why.map(str::to_owned),
-                number: None,
-                context_file: None,
-                findings_file: None,
-                values: set.iter().map(|value| (*value).to_owned()).collect(),
-                size: None,
-                reviewer: None,
-            })
-        };
-        assert_eq!(
-            owner(Some("more context 251000"), &[]).map(|_| ()),
-            Err("unknown owner reason `more context 251000`".to_owned())
-        );
-        assert_eq!(
-            owner(None, &[]).map(|_| ()),
-            Err("this step has a predecessor: pass why=<reason>".to_owned())
-        );
-        // A `next-phase` file means nothing to protocol 1.
-        let step_dir = run.dir.join("steps/s2");
-        let next = NextPhase::parse("implement the docs").expect("phase");
-        keep_next_phase(&step_dir, Verdict::More, Some(&next)).expect("keep");
-        let printed = lines(owner(Some("more"), &[]));
-        assert_eq!(printed[1], "description s2 own");
-        let text = fs::read_to_string(step_dir.join("brief-own.md")).expect("brief");
-        assert!(
-            text.contains("**Start**: In review at round 1: continue at that round."),
-            "{text}"
-        );
-        let printed = lines(owner(Some("stale"), &["start_line=go on"]));
-        assert_eq!(printed[1], "description s2 own 2");
-        let text = fs::read_to_string(step_dir.join("brief-own-2.md")).expect("brief");
-        assert!(text.contains("**Start**: go on"), "{text}");
-        let logged: Vec<String> = log(&run, "s2")
-            .lines()
-            .map(|line| line.splitn(3, ' ').nth(2).unwrap_or_default().to_owned())
-            .collect();
-        assert_eq!(logged, ["own 1: more", "own 2: stale"]);
     }
 
     #[test]
-    fn protocol_one_keeps_version_58s_context_and_briefs_on_github() {
+    fn protocol_one_keeps_version_58s_context_on_github() {
         protocol_one(ForgeKind::GitHub);
     }
 
     #[test]
-    fn protocol_one_keeps_version_58s_context_and_briefs_on_gitlab() {
+    fn protocol_one_keeps_version_58s_context_on_gitlab() {
         protocol_one(ForgeKind::GitLab);
     }
 

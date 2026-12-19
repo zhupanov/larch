@@ -14,10 +14,10 @@ use std::{
 use tempfile::TempDir;
 
 const CODEX_OK: &str = "echo 'Logged in using ChatGPT'";
-const CODEX_MODELS: &str = r#"echo '{"models":[{"slug":"gpt-6.1-astra"},{"slug":"gpt-6.3-astra"}]}'"#;
+const CODEX_MODELS: &str =
+    r#"echo '{"models":[{"slug":"gpt-6.1-astra"},{"slug":"gpt-6.3-astra"}]}'"#;
 const CURSOR_OK: &str = "echo 'Logged in as fixture'";
-const CURSOR_MODELS: &str =
-    "printf 'Available models\\n\\ncomposer-2.5 - Composer 2.5\\ncomposer-2.5-fast - Composer 2.5 Fast\\n'";
+const CURSOR_MODELS: &str = "printf 'Available models\\n\\ncomposer-2.5 - Composer 2.5\\ncomposer-2.5-fast - Composer 2.5 Fast\\n'";
 const CLAUDE_OK: &str = r#"echo '{"loggedIn": true, "authMethod": "claude.ai"}'"#;
 
 const ALL_OK: [&str; 8] = [
@@ -62,9 +62,8 @@ impl Panel {
     /// A fake CLI whose `<first> <second>` arguments pick a branch; every
     /// call is recorded in `home/calls`.
     fn fake(&self, name: &str, branches: &[(&str, &str)]) {
-        let mut body = format!(
-            "#!/bin/sh\necho \"{name} $*\" >> \"$HOME/calls\"\ncase \"$1 $2\" in\n"
-        );
+        let mut body =
+            format!("#!/bin/sh\necho \"{name} $*\" >> \"$HOME/calls\"\ncase \"$1 $2\" in\n");
         for (arguments, script) in branches {
             let _ = write!(body, "\"{arguments}\")\n{script}\n;;\n");
         }
@@ -75,11 +74,17 @@ impl Panel {
     }
 
     fn codex(&self, status: &str, models: &str) {
-        self.fake("codex", &[("login status", status), ("debug models", models)]);
+        self.fake(
+            "codex",
+            &[("login status", status), ("debug models", models)],
+        );
     }
 
     fn cursor(&self, status: &str, models: &str) {
-        self.fake("cursor", &[("agent status", status), ("agent models", models)]);
+        self.fake(
+            "cursor",
+            &[("agent status", status), ("agent models", models)],
+        );
     }
 
     fn claude(&self, status: &str) {
@@ -162,7 +167,11 @@ fn with(lines: &[&str], index: usize, line: &str) -> Vec<String> {
 fn every_cli_installed_logged_in_and_listed_is_ok() {
     let panel = Panel::new();
     let (code, lines, stderr) = panel.run(&[]);
-    assert_eq!((code, lines), (0, ALL_OK.map(str::to_owned).to_vec()), "{stderr}");
+    assert_eq!(
+        (code, lines),
+        (0, ALL_OK.map(str::to_owned).to_vec()),
+        "{stderr}"
+    );
     let calls = panel.calls();
     for call in [
         "codex login status",
@@ -222,7 +231,10 @@ fn a_cli_not_logged_in_says_why_in_its_own_words() {
 
     // A failing Cursor status.
     let panel = Panel::new();
-    panel.cursor("echo 'Error: authentication required' >&2; exit 1", CURSOR_MODELS);
+    panel.cursor(
+        "echo 'Error: authentication required' >&2; exit 1",
+        CURSOR_MODELS,
+    );
     let (code, lines, _) = panel.run(&[]);
     let line = "reviewer cursor unavailable not logged in (cursor agent status): \
                 Error: authentication required";
@@ -429,6 +441,8 @@ fn with_run_each_line_is_logged_with_its_utc_time() {
     let run = panel.path("run");
     fs::create_dir_all(&run).expect("run");
     fs::write(run.join("epic"), "o/r#1\n").expect("epic");
+    // #9212: a run directory with no `protocol` file is protocol 1's.
+    fs::write(run.join("protocol"), "2\n").expect("protocol");
     let output = panel
         .command()
         .arg("--run")
@@ -460,7 +474,10 @@ fn refused(panel: &Panel, settings: &[(&str, &str)], run: Option<&Path>, needle:
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{needle}: {stderr}");
     assert!(output.stdout.is_empty(), "{needle}");
-    assert!(stderr.starts_with("refused ") && stderr.contains(needle), "{needle}: {stderr}");
+    assert!(
+        stderr.starts_with("refused ") && stderr.contains(needle),
+        "{needle}: {stderr}"
+    );
     assert_eq!(panel.calls(), "", "nothing probed: {needle}");
 }
 
@@ -470,14 +487,20 @@ fn a_broken_table_or_setting_is_refused_with_nothing_probed() {
     let table = panel.path("reviewers.tsv");
     let header = "role\tcli\tmodel\teffort\n";
     for (text, needle) in [
-        ("role\tcli\tmodel\n", "line 1: the header is not `role cli model effort`"),
+        (
+            "role\tcli\tmodel\n",
+            "line 1: the header is not `role cli model effort`",
+        ),
         (
             "# c\nrole\tcli\tmodel\teffort\nreview\tcodex\tgpt-6.3-astra\n",
             "line 3: a row needs 4 non-empty fields",
         ),
         ("vote\tcodex\tgpt-6.3-astra\thigh\n", "`vote` is no role"),
         ("review\tgemini\tgemini-9\thigh\n", "`gemini` is no CLI"),
-        ("review\tcursor\tcomposer-2.5-fast\t-\n", "`composer-2.5-fast` is a dearer -fast mode"),
+        (
+            "review\tcursor\tcomposer-2.5-fast\t-\n",
+            "`composer-2.5-fast` is a dearer -fast mode",
+        ),
         (
             "review\tcodex\tgpt-6.3-astra\thigh\nreview\tcodex\tgpt-6.3-astra\tlow\n",
             "line 3: review codex is pinned twice",
@@ -491,7 +514,10 @@ fn a_broken_table_or_setting_is_refused_with_nothing_probed() {
         fs::write(&table, text).expect("table");
         refused(
             &panel,
-            &[("LARCH_IMPLEMENT_EPIC_REVIEWERS", table.to_str().expect("path"))],
+            &[(
+                "LARCH_IMPLEMENT_EPIC_REVIEWERS",
+                table.to_str().expect("path"),
+            )],
             None,
             needle,
         );
@@ -504,7 +530,10 @@ fn a_broken_table_or_setting_is_refused_with_nothing_probed() {
     .expect("table");
     refused(
         &panel,
-        &[("LARCH_IMPLEMENT_EPIC_REVIEWERS", table.to_str().expect("path"))],
+        &[(
+            "LARCH_IMPLEMENT_EPIC_REVIEWERS",
+            table.to_str().expect("path"),
+        )],
         None,
         "`vote` is no role (review, discuss, check); line 2: `gemini` is no CLI \
          (codex, cursor, opus, fable); line 2: `composer-2.5-fast` is a dearer -fast mode",
@@ -523,7 +552,12 @@ fn a_broken_table_or_setting_is_refused_with_nothing_probed() {
         None,
         "LARCH_IMPLEMENT_EPIC_GRACE_SECONDS must be a number of seconds above 0",
     );
-    refused(&panel, &[], Some(&panel.path("home")), "is no run directory");
+    refused(
+        &panel,
+        &[],
+        Some(&panel.path("home")),
+        "is no run directory",
+    );
     refused(
         &panel,
         &[(

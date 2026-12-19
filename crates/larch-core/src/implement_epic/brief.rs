@@ -1893,16 +1893,11 @@ mod tests {
     }
 
     /// The shipped skill and briefs, with the role each is linted as.
-    const SHIPPED: [(Role, &str, &str); 12] = [
+    const SHIPPED: [(Role, &str, &str); 5] = [
         (
             Role::Session,
             "SKILL.md",
             include_str!("../../../../skills/implement-epic/SKILL.md"),
-        ),
-        (
-            Role::Session,
-            "session.md",
-            include_str!("../../../../skills/implement-epic/references/session.md"),
         ),
         (
             Role::Session,
@@ -1911,43 +1906,13 @@ mod tests {
         ),
         (
             Role::Owner,
-            "owner.md",
-            include_str!("../../../../skills/implement-epic/references/owner.md"),
-        ),
-        (
-            Role::Owner,
             "v2/owner.md",
             include_str!("../../../../skills/implement-epic/references/v2/owner.md"),
-        ),
-        (
-            Role::Implementer,
-            "implementer.md",
-            include_str!("../../../../skills/implement-epic/references/implementer.md"),
-        ),
-        (
-            Role::Reviewer,
-            "reviewer.md",
-            include_str!("../../../../skills/implement-epic/references/reviewer.md"),
-        ),
-        (
-            Role::Fixer,
-            "fixer.md",
-            include_str!("../../../../skills/implement-epic/references/fixer.md"),
         ),
         (
             Role::Fixer,
             "v2/fix.md",
             include_str!("../../../../skills/implement-epic/references/v2/fix.md"),
-        ),
-        (
-            Role::Checker,
-            "checker.md",
-            include_str!("../../../../skills/implement-epic/references/checker.md"),
-        ),
-        (
-            Role::Skill,
-            "skill-step.md",
-            include_str!("../../../../skills/implement-epic/references/skill-step.md"),
         ),
         (
             Role::Skill,
@@ -1961,13 +1926,7 @@ mod tests {
         for (role, name, text) in SHIPPED {
             // #9207: a protocol-2 brief takes the lint over `references/v2/`,
             // and so does `SKILL.md`, protocol 2's loop driver since #9211.
-            let lint_of = |role, text: &str| {
-                if name.starts_with("v2/") || name == "SKILL.md" {
-                    lint_v2(role, text)
-                } else {
-                    lint(role, text)
-                }
-            };
+            let lint_of = lint_v2;
             assert_eq!(lint_of(role, text), Vec::<String>::new(), "{name}");
             if role.is_worker() {
                 let spawning = format!("{text}\nWhen stuck, spawn an agent to help.");
@@ -1991,6 +1950,66 @@ mod tests {
                     vec!["missing the clone-call sentence".to_owned()],
                     "{name} must fail without the clone-call sentence"
                 );
+            }
+        }
+    }
+
+    /// #9212 acceptance 4: the brief each protocol-2 role fills. Every file
+    /// under `skills/implement-epic/references/` is one of them, each of
+    /// them is there, none is one of version 58's removed briefs, and every
+    /// brief path the skill and the protocol-2 briefs name is in the list.
+    #[test]
+    fn every_file_under_references_is_a_brief_a_protocol_two_role_fills() {
+        const FILLS: [(&str, &str); 7] = [
+            ("session", "v2/session.md"),
+            ("owner", "v2/owner.md"),
+            ("review", "v2/review.md"),
+            ("discuss", "v2/discuss.md"),
+            ("check", "v2/check.md"),
+            ("fix", "v2/fix.md"),
+            ("skill", "v2/skill-step.md"),
+        ];
+        const REMOVED: [&str; 8] = [
+            "session.md",
+            "owner.md",
+            "implementer.md",
+            "reviewer.md",
+            "fixer.md",
+            "checker.md",
+            "skill-step.md",
+            "v1/driver.md",
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../skills/implement-epic/references");
+        let mut found = Vec::new();
+        let mut dirs = vec![root.clone()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).expect("references") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    let name = path.strip_prefix(&root).expect("under references");
+                    found.push(name.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        found.sort();
+        let mut filled: Vec<String> = FILLS.iter().map(|(_, file)| (*file).to_owned()).collect();
+        filled.sort();
+        assert_eq!(
+            found, filled,
+            "a file under references/ no protocol-2 role fills"
+        );
+        for (role, file) in FILLS {
+            assert!(!REMOVED.contains(&file), "{role} fills removed {file}");
+        }
+        for (_, name, text) in SHIPPED {
+            for (at, _) in text.match_indices("implement-epic/references/") {
+                let rest = &text[at + "implement-epic/references/".len()..];
+                let end = rest.find(".md").expect("a brief path ends in .md") + 3;
+                let file = &rest[..end];
+                assert!(filled.iter().any(|f| f == file), "{name} names {file}");
             }
         }
     }
@@ -2303,7 +2322,7 @@ mod tests {
         }
         assert!(
             literal >= 3,
-            "owner.md, session.md and v2/skill-step.md hold the literal"
+            "SKILL.md and the v2 session, owner, fix and skill-step briefs hold the literal"
         );
         assert_eq!(
             fill_root(
@@ -2385,15 +2404,12 @@ mod tests {
             cited += cited_sections(text).len();
             assert_eq!(missing_sections(PAGE, text), Vec::<String>::new(), "{name}");
         }
-        assert!(
-            cited >= 21,
-            "the shipped files cite sections 3 to 21, 5, 8, and 19"
-        );
-        let without_8 = PAGE.replace("### 8. The step owner", "### The step owner");
-        assert_ne!(without_8, PAGE);
+        assert!(cited >= 2, "the shipped files cite sections 3 to 21 and 19");
+        let without_19 = PAGE.replace("### 19. The loop driver", "### The loop driver");
+        assert_ne!(without_19, PAGE);
         for (_, name, text) in SHIPPED {
-            if name == "owner.md" || name == "session.md" {
-                assert_eq!(missing_sections(&without_8, text), vec!["8"], "{name}");
+            if name == "SKILL.md" {
+                assert_eq!(missing_sections(&without_19, text), vec!["19"], "{name}");
             }
         }
         assert_eq!(

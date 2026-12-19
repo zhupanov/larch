@@ -1266,26 +1266,6 @@ mod settle_tests {
         assert_eq!(faults.len(), 2, "{faults:?}");
     }
 
-    // Acceptance 14: protocol 1.
-
-    #[test]
-    fn protocol_ones_skill_and_briefs_never_call_settle() {
-        for text in [
-            include_str!("../../../../../skills/implement-epic/SKILL.md"),
-            include_str!("../../../../../skills/implement-epic/references/session.md"),
-            include_str!("../../../../../skills/implement-epic/references/owner.md"),
-            include_str!("../../../../../skills/implement-epic/references/implementer.md"),
-            include_str!("../../../../../skills/implement-epic/references/reviewer.md"),
-            include_str!("../../../../../skills/implement-epic/references/fixer.md"),
-            include_str!("../../../../../skills/implement-epic/references/checker.md"),
-            include_str!("../../../../../skills/implement-epic/references/skill-step.md"),
-        ] {
-            for call in ["`settle`", "`settle ", " settle --"] {
-                assert!(!text.contains(call), "{call}");
-            }
-        }
-    }
-
     #[test]
     fn reads_only_round_files_it_needs() {
         assert!(reads("triage-1.md"));
