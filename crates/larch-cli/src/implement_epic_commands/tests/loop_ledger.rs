@@ -1440,7 +1440,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             assert_eq!(
                 answer(&looped, "q7", "x"),
                 Err(format!(
-                    "session 1's run asks no q7: {}/waiting.tsv has no such question row",
+                    "session 1's run asks no q7: {}/waiting.tsv has no such question or person row",
                     run.display()
                 ))
             );
@@ -1501,6 +1501,92 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 fs::read_to_string(&answers).expect("moved"),
                 format!("#### q3\n\nQuestion: {MERGE}\n\nAnswer: Go ahead: merge it first.\n\n")
             );
+        }
+    }
+
+    /// #9408: a person step is done on the operator's word. A `blocked`
+    /// end asks its person row with the questions; the word is recorded
+    /// between sessions and reaches the next start, and the next session's
+    /// settle marks it used. Mid-session, a person row of the running
+    /// session's run takes the word too.
+    #[test]
+    fn a_person_row_takes_the_operators_word() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let rows = [
+                ("question", "q1", "Which way?"),
+                ("person", "p1", "Sign the release."),
+                ("approval", "o/r#5", "a review"),
+            ];
+            let (run, _) = session_with(&looped, 1, "blocked", &rows);
+            let printed = looped.end();
+            assert_eq!(
+                printed[..3],
+                [
+                    "ask\tblocked\ta reason".to_owned(),
+                    "question\tq1\t-\tWhich way?".to_owned(),
+                    "question\tp1\t-\tSign the release.".to_owned(),
+                ]
+            );
+            assert!(printed[3].starts_with("resume\t"), "{printed:?}");
+            let shown = run.display().to_string();
+            assert_eq!(
+                answer(&looped, "p1", "Signed."),
+                Ok(vec!["answered\tp1".to_owned()])
+            );
+            assert_eq!(
+                file(&looped.dir(), "answered.tsv"),
+                format!("{ANSWERED_HEADER}\n{shown}\tp1\t-\t-\t-\t-\tSigned.\tSign the release.\n")
+            );
+            assert_eq!(
+                answer(&looped, "p1", "again"),
+                Err("p1 is answered already".to_owned())
+            );
+            let id = value(&looped.start(), "id").to_owned();
+            assert_eq!(
+                fs::read_to_string(looped.dir().join("answers-2.md")).expect("moved"),
+                "#### p1\n\nQuestion: Sign the release.\n\nAnswer: Signed.\n\n"
+            );
+            let next = looped.run(2, &id);
+            waiting(
+                &next,
+                &[
+                    ("person", "p1", "Sign the release."),
+                    ("person", "p2", "Tag it."),
+                    ("approval", "o/r#5", "a review"),
+                ],
+            );
+            let listed = file(&next, "waiting.tsv");
+            let recorded = file(&looped.dir(), "answered.tsv");
+            assert_eq!(
+                settle(&next, "p1", Some("x")),
+                Err("--answer: a question's answer is the operator's recorded words".to_owned())
+            );
+            assert_eq!(
+                settle(&next, "o/r#5", Some("x")),
+                Err("--answer: approval rows take no answer under protocol 2".to_owned())
+            );
+            assert_eq!(file(&next, "waiting.tsv"), listed);
+            assert_eq!(file(&looped.dir(), "answered.tsv"), recorded);
+            assert_eq!(
+                settle(&next, "p1", None),
+                Ok(vec!["settled\tp1".to_owned()])
+            );
+            let answered = file(&looped.dir(), "answered.tsv");
+            let used = answered
+                .lines()
+                .nth(1)
+                .and_then(|line| line.split('\t').nth(5));
+            assert_ne!(used, Some("-"), "{answered}");
+            assert_eq!(
+                answer(&looped, "p2", "Tagged."),
+                Ok(vec!["answered\tp2".to_owned()])
+            );
+            assert!(!looped.dir().join("answers.md").exists());
+            assert!(file(&looped.dir(), "answered.tsv").ends_with(&format!(
+                "{}\tp2\t-\t-\t-\t-\tTagged.\tTag it.\n",
+                next.display()
+            )),);
         }
     }
 

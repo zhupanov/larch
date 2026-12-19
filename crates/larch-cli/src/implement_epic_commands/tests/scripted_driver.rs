@@ -121,9 +121,18 @@ mod scripted_driver_tests {
         why.contains(" is bound to ") && why.contains("--grant lift or --grant hold")
     }
 
+    /// Whether a question's ref is a step, not a `q<n>`: a person row.
+    fn person(reference: &str) -> bool {
+        !reference
+            .strip_prefix('q')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    }
+
     /// The choices a question gets.
-    fn choices(question: &str) -> Vec<&'static str> {
-        if bound(question) {
+    fn choices(reference: &str, question: &str) -> Vec<&'static str> {
+        if person(reference) {
+            vec!["done", "not yet"]
+        } else if bound(question) {
             vec!["lift", "hold"]
         } else {
             vec!["go ahead", "hold"]
@@ -330,7 +339,7 @@ mod scripted_driver_tests {
                 let ended = looped.end();
                 assert!(ended[0].starts_with("ask\tblocked\t"), "{ended:?}");
                 let (reference, asked) = question(&ended[1]);
-                assert_eq!(choices(&asked), ["lift", "hold"], "{asked}");
+                assert_eq!(choices(&reference, &asked), ["lift", "hold"], "{asked}");
                 let given = grant_for(&asked, answer);
                 assert_eq!(given, Some(grant), "{answer}");
                 let recorded =
@@ -345,7 +354,12 @@ mod scripted_driver_tests {
             }
         }
         assert_eq!(grant_for("Ship it?", "lift"), None);
-        assert_eq!(choices("Ship it?"), ["go ahead", "hold"]);
+        assert_eq!(choices("q1", "Ship it?"), ["go ahead", "hold"]);
+        assert!(
+            bullet("- A question whose ref is a step, not a `q<n>`, is a person row")
+                .contains("Offer \"done\" and \"not yet\"")
+        );
+        assert_eq!(choices("p1", "Sign the release."), ["done", "not yet"]);
     }
 
     /// The operator answers "lift" to a bound lift question while its session
