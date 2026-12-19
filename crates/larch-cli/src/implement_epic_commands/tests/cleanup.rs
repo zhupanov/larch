@@ -289,33 +289,42 @@ mod cleanup_tests {
     #[test]
     fn worker_briefs_name_a_new_clone_directory_each() {
         let (world, _) = world(ForgeKind::GitHub, StepState::Doing);
-        let template = world.scratch().join("implementer.md");
+        world.run.write("protocol", "2\n").expect("protocol");
+        let dir = world.run.step_dir("s1").expect("dir");
+        // Two fixers of round 1, past the fixer limit (#9212: protocol 1's
+        // implementer is gone).
+        fs::write(
+            dir.join("findings-1.md"),
+            "## 1. blocking: a\nsettled: blocking\n",
+        )
+        .expect("findings");
+        fs::write(dir.join("decisions-1.md"), "").expect("decisions");
+        fs::write(
+            dir.join("log.md"),
+            "- 2026-01-02T00:00:00Z note: context fixer 150000 2: s1 own\n",
+        )
+        .expect("log");
+        let template = world.scratch().join("fixer.md");
         fs::write(&template, "Clone into {{clone}}.\n").expect("template");
-        let brief = |role: &str| BriefArgs {
+        let brief = BriefArgs {
             run: world.run.dir.clone(),
             step: "s1".to_owned(),
             work: None,
-            role: role.to_owned(),
-            template: template.clone(),
+            role: "fixer".to_owned(),
+            template,
             why: None,
-            number: None,
+            number: Some(1),
             context_file: None,
             findings_file: None,
             values: Vec::new(),
             size: None,
             reviewer: None,
         };
-        let dir = world.run.step_dir("s1").expect("dir");
-        for (role, clone) in [
-            ("implementer", "implement-1"),
-            ("implementer", "implement-2"),
-            ("reviewer", "review-1"),
-        ] {
-            lines(steps::brief(&brief(role)));
+        for (clone, file) in [("fix-1", "brief-fix-1.md"), ("fix-2", "brief-fix-1-2.md")] {
+            lines(steps::brief_at(&brief, Some("/tmp/x/larch/58.1.0")));
             let path = dir.join("clones").join(clone);
             assert!(path.is_dir(), "{clone}");
-            let stem = clone.rsplit_once('-').map_or(clone, |(stem, _)| stem);
-            let filled = fs::read_to_string(dir.join(format!("brief-{stem}.md"))).expect("brief");
+            let filled = fs::read_to_string(dir.join(file)).expect("brief");
             assert_eq!(filled, format!("Clone into {}.\n", path.display()));
         }
     }

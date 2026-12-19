@@ -640,9 +640,12 @@ mod context_tier_tests {
         for bad in ["400\tlines", "400 | lines", "400\nlines", " "] {
             assert!(sized(2, Some(bad), None).is_err(), "{bad:?}");
         }
+        // #9212: a run pinned to protocol 1 gets no brief at all.
         assert_eq!(
             sized(1, Some("400 changed lines"), None),
-            Err("brief --size is protocol 2's".to_owned())
+            Err(larch_core::implement_epic::settings::protocol_1_removed(
+                &crate::implement_epic_commands::version::Identity::running().version
+            ))
         );
     }
 }
