@@ -265,7 +265,7 @@ pub struct ChangeRequest {
     pub global_id: Option<String>,
     pub mergeable: Mergeability,
     /// `mergeable` is `Behind` only because the head lacks the target's tip,
-    /// which the forge would merge untested (section 9.3, stale base). A
+    /// which the forge would merge untested (section 6, The landing's course, stale base). A
     /// `Behind` the forge reports itself, as GitLab's `need_rebase`, leaves
     /// it false.
     pub stale_base: bool,
@@ -918,7 +918,7 @@ pub struct Pipeline {
 }
 
 /// A head that lacks the base tip is behind even when the forge would merge
-/// it: the merged result was never tested (section 9.3, stale base).
+/// it: the merged result was never tested (section 6, The landing's course, stale base).
 #[must_use]
 pub fn with_stale_base(mergeable: Mergeability, stale: bool) -> Mergeability {
     match mergeable {

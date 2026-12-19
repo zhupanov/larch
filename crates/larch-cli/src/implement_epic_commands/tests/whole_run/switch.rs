@@ -1,17 +1,16 @@
 //! Rule 8, a version-58 loop across the switch (#9210, #9211 acceptance
-//! 4), on both fake forges. A version-58 loop driver starts a loop on the
-//! live fixture under version 58, where the unset setting meant protocol 1
-//! (in a test, this build with the setting `1`, its `protocol` pin and its
-//! warning taken away, as version 58 writes neither). Between its two
-//! sessions the installed larch is refreshed to this version, the setting
-//! unset. Its second `loop-start` finds the version-58 directory and
-//! prints version 58's eight lines with no warning, and its last session
-//! leaves one owner hand-back unrecorded (a `disputed` escalation). The
-//! next `/implement-epic`, the setting still unset, is a new loop beside
-//! the old directory: it records that hand-back, migrates, and runs a
-//! first protocol-2 session.
+//! 4), and acceptance 2 of protocol 1's removal (#9212), on both fake
+//! forges. Version 58 runs two sessions of a loop on the live fixture; its
+//! last session ends `blocked` and leaves one owner hand-back unrecorded (a
+//! `disputed` escalation). The installed larch is then refreshed to this
+//! version. The next `/implement-epic` is a new loop beside the old
+//! directory: it records that hand-back, its person step made once,
+//! migrates, and runs a first protocol-2 session.
 use super::{
-    harness::Harness, migrated::live_loaded, play::Session, protocol_one::start_v58,
+    harness::Harness,
+    migrated::live_loaded,
+    play::Session,
+    protocol_one::{B102, end_v58, start_owner_v58, v58_session},
     scenario_a::Acts,
 };
 use crate::implement_epic_commands::{looping::loop_dir, migrating::set_test_histories};
@@ -22,67 +21,32 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The owner's hand-back the last version-58 session leaves unrecorded.
-const B102: &str = "step: b102\nverdict: escalate\nmr: -\nhead: -\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 1\nblocking: 1\nother: 0\ncapped: 0\nescalate: disputed findings-1.md 1\nfound: none\n";
-
-/// One version-58 session `n`, started as version 58's loop driver and
-/// session brief start it (`loop-start`'s eight lines, the Agent call
-/// `session <n>`, its transcript and `start-run`), then its first `next`.
-/// The session and every line printed.
-fn v58_session(harness: &Harness, n: u32) -> (Session<'_>, Vec<String>) {
+/// The version-58 loop's two sessions, both before the refresh: the loop
+/// directory, left on disk.
+fn v58_loop(harness: &Harness) -> PathBuf {
     let old = loop_dir(&harness.scratch(), harness.epic);
-    let (mut printed, started) = start_v58(harness, &old, n);
-    let run = started[0]
-        .strip_prefix("run ")
-        .expect("run line")
-        .to_owned();
-    printed.extend(started);
-    let session = Session { harness, run };
-    printed.extend(session.next());
-    (session, printed)
-}
-
-/// Session `n`'s hand-back in the version-58 loop directory, and
-/// `loop-end`'s lines.
-fn v58_end(harness: &Harness, n: u32, run: &str, verdict: &str) -> Vec<String> {
-    let old = loop_dir(&harness.scratch(), harness.epic);
-    fs::write(
-        old.join(format!("session-{n}.md")),
-        format!(
-            "session: {n}\nverdict: {verdict}\nrun: {run}\ncontinuation: epic\nsummary: none\nwhy: the operator's message\n"
-        ),
-    )
-    .expect("session hand-back");
-    harness.loop_end_at(&old).expect("loop-end")
-}
-
-/// The version-58 loop's two sessions, the second after the refresh: the
-/// loop directory, left on disk.
-fn v58_loop(harness: &mut Harness) -> PathBuf {
     let (session, mut printed) = v58_session(harness, 1);
-    let old = loop_dir(&harness.scratch(), harness.epic);
-    fs::remove_file(old.join("protocol")).expect("version 58 writes no pin");
-    harness.warnings.borrow_mut().clear();
     printed.extend(session.checkpoint());
-    let ended = v58_end(harness, 1, &session.run, "next");
+    let fields = |run: &str, verdict: &str| {
+        format!(
+            "verdict: {verdict}\nrun: {run}\ncontinuation: epic\nsummary: none\nwhy: the operator's message\n"
+        )
+    };
+    let ended = end_v58(harness, &old, 1, &fields(&session.run, "next"));
     drop(session);
     assert_eq!(ended, ["start epic"]);
     printed.extend(ended);
-    // The installed larch is refreshed here, the setting unset: the loop
-    // directory, version 58's with `sessions` and no pin, is protocol 1, so
-    // the second session runs as version 58's. It starts b102's owner, as
-    // `next` says, with protocol 1's `brief`, `step start` and checkpoint,
-    // and leaves the owner's hand-back unrecorded.
-    harness.protocol = None;
+    // The second session starts b102's owner, as `next` says, and leaves
+    // the owner's hand-back unrecorded.
     let (session, more) = v58_session(harness, 2);
     assert!(more.contains(&"start b102 issue".to_owned()), "{more:?}");
     printed.extend(more);
-    session.start_owner("b102");
+    start_owner_v58(&session, "b102");
     let dir = session.step_dir("b102");
     fs::create_dir_all(&dir).expect("b102");
     fs::write(dir.join("handback.md"), B102).expect("hand-back");
     printed.extend(session.checkpoint());
-    let ended = v58_end(harness, 2, &session.run, "blocked");
+    let ended = end_v58(harness, &old, 2, &fields(&session.run, "blocked"));
     drop(session);
     assert_eq!(ended[0], "stop blocked the operator's message", "{ended:?}");
     printed.extend(ended);
@@ -90,19 +54,17 @@ fn v58_loop(harness: &mut Harness) -> PathBuf {
         assert!(!line.starts_with("protocol"), "{line}");
     }
     assert!(!old.join("protocol").exists(), "the v58 loop gets no pin");
-    assert!(
-        harness.warnings.borrow().is_empty(),
-        "no warning after the switch"
-    );
     old
 }
 
 /// The scenario on one forge; the harness, for the coverage gate.
 pub fn across_the_switch(kind: ForgeKind) -> Harness {
-    let mut harness = Harness::new(kind);
-    harness.protocol = Some("1");
+    let harness = Harness::new(kind);
+    harness.v58.set(true);
     live_loaded(&harness, kind);
-    let old = v58_loop(&mut harness);
+    let old = v58_loop(&harness);
+    // The installed larch is refreshed here, the setting unset.
+    harness.v58.set(false);
     let body = harness.world.forge.state().issues[harness.epic]
         .body
         .clone();

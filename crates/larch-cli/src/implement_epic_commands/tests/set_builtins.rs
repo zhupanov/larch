@@ -2,8 +2,9 @@
 //! brief passes `--set prs=<PRs> --set heads=<heads>` for every worker, and
 //! the fixer and implementer briefs have no `{{heads}}`. `brief` skips such a
 //! value as it skips the built-in itself, still refuses any other unused key,
-//! and fills the reviewer's and checker's `{{heads}}` as before. On both
-//! forges.
+//! and fills the reviewer's and checker's `{{heads}}` as before. Protocol 1's
+//! implementer is refused (#9212). On both forges, on a run pinned to
+//! protocol 2.
 #[cfg(test)]
 mod set_builtins_tests {
     use super::super::{World, names};
@@ -12,13 +13,53 @@ mod set_builtins_tests {
         forge::ForgeKind,
         table::{StateTable, Step, StepKind},
     };
-    use std::{fs, path::Path};
+    use std::{fs, path::PathBuf};
 
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+    const ROOT: &str = "/tmp/x/larch/58.1.0";
+    const FINDINGS: &str =
+        "heads: x\n## 1. blocking: a\nsrc/a.rs:3\nwrong\nFix 1a: do b\nsettled: accepted\n";
+
+    /// Pins the run to protocol 2 and gives step `s1` every file its panel
+    /// and fixer briefs need: the round reservations, round 1's findings and
+    /// decisions, and a context reading past the fixer limit.
+    fn two(world: &World) {
+        world.run.write("protocol", "2\n").expect("protocol");
+        let dir = world.run.step_dir("s1").expect("step dir");
+        for (name, text) in [
+            ("round-1", ""),
+            ("round-2", ""),
+            ("findings-1.md", FINDINGS),
+            ("decisions-1.md", ""),
+            (
+                "log.md",
+                "- 2026-01-02T00:00:00Z note: context fixer 150000 2: s1 own\n",
+            ),
+        ] {
+            fs::write(dir.join(name), text).expect(name);
+        }
+    }
+
+    /// A worker brief of `role` in the shape version 58's had (#9212 removed
+    /// those files): the fixer's and implementer's without `{{heads}}`.
+    fn template(world: &World, role: &str) -> PathBuf {
+        let text = match role {
+            "fixer" => {
+                "{{description}}: fix {{step}} of {{issue}} on {{prs}} in {{clone}}.\n{{findings}}\n"
+            }
+            "implementer" => "{{description}}: implement {{issue}} on {{prs}}.\n{{context_line}}\n",
+            "reviewer" => "{{description}}: review {{prs}} at {{heads}}, round {{round}}.\n",
+            _ => {
+                "{{description}}: check {{prs}} at {{heads}}, {{findings_file}} since {{before}}, into {{next}}.\n"
+            }
+        };
+        let path = world.scratch().join(format!("{role}.md"));
+        fs::write(&path, text).expect("template");
+        path
+    }
 
     fn brief(world: &World, role: &str, values: &[String]) -> Result<String, String> {
-        let template = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("../../skills/implement-epic/references/{role}.md"));
+        let template = template(world, role);
         let findings = world.scratch().join("findings-1.md");
         fs::write(&findings, "1. a finding\n").expect("findings");
         let fixer = role == "fixer";
@@ -35,9 +76,9 @@ mod set_builtins_tests {
                 findings_file: fixer.then_some(findings),
                 values: values.to_vec(),
                 size: None,
-                reviewer: None,
+                reviewer: matches!(role, "reviewer" | "checker").then(|| "codex".to_owned()),
             },
-            None,
+            Some(ROOT),
         )?;
         let path = outcome.lines[0].strip_prefix("brief ").expect("path");
         Ok(fs::read_to_string(path).expect("brief"))
@@ -53,14 +94,18 @@ mod set_builtins_tests {
                 .run
                 .save_table(&StateTable::new(vec![step]))
                 .expect("table");
+            two(&world);
             let pr = format!("{}#11", n.app);
             let sets = vec![format!("prs={pr}"), format!("heads={HEAD}")];
-            for role in ["fixer", "implementer"] {
-                let text = brief(&world, role, &sets).expect(role);
-                assert!(text.contains(&pr), "{kind:?} {role}: {text}");
-                assert!(!text.contains(HEAD), "{kind:?} {role}: {text}");
-                assert!(!text.contains("{{"), "{kind:?} {role}: {text}");
-            }
+            assert_eq!(
+                brief(&world, "implementer", &sets),
+                Err("no implementer under protocol 2: the owner writes the step's code".to_owned()),
+                "{kind:?}"
+            );
+            let text = brief(&world, "fixer", &sets).expect("fixer");
+            assert!(text.contains(&pr), "{kind:?} fixer: {text}");
+            assert!(!text.contains(HEAD), "{kind:?} fixer: {text}");
+            assert!(!text.contains("{{"), "{kind:?} fixer: {text}");
             let mut checker = sets.clone();
             checker.push("findings_file=findings-1.md".to_owned());
             checker.push("before=fedcba".to_owned());
@@ -71,12 +116,7 @@ mod set_builtins_tests {
                     "{kind:?} {role}: {text}"
                 );
             }
-            for (role, base) in [
-                ("fixer", &sets),
-                ("implementer", &sets),
-                ("reviewer", &sets),
-                ("checker", &checker),
-            ] {
+            for (role, base) in [("fixer", &sets), ("reviewer", &sets), ("checker", &checker)] {
                 let mut values = base.clone();
                 values.push("bogus=1".to_owned());
                 let refused = brief(&world, role, &values).expect_err(role);

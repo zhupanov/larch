@@ -738,12 +738,12 @@ mod grants_tests {
     /// refused.
     #[test]
     fn protocol_one_has_no_standing_grant() {
+        // A loop pinned to protocol 1, as the activation's release left one.
         let looped = Loop::new(ForgeKind::GitHub);
-        looped
-            .start_limited(&looped.scratch(), Some("1"), &[], None, None)
-            .expect("protocol-1 start");
         let dir = loop_dir(&looped.scratch(), looped.epic);
-        assert_eq!(file(&dir.join("protocol")), "1\n");
+        std::fs::create_dir_all(&dir).expect("loop");
+        std::fs::write(dir.join("protocol"), "1\n").expect("pin");
+        std::fs::write(dir.join("epic"), format!("{}\n", looped.epic)).expect("epic");
         for result in [
             give(&dir, "a/app", "lift app", &Pace::fake(0)),
             end_all(&dir, "hold", &Pace::fake(0)),

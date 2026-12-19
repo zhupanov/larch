@@ -8,7 +8,7 @@ use super::{
     harness::{Harness, plugin_root},
     migrated::{finished, live},
     plan_to_done::plan_to_done,
-    protocol_one::protocol_one,
+    protocol_one::drains,
     review_calls::review_calls,
     scenario_a::scenario_a,
     scenario_b::scenario_b,
@@ -39,7 +39,6 @@ const SCENARIOS: &[Scenario] = &[
     ("review calls", review_calls),
     ("plan to done", plan_to_done),
     ("a. plan to done", scenario_a),
-    ("a. under protocol 1", protocol_one),
     ("b. review paths", scenario_b),
     ("c. a conflict round", scenario_c),
     ("d. a lift by each authorization", scenario_d),
@@ -52,6 +51,7 @@ const SCENARIOS: &[Scenario] = &[
     ("7. the finished v58 epic", finished),
     ("7. the live v58 epic", live),
     ("8. across the switch", across_the_switch),
+    ("9. a version-58 session drains", drains),
 ];
 
 /// The verbs the v2 briefs name that no scenario calls yet, each owed by a

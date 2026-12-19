@@ -1,4 +1,4 @@
-//! CI on one commit (section 9.1): every check run and commit status on a
+//! CI on one commit (section 6, Wait for CI on one commit): every check run and commit status on a
 //! SHA, classified as green, red, manual, or none.
 //!
 //! Infrastructure failures are retried up to twice per job, and only when

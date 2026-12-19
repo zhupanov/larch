@@ -285,7 +285,10 @@ mod checks_tests {
         let dir = v1.run.step_dir("s1").expect("step");
         assert_eq!(
             checked(&dir, "findings-2-cursor.md", 2, 0, None),
-            Err("findings takes 2 counts and answers 3".to_owned())
+            Err(
+                "findings takes 2 counts; answers, compiled and checked take their own flags"
+                    .to_owned()
+            )
         );
         let v58 = steps::check_worker(&CheckWorkerArgs {
             file: Some(dir.join("findings-1-codex.md")),

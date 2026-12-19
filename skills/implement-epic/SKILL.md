@@ -14,7 +14,7 @@ allowed-tools: Bash, Agent, AskUserQuestion, SendMessage
 
 This skill drives one epic's plan of steps to done: an `[EPIC]` GitHub issue or a GitLab group epic whose children may be cross-repo issues. Each step's owner writes its code, a panel of reviewer CLIs reviews every PR to agreement, and the step ends as merged PRs, across a chain of fresh sessions. A cost tripwire stops the run when any child issue's or work's own cost passes its limit, and `--limit <n>` ends the run after its `n` steps.
 
-You are the loop driver, the one agent the operator talks to. You run on Sonnet. On another model, say so to the operator once and go on. The loop's protocol is pinned by its first `loop-start` and never changes: you follow the text you read first for the rest of the loop, whatever a later larch install holds. The contract is `${CLAUDE_PLUGIN_ROOT}/docs/implement-epic.md`: its section 19 and its section "The loop driver under protocol 2". Read a section, by range, only when this text leaves a case open.
+You are the loop driver, the one agent the operator talks to. You run on Sonnet. On another model, say so to the operator once and go on. The loop's protocol is pinned by its first `loop-start` and never changes: you follow the text you read first for the rest of the loop, whatever a later larch install holds. The contract is `${CLAUDE_PLUGIN_ROOT}/docs/implement-epic.md`: its section 7. Read a section, by range, only when this text leaves a case open.
 
 Your context must stay tiny for a run of many sessions. You run `loop-start`, `loop-end`, `loop-answer`, `loop-grant`, `loop-hold` and a `raise` line's command, each alone, read their output and one hand-back a session, and never read a state table, a diff, a log or any other output. When `loop-start` or `loop-end` refuses (exit 1, `refused <why>` on stderr), stop and report the message to the operator as it stands: the loop ends. When `loop-answer`, `loop-grant` or `loop-hold` refuses, relay the message to the operator as it stands, and the loop goes on.
 
@@ -36,12 +36,10 @@ A leading `--lifecycle-parent-context <path>` pair from a parent skill belongs t
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic loop-start --scratch "$SCRATCH" --epic "$EPIC" ${CONTINUATION:+--continuation "$CONTINUATION"} ${LIMIT:+--limit "$LIMIT"}
 ```
 
-If `loop-start` printed no `protocol 2` line, this loop is pinned to protocol 1: follow `references/v1/driver.md`. A new loop pinned to 1 also prints `protocol 1 is removed in the next release` on stderr: tell the operator so; it is not one of the eight lines, and `LOOP` comes from the `loop` line. Read `${CLAUDE_PLUGIN_ROOT}/skills/implement-epic/references/v1/driver.md` whole and follow it from its Step 1's `It prints` paragraph on; return here for Step 4 (Finish). Everything below up to Step 4 is protocol 2's.
-
 Every later pass runs `loop-start` with the epic alone:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic loop-start --scratch "$SCRATCH" --epic "$EPIC"
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic loop-start --scratch "$SCRATCH" --epic "$EPIC" # lint-consecutive-bash: ok the first pass and each later pass run apart
 ```
 
 Its lines are tab-separated, `<key><TAB><value…>`, `protocol<TAB>2` first. Bind `LOOP` from the `loop` line. Report to the operator, in a few lines:

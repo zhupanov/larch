@@ -107,7 +107,6 @@ mod real_paths_tests {
                     root: &root,
                     workdir: &scratch,
                     limit: None,
-                    warn: &|_| {},
                 },
                 None,
                 &|| Ok(transcript.clone()),
@@ -148,6 +147,7 @@ mod real_paths_tests {
             assert_eq!(run.dir, world.run.dir);
             assert_eq!(run.step_dir("s1").expect("step"), earlier);
 
+            world.run.write("protocol", "2\n").expect("protocol");
             let template = world.scratch().join("owner.md");
             fs::write(&template, "run={{run}}\nstep_dir={{step_dir}}\n").expect("template");
             let printed = lines(steps::brief_at(
@@ -165,7 +165,7 @@ mod real_paths_tests {
                     size: None,
                     reviewer: None,
                 },
-                None,
+                Some("/tmp/x/larch/58.1.0"),
             ));
             let brief = printed
                 .iter()

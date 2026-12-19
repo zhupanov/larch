@@ -34,7 +34,8 @@ mod limited_run_tests {
 
     // ---- loop-start ------------------------------------------------------
 
-    /// Acceptance 1: malformed counts, and `--limit` under protocol 1.
+    /// Acceptance 1: malformed counts, and `--limit` with protocol 1 asked
+    /// for, which is refused as removed (#9212).
     #[test]
     fn a_limit_that_is_no_count_or_under_protocol_one_is_refused() {
         for kind in KINDS {
@@ -47,9 +48,12 @@ mod limited_run_tests {
                     ))
                 );
             }
-            assert_eq!(
-                looped.start_limited(&looped.scratch(), Some("1"), &[], None, Some("2")),
-                Err("--limit needs protocol 2".to_owned())
+            let refused = looped
+                .start_limited(&looped.scratch(), Some("1"), &[], None, Some("2"))
+                .expect_err("protocol 1");
+            assert!(
+                refused.starts_with("protocol 1 was removed in larch "),
+                "{refused}"
             );
             assert!(!looped.dir().exists(), "nothing was written");
         }

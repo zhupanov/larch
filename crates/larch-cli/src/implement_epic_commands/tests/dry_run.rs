@@ -696,8 +696,10 @@ mod dry_run_tests {
 
     #[test]
     fn a_new_owner_needs_no_reason_and_a_successor_does() {
+        const ROOT: &str = "/tmp/x/larch/58.1.0";
         let fixture = Fixture::setup(ForgeKind::GitHub);
         let run = &fixture.world.run;
+        run.write("protocol", "2\n").expect("protocol");
         let draft = run.dir.join("draft.tsv");
         std::fs::write(&draft, fixture.draft()).expect("draft");
         lines(steps::draft(&DraftArgs {
@@ -711,9 +713,10 @@ mod dry_run_tests {
             "{{description}}: {{start_line}} {{prs}} round {{round}} next {{next}}\n",
         )
         .expect("template");
-        let first = lines(steps::brief(&brief_args(
-            &fixture, "owner", &template, None,
-        )));
+        let first = lines(steps::brief_at(
+            &brief_args(&fixture, "owner", &template, None),
+            Some(ROOT),
+        ));
         assert_eq!(first[1], "description s1 own");
         let path = first[0].strip_prefix("brief ").expect("path");
         let text = std::fs::read_to_string(path).expect("brief");
@@ -724,44 +727,92 @@ mod dry_run_tests {
         assert_eq!(run.lists().running, ["s1"], "an owner holds a slot");
         fixture.op("start", "s1");
         assert!(
-            steps::brief(&brief_args(&fixture, "owner", &template, None)).is_err(),
+            steps::brief_at(&brief_args(&fixture, "owner", &template, None), Some(ROOT)).is_err(),
             "a successor needs why"
         );
-        let second = lines(steps::brief(&brief_args(
-            &fixture,
-            "owner",
-            &template,
-            Some("stale"),
-        )));
+        let second = lines(steps::brief_at(
+            &brief_args(&fixture, "owner", &template, Some("stale")),
+            Some(ROOT),
+        ));
         assert_eq!(second[1], "description s1 own 2");
-        let worker = lines(steps::brief(&brief_args(
-            &fixture, "checker", &template, None,
-        )));
+        // Protocol 2's check needs its round reserved first.
+        let dir = run.step_dir("s1").expect("step dir");
+        std::fs::write(dir.join("round-3"), "").expect("round");
+        let mut check = brief_args(&fixture, "checker", &template, None);
+        check.reviewer = Some("codex".to_owned());
+        let worker = lines(steps::brief_at(&check, Some(ROOT)));
         let text = std::fs::read_to_string(worker[0].strip_prefix("brief ").expect("path"))
             .expect("brief");
         assert!(
-            text.contains("round 2 next 1"),
-            "a worker's round comes from --number: {text}"
+            text.contains("round 2 next 3"),
+            "a worker's round comes from --number, its next from the reservation: {text}"
         );
         let context = run.dir.join("context.md");
         std::fs::write(&context, "please rebase onto main").expect("context");
         let mut refused = brief_args(&fixture, "owner", &template, Some("other"));
         refused.context_file = Some(context);
         assert!(
-            steps::brief(&refused).is_err(),
+            steps::brief_at(&refused, Some(ROOT)).is_err(),
             "a rewrite request is refused"
         );
     }
 
     #[test]
-    fn protocol_two_briefs_carry_the_plugin_root_and_protocol_one_the_variable() {
+    fn protocol_two_briefs_carry_the_plugin_root() {
         const ROOT: &str = "/tmp/x/larch/58.1.0";
-        for protocol in [1, 2] {
+        let fixture = Fixture::setup(ForgeKind::GitHub);
+        let run = &fixture.world.run;
+        run.write("protocol", "2\n").expect("protocol");
+        let draft = run.dir.join("draft.tsv");
+        std::fs::write(&draft, fixture.draft()).expect("draft");
+        lines(steps::draft(&DraftArgs {
+            run: run.dir.clone(),
+            file: draft,
+            no_skill_steps: false,
+        }));
+        let template = run.dir.join("owner.md");
+        std::fs::write(
+            &template,
+            "Run `\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" implement-epic log`.\n{{land_line}}\n",
+        )
+        .expect("template");
+        let mut args = brief_args(&fixture, "owner", &template, None);
+        args.values.clear();
+        for bad in ["/tmp/x\"y", "/tmp/$x"] {
+            let refused = steps::brief_at(&args, Some(bad)).expect_err("refused");
+            assert!(refused.contains(bad), "{refused}");
+        }
+        assert!(steps::brief_at(&args, None).is_err(), "no root");
+        let printed = lines(steps::brief_at(&args, Some(ROOT)));
+        let text = std::fs::read_to_string(printed[0].strip_prefix("brief ").expect("path"))
+            .expect("brief");
+        let land = format!(
+            "You land this step: `\"{ROOT}/scripts/larch.sh\" implement-epic land --run {} --step s1 --prs <PRs> --heads <heads>`, the step's PRs in order and each one's agreed head, 40 hex digits.",
+            run.dir.display()
+        );
+        assert_eq!(
+            text,
+            format!("Run `\"{ROOT}/scripts/larch.sh\" implement-epic log`.\n{land}\n")
+        );
+        assert_eq!(
+            larch_core::implement_epic::brief::lint_filled(&text),
+            Vec::<String>::new()
+        );
+    }
+
+    /// Protocol 2's owner lands in any state, naming its PRs and heads
+    /// (#9207); protocol 1's driver landing went with it (#9212).
+    #[test]
+    fn protocol_two_owners_land_in_any_state() {
+        for state in [
+            StepState::Todo,
+            StepState::Doing,
+            StepState::Review,
+            StepState::Agreed,
+        ] {
             let fixture = Fixture::setup(ForgeKind::GitHub);
             let run = &fixture.world.run;
-            if protocol == 2 {
-                run.write("protocol", "2\n").expect("protocol");
-            }
+            run.write("protocol", "2\n").expect("protocol");
             let draft = run.dir.join("draft.tsv");
             std::fs::write(&draft, fixture.draft()).expect("draft");
             lines(steps::draft(&DraftArgs {
@@ -769,102 +820,22 @@ mod dry_run_tests {
                 file: draft,
                 no_skill_steps: false,
             }));
+            let mut table = run.table().expect("table");
+            table.get_mut("s1").expect("s1").state = state;
+            run.save_table(&table).expect("save");
             let template = run.dir.join("owner.md");
-            std::fs::write(
-                &template,
-                "Run `\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" implement-epic log`.\n{{land_line}}\n",
-            )
-            .expect("template");
-            let mut args = brief_args(&fixture, "owner", &template, None);
+            std::fs::write(&template, "{{land_line}}\n").expect("template");
+            let why = (state != StepState::Todo).then_some("other");
+            let mut args = brief_args(&fixture, "owner", &template, why);
             args.values.clear();
-            let root = if protocol == 2 {
-                for bad in ["/tmp/x\"y", "/tmp/$x"] {
-                    let refused = steps::brief_at(&args, Some(bad)).expect_err("refused");
-                    assert!(refused.contains(bad), "{refused}");
-                }
-                assert!(steps::brief_at(&args, None).is_err(), "no root");
-                ROOT
-            } else {
-                "${CLAUDE_PLUGIN_ROOT}"
-            };
-            let printed = lines(steps::brief_at(&args, Some(ROOT)));
+            let printed = lines(steps::brief_at(&args, Some("/tmp/x/larch/58.1.0")));
             let text = std::fs::read_to_string(printed[0].strip_prefix("brief ").expect("path"))
                 .expect("brief");
-            // Under protocol 1 the driver lands a step not yet agreed (#9316).
-            let land = if protocol == 2 {
-                format!(
-                    "You land this step: `\"{root}/scripts/larch.sh\" implement-epic land --run {} --step s1 --prs <PRs> --heads <heads>`, the step's PRs in order and each one's agreed head, 40 hex digits.",
-                    run.dir.display()
-                )
-            } else {
-                "The driver lands this step (it is not agreed yet): hand back `agreed`.".to_owned()
-            };
-            assert_eq!(
-                text,
-                format!("Run `\"{root}/scripts/larch.sh\" implement-epic log`.\n{land}\n"),
-                "protocol {protocol}"
+            assert!(
+                text.starts_with("You land this step: `")
+                    && text.contains("implement-epic land --run "),
+                "{state:?}: {text}"
             );
-            assert_eq!(
-                larch_core::implement_epic::brief::lint_filled(&text).is_empty(),
-                protocol == 2
-            );
-        }
-    }
-
-    /// #9316: under protocol 1, `land` refuses a step that is not `agreed`
-    /// and only the session records an owner's `agreed`, so the owner of a
-    /// `todo`, `doing` or `review` step is told the driver lands it; an
-    /// `agreed` step's owner (a successor after a red or a conflict) lands
-    /// it. Protocol 2's owner lands in any state, naming its PRs and heads
-    /// (#9207).
-    #[test]
-    fn protocol_one_owners_land_only_an_agreed_step() {
-        for protocol in [1u8, 2] {
-            for state in [
-                StepState::Todo,
-                StepState::Doing,
-                StepState::Review,
-                StepState::Agreed,
-            ] {
-                let fixture = Fixture::setup(ForgeKind::GitHub);
-                let run = &fixture.world.run;
-                if protocol == 2 {
-                    run.write("protocol", "2\n").expect("protocol");
-                }
-                let draft = run.dir.join("draft.tsv");
-                std::fs::write(&draft, fixture.draft()).expect("draft");
-                lines(steps::draft(&DraftArgs {
-                    run: run.dir.clone(),
-                    file: draft,
-                    no_skill_steps: false,
-                }));
-                let mut table = run.table().expect("table");
-                table.get_mut("s1").expect("s1").state = state;
-                run.save_table(&table).expect("save");
-                let template = run.dir.join("owner.md");
-                std::fs::write(&template, "{{land_line}}\n").expect("template");
-                let why = (state != StepState::Todo).then_some("other");
-                let mut args = brief_args(&fixture, "owner", &template, why);
-                args.values.clear();
-                let printed = lines(steps::brief_at(&args, Some("/tmp/x/larch/58.1.0")));
-                let text =
-                    std::fs::read_to_string(printed[0].strip_prefix("brief ").expect("path"))
-                        .expect("brief");
-                let owner_lands = protocol == 2 || state == StepState::Agreed;
-                if owner_lands {
-                    assert!(
-                        text.starts_with("You land this step: `")
-                            && text.contains("implement-epic land --run "),
-                        "protocol {protocol} {state:?}: {text}"
-                    );
-                } else {
-                    assert_eq!(
-                        text,
-                        "The driver lands this step (it is not agreed yet): hand back `agreed`.\n",
-                        "protocol {protocol} {state:?}"
-                    );
-                }
-            }
         }
     }
 

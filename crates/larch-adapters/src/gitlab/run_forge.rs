@@ -58,7 +58,7 @@ use larch_core::{
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::OnceLock, time::Duration};
 
-/// The operator invoked `/implement-epic` (section 1).
+/// The operator invoked `/implement-epic`, which approves the epic's plan.
 const AUTHORIZATION: LiveMutationRequest<'static> = LiveMutationRequest {
     context_file: None,
     operator_mode: true,

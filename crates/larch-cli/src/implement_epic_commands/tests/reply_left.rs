@@ -25,7 +25,7 @@ mod reply_left_tests {
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
-    const COMMIT: &str = "c0ffee1";
+    const COMMIT: &str = "c0ffee1c0ffee1c0ffee1c0ffee1c0ffee1c0ffe";
     const SENTENCE: &str = "I ran out of room before writing the hand-back.";
 
     fn issue(kind: ForgeKind, number: u32) -> String {

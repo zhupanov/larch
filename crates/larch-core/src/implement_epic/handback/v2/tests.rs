@@ -13,6 +13,7 @@ mod handback_v2_tests {
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
     const OTHER_HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
     const THIRD_HEAD: &str = "fedcba9876543210fedcba9876543210fedcba98";
+    const MERGED: &str = "c0ffee1c0ffee1c0ffee1c0ffee1c0ffee1c0ffe";
 
     /// A full protocol-2 hand-back of `verdict`, with `extra` replacing a key
     /// or, for a key not in the form, added as one more line.
@@ -493,7 +494,7 @@ mod handback_v2_tests {
         }
         assert!(parse_owner_v2(&handback("agreed", &[("settled", "-")]), "7b").is_ok());
         assert_eq!(
-            refused(&handback("merged", &[("risk", "-"), ("merged", "1234567")])),
+            refused(&handback("merged", &[("risk", "-"), ("merged", MERGED)])),
             "merged needs a level of risk: want risk: <easy|moderate|hard|risky> <reason>"
         );
         assert!(
@@ -506,7 +507,7 @@ mod handback_v2_tests {
                 &[
                     ("mr", "o/r#10,o/r#11"),
                     ("head", &format!("{HEAD},{HEAD}")),
-                    ("merged", "1234567")
+                    ("merged", MERGED)
                 ]
             )),
             "merged needs one merge commit per PR, none -"
