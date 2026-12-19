@@ -36,7 +36,7 @@ Rules:
 - **The model is named on every Agent call**, so no agent inherits its starter's model.
 - **Nesting stops at level 4, and level 4 has no Agent tool** (a measured Claude Code harness limit). So no level-4 brief may tell its agent to start an agent. A lint test enforces this (see [Waiting rows and questions](#waiting-rows-and-questions)).
 - **Briefs are passed by file.** A helper fills the brief template into a file, and the Agent call's whole prompt is one line pointing at it. A brief inlined in the call costs its starter the whole text on every later turn.
-- **One writer of state.** Only the session agent writes the state tables. Owners, landings and background jobs write no table; they print outputs that the driver records in one foreground call.
+- **One writer of state.** Only the session agent writes the state tables. Owners, landings and background jobs write no table; they print outputs that the session agent records in one foreground call.
 - **The owner writes its code.** A step owner writes the step's code and its fixes itself; the reviewers are command-line calls of the panel, never agents, and a fixer past the limit is the only agent below an owner.
 
 ### The step owner
@@ -136,7 +136,7 @@ A step owner's context is read against two limits.
 ### Context limits
 
 - A step owner reads its context against two limits, `FIXER_CONTEXT` and `HANDBACK_CONTEXT`, as [Context tiers and the next phase](#context-tiers-and-the-next-phase) says; every other agent hands back `more` at `CONTEXT` (150k) or over.
-- Each checkpoint measures the driver's context. At `DRIVER_CONTEXT` (200k) or over, it writes `draining`:
+- Each checkpoint measures the session agent's context. At `DRIVER_CONTEXT` (200k) or over, it writes `draining`:
   - the scheduler then starts nothing;
   - agents under way hand back and their steps land;
   - at `drain 0` with no `land` line, the session ends with `next`, and the loop starts a fresh session.
@@ -348,7 +348,7 @@ As soon as a step merges, every clone and every build artifact made while implem
 - An Agent-tool agent's Bash calls each start in the session's directory, the operator's own checkout, so a call without `cd <clone> &&` builds, tests, lints, or opens a PR from that checkout. Each worker brief says that every call that builds, tests, lints, runs git or gh, or runs the repo's scripts starts with `cd {{clone}} &&` and that build output stays in the clone (`CARGO_TARGET_DIR` unset or `{{clone}}/target`). `clean` never touches the operator's checkout.
 - `clean --run <run> --step <step> [--prs <PRs>]` deletes each entry of `steps/<step>/clones/` in this session's run directory and in every earlier session's run directory of the same epic beside it (the run's scratch roots). It prints `removed <path> <bytes>` for each entry and `freed <step> <bytes>` last. It follows no symlink: a symlink entry is removed as a link, and a `steps`, step, or `clones` directory that is a symlink or no directory is reported as `kept <path> not a directory of the run` and left alone. It refuses a step that is not `merged` or `done` unless every PR of the step reads merged on the forge, which covers an owner that lands its own step before its hand-back is recorded. The step's PRs are the state's, or `--prs`'s while the state lists none, as for a new step's owner.
 - A clone that a running process works in (its working directory is inside the clone, read from `/proc` or `lsof`) is kept and reported as `busy <path> process`; when the processes cannot be read, every clone is `busy <path> unknown`. Each `checkpoint` retries the cleanup for every `merged` or `done` step and prints its lines when it found something.
-- The driver runs `clean` right after a `record` or `land-record` that leaves a step `merged` or `done` (a `merged` or `already-done` hand-back, a `merged` landing). An owner that lands its own step runs it after the landing merges, before it hands back.
+- The session agent runs `clean` right after a `record` or `land-record` that leaves a step `merged` or `done` (a `merged` or `already-done` hand-back, a `merged` landing). An owner that lands its own step runs it after the landing merges, before it hands back.
 
 ### Protocols
 
@@ -670,7 +670,7 @@ Drafting and adding steps follow these rules.
 At session 1 the epic has no state block.
 
 1. List the epic's children marked as chores ([Chore steps](#chore-steps)).
-2. The driver drafts the state table from the epic's plan: kind, `blocked_by`, `merge_after`, and the state and PR of any step the epic says is under way.
+2. The session agent drafts the state table from the epic's plan: kind, `blocked_by`, `merge_after`, and the state and PR of any step the epic says is under way.
 3. **One step is one repo's PRs.** An issue whose Done-when spans repos gets one step per repo, all on that issue at first. Once the draft passes, each part outside the issue's own repo is filed as a new sub-issue of the epic in its repo, with its part of the Done-when moved into it, and given to its step. This happens before the first checkpoint.
 4. Validate the draft:
    - **Fault**: a blocker that is no step, a cycle, a non-chore step on a chore-marked issue, a chore step on an unmarked issue, a skill step in a run marked as having none, or an epic that already has a state block.
@@ -805,12 +805,12 @@ The verdict is the first of the table of [The scheduler](#the-scheduler) that ho
 - `add <kind> <ref> <holds> <why>`: adding a ref that is already listed keeps the existing row. A question gets the next `q<n>`: one more than any this run directory gave or the list holds. The add is logged in the timeline: a question as `ask`, under its first held step or `-`; a decision, and a person step that holds others, as `escalate held for <ref>: <why>` under each held step.
 - `check` asks the forge about each non-question row:
   - an approval PR merged or closed, a decision issue closed, or a person step's issue closed: the row is settled;
-  - an agreed step's PR the forge would now merge: settled as `approved`, and the driver lands it.
+  - an agreed step's PR the forge would now merge: settled as `approved`, and the session agent lands it.
 
   A skill step's PRs stay listed until they are merged or closed. It then prints what still waits.
 - `settle <ref>`: a question's settling is logged as `answer` where it was asked.
 - A run's `waiting.tsv`, or the `questions` an add counts on or the `parked` a check or settle adds to, that is there but can't be read refuses the add, check or settle, named, before any write.
-- **A question is a row, never a dialog.** A dialog stops the driver while agents keep handing back into a context that has lapsed. In two measured sessions, dialogs held drivers for 11 h and 1.3 h, and forced 280k to 430k tokens of cache rewrites. No answer changed a step that was under way. The run goes on with everything the question doesn't hold.
+- **A question is a row, never a dialog.** A dialog stops the session agent while agents keep handing back into a context that has lapsed. In two measured sessions, dialogs held drivers for 11 h and 1.3 h, and forced 280k to 430k tokens of cache rewrites. No answer changed a step that was under way. The run goes on with everything the question doesn't hold.
 - **The run stops for three things alone**: the tripwire, a denied right (a push, a merge, an API), and `blocked`. For anything else it acts, records what it did, and goes on.
 
 **Invariants a lint test must enforce**:
@@ -824,7 +824,7 @@ The verdict is the first of the table of [The scheduler](#the-scheduler) that ho
 
 This is the largest cost lever after "never resume".
 
-- **No agent below the loop driver ends its turn to wait** (the one exception is the skill-step agent, [Skill step rules](#skill-step-rules)). In Claude Code, a subagent's background shell commands are killed when it ends a turn. The loop driver, where Claude Code routes it, also gets a "waiting on background work" notice, which costs it a turn and about 1k tokens of permanent context. In one session, 22 owners sent about 60 such notices and drained the driver with three steps unstarted.
+- **No agent below the loop driver ends its turn to wait** (the one exception is the skill-step agent, [Skill step rules](#skill-step-rules)). In Claude Code, a subagent's background shell commands are killed when it ends a turn. The loop driver, where Claude Code routes it, also gets a "waiting on background work" notice, which costs it a turn and about 1k tokens of permanent context. In one session, 22 owners sent about 60 such notices and drained the session agent with three steps unstarted.
 - **Foreground waits** (the source's `await`; larch's `bgjob start` + `bgjob wait` is the natural analog):
   - `run <file> <cmd…>` writes `<file>.pid`, the output to `<file>` and the status to `<file>.exit`. It refuses if any of those already exists, and leaves `<file>.refused`.
   - `wait <file>` blocks for at most 150 s, polling every 5 s. While the command runs it prints `await: running` and touches `<file>`, which counts as progress. Once the command ends it prints the output whole, then `await: exit <status>`, read once.
@@ -876,7 +876,7 @@ delete-branch <owner>/<repo> <branch>
 close-issue <owner>/<repo>#<n> <note>
 ```
 
-The driver runs it itself, with no agent and no review.
+The session agent runs it itself, with no agent and no review.
 
 - **Guards run first, all of them.** Any refusal means nothing is done:
   - the PR is not open, on another branch, or not in the draft state the line says;
@@ -939,7 +939,7 @@ stopped: <items | none>
 issues: <issues | none>
 ```
 
-If it is ended early, it hands back `finished: no` and `waiting for: …`, and the driver starts one finish agent (`<step> skill 2`) from the run directory.
+If it is ended early, it hands back `finished: no` and `waiting for: …`, and the session agent starts one finish agent (`<step> skill 2`) from the run directory.
 
 Recording the step:
 
@@ -1091,7 +1091,7 @@ In a `rows:` note each path is percent-encoded (`%` as `%25`, space `%20`, tab `
 
 Run a checkpoint after every hand-back, every merge, every change of the waiting list, and before the session ends. In order:
 
-1. Price the session, check the tripwire, measure the driver's context and set `draining` if over.
+1. Price the session, check the tripwire, measure the session agent's context and set `draining` if over.
 2. Re-read the epic body and rewrite its three blocks, then this session's three comments ([Blocks in the epic body and comments](#blocks-in-the-epic-body-and-comments)). The costs comment gets this session's row, plus a driver line (time of last request, requests, context, dollars, steps finished), at most one line per 10 minutes plus the last one.
 3. Comment on the epic if the plan changed.
 4. Sync the child issues ([Child issue sync](#child-issue-sync)).
@@ -1274,7 +1274,7 @@ Prices are read from `skills/implement-epic/prices.tsv`, as [Prices](#prices) sa
 **Tripwire**: it trips when one child issue's or one work's own cost passes the limit, or the skills average does (`TRIPWIRE`, default $20), as the rules below say. Its `finished` and `started` lines are the session's averages, printed for the operator:
 
 1. `finished`: the cost of the agents of the steps on the session's `finished` list ([Transitions (one operation, which also updates the child issue)](#transitions-one-operation-which-also-updates-the-child-issue)), over the number of those steps, once there are at least 3;
-2. `started`: everything the session spent except skill steps, the driver included, over the steps it started (counted as at least 3);
+2. `started`: everything the session spent except skill steps, the session agent included, over the steps it started (counted as at least 3);
 3. `skills`: skill-step cost over the targets they serve (counted as at least 3).
 
 When it trips (exit 3, or exit 4 when the session can't be priced):
@@ -1726,7 +1726,7 @@ There is one landing per repo at a time, **across every run on the machine**, no
 
 #### The landing's course
 
-The driver runs it in the background; a landing owner runs it under its foreground wait. It takes the PRs and heads as arguments, writes **no** table, and logs `wait` and `merged` lines to the step's log.
+The session agent runs it in the background; a landing owner runs it under its foreground wait. It takes the PRs and heads as arguments, writes **no** table, and logs `wait` and `merged` lines to the step's log.
 
 1. Check `merge_after`. If unmet, end `blocked merge_after <steps>`.
 2. Acquire the repo lock, logging a note every 5 minutes while waiting. Once holding it, re-read the step. If its state, PRs or heads changed (a review took it back), end `blocked`.
@@ -1743,7 +1743,7 @@ The driver runs it in the background; a landing owner runs it under its foregrou
    - **A new head lands without a new review only if it makes the same change as the reviewed head.** "Same change" means that for each file, the multiset of added and removed lines against the target is identical, ignoring positions. Otherwise end `conflict`.
    - **A head the landing didn't expect** (a previous landing died after an update) is adopted if it makes the same change. Otherwise `conflict`, since someone pushed. If the comparison is impossible, `blocked`.
    - **Keep commits** (note `never rebased` or `commits kept`): always merge the base in, never rebase. Merge with a merge commit only. End `blocked` if the repo doesn't allow merge commits.
-   - **Tries used up**: end `blocked tries <n>` with the last attempt's line. The driver starts it again later.
+   - **Tries used up**: end `blocked tries <n>` with the last attempt's line. The session agent starts it again later.
 4. Output: on red, the failure lines; one `head <PR> <last head> <merge commit|->` line per PR; then a last line:
 
    ```text
@@ -1764,7 +1764,7 @@ The driver runs it in the background; a landing owner runs it under its foregrou
 - `conflict` / `red`: count the red, then take the step back to `review` and start a new owner (`why=conflict|red`) at round `round`. A reformat step first falls back to an issue step ([Reformat steps](#reformat-steps)).
 - `blocked`: act on the reason.
 
-A check the step's note asks for before or after the merge runs around the landing, in the driver.
+A check the step's note asks for before or after the merge runs around the landing, in the session agent.
 
 #### After a merge
 
