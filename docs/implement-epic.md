@@ -64,24 +64,29 @@ The session agent's brief is `references/v2/session.md`, which `loop-start` fill
 
 ### A session's course
 
-1. **Start**: create the run directory `<scratch>/implement-epic/<epic>-<UTC>/`, read the epic, and load the state block if one exists. It refuses a closed epic. It records the description `session <n>`.
-2. **Plan** ([Drafting the state table](#drafting-the-state-table)), or with a state: check the waiting list ([Waiting rows and questions](#waiting-rows-and-questions)) and run the scheduler. Then read the continuation: the given file, or the epic's block. Do its `First` and `Instructions` before the first scheduler pass. **The state block governs.** A continuation line that contradicts it is an anomaly, and the state wins. Apply any operator answers: write each into the epic and settle its row.
+The session brief, `references/v2/session.md`, gives each step in full; in outline:
+
+1. **Start**: `start-run` makes the run directory, reads the epic and loads its state block if it has one. It refuses a closed epic.
+2. **Plan or resume** ([Drafting the state table](#drafting-the-state-table)), or with a state: `waiting-check`, then the scheduler. Either way, `continuation-read`, whose `First` and `Instructions` are done before the first scheduler pass. A hand-back the epic never recorded (`ahead <step> …`) is recorded first.
 3. **Watch** while agents work ([Waiting without turns](#waiting-without-turns)).
 4. **Act on every scheduler line** in order ([The scheduler's lines (`next`)](#the-schedulers-lines-next)).
-5. **One step**: start it, write the owner's brief, set its deadline, make the Agent call, then record the hand-back and checkpoint. Act on `next`:
-   - `merged`: run the post-merge checks;
-   - `agreed`: land it;
-   - `more`: start a successor;
-   - `already-done`: nothing more;
-   - `escalate question`: an issue for the issue's owner, put on the waiting list as a `decision` row holding the step;
-   - `escalate infra`: a question row;
-   - `escalate stuck`: a successor with the reason in its context;
-   - `found`: a `bug` step, or a `work` step for a finding left for later.
-6. **Landing** for what no owner landed: steps with a `merge_after`, a check around the merge, an approval, a `blocked` landing, an older run's agreed steps, and reformats.
+5. **One step**: `brief` writes the owner's brief, `step start` and one Agent call start it, and `record` takes its hand-back ([The owner's hand-back](#the-owners-hand-back)). Act on `next`:
+   - `merged`: `post-merge` for each `landed <project> <commit>` line;
+   - `review-required`: it waits on its approval row;
+   - `agreed`: land it when the scheduler says;
+   - `more`: a successor;
+   - `already-done`, or `done <why>`: done;
+   - `escalate question`: a question row when it asks about the scope of the operator's order, merge order or a merge window; otherwise an issue for the issue's owner holding the step;
+   - `escalate infra`: a question row holding the step;
+   - `escalate stuck no-reviewer <why>`: the outage rule, then a successor;
+   - `escalate stuck split <file>`: [A split at a step's start](#a-split-at-a-steps-start);
+   - any other `escalate stuck`: a successor with the reason in its context;
+   - each `found <text>`: a `work` item by `found`.
+6. **Landing** for what no owner landed: steps with a `merge_after`, an approval, a `blocked` landing, an older run's agreed steps, and reformats.
 7. **Findings**: see [Findings and anomalies](#findings-and-anomalies).
-8. **Skill steps**: see [Skill step rules](#skill-step-rules).
-9. **End** with one verdict: `next`, `blocked`, `tripwire`, `denied` or `done`.
-   - **done**: read the epic's `## Exit` list. An item the state shows to hold holds: all children closed, every non-reformat PR reviewed to agreement, default-branch CI green at the last merge. An item no step covers becomes a step, and the run goes on. Otherwise, close the epic. It closes only if every step is done or dropped, every child is closed and the waiting list is empty; otherwise it lists what is open and closes nothing. An epic already closed is reported `already-closed`. Then write `summary.md`: one to three short plain paragraphs on what the epic set out to fix and what changed. A helper prepends the header:
+8. **Skill steps**: see [Skill steps](#skill-steps).
+9. **End** with one verdict: `next`, `blocked`, `tripwire`, `denied`, `limit` or `done`.
+   - **done**: read the epic's `## Exit` list first; an item no step covers becomes a step and the run goes on. Then `finish --file <run>/summary.md` closes the epic only when everything is done, with a comment:
 
      ```text
      FYI: Epic done: <url>
@@ -92,21 +97,21 @@ The session agent's brief is `references/v2/session.md`, which `loop-start` fill
      Summary: <the summary>
      ```
 
-   - **Any other verdict**: write `continue.md` with exactly the headings `#### Where the run stands`, `#### First` and `#### Instructions` (`none.` if there are none). No level 1 to 3 heading, no block markers, at most 60 lines. For blocked, tripwire and denied, say exactly what holds the run and what to do once it is settled.
-   - Once no background command runs, checkpoint (note `epic closed` at done). Hand back in at most 30 lines, also written to `<loop>/session-<n>.md`:
+   - **Any other verdict**: write `continue.md` with exactly the headings `#### Where the run stands`, `#### First` and `#### Instructions` (`none.` if there are none), at most 60 lines, and keep it with `continuation`. For `limit`, it says the run ended at its limit.
+   - Once no background command runs, `stop-jobs` stops every job an owner left, then the last checkpoint (with `--epic-closed` after `finish`). Hand back in at most 30 lines, also written to `<loop>/session-<n>.md`:
 
      ```text
      session: <n>
-     verdict: <next|done|blocked|tripwire|denied>
+     verdict: <next|done|blocked|tripwire|denied|limit>
      run: <run dir>
-     continuation: <path|none>
-     summary: <path|none>
+     continuation: <run>/continue.md, or none at done
+     summary: <run>/summary.md at done, or none
      why: <one line>
      ```
 
-     Then the report: steps by state, children by status, merged PRs with URLs, what waits with URLs, issues filed, the epic's state, anomalies, and the spend with its averages.
+     Then the report: steps by state, children by status, merged PRs with URLs, what waits with URLs, issues filed, the epic's state, anomalies, which reviewer CLI is out, and the spend with its averages.
 
-The driver reports to nobody while it works. Everything it would tell the operator goes into the epic (question rows, checkpoint notes, anomalies) and into its hand-back.
+The session agent reports to nobody while it works. Everything it would tell the operator goes into the epic (question rows, checkpoint notes, anomalies) and into its hand-back.
 
 ### Context tiers and the next phase
 
