@@ -16,7 +16,11 @@ use super::{
 };
 use crate::implement_epic_commands::{looping::loop_dir, migrating::set_test_histories};
 use larch_core::implement_epic::{blocks, forge::ForgeKind};
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
 /// The owner's hand-back the last version-58 session leaves unrecorded.
 const B102: &str = "step: b102\nverdict: escalate\nmr: -\nhead: -\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 1\nblocking: 1\nother: 0\ncapped: 0\nescalate: disputed findings-1.md 1\nfound: none\n";
@@ -52,17 +56,15 @@ fn v58_end(harness: &Harness, n: u32, run: &str, verdict: &str) -> Vec<String> {
     harness.loop_end_at(&old).expect("loop-end")
 }
 
-/// The scenario on one forge; the harness, for the coverage gate.
-pub fn across_the_switch(kind: ForgeKind) -> Harness {
-    let mut harness = Harness::new(kind);
-    harness.protocol = Some("1");
-    live_loaded(&harness, kind);
-    let (session, mut printed) = v58_session(&harness, 1);
+/// The version-58 loop's two sessions, the second after the refresh: the
+/// loop directory, left on disk.
+fn v58_loop(harness: &mut Harness) -> PathBuf {
+    let (session, mut printed) = v58_session(harness, 1);
     let old = loop_dir(&harness.scratch(), harness.epic);
     fs::remove_file(old.join("protocol")).expect("version 58 writes no pin");
     harness.warnings.borrow_mut().clear();
     printed.extend(session.checkpoint());
-    let ended = v58_end(&harness, 1, &session.run, "next");
+    let ended = v58_end(harness, 1, &session.run, "next");
     drop(session);
     assert_eq!(ended, ["start epic"]);
     printed.extend(ended);
@@ -72,7 +74,7 @@ pub fn across_the_switch(kind: ForgeKind) -> Harness {
     // `next` says, with protocol 1's `brief`, `step start` and checkpoint,
     // and leaves the owner's hand-back unrecorded.
     harness.protocol = None;
-    let (session, more) = v58_session(&harness, 2);
+    let (session, more) = v58_session(harness, 2);
     assert!(more.contains(&"start b102 issue".to_owned()), "{more:?}");
     printed.extend(more);
     session.start_owner("b102");
@@ -80,7 +82,7 @@ pub fn across_the_switch(kind: ForgeKind) -> Harness {
     fs::create_dir_all(&dir).expect("b102");
     fs::write(dir.join("handback.md"), B102).expect("hand-back");
     printed.extend(session.checkpoint());
-    let ended = v58_end(&harness, 2, &session.run, "blocked");
+    let ended = v58_end(harness, 2, &session.run, "blocked");
     drop(session);
     assert_eq!(ended[0], "stop blocked the operator's message", "{ended:?}");
     printed.extend(ended);
@@ -92,6 +94,15 @@ pub fn across_the_switch(kind: ForgeKind) -> Harness {
         harness.warnings.borrow().is_empty(),
         "no warning after the switch"
     );
+    old
+}
+
+/// The scenario on one forge; the harness, for the coverage gate.
+pub fn across_the_switch(kind: ForgeKind) -> Harness {
+    let mut harness = Harness::new(kind);
+    harness.protocol = Some("1");
+    live_loaded(&harness, kind);
+    let old = v58_loop(&mut harness);
     let body = harness.world.forge.state().issues[harness.epic]
         .body
         .clone();

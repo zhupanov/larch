@@ -30,6 +30,7 @@ mod scripted_driver_tests {
     };
     use sha2::{Digest as _, Sha256};
     use std::{
+        fmt::Write as _,
         fs,
         path::{Path, PathBuf},
     };
@@ -308,10 +309,10 @@ mod scripted_driver_tests {
     fn the_protocol_one_branch_reads_version_58s_steps() {
         let v1 = shipped("references/v1/driver.md");
         let steps = span(&v1, "## Step 1: Start", "## Verification");
-        let digest: String = Sha256::digest(steps.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let mut digest = String::new();
+        for byte in Sha256::digest(steps.as_bytes()) {
+            let _ = write!(digest, "{byte:02x}");
+        }
         assert_eq!(digest, V58_STEPS, "{steps}");
         assert!(v1.contains("stop and report a refusal of `loop-start` or `loop-end`"));
         assert!(v1.contains("Verify that `loop-start` printed all eight lines"));
