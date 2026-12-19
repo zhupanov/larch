@@ -24,11 +24,11 @@ A finding gets at most 2 rounds of discussion and 2 check rounds, and a step at 
 
 ## Why one check after agreement
 
-When the panel agrees, one more check runs on the agreed head before landing. Agreement is reached on findings and their fixes one at a time; the last fixes can interact or break something nobody looked at again. One check of the whole change at the head that lands catches that, and stopping at one keeps agreement from reopening into another review loop.
+A fix made after the panel agreed, for a red pipeline or a conflict at landing, gets exactly one check by the reviewers before it lands. That fix is code nobody on the panel has read, and it is what lands, so it cannot go in on the earlier agreement alone. One check is enough to catch a fix that broke what was agreed. A second would reopen a settled review for a change that is usually a few lines, and a fix that only replays the agreed change on a new base needs no check at all.
 
 ## Why decisions are taken alone and none escalated
 
-A finding still open past its caps goes to the panel once and is then decided by the owner, on record; no review item leaves the step as a question for the operator. The operator is not in the loop for each finding: escalating them would stall the run on a person for choices the owner, who read the code and the arguments, is best placed to make. The record keeps every such decision visible for an audit.
+A blocking finding still open past its caps goes to the panel once, and the panel's word is final. When the last fix it asks for still falls short, the owner decides that finding alone, on record. No review item leaves the step as a question for the operator. The operator is not in the loop for each finding: escalating them would stall the run on a person for choices the owner, who read the code and the arguments, is best placed to make. The record keeps every such decision visible for an audit.
 
 ## Why the fixer and successor limits
 
