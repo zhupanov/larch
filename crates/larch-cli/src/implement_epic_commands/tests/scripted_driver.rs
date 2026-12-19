@@ -239,6 +239,7 @@ mod scripted_driver_tests {
     fn the_driver_reports_step_ones_lines_and_protocol_one_reads_no_v2_file() {
         let skill = shipped("SKILL.md");
         assert!(skill.contains("If `loop-start` printed no `protocol 2` line, this loop is pinned to protocol 1: follow `references/v1/driver.md`."));
+        assert!(skill.contains("A new loop pinned to 1 also prints `protocol 1 is removed in the next release` on stderr: tell the operator so; it is not one of the eight lines, and `LOOP` comes from the `loop` line."));
         assert!(!skill.contains("references/v2/driver.md"));
         assert!(skill.contains("[<continuation file>] [--limit <n>]\""));
         assert!(skill.contains("${LIMIT:+--limit \"$LIMIT\"}"));
