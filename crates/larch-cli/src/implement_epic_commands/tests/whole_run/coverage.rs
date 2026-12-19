@@ -26,7 +26,7 @@ use std::{
     panic::{self, AssertUnwindSafe},
     sync::{LazyLock, OnceLock},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// A scenario: its name and its script on one forge.
@@ -71,9 +71,10 @@ fn named() -> BTreeSet<String> {
 }
 
 /// The longest the gate may wait for one run of every scenario on the fake
-/// GitHub forge, the scenarios run side by side, as the suite's tests run.
-/// No test of the suite waits longer than the gate or its slowest
-/// scenario's own test, so acceptance 5's five minutes hold with room.
+/// GitHub forge, the scenarios run side by side, as the suite's tests run,
+/// and the longest a scenario's own test may wait for its two runs, one on
+/// each fake forge. Every whole-run test is one of these, so acceptance
+/// 5's five minutes hold with room.
 const ONE_RUN_BUDGET: Duration = Duration::from_secs(100);
 
 /// One scenario's run on one forge: the verbs it called, or why it failed.
@@ -132,11 +133,17 @@ pub fn passes(name: &str) {
         .position(|(listed, _)| *listed == name)
         .unwrap_or_else(|| panic!("no scenario `{name}`"));
     let kinds = [ForgeKind::GitHub, ForgeKind::GitLab];
+    let started = Instant::now();
     thread::scope(|scope| {
         for kind in kinds {
             scope.spawn(move || ran(index, kind));
         }
     });
+    let took = started.elapsed();
+    assert!(
+        took < ONE_RUN_BUDGET,
+        "{name} took {took:?} on both forges, over {ONE_RUN_BUDGET:?}"
+    );
     for kind in kinds {
         if let Err(why) = ran(index, kind) {
             panic!("{name} failed on {kind:?}: {why}");
