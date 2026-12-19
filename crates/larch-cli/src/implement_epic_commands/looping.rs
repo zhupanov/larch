@@ -186,6 +186,7 @@ pub fn start(args: &LoopStartArgs) -> Verb {
             root: Path::new(&root),
             workdir: &workdir,
             limit: args.limit.as_deref(),
+            warn: &|line| eprintln!("{line}"),
         },
         args.continuation.as_deref(),
         &|| driver_transcript(args.transcript.as_deref()),
@@ -283,7 +284,13 @@ pub struct LoopPlace<'a> {
     pub workdir: &'a Path,
     /// `--limit <n>` as given: a new limited run starts here (#9161).
     pub limit: Option<&'a str>,
+    /// Where a warning line goes: stderr for the verb.
+    pub warn: &'a dyn Fn(&str),
 }
+
+/// The warning `loop-start` prints on stderr when a new loop is pinned to
+/// protocol 1, which only `LARCH_IMPLEMENT_EPIC_PROTOCOL=1` asks for (#9211).
+pub const PROTOCOL_1_WARNING: &str = "protocol 1 is removed in the next release";
 
 /// The loop directory of `epic` under `scratch`.
 #[must_use]
@@ -541,6 +548,7 @@ fn begin(
     fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     if new {
         write_atomic(&dir.join("protocol"), "1\n")?;
+        (site.warn)(PROTOCOL_1_WARNING);
     }
     write_atomic(&dir.join("epic"), &format!("{}\n", site.epic))?;
     let counts = with_forge(site.epic, async |forge, _| {

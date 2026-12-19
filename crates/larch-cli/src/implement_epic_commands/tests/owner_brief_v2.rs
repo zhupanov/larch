@@ -198,6 +198,13 @@ mod owner_brief_v2_tests {
             );
             briefs += 1;
         }
+        // #9211: the loop driver's text is `SKILL.md`, a session's.
+        let skill = fs::read_to_string(references().join("../SKILL.md")).expect("SKILL.md");
+        assert_eq!(
+            brief::check_verbs(Role::Session, &skill, &known),
+            Vec::<String>::new()
+        );
+        briefs += 1;
         assert!(briefs >= 8, "{briefs}");
         let owner = fs::read_to_string(references().join("v2/owner.md")).expect("owner");
         assert!(brief::verbs_named(&owner).len() > 20);
@@ -320,8 +327,15 @@ mod owner_brief_v2_tests {
             brief::check_arguments(&session, parse),
             Vec::<String>::new()
         );
-        // #9209: the loop driver's text runs each command as written too.
-        let driver = fs::read_to_string(references().join("v2/driver.md")).expect("driver");
+        // #9209: the loop driver's text, `SKILL.md` since #9211, runs each
+        // command as written too; the first pass's optional flags are
+        // checked as given.
+        let driver = fs::read_to_string(references().join("../SKILL.md"))
+            .expect("driver")
+            .replace(
+                "${CONTINUATION:+--continuation \"$CONTINUATION\"} ${LIMIT:+--limit \"$LIMIT\"}",
+                "--continuation \"$CONTINUATION\" --limit \"$LIMIT\"",
+            );
         assert_eq!(brief::check_arguments(&driver, parse), Vec::<String>::new());
         let short = driver.replacen(" --projects \"$PROJECTS\"", "", 1);
         assert_ne!(short, driver);

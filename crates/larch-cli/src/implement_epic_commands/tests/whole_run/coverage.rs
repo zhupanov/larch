@@ -60,10 +60,15 @@ const SCENARIOS: &[Scenario] = &[
 /// shrinks; the gate is whole once it is empty.
 const NOT_YET_CALLED: &[&str] = &[];
 
-/// The verbs the shipped v2 briefs name.
+/// The verbs the shipped v2 briefs and the loop driver's text, `SKILL.md`
+/// since the switch (#9211), name.
 fn named() -> BTreeSet<String> {
-    let dir = plugin_root().join("skills/implement-epic/references/v2");
+    let skill = plugin_root().join("skills/implement-epic");
+    let dir = skill.join("references/v2");
     let mut verbs = BTreeSet::new();
+    verbs.extend(verbs_named(
+        &fs::read_to_string(skill.join("SKILL.md")).expect("SKILL.md"),
+    ));
     for entry in fs::read_dir(&dir).expect("v2 briefs") {
         let path = entry.expect("entry").path();
         if path.extension().is_some_and(|extension| extension == "md") {

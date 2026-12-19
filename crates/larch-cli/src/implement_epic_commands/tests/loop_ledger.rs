@@ -125,6 +125,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                     root: self.root.path(),
                     workdir: scratch,
                     limit,
+                    warn: &|_| {},
                 },
                 given,
                 &|| Ok(self.transcript.clone()),
@@ -250,7 +251,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         for kind in KINDS {
             let looped = Loop::new(kind);
             let printed = looped
-                .start_in(&looped.scratch(), None, &[], None)
+                .start_in(&looped.scratch(), Some("1"), &[], None)
                 .expect("start");
             assert_eq!(printed.len(), 8, "{printed:?}");
             assert_eq!(printed[0], format!("loop {}", looped.old_dir().display()));
@@ -267,7 +268,35 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         }
     }
 
-    /// Acceptance 11 (#9156): a loop with no protocol setting ends at done
+    /// #9211 acceptance 3: with the setting unset or blank, a new loop is
+    /// pinned to protocol 2; with it `3`, `loop-start` is refused as larch
+    /// refuses any malformed setting, and no loop is pinned.
+    #[test]
+    fn the_setting_unset_or_blank_pins_two_and_a_malformed_one_is_refused() {
+        for kind in KINDS {
+            for setting in [None, Some(""), Some(" ")] {
+                let looped = Loop::new(kind);
+                let printed = looped
+                    .start_in(&looped.scratch(), setting, &[], None)
+                    .expect("start");
+                assert_eq!(printed[0], "protocol\t2", "{setting:?}");
+                assert_eq!(
+                    fs::read_to_string(looped.dir().join("protocol")).expect("pin"),
+                    "2\n"
+                );
+                assert!(!looped.old_dir().exists());
+            }
+            let looped = Loop::new(kind);
+            assert_eq!(
+                looped.start_in(&looped.scratch(), Some("3"), &[], None),
+                Err("LARCH_IMPLEMENT_EPIC_PROTOCOL must be 1 or 2".to_owned())
+            );
+            assert!(!looped.dir().join("protocol").exists());
+            assert!(!looped.old_dir().join("protocol").exists());
+        }
+    }
+
+    /// Acceptance 11 (#9156): a loop with the protocol setting `1` ends at done
     /// with version 58's lines: `done`, then the summary file as written, and
     /// nothing more (no blank line, no table).
     #[test]
@@ -275,7 +304,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         for kind in KINDS {
             let looped = Loop::new(kind);
             looped
-                .start_in(&looped.scratch(), None, &[], None)
+                .start_in(&looped.scratch(), Some("1"), &[], None)
                 .expect("start");
             let old = looped.old_dir();
             let summary = looped.scratch().join("summary.md");
@@ -372,7 +401,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             v58_dir(&looped, None, false, false, Some("2\n"));
             let before = listing(&looped.old_dir());
             assert_eq!(
-                looped.start_in(&looped.scratch(), None, &[], None),
+                looped.start_in(&looped.scratch(), Some("1"), &[], None),
                 Err(format!(
                     "{} holds an ended protocol-2 trial loop of {}: start protocol 2 with LARCH_IMPLEMENT_EPIC_PROTOCOL=2, or use another scratch directory",
                     looped.old_dir().display(),
@@ -553,7 +582,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             )
             .expect("shipped v2 brief");
             looped
-                .start_in(&looped.scratch(), None, &[], None)
+                .start_in(&looped.scratch(), Some("1"), &[], None)
                 .expect("start");
             let brief = fs::read_to_string(looped.old_dir().join("session-1-brief.md"))
                 .expect("brief")

@@ -298,6 +298,7 @@ mod skill_version_tests {
                 root,
                 workdir,
                 limit: None,
+                warn: &|_| {},
             },
             None,
             &|| Ok(scratch.join("driver.jsonl")),
@@ -400,7 +401,7 @@ mod skill_version_tests {
         for kind in KINDS {
             let world = world(kind);
             let root = plugin_root(&world, "58.1.0");
-            let printed = start(&world, &root, world.scratch(), None);
+            let printed = start(&world, &root, world.scratch(), Some(1));
             assert_eq!(printed.len(), 8, "{printed:?}");
             assert!(!printed.iter().any(|line| line.starts_with("skill")));
             assert!(

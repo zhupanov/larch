@@ -1202,15 +1202,11 @@ fn negated(clause: &str) -> bool {
 }
 
 /// The role a file under `references/v2/` is linted as, from its name's
-/// stem: a role's name, or `driver`, the loop driver's text (#9209), linted
-/// as a session's since it runs commands and starts agents too.
+/// stem: a role's name. The loop driver's text moved into `SKILL.md`
+/// (#9211), which is linted as a session's.
 #[must_use]
 pub fn v2_role(stem: &str) -> Option<Role> {
-    if stem == "driver" {
-        Some(Role::Session)
-    } else {
-        Role::parse(stem)
-    }
+    Role::parse(stem)
 }
 
 /// Lint a protocol-2 brief shipped under `references/v2/` as `role`.
@@ -1915,8 +1911,8 @@ mod tests {
         ),
         (
             Role::Session,
-            "v2/driver.md",
-            include_str!("../../../../skills/implement-epic/references/v2/driver.md"),
+            "v1/driver.md",
+            include_str!("../../../../skills/implement-epic/references/v1/driver.md"),
         ),
         (
             Role::Owner,
@@ -1968,9 +1964,10 @@ mod tests {
     #[test]
     fn the_shipped_skill_and_briefs_pass_the_section_21_lint() {
         for (role, name, text) in SHIPPED {
-            // #9207: a protocol-2 brief takes the lint over `references/v2/`.
+            // #9207: a protocol-2 brief takes the lint over `references/v2/`,
+            // and so does `SKILL.md`, protocol 2's loop driver since #9211.
             let lint_of = |role, text: &str| {
-                if name.starts_with("v2/") {
+                if name.starts_with("v2/") || name == "SKILL.md" {
                     lint_v2(role, text)
                 } else {
                     lint(role, text)
@@ -2045,15 +2042,15 @@ mod tests {
     const SESSION: &str =
         include_str!("../../../../skills/implement-epic/references/v2/session.md");
     const FIXER: &str = include_str!("../../../../skills/implement-epic/references/v2/fix.md");
-    const DRIVER: &str = include_str!("../../../../skills/implement-epic/references/v2/driver.md");
+    const DRIVER: &str = include_str!("../../../../skills/implement-epic/SKILL.md");
 
-    /// #9209 acceptance 6: the loop driver's text passes the lint over
-    /// `references/v2/` as a session's, and a copy fails that stops a
-    /// session agent by `TaskStop`, or lacks the no-decision or the timeout
-    /// sentence.
+    /// #9209 acceptance 6, #9211 acceptance 6: the loop driver's text, in
+    /// `SKILL.md` since the switch, passes the lint over `references/v2/` as
+    /// a session's, and a copy fails that stops a session agent by
+    /// `TaskStop`, or lacks the no-decision or the timeout sentence.
     #[test]
     fn the_driver_text_passes_the_v2_lint_and_a_bad_copy_fails() {
-        assert_eq!(v2_role("driver"), Some(Role::Session));
+        assert_eq!(v2_role("driver"), None);
         assert_eq!(v2_role("owner"), Some(Role::Owner));
         assert_eq!(v2_role("bogus"), None);
         assert_eq!(lint_v2(Role::Session, DRIVER), Vec::<String>::new());

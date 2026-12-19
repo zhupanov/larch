@@ -112,8 +112,11 @@ pub struct Harness {
     pub world: World,
     pub epic: &'static str,
     pub panel: FakePanel,
-    /// `LARCH_IMPLEMENT_EPIC_PROTOCOL` for new loops; `None` is unset.
+    /// `LARCH_IMPLEMENT_EPIC_PROTOCOL` for new loops; `None` is unset,
+    /// which is protocol 2 since the switch (#9211).
     pub protocol: Option<&'static str>,
+    /// What `loop-start` printed on stderr, in order.
+    pub warnings: RefCell<Vec<String>>,
     pub transcript: PathBuf,
     verbs: RefCell<Vec<String>>,
     agents: RefCell<Vec<AgentCall>>,
@@ -127,8 +130,9 @@ pub struct Harness {
 pub type Synced = (StateTable, Vec<WaitingRow>, Vec<FoundRow>);
 
 impl Harness {
-    /// A protocol-2 run of an open epic with no description yet, the fake
-    /// panel logged in, and every setting of rule 4 shortened.
+    /// A protocol-2 run of an open epic with no description yet, the
+    /// protocol setting unset (#9211), the fake panel logged in, and every
+    /// setting of rule 4 shortened.
     pub fn new(kind: ForgeKind) -> Self {
         let epic = names(kind).epic;
         let world = World::new(kind, epic);
@@ -145,7 +149,8 @@ impl Harness {
             world,
             epic,
             panel,
-            protocol: Some("2"),
+            protocol: None,
+            warnings: RefCell::new(Vec::new()),
             transcript,
             verbs: RefCell::new(Vec::new()),
             agents: RefCell::new(Vec::new()),
@@ -408,6 +413,7 @@ impl Harness {
                 root: &root,
                 workdir: &scratch,
                 limit,
+                warn: &|line| self.warnings.borrow_mut().push(line.to_owned()),
             },
             None,
             &|| Ok(self.transcript.clone()),
@@ -473,10 +479,11 @@ impl Harness {
     /// session reads it, and no build output outside the step clones.
     pub fn finish(&self) {
         let agents = self.agents();
-        let grammar = if self.protocol.is_some() {
-            description_ok
-        } else {
+        // Unset is protocol 2 since the switch (#9211).
+        let grammar = if self.protocol == Some("1") {
             description_ok_v58
+        } else {
+            description_ok
         };
         for (index, call) in agents.iter().enumerate() {
             assert!(

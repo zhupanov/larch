@@ -359,9 +359,9 @@ mod protocol_tests {
     }
 
     #[test]
-    fn a_new_loop_without_the_setting_is_protocol_one_with_todays_eight_lines() {
+    fn a_new_loop_with_the_setting_one_is_protocol_one_with_todays_eight_lines() {
         let temp = tempfile::tempdir().expect("tmp");
-        let lines = start(temp.path(), None).expect("start");
+        let lines = start(temp.path(), Some("1")).expect("start");
         assert_eq!(
             fs::read_to_string(temp.path().join("protocol")).expect("pin"),
             "1\n"
@@ -375,24 +375,28 @@ mod protocol_tests {
         );
     }
 
+    /// #9211: `2`, unset or blank pins a new loop to protocol 2.
     #[test]
     fn a_new_loop_under_protocol_two_pins_two() {
         let root = plugin_root(true);
-        let temp = tempfile::tempdir().expect("tmp");
-        assert_eq!(
-            pin_protocol(temp.path(), root.path(), lookup(Some("2"))).map(|pinned| pinned.0),
-            Ok(2)
-        );
-        assert_eq!(
-            fs::read_to_string(temp.path().join("protocol")).expect("pin"),
-            "2\n"
-        );
+        for setting in [Some("2"), None, Some(""), Some(" ")] {
+            let temp = tempfile::tempdir().expect("tmp");
+            assert_eq!(
+                pin_protocol(temp.path(), root.path(), lookup(setting)).map(|pinned| pinned.0),
+                Ok(2),
+                "{setting:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(temp.path().join("protocol")).expect("pin"),
+                "2\n"
+            );
+        }
     }
 
     #[test]
     fn the_pin_outlives_a_changed_setting_and_a_version_58_loop_stays_protocol_one() {
         let temp = tempfile::tempdir().expect("tmp");
-        start(temp.path(), None).expect("first");
+        start(temp.path(), Some("1")).expect("first");
         let second = start(temp.path(), Some("2")).expect("second");
         assert_eq!(second.len(), 8, "{second:?}");
         assert_eq!(second[1], "session 2");
@@ -400,10 +404,12 @@ mod protocol_tests {
         let old = tempfile::tempdir().expect("tmp");
         fs::write(old.path().join("sessions"), "1\n").expect("sessions");
         let root = plugin_root(true);
-        assert_eq!(
-            pin_protocol(old.path(), root.path(), lookup(Some("2"))).map(|pinned| pinned.0),
-            Ok(1)
-        );
+        for setting in [Some("2"), None] {
+            assert_eq!(
+                pin_protocol(old.path(), root.path(), lookup(setting)).map(|pinned| pinned.0),
+                Ok(1)
+            );
+        }
         assert!(!old.path().join("protocol").exists());
     }
 
@@ -433,7 +439,7 @@ mod protocol_tests {
         );
         assert!(!temp.path().join("protocol").exists());
         assert_eq!(
-            pin_protocol(temp.path(), root.path(), lookup(None)).map(|pinned| pinned.0),
+            pin_protocol(temp.path(), root.path(), lookup(Some("1"))).map(|pinned| pinned.0),
             Ok(1)
         );
         assert_eq!(
