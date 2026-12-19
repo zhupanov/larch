@@ -72,10 +72,10 @@ Make one Agent call: `subagent_type: general-purpose`, `model: opus`, `descripti
 
 Act on its first line:
 
-- `start <file>`: relay the hand-back's report in a few lines, then go to Step 1.
-- `start broken <why>`: say the hand-back was missing or malformed, and why, then go to Step 1.
+- `start <file>`: relay the hand-back's report in a few lines, then go to Step 1's later pass (`loop-start` with the epic alone).
+- `start broken <why>`: say the hand-back was missing or malformed, and why, then go to Step 1's later pass (`loop-start` with the epic alone).
 - `stop broken <why>`: two broken hand-backs in a row. Relay why and the `resume` line; the loop ends.
-- `ask blocked <why>`, then `question <ref> <holds> <question>` lines, then the `resume` line: relay the report and why, then put each question to the operator (*Questions*, below). With one answer or grant recorded, go to Step 1. With none, relay the `resume` line; the loop ends.
+- `ask blocked <why>`, then `question <ref> <holds> <question>` lines, then the `resume` line: relay the report and why, then put each question to the operator (*Questions*, below). With one answer or grant recorded, go to Step 1's later pass (`loop-start` with the epic alone). With none, relay the `resume` line; the loop ends.
 - `stop <blocked|tripwire|denied> <why>`: relay the report, the verdict, why, and the `resume` line; the loop ends. A `tripwire` stop has a `tripped <limit> <which average and figure>` line and a `raise <command>` line before `resume`. Relay both, and say that a new session's averages start from nothing, so an operator who wants a higher limit runs the `raise` command, with dollars above that average in place of `<dollars>`, before resuming; every later session of the loop starts at that limit.
 - `limit <n> <why>`: the run started its `n` steps and finished them. Relay the report, that the limit ended the run (no block, no trip), the `resume` line, which never carries `--limit` since none is left, and the per-step cost table after it, as printed; the loop ends.
 - `done`: relay the report, then print the lines after it as they are, the summary for the team's channel and the per-step cost table of every session of the epic, for the operator to post; the loop ends.
