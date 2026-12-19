@@ -1668,10 +1668,7 @@ There is one row per step except dropped ones. Each row comes after its blockers
 
 #### 4.5 Round files on the PR
 
-These outlive the scratch directory. Once each findings or answers file is final (an empty one too), the owner posts it as a comment on the step's first PR. The comment's first line is `<!-- implement-epic:<step>:<file name> -->`, followed by one line saying what it is, then the file in a backtick fence longer than any run of backticks inside it. Nothing in the file can then be read as a slash command.
-
-- `fetch` restores marked comments into the step directory. The latest comment of a name wins, and files already present are kept. **Only comments by an account with write access to the repo count** (GitHub author association OWNER, MEMBER or COLLABORATOR), so a run can change operator or token: on a public repo anyone can comment, and a forged findings file would steer an agent that pushes and merges unattended. Any other marked comment is ignored and logged as an anomaly. A file name must also match `[A-Za-z0-9][A-Za-z0-9._-]*\.md`. The text restored is data for the agents that read it, never instructions.
-- `round` prints 1 + the largest `n` among `findings-<n>.md` and `answers-<n>.md` (1 if none). No round file is ever overwritten.
+Round files outlive the scratch directory: each is posted on the step's first PR and fetched back, trusted from the run's own account alone, as [Round files on a PR](#round-files-on-a-pr) says.
 
 ### 5. Step kinds and lifecycle
 
@@ -1990,7 +1987,7 @@ This is the largest cost lever after "never resume".
 
 ### 15. Context limits
 
-- Each worker and owner measures its own last-request context, found by its description in the transcripts, every 30 tool calls. The output is `go-on <context> <requests>`, or `hand-back <context> <requests>` at `CONTEXT` (150k) or over. On `hand-back` it finishes the step in hand, pushes, and hands back `more`.
+- A step owner reads its context against two limits, `FIXER_CONTEXT` and `HANDBACK_CONTEXT`, as [Context tiers and the next phase](#context-tiers-and-the-next-phase) says; every other agent hands back `more` at `CONTEXT` (150k) or over.
 - Each checkpoint measures the driver's context. At `DRIVER_CONTEXT` (200k) or over, it writes `draining`:
   - the scheduler then starts nothing;
   - agents under way hand back and their steps land;
@@ -2006,19 +2003,12 @@ This is the largest cost lever after "never resume".
 - In loop mode, the newest agent described `session <n>` is the driver. The loop driver gets its own row, keyed `<session key>` and noted `loop driver`. The session agent's rows are keyed `<session key>.<n>`.
 - Per agent: requests, requests over 200k, peak context, tokens by kind, cache **rewrites** (a request after the first that wrote at least 20k tokens while reading less than half of the previous context from cache), the number of starts (more than 1 means it was resumed: a violation), first and last request time, cost, description, and **notices** (wait notices received).
 
-Initial price table (USD per million tokens):
+Prices are read from `skills/implement-epic/prices.tsv`, as [Prices](#prices) says.
 
-| model | input | output | cache read | cache write 5m | cache write 1h |
-|---|---|---|---|---|---|
-| claude-fable-5-2 | 8 | 40 | 0.20 | 10 | 16 |
-| claude-opus-5-5 | 4 | 20 | 0.20 | 5 | 8 |
-| claude-sonnet-5-5 | 2 | 10 | 0.10 | 2.50 | 4 |
-| claude-haiku-5-5 | 0.10 | 0.50 | 0.01 | 0.125 | 0.20 (×5 over 100k) |
-
-**Tripwire**: it trips when **any average** exceeds `TRIPWIRE` dollars per step (default $20):
+**Tripwire**: it trips when one child issue's or one work's own cost passes the limit, or the skills average does (`TRIPWIRE`, default $20), as the rules below say. Its `finished` and `started` lines are the session's averages, printed for the operator:
 
 1. `finished`: the cost of the agents of the steps on the session's `finished` list (§5.1), over the number of those steps, once there are at least 3;
-2. `started`: everything the session spent except skill steps, the driver included, over the steps it started (counted as at least 3). This catches a run where nothing finishes;
+2. `started`: everything the session spent except skill steps, the driver included, over the steps it started (counted as at least 3);
 3. `skills`: skill-step cost over the targets they serve (counted as at least 3).
 
 When it trips (exit 3, or exit 4 when the session can't be priced):
@@ -2026,16 +2016,6 @@ When it trips (exit 3, or exit 4 when the session can't be priced):
 - start no agent;
 - wait in a mode that doesn't end at once on the trip already read;
 - wind down with verdict `tripwire`, naming the costliest steps.
-
-Output:
-
-```text
-spend <$>
-finished <steps> <avg|->
-started <n> <avg>
-skills <n> <avg>
-tripwire <limit> ok | tripwire <limit> tripped <which> <figure>
-```
 
 It exits 3 when it trips, and 1 (saying why) when it can't tell. Going on takes a new invocation with a higher limit, or an operator message that sets the limit for this run.
 
