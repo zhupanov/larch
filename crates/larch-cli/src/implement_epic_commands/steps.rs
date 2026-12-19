@@ -697,11 +697,18 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
     )
 }
 
+/// What `brief --role implementer` refuses under protocol 2: version 58's
+/// implementer went with protocol 1 (#9212).
+const NO_IMPLEMENTER: &str = "no implementer under protocol 2: the owner writes the step's code";
+
 /// [`brief_at`] for an agent of a step.
 fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     let role =
         brief::Role::parse(&args.role).ok_or_else(|| format!("unknown role `{}`", args.role))?;
     let root = if run.protocol()? == 2 {
+        if role == brief::Role::Implementer {
+            return Err(NO_IMPLEMENTER.to_owned());
+        }
         let root = root.ok_or_else(|| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
         brief::check_root(root)?;
         Some(root)

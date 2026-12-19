@@ -36,8 +36,6 @@ A leading `--lifecycle-parent-context <path>` pair from a parent skill belongs t
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic loop-start --scratch "$SCRATCH" --epic "$EPIC" ${CONTINUATION:+--continuation "$CONTINUATION"} ${LIMIT:+--limit "$LIMIT"}
 ```
 
-If `loop-start` printed no `protocol 2` line, this loop is pinned to protocol 1: follow `references/v1/driver.md`. A new loop pinned to 1 also prints `protocol 1 is removed in the next release` on stderr: tell the operator so; it is not one of the eight lines, and `LOOP` comes from the `loop` line. Read `${CLAUDE_PLUGIN_ROOT}/skills/implement-epic/references/v1/driver.md` whole and follow it from its Step 1's `It prints` paragraph on; return here for Step 4 (Finish). Everything below up to Step 4 is protocol 2's.
-
 Every later pass runs `loop-start` with the epic alone:
 
 ```bash

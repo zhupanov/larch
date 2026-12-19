@@ -1317,9 +1317,9 @@ mod scripted_session_tests {
         }
     }
 
-    /// Finding 28 of #9391's review: under protocol 1, `step give-up` is
-    /// version 58's: a step `doing` with a PR and one in review go back to
-    /// `todo`, and an agreed step is refused.
+    /// Finding 28 of #9391's review, since protocol 1's removal (#9212 rule
+    /// 5): under protocol 1, `step give-up` is refused as removed, and the
+    /// table is left as it was.
     fn give_up_under_protocol_1(kind: ForgeKind) {
         let n = names(kind);
         let world = World::new(kind, n.epic);
@@ -1339,19 +1339,18 @@ mod scripted_session_tests {
             .save_table(&StateTable::new(vec![doing, review, agreed]))
             .expect("table");
         let run = world.run.dir.display().to_string();
-        for step in ["p", "r"] {
-            ok(&["step", "--run", &run, "give-up", step]);
+        for step in ["p", "r", "g"] {
+            let why = refused(&["step", "--run", &run, "give-up", step]);
+            assert!(why.starts_with("protocol 1 was removed in larch "), "{why}");
         }
         let table = world.run.table().expect("table");
         assert_eq!(table.protocol, 1);
-        assert_eq!(table.get("p").expect("p").state, StepState::Todo);
-        assert_eq!(table.get("r").expect("r").state, StepState::Todo);
-        let why = refused(&["step", "--run", &run, "give-up", "g"]);
-        assert!(why.contains("cannot give-up from agreed"), "{why}");
+        assert_eq!(table.get("p").expect("p").state, StepState::Doing);
+        assert_eq!(table.get("r").expect("r").state, StepState::Review);
     }
 
     #[test]
-    fn give_up_under_protocol_1_is_version_58s_on_both_forges() {
+    fn give_up_under_protocol_1_is_refused_on_both_forges() {
         for kind in KINDS {
             give_up_under_protocol_1(kind);
         }

@@ -107,7 +107,6 @@ mod real_paths_tests {
                     root: &root,
                     workdir: &scratch,
                     limit: None,
-                    warn: &|_| {},
                 },
                 None,
                 &|| Ok(transcript.clone()),

@@ -28,8 +28,8 @@ use larch_core::implement_epic::{
     looping::{End, answer_entry, decide_end, end_lines, parse_session},
     panel_pins::ReviewerProbe,
     settings::{
-        Settings, loop_pid_setting, parse_protocol, probe_limits, protocol_setting,
-        reviewers_setting,
+        Settings, loop_pid_setting, parse_protocol, probe_limits, protocol_1_loop_removed,
+        protocol_setting, reviewers_setting,
     },
     table::{WaitingKind, parse_waiting_for},
     version,
@@ -37,7 +37,6 @@ use larch_core::implement_epic::{
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
-    collections::BTreeMap,
     env, fs,
     path::{Path, PathBuf},
 };
@@ -54,16 +53,12 @@ fn sessions(dir: &Path) -> u32 {
         .unwrap_or(0)
 }
 
-/// The session brief template the loop's protocol uses, under the plugin `root`.
+/// Protocol 2's session brief template under the plugin `root`.
 ///
 /// # Errors
-/// Refuses protocol 2 when the installed skill has no protocol-2 brief.
-pub fn session_template(root: &Path, protocol: u8) -> Result<PathBuf, String> {
-    let references = root.join("skills/implement-epic/references");
-    if protocol == 1 {
-        return Ok(references.join("session.md"));
-    }
-    let path = references.join("v2/session.md");
+/// Refuses a larch whose skill has no protocol-2 session brief.
+pub fn session_template(root: &Path) -> Result<PathBuf, String> {
+    let path = root.join("skills/implement-epic/references/v2/session.md");
     if path.is_file() {
         Ok(path)
     } else {
@@ -71,18 +66,14 @@ pub fn session_template(root: &Path, protocol: u8) -> Result<PathBuf, String> {
     }
 }
 
-/// The session brief template at `path`. Under protocol 2, every
-/// `${CLAUDE_PLUGIN_ROOT}` is replaced with the plugin `root`, since the
-/// session agent's Bash has no such variable.
+/// The session brief template at `path`, every `${CLAUDE_PLUGIN_ROOT}`
+/// replaced with the plugin `root`, since the session agent's Bash has no
+/// such variable.
 ///
 /// # Errors
-/// Fails on a file error, or under protocol 2 a root a brief cannot quote.
-pub fn read_template(path: &Path, protocol: u8, root: &Path) -> Result<String, String> {
-    let template = read_file(path)?;
-    if protocol != 2 {
-        return Ok(template);
-    }
-    brief::fill_root(&template, root_text(root)?)
+/// Fails on a file error, or a root a brief cannot quote.
+pub fn read_template(path: &Path, root: &Path) -> Result<String, String> {
+    brief::fill_root(&read_file(path)?, root_text(root)?)
 }
 
 /// The plugin `root` a protocol-2 brief can hold.
@@ -97,70 +88,17 @@ fn root_text(root: &Path) -> Result<&str, String> {
     Ok(text)
 }
 
-/// Decide the loop's protocol and find its session brief under the plugin
-/// `root`, before anything else is written into `dir`.
-///
-/// A `protocol` file pins it; a loop directory with `sessions` but no
-/// `protocol` file was made by version 58 and is protocol 1, left as it is;
-/// a new loop takes the setting, written atomically only once its session
-/// brief is found, so a refused start leaves no pin. The pin never changes.
-///
-/// # Errors
-/// Refuses a `protocol` file holding anything but `1` or `2`, a malformed
-/// setting, or protocol 2 with no session brief or a root a brief cannot hold.
-#[cfg(test)]
-pub fn pin_protocol(
-    dir: &Path,
-    root: &Path,
-    lookup: impl Fn(&str) -> Option<String>,
-) -> Result<(u8, PathBuf), String> {
-    let (protocol, template, new) = decide_protocol(dir, root, lookup)?;
-    if new {
-        write_atomic(&dir.join("protocol"), &format!("{protocol}\n"))?;
-    }
-    Ok((protocol, template))
-}
+/// The file whose presence marks a version-58 loop directory ended (#9212
+/// rule 6): one line, `refused <version> <UTC time>`.
+pub const ENDED_FILE: &str = "ended";
 
-/// [`pin_protocol`]'s decision, writing nothing: the protocol, its session
-/// brief, and whether the loop is new, so its pin is still to be written.
-///
-/// # Errors
-/// As [`pin_protocol`].
-pub fn decide_protocol(
-    dir: &Path,
-    root: &Path,
-    lookup: impl Fn(&str) -> Option<String>,
-) -> Result<(u8, PathBuf, bool), String> {
-    let pin = dir.join("protocol");
-    let (protocol, new) = if pin.exists() {
-        let text = read(dir, "protocol");
-        match text.strip_suffix('\n').unwrap_or(&text) {
-            "1" => (1, false),
-            "2" => (2, false),
-            other => {
-                return Err(format!(
-                    "{}: `{other}` is not a protocol (1 or 2)",
-                    pin.display()
-                ));
-            }
-        }
-    } else if dir.join("sessions").exists() {
-        (1, false)
-    } else {
-        (protocol_setting(lookup)?, true)
-    };
-    let template = session_template(root, protocol)?;
-    if protocol == 2 {
-        root_text(root)?;
-    }
-    Ok((protocol, template, new))
-}
-
-/// `loop-start`'s `steps` line for the epic `body`: `steps none` only when
-/// there is no state block.
+/// Version 58's `loop-start` `steps` line for the epic `body`: `steps none`
+/// only when there is no state block. Kept for the tests of the state
+/// reader's refusals.
 ///
 /// # Errors
 /// Fails with the state reader's message on a block it can't read.
+#[cfg(test)]
 pub fn steps_line(body: &str, protocol: u8) -> Result<String, String> {
     Ok(blocks::read_state(body, protocol)?.map_or_else(
         || "steps none".to_owned(),
@@ -186,7 +124,6 @@ pub fn start(args: &LoopStartArgs) -> Verb {
             root: Path::new(&root),
             workdir: &workdir,
             limit: args.limit.as_deref(),
-            warn: &|line| eprintln!("{line}"),
         },
         args.continuation.as_deref(),
         &|| driver_transcript(args.transcript.as_deref()),
@@ -284,13 +221,7 @@ pub struct LoopPlace<'a> {
     pub workdir: &'a Path,
     /// `--limit <n>` as given: a new limited run starts here (#9161).
     pub limit: Option<&'a str>,
-    /// Where a warning line goes: stderr for the verb.
-    pub warn: &'a dyn Fn(&str),
 }
-
-/// The warning `loop-start` prints on stderr when a new loop is pinned to
-/// protocol 1, which only `LARCH_IMPLEMENT_EPIC_PROTOCOL=1` asks for (#9211).
-pub const PROTOCOL_1_WARNING: &str = "protocol 1 is removed in the next release";
 
 /// The loop directory of `epic` under `scratch`.
 #[must_use]
@@ -374,13 +305,15 @@ pub fn loop_process(
 }
 
 /// `loop-start` (section 19). It reads the epic, then finds the loop this
-/// start belongs to (#9157): a protocol-1 loop keeps version 58's directory
-/// and lines; a protocol-2 one takes its own directory, ledger and lines.
+/// start belongs to (#9157): a version-58 loop still running is refused and
+/// marked ended (#9212 rule 6); a protocol-2 one takes its own directory,
+/// ledger and lines.
 ///
 /// # Errors
 /// Fails on a forge or file error, a transcript not found, a closed epic, a
-/// panel that can't review, or a live loop of the epic; refuses a `--limit`
-/// that is no number of steps, or one under protocol 1.
+/// panel that can't review, a live loop of the epic, or a version-58 loop
+/// still running; refuses `LARCH_IMPLEMENT_EPIC_PROTOCOL=1` and a `--limit`
+/// that is no number of steps.
 pub fn start_loop(
     site: &LoopPlace,
     given: Option<&Path>,
@@ -390,6 +323,8 @@ pub fn start_loop(
     stops: &dyn Stops,
     probe: &dyn Fn() -> Result<Vec<ReviewerProbe>, String>,
 ) -> Result<Vec<String>, String> {
+    let running = Identity::read(Some(site.root), &Release::built()).version;
+    protocol_setting(lookup, &running)?;
     let limit = site.limit.map(parse_count).transpose()?;
     // The loop's paths are real, as the run's are; nothing is created yet.
     let scratch = super::real_path(site.scratch)?;
@@ -405,13 +340,8 @@ pub fn start_loop(
             .map_err(|error| error.to_string())
     })?;
     let host = epic_host(site.epic)?;
-    match ledger::locate(site.scratch, &host, site.epic, &body, lookup)? {
-        Located::One(_) if limit.is_some() => Err("--limit needs protocol 2".to_owned()),
-        Located::One(dir) => {
-            let (protocol, template_path, new) = decide_protocol(&dir, site.root, lookup)?;
-            debug_assert_eq!(protocol, 1, "protocol 2 has its own directory");
-            begin(site, &dir, new, &template_path, given, stops)
-        }
+    match ledger::locate(site.scratch, &host, site.epic)? {
+        Located::One(dir) => Err(end_v58(&dir, site.epic, &running)?),
         Located::Two { dir, new_loop } => {
             if !open {
                 return Err(format!("{} is closed: there is no run to start", site.epic));
@@ -461,7 +391,7 @@ fn start_two(
     stops: &dyn Stops,
     probe: &dyn Fn() -> Result<Vec<ReviewerProbe>, String>,
 ) -> Result<Vec<String>, String> {
-    let template = read_template(&session_template(site.root, 2)?, 2, site.root)?;
+    let template = read_template(&session_template(site.root)?, site.root)?;
     let transcript = transcript()?;
     let panel = ledger::admit(&probe()?, two.new_loop)?;
     let processes = SystemProcesses::new();
@@ -536,40 +466,24 @@ fn start_two(
     result
 }
 
-/// Protocol 1's `loop-start` once its loop is found: version 58's lines.
-fn begin(
-    site: &LoopPlace,
-    dir: &Path,
-    new: bool,
-    template_path: &Path,
-    given: Option<&Path>,
-    stops: &dyn Stops,
-) -> Result<Vec<String>, String> {
-    fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    if new {
-        write_atomic(&dir.join("protocol"), "1\n")?;
-        (site.warn)(PROTOCOL_1_WARNING);
-    }
-    write_atomic(&dir.join("epic"), &format!("{}\n", site.epic))?;
-    let counts = with_forge(site.epic, async |forge, _| {
-        let view = forge
-            .read_epic(site.epic)
-            .await
-            .map_err(|error| error.to_string())?;
-        steps_line(&view.body, 1)
-    })?;
-    let template = read_template(template_path, 1, site.root)?;
-    let lines = prepare(dir, site.epic, given, &counts, &template, site.scratch)?;
-    if stops.stopped() {
-        return Err("stopped before printing the prompt".to_owned());
-    }
-    Ok(lines)
+/// Mark the version-58 loop in `dir` ended (#9212 rule 6), for the larch
+/// `version` that removed protocol 1: its `ended` file, so the next start
+/// of `epic` is a new loop. What `loop-start` refuses with.
+///
+/// # Errors
+/// Fails when the `ended` file can't be written.
+fn end_v58(dir: &Path, epic: &str, version: &str) -> Result<String, String> {
+    let now = larch_core::implement_epic::utc_seconds(jiff::Timestamp::now().as_second());
+    write_atomic(&dir.join(ENDED_FILE), &format!("refused {version} {now}\n"))?;
+    Ok(protocol_1_loop_removed(version, epic))
 }
 
-/// Everything protocol 1's `start` does after reading the epic.
+/// What version 58's `loop-start` did after reading the epic, kept for the
+/// tests that make a version-58 loop as it was left.
 ///
 /// # Errors
 /// Fails on a file error or a template that does not fill.
+#[cfg(test)]
 pub fn prepare(
     dir: &Path,
     epic: &str,
@@ -606,7 +520,7 @@ pub fn prepare(
         .collect::<Vec<_>>()
         .join(" ");
     let handback = dir.join(format!("session-{session}.md"));
-    let values: BTreeMap<String, String> = [
+    let values: std::collections::BTreeMap<String, String> = [
         ("epic", epic.to_owned()),
         ("session", session.to_string()),
         ("loop", dir.display().to_string()),

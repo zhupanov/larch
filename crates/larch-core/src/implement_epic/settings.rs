@@ -228,19 +228,42 @@ pub fn parse_protocol(text: &str) -> Option<u8> {
     }
 }
 
-/// The protocol a new loop takes: `PROTOCOL`, unset or blank meaning 2
-/// (#9211); `1` is the way back for this release only.
+/// What a verb of a run pinned to protocol 1 refuses with, in the larch
+/// `version` that removed protocol 1 (#9212 rule 5).
+#[must_use]
+pub fn protocol_1_removed(version: &str) -> String {
+    format!(
+        "protocol 1 was removed in larch {version}: hand back, record and checkpoint; the next /implement-epic migrates the epic"
+    )
+}
+
+/// What `loop-start` refuses a loop of `epic` pinned to protocol 1 with, in
+/// the larch `version` that removed protocol 1 (#9212 rule 6).
+#[must_use]
+pub fn protocol_1_loop_removed(version: &str, epic: &str) -> String {
+    format!(
+        "protocol 1 was removed in larch {version}: start /implement-epic {epic} again; the new loop migrates the epic"
+    )
+}
+
+/// The protocol a new loop takes, always 2: `PROTOCOL` unset, blank or `2`.
+/// `1` is refused with [`protocol_1_removed`] for the running larch
+/// `version` (#9212), so a script that sets `2` keeps working.
 ///
-/// Kept apart from [`Settings`] because only a new loop reads it: a loop
-/// already pinned never consults the setting again.
+/// Kept apart from [`Settings`] because only `loop-start` reads it.
 ///
 /// # Errors
-/// Refuses a value other than `1` or `2`.
-pub fn protocol_setting(lookup: impl Fn(&str) -> Option<String>) -> Result<u8, String> {
+/// Refuses `1` as removed, and any value other than `2` as malformed.
+pub fn protocol_setting(
+    lookup: impl Fn(&str) -> Option<String>,
+    version: &str,
+) -> Result<u8, String> {
     lookup(&format!("{ENV_PREFIX}PROTOCOL"))
         .filter(|text| !text.trim().is_empty())
-        .map_or(Ok(2), |text| {
-            parse_protocol(&text).ok_or_else(|| format!("{ENV_PREFIX}PROTOCOL must be 1 or 2"))
+        .map_or(Ok(2), |text| match parse_protocol(&text) {
+            Some(2) => Ok(2),
+            Some(_) => Err(protocol_1_removed(version)),
+            None => Err(format!("{ENV_PREFIX}PROTOCOL must be 2 or unset")),
         })
 }
 
@@ -504,15 +527,18 @@ mod tests {
     }
 
     #[test]
-    fn protocol_setting_takes_one_or_two() {
-        assert_eq!(protocol_setting(lookup(&[])), Ok(2));
-        assert_eq!(protocol_setting(lookup(&[("PROTOCOL", " ")])), Ok(2));
-        assert_eq!(protocol_setting(lookup(&[("PROTOCOL", "1")])), Ok(1));
-        assert_eq!(protocol_setting(lookup(&[("PROTOCOL", "2")])), Ok(2));
+    fn protocol_setting_takes_two_and_refuses_one_as_removed() {
+        for setting in [&[][..], &[("PROTOCOL", " ")], &[("PROTOCOL", "2")]] {
+            assert_eq!(protocol_setting(lookup(setting), "59.0.0"), Ok(2));
+        }
+        assert_eq!(
+            protocol_setting(lookup(&[("PROTOCOL", "1")]), "59.0.0"),
+            Err("protocol 1 was removed in larch 59.0.0: hand back, record and checkpoint; the next /implement-epic migrates the epic".to_owned())
+        );
         for value in ["3", "two", "0", "12"] {
             assert_eq!(
-                protocol_setting(lookup(&[("PROTOCOL", value)])),
-                Err(format!("{ENV_PREFIX}PROTOCOL must be 1 or 2")),
+                protocol_setting(lookup(&[("PROTOCOL", value)]), "59.0.0"),
+                Err(format!("{ENV_PREFIX}PROTOCOL must be 2 or unset")),
                 "{value}"
             );
         }

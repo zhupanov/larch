@@ -1893,7 +1893,7 @@ mod tests {
     }
 
     /// The shipped skill and briefs, with the role each is linted as.
-    const SHIPPED: [(Role, &str, &str); 13] = [
+    const SHIPPED: [(Role, &str, &str); 12] = [
         (
             Role::Session,
             "SKILL.md",
@@ -1908,11 +1908,6 @@ mod tests {
             Role::Session,
             "v2/session.md",
             include_str!("../../../../skills/implement-epic/references/v2/session.md"),
-        ),
-        (
-            Role::Session,
-            "v1/driver.md",
-            include_str!("../../../../skills/implement-epic/references/v1/driver.md"),
         ),
         (
             Role::Owner,

@@ -4,14 +4,14 @@
 //! `loop-end`'s reading of a hand-back. Protocol 1 keeps version 58's lines.
 #[cfg(test)]
 pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
-    use super::super::{World, lines, names, panel, v58_fixtures::v58_fixture_tests};
+    use super::super::{World, lines, names, panel};
     use crate::implement_epic_commands::{
         Run, StartRunArgs, WaitingSettleArgs,
         binding::Pace,
         bindings::bindings_dir,
         checkpoint::start_run,
         ledger::{self, RUN_TSV, read_pairs, v2_loop_dir},
-        looping::{LoopPlace, Stops, end_loop, loop_dir, record_answer, start_loop},
+        looping::{ENDED_FILE, LoopPlace, Stops, end_loop, loop_dir, record_answer, start_loop},
         steps::{settle_two, waiting_settle},
     };
     use larch_core::implement_epic::{
@@ -21,6 +21,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         forge::{Comment, ForgeKind},
         ledger::{LEDGER_HEADER, parse_ledger},
         operator_answers::{ANSWERED, ANSWERED_HEADER, ASKED_HEADER, BOUND, BOUND_HEADER},
+        settings::{protocol_1_loop_removed, protocol_1_removed},
     };
     use std::{
         fmt::Write as _,
@@ -61,7 +62,6 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             let root = tempfile::tempdir().expect("root"); // lint-tempfile-dir: ok a disposable plugin root per test
             let references = root.path().join("skills/implement-epic/references");
             fs::create_dir_all(references.join("v2")).expect("references");
-            fs::write(references.join("session.md"), "Session {{session}}.\n").expect("v1");
             fs::write(
                 references.join("v2/session.md"),
                 "Session {{session}} {{id}} of loop {{loop_id}}; panel {{panel}}; limit {{limit}}; {{transcript}}.\n",
@@ -74,11 +74,6 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 transcript,
                 epic,
             }
-        }
-
-        /// The loop's plugin root, which holds the session briefs.
-        pub(in crate::implement_epic_commands::tests) fn root(&self) -> &Path {
-            self.root.path()
         }
 
         pub(in crate::implement_epic_commands::tests) fn scratch(&self) -> PathBuf {
@@ -125,7 +120,6 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                     root: self.root.path(),
                     workdir: scratch,
                     limit,
-                    warn: &|_| {},
                 },
                 given,
                 &|| Ok(self.transcript.clone()),
@@ -246,35 +240,29 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     }
 
     /// Acceptance 1: protocol 1 keeps version 58's lines and files.
+    /// #9212 acceptance 3: `LARCH_IMPLEMENT_EPIC_PROTOCOL=1` is refused with
+    /// the removal message, writing no loop directory.
     #[test]
-    fn protocol_one_keeps_version_58s_loop() {
+    fn the_setting_one_is_refused_as_removed() {
         for kind in KINDS {
             let looped = Loop::new(kind);
-            let printed = looped
-                .start_in(&looped.scratch(), Some("1"), &[], None)
-                .expect("start");
-            assert_eq!(printed.len(), 8, "{printed:?}");
-            assert_eq!(printed[0], format!("loop {}", looped.old_dir().display()));
-            let old = looped.old_dir();
             assert_eq!(
-                fs::read_to_string(old.join("protocol")).expect("pin"),
-                "1\n"
+                looped.start_in(&looped.scratch(), Some("1"), &[], None),
+                Err(protocol_1_removed("-"))
             );
-            assert_eq!(
-                fs::read_to_string(old.join("sessions")).expect("ledger"),
-                "1\n"
-            );
+            assert!(!looped.old_dir().exists());
             assert!(!looped.dir().exists());
         }
     }
 
-    /// #9211 acceptance 3: with the setting unset or blank, a new loop is
-    /// pinned to protocol 2; with it `3`, `loop-start` is refused as larch
-    /// refuses any malformed setting, and no loop is pinned.
+    /// #9211 acceptance 3 and #9212 acceptance 3: with the setting unset,
+    /// blank or `2`, a new loop is pinned to protocol 2; with it `3`,
+    /// `loop-start` is refused as larch refuses any malformed setting, and
+    /// no loop is pinned.
     #[test]
     fn the_setting_unset_or_blank_pins_two_and_a_malformed_one_is_refused() {
         for kind in KINDS {
-            for setting in [None, Some(""), Some(" ")] {
+            for setting in [None, Some(""), Some(" "), Some("2")] {
                 let looped = Loop::new(kind);
                 let printed = looped
                     .start_in(&looped.scratch(), setting, &[], None)
@@ -289,23 +277,22 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             let looped = Loop::new(kind);
             assert_eq!(
                 looped.start_in(&looped.scratch(), Some("3"), &[], None),
-                Err("LARCH_IMPLEMENT_EPIC_PROTOCOL must be 1 or 2".to_owned())
+                Err("LARCH_IMPLEMENT_EPIC_PROTOCOL must be 2 or unset".to_owned())
             );
             assert!(!looped.dir().join("protocol").exists());
             assert!(!looped.old_dir().join("protocol").exists());
         }
     }
 
-    /// Acceptance 11 (#9156): a loop with the protocol setting `1` ends at done
-    /// with version 58's lines: `done`, then the summary file as written, and
-    /// nothing more (no blank line, no table).
+    /// Acceptance 11 (#9156), kept by #9212: a loop pinned to protocol 1
+    /// ends at done with version 58's lines: `done`, then the summary file
+    /// as written, and nothing more (no blank line, no table).
     #[test]
     fn protocol_one_ends_at_done_with_version_58s_lines() {
         for kind in KINDS {
             let looped = Loop::new(kind);
-            looped
-                .start_in(&looped.scratch(), Some("1"), &[], None)
-                .expect("start");
+            v58_dir(&looped, None, false, false, Some("1\n"));
+            fs::write(looped.old_dir().join("sessions"), "1\n").expect("sessions");
             let old = looped.old_dir();
             let summary = looped.scratch().join("summary.md");
             fs::write(&summary, "FYI: Epic done: u\nAll done.\n").expect("summary");
@@ -354,10 +341,12 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         )
     }
 
-    /// Acceptance 1 and 2: a running version-58 loop is kept under protocol
-    /// 2's larch; an ended one, or a protocol-2 trial loop, is left as it is.
+    /// #9212 rule 6: a version-58 loop still running is refused its next
+    /// session and marked ended, so the next start is a new protocol-2 loop;
+    /// an ended one, one already marked ended, or a protocol-2 trial loop,
+    /// is left as it is.
     #[test]
-    fn a_version_58_loop_is_kept_while_it_runs() {
+    fn a_version_58_loop_still_running_is_refused_and_ended() {
         for kind in KINDS {
             let running = [
                 (None, false, false),
@@ -368,10 +357,20 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             for (handback, broken, answers) in running {
                 let looped = Loop::new(kind);
                 v58_dir(&looped, handback.as_deref(), broken, answers, None);
-                let printed = looped.start();
-                assert_eq!(printed.len(), 8, "{printed:?}");
-                assert_eq!(printed[1], "session 4", "{printed:?}");
+                assert_eq!(
+                    looped.start_in(&looped.scratch(), None, &[], None),
+                    Err(protocol_1_loop_removed("-", looped.epic))
+                );
+                let ended = fs::read_to_string(looped.old_dir().join(ENDED_FILE)).expect("ended");
+                assert!(ended.starts_with("refused - "), "{ended}");
+                assert!(
+                    ended.ends_with("Z\n") && ended.lines().count() == 1,
+                    "{ended}"
+                );
                 assert!(!looped.dir().exists());
+                let printed = looped.start();
+                assert_eq!(printed[0], "protocol\t2", "{printed:?}");
+                assert!(looped.old_dir().exists(), "the old directory stays");
             }
             let ended = [
                 (Some(v58_handback("done")), None),
@@ -389,27 +388,15 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 assert_eq!(value(&printed, "loop"), looped.dir().display().to_string());
                 assert_eq!(listing(&looped.old_dir()), before, "left as it is");
             }
-        }
-    }
-
-    /// A protocol-1 start beside an ended protocol-2 trial loop is refused,
-    /// writing nothing.
-    #[test]
-    fn protocol_one_refuses_a_trial_loops_directory() {
-        for kind in KINDS {
+            // An `ended` file ends the loop whatever its newest hand-back says.
             let looped = Loop::new(kind);
-            v58_dir(&looped, None, false, false, Some("2\n"));
-            let before = listing(&looped.old_dir());
-            assert_eq!(
-                looped.start_in(&looped.scratch(), Some("1"), &[], None),
-                Err(format!(
-                    "{} holds an ended protocol-2 trial loop of {}: start protocol 2 with LARCH_IMPLEMENT_EPIC_PROTOCOL=2, or use another scratch directory",
-                    looped.old_dir().display(),
-                    looped.epic
-                ))
-            );
-            assert_eq!(listing(&looped.old_dir()), before);
-            assert!(!looped.dir().exists());
+            v58_dir(&looped, Some(&v58_handback("next")), false, false, None);
+            fs::write(
+                looped.old_dir().join(ENDED_FILE),
+                "refused 59.0.0 2026-12-19T00:00:00Z\n",
+            )
+            .expect("ended");
+            assert_eq!(looped.start()[0], "protocol\t2");
         }
     }
 
@@ -558,49 +545,6 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             )),
             "{brief}"
         );
-    }
-
-    /// #9208 acceptance 1: under protocol 1, on the version-58 fixture,
-    /// `loop-start` fills the shipped `references/session.md` as its golden
-    /// file freezes it, never the protocol-2 brief beside it.
-    /// `LARCH_WRITE_V2_BRIEFS=1` writes the golden file again.
-    #[test]
-    fn protocol_one_fills_the_shipped_session_brief_on_the_v58_fixture() {
-        for kind in KINDS {
-            let looped = Loop::new(kind);
-            let fixture = v58_fixture_tests::fixture_dir(kind, "live");
-            v58_fixture_tests::load_into(&looped.world, kind, &fixture);
-            let references = looped.root.path().join("skills/implement-epic/references");
-            fs::write(
-                references.join("session.md"),
-                include_str!("../../../../../skills/implement-epic/references/session.md"),
-            )
-            .expect("shipped brief");
-            fs::write(
-                references.join("v2/session.md"),
-                include_str!("../../../../../skills/implement-epic/references/v2/session.md"),
-            )
-            .expect("shipped v2 brief");
-            looped
-                .start_in(&looped.scratch(), Some("1"), &[], None)
-                .expect("start");
-            let brief = fs::read_to_string(looped.old_dir().join("session-1-brief.md"))
-                .expect("brief")
-                .replace(&looped.world.scratch().display().to_string(), "<scratch>");
-            assert!(!brief.contains("{{"), "{brief}");
-            let golden = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/implement-epic/v2-briefs")
-                .join(match kind {
-                    ForgeKind::GitHub => "github",
-                    ForgeKind::GitLab => "gitlab",
-                })
-                .join("session-protocol-1.md");
-            if std::env::var_os("LARCH_WRITE_V2_BRIEFS").is_some() {
-                fs::write(&golden, &brief).expect("golden");
-            }
-            let want = fs::read_to_string(&golden).expect("golden file");
-            assert_eq!(brief, want, "{}", golden.display());
-        }
     }
 
     /// Acceptance 7: `start-run` writes `run.tsv` and `epic.md`; a second run

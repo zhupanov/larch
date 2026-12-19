@@ -1438,6 +1438,105 @@ pub fn emit(result: Verb) -> ExitCode {
 }
 
 fn dispatch(command: ImplementEpicCommand) -> Verb {
+    refuse_protocol_one(&command)?;
+    dispatch_verb(command)
+}
+
+/// The protocol check before each command (#9212 rule 5): a run pinned to
+/// protocol 1 keeps only `record` and `checkpoint`, by version 58's rules,
+/// so a version-58 session can hand back and end. Every other verb of such
+/// a run, a new run asked for protocol 1, and version 58's `round --dir`
+/// are refused with [`protocol_1_removed`] for the running larch. The loop
+/// verbs judge their loop themselves.
+///
+/// # Errors
+/// That refusal, or a run's malformed `protocol` file.
+fn refuse_protocol_one(command: &ImplementEpicCommand) -> Result<(), String> {
+    use ImplementEpicCommand as C;
+    let removed = || {
+        larch_core::implement_epic::settings::protocol_1_removed(
+            &version::Identity::running().version,
+        )
+    };
+    let run: Option<&Path> = match command {
+        C::StartRun(StartRunArgs { protocol: 1, .. })
+        | C::Round(RoundArgs { dir: Some(_), .. }) => return Err(removed()),
+        C::Draft(DraftArgs { run, .. })
+        | C::Split(SplitArgs { run, .. })
+        | C::SplitStart(StepOnlyArgs { run, .. })
+        | C::Step(StepArgs { run, .. })
+        | C::Set(SetArgs { run, .. })
+        | C::Add(AddArgs { run, .. })
+        | C::Show(RunArgs { run, .. })
+        | C::Next(RunArgs { run, .. })
+        | C::Sync(RunArgs { run, .. })
+        | C::WaitingCheck(RunArgs { run, .. })
+        | C::WaitingShow(RunArgs { run, .. })
+        | C::Brief(BriefArgs { run, .. })
+        | C::Log(LogArgs { run, .. })
+        | C::Deadline(DeadlineArgs { run, .. })
+        | C::StopJobs(StopJobsArgs { run, .. })
+        | C::RoundPost(RoundPostArgs { run, .. })
+        | C::RoundFetch(RoundFetchArgs { run, .. })
+        | C::RoundReview(RoundFetchArgs { run, .. })
+        | C::RoundCount(RoundFetchArgs { run, .. })
+        | C::RoundAdopt(RoundAdoptArgs { run, .. })
+        | C::Reviewed(ReviewedArgs { run, .. })
+        | C::Clone(CloneArgs { run, .. })
+        | C::CiWait(CiWaitArgs { run, .. })
+        | C::Approvals(ApprovalsCommand::Read(ApprovalsReadArgs { run, .. }))
+        | C::Land(LandArgs { run, .. })
+        | C::LandRecord(LandRecordArgs { run, .. })
+        | C::Clean(CleanArgs { run, .. })
+        | C::PostMerge(PostMergeArgs { run, .. })
+        | C::ReformatDo(StepOnlyArgs { run, .. })
+        | C::ReformatCheck(StepOnlyArgs { run, .. })
+        | C::ReformatRecord(ReformatRecordArgs { run, .. })
+        | C::Chore(StepOnlyArgs { run, .. })
+        | C::SkillRecord(StepOnlyArgs { run, .. })
+        | C::Watch(WatchArgs { run, .. })
+        | C::Found(FoundArgs { run, .. })
+        | C::Move(MoveArgs { run, .. })
+        | C::Anomaly(AnomalyArgs { run, .. })
+        | C::Context(ContextArgs { run, .. })
+        | C::Wait(JobWaitArgs { run, .. })
+        | C::AwaitFile(AwaitFileArgs { run, .. })
+        | C::FixerCheck(FixerCheckArgs { run, .. })
+        | C::Tripwire(TripwireArgs { run, .. })
+        | C::Reopen(ReopenArgs { run, .. })
+        | C::WaitingAdd(WaitingAddArgs { run, .. })
+        | C::WaitingSettle(WaitingSettleArgs { run, .. })
+        | C::Continuation(FileArgs { run, .. })
+        | C::Finish(FileArgs { run, .. })
+        | C::ContinuationRead(ContinuationReadArgs { run, .. })
+        | C::MergeTarget(MergeTargetArgs { run, .. })
+        | C::Panel(PanelArgs { run, .. })
+        | C::WorkRound(WorkRoundArgs { run, .. })
+        | C::Table(TableArgs { run, .. }) => Some(run),
+        C::LiftCarry(args) => Some(&args.run),
+        C::Round(RoundArgs { run, .. })
+        | C::CheckWorker(CheckWorkerArgs { run, .. })
+        | C::ReviewCli(ReviewCliArgs { run, .. })
+        | C::Price(PriceArgs { run, .. })
+        | C::RecordSession(RecordSessionArgs { run, .. })
+        | C::Reviewers(ReviewersArgs { run, .. })
+        | C::Rows(RowsArgs { run, .. }) => run.as_deref(),
+        C::Settle(SettleArgs { dir, .. }) | C::Decide(DecideArgs { dir, .. }) => {
+            dir.parent().and_then(Path::parent)
+        }
+        C::Reports(ReportsArgs { step_dir, .. }) => step_dir.parent().and_then(Path::parent),
+        // `record` and `checkpoint` drain a protocol-1 run; the loop verbs
+        // judge their loop themselves.
+        _ => None,
+    };
+    // A path that is no run directory is left to the verb to refuse.
+    match run.map(Run::open) {
+        Some(Ok(run)) if run.protocol()? == 1 => Err(removed()),
+        _ => Ok(()),
+    }
+}
+
+fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
     use ImplementEpicCommand as C;
     match command {
         C::StartRun(args) => checkpoint::start_run(&args),

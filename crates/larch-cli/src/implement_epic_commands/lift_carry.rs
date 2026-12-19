@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 #[derive(Args)]
 pub struct LiftCarryArgs {
     #[arg(long)]
-    run: PathBuf,
+    pub(super) run: PathBuf,
     /// The step whose PR it is; its directory gets the carry record.
     #[arg(long)]
     step: String,
