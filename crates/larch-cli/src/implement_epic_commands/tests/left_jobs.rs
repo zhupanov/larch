@@ -7,7 +7,10 @@
 mod left_jobs_tests {
     use super::super::{World, names};
     use crate::implement_epic_commands::{
-        JobWaitArgs, StopJobsArgs, bindings::set_test_var, replying::stop_jobs, watching::job_wait,
+        JobWaitArgs, RecordArgs, StopJobsArgs,
+        bindings::set_test_var,
+        replying::{record, stop_jobs},
+        watching::job_wait,
     };
     use larch_adapters::SystemProcessIdentityHost;
     use larch_core::{
@@ -196,8 +199,61 @@ mod left_jobs_tests {
             world
                 .run
                 .read("steps/s4/log.md")
-                .contains(" note: stopped ci: left running at the hand-back")
+                .contains(" note: stopped ci: left running when the session ended")
         );
+    }
+
+    /// `stop-jobs --step`, run when the session gives up on an owner, logs
+    /// its own reason, neither the hand-back's nor the session end's (#9409).
+    #[test]
+    fn stop_jobs_for_one_step_logs_the_give_up_reason() {
+        let (world, registry) = world();
+        let dir = world.run.step_dir("s4").expect("dir");
+        let _left = leave(&dir, &registry, "ci");
+        let lines = stop_jobs(&StopJobsArgs {
+            run: world.run.dir.clone(),
+            step: Some("s4".to_owned()),
+        })
+        .expect("stop-jobs")
+        .lines;
+        assert_eq!(lines, ["stopped s4 ci"]);
+        let log = world.run.read("steps/s4/log.md");
+        assert!(
+            log.contains(" note: stopped ci: left running by an owner the session gave up on"),
+            "{log}"
+        );
+    }
+
+    /// `record --reply` with a reply out of form and no fixer running stops
+    /// the owner's job with its own reason: no hand-back came (#9409).
+    #[test]
+    fn a_reply_out_of_form_logs_the_no_hand_back_reason() {
+        let (world, registry) = world();
+        let dir = world.run.step_dir("s4").expect("dir");
+        fs::write(dir.join("brief-own.md"), "# Step owner\n").expect("brief");
+        let _left = leave(&dir, &registry, "ci");
+        let reply = world.scratch().join("reply.txt");
+        fs::write(&reply, "I ran out of room.\n").expect("reply");
+        let lines = record(&RecordArgs {
+            run: world.run.dir.clone(),
+            step: "s4".to_owned(),
+            reply: Some(reply),
+            check: false,
+        })
+        .expect("record")
+        .lines;
+        assert!(
+            lines.iter().any(|line| line == "stopped s4 ci"),
+            "{lines:?}"
+        );
+        let log = world.run.read("steps/s4/log.md");
+        assert!(
+            log.contains(
+                " note: stopped ci: left running by an owner that returned with no hand-back"
+            ),
+            "{log}"
+        );
+        assert!(!log.contains("at the hand-back"), "{log}");
     }
 
     /// A grace the test sets is checked as the process's would be.

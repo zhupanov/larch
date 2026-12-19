@@ -461,7 +461,7 @@ mod reply_left_tests {
         let names: Vec<&str> = dirs.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["s3", "s4"]);
         let s4 = dir(&world, "s4");
-        let printed = replying::stop_step_jobs_with(&world.run, &dirs, |dir| {
+        let printed = replying::stop_step_jobs_with(&world.run, &dirs, "the reason", |dir| {
             if dir == s4 {
                 vec![
                     ("ci-wait".to_owned(), JobStop::Stopped),
@@ -474,10 +474,7 @@ mod reply_left_tests {
         .expect("sweep");
         assert_eq!(printed, ["stopped s4 ci-wait", "unanswered s4 land 4242"]);
         let log = world.run.read("steps/s4/log.md");
-        assert!(
-            log.contains(" note: stopped ci-wait: left running at the hand-back"),
-            "{log}"
-        );
+        assert!(log.contains(" note: stopped ci-wait: the reason"), "{log}");
         assert!(!log.contains("land"), "{log}");
         assert_eq!(
             replying::swept(&world.run, Some("s3"))
