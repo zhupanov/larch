@@ -220,9 +220,16 @@ fn jobs_left_running_are_stopped_at_the_record_and_by_the_sweep() {
     let replay = sandbox.verb(&["record", "--step", "s4"]);
     assert_eq!(replay.len(), 1, "{replay:?}");
 
-    // The sweep: every step, then nothing left.
+    // The sweep: every step, then nothing left. It logs its own reason,
+    // not the hand-back's (#9409).
     assert_eq!(sandbox.verb(&["stop-jobs"]), ["stopped s5 other"]);
     wait_until("the other job's end", || !group_alive(other));
+    let swept = sandbox.step_log("s5");
+    assert!(
+        swept.contains(" note: stopped other: left running when the session ended"),
+        "{swept}"
+    );
+    assert!(!swept.contains("at the hand-back"), "{swept}");
     assert_eq!(sandbox.verb(&["stop-jobs"]), Vec::<String>::new());
     assert_eq!(sandbox.verb(&["stop-jobs", "--step", "s4"]), Vec::<String>::new());
 }
