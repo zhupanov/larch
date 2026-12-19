@@ -9,11 +9,14 @@
 //! `blocked`. `loop-end` prints version 58's lines; once the operator
 //! answers, the loop driver's next `loop-start` exits 1 with rule 6's
 //! message and writes the loop's `ended` file, so the operator's next
-//! `/implement-epic` is a new loop that migrates the epic.
+//! `/implement-epic` is a new loop that makes b102's person step the refused
+//! `found` left undone, once, migrates the epic and runs a protocol-2
+//! session.
 use super::{harness::Harness, migrated::live_loaded, play::Session};
 use crate::implement_epic_commands::{
     Run,
     looping::{ENDED_FILE, loop_dir},
+    migrating::set_test_histories,
     version::{Identity, Release},
     watching::project_key,
 };
@@ -259,12 +262,56 @@ pub fn drains(kind: ForgeKind) -> Harness {
         marked.ends_with("Z\n") && marked.lines().count() == 1,
         "{marked}"
     );
-    // The operator's next `/implement-epic` is a new loop: it migrates.
-    let printed = harness.loop_start(None).expect("protocol-2 loop-start");
-    assert_eq!(printed[0], "protocol\t2", "{printed:?}");
-    assert!(printed[1].starts_with("migration\t"), "{printed:?}");
-    assert!(old.exists(), "the old loop directory is left on disk");
+    new_loop(&harness, &old);
     harness
+}
+
+/// The operator's next `/implement-epic` after the version-58 loop `old`
+/// was refused and ended: a new loop that migrates the epic and runs a
+/// protocol-2 session.
+fn new_loop(harness: &Harness, old: &Path) {
+    let printed = harness.loop_start(None).expect("protocol-2 loop-start");
+    set_test_histories(None);
+    assert_eq!(printed[0], "protocol\t2", "{printed:?}");
+    let file = harness.loop_dir().join("migration.md");
+    assert_eq!(
+        printed[1],
+        format!("migration\t{}\t1\t5\t0", file.display()),
+        "{printed:?}"
+    );
+    // Rule 7: the recorded hand-back's follow-up the refused `found` left
+    // undone, b102's person step, is made at the new loop's start, once.
+    let migrated = fs::read_to_string(&file).expect("migration.md");
+    assert!(migrated.contains("recorded b102 escalate"), "{migrated}");
+    assert_eq!(
+        migrated
+            .lines()
+            .filter(|line| line.starts_with("filed b102 "))
+            .count(),
+        1,
+        "{migrated}"
+    );
+    assert!(old.exists(), "the old loop directory is left on disk");
+    // The new loop runs a protocol-2 session, a person step holding b102.
+    let n: u32 = printed
+        .iter()
+        .find_map(|line| line.strip_prefix("session\t"))
+        .and_then(|n| n.parse().ok())
+        .expect("session line");
+    let (run, _) = harness.start_session(n);
+    assert_eq!(Run::open(Path::new(&run)).expect("run").protocol(), Ok(2));
+    harness.reviewers(Path::new(&run));
+    let session = Session { harness, run };
+    session.verb("waiting-check", &[]);
+    session.verb("continuation-read", &[]);
+    let shown = session.verb("waiting-show", &[]);
+    assert!(
+        shown
+            .iter()
+            .any(|row| row.starts_with("waiting person ") && row.contains(" b102 ")),
+        "{shown:?}"
+    );
+    session.next();
 }
 
 #[cfg(test)]
