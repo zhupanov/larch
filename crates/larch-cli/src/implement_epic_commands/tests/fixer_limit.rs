@@ -5,7 +5,7 @@
 mod fixer_limit_tests {
     use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
-        AwaitFileArgs, BriefArgs, CheckWorkerArgs, FixerCheckArgs, Outcome, Run,
+        AwaitFileArgs, BriefArgs, FixerCheckArgs, Outcome, Run,
         fixing::{await_file_paced, fixer_check},
         steps,
     };
@@ -512,27 +512,6 @@ mod fixer_limit_tests {
             }));
             assert_eq!(brief[0], format!("brief {}", step_dir.join(file).display()));
         }
-        // Answers by counts, as version 58 checks them.
-        let answers = step_dir.join("answers-2.md");
-        fs::write(&answers, "## 1. disputed\n## 2. fixed in abc1234\n").expect("answers");
-        let checked = steps::check_worker(&CheckWorkerArgs {
-            file: Some(answers),
-            kind: "answers".to_owned(),
-            counts: Some("1,1,0".to_owned()),
-            dir: None,
-            round: None,
-            run: Some(run.dir.clone()),
-            step: Some(step.clone()),
-            fixed: None,
-            disputed: None,
-            later: None,
-            findings: None,
-            decisions: None,
-            blocking: None,
-            not_blocking: None,
-            only: None,
-        });
-        assert_eq!(lines(checked), vec!["ok"]);
         for refused in [
             fixer_check(&FixerCheckArgs {
                 run: run.dir.clone(),

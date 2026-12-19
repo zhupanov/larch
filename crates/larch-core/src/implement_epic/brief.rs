@@ -1094,7 +1094,10 @@ fn span_command(span: &str) -> Option<(&'static str, String, Vec<String>)> {
     let runs = verb_shaped(verb)
         && (at > 0 || !PROGRAMS.contains(&verb.as_str()))
         && rest.first().is_some_and(|word| word.starts_with("--"));
-    let arguments = rest.iter().take_while(|word| *word != "--").cloned();
+    let arguments = rest
+        .iter()
+        .take_while(|word| *word != "--" && !word.starts_with('#'))
+        .cloned();
     runs.then(|| (program, verb.clone(), arguments.collect()))
 }
 

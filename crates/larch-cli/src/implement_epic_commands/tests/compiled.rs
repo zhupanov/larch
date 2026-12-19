@@ -179,7 +179,10 @@ mod compiled_tests {
         let dir = world.run.dir.join("steps").join("s1");
         assert_eq!(
             compiled(&dir, 1),
-            Err("findings takes 2 counts and answers 3".to_owned())
+            Err(
+                "findings takes 2 counts; answers, compiled and checked take their own flags"
+                    .to_owned()
+            )
         );
         assert_eq!(notes(&dir), Vec::<String>::new());
         // A protocol-1 findings file also shows its review (#9302).
@@ -211,7 +214,10 @@ mod compiled_tests {
         assert_eq!(counts("findings", "2,0"), Ok(vec!["ok".to_owned()]));
         assert_eq!(
             counts("compiled", "2,0"),
-            Err("findings takes 2 counts and answers 3".to_owned())
+            Err(
+                "findings takes 2 counts; answers, compiled and checked take their own flags"
+                    .to_owned()
+            )
         );
         let elsewhere = tempfile::tempdir().expect("dir");
         assert!(

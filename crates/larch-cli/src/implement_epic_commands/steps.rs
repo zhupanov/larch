@@ -3,8 +3,8 @@
 
 use super::{
     AddArgs, AnomalyArgs, BriefArgs, CheckWorkerArgs, DeadlineArgs, DraftArgs, FileArgs, FoundArgs,
-    LogArgs, MoveArgs, Outcome, PanelArgs, RoundFetchArgs, RoundPostArgs, Run, RunArgs, SetArgs,
-    SettleArgs, SplitArgs, StepArgs, StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
+    LogArgs, MoveArgs, Outcome, PanelArgs, Run, RunArgs, SetArgs, SettleArgs, SplitArgs, StepArgs,
+    StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
     binding::{Pace, is_gitlab, with_forge},
     checkpoint::{durable, not_adopted_line, session_start, unadopt},
     finding, named_step, read_file, read_optional_file,
@@ -15,8 +15,8 @@ use larch_core::implement_epic::{
     forge::{ChangeState, Failure, RunForge},
     found::{FoundKind, anomaly_entry, found_step, next_anomaly},
     handback::{
-        OwnerHandback, Verdict, WorkerClaim, check_review_evidence, check_worker as check_counts,
-        compiled, parse_owner, record_owner,
+        OwnerHandback, Verdict, WorkerClaim, check_worker as check_counts, compiled, parse_owner,
+        record_owner,
     },
     limit,
     operator_answers::answerable,
@@ -1265,12 +1265,12 @@ pub(super) fn write_logs(run: &Run, logs: &[waiting::LogLine]) -> Result<(), Str
     Ok(())
 }
 
-/// `check-worker`: version 58's count check under protocol 1, where a
-/// `findings` file must also carry its review's `heads:` and `read:` lines
-/// (#9302); under protocol 2 `answers` is checked by its grammar, against
-/// `--findings` and `--decisions` (#9182), `--kind compiled` checks a
-/// round's compiled list against the tally (#9187), and `--kind checked` a
-/// reviewer's check of a round of fixes (#9188).
+/// `check-worker`: a reviewer's `findings` file checked by its counts;
+/// `answers` by its grammar, against `--findings` and `--decisions`
+/// (#9182); `--kind compiled` checks a round's compiled list against the
+/// tally (#9187), and `--kind checked` a reviewer's check of a round of
+/// fixes (#9188). Version 58's answers by counts and its findings' review
+/// evidence went with protocol 1 (#9212).
 pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
     let Some(file) = &args.file else {
         let (Some(dir), Some(round)) = (&args.dir, args.round) else {
@@ -1286,18 +1286,14 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
             "--blocking, --not-blocking and --only are protocol 2's --kind checked".to_owned(),
         );
     }
-    let protocol = match &args.run {
-        Some(run) => Run::open(run)?.protocol()?,
-        None => 1,
-    };
-    let answers_args = args.fixed.is_some()
-        || args.disputed.is_some()
-        || args.later.is_some()
-        || args.findings.is_some();
-    if protocol == 2 && args.kind == "answers" {
+    if args.kind == "answers" {
         return check_answers(args, file);
     }
-    if answers_args {
+    if args.fixed.is_some()
+        || args.disputed.is_some()
+        || args.later.is_some()
+        || args.findings.is_some()
+    {
         return Err(
             "--fixed, --disputed, --later and --findings are protocol 2's answers'".to_owned(),
         );
@@ -1324,22 +1320,15 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
             blocking: *blocking,
             not_blocking: *not_blocking,
         },
-        ("answers", [fixed, disputed, later]) => WorkerClaim::Answers {
-            fixed: *fixed,
-            disputed: *disputed,
-            later: *later,
-        },
         _ => return Err(KINDS.to_owned()),
     };
     check_counts(&text, claim)?;
-    if protocol == 1 && matches!(claim, WorkerClaim::Findings { .. }) {
-        check_review_evidence(&text)?;
-    }
     Ok(Outcome::ok(vec!["ok".to_owned()]))
 }
 
-/// The refusal of a kind protocol 1 does not know, as version 58 words it.
-pub(super) const KINDS: &str = "findings takes 2 counts and answers 3";
+/// The refusal of a kind `check-worker` does not know.
+pub(super) const KINDS: &str =
+    "findings takes 2 counts; answers, compiled and checked take their own flags";
 
 /// `check-worker --kind compiled --dir <step dir> --round <n>` (protocol 2):
 /// check `findings-<n>.md` against the tally of `settle`, then append the
@@ -1492,18 +1481,6 @@ pub(super) fn read_worker_file(file: &Path) -> Result<Result<String, Outcome>, S
     read_file(file).map(Ok)
 }
 
-/// `round` as version 58: the next number, reserving nothing.
-pub fn round(dir: &Path) -> Verb {
-    let names: Vec<String> = fs::read_dir(dir)
-        .map_err(|error| format!("{}: {error}", dir.display()))?
-        .filter_map(Result::ok)
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
-    Ok(Outcome::ok(vec![
-        rounds::next_round(names.iter().map(String::as_str)).to_string(),
-    ]))
-}
-
 /// The files `settle` reads, by name, in one scan of the step directory.
 pub(super) fn settle_files(dir: &Path) -> Result<BTreeMap<String, String>, String> {
     let mut files = BTreeMap::new();
@@ -1526,91 +1503,6 @@ pub fn settle(args: &SettleArgs) -> Verb {
     tally::settle(args.round, &settle_files(&args.dir)?, migrated)
         .map(Outcome::ok)
         .map_err(|faults| faults.join("; "))
-}
-
-fn first_pr(run: &Run, step: &str) -> Result<String, String> {
-    run.table()?
-        .get(step)
-        .and_then(|step| step.mr.first().cloned())
-        .ok_or_else(|| format!("step `{step}` has no PR"))
-}
-
-/// The PR a protocol-1 `round-post` posts on: the state's first PR, or
-/// `--pr` (#9317) while the state lists none or lists that PR first. A step's
-/// owner opens its PR long before the session records the owner's hand-back.
-fn post_pr(run: &Run, step: &str, given: Option<&str>) -> Result<String, String> {
-    let Some(given) = given else {
-        return first_pr(run, step);
-    };
-    match run
-        .table()?
-        .get(step)
-        .ok_or_else(|| format!("step `{step}` is not in the state"))?
-        .mr
-        .first()
-    {
-        Some(first) if first != given => Err(format!(
-            "--pr {given} is not step `{step}`'s first PR {first}"
-        )),
-        _ => Ok(given.to_owned()),
-    }
-}
-
-/// `round-post` under protocol 1, as version 58, plus `--pr` (#9317).
-pub fn round_post(args: &RoundPostArgs) -> Verb {
-    let run = Run::open(&args.run)?;
-    if !rounds::is_round_file_name(&args.file) {
-        return Err(format!("`{}` is not a round file name", args.file));
-    }
-    let what = args
-        .what
-        .as_deref()
-        .ok_or_else(|| "round-post needs --what under protocol 1".to_owned())?;
-    let content = read_file(&run.step_dir(&args.step)?.join(&args.file))?;
-    let body = rounds::compose_comment(&args.step, &args.file, what, &content)?;
-    let pr = post_pr(&run, &args.step, args.pr.as_deref())?;
-    with_forge(&run.epic(), async |forge, _| {
-        forge
-            .post_comment(&pr, &body)
-            .await
-            .map_err(|error| error.to_string())?;
-        Ok(Outcome::ok(vec![format!("posted {} {pr}", args.file)]))
-    })
-}
-
-/// `round-fetch` under protocol 1, as version 58: the first PR only.
-pub fn round_fetch(args: &RoundFetchArgs) -> Verb {
-    let run = Run::open(&args.run)?;
-    let pr = first_pr(&run, &args.step)?;
-    let dir = run.step_dir(&args.step)?;
-    with_forge(&run.epic(), async |forge, _| {
-        let comments = forge
-            .comments(&pr)
-            .await
-            .map_err(|error| error.to_string())?;
-        let marked: Vec<rounds::MarkedComment> = comments
-            .into_iter()
-            .map(rounds::MarkedComment::from)
-            .collect();
-        let present = super::file_names(&dir);
-        let restored = rounds::restore(&args.step, &marked, &present);
-        let mut lines = Vec::new();
-        for (file, content) in &restored.files {
-            super::write_atomic(&dir.join(file), content)?;
-            lines.push(format!("restored {file}"));
-        }
-        for ignored in &restored.ignored {
-            log_anomaly(
-                &run,
-                ignored,
-                &format!("round-fetch {}", args.step),
-                "ignored the comment",
-                "- a trade-off, not a bug",
-            )?;
-            lines.push(format!("ignored {ignored}"));
-        }
-        Ok(Outcome::ok(lines))
-    })
 }
 
 pub(super) fn log_anomaly(

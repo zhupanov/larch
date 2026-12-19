@@ -10,7 +10,7 @@
 use super::{
     Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs, Run, Verb,
     binding::{is_gitlab, with_forge},
-    bindings, checkpoint, file_names, locks, read_file, steps, write_atomic,
+    bindings, checkpoint, file_names, locks, read_file, write_atomic,
 };
 use larch_core::implement_epic::{
     caps::REVIEW_CAP, forge::RunForge, rounds, settings::round_lock_seconds_setting,
@@ -363,23 +363,13 @@ fn write_unless_late(dir: &Path, file: &str, content: &str, seconds: f64) -> Res
     Ok(true)
 }
 
-/// `round`: version 58's with `--dir` or under protocol 1; under protocol 2
-/// fetch, then reserve the next round under the lock.
+/// `round`: fetch, then reserve the next round under the lock. Version
+/// 58's `--dir` is refused before it gets here (#9212).
 pub fn round(args: &RoundArgs) -> Verb {
     let (Some(run), Some(step)) = (&args.run, &args.step) else {
-        let dir = args
-            .dir
-            .as_deref()
-            .ok_or_else(|| "round needs --dir, or --run and --step".to_owned())?;
-        return steps::round(dir);
+        return Err("round needs --run and --step".to_owned());
     };
     let opened = Run::open(run)?;
-    if opened.protocol()? != 2 {
-        if !args.prs.is_empty() {
-            return Err("--prs is protocol 2's: this run is protocol 1".to_owned());
-        }
-        return steps::round(&opened.step_dir(step)?);
-    }
     // A malformed lock setting is refused before anything is fetched.
     let seconds = lock_seconds()?;
     let context = Context::new(&opened, step, &args.prs)?;
@@ -407,17 +397,9 @@ fn reserve_locked(context: &Context, seconds: f64) -> Result<u32, String> {
     Ok(number)
 }
 
-/// `round-post`: version 58's under protocol 1, where `--pr` may name the
-/// step's first PR (#9317); under protocol 2 post the file on `--pr`, a
-/// Codex total only once.
+/// `round-post`: post the file on `--pr`, a Codex total only once.
 pub fn round_post(args: &RoundPostArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    if run.protocol()? != 2 {
-        if let Some(pr) = args.pr.as_deref() {
-            check_pr(&run, pr)?;
-        }
-        return steps::round_post(args);
-    }
     let pr = args
         .pr
         .as_deref()
@@ -484,16 +466,9 @@ pub(super) async fn post_total(
     Ok(there)
 }
 
-/// `round-fetch`: version 58's under protocol 1; under protocol 2 read every
-/// PR of the step.
+/// `round-fetch`: read every PR of the step.
 pub fn round_fetch(args: &RoundFetchArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    if run.protocol()? != 2 {
-        if !args.prs.is_empty() {
-            return Err("--prs is protocol 2's: this run is protocol 1".to_owned());
-        }
-        return steps::round_fetch(args);
-    }
     let context = Context::new(&run, &args.step, &args.prs)?;
     let lines = with_forge(&run.epic(), async |forge, _| fetch(forge, &context).await)?;
     Ok(Outcome::ok(lines))
