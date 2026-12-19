@@ -696,8 +696,10 @@ mod dry_run_tests {
 
     #[test]
     fn a_new_owner_needs_no_reason_and_a_successor_does() {
+        const ROOT: &str = "/tmp/x/larch/58.1.0";
         let fixture = Fixture::setup(ForgeKind::GitHub);
         let run = &fixture.world.run;
+        run.write("protocol", "2\n").expect("protocol");
         let draft = run.dir.join("draft.tsv");
         std::fs::write(&draft, fixture.draft()).expect("draft");
         lines(steps::draft(&DraftArgs {
@@ -711,9 +713,10 @@ mod dry_run_tests {
             "{{description}}: {{start_line}} {{prs}} round {{round}} next {{next}}\n",
         )
         .expect("template");
-        let first = lines(steps::brief(&brief_args(
-            &fixture, "owner", &template, None,
-        )));
+        let first = lines(steps::brief_at(
+            &brief_args(&fixture, "owner", &template, None),
+            Some(ROOT),
+        ));
         assert_eq!(first[1], "description s1 own");
         let path = first[0].strip_prefix("brief ").expect("path");
         let text = std::fs::read_to_string(path).expect("brief");
@@ -724,31 +727,32 @@ mod dry_run_tests {
         assert_eq!(run.lists().running, ["s1"], "an owner holds a slot");
         fixture.op("start", "s1");
         assert!(
-            steps::brief(&brief_args(&fixture, "owner", &template, None)).is_err(),
+            steps::brief_at(&brief_args(&fixture, "owner", &template, None), Some(ROOT)).is_err(),
             "a successor needs why"
         );
-        let second = lines(steps::brief(&brief_args(
-            &fixture,
-            "owner",
-            &template,
-            Some("stale"),
-        )));
+        let second = lines(steps::brief_at(
+            &brief_args(&fixture, "owner", &template, Some("stale")),
+            Some(ROOT),
+        ));
         assert_eq!(second[1], "description s1 own 2");
-        let worker = lines(steps::brief(&brief_args(
-            &fixture, "checker", &template, None,
-        )));
+        // Protocol 2's check needs its round reserved first.
+        let dir = run.step_dir("s1").expect("step dir");
+        std::fs::write(dir.join("round-3"), "").expect("round");
+        let mut check = brief_args(&fixture, "checker", &template, None);
+        check.reviewer = Some("codex".to_owned());
+        let worker = lines(steps::brief_at(&check, Some(ROOT)));
         let text = std::fs::read_to_string(worker[0].strip_prefix("brief ").expect("path"))
             .expect("brief");
         assert!(
-            text.contains("round 2 next 1"),
-            "a worker's round comes from --number: {text}"
+            text.contains("round 2 next 3"),
+            "a worker's round comes from --number, its next from the reservation: {text}"
         );
         let context = run.dir.join("context.md");
         std::fs::write(&context, "please rebase onto main").expect("context");
         let mut refused = brief_args(&fixture, "owner", &template, Some("other"));
         refused.context_file = Some(context);
         assert!(
-            steps::brief(&refused).is_err(),
+            steps::brief_at(&refused, Some(ROOT)).is_err(),
             "a rewrite request is refused"
         );
     }

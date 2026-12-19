@@ -12,20 +12,18 @@
 //! `/implement-epic` is a new loop that migrates the epic.
 use super::{harness::Harness, migrated::live_loaded, play::Session};
 use crate::implement_epic_commands::{
+    Run,
     looping::{ENDED_FILE, loop_dir},
     version::{Identity, Release},
     watching::project_key,
 };
 use larch_core::implement_epic::{
     forge::ForgeKind,
+    ops,
     settings::{protocol_1_loop_removed, protocol_1_removed},
 };
 use serde_json::json;
 use std::{fs, path::Path};
-
-/// Version 58's owner brief, as the tests that make a version-58 loop fill
-/// it: version 58's own was removed with protocol 1.
-const V58_OWNER: &str = "Own {{step}}.\n";
 
 /// The owner's hand-back after its `ci-wait` was refused.
 pub const B102: &str = "step: b102\nverdict: escalate\nmr: -\nhead: -\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 1\nblocking: 1\nother: 0\ncapped: 0\nescalate: disputed findings-1.md 1\nfound: none\n";
@@ -100,23 +98,24 @@ pub fn v58_session(harness: &Harness, n: u32) -> (Session<'_>, Vec<String>) {
     (session, printed)
 }
 
-/// Version 58's `start <step> issue`: the owner's brief, `step start`, its
-/// deadline and the pass's checkpoint, then the Agent call.
+/// Version 58's `start <step> issue`: the owner's brief as version 58's
+/// `brief` left it (#9212 removed that filling, so the test writes what it
+/// wrote: the brief file, the `own 1: new` line, the step's slot), then
+/// `step start`, its deadline and the pass's checkpoint, and the Agent call.
 pub fn start_owner_v58(session: &Session, step: &str) {
-    let template = Path::new(&session.run).join("v58-owner.md");
-    fs::write(&template, V58_OWNER).expect("owner template");
-    let template = template.display().to_string();
-    let printed = session.verb(
-        "brief",
-        &["--step", step, "--role", "owner", "--template", &template],
-    );
-    let description = printed[1]
-        .strip_prefix("description ")
-        .expect("description");
+    let run = Run::open(Path::new(&session.run)).expect("run");
+    let dir = run.step_dir(step).expect("step dir");
+    fs::write(dir.join("brief-own.md"), format!("Own {step}.\n")).expect("owner brief");
+    let mut log = fs::read_to_string(dir.join("log.md")).unwrap_or_default();
+    log.push_str("- 2026-01-02T00:00:00Z own 1: new\n");
+    fs::write(dir.join("log.md"), log).expect("log");
+    let mut lists = run.lists();
+    ops::add(&mut lists.running, step);
+    run.save_lists(&lists).expect("lists");
     session.verb("step", &["start", step]);
     session.verb("deadline", &["--step", step, "--ci"]);
     session.checkpoint();
-    session.harness.agent(description, "opus");
+    session.harness.agent(&format!("{step} own"), "opus");
 }
 
 /// Session `n`'s hand-back in the version-58 loop directory `old`, then

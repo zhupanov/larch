@@ -428,7 +428,9 @@ mod landing_rules_tests {
             );
             let template = dir.join("owner-template.md");
             std::fs::write(&template, "{{start_line}}\n").expect("template");
-            let brief = crate::implement_epic_commands::steps::brief(
+            // #9212: only protocol 2 fills an owner's brief.
+            world.run.write("protocol", "2\n").expect("protocol");
+            let brief = crate::implement_epic_commands::steps::brief_at(
                 &crate::implement_epic_commands::BriefArgs {
                     run: world.run.dir.clone(),
                     step: "s1".to_owned(),
@@ -443,13 +445,14 @@ mod landing_rules_tests {
                     size: None,
                     reviewer: None,
                 },
+                Some("/tmp/x/larch/58.1.0"),
             )
             .expect("brief");
             let text =
                 std::fs::read_to_string(brief.lines[0].strip_prefix("brief ").expect("path"))
                     .expect("text");
             assert!(
-                text.contains("start a fixer at round 1 with findings-1.md"),
+                text.contains("round 1 is next, its fix on findings-1.md first"),
                 "{text}"
             );
             let step = world
