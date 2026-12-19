@@ -129,10 +129,12 @@ pub(super) fn fetch_related(path: &str) -> bool {
 }
 
 /// Wait for CI on `head` of `pr` (section 9.1): a 30 s poll and a 2 h limit.
+/// A retry the forge holds back because the job's run is still going is
+/// asked again at the next poll, no retry spent.
 ///
 /// # Errors
-/// Fails when the PR's head is no longer `head`, the PR is closed, or the
-/// limit passes.
+/// Fails when the PR's head is no longer `head`, the PR is closed, the
+/// forge refuses a retry for any other reason, or the limit passes.
 pub async fn ci_wait(
     forge: &dyn RunForge,
     pace: &Pace,
@@ -185,12 +187,17 @@ pub async fn ci_wait(
             }
             Decision::Retry(jobs) => {
                 for job in jobs {
-                    forge
-                        .retry_job(&project, &job.job)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                    *retries.entry(job.label()).or_default() += 1;
-                    rerun.push(job);
+                    match forge.retry_job(&project, &job.job).await {
+                        Ok(_) => {
+                            *retries.entry(job.label()).or_default() += 1;
+                            rerun.push(job);
+                        }
+                        // Asked again at the next poll, no retry spent.
+                        Err(error) if error.kind == FailureKind::StillRunning => {
+                            eprintln!("{}", ci::rerun_held_line(&job, &error));
+                        }
+                        Err(error) => return Err(error.to_string()),
+                    }
                 }
             }
             Decision::Wait => {}
@@ -2304,7 +2311,9 @@ pub async fn post_merge(
 /// only when the default-branch rule lets every failed job be, at most
 /// [`limits::CI_INFRA_RETRIES`] times per label, the forge's listed retries
 /// counted. Each `retried` line goes to `emit` at once. A retry the forge
-/// refuses is said on stderr and the red stands. At the limit the wait says
+/// holds back because the run is still going is said on stderr and asked
+/// again at the next poll, no retry spent; any other refusal is said on
+/// stderr and the red stands. At the limit the wait says
 /// why on stderr and exits 3 with no `pipeline` line.
 ///
 /// # Errors
@@ -2361,34 +2370,12 @@ pub async fn post_merge_v2(
             ci::Look::Final(verdict) => break (verdict, read, retries),
             ci::Look::Wait(why) => why,
             ci::Look::Retry(jobs) => {
-                let mut refused = false;
-                for job in jobs {
-                    match forge.retry_job(project, &job.job).await {
-                        Ok(new_job) => {
-                            emit(&ci::retried_line(&job, new_job.as_deref().unwrap_or("-")));
-                            *own.entry(job.label()).or_default() += 1;
-                            if followed.is_none() && !read.pipeline.is_empty() {
-                                followed = Some(read.pipeline.clone());
-                            }
-                            match new_job {
-                                Some(id) => new_jobs.insert(job.label(), id),
-                                None => new_jobs.remove(&job.label()),
-                            };
-                        }
-                        Err(error) => {
-                            eprintln!(
-                                "post-merge on {commit}: retry of {} refused: {error}",
-                                job.job
-                            );
-                            refused = true;
-                            break;
-                        }
-                    }
+                let mine = (&mut own, &mut new_jobs, &mut followed);
+                let at = (project, commit, read.pipeline.as_str());
+                match post_merge_retry(forge, at, jobs, mine, emit).await {
+                    Some(unsettled) => unsettled,
+                    None => break (CiVerdict::Red, read, retries),
                 }
-                if refused {
-                    break (CiVerdict::Red, read, retries);
-                }
-                ci::Unsettled::RetriedOpen
             }
         };
         if elapsed >= limits::POST_MERGE_SECONDS {
@@ -2419,6 +2406,60 @@ pub async fn post_merge_v2(
     .await?;
     lines.extend(tags.into_iter().map(|tag| format!("tag {tag}")));
     Ok(Outcome::ok(lines))
+}
+
+/// Post-merge's own retries, each label's count and latest new job id, and
+/// the pipeline the wait follows after a retry.
+type OwnRetries<'a> = (
+    &'a mut BTreeMap<String, u32>,
+    &'a mut BTreeMap<String, String>,
+    &'a mut Option<String>,
+);
+
+/// Retry one look's failed `jobs` of `pipeline`, each `retried` line to
+/// `emit`. A retry the forge holds back because the run is still going is
+/// said on stderr and asked again at the next poll, no retry spent. `None`
+/// when the forge refuses one otherwise, said on stderr: the red stands.
+/// Else why the wait goes on.
+async fn post_merge_retry(
+    forge: &dyn RunForge,
+    (project, commit, pipeline): (&str, &str, &str),
+    jobs: Vec<ci::Check>,
+    (own, new_jobs, followed): OwnRetries<'_>,
+    emit: &mut (dyn FnMut(&str) + Send),
+) -> Option<ci::Unsettled> {
+    // Every retry held back while the run is going leaves it running.
+    let mut unsettled = ci::Unsettled::Running;
+    for job in jobs {
+        match forge.retry_job(project, &job.job).await {
+            Ok(new_job) => {
+                emit(&ci::retried_line(&job, new_job.as_deref().unwrap_or("-")));
+                unsettled = ci::Unsettled::RetriedOpen;
+                *own.entry(job.label()).or_default() += 1;
+                if followed.is_none() && !pipeline.is_empty() {
+                    *followed = Some(pipeline.to_owned());
+                }
+                match new_job {
+                    Some(id) => new_jobs.insert(job.label(), id),
+                    None => new_jobs.remove(&job.label()),
+                };
+            }
+            Err(error) if error.kind == FailureKind::StillRunning => {
+                eprintln!(
+                    "post-merge on {commit}: {}",
+                    ci::rerun_held_line(&job, &error)
+                );
+            }
+            Err(error) => {
+                eprintln!(
+                    "post-merge on {commit}: retry of {} refused: {error}",
+                    job.job
+                );
+                return None;
+            }
+        }
+    }
+    Some(unsettled)
 }
 
 /// The `pipeline` line's status and page: the pipeline's own (GitLab), else

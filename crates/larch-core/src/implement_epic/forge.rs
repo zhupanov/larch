@@ -50,6 +50,10 @@ pub enum FailureKind {
     /// another parent (GitHub's one parent per sub-issue). GitLab never
     /// returns it.
     OtherParent,
+    /// The forge refused to retry a job because the run that holds it is
+    /// still going (GitHub's 403 "already running"): ask again once the run
+    /// has finished. GitLab never returns it.
+    StillRunning,
     Other,
 }
 
@@ -80,6 +84,7 @@ impl fmt::Display for Failure {
             FailureKind::Timeout => "timeout",
             FailureKind::ChildLimit => "child limit",
             FailureKind::OtherParent => "another parent",
+            FailureKind::StillRunning => "still running",
             FailureKind::Other => "failed",
         };
         write!(
@@ -1128,6 +1133,8 @@ pub trait RunForge: Send + Sync {
     fn checks<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<Check>>;
     /// Retry a failed job: the retried job's new id when the forge's answer
     /// gives it (GitLab), else `None` (GitHub, whose rerun answers nothing).
+    /// A refusal because the job's run is still going is
+    /// [`FailureKind::StillRunning`].
     fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, Option<String>>;
     /// The default branch's own CI of `commit` (protocol 2's `post-merge`):
     /// on GitLab the pipeline on `branch`, no tag's or merge request's; on

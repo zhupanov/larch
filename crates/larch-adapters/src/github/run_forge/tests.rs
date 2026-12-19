@@ -321,6 +321,33 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_rerun_refused_while_its_run_is_going_is_still_running() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(github_rerun_refusals());
+    }
+
+    async fn github_rerun_refusals() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let route = "/repos/o/r/actions/jobs/7/rerun";
+        for (message, kind) in [
+            (
+                "The workflow run containing this job is already running",
+                FailureKind::StillRunning,
+            ),
+            (
+                "Resource not accessible by integration",
+                FailureKind::Denied,
+            ),
+        ] {
+            let (service, _log) = scripted(vec![("POST", route, 403, json!({"message": message}))]);
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            let refusal = forge.retry_job("o/r", "7").await.expect_err("refused");
+            assert_eq!(refusal.kind, kind, "{message}");
+        }
+    }
+
+    #[test]
     fn a_failed_action_image_build_is_infrastructure_until_retries_run_out() {
         use larch_core::implement_epic::ci::{CiVerdict, Decision, decide, render};
         let image = json!({"id": 5, "name": "rust-deny", "status": "completed", "conclusion": "failure", "html_url": "j", "steps": [
