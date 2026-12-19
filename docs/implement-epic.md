@@ -742,7 +742,7 @@ A run whose epic has no `Parallel:` line schedules as it did before pacing.
 
 This is a pure function of the run's state. It calls no API.
 
-- A step is **ready** when every blocker is `merged` or `done`, the waiting list doesn't hold it, and it is not running.
+- A step is **ready** when its `blocked_by` is free (**When a list is free** in [The scheduler](#the-scheduler)), the waiting list doesn't hold it, and it is not running.
 - Up to `AGENTS` (12) steps hold an agent at once, counting the steps this session started. An owner that is landing its step still holds its slot. Past the limit, ready steps wait in table order. A step added with "first" is row 1.
 - A step an earlier session left in `doing` or `review` has no agent now. It is started again, and `review` waits on its blockers like `todo` does.
 - In **drain** mode ([Context limits](#context-limits)), no `start`, `review`, `chore` or `reformat` lines are printed.
@@ -757,13 +757,7 @@ Output: action lines in table order, then one `waiting …` line per waiting row
 | `person` / `chore` / `reformat <step>` | as in [Kinds](#kinds) |
 | `close <step>` | merged with its issue still open: close it once the Done-when holds, else note `left: …`. Repeated each pass without counting as an act. Also a skill step that nothing holds |
 
-| Verdict | Meaning |
-|---|---|
-| `go` | there was something to do |
-| `wait` | agents are under way and nothing can start |
-| `blocked` | nothing to do, nothing under way, steps left |
-| `drain <n>` | draining with `n` agents under way |
-| `done` | every step done or dropped |
+The verdict is the first of the table of [The scheduler](#the-scheduler) that holds.
 
 ### A limited run
 
@@ -832,7 +826,7 @@ Output: action lines in table order, then one `waiting …` line per waiting row
 
 This is the largest cost lever after "never resume".
 
-- **No agent below the loop driver ends its turn to wait** (the one exception is the skill-step agent, [Skill step rules](#skill-step-rules)). In Claude Code, a subagent's background shell commands are killed when it ends a turn. Its starter also gets a "waiting on background work" notice, which costs the starter a turn and about 1k tokens of permanent context. In one session, 22 owners sent about 60 such notices and drained the driver with three steps unstarted.
+- **No agent below the loop driver ends its turn to wait** (the one exception is the skill-step agent, [Skill step rules](#skill-step-rules)). In Claude Code, a subagent's background shell commands are killed when it ends a turn. The loop driver, where Claude Code routes it, also gets a "waiting on background work" notice, which costs it a turn and about 1k tokens of permanent context. In one session, 22 owners sent about 60 such notices and drained the driver with three steps unstarted.
 - **Foreground waits** (the source's `await`; larch's `bgjob start` + `bgjob wait` is the natural analog):
   - `run <file> <cmd…>` writes `<file>.pid`, the output to `<file>` and the status to `<file>.exit`. It refuses if any of those already exists, and leaves `<file>.refused`.
   - `wait <file>` blocks for at most 150 s, polling every 5 s. While the command runs it prints `await: running` and touches `<file>`, which counts as progress. Once the command ends it prints the output whole, then `await: exit <status>`, read once.
@@ -928,7 +922,7 @@ A skill step runs another skill whose own agents do the work, one per target (#9
 
 ### Skill step rules
 
-The step's note starts `skill: <name> [<args>]`. One agent, described `<step> skill` (cost role `skill`), runs that skill end to end, with all the skill's own guards. The skill's own agents are at level 4, so the skill may start one level of agents, which start none. This agent alone may end a turn while its agents work; the session agent takes that notice with no tool call. It writes:
+The step's note starts `skill: <name> [<args>]`. One agent, described `<step> skill` (cost role `skill`), runs that skill end to end, with all the skill's own guards. The skill's own agents are at level 4, so the skill may start one level of agents, which start none. This agent alone may end a turn while its agents work; its "waiting on background work" notice goes to the loop driver, which takes it with no tool call. It writes:
 
 - `<dir>/called`: its description, written first, before it runs or resumes the skill. `give-up` sends the step back to `todo` only when no agent of it left this or any later file.
 - `<dir>/targets`: the number of targets, once the skill has its plan. This is the tripwire's denominator.
@@ -2057,7 +2051,7 @@ The loop driver follows `SKILL.md`, which is protocol 2's loop driver text (#920
 - **Each end.** It acts on `loop-end`'s first line ([The loop's ledger](#the-loops-ledger)): it relays a `start`'s report and starts the next session; puts an `ask`'s questions one at a time; relays a stop with its `resume` line, after a tripwire stop with the `tripped` and `raise` lines and the advice to raise the limit above the average a new session starts from; relays a `limit` end with its `resume` line and the limited run's cost table; and prints a `done` end's summary and cost table for the operator to post. A `resume` line's `--limit <left>` is relayed with it.
 - **Lift and hold.** A question bound to a PR at its agreed head (`(lift <PR> at <head>)` in its text) offers "lift" and "hold". Its answer is recorded with `loop-answer --grant lift` only when the operator's answer is the choice "lift" alone, and `--grant hold` for any other answer ([Questions and answers](#questions-and-answers)). A question naming `carry: <file>` shows that file's first line and the range-diff's pairs that are not `=`.
 - **The operator's words.** A rule, a step to add or an answer given while a session runs goes to the session agent under way, verbatim, by SendMessage; an answer is recorded with `loop-answer` first. A mid-session answer to a bound lift question (`(lift <PR> at <head>)` in its text, or a plain `loop-answer` refused as bound) is recorded with `--grant lift` or `--grant hold`, as between sessions. A tripwire limit (`raise to $40`) goes to the session agent, which runs `tripwire --run <run> --set <dollars>`, or after a tripwire stop the loop driver runs the `raise` line's command with those dollars. A standing grant is recorded verbatim with `loop-grant`, and a hold with `loop-hold` ([The operator's standing grant](#the-operators-standing-grant)); when the grant's words name no project, the loop driver asks once which, and records `<grant> / <answer>` as the words.
-- **Notices.** The notice of an owner's fixer (described `<step> fix` or `<step> fix <n>`) reaches the loop driver, not the owner, by Claude Code's routing. The owner waits for its fixer on `fixer-<n>.md` with `await-file`, so the notice carries nothing the owner needs, and the loop driver drops it, as it drops any other notice that carries no report. Claude Code routes every such notice, including the "waiting on background work" notice of an agent that ends its turn to wait, to the loop driver; this replaces the "session agent" wording of [Skill step rules](#skill-step-rules) and the "starter" wording of [Waiting without turns](#waiting-without-turns), which keeps version 58's text. A report from any other agent below the session agent, such as a skill step's sub-agent whose parent agent ended, goes to the session agent under way, verbatim.
+- **Notices.** The notice of an owner's fixer (described `<step> fix` or `<step> fix <n>`) reaches the loop driver, not the owner, by Claude Code's routing. The owner waits for its fixer on `fixer-<n>.md` with `await-file`, so the notice carries nothing the owner needs, and the loop driver drops it, as it drops any other notice that carries no report. Claude Code routes every such notice, including the "waiting on background work" notice of an agent that ends its turn to wait, to the loop driver. A report from any other agent below the session agent, such as a skill step's sub-agent whose parent agent ended, goes to the session agent under way, verbatim.
 - **The checks.** A unit test in `crates/larch-core/src/implement_epic/brief.rs` lints `SKILL.md` as a protocol-2 session's brief: the no-decision and timeout sentences, and no clause naming TaskStop. A `larch-cli` test runs each command `SKILL.md` names through its clap definition. A scripted loop driver (`tests/scripted_driver.rs`) follows `SKILL.md` on both fake forges: a start, the setting unset, is reported with exactly the lines above; a start asked for protocol 1, with `--limit 3`, is refused as removed and stops it; a lift question answered "lift" records `lift` and one answered "Lift only after I confirm" records `hold`; a mid-session "lift" to a bound question, refused with no `--grant`, is relayed with the loop going on and recorded with `--grant lift`; a grant naming no project gets one follow-up; and a tripwire, limit, limited stop and done end are relayed with their lines.
 
 ### Invoking the loop
