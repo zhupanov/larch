@@ -11,6 +11,7 @@ mod gating_tests {
     use larch_core::implement_epic::{
         ci::{CheckState, CiVerdict, Conclusion},
         forge::{ChangeState, Failure, FailureKind, ForgeKind, Mergeability},
+        settings::limits,
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::{FakePipeline, FakeStart};
@@ -518,6 +519,133 @@ mod gating_tests {
         assert_eq!(retries, [format!("retry {fork} build-1")]);
     }
 
+    /// A GitHub world whose head's one job failed on infrastructure on
+    /// `failed` polls, then passed; its retry held back `held` times.
+    fn held_retries(held: usize, failed: usize) -> (World, String) {
+        let (world, pr, project) = world(ForgeKind::GitHub);
+        for _ in 0..held {
+            world.forge.script_refusal(
+                "retry_job",
+                FailureKind::StillRunning,
+                "/repos/o/r/actions/jobs/1/rerun returned 403: The workflow run containing this job is already running",
+            );
+        }
+        let mut infra = check("build", Conclusion::Failure);
+        infra.infra = Some("runner_system_failure".to_owned());
+        let mut snapshots = vec![vec![infra]; failed];
+        snapshots.push(vec![check("build", Conclusion::Success)]);
+        world.forge.script_checks(&project, HEAD, snapshots);
+        (world, pr)
+    }
+
+    fn retry_calls(world: &World) -> usize {
+        let calls = &world.forge.state().calls;
+        calls
+            .iter()
+            .filter(|call| call.starts_with("retry "))
+            .count()
+    }
+
+    /// #9413: a retry held back while the job's run is still going is asked
+    /// again at the next poll and spends no retry, under both protocols.
+    #[test]
+    fn a_retry_held_while_its_run_is_going_is_asked_again_and_turns_green() {
+        let held = usize::try_from(limits::CI_INFRA_RETRIES).expect("retries");
+        for protocol in [1, 2] {
+            let (world, pr) = held_retries(held, held + 1);
+            let mut notes = Vec::new();
+            let result = if protocol == 2 {
+                block_on(gated_wait(
+                    world.dyn_forge(),
+                    &world.pace,
+                    &pr,
+                    HEAD,
+                    false,
+                    &mut notes,
+                ))
+            } else {
+                block_on(ci_wait_for(
+                    world.dyn_forge(),
+                    &world.pace,
+                    1,
+                    &pr,
+                    HEAD,
+                    false,
+                ))
+            };
+            let result = result.expect("green");
+            assert_eq!(result.verdict, CiVerdict::Green, "protocol {protocol}");
+            assert_eq!(retry_calls(&world), held + 1, "protocol {protocol}");
+            if protocol == 2 {
+                assert_eq!(notes.len(), held, "{notes:?}");
+                assert!(
+                    notes[0].starts_with("retry of build-1 ci/build held until its run finishes"),
+                    "{notes:?}"
+                );
+            }
+        }
+    }
+
+    /// Any other refused retry still ends either wait with the forge's error.
+    #[test]
+    fn a_retry_refused_otherwise_still_fails_the_wait() {
+        for protocol in [1, 2] {
+            let (world, pr) = held_retries(0, 1);
+            world
+                .forge
+                .script_refusal("retry_job", FailureKind::Denied, "no");
+            let result = block_on(ci_wait_for(
+                world.dyn_forge(),
+                &world.pace,
+                protocol,
+                &pr,
+                HEAD,
+                false,
+            ));
+            assert_eq!(
+                result.err().as_deref(),
+                Some("denied: no"),
+                "protocol {protocol}"
+            );
+            assert_eq!(retry_calls(&world), 1, "protocol {protocol}");
+        }
+    }
+
+    /// #9413: a retry held for the whole wait never turns the wait red: it
+    /// ends at the 2 h limit under both protocols.
+    #[test]
+    fn a_retry_held_for_the_whole_wait_ends_at_the_limit_not_red() {
+        let polls = limits::CI_LIMIT_SECONDS / limits::CI_POLL_SECONDS;
+        let held = usize::try_from(polls).expect("polls") + 10;
+        for protocol in [1, 2] {
+            let (world, pr, project) = world(ForgeKind::GitHub);
+            for _ in 0..held {
+                world.forge.script_refusal(
+                    "retry_job",
+                    FailureKind::StillRunning,
+                    "/repos/o/r/actions/jobs/1/rerun returned 403: The workflow run containing this job is already running",
+                );
+            }
+            let mut infra = check("build", Conclusion::Failure);
+            infra.infra = Some("runner_system_failure".to_owned());
+            world.forge.script_checks(&project, HEAD, vec![vec![infra]]);
+            let result = block_on(ci_wait_for(
+                world.dyn_forge(),
+                &world.pace,
+                protocol,
+                &pr,
+                HEAD,
+                false,
+            ));
+            let error = result.expect_err("the limit, not a verdict");
+            assert!(
+                error.contains("did not finish within 7200 s"),
+                "protocol {protocol}: {error}"
+            );
+            assert!(retry_calls(&world) < held, "protocol {protocol}");
+        }
+    }
+
     #[test]
     fn protocol_one_waits_as_version_58_did() {
         let (world, pr, project) = world(ForgeKind::GitLab);
@@ -876,9 +1004,14 @@ mod gating_tests {
             );
             assert!(owner_lands(&world, &[&pr], &[]).is_err(), "no heads");
             assert!(owner_lands(&world, &[&pr], &["abc"]).is_err(), "short head");
+            let other = format!("{}{}4", names(kind).app, names(kind).change);
+            world.forge.add_project(names(kind).app);
+            world.forge.add_change(&other, "other", HEAD);
+            let refused = owner_lands(&world, &[&pr, &other], &[HEAD, HEAD])
+                .expect_err("two projects not yet merged");
             assert!(
-                owner_lands(&world, &[&pr, "other/repo#4"], &[HEAD, HEAD]).is_err(),
-                "two projects"
+                refused.ends_with("are not all PRs of one project"),
+                "{refused}"
             );
             let mut table = world.run.table().expect("table");
             let row = table.get_mut("s1").expect("s1");
@@ -898,6 +1031,65 @@ mod gating_tests {
                     .join("landing.lock")
                     .exists(),
                 "nothing locked"
+            );
+        }
+    }
+
+    /// A step migrated from version 58 whose PRs are in two projects, the
+    /// first merged (#9407): its owner gives both, the landing locks the open
+    /// PR's project, skips the merged PR and merges the open one.
+    #[test]
+    fn a_migrated_step_lands_its_open_pr_of_two_projects() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (world, pr) = owners(kind, StepState::Review, &[]);
+            let names = names(kind);
+            let merged = format!("{}{}6", names.app, names.change);
+            world.forge.add_project(names.app);
+            world.forge.add_change(&merged, "earlier", TIP);
+            {
+                let mut state = world.forge.state();
+                let change = state.changes.get_mut(&merged).expect("merged");
+                change.state = ChangeState::Merged;
+                change.merge_commit = Some(MERGE.to_owned());
+                drop(state);
+            }
+            let mut table = world.run.table().expect("table");
+            let row = table.get_mut("s1").expect("s1");
+            row.mr = vec![merged.clone(), pr.clone()];
+            row.head = vec![TIP.to_owned(), HEAD.to_owned()];
+            world.run.save_table(&table).expect("table");
+            super::super::reviewed_at(
+                &world.run.step_dir("s1").expect("dir"),
+                &format!("{TIP},{HEAD}"),
+            );
+            let lines = owner_lands(&world, &[&merged, &pr], &[TIP, HEAD]).expect("land");
+            assert_eq!(
+                lines.last().map(String::as_str),
+                Some("merged s1"),
+                "{kind:?} {lines:?}"
+            );
+            assert!(
+                lines.contains(&format!("head {merged} {TIP} {MERGE}")),
+                "{kind:?} {lines:?}"
+            );
+            let state = world.forge.state();
+            assert_eq!(state.changes[&pr].state, ChangeState::Merged, "{kind:?}");
+            assert!(
+                !state
+                    .calls
+                    .iter()
+                    .any(|call| call.starts_with("merge ") && call.contains(&merged)),
+                "{kind:?} {:?}",
+                state.calls
+            );
+            drop(state);
+            let log = std::fs::read_to_string(world.run.dir.join("steps/s1/log.md")).expect("log");
+            let lib = names.lib;
+            assert!(
+                log.contains(&format!(
+                    " note: landing: takes the lock of {lib} as owner, asked "
+                )),
+                "{kind:?}\n{log}"
             );
         }
     }

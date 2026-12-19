@@ -72,6 +72,7 @@ When the loop ends, go to `SKILL.md` Step 4.
 
 Put each question to the operator, one at a time, with AskUserQuestion: a line on what it holds and why it asks, then the choices, with free text open. The choices are the row's own options, else the alternatives its question names, else "go ahead" and "hold".
 
+- A question whose ref is a step, not a `q<n>`, is a person row: it asks whether that person's work is done. Offer "done" and "not yet".
 - A question whose text holds `(lift <PR> at <head>)` is a bound lift question: offer "lift" and "hold".
 - A question that names `carry: <file>` (a lift not carried across a conflict round): show that file's first line and the range-diff's pairs below it that are not `=`.
 

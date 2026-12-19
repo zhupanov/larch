@@ -6,11 +6,12 @@ mod post_merge_v2_tests {
     use super::super::{World, block_on, check, names};
     use crate::implement_epic_commands::{
         Outcome, PostMergeArgs,
-        landing::{post_merge_v2, post_merge_verb},
+        landing::{post_merge_retry, post_merge_v2, post_merge_verb},
     };
     use larch_core::implement_epic::{
-        ci::{ChangedFile, Check, CheckState, Conclusion},
-        forge::{DefaultCi, ForgeKind},
+        ci::{ChangedFile, Check, CheckState, Conclusion, Unsettled},
+        forge::{DefaultCi, FailureKind, ForgeKind},
+        settings::limits,
     };
     use std::collections::{BTreeMap, VecDeque};
 
@@ -195,6 +196,79 @@ mod post_merge_v2_tests {
             result.expect("post-merge").lines[0],
             format!("pipeline red failed {URL}")
         );
+    }
+
+    /// #9413: a retry held back while the run is still going is asked again
+    /// at the next poll and spends no retry.
+    #[test]
+    fn a_retry_held_while_its_run_is_going_is_asked_again_and_turns_green() {
+        let (world, project) = world();
+        let held = usize::try_from(limits::CI_INFRA_RETRIES).expect("retries");
+        for _ in 0..held {
+            world.forge.script_refusal(
+                "retry_job",
+                FailureKind::StillRunning,
+                "/repos/o/r/actions/jobs/1/rerun returned 403: The workflow run containing this job is already running",
+            );
+        }
+        let failed = read("failed", vec![infra("build", "runner_system_failure")], &[]);
+        let mut reads = vec![failed; held + 1];
+        let retried = Check {
+            job: "build-1-retried".to_owned(),
+            ..check("build", Conclusion::Success)
+        };
+        reads.push(read("success", vec![retried], &[("ci/build", 1)]));
+        script(&world, &project, reads);
+        let (result, emitted) = wait(&world, &project);
+        assert_eq!(
+            emitted,
+            ["retried build-1 ci/build runner_system_failure build-1-retried"]
+        );
+        let outcome = result.expect("post-merge");
+        assert_eq!(outcome.code, 0);
+        assert_eq!(outcome.lines, [format!("pipeline green success {URL}")]);
+        let calls = &world.forge.state().calls;
+        let calls = calls.iter().filter(|call| call.starts_with("retry "));
+        assert_eq!(calls.count(), held + 1);
+    }
+
+    const HELD: &str = "/repos/o/r/actions/jobs/1/rerun returned 403: The workflow run containing this job is already running";
+
+    /// #9413: a retry held for the whole wait never turns it red: it exits 3
+    /// at the limit with no line, and a look whose every retry was held
+    /// leaves the pipeline running.
+    #[test]
+    fn a_retry_held_for_the_whole_wait_exits_3_at_the_limit() {
+        let (world, project) = world();
+        let polls = limits::POST_MERGE_SECONDS / limits::CI_POLL_SECONDS;
+        let held = usize::try_from(polls).expect("polls") + 10;
+        for _ in 0..held {
+            world
+                .forge
+                .script_refusal("retry_job", FailureKind::StillRunning, HELD);
+        }
+        let failed = read("failed", vec![infra("build", "runner_system_failure")], &[]);
+        script(&world, &project, vec![failed]);
+        let (result, emitted) = wait(&world, &project);
+        assert!(emitted.is_empty(), "{emitted:?}");
+        let outcome = result.expect("post-merge");
+        assert_eq!((outcome.code, outcome.lines.len()), (3, 0));
+
+        let (world, project) = self::world();
+        world
+            .forge
+            .script_refusal("retry_job", FailureKind::StillRunning, HELD);
+        let (mut own, mut new_jobs, mut followed) = (BTreeMap::new(), BTreeMap::new(), None);
+        let mut emitted = Vec::new();
+        let unsettled = block_on(post_merge_retry(
+            world.dyn_forge(),
+            (&project, COMMIT, "1"),
+            vec![infra("build", "runner_system_failure")],
+            (&mut own, &mut new_jobs, &mut followed),
+            &mut |line| emitted.push(line.to_owned()),
+        ));
+        assert_eq!(unsettled, Some(Unsettled::Running));
+        assert!(emitted.is_empty() && own.is_empty() && followed.is_none());
     }
 
     #[test]

@@ -1107,6 +1107,18 @@ pub fn retried_line(check: &Check, new_job: &str) -> String {
     )
 }
 
+/// The line said for a retry the forge holds back while the job's run is
+/// still going ([`super::forge::FailureKind::StillRunning`]): the wait asks
+/// again at its next poll and spends no retry.
+#[must_use]
+pub fn rerun_held_line(check: &Check, refusal: &super::forge::Failure) -> String {
+    format!(
+        "retry of {} {} held until its run finishes, asked again at the next poll: {refusal}",
+        check.job,
+        check.label()
+    )
+}
+
 /// The lines of a settled pipeline before its `tag` lines (rule 5): the
 /// `pipeline` line, then for a red each failed job's `failed` line and each
 /// `diagnosed` line, given as `(job id, what)`.

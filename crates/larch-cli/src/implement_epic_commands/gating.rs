@@ -10,8 +10,8 @@ use super::{
 use larch_core::implement_epic::{
     ci::{self, Check, CiVerdict, Decision},
     forge::{
-        ChangeRequest, ChangeState, ForgeKind, Gate, Mergeability, RepoSettings, RunForge,
-        StartResult,
+        ChangeRequest, ChangeState, FailureKind, ForgeKind, Gate, Mergeability, RepoSettings,
+        RunForge, StartResult,
     },
     settings::limits,
     table::project_of,
@@ -154,12 +154,17 @@ impl<'a> Waiter<'a> {
             }
             Decision::Retry(jobs) => {
                 for job in jobs {
-                    self.forge
-                        .retry_job(runs_in, &job.job)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                    *self.retries.entry(job.label()).or_default() += 1;
-                    self.rerun.push(job);
+                    match self.forge.retry_job(runs_in, &job.job).await {
+                        Ok(_) => {
+                            *self.retries.entry(job.label()).or_default() += 1;
+                            self.rerun.push(job);
+                        }
+                        // Asked again at the next poll, no retry spent.
+                        Err(error) if error.kind == FailureKind::StillRunning => {
+                            self.say(ci::rerun_held_line(&job, &error));
+                        }
+                        Err(error) => return Err(error.to_string()),
+                    }
                 }
                 Ok(None)
             }
@@ -308,13 +313,14 @@ fn none_line() -> String {
 /// 2 h limit, reads asked again, and with `start` the PR's CI started once
 /// where its configured head has none. A PR read as conflicting with its
 /// target on two polls in a row, with no gating checks at its head, ends the
-/// wait `conflict <PR URL>`. Each failure asked again is said on stderr and
-/// kept in `notes`.
+/// wait `conflict <PR URL>`. Each failure asked again, and each retry the
+/// forge holds back because the job's run is still going (no retry spent),
+/// is said on stderr and kept in `notes`.
 ///
 /// # Errors
 /// Fails when `head` is no full SHA or no longer the PR's head, the PR is
-/// closed, a read fails 5 times, the forge refuses a start, or the limit
-/// passes.
+/// closed, a read fails 5 times, the forge refuses a start or a retry for
+/// any other reason, or the limit passes.
 pub async fn gated_wait(
     forge: &dyn RunForge,
     pace: &Pace,

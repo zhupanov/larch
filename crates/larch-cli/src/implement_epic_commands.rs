@@ -309,7 +309,9 @@ pub enum ImplementEpicCommand {
     /// Read a session's hand-back and tell the loop what to do (section 19).
     #[command(name = "loop-end")]
     LoopEnd(LoopDirArgs),
-    /// Record the operator's answer to one question (section 19).
+    /// Record the operator's answer to one question (section 19). Under
+    /// protocol 2 it also takes the operator's word on a person step: the
+    /// ref is the person row's step (#9408).
     #[command(name = "loop-answer")]
     LoopAnswer(LoopAnswerArgs),
     /// Protocol 2: record the operator's standing grant (#9203): every lift
@@ -1305,8 +1307,9 @@ pub struct WaitingSettleArgs {
     #[arg(long)]
     reference: String,
     /// Protocol 1: the answer to log (`-` when not given). Protocol 2
-    /// refuses it for a question row: the answer logged is the operator's
-    /// words recorded by `loop-answer`.
+    /// refuses it for every row: a question or person row's answer is the
+    /// operator's words recorded by `loop-answer`, and no other row takes
+    /// one.
     #[arg(long)]
     answer: Option<String>,
     /// Protocol 2: settle a question bound to this PR on the operator's
@@ -1360,6 +1363,7 @@ pub struct LoopDirArgs {
 pub struct LoopAnswerArgs {
     #[arg(long = "loop")]
     dir: PathBuf,
+    /// The question's `q<n>`, or under protocol 2 a person row's step.
     #[arg(long)]
     reference: String,
     #[arg(long)]

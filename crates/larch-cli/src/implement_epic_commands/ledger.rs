@@ -32,11 +32,11 @@ use larch_core::implement_epic::{
         tab_question_line, tripped_line,
     },
     operator_answers::{
-        ANSWERED, ASKED, asked_rows, carried_entries, parse_answered, render_asked,
+        ANSWERED, ASKED, answerable, asked_rows, carried_entries, parse_answered, render_asked,
     },
     panel_pins::{Cli, ReviewerProbe},
     settings::{dollars, parse_dollars, parse_protocol, protocol_setting},
-    table::{WaitingKind, WaitingRow, one_line, parse_waiting_for},
+    table::{WaitingRow, one_line, parse_waiting_for},
     utc_seconds,
 };
 use std::{
@@ -867,14 +867,15 @@ pub fn session_run(
         })
 }
 
-/// The question rows of `run`'s waiting list.
+/// The rows of `run`'s waiting list the operator answers: its question
+/// rows and its person rows (#9408).
 pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
     run.map_or_default(|run| {
         let protocol = parse_protocol(&read(run, "protocol")).unwrap_or(1);
         parse_waiting_for(&read(run, "waiting.tsv"), protocol)
             .unwrap_or_default()
             .into_iter()
-            .filter(|row| row.kind == WaitingKind::Question)
+            .filter(|row| answerable(row.kind))
             .collect()
     })
 }
