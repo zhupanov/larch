@@ -84,7 +84,8 @@ struct Found {
 
 /// Find `reference`'s question in the loop directory `dir`: in `asked.tsv`
 /// between sessions; while a session runs (its ledger line's verdict `-`
-/// and no `asked.tsv`), among the question rows of that session's run.
+/// and no `asked.tsv`), among the question and person rows of that
+/// session's run. A person row's question is its `why` (#9408).
 fn find_question(dir: &Path, reference: &str) -> Result<Found, String> {
     let rows = ledger::ledger(dir)?;
     let asked = dir.join(ASKED);
@@ -103,7 +104,7 @@ fn find_question(dir: &Path, reference: &str) -> Result<Found, String> {
                 .find(|row| row.reference == reference)
                 .ok_or_else(|| {
                     format!(
-                        "session {n}'s run asks no {reference}: {}/waiting.tsv has no such question row",
+                        "session {n}'s run asks no {reference}: {}/waiting.tsv has no such question or person row",
                         run.display()
                     )
                 })?;

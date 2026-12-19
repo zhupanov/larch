@@ -32,11 +32,19 @@ pub struct Asked {
     pub run: String,
 }
 
-/// The question rows of `rows`, asked by the run directory `run`.
+/// Whether the operator answers a waiting row of `kind`: a question, or a
+/// person step, which is done on the operator's word (#9408).
+#[must_use]
+pub const fn answerable(kind: WaitingKind) -> bool {
+    matches!(kind, WaitingKind::Question | WaitingKind::Person)
+}
+
+/// The question and person rows of `rows`, asked by the run directory
+/// `run`.
 #[must_use]
 pub fn asked_rows(rows: &[WaitingRow], run: &str) -> Vec<Asked> {
     rows.iter()
-        .filter(|row| row.kind == WaitingKind::Question)
+        .filter(|row| answerable(row.kind))
         .map(|row| Asked {
             reference: row.reference.clone(),
             holds: holds_text(&row.holds),
@@ -690,7 +698,7 @@ mod tests {
     }
 
     #[test]
-    fn asked_keeps_each_question_row_and_its_run() {
+    fn asked_keeps_each_question_and_person_row_and_its_run() {
         let rows = [
             row(WaitingKind::Question, "q1", &[], "Which  way?"),
             row(WaitingKind::Approval, "o/r#5", &["s2"], "review"),
@@ -700,13 +708,14 @@ mod tests {
                 &["s4", "s5"],
                 "Merge it? go ahead or hold",
             ),
+            row(WaitingKind::Person, "p1", &["s6"], "Sign it."),
         ];
         let asked = asked_rows(&rows, "/r/1");
         let text = render_asked(&asked);
         assert_eq!(
             text,
             format!(
-                "{ASKED_HEADER}\nq1\t-\tWhich  way?\t/r/1\nq2\ts4,s5\tMerge it? go ahead or hold\t/r/1\n"
+                "{ASKED_HEADER}\nq1\t-\tWhich  way?\t/r/1\nq2\ts4,s5\tMerge it? go ahead or hold\t/r/1\np1\ts6\tSign it.\t/r/1\n"
             )
         );
         assert_eq!(parse_asked(&text), Ok(asked));

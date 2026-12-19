@@ -19,6 +19,7 @@ use larch_core::implement_epic::{
         compiled, parse_owner, record_owner,
     },
     limit,
+    operator_answers::answerable,
     ops::{ChildStatus, Effect, Op, add_step, apply, give_up, set_field, shared_status},
     reports, risk, rounds, scheduler, settle as tally, skill_step,
     sync::NotChild,
@@ -2094,11 +2095,13 @@ pub fn waiting_settle(args: &WaitingSettleArgs) -> Verb {
 /// Protocol 2's `waiting-settle` (#9159): a question row's answer is the
 /// operator's words `loop-answer` recorded in the loop's `answered.tsv`,
 /// taken and marked used under the loop's ledger lock; `--answer` is
-/// refused for it.
+/// refused for it. A person row's recorded answer is marked used the same
+/// way (#9408). No row records a given answer, so `--answer` is refused
+/// for every row.
 ///
 /// # Errors
-/// Refuses a ref not listed, `--answer` for a question row, or a ledger
-/// lock that can't be taken.
+/// Refuses a ref not listed, any `--answer`, or a ledger lock that can't
+/// be taken.
 pub fn settle_two(run: &Run, reference: &str, given: Option<&str>, pace: &Pace) -> Verb {
     let mut rows = run.waiting()?;
     let table = run.table()?;
@@ -2117,12 +2120,17 @@ pub fn settle_two(run: &Run, reference: &str, given: Option<&str>, pace: &Pace) 
         write_logs(run, &logs)?;
         Ok(row)
     };
-    let settled = if row.kind == WaitingKind::Question {
-        if given.is_some() {
-            return Err(
-                "--answer: a question's answer is the operator's recorded words".to_owned(),
-            );
-        }
+    if given.is_some() {
+        return Err(if answerable(row.kind) {
+            "--answer: a question's answer is the operator's recorded words".to_owned()
+        } else {
+            format!(
+                "--answer: {} rows take no answer under protocol 2",
+                row.kind
+            )
+        });
+    }
+    let settled = if answerable(row.kind) {
         let pairs = super::ledger::read_pairs(&run.dir.join(super::ledger::RUN_TSV));
         let dir = pairs.get("loop").map(Path::new);
         super::operator_answers::settle_question(pace, dir, reference, &row.why, &now, settle)?
