@@ -2421,7 +2421,7 @@ type OwnRetries<'a> = (
 /// said on stderr and asked again at the next poll, no retry spent. `None`
 /// when the forge refuses one otherwise, said on stderr: the red stands.
 /// Else why the wait goes on.
-async fn post_merge_retry(
+pub(super) async fn post_merge_retry(
     forge: &dyn RunForge,
     (project, commit, pipeline): (&str, &str, &str),
     jobs: Vec<ci::Check>,

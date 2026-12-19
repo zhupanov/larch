@@ -611,6 +611,41 @@ mod gating_tests {
         }
     }
 
+    /// #9413: a retry held for the whole wait never turns the wait red: it
+    /// ends at the 2 h limit under both protocols.
+    #[test]
+    fn a_retry_held_for_the_whole_wait_ends_at_the_limit_not_red() {
+        let polls = limits::CI_LIMIT_SECONDS / limits::CI_POLL_SECONDS;
+        let held = usize::try_from(polls).expect("polls") + 10;
+        for protocol in [1, 2] {
+            let (world, pr, project) = world(ForgeKind::GitHub);
+            for _ in 0..held {
+                world.forge.script_refusal(
+                    "retry_job",
+                    FailureKind::StillRunning,
+                    "/repos/o/r/actions/jobs/1/rerun returned 403: The workflow run containing this job is already running",
+                );
+            }
+            let mut infra = check("build", Conclusion::Failure);
+            infra.infra = Some("runner_system_failure".to_owned());
+            world.forge.script_checks(&project, HEAD, vec![vec![infra]]);
+            let result = block_on(ci_wait_for(
+                world.dyn_forge(),
+                &world.pace,
+                protocol,
+                &pr,
+                HEAD,
+                false,
+            ));
+            let error = result.expect_err("the limit, not a verdict");
+            assert!(
+                error.contains("did not finish within 7200 s"),
+                "protocol {protocol}: {error}"
+            );
+            assert!(retry_calls(&world) < held, "protocol {protocol}");
+        }
+    }
+
     #[test]
     fn protocol_one_waits_as_version_58_did() {
         let (world, pr, project) = world(ForgeKind::GitLab);
