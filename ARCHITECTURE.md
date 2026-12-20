@@ -185,18 +185,23 @@ work:
   release workflow to `.github/workflows/rust-release-assets.yaml`, GitHub's
   OIDC issuer and signer identities, and the trust roots. Callers provide only
   a validated release tag, source commit, and expected asset subjects. The
-  adapter retrieves only the fixed repository attestation endpoint. A
-  response-supplied compressed bundle may use only GitHub's exact
+  adapter retrieves GitHub attestation metadata only from the fixed repository
+  endpoint. A response-supplied compressed bundle may use only GitHub's exact
   `tmaproduction.blob.core.windows.net/attestations/` store, with bounded
   redirects, compressed bytes, decompressed bytes, and bundle count.
-- Artifact provenance uses the embedded Sigstore public-good root and requires
+- Artifact provenance uses the Sigstore public-good root and requires
   the signed SLSA workflow, repository, ref, commit, hosted-runner, subject,
   certificate identity, issuer, and transparency evidence. Immutable releases
-  use the embedded GitHub Sigstore root and require GitHub's release identity,
+  use the GitHub Sigstore root and require GitHub's release identity,
   timestamp evidence, tag, commit, repository, and exact final asset set.
+  Both roots are loaded at verification time through each instance's fixed TUF
+  repository. The loader starts from the bootstrap root that
+  `sigstore-trust-root` embeds, uses an HTTPS client without GitHub credentials,
+  redirects, or a disk cache, and fails closed with no fallback root.
   `sigstore-verify`, `sigstore-types`, and `sigstore-trust-root` are pinned at
-  `0.17.0` with default features disabled; `sigstore-verify` enables only its
-  `aws-lc-rs` cryptography provider. `snap` is pinned at `1.1.2` for the
+  `0.17.0` with default features disabled. `sigstore-verify` enables only its
+  `aws-lc-rs` cryptography provider. `sigstore-trust-root` enables only `tuf`
+  and `rustls`. `snap` is pinned at `1.1.2` for the
   API's bounded bundle encoding. Trust-root or verifier updates require the
   normal central dependency review and both checked-in cryptographic fixtures.
 - Google code uses larch-owned core ports and official Rust clients with

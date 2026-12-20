@@ -20,6 +20,14 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.8
+# sigstore-trust-root's `tuf` feature requires directories -> dirs-sys ->
+# option-ext (MPL-2.0). dirs-sys uses option-ext only in its xdg_user_dirs
+# module, which is compiled out on macOS, larch's only distributed target, and
+# larch disables the TUF disk cache that would call into directories at all.
+# Reassess this exception if a non-macOS target ships or the graph changes.
+exceptions = [
+    { allow = ["MPL-2.0"], crate = "option-ext@0.2.0" },
+]
 
 [bans]
 multiple-versions = "deny"

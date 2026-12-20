@@ -4,6 +4,10 @@
 //! Sigstore verification, certificate-extension policy, and statement policy.
 //! Callers provide only validated larch release identities and cannot replace
 //! the repository, workflow, issuer, signer identity, host, or trust root.
+//!
+//! Trust roots are loaded at verification time from each Sigstore instance's
+//! TUF repository, anchored by the bootstrap `root.json` embedded in
+//! `sigstore-trust-root`, so key rotations need no larch change.
 
 use super::{GitHubCompletionError, OctocrabGitHubService, collect_bounded_response};
 use larch_core::{
@@ -11,7 +15,7 @@ use larch_core::{
     VerifiedArtifactAttestation, VerifiedReleaseAttestation,
 };
 use serde::Deserialize;
-use sigstore_trust_root::{SigstoreInstance, TrustedRoot};
+use sigstore_trust_root::{SigstoreInstance, TrustedRoot, TufConfig};
 use sigstore_types::{Bundle, Sha256Hash, SignatureContent};
 use sigstore_verify::{VerificationPolicy, Verifier};
 use snap::raw::{Decoder as SnappyDecoder, decompress_len};
@@ -21,7 +25,9 @@ use std::{
     fmt,
     future::Future,
     pin::Pin,
+    time::Duration,
 };
+use tokio::sync::OnceCell;
 use url::Url;
 use x509_cert::{Certificate, der::Decode};
 
@@ -39,10 +45,12 @@ const MAX_BUNDLES: usize = 100;
 const MAX_BUNDLE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 3;
 const BUNDLE_HOST: &str = "tmaproduction.blob.core.windows.net";
-/// GitHub's Sigstore trusted root, vendored because the copy embedded in
-/// `sigstore-trust-root` lags GitHub's key rotations. Refresh it from the
-/// GitHub entry of `gh attestation trusted-root` when GitHub rotates keys.
-const GITHUB_TRUSTED_ROOT: &str = include_str!("trusted_root_github.json");
+/// TUF trust-root loading budget. Three attempts of at most 15 s plus 1 s and
+/// 2 s backoff (48 s) fit inside the 60 s GitHub operation deadline.
+const TUF_ATTEMPTS: u32 = 3;
+const TUF_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(15);
+const TUF_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const TUF_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Stable failure classes that never retain a bundle, certificate path, or URL.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,6 +65,7 @@ pub enum AttestationServiceErrorKind {
     Cancelled,
     DeadlineExceeded,
     Transport,
+    TrustRoot,
 }
 
 /// A bounded and redacted attestation diagnostic.
@@ -92,6 +101,9 @@ impl AttestationServiceError {
                 "GitHub attestation retrieval exceeded its deadline"
             }
             AttestationServiceErrorKind::Transport => "GitHub attestation transport failed",
+            AttestationServiceErrorKind::TrustRoot => {
+                "Sigstore trust root could not be loaded through TUF"
+            }
         };
         Self {
             kind,
@@ -168,22 +180,89 @@ pub trait AttestationTransport: Send + Sync {
     fn fetch_bundles<'a>(&'a self, query: &'a AttestationQuery) -> AttestationFuture<'a>;
 }
 
+/// One of the two fixed Sigstore instances whose trust root larch loads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TrustDomain {
+    /// Sigstore public good: artifact build provenance.
+    PublicGood,
+    /// GitHub's Sigstore instance: immutable-release attestations.
+    GitHub,
+}
+
+impl TrustDomain {
+    const fn instance(self) -> SigstoreInstance {
+        match self {
+            Self::PublicGood => SigstoreInstance::PublicGood,
+            Self::GitHub => SigstoreInstance::GitHub,
+        }
+    }
+}
+
+#[cfg(test)]
+type FixedRoots<'a> =
+    Box<dyn Fn(TrustDomain) -> Result<TrustedRoot, AttestationServiceError> + Send + Sync + 'a>;
+
+/// Where trust roots come from. Production always uses TUF; only tests can
+/// inject frozen roots, so callers cannot replace the trust root.
+enum RootSource<'a> {
+    Tuf {
+        service: &'a OctocrabGitHubService,
+        cancellation: &'a dyn ProcessCancellation,
+    },
+    #[cfg(test)]
+    Fixed(FixedRoots<'a>),
+}
+
 /// Typed attestation verification over an injected retrieval transport.
+///
+/// Each instance loads every trust root it needs at most once (after a
+/// successful load) and reuses its verifier, so keep instances short-lived:
+/// one per verification batch.
 pub struct AttestationOperations<'a, T: AttestationTransport> {
     transport: &'a T,
+    roots: RootSource<'a>,
+    public_good: OnceCell<Verifier>,
+    github: OnceCell<Verifier>,
+}
+
+impl<'a> AttestationOperations<'a, OctocrabAttestationTransport<'a>> {
+    /// Verify through the production transport, loading trust roots through
+    /// TUF under the transport's deadline and cancellation token.
+    #[must_use]
+    pub fn new(transport: &'a OctocrabAttestationTransport<'a>) -> Self {
+        Self::with_roots(
+            transport,
+            RootSource::Tuf {
+                service: transport.service,
+                cancellation: transport.cancellation,
+            },
+        )
+    }
 }
 
 impl<'a, T: AttestationTransport> AttestationOperations<'a, T> {
-    #[must_use]
-    pub const fn new(transport: &'a T) -> Self {
-        Self { transport }
+    fn with_roots(transport: &'a T, roots: RootSource<'a>) -> Self {
+        Self {
+            transport,
+            roots,
+            public_good: OnceCell::new(),
+            github: OnceCell::new(),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_fixed_roots(
+        transport: &'a T,
+        roots: impl Fn(TrustDomain) -> Result<TrustedRoot, AttestationServiceError> + Send + Sync + 'a,
+    ) -> Self {
+        Self::with_roots(transport, RootSource::Fixed(Box::new(roots)))
     }
 
     /// Verify one artifact's build provenance against larch's fixed policy.
     ///
     /// # Errors
-    /// Fails closed on retrieval, parsing, cryptographic, identity, or
-    /// provenance-policy failure.
+    /// Fails closed on retrieval, trust-root, parsing, cryptographic,
+    /// identity, or provenance-policy failure.
     pub async fn verify_artifact(
         &self,
         request: &ArtifactAttestationRequest,
@@ -191,9 +270,10 @@ impl<'a, T: AttestationTransport> AttestationOperations<'a, T> {
         let bundles = self
             .bounded_bundles(&AttestationQuery::artifact(request))
             .await?;
+        let verifier = self.verifier(TrustDomain::PublicGood).await?;
         let mut matches = 0_usize;
         for raw in bundles {
-            if verify_artifact_bundle(&raw, request).is_ok() {
+            if verify_artifact_bundle(verifier, &raw, request).is_ok() {
                 matches += 1;
             }
         }
@@ -208,8 +288,9 @@ impl<'a, T: AttestationTransport> AttestationOperations<'a, T> {
     /// Verify GitHub's immutable-release attestation against the final asset set.
     ///
     /// # Errors
-    /// Fails closed unless exactly one signed statement binds the expected tag,
-    /// source commit, repository, and complete asset set.
+    /// Fails closed unless the trust root loads and exactly one signed
+    /// statement binds the expected tag, source commit, repository, and
+    /// complete asset set.
     pub async fn verify_immutable_release(
         &self,
         request: &ImmutableReleaseAttestationRequest,
@@ -217,9 +298,10 @@ impl<'a, T: AttestationTransport> AttestationOperations<'a, T> {
         let bundles = self
             .bounded_bundles(&AttestationQuery::release(request))
             .await?;
+        let verifier = self.verifier(TrustDomain::GitHub).await?;
         let mut matches = 0_usize;
         for raw in bundles {
-            if verify_release_bundle(&raw, request).is_ok() {
+            if verify_release_bundle(verifier, &raw, request).is_ok() {
                 matches += 1;
             }
         }
@@ -246,6 +328,100 @@ impl<'a, T: AttestationTransport> AttestationOperations<'a, T> {
         }
         Ok(bundles)
     }
+
+    async fn verifier(&self, domain: TrustDomain) -> Result<&Verifier, AttestationServiceError> {
+        let cell = match domain {
+            TrustDomain::PublicGood => &self.public_good,
+            TrustDomain::GitHub => &self.github,
+        };
+        cell.get_or_try_init(|| async {
+            let root = self.load_root(domain).await?;
+            Verifier::new(&root).map_err(|_| trust_root_failure())
+        })
+        .await
+    }
+
+    async fn load_root(&self, domain: TrustDomain) -> Result<TrustedRoot, AttestationServiceError> {
+        match &self.roots {
+            RootSource::Tuf {
+                service,
+                cancellation,
+            } => guarded_root_load(service, *cancellation, load_tuf_trusted_root(domain)).await,
+            #[cfg(test)]
+            RootSource::Fixed(roots) => roots(domain),
+        }
+    }
+}
+
+/// Run a trust-root load under the GitHub operation deadline and the caller's
+/// cancellation token, mapping either outcome to its fixed error class.
+async fn guarded_root_load<F>(
+    service: &OctocrabGitHubService,
+    cancellation: &dyn ProcessCancellation,
+    load: F,
+) -> Result<TrustedRoot, AttestationServiceError>
+where
+    F: Future<Output = Result<TrustedRoot, AttestationServiceError>> + Send,
+{
+    match service.guard_operation(cancellation, load).await {
+        Ok(result) => result,
+        Err(GitHubCompletionError::Cancelled) => {
+            Err(failure(AttestationServiceErrorKind::Cancelled))
+        }
+        Err(GitHubCompletionError::DeadlineExceeded) => {
+            Err(failure(AttestationServiceErrorKind::DeadlineExceeded))
+        }
+    }
+}
+
+/// Load one instance's current trusted root through its TUF repository.
+///
+/// The fixed repository URL and bootstrap `root.json` come from
+/// `sigstore-trust-root`; TUF follows the signed root chain and checks
+/// signatures, thresholds, versions, expiry, and the target's length and
+/// hashes. Nothing is cached on disk. The client sends no GitHub credentials
+/// and follows no redirects.
+async fn load_tuf_trusted_root(
+    domain: TrustDomain,
+) -> Result<TrustedRoot, AttestationServiceError> {
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(TUF_CONNECT_TIMEOUT)
+        .timeout(TUF_REQUEST_TIMEOUT)
+        .user_agent(concat!("larch/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|_| trust_root_failure())?;
+    retry_bounded(TUF_ATTEMPTS, TUF_ATTEMPT_TIMEOUT, || {
+        let config = TufConfig::for_instance(domain.instance())
+            .without_cache()
+            .with_http_client(client.clone());
+        async move { TrustedRoot::from_tuf(config).await.ok() }
+    })
+    .await
+    .ok_or_else(trust_root_failure)
+}
+
+/// Run `attempt` up to `attempts` times, each bounded by `attempt_timeout`,
+/// sleeping 1 s, 2 s, ... between attempts. Returns the first success.
+async fn retry_bounded<T, F, Fut>(
+    attempts: u32,
+    attempt_timeout: Duration,
+    mut attempt: F,
+) -> Option<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Option<T>>,
+{
+    for index in 0..attempts {
+        if index > 0 {
+            tokio::time::sleep(Duration::from_secs(1_u64 << (index - 1))).await;
+        }
+        if let Ok(Some(value)) = tokio::time::timeout(attempt_timeout, attempt()).await {
+            return Some(value);
+        }
+    }
+    None
 }
 
 fn require_single_match(matches: usize) -> Result<(), AttestationServiceError> {
@@ -256,19 +432,16 @@ fn require_single_match(matches: usize) -> Result<(), AttestationServiceError> {
 }
 
 fn verify_artifact_bundle(
+    verifier: &Verifier,
     raw: &[u8],
     request: &ArtifactAttestationRequest,
 ) -> Result<(), AttestationServiceError> {
     let bundle = parse_bundle(raw)?;
     let identity = workflow_identity(&request.tag().source_ref());
     let policy = VerificationPolicy::new(identity.clone(), OIDC_ISSUER);
-    let root = SigstoreInstance::PublicGood
-        .embedded_trusted_root()
-        .map_err(|_| verification_failure())?;
     let digest =
         Sha256Hash::from_hex(request.subject().digest_hex()).map_err(|_| verification_failure())?;
-    Verifier::new(&root)
-        .map_err(|_| verification_failure())?
+    verifier
         .verify(digest, &bundle, &policy)
         .map_err(|_| verification_failure())?;
     validate_certificate_extensions(
@@ -282,19 +455,18 @@ fn verify_artifact_bundle(
 }
 
 fn verify_release_bundle(
+    verifier: &Verifier,
     raw: &[u8],
     request: &ImmutableReleaseAttestationRequest,
 ) -> Result<(), AttestationServiceError> {
     let bundle = parse_bundle(raw)?;
-    let root = TrustedRoot::from_json(GITHUB_TRUSTED_ROOT).map_err(|_| verification_failure())?;
     let digest = Sha256Hash::from_hex(request.assets()[0].digest_hex())
         .map_err(|_| verification_failure())?;
     let policy = VerificationPolicy::any_identity()
         .require_identity(RELEASE_IDENTITY)
         .skip_sct()
         .skip_tlog_unsafe();
-    Verifier::new(&root)
-        .map_err(|_| verification_failure())?
+    verifier
         .verify(digest, &bundle, &policy)
         .map_err(|_| verification_failure())?;
     let statement = statement(&bundle)?;
@@ -818,9 +990,36 @@ fn verification_failure() -> AttestationServiceError {
     failure(AttestationServiceErrorKind::Verification)
 }
 
+fn trust_root_failure() -> AttestationServiceError {
+    failure(AttestationServiceErrorKind::TrustRoot)
+}
+
+/// Frozen offline trust roots: GitHub's after its 2026-11-20 rotation and the
+/// public-good root, both captured 2026-12-19.
+#[cfg(test)]
+fn fixture_root(domain: TrustDomain) -> Result<TrustedRoot, AttestationServiceError> {
+    let json = match domain {
+        TrustDomain::PublicGood => {
+            include_str!("../../tests/fixtures/public-good-trusted-root-2026-12-19.json")
+        }
+        TrustDomain::GitHub => {
+            include_str!("../../tests/fixtures/github-trusted-root-2026-12-19.json")
+        }
+    };
+    TrustedRoot::from_json(json).map_err(|_| trust_root_failure())
+}
+
+#[cfg(test)]
+mod destination_tests;
+#[cfg(test)]
+mod fixture_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::{Cancellation, LarchRuntime};
+    use larch_core::GitHubTransportPolicy;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     const PROVENANCE: &[u8] =
         include_bytes!("../../tests/fixtures/larch-v53.1.24-provenance.sigstore.json");
@@ -992,5 +1191,146 @@ mod tests {
                 .kind(),
             AttestationServiceErrorKind::MalformedResponse
         );
+    }
+
+    #[test]
+    fn trust_domains_map_to_their_fixed_sigstore_instances() {
+        assert_eq!(
+            TrustDomain::PublicGood.instance(),
+            SigstoreInstance::PublicGood
+        );
+        assert_eq!(TrustDomain::GitHub.instance(), SigstoreInstance::GitHub);
+        let rendered = trust_root_failure().to_string();
+        assert_eq!(
+            rendered,
+            "Sigstore trust root could not be loaded through TUF"
+        );
+        assert!(!rendered.contains("https://"));
+    }
+
+    #[test]
+    fn retry_returns_first_success_and_backs_off_between_failures() {
+        let runtime = LarchRuntime::paused_current_thread().expect("runtime");
+        let calls = AtomicU32::new(0);
+        let started = runtime.block_on(async { tokio::time::Instant::now() });
+        let value = runtime.block_on(retry_bounded(3, Duration::from_secs(15), || {
+            let call = calls.fetch_add(1, Ordering::SeqCst);
+            async move { (call == 2).then_some(call) }
+        }));
+        assert_eq!(value, Some(2));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        let elapsed = runtime.block_on(async { started.elapsed() });
+        assert_eq!(elapsed, Duration::from_secs(3));
+
+        let calls = AtomicU32::new(0);
+        let value = runtime.block_on(retry_bounded(3, Duration::from_secs(15), || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async { Some("first") }
+        }));
+        assert_eq!(value, Some("first"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn retry_gives_up_after_bounded_attempts_including_timeouts() {
+        let runtime = LarchRuntime::paused_current_thread().expect("runtime");
+        let calls = AtomicU32::new(0);
+        let started = runtime.block_on(async { tokio::time::Instant::now() });
+        let value: Option<()> =
+            runtime.block_on(retry_bounded(TUF_ATTEMPTS, TUF_ATTEMPT_TIMEOUT, || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                std::future::pending()
+            }));
+        assert_eq!(value, None);
+        assert_eq!(calls.load(Ordering::SeqCst), TUF_ATTEMPTS);
+        let elapsed = runtime.block_on(async { started.elapsed() });
+        assert_eq!(elapsed, Duration::from_secs(48));
+        assert!(elapsed < GitHubTransportPolicy::github_com().overall_timeout());
+    }
+
+    async fn failing_retry_load(
+        calls: &AtomicU32,
+        attempts: u32,
+    ) -> Result<TrustedRoot, AttestationServiceError> {
+        retry_bounded(attempts, TUF_ATTEMPT_TIMEOUT, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async { None }
+        })
+        .await
+        .ok_or_else(trust_root_failure)
+    }
+
+    #[test]
+    fn cancellation_during_backoff_stops_further_attempts() {
+        let runtime = LarchRuntime::paused_current_thread().expect("runtime");
+        let service = runtime.block_on(async { OctocrabGitHubService::from_test_token("x") });
+        let cancellation = Cancellation::new();
+        let calls = AtomicU32::new(0);
+        let (result, ()) = runtime.block_on(async {
+            tokio::join!(
+                guarded_root_load(
+                    &service,
+                    &cancellation,
+                    failing_retry_load(&calls, TUF_ATTEMPTS)
+                ),
+                async {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    cancellation.cancel();
+                }
+            )
+        });
+        assert_eq!(
+            result.expect_err("cancelled").kind(),
+            AttestationServiceErrorKind::Cancelled
+        );
+        runtime.block_on(async { tokio::time::sleep(Duration::from_secs(120)).await });
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn retries_beyond_the_operation_deadline_map_to_deadline_exceeded() {
+        let runtime = LarchRuntime::paused_current_thread().expect("runtime");
+        let service = runtime.block_on(async { OctocrabGitHubService::from_test_token("x") });
+        let calls = AtomicU32::new(0);
+        let result = runtime.block_on(async {
+            guarded_root_load(&service, &Cancellation::new(), async {
+                retry_bounded(10, TUF_ATTEMPT_TIMEOUT, || {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    std::future::pending::<Option<TrustedRoot>>()
+                })
+                .await
+                .ok_or_else(trust_root_failure)
+            })
+            .await
+        });
+        assert_eq!(
+            result.expect_err("deadline").kind(),
+            AttestationServiceErrorKind::DeadlineExceeded
+        );
+        assert!(calls.load(Ordering::SeqCst) < 10);
+        let failed = runtime.block_on(guarded_root_load(
+            &service,
+            &Cancellation::new(),
+            failing_retry_load(&calls, TUF_ATTEMPTS),
+        ));
+        assert_eq!(
+            failed.expect_err("exhausted").kind(),
+            AttestationServiceErrorKind::TrustRoot
+        );
+    }
+
+    #[test]
+    fn production_trust_root_load_honors_the_cancellation_token() {
+        let runtime = LarchRuntime::new().expect("runtime");
+        let service = runtime.block_on(async { OctocrabGitHubService::from_test_token("x") });
+        let cancellation = Cancellation::new();
+        cancellation.cancel();
+        let transport = OctocrabAttestationTransport::new(&service, &cancellation);
+        let operations = AttestationOperations::new(&transport);
+        let error = runtime
+            .block_on(operations.verifier(TrustDomain::GitHub))
+            .err()
+            .expect("cancelled load");
+        assert_eq!(error.kind(), AttestationServiceErrorKind::Cancelled);
     }
 }

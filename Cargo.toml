@@ -57,7 +57,7 @@ regex = { version = "1.13.2", default-features = false, features = ["std", "perf
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std", "arbitrary_precision"] }
 sha2 = { version = "=0.11.3", default-features = false }
-sigstore-trust-root = { version = "=0.17.0", default-features = false }
+sigstore-trust-root = { version = "=0.17.0", default-features = false, features = ["rustls", "tuf"] }
 sigstore-types = { version = "=0.17.0", default-features = false }
 sigstore-verify = { version = "=0.17.0", default-features = false, features = ["aws-lc-rs"] }
 snap = { version = "=1.1.2", default-features = false }
