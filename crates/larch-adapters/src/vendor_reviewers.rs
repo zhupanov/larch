@@ -211,13 +211,28 @@ async fn run_outcome<R: ExternalProcessRunner>(
     request: ProcessRequest,
     cancellation: &dyn ProcessCancellation,
 ) -> CursorModelListOutcome {
-    match runner.run(request, cancellation).await {
-        Ok(output) => CursorModelListOutcome {
-            returncode: output.status().code().unwrap_or(1),
-            stdout: String::from_utf8_lossy(output.stdout()).into_owned(),
-            stderr: String::from_utf8_lossy(output.stderr()).into_owned(),
-            timed_out: false,
-        },
+    run_captured(runner, request, cancellation).await.0
+}
+
+/// [`run_outcome`], and whether the child's stdout passed the request's
+/// output limit.
+async fn run_captured<R: ExternalProcessRunner>(
+    runner: &R,
+    request: ProcessRequest,
+    cancellation: &dyn ProcessCancellation,
+) -> (CursorModelListOutcome, bool) {
+    let outcome = match runner.run(request, cancellation).await {
+        Ok(output) => {
+            return (
+                CursorModelListOutcome {
+                    returncode: output.status().code().unwrap_or(1),
+                    stdout: String::from_utf8_lossy(output.stdout()).into_owned(),
+                    stderr: String::from_utf8_lossy(output.stderr()).into_owned(),
+                    timed_out: false,
+                },
+                output.stdout_truncated(),
+            );
+        }
         Err(error) if error.kind() == ProcessErrorKind::TimedOut => CursorModelListOutcome {
             returncode: PROBE_TIMEOUT_EXIT_CODE,
             stdout: String::new(),
@@ -230,7 +245,8 @@ async fn run_outcome<R: ExternalProcessRunner>(
             stderr: String::new(),
             timed_out: false,
         },
-    }
+    };
+    (outcome, false)
 }
 
 fn cursor_model_list_session_failure() -> CursorModelListOutcome {

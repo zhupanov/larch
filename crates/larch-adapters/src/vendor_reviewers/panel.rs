@@ -10,7 +10,7 @@
 
 use super::{
     CheckReviewersContext, PROBE_OUTPUT_LIMIT, PreparedCursorProbeSession, prepare_codex_home,
-    prepare_cursor_probe_session, run_outcome, startup_lock,
+    prepare_cursor_probe_session, run_captured, startup_lock,
 };
 use crate::{
     SecureTempDir,
@@ -32,6 +32,10 @@ use larch_core::{
     parse_cursor_model_list,
 };
 use std::{ffi::OsString, num::NonZeroUsize};
+
+/// Capture ceiling for a model list: `codex debug models` prints each model's
+/// instructions, near 1 MB in codex-cli 0.177 (#9430).
+const MODEL_LIST_OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 
 /// Resolved inputs for one panel probe.
 #[derive(Clone, Copy, Debug)]
@@ -214,12 +218,22 @@ async fn logged_in<R: ExternalProcessRunner>(
     let mut codex_loop = CodexProbeLoop::new(retry_limits);
     let mut other_loop = CursorProbeLoop::new(retry_limits);
     loop {
-        let ran = run(runner, cli, arguments, environment, context, cancellation).await;
+        let ran = run(
+            runner,
+            cli,
+            arguments,
+            environment,
+            context,
+            PROBE_OUTPUT_LIMIT,
+            cancellation,
+        )
+        .await;
         let rc = match &ran {
             Ran::Exited {
                 code,
                 stdout,
                 stderr,
+                ..
             } => status_attempt_rc(cli, *code, stdout, stderr),
             Ran::TimedOut => PROBE_TIMEOUT_EXIT_CODE,
             Ran::Failed(_) => PROBE_NO_RETRY_RC,
@@ -259,19 +273,34 @@ async fn listed<R: ExternalProcessRunner>(
 ) -> Result<Vec<String>, String> {
     let command = list_text(cli);
     let arguments = cli.list_command().unwrap_or_default();
-    match run(runner, cli, arguments, environment, context, cancellation).await {
+    let ran = run(
+        runner,
+        cli,
+        arguments,
+        environment,
+        context,
+        MODEL_LIST_OUTPUT_LIMIT,
+        cancellation,
+    )
+    .await;
+    match ran {
         Ran::TimedOut => Err(why::timed_out(&command, &context.limits.probe.text)),
         Ran::Failed(error) => Err(why::failed(&command, &error)),
         Ran::Exited {
             code,
             stdout,
             stderr,
+            ..
         } if code != 0 => {
             let detail = first_line(&stderr)
                 .or_else(|| first_line(&stdout))
                 .unwrap_or_else(|| format!("exit {code}"));
             Err(why::failed(&command, &detail))
         }
+        Ran::Exited {
+            stdout_truncated: true,
+            ..
+        } => Err(why::failed(&command, "its output passed 16 MiB")),
         Ran::Exited { stdout, .. } => {
             let models = if cli == Cli::Codex {
                 parse_codex_models(&stdout)
@@ -289,6 +318,7 @@ enum Ran {
         code: i32,
         stdout: String,
         stderr: String,
+        stdout_truncated: bool,
     },
     TimedOut,
     Failed(String),
@@ -300,6 +330,7 @@ async fn run<R: ExternalProcessRunner>(
     arguments: &[&str],
     environment: &[(ChildEnvironment, OsString)],
     context: PanelProbeContext<'_>,
+    output_limit: usize,
     cancellation: &dyn ProcessCancellation,
 ) -> Ran {
     let program = match cli {
@@ -313,14 +344,14 @@ async fn run<R: ExternalProcessRunner>(
         context.reviewers.working_directory.to_path_buf(),
         context.limits.probe.duration,
         context.limits.grace.duration,
-        NonZeroUsize::new(PROBE_OUTPUT_LIMIT).unwrap_or(NonZeroUsize::MIN),
+        NonZeroUsize::new(output_limit).unwrap_or(NonZeroUsize::MIN),
     ) {
         Ok(request) => environment.iter().fold(request, |request, (key, value)| {
             request.with_environment(*key, value.clone())
         }),
         Err(error) => return Ran::Failed(error.to_string()),
     };
-    let outcome = run_outcome(runner, request, cancellation).await;
+    let (outcome, stdout_truncated) = run_captured(runner, request, cancellation).await;
     if outcome.timed_out {
         Ran::TimedOut
     } else {
@@ -328,6 +359,7 @@ async fn run<R: ExternalProcessRunner>(
             code: outcome.returncode,
             stdout: outcome.stdout,
             stderr: outcome.stderr,
+            stdout_truncated,
         }
     }
 }
