@@ -379,8 +379,8 @@ where
 /// The fixed repository URL and bootstrap `root.json` come from
 /// `sigstore-trust-root`; TUF follows the signed root chain and checks
 /// signatures, thresholds, versions, expiry, and the target's length and
-/// hashes. Nothing is cached on disk. The client sends no credentials and
-/// follows no redirects.
+/// hashes. Nothing is cached on disk. The client sends no GitHub credentials
+/// and follows no redirects.
 async fn load_tuf_trusted_root(
     domain: TrustDomain,
 ) -> Result<TrustedRoot, AttestationServiceError> {
