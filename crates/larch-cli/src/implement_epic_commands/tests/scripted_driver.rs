@@ -1,14 +1,10 @@
-//! A scripted loop driver (#9209 acceptances 1 to 5, #9211 acceptance 5)
-//! on both fake forges: it follows `SKILL.md`, protocol 2's loop driver
-//! since the switch, and, when `loop-start` prints no `protocol 2` line,
-//! `references/v1/driver.md`, each rule a small function the test checks
-//! against the text, the verbs run as the loop driver runs them and the
-//! operator's answers played by the test. A protocol-2 start is reported
-//! with exactly the lines Step 1 names and reads nothing under
-//! `references/v1/`; a protocol-1 loop takes the branch to
-//! `references/v1/driver.md`, whose steps are version 58's byte for byte,
-//! and reads nothing under `references/v2/`; `--limit` under protocol 1
-//! stops the driver; a bound lift question records `--grant lift` only for
+//! A scripted loop driver (#9209 acceptances 1 to 5, #9212) on both fake
+//! forges: it follows `SKILL.md`, protocol 2's loop driver, each rule a
+//! small function the test checks against the text, the verbs run as the
+//! loop driver runs them and the operator's answers played by the test. A
+//! start is reported with exactly the lines Step 1 names; a start asked for
+//! protocol 1 is refused as removed and stops the driver; a bound lift
+//! question records `--grant lift` only for
 //! the answer "lift", mid-session too, where a refused `loop-answer` is
 //! relayed and the loop goes on; a grant naming no project gets one
 //! follow-up; and a tripwire, limit, limited stop and done end are relayed
@@ -28,9 +24,7 @@ mod scripted_driver_tests {
         forge::ForgeKind,
         table::{StateTable, Step, StepKind, StepState, render_list},
     };
-    use sha2::{Digest as _, Sha256};
     use std::{
-        fmt::Write as _,
         fs,
         path::{Path, PathBuf},
     };
@@ -62,32 +56,7 @@ mod scripted_driver_tests {
             .to_owned()
     }
 
-    /// The SHA-256 of version 58's `SKILL.md` from `## Step 1: Start` up to
-    /// `## Verification` (`git show v58.0.0:skills/implement-epic/SKILL.md`),
-    /// 2263 bytes: Steps 1 to 3.
-    const V58_STEPS: &str = "9fd28e9eff4afc687a6c0feed0348f5f28a7363260833fb6cf5a0f76cc424395";
-
-    /// The text from the line `from` up to the line `to`, both headings.
-    fn span<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
-        let start = text
-            .find(&format!("\n{from}\n"))
-            .unwrap_or_else(|| panic!("no `{from}`"))
-            + 1;
-        let end = text[start..]
-            .find(&format!("\n{to}\n"))
-            .unwrap_or_else(|| panic!("no `{to}`"))
-            + start
-            + 1;
-        &text[start..end]
-    }
-
     // ---- the driver's rules ----------------------------------------------
-
-    /// `SKILL.md` Step 1's branch: the file it reads after the first
-    /// `loop-start`, or none.
-    fn branch(printed: &[String]) -> Option<&'static str> {
-        (!printed.iter().any(|line| line == "protocol\t2")).then_some("references/v1/driver.md")
-    }
 
     /// What the driver does with a helper's result: go on with its lines,
     /// stop and report a refusal of `loop-start` or `loop-end`, or relay any
@@ -228,18 +197,16 @@ mod scripted_driver_tests {
 
     // ---- acceptance 1 ----------------------------------------------------
 
-    /// A protocol-2 loop, the setting unset, prints `protocol 2` first, takes
-    /// no branch, and the driver reports exactly the lines Step 1 names: no
-    /// `answers`, `limit`, `tripwire` or plain `skill` line, the `panel` line
-    /// of a CLI that is down; a limited run's `limit` too. A protocol-1 loop
-    /// prints version 58's eight lines, takes the branch to
-    /// `references/v1/driver.md`, and starts with no `references/v2/` in the
-    /// plugin.
+    /// A loop, the setting unset, prints `protocol 2` first, and the driver
+    /// reports exactly the lines Step 1 names: no `answers`, `limit`,
+    /// `tripwire` or plain `skill` line, the `panel` line of a CLI that is
+    /// down; a limited run's `limit` too. `SKILL.md` has no branch for
+    /// protocol 1 (#9212).
     #[test]
-    fn the_driver_reports_step_ones_lines_and_protocol_one_reads_no_v2_file() {
+    fn the_driver_reports_step_ones_lines() {
         let skill = shipped("SKILL.md");
-        assert!(skill.contains("If `loop-start` printed no `protocol 2` line, this loop is pinned to protocol 1: follow `references/v1/driver.md`."));
-        assert!(skill.contains("A new loop pinned to 1 also prints `protocol 1 is removed in the next release` on stderr: tell the operator so; it is not one of the eight lines, and `LOOP` comes from the `loop` line."));
+        assert!(!skill.contains("references/v1/"));
+        assert!(!skill.contains("protocol 1"));
         assert!(!skill.contains("references/v2/driver.md"));
         assert!(skill.contains("[<continuation file>] [--limit <n>]\""));
         assert!(skill.contains("${LIMIT:+--limit \"$LIMIT\"}"));
@@ -272,7 +239,6 @@ mod scripted_driver_tests {
                 panic!("loop-start refused");
             };
             assert_eq!(printed[0], "protocol\t2");
-            assert_eq!(branch(&printed), None);
             let expected: Vec<String> = ["session", "id", "continuation", "steps", "spend"]
                 .into_iter()
                 .map(|key| format!("{key}\t{}", value(&printed, key)))
@@ -289,65 +255,25 @@ mod scripted_driver_tests {
             let reported = report(&printed);
             assert!(reported.contains(&format!("limit\t{}", value(&printed, "limit"))));
             assert!(!reported.iter().any(|line| line.starts_with("panel")));
-
-            let old = Loop::new(kind);
-            fs::remove_dir_all(old.root().join("skills/implement-epic/references/v2"))
-                .expect("no v2 files");
-            let printed = old
-                .start_limited(&old.scratch(), Some("1"), &[], None, None)
-                .expect("loop-start");
-            assert_eq!(printed.len(), 8, "{printed:?}");
-            assert!(printed[0].starts_with("loop "), "{printed:?}");
-            assert!(!printed.iter().any(|line| line.starts_with("protocol")));
-            assert_eq!(branch(&printed), Some("references/v1/driver.md"));
         }
-    }
-
-    /// #9211 acceptance 5: the protocol-1 branch's file holds version 58's
-    /// Steps 1 to 3 byte for byte, and its Verification; `SKILL.md` keeps
-    /// the branch right after the first `loop-start`, before any report.
-    #[test]
-    fn the_protocol_one_branch_reads_version_58s_steps() {
-        let v1 = shipped("references/v1/driver.md");
-        let steps = span(&v1, "## Step 1: Start", "## Verification");
-        let mut digest = String::new();
-        for byte in Sha256::digest(steps.as_bytes()) {
-            let _ = write!(digest, "{byte:02x}");
-        }
-        assert_eq!(digest, V58_STEPS, "{steps}");
-        assert!(v1.contains("stop and report a refusal of `loop-start` or `loop-end`"));
-        assert!(v1.contains("Verify that `loop-start` printed all eight lines"));
-        let skill = shipped("SKILL.md");
-        let step_one = span(&skill, "## Step 1: Start", "## Step 2: One session");
-        let branch_at = step_one
-            .find("If `loop-start` printed no `protocol 2` line")
-            .expect("the branch");
-        let first = step_one
-            .find("implement-epic loop-start")
-            .expect("loop-start");
-        let report = step_one.find("Report to the operator").expect("report");
-        assert!(first < branch_at && branch_at < report);
-        let starts = step_one[..branch_at].matches("implement-epic loop-start");
-        assert_eq!(starts.count(), 1);
     }
 
     // ---- acceptance 2 ----------------------------------------------------
 
-    /// `--limit 3` under protocol 1 is refused, and the driver stops on it.
+    /// A start asked for protocol 1, with `--limit 3`, is refused as
+    /// removed (#9212), and the driver stops on it.
     #[test]
     fn a_limit_under_protocol_one_stops_the_driver() {
         assert!(driver_text().contains("When `loop-start` or `loop-end` refuses (exit 1, `refused <why>` on stderr), stop and report the message to the operator as it stands: the loop ends."));
-        assert!(
-            shipped("references/v1/driver.md")
-                .contains("stop and report a refusal of `loop-start` or `loop-end`")
-        );
         for kind in KINDS {
             let looped = Loop::new(kind);
             match act(
                 "loop-start",
                 looped.start_limited(&looped.scratch(), Some("1"), &[], None, Some("3")),
             ) {
-                Act::Stop(why) => assert_eq!(why, "--limit needs protocol 2"),
+                Act::Stop(why) => {
+                    assert!(why.starts_with("protocol 1 was removed in larch "), "{why}");
+                }
                 Act::Go(printed) => panic!("loop-start ran: {printed:?}"),
                 Act::Relay(why) => panic!("a refused loop-start went on: {why}"),
             }

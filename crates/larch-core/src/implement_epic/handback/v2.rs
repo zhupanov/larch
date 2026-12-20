@@ -1,14 +1,14 @@
 //! Protocol 2's owner hand-back (#9172).
 //!
-//! The keys the step flow needs, heads of 40 hex digits, bare counts, no
+//! The keys the step flow needs, heads and merge commits of 40 hex digits, bare counts, no
 //! `disputed` escalation, and an `already-done` whose Done-when holds with no
 //! PR. Version 58's form stays [`super::parse_owner`]'s, for protocol 1.
 
 use super::super::{
     brief::NextPhase,
     risk,
-    table::{StateTable, Step, StepState, is_change_ref, is_sha},
-    timeline::Risk,
+    table::{StateTable, Step, StepState, is_change_ref},
+    timeline::{Risk, is_full_sha},
 };
 use super::{OwnerHandback, Verdict, check_landing, refs, split_keys, step_verdict};
 
@@ -288,8 +288,11 @@ fn check(handback: &OwnerHandbackV2) -> Result<(), String> {
     if let Some(pr) = owner.mr.iter().find(|pr| !is_change_ref(pr)) {
         return Err(format!("`{pr}` is no PR"));
     }
-    if let Some(sha) = owner.merged.iter().find(|sha| !is_sha(sha)) {
-        return Err(format!("`{sha}` is no commit SHA"));
+    // Version 58's short SHAs stay `parse_owner`'s, for a run pinned to 1.
+    if let Some(sha) = owner.merged.iter().find(|sha| !is_full_sha(sha)) {
+        return Err(format!(
+            "`{sha}` is no full commit SHA: want its 40 hex digits"
+        ));
     }
     if !owner.head.is_empty() && owner.head.len() != owner.mr.len() {
         return Err("one head per PR".to_owned());

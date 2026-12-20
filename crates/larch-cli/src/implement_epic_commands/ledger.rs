@@ -35,7 +35,7 @@ use larch_core::implement_epic::{
         ANSWERED, ASKED, answerable, asked_rows, carried_entries, parse_answered, render_asked,
     },
     panel_pins::{Cli, ReviewerProbe},
-    settings::{dollars, parse_dollars, parse_protocol, protocol_setting},
+    settings::{dollars, parse_dollars, parse_protocol},
     table::{WaitingRow, one_line, parse_waiting_for},
     utc_seconds,
 };
@@ -127,8 +127,12 @@ fn answered(dir: &Path) -> bool {
     !read(dir, "answers.md").trim().is_empty()
 }
 
-/// Whether version 58's loop in `dir` is still running.
+/// Whether version 58's loop in `dir` is still running: never once its
+/// `ended` file is there (#9212 rule 6), whatever its newest hand-back says.
 pub(super) fn v58_dir_running(dir: &Path) -> bool {
+    if dir.join(super::looping::ENDED_FILE).exists() {
+        return false;
+    }
     let newest = read(dir, "sessions")
         .lines()
         .filter_map(|line| line.trim().parse::<u32>().ok())
@@ -151,21 +155,14 @@ pub fn ledger(dir: &Path) -> Result<Vec<LedgerRow>, String> {
     parse_ledger(&read(dir, LEDGER)).map_err(|why| format!("{}: {why}", dir.display()))
 }
 
-/// Find the loop of `epic`, whose forge is on `host`, under `scratch`, from
-/// the epic `body` and the setting: version 58's directory while its loop
-/// still runs, else the protocol-2 directory, else a new loop pinned by
-/// the state block's protocol or the setting.
+/// Find the loop of `epic`, whose forge is on `host`, under `scratch`:
+/// version 58's directory while its loop still runs, else the protocol-2
+/// directory, its loop going on or a new one.
 ///
 /// # Errors
-/// Refuses a malformed pin, ledger or setting, and a protocol-2 directory
-/// of another epic.
-pub fn locate(
-    scratch: &Path,
-    host: &str,
-    epic: &str,
-    body: &str,
-    lookup: &dyn Fn(&str) -> Option<String>,
-) -> Result<Located, String> {
+/// Refuses a malformed pin or ledger, and a protocol-2 directory of another
+/// epic.
+pub fn locate(scratch: &Path, host: &str, epic: &str) -> Result<Located, String> {
     let old = loop_dir(scratch, epic);
     if old.is_dir()
         && read(&old, "epic").trim() == epic
@@ -190,27 +187,10 @@ pub fn locate(
             });
         }
     }
-    let recorded = blocks::read_block(body, "state")
-        .map(|content| blocks::state_protocol(&content))
-        .transpose()?;
-    let protocol = if recorded == Some(2) {
-        2
-    } else {
-        protocol_setting(lookup)?
-    };
-    if protocol == 2 {
-        return Ok(Located::Two {
-            dir,
-            new_loop: true,
-        });
-    }
-    if pin_of(&old)? == Some(2) {
-        return Err(format!(
-            "{} holds an ended protocol-2 trial loop of {epic}: start protocol 2 with LARCH_IMPLEMENT_EPIC_PROTOCOL=2, or use another scratch directory",
-            old.display()
-        ));
-    }
-    Ok(Located::One(old))
+    Ok(Located::Two {
+        dir,
+        new_loop: true,
+    })
 }
 
 /// Issue session start time for `epic`, whose key is `key`, under the

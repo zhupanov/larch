@@ -1684,7 +1684,7 @@ mod tests {
             "skills/implement-epic/prices.tsv",
             "skills/implement-epic/reviewers.tsv",
             "skills/implement-epic/SKILL.md",
-            "skills/implement-epic/references/owner.md",
+            "skills/implement-epic/references/v2/owner.md",
         ] {
             let repository = fixture_repository();
             let base = git_output(repository.path(), &["rev-parse", "HEAD"]);

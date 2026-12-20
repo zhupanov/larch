@@ -1,4 +1,4 @@
-//! Plan drafting (section 6): validate the driver's draft state table.
+//! Plan drafting (section 3, Plan drafting): validate the driver's draft state table.
 //!
 //! Faults refuse the draft; warnings accept it but ask the driver to read the
 //! issue and split the step, or say why it holds.

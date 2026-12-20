@@ -81,9 +81,6 @@ pub struct Acts<'a> {
     pub reviews: BTreeMap<&'static str, Review>,
     /// Each bound lift question asked: its step, ref and PR.
     pub questions: Vec<(String, String, String)>,
-    /// A version-58 run (protocol 1): owners and the skill step play
-    /// version 58's briefs.
-    pub v58: bool,
 }
 
 impl<'a> Acts<'a> {
@@ -100,7 +97,6 @@ impl<'a> Acts<'a> {
             done: Vec::new(),
             reviews,
             questions: Vec::new(),
-            v58: false,
         }
     }
 
@@ -117,9 +113,6 @@ impl<'a> Acts<'a> {
     pub fn act(&mut self, session: &Session, line: &str) {
         self.done.push(line.to_owned());
         match line.split(' ').collect::<Vec<_>>().as_slice() {
-            ["start", step, "issue"] if self.v58 => {
-                super::protocol_one::own(session, self.kind, step, &self.issues[step]);
-            }
             ["start", step, "issue"] => self.own(session, step),
             ["start", step, "skill"] => self.skill(session, step),
             ["review", step] => self.review(session, step),
@@ -256,12 +249,7 @@ impl<'a> Acts<'a> {
     /// Landing what no owner landed: `land` once, `land-record` on its
     /// output, `post-merge` for each landing and `clean`.
     fn land(&mut self, session: &Session, step: &str, prs: &str, heads: &str) {
-        // Version 58's `land` takes the step's PRs and heads from the state.
-        let printed = if self.v58 {
-            session.verb("land", &["--step", step])
-        } else {
-            session.verb("land", &["--step", step, "--prs", prs, "--heads", heads])
-        };
+        let printed = session.verb("land", &["--step", step, "--prs", prs, "--heads", heads]);
         let dir = session.step_dir(step);
         let k = (1..100)
             .find(|k| !dir.join(format!("land-{k}.out")).exists())
@@ -454,11 +442,7 @@ impl<'a> Acts<'a> {
                 "--role",
                 "skill",
                 "--template",
-                &reference(if self.v58 {
-                    "skill-step.md"
-                } else {
-                    "v2/skill-step.md"
-                }),
+                &reference("v2/skill-step.md"),
             ],
         );
         let description = printed[1]

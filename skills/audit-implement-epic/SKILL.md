@@ -114,7 +114,7 @@ Rank concrete changes to `skills/implement-epic/SKILL.md`, its reference briefs 
 
 Problem: <what goes wrong, with the figures>
 Sources: `anomalies:<key>#A2`, `timeline:<key>`, `costs:<key>`
-Change: `skills/implement-epic/references/owner.md`
+Change: `skills/implement-epic/references/v2/owner.md`
 Effect: <what should change, and how a later audit would show it>
 Scope: trend
 ```

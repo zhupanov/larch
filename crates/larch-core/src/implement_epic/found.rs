@@ -1,4 +1,4 @@
-//! What a run finds (section 14): filed issues and anomalies.
+//! What a run finds (section 3, What a run finds): filed issues and anomalies.
 //!
 //! Filed issues become steps at once, and anomalies are logged as `A<n>.`
 //! entries. Under protocol 2 a filing also says what it is against, takes

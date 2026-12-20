@@ -1,4 +1,4 @@
-//! Landing (section 9): the pure rules. The CLI runs the landing loop against
+//! Landing (section 6): the pure rules. The CLI runs the landing loop against
 //! the forge; this module decides same-change, the merge method, the lock
 //! line, and the landing's last line.
 

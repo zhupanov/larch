@@ -1,4 +1,4 @@
-//! Skill steps (section 12): one agent runs a named skill end to end and
+//! Skill steps (section 3, Skill steps): one agent runs a named skill end to end and
 //! hands back what it merged, what waits, what stopped, and what it filed.
 
 use super::found::{FoundKind, found_step};

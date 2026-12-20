@@ -8,13 +8,16 @@ mod protocol_tests {
     use super::super::{World, block_on, lines, names};
     use crate::audit_implement_epic_commands::{CollectArgs, collect};
     use crate::implement_epic_commands::{
-        StartRunArgs,
+        ImplementEpicCommand, StartRunArgs,
         checkpoint::{checkpoint, start_run},
         looping::steps_line,
+        refuse_protocol_one,
+        version::Identity,
     };
     use larch_core::implement_epic::{
         blocks::{self, DurableState},
         forge::ForgeKind,
+        settings::protocol_1_removed,
         table::{StateTable, Step, StepKind},
     };
 
@@ -236,6 +239,78 @@ mod protocol_tests {
             lines(start_run(&second(&world, n.epic, "v58", 1)))
                 .contains(&"state loaded".to_owned())
         );
+    }
+
+    #[derive(clap::Parser)]
+    struct Line {
+        #[command(subcommand)]
+        verb: ImplementEpicCommand,
+    }
+
+    /// Rule 5's named verbs, then `checks` on a step directory, then
+    /// `start-run` without `--protocol 2` and version 58's `round --dir`:
+    /// `RUN`, `DIR` (a step directory), `FILE`, `SCRATCH` and `HEAD` stand
+    /// for their paths and values.
+    const RULE_5: [&str; 24] = [
+        "next --run RUN",
+        "brief --run RUN --step s1 --role owner --template FILE",
+        "step --run RUN start s1",
+        "watch --run RUN",
+        "ci-wait --run RUN --pr acme/app#7 --head HEAD",
+        "land --run RUN --step s1",
+        "land-record --run RUN --step s1 --file FILE",
+        "round --run RUN --step s1",
+        "round-post --run RUN --step s1 --file x.md",
+        "round-fetch --run RUN --step s1",
+        "reformat-do --run RUN --step s1",
+        "reformat-check --run RUN --step s1",
+        "chore --run RUN --step s1",
+        "skill-record --run RUN --step s1",
+        "found --run RUN --kind bug --step s1 --project acme/app --title t --body-file FILE",
+        "waiting-add --run RUN --kind question --why w",
+        "continuation --run RUN --file FILE",
+        "checks plan --dir DIR --round 1 codex",
+        "checks merge --dir DIR --round 1 --into 2 codex",
+        "checks after --dir DIR --round 1 --into 2 codex",
+        "checks exhausted --dir DIR --round 1 --into 2",
+        "checks red --dir DIR --round 2 --ci FILE",
+        "start-run --scratch SCRATCH --epic acme/app#1 --session 1",
+        "round --dir DIR",
+    ];
+
+    /// #9212 rule 5 at the protocol check: each of [`RULE_5`] against a run
+    /// pinned to 1 gets the removal message; against a protocol-2 run, each
+    /// but the last two passes the check.
+    #[test]
+    fn a_run_pinned_to_1_is_refused_every_verb_rule_5_names() {
+        use clap::Parser;
+        let world = world(ForgeKind::GitHub);
+        let run = world.run.dir.display().to_string();
+        let dir = world.run.dir.join("steps/s1").display().to_string();
+        let file = world.scratch().join("x.md").display().to_string();
+        let scratch = world.scratch().display().to_string();
+        let head = "a".repeat(40);
+        let check = |line: &str| {
+            let argv = line.split(' ').map(|token| match token {
+                "RUN" => run.as_str(),
+                "DIR" => dir.as_str(),
+                "FILE" => file.as_str(),
+                "SCRATCH" => scratch.as_str(),
+                "HEAD" => head.as_str(),
+                other => other,
+            });
+            let parsed = Line::try_parse_from(std::iter::once("implement-epic").chain(argv))
+                .unwrap_or_else(|error| panic!("{line}: {error}"));
+            refuse_protocol_one(&parsed.verb)
+        };
+        let removed = protocol_1_removed(&Identity::running().version);
+        for line in RULE_5 {
+            assert_eq!(check(line), Err(removed.clone()), "{line}");
+        }
+        world.run.write("protocol", "2\n").expect("protocol");
+        for line in &RULE_5[..RULE_5.len() - 2] {
+            assert_eq!(check(line), Ok(()), "{line}");
+        }
     }
 
     #[test]

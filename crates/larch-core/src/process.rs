@@ -298,7 +298,7 @@ impl GitCliOperation {
 }
 
 /// A formatter or formatter runner a `/implement-epic` reformat block may
-/// name (section 10). The executable is one of a closed list; its arguments
+/// name (section 3). The executable is one of a closed list; its arguments
 /// are plain words checked by the reformat block parser.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FormatterProgram(&'static str);

@@ -17,10 +17,11 @@ use crate::implement_epic_commands::{
     binding::{Pace, normalize_epic, set_test_checkout},
     bindings::{self, set_test_var},
     cleaning::CLONES,
-    dispatch,
+    dispatch_verb,
     fixing::await_file_paced,
     ledger::v2_loop_dir,
-    looping::{LoopPlace, Stops, end_loop, start_loop},
+    looping::{LoopPlace, Stops, end_loop, prepare, record_answer, start_loop, steps_line},
+    refuse_protocol_one,
     reviewers::{LOG, append_log},
     steps,
     watching::watch_once,
@@ -39,7 +40,7 @@ use larch_core::implement_epic::{
     utc_now,
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
@@ -112,11 +113,13 @@ pub struct Harness {
     pub world: World,
     pub epic: &'static str,
     pub panel: FakePanel,
-    /// `LARCH_IMPLEMENT_EPIC_PROTOCOL` for new loops; `None` is unset,
-    /// which is protocol 2 since the switch (#9211).
+    /// `LARCH_IMPLEMENT_EPIC_PROTOCOL`; `None` is unset, and `2` runs as
+    /// unset since protocol 1's removal (#9212).
     pub protocol: Option<&'static str>,
-    /// What `loop-start` printed on stderr, in order.
-    pub warnings: RefCell<Vec<String>>,
+    /// The installed larch is still version 58: a verb skips the protocol
+    /// check of #9212, as version 58 had none, so a test can leave a
+    /// version-58 loop as version 58 left it.
+    pub v58: Cell<bool>,
     pub transcript: PathBuf,
     verbs: RefCell<Vec<String>>,
     agents: RefCell<Vec<AgentCall>>,
@@ -150,7 +153,7 @@ impl Harness {
             epic,
             panel,
             protocol: None,
-            warnings: RefCell::new(Vec::new()),
+            v58: Cell::new(false),
             transcript,
             verbs: RefCell::new(Vec::new()),
             agents: RefCell::new(Vec::new()),
@@ -299,6 +302,9 @@ impl Harness {
             Line::try_parse_from(std::iter::once("implement-epic").chain(argv.iter().copied()))
                 .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
         self.record(argv[0]);
+        if !self.v58.get() {
+            refuse_protocol_one(&line.verb)?;
+        }
         let outcome = match line.verb {
             ImplementEpicCommand::Brief(brief) => {
                 steps::brief_at(&brief, Some(&plugin_root().display().to_string()))
@@ -310,7 +316,7 @@ impl Harness {
                     block_on(await_file_paced(&wait, &Pace::fake(0), &settings, || {}))
                 })
             }
-            verb => dispatch(verb),
+            verb => dispatch_verb(verb),
         };
         if matches!(argv[0], "checkpoint" | "sync")
             && matches!(&outcome, Ok(outcome) if outcome.code == 0)
@@ -413,7 +419,6 @@ impl Harness {
                 root: &root,
                 workdir: &scratch,
                 limit,
-                warn: &|line| self.warnings.borrow_mut().push(line.to_owned()),
             },
             None,
             &|| Ok(self.transcript.clone()),
@@ -422,6 +427,42 @@ impl Harness {
             &NoStops,
             &|| self.panel.probe(),
         )
+    }
+
+    /// Version 58's `loop-start` of session `n` in its loop directory `old`,
+    /// as version 58 ran it before protocol 1's removal (#9212): its eight
+    /// lines, from a session brief that names the scratch directory.
+    pub fn v58_loop_start(&self, old: &Path) -> Vec<String> {
+        assert!(
+            self.v58.get(),
+            "only version 58 starts a version-58 session"
+        );
+        self.record("loop-start");
+        std::fs::create_dir_all(old).expect("v58 loop");
+        std::fs::write(old.join("epic"), format!("{}\n", self.epic)).expect("epic");
+        let body = self.world.forge.state().issues[self.epic].body.clone();
+        let steps = steps_line(&body, 1).expect("steps");
+        let scratch = self.scratch();
+        prepare(
+            old,
+            self.epic,
+            None,
+            &steps,
+            "Session {{session}}.\n- Scratch: {{scratch}}\n",
+            &scratch,
+        )
+        .expect("version 58's loop-start")
+    }
+
+    /// `loop-answer` on the loop directory `dir`.
+    pub fn loop_answer_at(
+        &self,
+        dir: &Path,
+        reference: &str,
+        answer: &str,
+    ) -> Result<Vec<String>, String> {
+        self.record("loop-answer");
+        record_answer(dir, reference, answer, None, &Pace::fake(0))
     }
 
     /// `loop-end`.
@@ -472,22 +513,15 @@ impl Harness {
     }
 
     /// The checks every scenario ends with (rules 2 and 12, and #9329
-    /// acceptance 3): each Agent call's description in the grammar (version
-    /// 58's when the loop runs protocol 1), each a
+    /// acceptance 3): each Agent call's description in the grammar, each a
     /// new agent (the harness has no `TaskStop` to play), the epic read by
     /// `audit-implement-epic collect` with no fault and read back as a fresh
     /// session reads it, and no build output outside the step clones.
     pub fn finish(&self) {
         let agents = self.agents();
-        // Unset is protocol 2 since the switch (#9211).
-        let grammar = if self.protocol == Some("1") {
-            description_ok_v58
-        } else {
-            description_ok
-        };
         for (index, call) in agents.iter().enumerate() {
             assert!(
-                grammar(&call.description),
+                description_ok(&call.description),
                 "Agent description `{}` is outside the grammar",
                 call.description
             );
@@ -567,17 +601,6 @@ pub fn description_ok(description: &str) -> bool {
     }
 }
 
-/// Version 58's grammar of an Agent call's description: `session <n>` or
-/// `<step> <role>[ <k>]`.
-pub fn description_ok_v58(description: &str) -> bool {
-    match description.split(' ').collect::<Vec<_>>().as_slice() {
-        ["session", n] => number(n),
-        [step, role] => is_token(step) && word(role),
-        [step, role, k] => is_token(step) && word(role) && number(k),
-        _ => false,
-    }
-}
-
 /// Rust build output (a `target` directory or an `.rlib`) anywhere under
 /// `root` but inside a step's clones (`<run>/steps/<step>/clones/`, where
 /// `clone` makes them and `clean` deletes them): what #9329 acceptance 3
@@ -614,7 +637,7 @@ pub fn builds_outside_clones(root: &Path) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{builds_outside_clones, description_ok, description_ok_v58};
+    use super::{builds_outside_clones, description_ok};
     use std::path::PathBuf;
 
     #[test]
@@ -645,16 +668,6 @@ mod tests {
             "s1 own 2 more",
         ] {
             assert!(!description_ok(bad), "{bad}");
-        }
-    }
-
-    #[test]
-    fn version_58s_grammar_takes_a_role_word_and_nothing_else() {
-        for good in ["session 2", "s1 implement", "s1 review", "s1 own 2"] {
-            assert!(description_ok_v58(good), "{good}");
-        }
-        for bad in ["session 0", "s1", "s1 Review", "s1 review 0", "-s1 own"] {
-            assert!(!description_ok_v58(bad), "{bad}");
         }
     }
 

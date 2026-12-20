@@ -1,4 +1,4 @@
-//! Briefs (sections 3, 8, 13, and 21): fill a template into a file, refuse
+//! Briefs (sections 1 and 3): fill a template into a file, refuse
 //! text that asks for a rebase or a force-push, and lint the shipped briefs.
 //!
 //! A brief is passed by file: the Agent call's whole prompt is one line that
@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-/// The sentence every brief, the skill, and the session brief carry (section 13).
+/// The sentence every brief, the skill, and the session brief carry (section 3, Waiting without turns).
 pub const NO_DECISION_SENTENCE: &str = "Messages that carry no decision get no tool call and no read: wait notices, the end of a background command whose output you already read, and statuses you read before.";
 /// The sentence every brief whose agent writes a report file carries.
 pub const HEREDOC_SENTENCE: &str = "Write every report file with a shell heredoc, because the Write tool refuses subagent report files.";
@@ -434,30 +434,6 @@ pub fn owners_logged(log: &str) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
-/// The owner number and log line for a new owner. A step with a predecessor
-/// needs one of [`OWNER_REASONS`].
-///
-/// # Errors
-/// Refuses a missing or unknown reason.
-pub fn owner_reason(
-    log: &str,
-    has_predecessor: bool,
-    why: Option<&str>,
-    now: &str,
-) -> Result<(u32, String), String> {
-    let number = owners_logged(log) + 1;
-    let predecessor = has_predecessor || number > 1;
-    let reason = match why {
-        Some(why) if OWNER_REASONS.contains(&why) => why,
-        Some(why) => return Err(format!("unknown owner reason `{why}`")),
-        None if predecessor => {
-            return Err("this step has a predecessor: pass why=<reason>".to_owned());
-        }
-        None => "new",
-    };
-    Ok((number, format!("- {now} own {number}: {reason}")))
-}
-
 // ---- protocol 2: reasons, the next phase, and start lines -------------
 
 /// The number of an owner's brief file: `brief-own.md` is 1,
@@ -865,7 +841,7 @@ const SPAWN_WORDS: [&str; 6] = [
     "spawn a subagent",
 ];
 
-/// Lint one brief or skill file (section 21). Returns every violation.
+/// Lint one brief or skill file (section 3, The waiting list). Returns every violation.
 #[must_use]
 pub fn lint(role: Role, text: &str) -> Vec<String> {
     let mut problems = Vec::new();
@@ -1094,7 +1070,10 @@ fn span_command(span: &str) -> Option<(&'static str, String, Vec<String>)> {
     let runs = verb_shaped(verb)
         && (at > 0 || !PROGRAMS.contains(&verb.as_str()))
         && rest.first().is_some_and(|word| word.starts_with("--"));
-    let arguments = rest.iter().take_while(|word| *word != "--").cloned();
+    let arguments = rest
+        .iter()
+        .take_while(|word| *word != "--" && !word.starts_with('#'))
+        .cloned();
     runs.then(|| (program, verb.clone(), arguments.collect()))
 }
 
@@ -1671,16 +1650,9 @@ mod tests {
     }
 
     #[test]
-    fn owners_need_a_reason_after_the_first() {
-        let (number, line) = owner_reason("", false, None, "t").expect("first");
-        assert_eq!((number, line.as_str()), (1, "- t own 1: new"));
+    fn owners_logged_descriptions_and_prompt_lines() {
         let log = "- t start: x\n- t own 1: new\n";
         assert_eq!(owners_logged(log), 1);
-        assert!(owner_reason(log, false, None, "t").is_err());
-        assert!(owner_reason("", true, None, "t").is_err());
-        assert!(owner_reason(log, false, Some("bored"), "t").is_err());
-        let (number, line) = owner_reason(log, false, Some("stale"), "t").expect("second");
-        assert_eq!((number, line.as_str()), (2, "- t own 2: stale"));
         assert_eq!(description("7b", Role::Owner, 2), "7b own 2");
         assert_eq!(description("7b", Role::Fixer, 1), "7b fix");
         assert!(prompt_line("/x/brief.md").contains("/x/brief.md"));
@@ -1893,7 +1865,7 @@ mod tests {
     }
 
     /// The shipped skill and briefs, with the role each is linted as.
-    const SHIPPED: [(Role, &str, &str); 13] = [
+    const SHIPPED: [(Role, &str, &str); 5] = [
         (
             Role::Session,
             "SKILL.md",
@@ -1901,23 +1873,8 @@ mod tests {
         ),
         (
             Role::Session,
-            "session.md",
-            include_str!("../../../../skills/implement-epic/references/session.md"),
-        ),
-        (
-            Role::Session,
             "v2/session.md",
             include_str!("../../../../skills/implement-epic/references/v2/session.md"),
-        ),
-        (
-            Role::Session,
-            "v1/driver.md",
-            include_str!("../../../../skills/implement-epic/references/v1/driver.md"),
-        ),
-        (
-            Role::Owner,
-            "owner.md",
-            include_str!("../../../../skills/implement-epic/references/owner.md"),
         ),
         (
             Role::Owner,
@@ -1925,34 +1882,9 @@ mod tests {
             include_str!("../../../../skills/implement-epic/references/v2/owner.md"),
         ),
         (
-            Role::Implementer,
-            "implementer.md",
-            include_str!("../../../../skills/implement-epic/references/implementer.md"),
-        ),
-        (
-            Role::Reviewer,
-            "reviewer.md",
-            include_str!("../../../../skills/implement-epic/references/reviewer.md"),
-        ),
-        (
-            Role::Fixer,
-            "fixer.md",
-            include_str!("../../../../skills/implement-epic/references/fixer.md"),
-        ),
-        (
             Role::Fixer,
             "v2/fix.md",
             include_str!("../../../../skills/implement-epic/references/v2/fix.md"),
-        ),
-        (
-            Role::Checker,
-            "checker.md",
-            include_str!("../../../../skills/implement-epic/references/checker.md"),
-        ),
-        (
-            Role::Skill,
-            "skill-step.md",
-            include_str!("../../../../skills/implement-epic/references/skill-step.md"),
         ),
         (
             Role::Skill,
@@ -1966,13 +1898,7 @@ mod tests {
         for (role, name, text) in SHIPPED {
             // #9207: a protocol-2 brief takes the lint over `references/v2/`,
             // and so does `SKILL.md`, protocol 2's loop driver since #9211.
-            let lint_of = |role, text: &str| {
-                if name.starts_with("v2/") || name == "SKILL.md" {
-                    lint_v2(role, text)
-                } else {
-                    lint(role, text)
-                }
-            };
+            let lint_of = lint_v2;
             assert_eq!(lint_of(role, text), Vec::<String>::new(), "{name}");
             if role.is_worker() {
                 let spawning = format!("{text}\nWhen stuck, spawn an agent to help.");
@@ -1996,6 +1922,66 @@ mod tests {
                     vec!["missing the clone-call sentence".to_owned()],
                     "{name} must fail without the clone-call sentence"
                 );
+            }
+        }
+    }
+
+    /// #9212 acceptance 4: the brief each protocol-2 role fills. Every file
+    /// under `skills/implement-epic/references/` is one of them, each of
+    /// them is there, none is one of version 58's removed briefs, and every
+    /// brief path the skill and the protocol-2 briefs name is in the list.
+    #[test]
+    fn every_file_under_references_is_a_brief_a_protocol_two_role_fills() {
+        const FILLS: [(&str, &str); 7] = [
+            ("session", "v2/session.md"),
+            ("owner", "v2/owner.md"),
+            ("review", "v2/review.md"),
+            ("discuss", "v2/discuss.md"),
+            ("check", "v2/check.md"),
+            ("fix", "v2/fix.md"),
+            ("skill", "v2/skill-step.md"),
+        ];
+        const REMOVED: [&str; 8] = [
+            "session.md",
+            "owner.md",
+            "implementer.md",
+            "reviewer.md",
+            "fixer.md",
+            "checker.md",
+            "skill-step.md",
+            "v1/driver.md",
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../skills/implement-epic/references");
+        let mut found = Vec::new();
+        let mut dirs = vec![root.clone()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).expect("references") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    let name = path.strip_prefix(&root).expect("under references");
+                    found.push(name.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        found.sort();
+        let mut filled: Vec<String> = FILLS.iter().map(|(_, file)| (*file).to_owned()).collect();
+        filled.sort();
+        assert_eq!(
+            found, filled,
+            "a file under references/ no protocol-2 role fills"
+        );
+        for (role, file) in FILLS {
+            assert!(!REMOVED.contains(&file), "{role} fills removed {file}");
+        }
+        for (_, name, text) in SHIPPED {
+            for (at, _) in text.match_indices("implement-epic/references/") {
+                let rest = &text[at + "implement-epic/references/".len()..];
+                let end = rest.find(".md").expect("a brief path ends in .md") + 3;
+                let file = &rest[..end];
+                assert!(filled.iter().any(|f| f == file), "{name} names {file}");
             }
         }
     }
@@ -2308,7 +2294,7 @@ mod tests {
         }
         assert!(
             literal >= 3,
-            "owner.md, session.md and v2/skill-step.md hold the literal"
+            "SKILL.md and the v2 session, owner, fix and skill-step briefs hold the literal"
         );
         assert_eq!(
             fill_root(
@@ -2390,15 +2376,12 @@ mod tests {
             cited += cited_sections(text).len();
             assert_eq!(missing_sections(PAGE, text), Vec::<String>::new(), "{name}");
         }
-        assert!(
-            cited >= 21,
-            "the shipped files cite sections 3 to 21, 5, 8, and 19"
-        );
-        let without_8 = PAGE.replace("### 8. The step owner", "### The step owner");
-        assert_ne!(without_8, PAGE);
+        assert!(cited >= 2, "the shipped files cite sections 1 to 9 and 7");
+        let without_7 = PAGE.replace("## 7. The loop driver", "## The loop driver");
+        assert_ne!(without_7, PAGE);
         for (_, name, text) in SHIPPED {
-            if name == "owner.md" || name == "session.md" {
-                assert_eq!(missing_sections(&without_8, text), vec!["8"], "{name}");
+            if name == "SKILL.md" {
+                assert_eq!(missing_sections(&without_7, text), vec!["7"], "{name}");
             }
         }
         assert_eq!(

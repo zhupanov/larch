@@ -1,5 +1,5 @@
-//! The watcher (section 13), context measurement (section 15), and pricing
-//! with the tripwire (section 16), all read from Claude Code transcripts.
+//! The watcher (section 3, Waiting without turns), context measurement (section 1, Context limits), and pricing
+//! with the tripwire (section 3, Cost accounting and the tripwire), all read from Claude Code transcripts.
 
 use super::{
     ContextArgs, JobWaitArgs, Outcome, PriceArgs, Run, TripwireArgs, Verb, WatchArgs,

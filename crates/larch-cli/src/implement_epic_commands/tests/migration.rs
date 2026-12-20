@@ -336,11 +336,11 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
         }
     }
 
-    /// Acceptance 5: a loop pinned to protocol 1 never migrates, even under
-    /// a larch whose setting is protocol 2: it prints version 58's eight
-    /// lines and its sessions see the epic unchanged.
+    /// Acceptance 5: a loop pinned to protocol 1 never migrates while it
+    /// runs. Since protocol 1's removal (#9212) its next start is refused
+    /// with the epic unchanged, and the start after it is a new loop.
     #[test]
-    fn a_protocol_one_loop_never_migrates() {
+    fn a_protocol_one_loop_is_refused_before_it_migrates() {
         for kind in KINDS {
             let looped = on_fixture(kind, "live");
             let old = loop_dir(&looped.scratch(), looped.epic);
@@ -349,13 +349,19 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
             fs::write(old.join("protocol"), "1\n").expect("pin");
             fs::write(old.join("sessions"), "1\n").expect("sessions");
             let before = body(&looped);
-            for session in ["session 2", "session 3"] {
-                let printed = looped.start();
-                assert_eq!(printed.len(), 8, "{printed:?}");
-                assert_eq!(printed[1], session, "{printed:?}");
-                assert_eq!(body(&looped), before);
-            }
+            // Its next session is refused (#9212 rule 6), the epic untouched.
+            let refused = looped
+                .start_limited(&looped.scratch(), Some("2"), &[], None, None)
+                .expect_err("refused");
+            assert!(
+                refused.starts_with("protocol 1 was removed in larch "),
+                "{refused}"
+            );
+            assert_eq!(body(&looped), before);
             assert!(!looped.dir().exists());
+            // The loop it marked ended, the next start is a new loop.
+            let printed = looped.start();
+            assert_eq!(printed[0], "protocol\t2", "{printed:?}");
             set_test_histories(None);
         }
     }

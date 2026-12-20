@@ -1,4 +1,4 @@
-//! Child issue sync (section 18): the pure plan of what to repair, adopt,
+//! Child issue sync (section 3, Child issue sync): the pure plan of what to repair, adopt,
 //! and report. The CLI carries it out through the forge.
 
 use super::forge::{Closer, FailureKind, Issue, Resolution};
