@@ -1126,6 +1126,102 @@ pub fn check_arguments(
     problems
 }
 
+/// A full SHA an example's `<head>` or `<full SHA>` stands for.
+const SAMPLE_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// `text` with each `<...>` placeholder filled as an agent fills it, by its
+/// name: a full SHA for a head, a SHA or a commit, a whole number for `<n>`,
+/// else a word (`<PR>` is `acme`, which no verb takes for a PR).
+fn sample(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('<') {
+        let Some(close) = rest[open..].find('>').map(|close| open + close) else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        let name = rest[open + 1..close].to_ascii_lowercase();
+        out.push_str(
+            if ["head", "sha", "commit"]
+                .iter()
+                .any(|word| name.contains(word))
+            {
+                SAMPLE_SHA
+            } else if name == "n" {
+                "12"
+            } else {
+                "acme"
+            },
+        );
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The value a span's words give `flag`, as `--flag value` or `--flag=value`.
+fn flag_value<'a>(words: &'a [String], flag: &str) -> Option<&'a str> {
+    words.iter().enumerate().find_map(|(at, word)| {
+        if word == flag {
+            words.get(at + 1).map(String::as_str)
+        } else {
+            word.strip_prefix(flag)?.strip_prefix('=')
+        }
+    })
+}
+
+/// The PR-form check of a protocol-2 brief (#9436).
+///
+/// Each example of `ci-wait --pr` and of a `wait` log text, its
+/// placeholders filled as an agent fills them ([`sample`]), writes the PR in
+/// a form the verb takes, a reference with its project, never a bare number
+/// or a bare `<PR>`.
+///
+/// The examples are a span running `ci-wait` or `log --phase wait`, a span
+/// `wait <PR> <head>` (a log text), and the span after `` `wait` ( `` (the
+/// phase list's form).
+#[must_use]
+pub fn check_pr_forms(text: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    let parts: Vec<&str> = text.split('`').collect();
+    let wait_text = |span: &str, example: &str, problems: &mut Vec<String>| {
+        if let Err(why) = super::timeline::check(2, "wait", &sample(example)) {
+            problems.push(format!(
+                "`{span}` writes a `wait` text `log` refuses: {why}; write `<owner>/<repo>#<n> <head>`"
+            ));
+        }
+    };
+    for (index, span) in parts.iter().enumerate() {
+        if index % 2 == 0 || index + 1 == parts.len() {
+            continue;
+        }
+        if let Some((_, verb, arguments)) = span_command(span) {
+            if verb == "ci-wait"
+                && let Some(pr) = flag_value(&arguments, "--pr")
+                && super::table::project_of(&sample(pr)).is_none()
+            {
+                problems.push(format!(
+                    "`{span}` gives `ci-wait --pr` `{pr}`, which it refuses as no PR: write `<owner>/<repo>#<n>`"
+                ));
+            }
+            if verb == "log"
+                && flag_value(&arguments, "--phase") == Some("wait")
+                && let Some(example) = flag_value(&arguments, "--text")
+            {
+                wait_text(span, example, &mut problems);
+            }
+            continue;
+        }
+        let words = span_words(span);
+        if words.len() == 3 && words[0] == "wait" && !words[1].starts_with("--") {
+            wait_text(span, &format!("{} {}", words[1], words[2]), &mut problems);
+        } else if index >= 2 && parts[index - 2] == "wait" && parts[index - 1].trim() == "(" {
+            wait_text(span, span, &mut problems);
+        }
+    }
+    problems
+}
+
 /// A brief's clauses, lower case: each paragraph made one line, then cut
 /// after each `.`, `;` or `:` that a space follows.
 fn clauses(text: &str) -> Vec<String> {
@@ -1199,6 +1295,7 @@ pub fn v2_role(stem: &str) -> Option<Role> {
 #[must_use]
 pub fn lint_v2(role: Role, text: &str) -> Vec<String> {
     let mut problems = lint(role, text);
+    problems.extend(check_pr_forms(text));
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if role == Role::Owner && !flat.contains(CLONE_CALL_SENTENCE) {
         problems.push("missing the clone-call sentence".to_owned());
@@ -2207,6 +2304,50 @@ mod tests {
             vec![
                 "`bgjob start --step j --tmpdir d -- make --budget-s 1` runs `bgjob start` without its required `--budget-s`"
                     .to_owned()
+            ]
+        );
+    }
+
+    /// #9436: the owner brief's examples of `ci-wait --pr` and of a `wait`
+    /// log text write the PR with its project, and a copy that writes `<PR>`
+    /// or a bare number in any of them fails the v2 lint, as `ci-wait` and
+    /// `log` refuse it.
+    #[test]
+    fn the_pr_form_check_fails_a_bare_pr_in_ci_wait_or_a_wait_text() {
+        assert_eq!(check_pr_forms(OWNER), Vec::<String>::new());
+        let ci = "ci-wait --run {{run}} --pr <owner>/<repo>#<n> --head <full SHA>";
+        let logged = "`wait <owner>/<repo>#<n> <head>`";
+        let listed = "`wait` (`<owner>/<repo>#<n> <head>`)";
+        for span in [ci, logged, listed] {
+            assert!(OWNER.contains(span), "{span}");
+        }
+        for bad in ["<PR>", "9435"] {
+            for span in [ci, logged, listed] {
+                let copy = OWNER.replacen(span, &span.replace("<owner>/<repo>#<n>", bad), 1);
+                let problems = lint_v2(Role::Owner, &copy);
+                assert_eq!(problems.len(), 1, "{span} with {bad}: {problems:?}");
+            }
+        }
+        assert_eq!(
+            check_pr_forms(
+                "`log --run r --step s --phase wait --text '<group>/<project>!<n> <head>'` \
+                 then `ci-wait --run r --pr=<group>/<project>!<n> --head <head>`"
+            ),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            check_pr_forms(
+                "`log --run r --step s --phase wait --text '9435 <head>'` \
+                 then `ci-wait --run r --pr=9435 --head <head>`"
+            ),
+            vec![
+                "`log --run r --step s --phase wait --text '9435 <head>'` writes a `wait` text \
+                 `log` refuses: a `wait` text reads `<PR> <head>, the head 40 hex digits`; \
+                 write `<owner>/<repo>#<n> <head>`"
+                    .to_owned(),
+                "`ci-wait --run r --pr=9435 --head <head>` gives `ci-wait --pr` `9435`, which it \
+                 refuses as no PR: write `<owner>/<repo>#<n>`"
+                    .to_owned(),
             ]
         );
     }
