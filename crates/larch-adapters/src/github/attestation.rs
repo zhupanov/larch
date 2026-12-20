@@ -11,7 +11,7 @@ use larch_core::{
     VerifiedArtifactAttestation, VerifiedReleaseAttestation,
 };
 use serde::Deserialize;
-use sigstore_trust_root::SigstoreInstance;
+use sigstore_trust_root::{SigstoreInstance, TrustedRoot};
 use sigstore_types::{Bundle, Sha256Hash, SignatureContent};
 use sigstore_verify::{VerificationPolicy, Verifier};
 use snap::raw::{Decoder as SnappyDecoder, decompress_len};
@@ -39,6 +39,10 @@ const MAX_BUNDLES: usize = 100;
 const MAX_BUNDLE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 3;
 const BUNDLE_HOST: &str = "tmaproduction.blob.core.windows.net";
+/// GitHub's Sigstore trusted root, vendored because the copy embedded in
+/// `sigstore-trust-root` lags GitHub's key rotations. Refresh it from the
+/// GitHub entry of `gh attestation trusted-root` when GitHub rotates keys.
+const GITHUB_TRUSTED_ROOT: &str = include_str!("trusted_root_github.json");
 
 /// Stable failure classes that never retain a bundle, certificate path, or URL.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -282,9 +286,7 @@ fn verify_release_bundle(
     request: &ImmutableReleaseAttestationRequest,
 ) -> Result<(), AttestationServiceError> {
     let bundle = parse_bundle(raw)?;
-    let root = SigstoreInstance::GitHub
-        .embedded_trusted_root()
-        .map_err(|_| verification_failure())?;
+    let root = TrustedRoot::from_json(GITHUB_TRUSTED_ROOT).map_err(|_| verification_failure())?;
     let digest = Sha256Hash::from_hex(request.assets()[0].digest_hex())
         .map_err(|_| verification_failure())?;
     let policy = VerificationPolicy::any_identity()
