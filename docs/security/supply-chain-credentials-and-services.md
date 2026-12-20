@@ -315,8 +315,8 @@ at most 31 root versions past the embedded bootstrap. A routine
 freshness rules of its own, and callers cannot select a repository, bootstrap,
 or root.
 
-The TUF client uses its own HTTP client. That client sends no credentials,
-requires HTTPS, follows no redirects, and bounds each request to a 5 s connect
+The TUF client uses its own HTTP client. That client sends no GitHub
+credentials or authorization headers, requires HTTPS, follows no redirects, and bounds each request to a 5 s connect
 and 10 s total timeout. A load makes up to three attempts of at most 15 s each,
 with 1 s and 2 s backoff. Loading runs inside the GitHub operation deadline and
 the caller's cancellation token. Each load builds one verifier per domain, and

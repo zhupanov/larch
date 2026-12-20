@@ -280,7 +280,7 @@ fn artifact_verification_uses_the_injected_public_good_root() {
 
 #[test]
 fn each_domain_root_loads_once_per_operations_instance() {
-    let provenance = Reusable(vec![PROVENANCE.to_vec()]);
+    let transport = Reusable(vec![PROVENANCE.to_vec(), RELEASE.to_vec()]);
     let public_good = AtomicU32::new(0);
     let github = AtomicU32::new(0);
     let counting = |domain: TrustDomain| {
@@ -290,20 +290,13 @@ fn each_domain_root_loads_once_per_operations_instance() {
         };
         fixture_root(domain)
     };
-    let operations = AttestationOperations::with_fixed_roots(&provenance, counting);
+    let operations = AttestationOperations::with_fixed_roots(&transport, counting);
     for _ in 0..3 {
         run(operations.verify_artifact(&artifact_request())).expect("artifact");
-    }
-    assert_eq!(public_good.load(Ordering::SeqCst), 1);
-    assert_eq!(github.load(Ordering::SeqCst), 0);
-
-    let release = Reusable(vec![RELEASE.to_vec()]);
-    let operations = AttestationOperations::with_fixed_roots(&release, counting);
-    for _ in 0..2 {
         run(operations.verify_immutable_release(&release_request())).expect("release");
     }
-    assert_eq!(github.load(Ordering::SeqCst), 1);
     assert_eq!(public_good.load(Ordering::SeqCst), 1);
+    assert_eq!(github.load(Ordering::SeqCst), 1);
 }
 
 #[test]

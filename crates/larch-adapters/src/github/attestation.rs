@@ -346,20 +346,30 @@ impl<'a, T: AttestationTransport> AttestationOperations<'a, T> {
             RootSource::Tuf {
                 service,
                 cancellation,
-            } => match service
-                .guard_operation(*cancellation, load_tuf_trusted_root(domain))
-                .await
-            {
-                Ok(result) => result,
-                Err(GitHubCompletionError::Cancelled) => {
-                    Err(failure(AttestationServiceErrorKind::Cancelled))
-                }
-                Err(GitHubCompletionError::DeadlineExceeded) => {
-                    Err(failure(AttestationServiceErrorKind::DeadlineExceeded))
-                }
-            },
+            } => guarded_root_load(service, *cancellation, load_tuf_trusted_root(domain)).await,
             #[cfg(test)]
             RootSource::Fixed(roots) => roots(domain),
+        }
+    }
+}
+
+/// Run a trust-root load under the GitHub operation deadline and the caller's
+/// cancellation token, mapping either outcome to its fixed error class.
+async fn guarded_root_load<F>(
+    service: &OctocrabGitHubService,
+    cancellation: &dyn ProcessCancellation,
+    load: F,
+) -> Result<TrustedRoot, AttestationServiceError>
+where
+    F: Future<Output = Result<TrustedRoot, AttestationServiceError>> + Send,
+{
+    match service.guard_operation(cancellation, load).await {
+        Ok(result) => result,
+        Err(GitHubCompletionError::Cancelled) => {
+            Err(failure(AttestationServiceErrorKind::Cancelled))
+        }
+        Err(GitHubCompletionError::DeadlineExceeded) => {
+            Err(failure(AttestationServiceErrorKind::DeadlineExceeded))
         }
     }
 }
@@ -1236,6 +1246,77 @@ mod tests {
         let elapsed = runtime.block_on(async { started.elapsed() });
         assert_eq!(elapsed, Duration::from_secs(48));
         assert!(elapsed < GitHubTransportPolicy::github_com().overall_timeout());
+    }
+
+    async fn failing_retry_load(
+        calls: &AtomicU32,
+        attempts: u32,
+    ) -> Result<TrustedRoot, AttestationServiceError> {
+        retry_bounded(attempts, TUF_ATTEMPT_TIMEOUT, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async { None }
+        })
+        .await
+        .ok_or_else(trust_root_failure)
+    }
+
+    #[test]
+    fn cancellation_during_backoff_stops_further_attempts() {
+        let runtime = LarchRuntime::paused_current_thread().expect("runtime");
+        let service = runtime.block_on(async { OctocrabGitHubService::from_test_token("x") });
+        let cancellation = Cancellation::new();
+        let calls = AtomicU32::new(0);
+        let (result, ()) = runtime.block_on(async {
+            tokio::join!(
+                guarded_root_load(
+                    &service,
+                    &cancellation,
+                    failing_retry_load(&calls, TUF_ATTEMPTS)
+                ),
+                async {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    cancellation.cancel();
+                }
+            )
+        });
+        assert_eq!(
+            result.expect_err("cancelled").kind(),
+            AttestationServiceErrorKind::Cancelled
+        );
+        runtime.block_on(async { tokio::time::sleep(Duration::from_secs(120)).await });
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn retries_beyond_the_operation_deadline_map_to_deadline_exceeded() {
+        let runtime = LarchRuntime::paused_current_thread().expect("runtime");
+        let service = runtime.block_on(async { OctocrabGitHubService::from_test_token("x") });
+        let calls = AtomicU32::new(0);
+        let result = runtime.block_on(async {
+            guarded_root_load(&service, &Cancellation::new(), async {
+                retry_bounded(10, TUF_ATTEMPT_TIMEOUT, || {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    std::future::pending::<Option<TrustedRoot>>()
+                })
+                .await
+                .ok_or_else(trust_root_failure)
+            })
+            .await
+        });
+        assert_eq!(
+            result.expect_err("deadline").kind(),
+            AttestationServiceErrorKind::DeadlineExceeded
+        );
+        assert!(calls.load(Ordering::SeqCst) < 10);
+        let failed = runtime.block_on(guarded_root_load(
+            &service,
+            &Cancellation::new(),
+            failing_retry_load(&calls, TUF_ATTEMPTS),
+        ));
+        assert_eq!(
+            failed.expect_err("exhausted").kind(),
+            AttestationServiceErrorKind::TrustRoot
+        );
     }
 
     #[test]
