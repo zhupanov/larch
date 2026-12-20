@@ -19,6 +19,8 @@ pub const TIMEOUT_SENTENCE: &str = "Run each local command in the foreground wit
 pub const CLONE_CALL_SENTENCE: &str = "Each Bash call starts in the session's directory, not the clone, so start every call that builds, tests, lints, runs git or gh, or runs the repo's scripts with `cd {{clone}} &&` and never run one where a call starts; build output stays in the clone, with `CARGO_TARGET_DIR` unset or set to `{{clone}}/target`.";
 /// The words every level-4 brief says itself: it starts no agent.
 pub const NO_AGENT_WORDS: &str = "You have no Agent tool";
+/// The opening of the owner's list of the long commands it runs as jobs.
+const LONG_COMMANDS: &str = "Each long command (";
 
 /// The reasons an owner with a predecessor may be started for.
 pub const OWNER_REASONS: [&str; 8] = [
@@ -1368,8 +1370,9 @@ pub fn v2_role(stem: &str) -> Option<Role> {
 /// brief carries the clone-call sentence, since the owner works in a clone
 /// too; no session agent's or owner's brief tells its agent to stop an owner
 /// or an agent by `TaskStop`; and the owner waits for its fixer on the
-/// hand-back file (`await-file`), never on the Agent call. No session
-/// agent's brief tells it to wait in the background (#9208).
+/// hand-back file (`await-file`), never on the Agent call, and runs `clone`
+/// as a job among its long commands (#9438). No session agent's brief tells
+/// it to wait in the background (#9208).
 #[must_use]
 pub fn lint_v2(role: Role, text: &str) -> Vec<String> {
     let mut problems = lint(role, text);
@@ -1407,6 +1410,16 @@ pub fn lint_v2(role: Role, text: &str) -> Vec<String> {
     if role == Role::Owner {
         if !text.contains("await-file") {
             problems.push("the owner waits for its fixer with no `await-file`".to_owned());
+        }
+        // #9438: a clone of a large repository takes past the 170 s
+        // foreground bound, so `clone` is one of the long commands run as
+        // a job.
+        let long = flat
+            .split_once(LONG_COMMANDS)
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .map(|(list, _)| list);
+        if !long.is_some_and(|list| list.contains("`clone`")) {
+            problems.push("the owner runs `clone` with no job".to_owned());
         }
         for clause in clauses(text) {
             let waits = clause
@@ -2258,6 +2271,17 @@ mod tests {
         assert_eq!(
             lint_v2(Role::Owner, &OWNER.replace("await-file", "a wait")),
             vec!["the owner waits for its fixer with no `await-file`".to_owned()]
+        );
+        // #9438: `clone` left out of the long commands, or the list gone.
+        let foreground = OWNER.replacen("(`clone`, ", "(", 1);
+        assert_ne!(foreground, OWNER);
+        assert_eq!(
+            lint_v2(Role::Owner, &foreground),
+            vec!["the owner runs `clone` with no job".to_owned()]
+        );
+        assert_eq!(
+            lint_v2(Role::Owner, &OWNER.replace(LONG_COMMANDS, "Each command (")),
+            vec!["the owner runs `clone` with no job".to_owned()]
         );
         for (role, text) in [(Role::Owner, OWNER), (Role::Fixer, FIXER)] {
             assert_eq!(
