@@ -22,6 +22,9 @@ pub const NO_AGENT_WORDS: &str = "You have no Agent tool";
 /// The opening of the owner's and the fixer's list of the long commands
 /// each runs as jobs.
 const LONG_COMMANDS: &str = "Each long command (";
+/// The opening of a fixer's report of a failed clone, which the loop driver
+/// relays through the session agent to the owner (#9442).
+const CLONE_FAILED: &str = "clone failed: fixer-";
 
 /// The reasons an owner with a predecessor may be started for.
 pub const OWNER_REASONS: [&str; 8] = [
@@ -1234,7 +1237,10 @@ pub fn v2_role(stem: &str) -> Option<Role> {
 /// or an agent by `TaskStop`; and the owner waits for its fixer on the
 /// hand-back file (`await-file`), never on the Agent call, and runs `clone`
 /// as a job among its long commands (#9438), as the fixer runs its
-/// `git clone` (#9442). No session agent's brief tells it to wait in the
+/// `git clone` (#9442). A fixer's failed clone is reported as
+/// `clone failed: fixer-<n>.md: <why>`, and the loop driver's, the session
+/// agent's and the owner's texts each name that report, so it reaches the
+/// owner (#9442). No session agent's brief tells it to wait in the
 /// background (#9208).
 #[must_use]
 pub fn lint_v2(role: Role, text: &str) -> Vec<String> {
@@ -1285,6 +1291,20 @@ pub fn lint_v2(role: Role, text: &str) -> Vec<String> {
         if !long.is_some_and(|list| list.contains(clone)) {
             problems.push(format!("the {who} runs {clone} with no job"));
         }
+    }
+    // #9442: a fixer whose clone failed ends with no hand-back file, and
+    // its report reaches only the loop driver, so each text on the way to
+    // the owner names it.
+    let who = match role {
+        Role::Session => Some("session agent"),
+        Role::Owner => Some("owner"),
+        Role::Fixer => Some("fixer"),
+        _ => None,
+    };
+    if let Some(who) = who
+        && !flat.contains(CLONE_FAILED)
+    {
+        problems.push(format!("the {who} has no route for `{CLONE_FAILED}<n>.md`"));
     }
     if role == Role::Owner {
         if !text.contains("await-file") {
@@ -2164,6 +2184,22 @@ mod tests {
             lint_v2(Role::Fixer, &FIXER.replace(LONG_COMMANDS, "Each command (")),
             vec!["the fixer runs `git clone` with no job".to_owned()]
         );
+        // #9442: a text on the way from the fixer to its owner that drops
+        // the fixer's `clone failed:` report.
+        for (role, who, text) in [
+            (Role::Session, "session agent", DRIVER),
+            (Role::Session, "session agent", SESSION),
+            (Role::Owner, "owner", OWNER),
+            (Role::Fixer, "fixer", FIXER),
+        ] {
+            let dropped = text.replace(CLONE_FAILED, "clone failed: ");
+            assert_ne!(dropped, text, "{role:?}");
+            assert_eq!(
+                lint_v2(role, &dropped),
+                vec![format!("the {who} has no route for `{CLONE_FAILED}<n>.md`")],
+                "{role:?}"
+            );
+        }
         for (role, text) in [(Role::Owner, OWNER), (Role::Fixer, FIXER)] {
             assert_eq!(
                 lint_v2(role, &text.replace(HEREDOC_SENTENCE, "")),
