@@ -7,6 +7,7 @@ mod recording_tests {
     };
 
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+    const MERGED: &str = "c0ffee1c0ffee1c0ffee1c0ffee1c0ffee1c0ffe";
 
     /// A protocol-2 hand-back of `verdict` for step `7b` at PR `o/r#10`,
     /// `lines` replacing the form's lines of the same keys.
@@ -85,7 +86,7 @@ mod recording_tests {
         let pr = "o/r#12".to_owned();
         for (handback, want) in [
             (
-                parsed("merged", &[("merged", "c0ffee1"), ("landing", "merged")]),
+                parsed("merged", &[("merged", MERGED), ("landing", "merged")]),
                 vec![Move::Fields, Move::Review, Move::Agreed, Move::Merged],
             ),
             (
@@ -131,7 +132,7 @@ mod recording_tests {
 
     #[test]
     fn a_move_the_state_has_is_skipped() {
-        let merged = parsed("merged", &[("merged", "c0ffee1"), ("landing", "merged")]);
+        let merged = parsed("merged", &[("merged", MERGED), ("landing", "merged")]);
         // From doing every move is made; from agreed only the last.
         let mut doing = table(StepState::Doing);
         assert_eq!(
@@ -158,13 +159,19 @@ mod recording_tests {
 
     #[test]
     fn the_fields_never_add_red_after_and_finish_adds_it_once() {
-        let merged = parsed("merged", &[("merged", "c0ffee1"), ("landing", "merged")]);
+        let merged = parsed("merged", &[("merged", MERGED), ("landing", "merged")]);
         let mut table = table(StepState::Doing);
         walk(&mut table, &merged);
         assert_eq!(table.get("7b").expect("step").red_after, 2);
         let mut lists = lists();
         let lines = finish(&mut table, &mut lists, &merged).expect("finished");
-        assert_eq!(lines, ["landed o/r c0ffee1", "next merged"]);
+        assert_eq!(
+            lines,
+            [
+                "landed o/r c0ffee1c0ffee1c0ffee1c0ffee1c0ffee1c0ffe",
+                "next merged"
+            ]
+        );
         assert_eq!(table.get("7b").expect("step").red_after, 3);
         assert_eq!(lists.running, Vec::<String>::new());
         let blocked = parsed("agreed", &[("landing", "blocked tries 5")]);

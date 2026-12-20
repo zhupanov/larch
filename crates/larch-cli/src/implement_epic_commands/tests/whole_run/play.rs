@@ -1,6 +1,6 @@
 //! The parts the harness plays, as the briefs order them, for the
 //! scenarios to chain: the session agent's acts (`references/v2/session.md`)
-//! and an owner's work (`references/owner.md`), each through
+//! and an owner's work (`references/v2/owner.md`), each through
 //! `implement-epic` verbs by their command lines.
 use super::{
     harness::{Harness, reference},
@@ -45,7 +45,7 @@ impl Session<'_> {
 
     /// [`Self::start_owner`] with `extra` arguments to `brief` (`--size`).
     pub fn start_owner_with(&self, step: &str, extra: &[&str]) -> String {
-        let template = reference("owner.md");
+        let template = reference("v2/owner.md");
         let mut argv = vec!["--step", step, "--role", "owner", "--template", &template];
         argv.extend_from_slice(extra);
         let printed = self.verb("brief", &argv);
@@ -72,7 +72,7 @@ impl Session<'_> {
                 "--role",
                 "owner",
                 "--template",
-                &reference("owner.md"),
+                &reference("v2/owner.md"),
                 "--why",
                 why,
             ],
@@ -101,7 +101,7 @@ impl Session<'_> {
                 "--role",
                 "owner",
                 "--template",
-                &reference("owner.md"),
+                &reference("v2/owner.md"),
                 "--why",
                 why,
             ],

@@ -1,4 +1,4 @@
-//! Step transitions (section 5.1) and table edits.
+//! Step transitions (section 3, Transitions) and table edits.
 //!
 //! Every operation works on a copy and keeps it only when the result is a
 //! valid table, so a refused change leaves the table as it was. An operation

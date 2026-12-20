@@ -62,7 +62,6 @@ mod review_cli;
 mod reviewed_gate;
 mod risk;
 mod round_files;
-mod round_post;
 mod rows;
 mod same;
 mod scheduler_v2;
@@ -324,153 +323,30 @@ pub const fn names(kind: ForgeKind) -> Names {
 mod protocol_tests {
     use super::super::{
         Run,
-        looping::{pin_protocol, prepare, read_template, session_template},
+        looping::{read_template, session_template},
     };
-    use std::{collections::BTreeMap, fs, path::Path};
-
-    const TEMPLATE: &str = "Session {{session}} of {{epic}}.\n";
-    const V2_TEMPLATE: &str = "Session {{session}} of {{epic}}, protocol {{protocol}}.\n";
-
-    fn lookup(protocol: Option<&str>) -> impl Fn(&str) -> Option<String> {
-        let map: BTreeMap<String, String> = protocol
-            .map(|value| ("LARCH_IMPLEMENT_EPIC_PROTOCOL".to_owned(), value.to_owned()))
-            .into_iter()
-            .collect();
-        move |name| map.get(name).cloned()
-    }
-
-    /// A plugin root with protocol 1's session brief, and protocol 2's when `v2`.
-    fn plugin_root(v2: bool) -> tempfile::TempDir {
-        let root = tempfile::tempdir().expect("tmp");
-        let references = root.path().join("skills/implement-epic/references");
-        fs::create_dir_all(references.join("v2")).expect("references");
-        fs::write(references.join("session.md"), TEMPLATE).expect("brief");
-        if v2 {
-            fs::write(references.join("v2/session.md"), V2_TEMPLATE).expect("v2 brief");
-        }
-        root
-    }
-
-    fn start(dir: &Path, setting: Option<&str>) -> Result<Vec<String>, String> {
-        let root = plugin_root(true);
-        let (_, path) = pin_protocol(dir, root.path(), lookup(setting))?;
-        let template = fs::read_to_string(path).expect("template");
-        prepare(dir, "o/r#1", None, "steps none", &template, dir)
-    }
-
-    #[test]
-    fn a_new_loop_with_the_setting_one_is_protocol_one_with_todays_eight_lines() {
-        let temp = tempfile::tempdir().expect("tmp");
-        let lines = start(temp.path(), Some("1")).expect("start");
-        assert_eq!(
-            fs::read_to_string(temp.path().join("protocol")).expect("pin"),
-            "1\n"
-        );
-        assert_eq!(lines.len(), 8, "{lines:?}");
-        assert!(lines[0].starts_with("loop "), "{lines:?}");
-        assert_eq!(lines[1], "session 1");
-        assert_eq!(
-            fs::read_to_string(temp.path().join("session-1-brief.md")).expect("brief"),
-            "Session 1 of o/r#1.\n"
-        );
-    }
-
-    /// #9211: `2`, unset or blank pins a new loop to protocol 2.
-    #[test]
-    fn a_new_loop_under_protocol_two_pins_two() {
-        let root = plugin_root(true);
-        for setting in [Some("2"), None, Some(""), Some(" ")] {
-            let temp = tempfile::tempdir().expect("tmp");
-            assert_eq!(
-                pin_protocol(temp.path(), root.path(), lookup(setting)).map(|pinned| pinned.0),
-                Ok(2),
-                "{setting:?}"
-            );
-            assert_eq!(
-                fs::read_to_string(temp.path().join("protocol")).expect("pin"),
-                "2\n"
-            );
-        }
-    }
-
-    #[test]
-    fn the_pin_outlives_a_changed_setting_and_a_version_58_loop_stays_protocol_one() {
-        let temp = tempfile::tempdir().expect("tmp");
-        start(temp.path(), Some("1")).expect("first");
-        let second = start(temp.path(), Some("2")).expect("second");
-        assert_eq!(second.len(), 8, "{second:?}");
-        assert_eq!(second[1], "session 2");
-
-        let old = tempfile::tempdir().expect("tmp");
-        fs::write(old.path().join("sessions"), "1\n").expect("sessions");
-        let root = plugin_root(true);
-        for setting in [Some("2"), None] {
-            assert_eq!(
-                pin_protocol(old.path(), root.path(), lookup(setting)).map(|pinned| pinned.0),
-                Ok(1)
-            );
-        }
-        assert!(!old.path().join("protocol").exists());
-    }
-
-    #[test]
-    fn a_malformed_setting_or_pin_is_refused() {
-        let root = plugin_root(true);
-        for value in ["3", "two"] {
-            let temp = tempfile::tempdir().expect("tmp");
-            assert_eq!(
-                pin_protocol(temp.path(), root.path(), lookup(Some(value))),
-                Err("LARCH_IMPLEMENT_EPIC_PROTOCOL must be 1 or 2".to_owned())
-            );
-            assert!(!temp.path().join("protocol").exists());
-        }
-        let temp = tempfile::tempdir().expect("tmp");
-        fs::write(temp.path().join("protocol"), "3\n").expect("pin");
-        assert!(pin_protocol(temp.path(), root.path(), lookup(None)).is_err());
-    }
-
-    #[test]
-    fn a_refused_protocol_two_start_leaves_no_pin() {
-        let root = plugin_root(false);
-        let temp = tempfile::tempdir().expect("tmp");
-        assert_eq!(
-            pin_protocol(temp.path(), root.path(), lookup(Some("2"))),
-            Err("protocol 2 has no session brief in this larch".to_owned())
-        );
-        assert!(!temp.path().join("protocol").exists());
-        assert_eq!(
-            pin_protocol(temp.path(), root.path(), lookup(Some("1"))).map(|pinned| pinned.0),
-            Ok(1)
-        );
-        assert_eq!(
-            fs::read_to_string(temp.path().join("protocol")).expect("pin"),
-            "1\n"
-        );
-    }
+    use std::{fs, path::Path};
 
     #[test]
     fn protocol_two_needs_its_own_session_brief() {
         let root = tempfile::tempdir().expect("tmp");
         let references = root.path().join("skills/implement-epic/references");
+        // Version 58's session brief is no session brief of this larch.
+        fs::create_dir_all(references.join("v2")).expect("v2");
+        fs::write(references.join("session.md"), "Session {{session}}.\n").expect("v1");
         assert_eq!(
-            session_template(root.path(), 1),
-            Ok(references.join("session.md"))
-        );
-        assert_eq!(
-            session_template(root.path(), 2),
+            session_template(root.path()),
             Err("protocol 2 has no session brief in this larch".to_owned())
         );
-        fs::create_dir_all(references.join("v2")).expect("v2");
-        fs::write(references.join("v2/session.md"), V2_TEMPLATE).expect("brief");
+        fs::write(references.join("v2/session.md"), "Session {{session}}.\n").expect("brief");
         assert_eq!(
-            session_template(root.path(), 2),
+            session_template(root.path()),
             Ok(references.join("v2/session.md"))
         );
     }
 
     #[test]
-    fn protocol_two_fills_the_plugin_root_into_the_session_brief() {
-        let root = Path::new("/tmp/x/larch/58.1.0");
+    fn the_session_brief_gets_the_plugin_root_filled_in() {
         let temp = tempfile::tempdir().expect("tmp");
         let template = temp.path().join("session.md");
         fs::write(
@@ -478,36 +354,12 @@ mod protocol_tests {
             "Session {{session}}: `\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" implement-epic loop-end`.\n",
         )
         .expect("template");
-        for (protocol, shown) in [(1, "${CLAUDE_PLUGIN_ROOT}"), (2, "/tmp/x/larch/58.1.0")] {
-            let dir = tempfile::tempdir().expect("tmp");
-            let text = read_template(&template, protocol, root).expect("template");
-            prepare(dir.path(), "o/r#1", None, "steps none", &text, dir.path()).expect("prepare");
-            let brief = fs::read_to_string(dir.path().join("session-1-brief.md")).expect("brief");
-            assert_eq!(
-                brief,
-                format!("Session 1: `\"{shown}/scripts/larch.sh\" implement-epic loop-end`.\n")
-            );
-            assert_eq!(
-                larch_core::implement_epic::brief::lint_filled(&brief).is_empty(),
-                protocol == 2
-            );
-        }
-        let refused = read_template(&template, 2, Path::new("/tmp/x\"y")).expect_err("refused");
+        assert_eq!(
+            read_template(&template, Path::new("/tmp/x/larch/59.0.0")),
+            Ok("Session {{session}}: `\"/tmp/x/larch/59.0.0/scripts/larch.sh\" implement-epic loop-end`.\n".to_owned())
+        );
+        let refused = read_template(&template, Path::new("/tmp/x\"y")).expect_err("refused");
         assert!(refused.contains("/tmp/x\"y"), "{refused}");
-    }
-
-    #[test]
-    fn a_protocol_two_start_refuses_a_bad_root_before_it_pins() {
-        let temp = tempfile::tempdir().expect("tmp");
-        let root = temp.path().join("a b");
-        let references = root.join("skills/implement-epic/references/v2");
-        fs::create_dir_all(&references).expect("references");
-        fs::write(references.join("session.md"), V2_TEMPLATE).expect("v2 brief");
-        let dir = temp.path().join("loop");
-        fs::create_dir(&dir).expect("loop");
-        let refused = pin_protocol(&dir, &root, lookup(Some("2"))).expect_err("refused");
-        assert!(refused.contains("a b"), "{refused}");
-        assert!(!dir.join("protocol").exists());
     }
 
     #[test]

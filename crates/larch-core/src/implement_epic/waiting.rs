@@ -1,4 +1,4 @@
-//! The waiting list and questions (section 21).
+//! The waiting list and questions (section 3, The waiting list).
 //!
 //! A question is a row, never a dialog: the run goes on with everything the
 //! question does not hold. Adding a ref already listed keeps the existing

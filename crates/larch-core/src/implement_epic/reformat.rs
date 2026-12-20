@@ -1,4 +1,4 @@
-//! Reformat steps (section 10): formatter-only PRs, made and checked by
+//! Reformat steps (section 3, Reformat steps): formatter-only PRs, made and checked by
 //! script with no agent.
 //!
 //! The issue holds one fenced `reformat` block, one command per line. A

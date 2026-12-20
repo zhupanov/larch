@@ -17,7 +17,7 @@ mod own_closes_tests {
         table::{StateTable, Step, StepKind, StepState},
     };
 
-    const COMMIT: &str = "c0ffee1";
+    const COMMIT: &str = "c0ffee1c0ffee1c0ffee1c0ffee1c0ffee1c0ffe";
 
     fn issue(kind: ForgeKind, number: u32) -> String {
         format!("{}#{number}", names(kind).app)

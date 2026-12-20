@@ -412,7 +412,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     /// implement in a clone at the default branch, push, open the PR.
     /// Returns the owner's clone and the PR's head.
     fn implement(owner: &Owner) -> (PathBuf, String) {
-        let template = references("owner.md");
+        let template = references("v2/owner.md");
         let brief = owner.s1("brief", &["--role", "owner", "--template", &template]);
         assert_eq!(brief[1], "description s1 own");
         let text = fs::read_to_string(brief[0].strip_prefix("brief ").expect("brief"))
@@ -962,7 +962,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         values.extend(COUNTS);
         handback(&owner, "more", &values);
         assert_eq!(owner.s1("record", &[]), ["next more"]);
-        let template = references("owner.md");
+        let template = references("v2/owner.md");
         let printed = owner.s1(
             "brief",
             &["--role", "owner", "--template", &template, "--why", "more"],

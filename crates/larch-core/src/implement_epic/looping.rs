@@ -1,4 +1,4 @@
-//! The loop driver (section 19) and the session hand-back (section 20).
+//! The loop driver (section 7, The loop driver) and the session hand-back (section 1, The session agent).
 //!
 //! The loop driver keeps its context tiny: it runs one helper, reads its
 //! output and one hand-back per session, and never reads a state table.

@@ -1,5 +1,5 @@
 //! CI on one commit, the landing, its recording, and the post-merge check
-//! (section 9).
+//! (section 6, CI, locks, landing and post-merge).
 
 use super::{
     CiWaitArgs, LandArgs, LandRecordArgs, Outcome, PostMergeArgs, Run, Verb,
@@ -128,7 +128,7 @@ pub(super) fn fetch_related(path: &str) -> bool {
         || path.starts_with(".githooks/")
 }
 
-/// Wait for CI on `head` of `pr` (section 9.1): a 30 s poll and a 2 h limit.
+/// Wait for CI on `head` of `pr` (section 6, Wait for CI on one commit): a 30 s poll and a 2 h limit.
 /// A retry the forge holds back because the job's run is still going is
 /// asked again at the next poll, no retry spent.
 ///
@@ -1618,7 +1618,7 @@ fn conflict(attempt: &Attempt, why: &str) -> Landing {
     }
 }
 
-/// Land a step (section 9.3). Returns the output lines.
+/// Land a step (section 6, The landing's course). Returns the output lines.
 ///
 /// # Errors
 /// Fails on a forge or file error before any outcome.
@@ -2015,7 +2015,7 @@ async fn same_change_heads(
     Ok(heads)
 }
 
-/// Record a landing's output (section 9.3): write each PR's last head when it
+/// Record a landing's output (section 6, The landing's course): write each PR's last head when it
 /// makes the same change, then act on the last line.
 ///
 /// # Errors
@@ -2256,7 +2256,7 @@ pub fn land_record(args: &LandRecordArgs) -> Verb {
     record_file(&args.run, &args.step, &args.file, Recorded::Landing)
 }
 
-/// Wait for the default branch's CI on a merge commit (section 9.4).
+/// Wait for the default branch's CI on a merge commit (section 6, Post-merge).
 ///
 /// # Errors
 /// Fails on a forge error.
@@ -2307,7 +2307,7 @@ pub async fn post_merge(
 }
 
 /// Protocol 2's wait for the default branch's own CI on a merge commit
-/// (section 9.4, issue #9196). Every read is patient. A failed job is retried
+/// (section 6, Post-merge, issue #9196). Every read is patient. A failed job is retried
 /// only when the default-branch rule lets every failed job be, at most
 /// [`limits::CI_INFRA_RETRIES`] times per label, the forge's listed retries
 /// counted. Each `retried` line goes to `emit` at once. A retry the forge

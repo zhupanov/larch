@@ -202,7 +202,6 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         let root = world.scratch().join(format!("{name}-root"));
         let references = root.join("skills/implement-epic/references");
         fs::create_dir_all(references.join("v2")).expect("references");
-        fs::write(references.join("session.md"), "Session {{session}}.\n").expect("brief");
         fs::write(references.join("v2/session.md"), "Session {{session}}.\n").expect("brief");
         let scratch = world.scratch().join(name);
         let settings: BTreeMap<String, String> = [
@@ -222,7 +221,6 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
                 root: &root,
                 workdir: &scratch,
                 limit: None,
-                warn: &|_| {},
             },
             None,
             &|| Ok(scratch.join("driver.jsonl")),
@@ -714,10 +712,9 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         assert_eq!(folded.len(), 1);
         let refusal = "this epic's records are protocol 2; a protocol-1 session cannot write them";
         assert_eq!(start(&world, "one", 1), Err(refusal.to_owned()));
-        // A protocol-1 setting starts the protocol-2 loop the records name
-        // (#9157), which puts the folded block back and never reads it as
-        // empty.
-        let looped = loop_start(&world, "loop-one", 1).expect("loop-start");
+        // A new loop is protocol 2 (#9212), which puts the folded block back
+        // and never reads it as empty.
+        let looped = loop_start(&world, "loop-one", 2).expect("loop-start");
         assert!(looped.contains(&"protocol\t2".to_owned()), "{looped:?}");
         assert!(
             looped.contains(&blocks::steps_line(&table(&n, 100, 300)).replace(' ', "\t")),

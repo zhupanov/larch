@@ -50,20 +50,37 @@ fn loop_start_refuses_a_limit_that_is_no_count_once() {
 
 #[test]
 fn start_run_refuses_a_limit_under_protocol_one_once() {
-    assert_eq!(
-        run(&["start-run", "--session", "1", "--limit", "2/20260102T030405Z"]),
-        (
-            Some(1),
-            String::new(),
-            "refused --limit needs protocol 2\n".to_owned()
-        )
+    // #9212: `start-run` without `--protocol 2` is refused whole.
+    let (code, stdout, stderr) = run(&[
+        "start-run",
+        "--session",
+        "1",
+        "--limit",
+        "2/20260102T030405Z",
+    ]);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    assert!(
+        stderr.starts_with("refused protocol 1 was removed in larch ")
+            && stderr.ends_with(
+                ": hand back, record and checkpoint; the next /implement-epic migrates the epic\n"
+            )
+            && stderr.lines().count() == 1,
+        "{stderr}"
     );
 }
 
 #[test]
 fn start_run_refuses_a_limit_of_another_form_once() {
     assert_eq!(
-        run(&["start-run", "--session", "1", "--protocol", "2", "--limit", "2"]),
+        run(&[
+            "start-run",
+            "--session",
+            "1",
+            "--protocol",
+            "2",
+            "--limit",
+            "2"
+        ]),
         (
             Some(1),
             String::new(),

@@ -344,67 +344,22 @@ mod panel_brief_tests {
         }
     }
 
-    // Acceptance 6: protocol 1 fills today's briefs as before, and refuses
-    // protocol 2's flags.
+    // Acceptance 6: protocol 1's briefs went with it (#9212): a run pinned
+    // to 1 is refused any brief, protocol 2's flags or not.
     #[test]
-    fn protocol_one_briefs_are_todays() {
+    fn protocol_one_refuses_every_brief() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let n = names(kind);
             let world = world(kind, 1, "commits kept");
-            let prs = format!("{}{}10,{}{}11", n.app, n.change, n.app, n.change);
-            for (role, template_name) in [("reviewer", "reviewer.md"), ("checker", "checker.md")] {
-                let template = fs::read_to_string(references(template_name)).expect("template");
-                let mut call = Call::new(role, template_name, None);
-                if role == "checker" {
-                    call.values = vec![
-                        "findings_file=findings-1.md".to_owned(),
-                        "before=abc".to_owned(),
-                    ];
-                }
-                let (lines, text) = brief(&world, &call).expect(role);
-                let role_word = brief::Role::parse(role).expect("role").word();
-                let clone = text
-                    .split("fresh clone at ")
-                    .nth(1)
-                    .and_then(|rest| rest.split(',').next())
-                    .expect("clone")
-                    .to_owned();
-                let want = template
-                    .replace("{{description}}", &format!("s1 {role_word}"))
-                    .replace("{{step}}", "s1")
-                    .replace("{{issue}}", &format!("{}#5", n.app))
-                    .replace("{{prs}}", &prs)
-                    .replace("{{heads}}", &format!("{LOWER},{UPPER}"))
-                    .replace("{{round}}", "1")
-                    .replace("{{next}}", "1")
-                    .replace("{{findings_file}}", "findings-1.md")
-                    .replace("{{before}}", "abc")
-                    .replace("{{clone}}", &clone)
-                    .replace(
-                        "{{step_dir}}",
-                        &dir(&world)
-                            .display()
-                            .to_string()
-                            .replace(&world.scratch().display().to_string(), "<scratch>"),
-                    );
-                assert_eq!(text, want, "{kind:?} {role}");
-                assert_eq!(
-                    lines[0],
-                    format!(
-                        "brief {}",
-                        dir(&world).join(format!("brief-{role_word}.md")).display()
-                    )
+            for call in [
+                Call::new("review", "v2/review.md", Some("codex")),
+                Call::new("discuss", "v2/discuss.md", None),
+            ] {
+                let refused = brief(&world, &call).expect_err("p1 brief");
+                assert!(
+                    refused.starts_with("protocol 1 was removed in larch "),
+                    "{refused}"
                 );
             }
-            let refused = brief(&world, &Call::new("review", "reviewer.md", Some("codex")))
-                .expect_err("p1 reviewer");
-            assert_eq!(
-                refused,
-                "brief --reviewer is protocol 2's, for --role review, discuss or check"
-            );
-            let refused = brief(&world, &Call::new("discuss", "v2/discuss.md", None))
-                .expect_err("p1 discuss");
-            assert_eq!(refused, "brief --role discuss is protocol 2's");
         }
     }
 }

@@ -618,7 +618,6 @@ mod epic_locks_tests {
                     root: self.root.path(),
                     workdir: &scratch,
                     limit: None,
-                    warn: &|_| {},
                 },
                 None,
                 &|| Ok(scratch.join("driver.jsonl")),
@@ -990,23 +989,27 @@ mod epic_locks_tests {
         assert_eq!(writes(&world), before);
         assert_eq!(world.forge.state().watched, ["read false", "write false"]);
 
-        // Two loop-starts both go on, taking no lock.
+        // A loop-start asked for protocol 1 is refused (#9212), taking no lock.
         let loops = Loops {
             world,
             root: plugin_root(),
             kind,
         };
-        let (a, b) = (Sleeper::new(), Sleeper::new());
-        for (name, pid) in [("one", a.pid()), ("two", b.pid())] {
-            let lines = loops
-                .start_with(
-                    name,
-                    &[("PROTOCOL", "1".to_owned()), ("LOOP_PID", pid.to_string())],
-                    &NoStops,
-                )
-                .expect("protocol 1 start");
-            assert!(lines[0].starts_with("loop "), "{lines:?}");
-        }
+        let a = Sleeper::new();
+        let refused = loops
+            .start_with(
+                "one",
+                &[
+                    ("PROTOCOL", "1".to_owned()),
+                    ("LOOP_PID", a.pid().to_string()),
+                ],
+                &NoStops,
+            )
+            .expect_err("protocol 1 start");
+        assert!(
+            refused.starts_with("protocol 1 was removed in larch "),
+            "{refused}"
+        );
         assert!(!loops.world.scratch().join("locks").exists(), "no lock");
     }
 

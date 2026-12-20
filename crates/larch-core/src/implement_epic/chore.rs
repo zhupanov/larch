@@ -1,4 +1,4 @@
-//! Chore steps (section 11): cleanup with no PR, run by the driver itself.
+//! Chore steps (section 3, Chore steps): cleanup with no PR, run by the driver itself.
 //!
 //! The issue carries a `<!-- implement-epic:chore -->` line and one fenced
 //! `chore` block. Every guard runs before any action, and any refusal means

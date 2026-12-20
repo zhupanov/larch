@@ -134,6 +134,21 @@ pub fn checks(args: &ChecksArgs) -> Verb {
     }
 }
 
+/// The run directory whose step directory `--dir` names, for the protocol
+/// check (#9212 rule 5); `None` for the subcommands that take no step
+/// directory.
+pub fn run_of(args: &ChecksArgs) -> Option<&Path> {
+    let dir = match &args.command {
+        ChecksCommand::Plan(PlanArgs { dir, .. })
+        | ChecksCommand::Merge(MergeArgs { dir, .. })
+        | ChecksCommand::After(MergeArgs { dir, .. })
+        | ChecksCommand::Exhausted(ExhaustedArgs { dir, .. })
+        | ChecksCommand::Red(RedArgs { dir, .. }) => dir,
+        ChecksCommand::Substitute(_) | ChecksCommand::Same(_) => return None,
+    };
+    dir.parent().and_then(Path::parent)
+}
+
 /// Refuse a step directory of a protocol-1 run for `verb`.
 fn protocol_two(dir: &Path, verb: &str) -> Result<(super::Run, String), String> {
     let (run, step) = step_of(dir)?;

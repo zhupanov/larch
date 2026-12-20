@@ -1,4 +1,4 @@
-//! Waiting without turns (section 13): the pure rules of the foreground
+//! Waiting without turns (section 3, Waiting without turns): the pure rules of the foreground
 //! await, the owners' deadlines, and the session agent's watcher.
 
 use super::settings::limits;

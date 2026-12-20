@@ -1,4 +1,4 @@
-//! Script-only steps: reformat (section 10) and chore (section 11), and the
+//! Script-only steps: reformat (section 3, Reformat steps) and chore (section 3, Chore steps), and the
 //! private clones they and the landing's merge-in fallback use.
 
 use super::{
@@ -206,7 +206,7 @@ impl Clone {
         Ok(())
     }
 
-    /// Stage the tracked changes only (section 10: "commit the tracked changes").
+    /// Stage the tracked changes only (section 3, Reformat steps: "commit the tracked changes").
     async fn stage(&self) -> Result<(), String> {
         let changed = self.changed_tracked().await?;
         if changed.is_empty() {
@@ -683,7 +683,7 @@ impl Drop for ScriptClaim {
     }
 }
 
-/// Make a reformat step's PR (section 10, `do`).
+/// Make a reformat step's PR (section 3, Reformat steps, `do`).
 ///
 /// # Errors
 /// Fails on a forge or file error.
@@ -786,7 +786,7 @@ pub async fn reformat_make(
     Ok(lines)
 }
 
-/// Check a reformat PR (section 10, `check`): re-run the formatters on the
+/// Check a reformat PR (section 3, Reformat steps, `check`): re-run the formatters on the
 /// merge base and compare the result with the head's tree.
 ///
 /// # Errors
@@ -883,7 +883,7 @@ pub async fn reformat_recheck(
     Ok(lines)
 }
 
-/// Record a reformat verdict (section 10): a match with green CI is agreed
+/// Record a reformat verdict (section 3, Reformat steps): a match with green CI is agreed
 /// with zero rounds and findings; anything else falls back to the full path.
 ///
 /// # Errors
@@ -1014,7 +1014,7 @@ async fn fact(forge: &dyn RunForge, action: &Action) -> Result<Fact, String> {
     })
 }
 
-/// Run a chore step (section 11): every guard first, then the actions not
+/// Run a chore step (section 3, Chore steps): every guard first, then the actions not
 /// already done, each leaving a marker.
 ///
 /// # Errors
