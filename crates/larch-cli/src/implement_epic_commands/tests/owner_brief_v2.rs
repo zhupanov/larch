@@ -173,6 +173,9 @@ mod owner_brief_v2_tests {
                 )],
             );
         }
+        // #9437: a bare `wait` span names no program.
+        let bare = format!("{owner}\nThen `wait --run {{{{run}}}} --job j`.\n");
+        assert_eq!(brief::check_verbs(Role::Owner, &bare, &known).len(), 1);
     }
 
     /// `larch implement-epic <verb>` with each value taken as a string, so a
