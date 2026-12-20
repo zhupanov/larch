@@ -1,6 +1,6 @@
-use larch_adapters::github::{
+use super::{
     AttestationFuture, AttestationOperations, AttestationQuery, AttestationServiceError,
-    AttestationServiceErrorKind, AttestationTransport,
+    AttestationServiceErrorKind, AttestationTransport, fixture_root,
 };
 use larch_core::{
     ArtifactAttestationRequest, ImmutableReleaseAttestationRequest, ReleaseAssetSubject,
@@ -11,8 +11,10 @@ use std::sync::Mutex;
 const COMMIT: &str = "2a5825aa0b5be90d312f6334324c6ad147224265";
 const MANIFEST_DIGEST: &str =
     "sha256:004234bde4081c977a2fd9c7eef3871b3f9e5253643445ad40c071fad84bdebf";
-const PROVENANCE: &[u8] = include_bytes!("fixtures/larch-v53.1.24-provenance.sigstore.json");
-const RELEASE: &[u8] = include_bytes!("fixtures/larch-v53.1.24-release.sigstore.json");
+const PROVENANCE: &[u8] =
+    include_bytes!("../../../tests/fixtures/larch-v53.1.24-provenance.sigstore.json");
+const RELEASE: &[u8] =
+    include_bytes!("../../../tests/fixtures/larch-v53.1.24-release.sigstore.json");
 
 struct FakeTransport {
     responses: Mutex<Vec<Result<Vec<Vec<u8>>, AttestationServiceError>>>,
@@ -40,7 +42,7 @@ impl AttestationTransport for FakeTransport {
 }
 
 fn run<T>(future: impl Future<Output = T>) -> T {
-    larch_adapters::runtime::LarchRuntime::new()
+    crate::runtime::LarchRuntime::new()
         .expect("runtime")
         .block_on(future)
 }
@@ -70,7 +72,7 @@ fn artifact_failure(
     request: &ArtifactAttestationRequest,
 ) -> AttestationServiceErrorKind {
     let transport = FakeTransport::bundles(bundles);
-    run(AttestationOperations::new(&transport).verify_artifact(request))
+    run(AttestationOperations::with_fixed_roots(&transport, fixture_root).verify_artifact(request))
         .expect_err("artifact failure")
         .kind()
 }
@@ -80,9 +82,12 @@ fn release_failure(
     request: &ImmutableReleaseAttestationRequest,
 ) -> AttestationServiceErrorKind {
     let transport = FakeTransport::bundles(bundles);
-    run(AttestationOperations::new(&transport).verify_immutable_release(request))
-        .expect_err("release failure")
-        .kind()
+    run(
+        AttestationOperations::with_fixed_roots(&transport, fixture_root)
+            .verify_immutable_release(request),
+    )
+    .expect_err("release failure")
+    .kind()
 }
 
 fn release_request() -> ImmutableReleaseAttestationRequest {
@@ -220,9 +225,12 @@ fn preserves_bounded_rate_limit_cancellation_timeout_and_size_classes() {
         let error = AttestationServiceError::new(kind, None);
         let transport = FakeTransport::error(error);
         assert_eq!(
-            run(AttestationOperations::new(&transport).verify_artifact(&artifact_request()))
-                .expect_err("transport class")
-                .kind(),
+            run(
+                AttestationOperations::with_fixed_roots(&transport, fixture_root)
+                    .verify_artifact(&artifact_request())
+            )
+            .expect_err("transport class")
+            .kind(),
             kind
         );
     }

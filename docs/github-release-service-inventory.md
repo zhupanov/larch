@@ -36,10 +36,12 @@ The attestation adapter builds on that transport. `larch-core` owns validated
 tag, commit, asset-subject, request, and verified-result types.
 `larch-adapters` owns the fixed GitHub attestation routes, bounded compressed
 bundle retrieval, Sigstore verification, certificate-extension policy, hosted
-provenance checks, and immutable-release asset-set binding. Real larch
-`v53.1.24` bundles provide offline cryptographic fixtures for both trust
-domains. The adapter does not accept caller-supplied repositories, workflows,
-issuers, signer identities, trust roots, or URLs.
+provenance checks, and immutable-release asset-set binding. It loads both
+Sigstore trust roots through TUF at verification time. Real larch bundles
+provide offline cryptographic fixtures for both trust domains. These tests inject
+frozen trust roots through a test-only constructor. The adapter does not accept
+caller-supplied repositories, workflows, issuers, signer identities, trust
+roots, or URLs.
 
 Release staging first creates and tags the synthetic projection commit through
 the typed Git service. Its first parent is GitHub's recorded post-merge `main`

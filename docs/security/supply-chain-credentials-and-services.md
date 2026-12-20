@@ -294,13 +294,43 @@ Artifact verification requires a valid Sigstore chain, SCT and Rekor evidence,
 the GitHub Actions OIDC issuer, exact release-workflow identity, repository,
 tag ref, source commit, `github-hosted` runner evidence, and one matching named
 SHA-256 subject. Immutable-release verification uses GitHub's separate trust
-root and release identity. larch vendors that trust root in
-`crates/larch-adapters/src/github/trusted_root_github.json`, because the copy in
-`sigstore-trust-root` lags GitHub's key rotations. Refresh it from the GitHub
-entry of `gh attestation trusted-root` when GitHub rotates keys. A stale copy
-fails closed at `release finish`. It verifies the signed timestamp and signature
-and requires the release tag, source commit, repository, and complete unique
-asset name and digest set. Missing fields fail closed.
+root and release identity. It verifies the signed timestamp and signature and
+requires the release tag, source commit, repository, and complete unique asset
+name and digest set. Missing fields fail closed.
+
+#### Sigstore trust roots
+
+larch loads both trust roots at verification time through TUF, as
+`gh attestation verify` does. The public-good root comes from
+`https://tuf-repo-cdn.sigstore.dev` and GitHub's root from
+`https://tuf-repo.github.com`. Each load starts from the bootstrap `root.json`
+that `sigstore-trust-root` embeds for that instance. It follows the signed root
+chain and verifies the timestamp, snapshot, and targets metadata: signatures,
+thresholds, versions, and expiry. It accepts `trusted_root.json` only when the
+file's length and hashes match the signed targets metadata. A Fulcio, TSA, or
+Rekor key rotation is a signed target update, so it needs no larch change. A TUF
+root-key rotation is followed through the signed root chain. The client follows
+at most 31 root versions past the embedded bootstrap. A routine
+`sigstore-trust-root` upgrade refreshes the bootstrap. larch adds no key pins or
+freshness rules of its own, and callers cannot select a repository, bootstrap,
+or root.
+
+The TUF client uses its own HTTP client. That client sends no credentials,
+requires HTTPS, follows no redirects, and bounds each request to a 5 s connect
+and 10 s total timeout. A load makes up to three attempts of at most 15 s each,
+with 1 s and 2 s backoff. Loading runs inside the GitHub operation deadline and
+the caller's cancellation token. Each load builds one verifier per domain, and
+an `AttestationOperations` instance reuses it for every bundle it checks.
+
+Nothing is cached on disk, so no writable trust state exists that could block a
+later run. In exchange, independent loads share no rollback floor. A network
+attacker could replay older metadata only while its signatures remain valid
+and the metadata is still unexpired, over HTTPS to the fixed hosts. When TUF is
+unreachable or its metadata does not verify, verification fails closed with the
+fixed `TrustRoot` diagnostic class. There is no fallback to an embedded or
+vendored root. A stale root cannot verify bundles signed after a rotation, and
+it might still trust a retired key. Offline tests inject frozen roots through a
+test-only constructor. Production code cannot.
 
 Assets copied from the former `character-ai/larch` repository retain their
 upstream build identity. Copying a release does not make those assets a
