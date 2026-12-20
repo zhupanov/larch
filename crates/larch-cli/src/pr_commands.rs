@@ -15,9 +15,9 @@ use larch_adapters::{
     path_under, resolve_allow_missing,
 };
 use larch_core::{
-    CheckBucket, ConfigKey, ConfigScope, GitHubActionsService, GitHubService, RepositoryRead,
-    Revision, SafeText, StatusOptions, compose_pr_summary, emit_kv, redact_issue_text_outbound,
-    redact_pr_body,
+    CheckBucket, ConfigKey, ConfigScope, GitHubActionsService, GitHubService, RepositoryErrorKind,
+    RepositoryRead, Revision, SafeText, StatusOptions, compose_pr_summary, emit_kv,
+    redact_issue_text_outbound, redact_pr_body,
 };
 use regex::Regex;
 use std::{
@@ -403,13 +403,19 @@ pub fn create(arguments: &[OsString]) -> ExitCode {
     };
     let branch = option(&parsed, "--branch");
     let current = crate::push_network::current_branch().unwrap_or_default();
+    let no_repository = no_repository_reason();
     let branch = if branch.is_empty() {
         current.clone()
     } else {
         branch
     };
     if branch.is_empty() {
-        eprintln!("create-pr.sh: not on a branch (detached HEAD)");
+        eprintln!(
+            "{}",
+            no_repository
+                .as_deref()
+                .unwrap_or("create-pr.sh: not on a branch (detached HEAD)")
+        );
         return ExitCode::from(2);
     }
     let body_file = option(&parsed, "--body-file");
@@ -433,7 +439,10 @@ pub fn create(arguments: &[OsString]) -> ExitCode {
     // that match on PR_STATUS still work; stderr says which one it was.
     if branch != current {
         emit_pr_result(0, "", &title, "push_failed");
-        eprintln!("{}", wrong_branch_reason(&branch, &current));
+        eprintln!(
+            "{}",
+            no_repository.unwrap_or_else(|| wrong_branch_reason(&branch, &current))
+        );
         return ExitCode::from(2);
     }
     if let Some(reason) = unclean_worktree_reason() {
@@ -491,6 +500,20 @@ fn wrong_branch_reason(branch: &str, current: &str) -> String {
         "create-pr.sh: --branch {branch} is not the current directory's branch ({current}); \
          run pr create inside the clone that has {branch} checked out"
     )
+}
+
+/// Name the missing repository when the current directory is in none, so
+/// pr create does not blame a detached HEAD or a branch mismatch (#9432).
+fn no_repository_reason() -> Option<String> {
+    let cwd = env::current_dir().ok()?;
+    match GixRepository::discover(&cwd) {
+        Err(error) if error.kind() == RepositoryErrorKind::NotRepository => Some(format!(
+            "create-pr.sh: {} is not inside a git repository; \
+             run pr create inside the clone that has the branch checked out",
+            cwd.display()
+        )),
+        _ => None,
+    }
 }
 
 fn unclean_worktree_reason() -> Option<String> {

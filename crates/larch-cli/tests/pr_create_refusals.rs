@@ -1,6 +1,7 @@
 //! Black-box coverage for the two `pr create` refusals that never try a push
 //! (#9388). Each keeps `PR_STATUS=push_failed` on stdout and names its reason
-//! on stderr.
+//! on stderr. Run outside any repository, both name the missing repository
+//! (#9432).
 
 use std::{
     fs,
@@ -107,4 +108,49 @@ fn a_detached_head_shows_as_no_branch() {
         "create-pr.sh: --branch feature/elsewhere is not the current directory's branch \
          (no branch); run pr create inside the clone that has feature/elsewhere checked out\n"
     );
+}
+
+/// A directory in no repository, and a body file beside it.
+fn no_repository_and_body(root: &Path) -> (PathBuf, PathBuf) {
+    let dir = root.join("not-a-repo");
+    fs::create_dir_all(&dir).expect("create directory");
+    let body = root.join("body.md");
+    fs::write(&body, "Body\n").expect("write body");
+    (dir, body)
+}
+
+fn assert_names_the_missing_repository(stderr: &str) {
+    assert!(stderr.starts_with("create-pr.sh: "), "{stderr}");
+    assert!(
+        stderr.ends_with(
+            " is not inside a git repository; run pr create inside the clone that has the \
+             branch checked out\n"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("detached HEAD"), "{stderr}");
+}
+
+#[test]
+fn outside_a_repository_names_the_missing_repository_not_a_detached_head() {
+    let temp = TempDir::new().expect("tempdir");
+    let (dir, body) = no_repository_and_body(temp.path());
+    let output = pr_create(&dir, &body, &[]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stdout}{stderr}");
+    assert_eq!(stdout, "");
+    assert_names_the_missing_repository(&stderr);
+}
+
+#[test]
+fn outside_a_repository_with_a_branch_names_the_missing_repository() {
+    let temp = TempDir::new().expect("tempdir");
+    let (dir, body) = no_repository_and_body(temp.path());
+    let output = pr_create(&dir, &body, &["--branch", "feature/elsewhere"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stdout}{stderr}");
+    assert!(stdout.contains("PR_STATUS=push_failed\n"), "{stdout}");
+    assert_names_the_missing_repository(&stderr);
 }
