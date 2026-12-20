@@ -353,6 +353,94 @@ mod fixer_limit_tests {
         waiting_for_the_file(ForgeKind::GitLab);
     }
 
+    /// A fixer agent `id` described `description` in the transcripts
+    /// `dir`, its call ended when `finished`.
+    fn fixer_agent(dir: &Path, id: &str, description: &str, finished: bool) {
+        let mut meta = json!({ "description": description, "parentAgentId": "o1" });
+        if finished {
+            meta["finished"] = json!(true);
+        }
+        fs::write(
+            dir.join(format!("subagents/agent-{id}.meta.json")),
+            meta.to_string(),
+        )
+        .expect("fixer meta");
+    }
+
+    // #9444: a fixer that ends with no file for any reason, here a crash
+    // mid-fix rather than a failed clone, fails the wait with no `--ended`.
+    fn a_fixer_ending_with_no_file(kind: ForgeKind) {
+        let world = world(kind, 2);
+        let args = await_args(&world, &dir(&world).join("fixer-3.md"), false);
+        let session = args.transcripts.clone().expect("transcripts");
+        put(&world, "brief-fix-3.md", "brief");
+        fixer_agent(&session, "f1", "s4 fix 3", false);
+        // Another round's ended fixer is not this one.
+        fixer_agent(&session, "f0", "s4 fix 2", true);
+        let running = await_with(&world, &args, || {});
+        assert_eq!(running.code, 0);
+        assert_eq!(
+            running.lines.last().map(String::as_str),
+            Some("await: running")
+        );
+
+        // The fixer's call ends mid-wait, with no file written.
+        let mut ticks = 0;
+        let ended = await_with(&world, &args, || {
+            ticks += 1;
+            if ticks == 2 {
+                fixer_agent(&session, "f1", "s4 fix 3", true);
+            }
+        });
+        assert_eq!(ended.code, 1);
+        assert_eq!(ended.lines, vec!["await: fix 3: ended with no file"]);
+        assert!(
+            log(&world).contains(" handback: fix 3: ended with no file\n"),
+            "{}",
+            log(&world)
+        );
+
+        // The successor's brief is written: its agent, not listed yet, then
+        // running, is waited for beside its ended predecessor.
+        put(&world, "brief-fix-3-2.md", "brief");
+        let waited = await_with(&world, &args, || {});
+        assert_eq!(waited.lines, vec!["await: running"]);
+        fixer_agent(&session, "f2", "s4 fix 3", false);
+        let waited = await_with(&world, &args, || {});
+        assert_eq!(waited.lines, vec!["await: running"]);
+
+        // An ended fixer that left its file has its file printed.
+        let text = fixer_file(&world, "3", &format!("{HEAD},{OTHER}"));
+        put(&world, "fixer-3.md", &text);
+        fixer_agent(&session, "f2", "s4 fix 3", true);
+        let printed = await_with(&world, &args, || {});
+        assert_eq!(printed.code, 0);
+        assert_eq!(
+            printed.lines.last().map(String::as_str),
+            Some("await: exit 0")
+        );
+
+        // Round 1's fixer is described with no number.
+        let first = await_args(&world, &dir(&world).join("fixer-1.md"), false);
+        fixer_agent(&session, "g1", "s4 fix", true);
+        let failed = await_with(&world, &first, || {});
+        assert_eq!(failed.code, 1);
+        assert_eq!(
+            failed.lines.last().map(String::as_str),
+            Some("await: fix 1: ended with no file")
+        );
+    }
+
+    #[test]
+    fn a_fixer_ending_with_no_file_fails_the_wait_on_github() {
+        a_fixer_ending_with_no_file(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_fixer_ending_with_no_file_fails_the_wait_on_gitlab() {
+        a_fixer_ending_with_no_file(ForgeKind::GitLab);
+    }
+
     fn check(world: &World) -> Outcome {
         fixer_check(&FixerCheckArgs {
             run: world.run.dir.clone(),

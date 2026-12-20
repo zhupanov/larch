@@ -56,11 +56,16 @@ pub fn project_key(cwd: &Path) -> String {
         .collect()
 }
 
-fn description_of(meta: &Path) -> (String, Option<String>) {
-    let value: Value = fs::read_to_string(meta)
+/// An agent's `.meta.json`, `Null` when it cannot be read.
+fn meta_of(meta: &Path) -> Value {
+    fs::read_to_string(meta)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or(Value::Null);
+        .unwrap_or(Value::Null)
+}
+
+fn description_of(meta: &Path) -> (String, Option<String>) {
+    let value = meta_of(meta);
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
     (text("description").unwrap_or_default(), text("toolUseId"))
 }
@@ -236,10 +241,8 @@ pub fn find_transcripts(
     find_newest(description)
 }
 
-/// The descriptions of every agent under a session directory, read from
-/// their `.meta.json` files alone.
-#[must_use]
-pub fn agent_descriptions(dir: &Path) -> Vec<String> {
+/// The `.meta.json` files of every agent under a session directory.
+fn meta_files(dir: &Path) -> Vec<PathBuf> {
     fs::read_dir(dir.join("subagents")).map_or_default(|entries| {
         entries
             .flatten()
@@ -249,9 +252,34 @@ pub fn agent_descriptions(dir: &Path) -> Vec<String> {
                     .and_then(|name| name.to_str())
                     .is_some_and(|name| name.ends_with(".meta.json"))
             })
-            .map(|path| description_of(&path).0)
             .collect()
     })
+}
+
+/// How many agents described `description` under a session directory have
+/// ended, `"finished": true` in their `.meta.json`, when every one of them
+/// has; `None` while one has not (#9444).
+#[must_use]
+pub fn agents_ended(dir: &Path, description: &str) -> Option<usize> {
+    let metas: Vec<Value> = meta_files(dir)
+        .iter()
+        .map(|path| meta_of(path))
+        .filter(|meta| meta.get("description").and_then(Value::as_str) == Some(description))
+        .collect();
+    metas
+        .iter()
+        .all(|meta| meta.get("finished").and_then(Value::as_bool) == Some(true))
+        .then_some(metas.len())
+}
+
+/// The descriptions of every agent under a session directory, read from
+/// their `.meta.json` files alone.
+#[must_use]
+pub fn agent_descriptions(dir: &Path) -> Vec<String> {
+    meta_files(dir)
+        .iter()
+        .map(|path| description_of(path).0)
+        .collect()
 }
 
 /// Read every agent's files under a session directory, plus the main

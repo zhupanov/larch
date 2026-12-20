@@ -255,7 +255,9 @@ pub enum ImplementEpicCommand {
     /// file whole, then `await: exit 0`. Absent: `await: running`. At its
     /// first call for a file it first prints the owner's context line, kept
     /// in `<file>.context`. `--ended` looks once, and with no file logs
-    /// `handback: fix <n>: ended with no file` and exits 1.
+    /// `handback: fix <n>: ended with no file` and exits 1. With no file, a
+    /// wait without `--ended` does the same once the run's transcript shows
+    /// the round's fixers ended (#9444).
     #[command(name = "await-file")]
     AwaitFile(AwaitFileArgs),
     /// Protocol 2: check a fixer's hand-back file `fixer-<n>.md` and its

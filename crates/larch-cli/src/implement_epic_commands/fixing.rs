@@ -4,8 +4,11 @@
 //! round's answers.
 
 use super::{
-    AwaitFileArgs, FixerCheckArgs, Outcome, Run, Verb, binding::Pace, named_step, read_file,
-    steps::settle_files, watching::first_context_line,
+    AwaitFileArgs, FixerCheckArgs, Outcome, Run, Verb,
+    binding::Pace,
+    named_step, read_file,
+    steps::settle_files,
+    watching::{agents_ended, find_transcripts, first_context_line},
 };
 use larch_core::implement_epic::{
     answers, brief, caps,
@@ -131,7 +134,10 @@ pub fn await_file(args: &AwaitFileArgs) -> Verb {
 }
 
 /// `await-file` on `pace`, calling `tick` after each sleep (a test moves the
-/// file onto its name there).
+/// file onto its name there). Absent, the file fails the fixer once
+/// `--ended` says its call ended, or once the run's transcript shows as many
+/// ended agents described as the round's fixer as the round has fixer
+/// briefs, and none of them running (#9444).
 ///
 /// # Errors
 /// Refuses a protocol-1 run and a file `fixer_file` refuses; names a file
@@ -157,8 +163,25 @@ pub(super) async fn await_file_paced(
     )?
     .into_iter()
     .collect();
+    // With no transcript to read, only `--ended` says the fixer ended.
+    let session = find_transcripts(&run, args.transcripts.as_deref(), "").ok();
+    let fixer = brief::description(&args.step, brief::Role::Fixer, round);
+    // Each fixer brief of the round is a fixer to see ended, so a successor
+    // not listed yet beside its ended predecessor is not read as ended.
+    let first = format!("brief-fix-{round}.md");
+    let briefs = (1..=FIXERS_A_ROUND)
+        .filter(|k| dir.join(brief_name(round, *k, &first)).exists())
+        .count()
+        .max(1);
     let start = pace.now();
     loop {
+        // Read before the file: a fixer moves its file onto its name before
+        // it ends, so a fixer read as ended has left its file, if any.
+        let ended = args.ended
+            || session
+                .as_deref()
+                .and_then(|session| agents_ended(session, &fixer))
+                .is_some_and(|count| count >= briefs);
         match fs::read_to_string(&path) {
             Ok(text) => {
                 lines.extend(text.lines().map(str::to_owned));
@@ -168,7 +191,7 @@ pub(super) async fn await_file_paced(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("{}: {error}", path.display())),
         }
-        if args.ended {
+        if ended {
             let text = format!("fix {round}: ended with no file");
             run.log(&args.step, &timeline::line(&utc_now(), "handback", &text))?;
             lines.push(format!("await: {text}"));
