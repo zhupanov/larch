@@ -1057,7 +1057,11 @@ fn span_words(span: &str) -> Vec<String> {
 /// the next word is a `--` flag. A span that names a verb with no flag
 /// (`` `record` ``, a `next` line such as `` `land <step>` ``) runs nothing.
 fn span_command(span: &str) -> Option<(&'static str, String, Vec<String>)> {
-    let words = span_words(span);
+    words_command(&span_words(span))
+}
+
+/// What a command's words run, as [`span_command`] reads a span's.
+fn words_command(words: &[String]) -> Option<(&'static str, String, Vec<String>)> {
     let (program, at) = match words
         .iter()
         .position(|word| word == "implement-epic" || word == "bgjob")
@@ -1177,9 +1181,12 @@ fn flag_value<'a>(words: &'a [String], flag: &str) -> Option<&'a str> {
 /// a form the verb takes, a reference with its project, never a bare number
 /// or a bare `<PR>`.
 ///
-/// The examples are a span running `ci-wait` or `log --phase wait`, a span
+/// The examples are a span running `ci-wait` or `log --phase wait`, itself
+/// or as the job of a `bgjob start` (the command after its `--`), a span
 /// `wait <PR> <head>` (a log text), and the span after `` `wait` ( `` (the
-/// phase list's form).
+/// phase list's form). An example whose `--pr` or `--text` has no value
+/// fails too: [`span_command`] cuts a word starting `#` as a comment, and a
+/// quoted `'#9435'` is one, which both verbs refuse.
 #[must_use]
 pub fn check_pr_forms(text: &str) -> Vec<String> {
     let mut problems = Vec::new();
@@ -1195,20 +1202,36 @@ pub fn check_pr_forms(text: &str) -> Vec<String> {
         if index % 2 == 0 || index + 1 == parts.len() {
             continue;
         }
-        if let Some((_, verb, arguments)) = span_command(span) {
-            if verb == "ci-wait"
-                && let Some(pr) = flag_value(&arguments, "--pr")
-                && super::table::project_of(&sample(pr)).is_none()
-            {
-                problems.push(format!(
-                    "`{span}` gives `ci-wait --pr` `{pr}`, which it refuses as no PR: write `<owner>/<repo>#<n>`"
-                ));
+        if let Some(command) = span_command(span) {
+            let mut commands = vec![command];
+            if commands[0].0 == "bgjob" && commands[0].1 == "start" {
+                let words = span_words(span);
+                if let Some(at) = words.iter().position(|word| word == "--")
+                    && let Some(job) = words_command(&words[at + 1..])
+                {
+                    commands.push(job);
+                }
             }
-            if verb == "log"
-                && flag_value(&arguments, "--phase") == Some("wait")
-                && let Some(example) = flag_value(&arguments, "--text")
-            {
-                wait_text(span, example, &mut problems);
+            for (_, verb, arguments) in commands {
+                if verb == "ci-wait" {
+                    match flag_value(&arguments, "--pr") {
+                        Some(pr) if super::table::project_of(&sample(pr)).is_some() => {}
+                        Some(pr) => problems.push(format!(
+                            "`{span}` gives `ci-wait --pr` `{pr}`, which it refuses as no PR: write `<owner>/<repo>#<n>`"
+                        )),
+                        None => problems.push(format!(
+                            "`{span}` gives `ci-wait --pr` no PR it takes: write `<owner>/<repo>#<n>`"
+                        )),
+                    }
+                }
+                if verb == "log" && flag_value(&arguments, "--phase") == Some("wait") {
+                    match flag_value(&arguments, "--text") {
+                        Some(example) => wait_text(span, example, &mut problems),
+                        None => problems.push(format!(
+                            "`{span}` gives a `wait` log no text it takes: write `<owner>/<repo>#<n> <head>`"
+                        )),
+                    }
+                }
             }
             continue;
         }
@@ -2350,6 +2373,30 @@ mod tests {
                     .to_owned(),
             ]
         );
+        // A `ci-wait` run as a `bgjob start` job is checked after its `--`.
+        let wrapped = "`LARCH_CLAUDE_PID=\"$PPID\" \"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" bgjob \
+             start --step green-1 --tmpdir {{step_dir}} --budget-s 7500 -- \
+             \"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" implement-epic ci-wait --run {{run}} \
+             --pr 9435 --head <full SHA>`";
+        let problems = lint_v2(Role::Owner, &format!("{OWNER}\n{wrapped}\n"));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("`9435`"), "{problems:?}");
+        assert_eq!(
+            check_pr_forms(&wrapped.replace("9435", "<owner>/<repo>#<n>")),
+            Vec::<String>::new()
+        );
+        // A quoted `'#9435'` is cut as a comment, so its flag has no value.
+        for quoted in [
+            "`ci-wait --run {{run}} --pr '#9435' --head <full SHA>`",
+            "`log --run {{run}} --step {{step}} --phase wait --text '#9435 <head>'`",
+        ] {
+            let problems = lint_v2(Role::Owner, &format!("{OWNER}\n{quoted}\n"));
+            assert_eq!(problems.len(), 1, "{quoted}: {problems:?}");
+            assert!(
+                problems[0].contains(" it takes: "),
+                "{quoted}: {problems:?}"
+            );
+        }
     }
 
     /// #9208 acceptance 2 and rule 21: the session agent's lint fails a copy
