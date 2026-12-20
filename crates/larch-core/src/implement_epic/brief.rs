@@ -1014,7 +1014,25 @@ const LARCH_SH: &str = "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh";
 /// passes the next character as it is, so `'\''` is a `'` in a
 /// single-quoted word.
 fn span_words(span: &str) -> Vec<String> {
+    shell_words(span).0
+}
+
+/// A code span's words ([`span_words`]) up to a shell comment: the first
+/// word that starts with a `#` outside quotes, so a quoted `'#9435'` is a
+/// word and an unquoted `#9435` is not.
+fn command_words(span: &str) -> Vec<String> {
+    let (mut words, comment) = shell_words(span);
+    if let Some(at) = comment {
+        words.truncate(at);
+    }
+    words
+}
+
+/// A code span's words ([`span_words`]) and the index of the first that
+/// starts with a `#` outside quotes, if one does.
+fn shell_words(span: &str) -> (Vec<String>, Option<usize>) {
     let mut words = Vec::new();
+    let mut comment = None;
     let mut word = String::new();
     let (mut quoted, mut single, mut angled, mut escaped) = (false, false, false, false);
     for c in span.chars() {
@@ -1040,13 +1058,17 @@ fn span_words(span: &str) -> Vec<String> {
                     words.push(std::mem::take(&mut word));
                 }
             }
+            '#' if !quoted && !single && word.is_empty() => {
+                comment.get_or_insert(words.len());
+                word.push(c);
+            }
             c => word.push(c),
         }
     }
     if !word.is_empty() {
         words.push(word);
     }
-    words
+    (words, comment)
 }
 
 /// What a code span runs: `implement-epic` or `bgjob`, the verb, and the
@@ -1057,7 +1079,7 @@ fn span_words(span: &str) -> Vec<String> {
 /// the next word is a `--` flag. A span that names a verb with no flag
 /// (`` `record` ``, a `next` line such as `` `land <step>` ``) runs nothing.
 fn span_command(span: &str) -> Option<(&'static str, String, Vec<String>)> {
-    words_command(&span_words(span))
+    words_command(&command_words(span))
 }
 
 /// What a command's words run, as [`span_command`] reads a span's.
@@ -1074,10 +1096,7 @@ fn words_command(words: &[String]) -> Option<(&'static str, String, Vec<String>)
     let runs = verb_shaped(verb)
         && (at > 0 || !PROGRAMS.contains(&verb.as_str()))
         && rest.first().is_some_and(|word| word.starts_with("--"));
-    let arguments = rest
-        .iter()
-        .take_while(|word| *word != "--" && !word.starts_with('#'))
-        .cloned();
+    let arguments = rest.iter().take_while(|word| *word != "--").cloned();
     runs.then(|| (program, verb.clone(), arguments.collect()))
 }
 
@@ -1185,8 +1204,9 @@ fn flag_value<'a>(words: &'a [String], flag: &str) -> Option<&'a str> {
 /// or as the job of a `bgjob start` (the command after its `--`), a span
 /// `wait <PR> <head>` (a log text), and the span after `` `wait` ( `` (the
 /// phase list's form). An example whose `--pr` or `--text` has no value
-/// fails too: [`span_command`] cuts a word starting `#` as a comment, and a
-/// quoted `'#9435'` is one, which both verbs refuse.
+/// fails too: [`span_command`] cuts an unquoted word starting `#` as a
+/// comment, as a shell does, which leaves the flag empty. A quoted
+/// `'#9435'` is the flag's value, checked as any other.
 #[must_use]
 pub fn check_pr_forms(text: &str) -> Vec<String> {
     let mut problems = Vec::new();
@@ -1205,7 +1225,7 @@ pub fn check_pr_forms(text: &str) -> Vec<String> {
         if let Some(command) = span_command(span) {
             let mut commands = vec![command];
             if commands[0].0 == "bgjob" && commands[0].1 == "start" {
-                let words = span_words(span);
+                let words = command_words(span);
                 if let Some(at) = words.iter().position(|word| word == "--")
                     && let Some(job) = words_command(&words[at + 1..])
                 {
@@ -2385,17 +2405,37 @@ mod tests {
             check_pr_forms(&wrapped.replace("9435", "<owner>/<repo>#<n>")),
             Vec::<String>::new()
         );
-        // A quoted `'#9435'` is cut as a comment, so its flag has no value.
-        for quoted in [
-            "`ci-wait --run {{run}} --pr '#9435' --head <full SHA>`",
-            "`log --run {{run}} --step {{step}} --phase wait --text '#9435 <head>'`",
+        // An unquoted `#9435` is cut as a comment, so its flag has no value.
+        for commented in [
+            "`ci-wait --run {{run}} --pr #9435 --head <full SHA>`",
+            "`log --run {{run}} --step {{step}} --phase wait --text #9435 <head>`",
+        ] {
+            let problems = lint_v2(Role::Owner, &format!("{OWNER}\n{commented}\n"));
+            assert_eq!(problems.len(), 1, "{commented}: {problems:?}");
+            assert!(
+                problems[0].contains(" it takes: "),
+                "{commented}: {problems:?}"
+            );
+        }
+        // A quoted `'#9435'` is the flag's value, whichever flag comes
+        // first, and the verb refuses it.
+        for (quoted, refusal) in [
+            (
+                "`ci-wait --run {{run}} --pr '#9435' --head <full SHA>`",
+                "`#9435`, which it refuses as no PR",
+            ),
+            (
+                "`log --run {{run}} --step {{step}} --phase wait --text '#9435 <head>'`",
+                "writes a `wait` text `log` refuses",
+            ),
+            (
+                "`log --run r --step s --text '#9435 <head>' --phase wait`",
+                "writes a `wait` text `log` refuses",
+            ),
         ] {
             let problems = lint_v2(Role::Owner, &format!("{OWNER}\n{quoted}\n"));
             assert_eq!(problems.len(), 1, "{quoted}: {problems:?}");
-            assert!(
-                problems[0].contains(" it takes: "),
-                "{quoted}: {problems:?}"
-            );
+            assert!(problems[0].contains(refusal), "{quoted}: {problems:?}");
         }
     }
 
