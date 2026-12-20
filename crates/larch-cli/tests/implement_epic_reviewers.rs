@@ -298,6 +298,32 @@ fn a_codex_without_debug_models_is_unavailable() {
     assert_eq!((code, lines), (0, with(&ALL_OK, 0, line)));
 }
 
+/// A fake `codex debug models` whose one model carries `bytes` of padding,
+/// as codex-cli 0.177's per-model instructions do (#9430).
+fn padded_codex_models(bytes: usize) -> String {
+    format!(
+        "printf '{{\"models\":[{{\"slug\":\"gpt-6.3-astra\",\"pad\":\"'; \
+         head -c {bytes} /dev/zero | tr '\\0' x; printf '\"}}]}}\\n'"
+    )
+}
+
+#[test]
+fn a_codex_model_list_of_a_megabyte_is_read_whole() {
+    let panel = Panel::new();
+    panel.codex(CODEX_OK, &padded_codex_models(1024 * 1024));
+    let (code, lines, _) = panel.run(&[]);
+    assert_eq!((code, lines), (0, ALL_OK.map(str::to_owned).to_vec()));
+}
+
+#[test]
+fn a_codex_model_list_past_its_cap_says_so() {
+    let panel = Panel::new();
+    panel.codex(CODEX_OK, &padded_codex_models(17 * 1024 * 1024));
+    let (code, lines, _) = panel.run(&[]);
+    let line = "reviewer codex unavailable codex debug models failed: its output passed 16 MiB";
+    assert_eq!((code, lines), (0, with(&ALL_OK, 0, line)));
+}
+
 #[test]
 fn newer_codex_models_of_the_pinned_family_follow_its_ok_line() {
     let panel = Panel::new();
