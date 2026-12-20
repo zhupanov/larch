@@ -997,9 +997,18 @@ pub fn check_verbs(role: Role, text: &str, known: &[&str]) -> Vec<String> {
             && SHARED_VERBS.contains(&first.as_str())
             && second.starts_with("--")
         {
-            let problem = format!(
-                "`{span}` names no program: write `implement-epic {first}` or `bgjob {first}`"
-            );
+            // `--run` and `--job` are `implement-epic wait`'s; `bgjob wait`
+            // refuses them, so it is no fix for such a span.
+            let ours = words
+                .iter()
+                .any(|word| matches!(word.split('=').next(), Some("--run" | "--job")));
+            let problem = if ours {
+                format!("`{span}` names no program: write `implement-epic {first}`")
+            } else {
+                format!(
+                    "`{span}` names no program: write `implement-epic {first}` or `bgjob {first}`"
+                )
+            };
             if !problems.contains(&problem) {
                 problems.push(problem);
             }
@@ -2151,11 +2160,18 @@ mod tests {
             assert_eq!(
                 check_verbs(role, bare, &known),
                 vec![
-                    "`wait --run r --step s --job j` names no program: write `implement-epic wait` or `bgjob wait`"
+                    "`wait --run r --step s --job j` names no program: write `implement-epic wait`"
                         .to_owned()
                 ]
             );
         }
+        assert_eq!(
+            check_verbs(Role::Session, "then `wait --step j --tmpdir d`", &known),
+            vec![
+                "`wait --step j --tmpdir d` names no program: write `implement-epic wait` or `bgjob wait`"
+                    .to_owned()
+            ]
+        );
         let named = "then `\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" implement-epic wait --run r --step s --job j`, \
             `bgjob wait --step j --tmpdir d`, and log `wait <PR> <head>`";
         assert_eq!(
