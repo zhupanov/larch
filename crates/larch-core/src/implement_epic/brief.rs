@@ -975,12 +975,47 @@ pub fn verbs_named(text: &str) -> Vec<String> {
     verbs
 }
 
-/// The verb check of a protocol-2 brief: every verb it names is one of
-/// `known` (what `larch implement-epic --help` lists), and an owner's brief
-/// names no verb that writes the state tables ([`STATE_VERBS`]).
+/// The verbs `bgjob` has too. A code span that runs one names its program,
+/// `implement-epic wait` or `bgjob wait`: a bare `wait --run …` reads as
+/// either, and `bgjob wait` refuses `--run` (#9437).
+const SHARED_VERBS: [&str; 1] = ["wait"];
+
+/// The verb check of a protocol-2 brief.
+///
+/// Every verb it names is one of `known` (what `larch implement-epic --help`
+/// lists), a code span that runs a verb `bgjob` has too ([`SHARED_VERBS`])
+/// names its program, and an owner's brief names no verb that writes the
+/// state tables ([`STATE_VERBS`]).
 #[must_use]
 pub fn check_verbs(role: Role, text: &str, known: &[&str]) -> Vec<String> {
     let mut problems = Vec::new();
+    let parts: Vec<&str> = text.split('`').collect();
+    for (index, span) in parts.iter().enumerate() {
+        if index % 2 == 0 || index + 1 == parts.len() {
+            continue;
+        }
+        let words = span_words(span);
+        if let [first, second, ..] = words.as_slice()
+            && SHARED_VERBS.contains(&first.as_str())
+            && second.starts_with("--")
+        {
+            // `--run` and `--job` are `implement-epic wait`'s; `bgjob wait`
+            // refuses them, so it is no fix for such a span.
+            let ours = words
+                .iter()
+                .any(|word| matches!(word.split('=').next(), Some("--run" | "--job")));
+            let problem = if ours {
+                format!("`{span}` names no program: write `implement-epic {first}`")
+            } else {
+                format!(
+                    "`{span}` names no program: write `implement-epic {first}` or `bgjob {first}`"
+                )
+            };
+            if !problems.contains(&problem) {
+                problems.push(problem);
+            }
+        }
+    }
     for verb in verbs_named(text) {
         let problem = if !known.contains(&verb.as_str()) {
             format!(
@@ -2142,6 +2177,31 @@ mod tests {
                 Vec::<String>::new()
             );
         }
+        // #9437: a bare `wait` span names no program; a named one passes.
+        let known = ["wait"];
+        let bare = "then `wait --run r --step s --job j`";
+        for role in [Role::Owner, Role::Session] {
+            assert_eq!(
+                check_verbs(role, bare, &known),
+                vec![
+                    "`wait --run r --step s --job j` names no program: write `implement-epic wait`"
+                        .to_owned()
+                ]
+            );
+        }
+        assert_eq!(
+            check_verbs(Role::Session, "then `wait --step j --tmpdir d`", &known),
+            vec![
+                "`wait --step j --tmpdir d` names no program: write `implement-epic wait` or `bgjob wait`"
+                    .to_owned()
+            ]
+        );
+        let named = "then `\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" implement-epic wait --run r --step s --job j`, \
+            `bgjob wait --step j --tmpdir d`, and log `wait <PR> <head>`";
+        assert_eq!(
+            check_verbs(Role::Owner, named, &known),
+            Vec::<String>::new()
+        );
     }
 
     /// A stand-in for clap in [`check_arguments`]'s tests: each verb's
