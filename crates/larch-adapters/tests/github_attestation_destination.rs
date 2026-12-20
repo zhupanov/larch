@@ -13,6 +13,8 @@ use std::sync::Mutex;
 const METADATA: &str = include_str!("fixtures/larch-destination-release.json");
 const PROVENANCE: &[u8] = include_bytes!("fixtures/larch-destination-provenance.sigstore.json");
 const RELEASE: &[u8] = include_bytes!("fixtures/larch-destination-release.sigstore.json");
+const ROTATED_METADATA: &str = include_str!("fixtures/larch-rotated-release.json");
+const ROTATED_RELEASE: &[u8] = include_bytes!("fixtures/larch-rotated-release.sigstore.json");
 
 struct Bundles(Mutex<Vec<Vec<u8>>>);
 
@@ -67,7 +69,14 @@ fn artifact_request() -> ArtifactAttestationRequest {
 }
 
 fn release_request() -> ImmutableReleaseAttestationRequest {
-    let captured = metadata();
+    release_request_from(METADATA)
+}
+
+fn release_request_from(text: &str) -> ImmutableReleaseAttestationRequest {
+    let captured: serde_json::Value = serde_json::from_str(text).expect("captured release metadata");
+    let tag = ReleaseTag::parse(captured["tag"].as_str().expect("tag")).expect("release tag");
+    let commit = ReleaseSourceCommit::parse(captured["commit"].as_str().expect("commit"))
+        .expect("release commit");
     let assets = captured["assets"]
         .as_array()
         .expect("assets")
@@ -80,7 +89,7 @@ fn release_request() -> ImmutableReleaseAttestationRequest {
             .expect("asset subject")
         })
         .collect();
-    ImmutableReleaseAttestationRequest::new(tag(), commit(), assets).expect("release request")
+    ImmutableReleaseAttestationRequest::new(tag, commit, assets).expect("release request")
 }
 
 fn artifact_failure(
@@ -111,6 +120,14 @@ fn accepts_real_destination_build_and_immutable_release_bundles() {
     let transport = Bundles(Mutex::new(vec![RELEASE.to_vec()]));
     run(AttestationOperations::new(&transport).verify_immutable_release(&release_request()))
         .expect("authentic destination immutable release attestation");
+}
+
+#[test]
+fn accepts_release_bundle_signed_after_github_key_rotation() {
+    let transport = Bundles(Mutex::new(vec![ROTATED_RELEASE.to_vec()]));
+    run(AttestationOperations::new(&transport)
+        .verify_immutable_release(&release_request_from(ROTATED_METADATA)))
+    .expect("immutable release attestation signed by GitHub's 2026-11-20 keys");
 }
 
 #[test]

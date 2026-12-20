@@ -293,8 +293,12 @@ workflow, issuer, signer identity, trust root, API path, or absolute URL.
 Artifact verification requires a valid Sigstore chain, SCT and Rekor evidence,
 the GitHub Actions OIDC issuer, exact release-workflow identity, repository,
 tag ref, source commit, `github-hosted` runner evidence, and one matching named
-SHA-256 subject. Immutable-release verification uses GitHub's separate embedded
-trust root and release identity. It verifies the signed timestamp and signature
+SHA-256 subject. Immutable-release verification uses GitHub's separate trust
+root and release identity. larch vendors that trust root in
+`crates/larch-adapters/src/github/trusted_root_github.json`, because the copy in
+`sigstore-trust-root` lags GitHub's key rotations. Refresh it from the GitHub
+entry of `gh attestation trusted-root` when GitHub rotates keys. A stale copy
+fails closed at `release finish`. It verifies the signed timestamp and signature
 and requires the release tag, source commit, repository, and complete unique
 asset name and digest set. Missing fields fail closed.
 

@@ -1,0 +1,28 @@
+{
+ "repository": "zhupanov/larch",
+ "tag": "v58.1.0",
+ "releaseId": 489507687,
+ "commit": "30a7fd69757e8118f0f0ea4ce9435e7aa983a189",
+ "sourceCommit": "af4c7d22447126259d26f8724ef6ae4234a57948",
+ "releaseUrl": "https://github.com/zhupanov/larch/releases/tag/v58.1.0",
+ "assets": [
+  {
+   "id": 908194546,
+   "name": "larch-v58.1.0-aarch64-apple-darwin.tar.gz",
+   "size": 40943442,
+   "digest": "sha256:6c64f4a2532f93e5f6be41210bf57356b89ce995bf40e4df1a2bf093e5047b56"
+  },
+  {
+   "id": 908194545,
+   "name": "larch-v58.1.0-manifest.json",
+   "size": 504,
+   "digest": "sha256:806ee82011c3fe52676073b3b8fb59785835938cd2ad7568fe79fb171713f0d6"
+  },
+  {
+   "id": 908194544,
+   "name": "larch-v58.1.0-SHA256SUMS",
+   "size": 202,
+   "digest": "sha256:37b8b0c5d42d08380ad124b1721f036b7c80e79925bda71f94ba72f627e72a97"
+  }
+ ]
+}
