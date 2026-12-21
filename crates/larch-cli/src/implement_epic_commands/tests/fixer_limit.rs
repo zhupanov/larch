@@ -527,6 +527,16 @@ mod fixer_limit_tests {
             "{last}"
         );
         session_agent(&subagents, "s0", "2025-06-01T00:00:00Z", "tu-o9");
+        // An empty start is invalid, never ordered before the earlier one.
+        session_agent(&subagents, "s1", "", "tu-o1");
+        let invalid = await_with(&world, &args, || {});
+        let last = invalid.lines.last().expect("a line");
+        assert!(
+            last.starts_with("await: end unread: ")
+                && last.contains("agent-s1's start `` is invalid"),
+            "{last}"
+        );
+        session_agent(&subagents, "s1", "2026-01-01T00:00:00Z", "tu-o1");
         assert!(
             !log(&world).contains("ended with no file"),
             "{}",
@@ -690,6 +700,64 @@ mod fixer_limit_tests {
         args.ended = true;
         let ended = await_with(&world, &args, || {});
         assert_eq!(ended.code, 1);
+
+        // A finished fixer of the lineage beside an unrelated agent's
+        // metadata that cannot be parsed: the fixer has ended.
+        args.ended = false;
+        let session = args.transcripts.clone().expect("transcripts");
+        fixer_agent(&session, "f1", "s4 fix 3", true);
+        let unrelated = session.join("subagents/agent-u1.meta.json");
+        fs::write(&unrelated, "{\"description\"").expect("unrelated meta");
+        let ended = await_with(&world, &args, || {});
+        assert_eq!(ended.code, 1);
+        assert_eq!(
+            ended.lines.last().map(String::as_str),
+            Some("await: fix 3 attempt 1: ended with no file")
+        );
+
+        // The unread agent started an owner of `s4` after the run's session
+        // agent, or at an unread time: it may be a newer session agent.
+        agent_under(&session, "o2", "s4 own", "u1", false);
+        let uncertain = await_with(&world, &args, || {});
+        assert_eq!(uncertain.code, 0);
+        let last = uncertain.lines.last().expect("a line");
+        assert!(
+            last.starts_with("await: end unread: agent-u1 started owner agent-o2 of step s4: ")
+                && last.contains(&unrelated.display().to_string()),
+            "{last}"
+        );
+        let started = |time: &str| {
+            fs::write(
+                session.join("subagents/agent-u1.jsonl"),
+                format!("{}\n", json!({ "timestamp": time })),
+            )
+            .expect("unread agent's transcript");
+        };
+        started("2026-06-01T00:00:00Z");
+        let newer = await_with(&world, &args, || {});
+        assert!(
+            newer
+                .lines
+                .last()
+                .is_some_and(|last| last.starts_with("await: end unread: agent-u1")),
+            "{:?}",
+            newer.lines
+        );
+        // Started before it, it is an earlier session's agent.
+        started("2025-01-01T00:00:00Z");
+        let older = await_with(&world, &args, || {});
+        assert_eq!(older.code, 1);
+
+        // A running fixer the unread agent started may be the lineage's.
+        agent_under(&session, "o2", "s4 own", "s1", true);
+        agent_under(&session, "f9", "s4 fix 3", "u1", false);
+        let running = await_with(&world, &args, || {});
+        assert_eq!(running.code, 0);
+        let last = running.lines.last().expect("a line");
+        assert!(
+            last.starts_with("await: end unread: agent-u1 started running fixer agent-f9: "),
+            "{last}"
+        );
     }
 
     #[test]

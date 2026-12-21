@@ -225,8 +225,7 @@ pub(super) async fn await_file_paced(
             session
                 .as_ref()
                 .map_err(String::clone)
-                .and_then(|session| fixers_ended(session, number, &args.step, &fixer))
-                .map(|count| count.is_some_and(|count| count >= briefs))
+                .and_then(|session| fixers_ended(session, number, &args.step, &fixer, briefs))
         };
         match fs::read_to_string(&path) {
             Ok(text) => {
