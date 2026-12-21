@@ -255,9 +255,14 @@ pub enum ImplementEpicCommand {
     /// file whole, then `await: exit 0`. Absent: `await: running`. At its
     /// first call for a file it first prints the owner's context line, kept
     /// in `<file>.context`. `--ended` looks once, and with no file logs
-    /// `handback: fix <n>: ended with no file` and exits 1. With no file, a
-    /// wait without `--ended` does the same once the run's transcript shows
-    /// the round's fixers ended (#9444).
+    /// `handback: fix <n> attempt <k>: ended with no file` and exits 1;
+    /// `--attempt <k>` names the attempt a relayed report is of, and a
+    /// `--ended` for an attempt already handled prints `await: fix <n>
+    /// attempt <k>: handled already` and waits as without it. With no file,
+    /// a wait without `--ended` fails the same once the run's transcript
+    /// shows the round's fixers of the run's own lineage ended, and ends
+    /// `await: end unread: <why>` in place of `await: running` when it
+    /// cannot read that (#9444).
     #[command(name = "await-file")]
     AwaitFile(AwaitFileArgs),
     /// Protocol 2: check a fixer's hand-back file `fixer-<n>.md` and its
@@ -1195,6 +1200,10 @@ pub struct AwaitFileArgs {
     /// The fixer's call has ended: look once, and fail with no file.
     #[arg(long)]
     ended: bool,
+    /// The fixer attempt `--ended` is of, from the relayed report: 1, or 2
+    /// for the successor. Default: the round's newest.
+    #[arg(long, requires = "ended", value_parser = clap::value_parser!(u32).range(1..=2))]
+    attempt: Option<u32>,
     #[arg(long)]
     transcripts: Option<PathBuf>,
 }

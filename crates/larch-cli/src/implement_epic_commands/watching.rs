@@ -11,8 +11,8 @@ use larch_core::implement_epic::{
     cost::{
         AgentFile, AgentRow, CARRIED_FILE, CARRIED_PARTIAL_FILE, Pricing, StepInputs, Trip,
         TripInputs, add_loop_line, agent_id, cli, kept_trip_line, measure, measure_tiered,
-        owner_reading, parse_carried, price_agents_in, prices::PriceTable, rejudge, session_root,
-        session_rows, step_tripwire, tripwire, unpriced_trip_line,
+        owner_reading, owner_step, parse_carried, price_agents_in, prices::PriceTable, rejudge,
+        session_root, session_rows, step_tripwire, tripwire, unpriced_trip_line,
     },
     is_token,
     settings::{Settings, context_tiers, dollars, parse_dollars},
@@ -23,9 +23,11 @@ use larch_core::implement_epic::{
 };
 use serde_json::Value;
 use std::{
+    collections::BTreeSet,
     env,
     ffi::OsString,
     fs,
+    io::{BufRead as _, BufReader},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -256,20 +258,114 @@ fn meta_files(dir: &Path) -> Vec<PathBuf> {
     })
 }
 
-/// How many agents described `description` under a session directory have
-/// ended, `"finished": true` in their `.meta.json`, when every one of them
-/// has; `None` while one has not (#9444).
-#[must_use]
-pub fn agents_ended(dir: &Path, description: &str) -> Option<usize> {
-    let metas: Vec<Value> = meta_files(dir)
+/// One agent under a session directory, as its `.meta.json` gives it.
+struct AgentMeta {
+    /// The file stem, `agent-<id>`.
+    stem: String,
+    id: String,
+    description: String,
+    parent: Option<String>,
+    finished: bool,
+}
+
+/// Every agent's `.meta.json` under a session directory; a file that cannot
+/// be read is no agent.
+///
+/// # Errors
+/// Names a `subagents/` directory that cannot be read.
+fn agent_metas(dir: &Path) -> Result<Vec<AgentMeta>, String> {
+    let subagents = dir.join("subagents");
+    let entries =
+        fs::read_dir(&subagents).map_err(|error| format!("{}: {error}", subagents.display()))?;
+    Ok(entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let stem = path.file_name()?.to_str()?.strip_suffix(".meta.json")?;
+            let meta = meta_of(&path);
+            let text = |key: &str| meta.get(key).and_then(Value::as_str).map(str::to_owned);
+            Some(AgentMeta {
+                stem: stem.to_owned(),
+                id: agent_id(stem).to_owned(),
+                description: text("description").unwrap_or_default(),
+                parent: text("parentAgentId").map(|parent| agent_id(&parent).to_owned()),
+                finished: meta.get("finished").and_then(Value::as_bool) == Some(true),
+            })
+        })
+        .collect())
+}
+
+/// The time of the first entry of the transcript `<stem>.jsonl` under a
+/// session directory's `subagents/`, empty when none.
+fn started_at(dir: &Path, stem: &str) -> String {
+    let Ok(file) = fs::File::open(dir.join("subagents").join(format!("{stem}.jsonl"))) else {
+        return String::new();
+    };
+    BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|line| {
+            serde_json::from_str::<Value>(&line)
+                .ok()?
+                .get("timestamp")?
+                .as_str()
+                .map(str::to_owned)
+        })
+        .unwrap_or_default()
+}
+
+/// How many fixers described `description` have ended, `"finished": true`
+/// in their `.meta.json`, when every one of them has; `None` while one has
+/// not (#9444). Only the run's own lineage counts: the fixers an owner of
+/// `step` started, `<step> own[ <k>]`, whose starter is the newest agent
+/// described `session <session>`, so an earlier session's or another run's
+/// fixer of the same description in the same transcript decides nothing.
+///
+/// # Errors
+/// Names a `subagents/` directory that cannot be read, and a transcript with
+/// no such session agent or no owner of `step` under it: the fixer's end is
+/// then unread.
+pub fn fixers_ended(
+    dir: &Path,
+    session: u32,
+    step: &str,
+    description: &str,
+) -> Result<Option<usize>, String> {
+    let metas = agent_metas(dir)?;
+    let wanted = format!("session {session}");
+    let root = metas
         .iter()
-        .map(|path| meta_of(path))
-        .filter(|meta| meta.get("description").and_then(Value::as_str) == Some(description))
+        .filter(|meta| meta.description == wanted)
+        .max_by_key(|meta| started_at(dir, &meta.stem))
+        .ok_or_else(|| format!("{} holds no agent described `{wanted}`", dir.display()))?;
+    let owners: BTreeSet<&str> = metas
+        .iter()
+        .filter(|meta| {
+            owner_step(&meta.description) == Some(step)
+                && meta.parent.as_deref() == Some(root.id.as_str())
+        })
+        .map(|meta| meta.id.as_str())
         .collect();
-    metas
+    if owners.is_empty() {
+        return Err(format!(
+            "{} holds no owner of step {step} that `{wanted}` started",
+            dir.display()
+        ));
+    }
+    let fixers: Vec<&AgentMeta> = metas
         .iter()
-        .all(|meta| meta.get("finished").and_then(Value::as_bool) == Some(true))
-        .then_some(metas.len())
+        .filter(|meta| {
+            meta.description == description
+                && meta
+                    .parent
+                    .as_deref()
+                    .is_some_and(|parent| owners.contains(parent))
+        })
+        .collect();
+    Ok(fixers
+        .iter()
+        .all(|meta| meta.finished)
+        .then_some(fixers.len()))
 }
 
 /// The descriptions of every agent under a session directory, read from

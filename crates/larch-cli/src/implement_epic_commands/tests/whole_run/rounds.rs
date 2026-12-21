@@ -233,11 +233,26 @@ fn context_at(owner: &Owner, tokens: u64) {
     });
     let name = format!("agent-{}", owner.step);
     fs::write(dir.join(format!("{name}.jsonl")), format!("{request}\n")).expect("jsonl");
+    // The run's session agent `s<n>` (as `at_context` names it) started the
+    // owner (#9444).
+    let session = fs::read_to_string(Path::new(&owner.session.run).join("session"))
+        .ok()
+        .and_then(|text| text.split_whitespace().next().map(str::to_owned))
+        .unwrap_or_else(|| "1".to_owned());
     fs::write(
         dir.join(format!("{name}.meta.json")),
-        json!({"description": format!("{} own", owner.step)}).to_string(),
+        json!({"description": format!("{} own", owner.step), "parentAgentId": format!("s{session}")})
+            .to_string(),
     )
     .expect("meta");
+    let starter = dir.join(format!("s{session}.meta.json"));
+    if !starter.exists() {
+        fs::write(
+            starter,
+            json!({"description": format!("session {session}")}).to_string(),
+        )
+        .expect("session meta");
+    }
 }
 
 /// The panel's last fix of `round`, past the owner's fixer limit: the

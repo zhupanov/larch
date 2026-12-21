@@ -725,7 +725,7 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     // Protocol 2's fixer starts only past the fixer limit, bound by the
     // owner's decisions, at most twice a round (#9175).
     let fixer_path = (role == brief::Role::Fixer)
-        .then(|| super::fixing::fixer_brief(&dir, &names, args.number))
+        .then(|| super::fixing::fixer_brief((&dir, &names), args.number, &template, &mut values))
         .transpose()?;
     let description = panel
         .description

@@ -187,9 +187,15 @@ mod scripted_owner_tests {
             .expect("agent");
             fs::write(
                 self.transcripts.join("agent-o1.meta.json"),
-                json!({ "description": "s1 own" }).to_string(),
+                json!({ "description": "s1 own", "parentAgentId": "sa" }).to_string(),
             )
             .expect("meta");
+            // The run's session agent, which started the owner (#9444).
+            fs::write(
+                self.transcripts.join("agent-sa.meta.json"),
+                json!({ "description": "session 1" }).to_string(),
+            )
+            .expect("session meta");
         }
 
         /// A fake Codex answering `<bin>/codex.answer` between the markers.

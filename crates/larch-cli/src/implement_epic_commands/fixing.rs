@@ -8,16 +8,18 @@ use super::{
     binding::Pace,
     named_step, read_file,
     steps::settle_files,
-    watching::{agents_ended, find_transcripts, first_context_line},
+    watching::{find_transcripts, first_context_line, fixers_ended},
 };
 use larch_core::implement_epic::{
     answers, brief, caps,
     handback::fixer,
     settings::Settings,
+    table::one_line,
     timeline::{self, Tier},
     utc_now,
 };
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -28,16 +30,19 @@ const FIXERS_A_ROUND: u32 = 2;
 
 /// Protocol 2's checks before a fixer's brief for round `number`, and the
 /// file to write it to: `brief-fix-<n>.md`, then `brief-fix-<n>-2.md` for the
-/// one fixer that may replace a failed one.
+/// one fixer that may replace a failed one. A `template` naming
+/// `{{attempt}}` gets the brief's attempt, 1 or 2, in `values`: the fixer
+/// names it in its `clone failed` report (#9444).
 ///
 /// # Errors
 /// Refuses no `--number`, an owner whose newest context reading since its
 /// `own` line is not past the fixer limit, a missing or faulty decisions
 /// file, and a third fixer of the round.
 pub(super) fn fixer_brief(
-    dir: &Path,
-    names: &[String],
+    (dir, names): (&Path, &[String]),
     number: Option<u32>,
+    template: &str,
+    values: &mut BTreeMap<String, String>,
 ) -> Result<PathBuf, String> {
     let number = number.ok_or("a protocol-2 fixer's brief needs --number <round>")?;
     let log = fs::read_to_string(dir.join("log.md")).unwrap_or_default();
@@ -88,6 +93,9 @@ pub(super) fn fixer_brief(
             "round {number} has had {FIXERS_A_ROUND} fixers: no third fixer starts; correct a refused answers file yourself, from the fixer's hand-back and the branches' git log"
         ));
     }
+    if template.contains("{{attempt}}") {
+        values.insert("attempt".to_owned(), (taken + 1).to_string());
+    }
     Ok(dir.join(brief_name(number, taken + 1, &first)))
 }
 
@@ -136,12 +144,17 @@ pub fn await_file(args: &AwaitFileArgs) -> Verb {
 /// `await-file` on `pace`, calling `tick` after each sleep (a test moves the
 /// file onto its name there). Absent, the file fails the fixer once
 /// `--ended` says its call ended, or once the run's transcript shows as many
-/// ended agents described as the round's fixer as the round has fixer
-/// briefs, and none of them running (#9444).
+/// ended fixers of the run's own lineage described as the round's fixer as
+/// the round has fixer briefs, and none of them running (#9444). A `--ended`
+/// for an attempt already handled, an earlier one than the round's newest
+/// brief or one whose end is logged, is ignored, and the wait goes on. With
+/// the transcript unread, the wait ends `await: end unread: <why>`, logged
+/// once as a note, in place of `await: running`.
 ///
 /// # Errors
-/// Refuses a protocol-1 run and a file `fixer_file` refuses; names a file
-/// that could not be read or a log that could not be written.
+/// Refuses a protocol-1 run, a file `fixer_file` refuses and an attempt the
+/// round has no brief for; names a file that could not be read or a log
+/// that could not be written.
 pub(super) async fn await_file_paced(
     args: &AwaitFileArgs,
     pace: &Pace,
@@ -163,9 +176,6 @@ pub(super) async fn await_file_paced(
     )?
     .into_iter()
     .collect();
-    // With no transcript to read, only `--ended` says the fixer ended.
-    let session = find_transcripts(&run, args.transcripts.as_deref(), "").ok();
-    let fixer = brief::description(&args.step, brief::Role::Fixer, round);
     // Each fixer brief of the round is a fixer to see ended, so a successor
     // not listed yet beside its ended predecessor is not read as ended.
     let first = format!("brief-fix-{round}.md");
@@ -173,15 +183,51 @@ pub(super) async fn await_file_paced(
         .filter(|k| dir.join(brief_name(round, *k, &first)).exists())
         .count()
         .max(1);
+    let newest = u32::try_from(briefs).unwrap_or(FIXERS_A_ROUND);
+    let logged = |phase: &str, text: &str| {
+        fs::read_to_string(dir.join("log.md"))
+            .unwrap_or_default()
+            .contains(&format!(" {phase}: {text}\n"))
+    };
+    let ended_text = format!("fix {round} attempt {newest}: ended with no file");
+    // A relayed end names its attempt: a report for one already handled
+    // ends no successor (#9444).
+    let mut told = args.ended;
+    if args.ended {
+        let attempt = args.attempt.unwrap_or(newest);
+        if attempt > newest {
+            return Err(format!(
+                "round {round} has no fixer attempt {attempt}: it has {newest} fixer brief(s)"
+            ));
+        }
+        if attempt < newest
+            || logged(
+                "handback",
+                &format!("fix {round} attempt {attempt}: ended with no file"),
+            )
+        {
+            lines.push(format!(
+                "await: fix {round} attempt {attempt}: handled already"
+            ));
+            told = false;
+        }
+    }
+    let session = find_transcripts(&run, args.transcripts.as_deref(), "");
+    let number = run.session().0;
+    let fixer = brief::description(&args.step, brief::Role::Fixer, round);
     let start = pace.now();
     loop {
         // Read before the file: a fixer moves its file onto its name before
         // it ends, so a fixer read as ended has left its file, if any.
-        let ended = args.ended
-            || session
-                .as_deref()
-                .and_then(|session| agents_ended(session, &fixer))
-                .is_some_and(|count| count >= briefs);
+        let seen = if told {
+            Ok(true)
+        } else {
+            session
+                .as_ref()
+                .map_err(String::clone)
+                .and_then(|session| fixers_ended(session, number, &args.step, &fixer))
+                .map(|count| count.is_some_and(|count| count >= briefs))
+        };
         match fs::read_to_string(&path) {
             Ok(text) => {
                 lines.extend(text.lines().map(str::to_owned));
@@ -191,14 +237,27 @@ pub(super) async fn await_file_paced(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("{}: {error}", path.display())),
         }
-        if ended {
-            let text = format!("fix {round}: ended with no file");
-            run.log(&args.step, &timeline::line(&utc_now(), "handback", &text))?;
-            lines.push(format!("await: {text}"));
+        if seen == Ok(true) {
+            if !logged("handback", &ended_text) {
+                run.log(
+                    &args.step,
+                    &timeline::line(&utc_now(), "handback", &ended_text),
+                )?;
+            }
+            lines.push(format!("await: {ended_text}"));
             return Ok(Outcome::with_code(lines, 1));
         }
         if pace.now() - start >= i64::try_from(settings.await_seconds).unwrap_or(150) {
-            lines.push("await: running".to_owned());
+            let Err(why) = seen else {
+                lines.push("await: running".to_owned());
+                return Ok(Outcome::ok(lines));
+            };
+            // The end unread is surfaced, never read as a fixer running.
+            let text = format!("fix {round}: end unread: {}", one_line(&why));
+            if !logged("note", &text) {
+                run.log(&args.step, &timeline::line(&utc_now(), "note", &text))?;
+            }
+            lines.push(format!("await: end unread: {}", one_line(&why)));
             return Ok(Outcome::ok(lines));
         }
         pace.sleep(settings.await_poll).await;
