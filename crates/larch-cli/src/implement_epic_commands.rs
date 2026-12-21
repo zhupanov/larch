@@ -262,7 +262,9 @@ pub enum ImplementEpicCommand {
     /// a wait without `--ended` fails the same once the run's transcript
     /// shows the round's fixers of the run's own lineage ended, and ends
     /// `await: end unread: <why>` in place of `await: running` when it
-    /// cannot read that (#9444).
+    /// cannot read that (#9444), a fixer with no `"finished": true` whose
+    /// files are unchanged for 900 seconds or whose `finished` is not a
+    /// boolean included (#9446).
     #[command(name = "await-file")]
     AwaitFile(AwaitFileArgs),
     /// Protocol 2: check a fixer's hand-back file `fixer-<n>.md` and its

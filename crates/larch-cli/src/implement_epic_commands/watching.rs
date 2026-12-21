@@ -265,7 +265,65 @@ struct AgentMeta {
     id: String,
     description: String,
     parent: Option<String>,
-    finished: bool,
+    finished: Finished,
+}
+
+/// What an agent's `.meta.json` says of its call's end. Claude Code writes
+/// no documented field for it: it adds `"finished": true` once the call has
+/// ended and omits the key while it runs, so a key renamed or dropped looks
+/// like a call still running (#9446).
+#[derive(PartialEq, Eq)]
+enum Finished {
+    /// `"finished": true`.
+    Ended,
+    /// No `finished` key, or `false`.
+    Unmarked,
+    /// A `finished` value that is not a boolean, as written.
+    Invalid(String),
+}
+
+impl Finished {
+    fn of(meta: &Value) -> Self {
+        match meta.get("finished") {
+            Some(Value::Bool(true)) => Self::Ended,
+            None | Some(Value::Bool(false)) => Self::Unmarked,
+            Some(other) => Self::Invalid(other.to_string()),
+        }
+    }
+}
+
+/// How long an agent with no `"finished": true` may leave its `.meta.json`
+/// and transcript unchanged before its end is reported unread rather than
+/// read as running: a running agent writes its transcript at every request,
+/// and an owner's or fixer's longest foreground call is 170 seconds (#9446).
+const QUIET_SECONDS: i64 = 900;
+
+/// Why the end of a fixer with no `"finished": true` is unread: a
+/// `finished` value of another type, or the agent's files unchanged for
+/// `QUIET_SECONDS` or more as of `now` (seconds since the epoch), which a
+/// running agent never leaves them. `None` reads it as running (#9446).
+fn unmarked_end(dir: &Path, meta: &AgentMeta, now: i64) -> Option<String> {
+    let subagents = dir.join("subagents");
+    let changed = [".meta.json", ".jsonl"]
+        .iter()
+        .filter_map(|suffix| mtime(&subagents.join(format!("{}{suffix}", meta.stem))))
+        .max();
+    match &meta.finished {
+        Finished::Ended => None,
+        Finished::Invalid(value) => Some(format!(
+            "{}'s .meta.json has `\"finished\": {value}`, not true or false: Claude Code may have changed the key",
+            meta.stem
+        )),
+        Finished::Unmarked => changed
+            .map(|changed| now - changed)
+            .filter(|quiet| *quiet >= QUIET_SECONDS)
+            .map(|quiet| {
+                format!(
+                    "{}'s .meta.json has no `\"finished\": true`, yet its files are unchanged for {quiet} s: Claude Code may have renamed or dropped the key, or the agent stopped without it",
+                    meta.stem
+                )
+            }),
+    }
 }
 
 /// An agent whose `.meta.json` cannot be read or parsed.
@@ -321,7 +379,7 @@ fn agent_metas(dir: &Path) -> Result<(Vec<AgentMeta>, Vec<UnreadMeta>), String> 
             id: agent_id(stem).to_owned(),
             description: text("description").unwrap_or_default(),
             parent: text("parentAgentId").map(|parent| agent_id(&parent).to_owned()),
-            finished: meta.get("finished").and_then(Value::as_bool) == Some(true),
+            finished: Finished::of(&meta),
         });
     }
     Ok((metas, unread))
@@ -408,7 +466,12 @@ fn newest_described<'a>(
 /// starter is the newest agent described `session <session>`, so an earlier
 /// session's or another run's fixer of the same description in the same
 /// transcript decides nothing. An agent whose `.meta.json` cannot be read
-/// decides nothing either when the readable ones settle the answer.
+/// decides nothing either when the readable ones settle the answer. Since
+/// Claude Code documents no end field, a fixer of the lineage whose
+/// `finished` value is not a boolean, or which shows no `"finished": true`
+/// with its files unchanged for `QUIET_SECONDS`, has its end unread, so a
+/// key renamed or dropped is named rather than read as a fixer running
+/// (#9446).
 ///
 /// # Errors
 /// Names a `subagents/` directory that cannot be read, a transcript with no
@@ -416,8 +479,9 @@ fn newest_described<'a>(
 /// owner of `step` under it, and an unread `.meta.json` that may be an agent
 /// of the lineage: the starter of an owner of `step` that may be a newer
 /// session agent, the starter of a running fixer described `description`,
-/// or a missing fixer while fewer than `briefs` have ended. The fixer's end
-/// is then unread.
+/// or a missing fixer while fewer than `briefs` have ended, and a fixer of
+/// the lineage with its end unmarked as above. The fixer's end is then
+/// unread.
 pub fn fixers_ended(
     dir: &Path,
     session: u32,
@@ -485,12 +549,23 @@ pub fn fixers_ended(
                 .is_some_and(|parent| owners.contains(parent))
         })
         .collect();
-    if fixers.iter().any(|meta| !meta.finished) {
+    let now = jiff::Timestamp::now().as_second();
+    // One fixer read as running keeps the round waiting; with none, an end
+    // left unmarked is named.
+    let unmarked: Vec<Option<String>> = fixers
+        .iter()
+        .filter(|meta| meta.finished != Finished::Ended)
+        .map(|meta| unmarked_end(dir, meta, now))
+        .collect();
+    if unmarked.iter().any(Option::is_none) {
         return Ok(false);
+    }
+    if let Some(Some(why)) = unmarked.into_iter().next() {
+        return Err(why);
     }
     // A running fixer whose starter is unread may be one of the lineage's.
     if let Some((fixer, starter)) = described()
-        .filter(|meta| !meta.finished)
+        .filter(|meta| meta.finished != Finished::Ended)
         .find_map(|meta| unread_of(meta.parent.as_deref()).map(|starter| (meta, starter)))
     {
         return Err(format!(
