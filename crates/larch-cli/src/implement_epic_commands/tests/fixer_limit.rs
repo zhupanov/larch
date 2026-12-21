@@ -517,6 +517,33 @@ mod fixer_limit_tests {
             last.starts_with("await: end unread: ") && last.contains("agent-s1's start is unread"),
             "{last}"
         );
+        // A transcript whose entries hold no `timestamp` key names the key.
+        fs::write(
+            &own,
+            format!("{}\n", json!({ "time": "2026-01-01T00:00:00Z" })),
+        )
+        .expect("renamed key");
+        let renamed = await_with(&world, &args, || {});
+        let last = renamed.lines.last().expect("a line");
+        assert!(
+            last.contains(
+                "agent-s1's start is unknown: its transcript has no entry with a `timestamp` key, which Claude Code may have renamed or dropped"
+            ),
+            "{last}"
+        );
+        // A transcript that opens but fails to read before its first timed
+        // entry, here on invalid UTF-8, is unread, never a missing key.
+        let mut broken = b"\xff\xfe\n".to_vec();
+        broken.extend_from_slice(kept.as_bytes());
+        fs::write(&own, broken).expect("unreadable bytes");
+        let garbled = await_with(&world, &args, || {});
+        let last = garbled.lines.last().expect("a line");
+        assert!(
+            last.starts_with("await: end unread: ")
+                && last.contains("agent-s1's start is unread")
+                && !last.contains("`timestamp` key"),
+            "{last}"
+        );
         fs::write(&own, &kept).expect("own session back");
         session_agent(&subagents, "s0", "2026-01-01T00:00:00Z", "tu-o9");
         let tied = await_with(&world, &args, || {});
@@ -768,6 +795,122 @@ mod fixer_limit_tests {
     #[test]
     fn an_unread_end_is_surfaced_on_gitlab() {
         an_unread_end(ForgeKind::GitLab);
+    }
+
+    /// Set the time of the fixer `id`'s files under `session` to `ago`
+    /// seconds back.
+    fn quiet_for(session: &Path, id: &str, ago: u64) {
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(ago);
+        for suffix in [".meta.json", ".jsonl"] {
+            let path = session.join(format!("subagents/agent-{id}{suffix}"));
+            if !path.exists() {
+                fs::write(&path, "").expect("fixer transcript");
+            }
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(then))
+                .expect("set time");
+        }
+    }
+
+    // #9446: Claude Code documents no end field. A fixer's `.meta.json`
+    // with no `finished` key reads as running only while its files change;
+    // left unchanged past the quiet time, or with a `finished` value that is
+    // not a boolean, its end is unread and the key named, never a wait
+    // running for ever.
+    fn an_unmarked_end(kind: ForgeKind) {
+        let world = world(kind, 2);
+        put(&world, "brief-fix-3.md", "brief");
+        let args = await_args(&world, &dir(&world).join("fixer-3.md"), false);
+        let session = args.transcripts.clone().expect("transcripts");
+        fixer_agent(&session, "f1", "s4 fix 3", false);
+        let meta =
+            fs::read_to_string(session.join("subagents/agent-f1.meta.json")).expect("fixer meta");
+        assert!(!meta.contains("finished"), "{meta}");
+        let running = await_with(&world, &args, || {});
+        assert_eq!(
+            running.lines.last().map(String::as_str),
+            Some("await: running")
+        );
+
+        // Quiet just under the limit, it is still running.
+        quiet_for(&session, "f1", 800);
+        let running = await_with(&world, &args, || {});
+        assert_eq!(
+            running.lines.last().map(String::as_str),
+            Some("await: running")
+        );
+
+        quiet_for(&session, "f1", 3600);
+        let quiet = await_with(&world, &args, || {});
+        assert_eq!(quiet.code, 0);
+        let last = quiet.lines.last().expect("a line");
+        assert_eq!(
+            last,
+            "await: end unread: agent-f1's .meta.json has no `\"finished\": true`, yet its files are unchanged for 900 s or more: Claude Code may have renamed or dropped the key, or the agent stopped without it"
+        );
+        assert!(
+            !log(&world).contains("ended with no file"),
+            "{}",
+            log(&world)
+        );
+        // Quiet longer at a later wait, the same note is not logged again.
+        quiet_for(&session, "f1", 7200);
+        let again = await_with(&world, &args, || {});
+        assert_eq!(again.code, 0);
+        assert_eq!(again.lines.last(), Some(last));
+        assert_eq!(
+            log(&world)
+                .matches(" note: fix 3: end unread: agent-f1's .meta.json has no ")
+                .count(),
+            1
+        );
+
+        // A successor whose files change keeps the round running.
+        put(&world, "brief-fix-3-2.md", "brief");
+        fixer_agent(&session, "f2", "s4 fix 3", false);
+        let running = await_with(&world, &args, || {});
+        assert_eq!(
+            running.lines.last().map(String::as_str),
+            Some("await: running")
+        );
+
+        // A `finished` value of another type is named at once.
+        fixer_agent(&session, "f2", "s4 fix 3", true);
+        let mut changed = json!({ "description": "s4 fix 3", "parentAgentId": "o1" });
+        changed["finished"] = json!("yes");
+        fs::write(
+            session.join("subagents/agent-f1.meta.json"),
+            changed.to_string(),
+        )
+        .expect("changed meta");
+        let invalid = await_with(&world, &args, || {});
+        assert_eq!(
+            invalid.lines.last().map(String::as_str),
+            Some(
+                "await: end unread: agent-f1's .meta.json has `\"finished\": \"yes\"`, not true or false: Claude Code may have changed the key"
+            )
+        );
+
+        // Marked ended, the round's fixers have ended.
+        fixer_agent(&session, "f1", "s4 fix 3", true);
+        let ended = await_with(&world, &args, || {});
+        assert_eq!(ended.code, 1);
+        assert_eq!(
+            ended.lines.last().map(String::as_str),
+            Some("await: fix 3 attempt 2: ended with no file")
+        );
+    }
+
+    #[test]
+    fn an_unmarked_end_is_named_on_github() {
+        an_unmarked_end(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn an_unmarked_end_is_named_on_gitlab() {
+        an_unmarked_end(ForgeKind::GitLab);
     }
 
     fn check(world: &World) -> Outcome {
