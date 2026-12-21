@@ -195,10 +195,12 @@ mod fixer_limit_tests {
         the_decisions_file(ForgeKind::GitLab);
     }
 
-    /// A transcripts directory with one owner of `s4` at 160,000 tokens.
+    /// A transcripts directory with the run's session agent `s1` and the one
+    /// owner of `s4` it started, `o1`, at 160,000 tokens.
     fn transcripts(world: &World) -> PathBuf {
         let subagents = world.scratch().join("t/subagents");
         fs::create_dir_all(&subagents).expect("subagents");
+        session_agent(&subagents, "s1", "2026-01-01T00:00:00Z", "tu-o1");
         let request = json!({
             "type": "assistant",
             "timestamp": "2026-01-02T00:00:00Z",
@@ -212,10 +214,36 @@ mod fixer_limit_tests {
         fs::write(subagents.join("agent-o1.jsonl"), format!("{request}\n")).expect("agent");
         fs::write(
             subagents.join("agent-o1.meta.json"),
-            json!({ "description": "s4 own" }).to_string(),
+            json!({ "description": "s4 own", "toolUseId": "tu-o1", "parentAgentId": "s1" })
+                .to_string(),
         )
         .expect("meta");
         world.scratch().join("t")
+    }
+
+    /// A session agent `id` described `session 1` under `subagents`, first
+    /// seen at `time`, that started the agent of tool use `started`.
+    fn session_agent(subagents: &Path, id: &str, time: &str, started: &str) {
+        let request = json!({
+            "type": "assistant",
+            "timestamp": time,
+            "message": {
+                "id": format!("m-{id}"),
+                "model": "claude-opus-5-5",
+                "content": [{"type": "tool_use", "name": "Agent", "id": started}],
+                "usage": {"input_tokens": 1000, "output_tokens": 10},
+            },
+        });
+        fs::write(
+            subagents.join(format!("agent-{id}.jsonl")),
+            format!("{request}\n"),
+        )
+        .expect("session agent");
+        fs::write(
+            subagents.join(format!("agent-{id}.meta.json")),
+            json!({ "description": "session 1" }).to_string(),
+        )
+        .expect("session meta");
     }
 
     fn await_args(world: &World, file: &Path, ended: bool) -> AwaitFileArgs {
@@ -224,6 +252,7 @@ mod fixer_limit_tests {
             step: "s4".to_owned(),
             file: file.to_path_buf(),
             ended,
+            attempt: None,
             transcripts: Some(transcripts(world)),
         }
     }
@@ -316,10 +345,10 @@ mod fixer_limit_tests {
         assert_eq!(failed.code, 1);
         assert_eq!(
             failed.lines.last().map(String::as_str),
-            Some("await: fix 4: ended with no file")
+            Some("await: fix 4 attempt 1: ended with no file")
         );
         assert!(
-            log(&world).contains(" handback: fix 4: ended with no file\n"),
+            log(&world).contains(" handback: fix 4 attempt 1: ended with no file\n"),
             "{}",
             log(&world)
         );
@@ -351,6 +380,394 @@ mod fixer_limit_tests {
     #[test]
     fn the_owner_waits_for_the_fixers_file_on_gitlab() {
         waiting_for_the_file(ForgeKind::GitLab);
+    }
+
+    /// A fixer agent `id` described `description` in the transcripts
+    /// `dir`, started by the owner `o1`, its call ended when `finished`.
+    fn fixer_agent(dir: &Path, id: &str, description: &str, finished: bool) {
+        agent_under(dir, id, description, "o1", finished);
+    }
+
+    /// An agent `id` described `description` that `parent` started, its
+    /// call ended when `finished`.
+    fn agent_under(dir: &Path, id: &str, description: &str, parent: &str, finished: bool) {
+        let mut meta = json!({ "description": description, "parentAgentId": parent });
+        if finished {
+            meta["finished"] = json!(true);
+        }
+        fs::write(
+            dir.join(format!("subagents/agent-{id}.meta.json")),
+            meta.to_string(),
+        )
+        .expect("fixer meta");
+    }
+
+    // #9444: a fixer that ends with no file for any reason, here a crash
+    // mid-fix rather than a failed clone, fails the wait with no `--ended`.
+    fn a_fixer_ending_with_no_file(kind: ForgeKind) {
+        let world = world(kind, 2);
+        let args = await_args(&world, &dir(&world).join("fixer-3.md"), false);
+        let session = args.transcripts.clone().expect("transcripts");
+        put(&world, "brief-fix-3.md", "brief");
+        fixer_agent(&session, "f1", "s4 fix 3", false);
+        // Another round's ended fixer is not this one.
+        fixer_agent(&session, "f0", "s4 fix 2", true);
+        let running = await_with(&world, &args, || {});
+        assert_eq!(running.code, 0);
+        assert_eq!(
+            running.lines.last().map(String::as_str),
+            Some("await: running")
+        );
+
+        // The fixer's call ends mid-wait, with no file written.
+        let mut ticks = 0;
+        let ended = await_with(&world, &args, || {
+            ticks += 1;
+            if ticks == 2 {
+                fixer_agent(&session, "f1", "s4 fix 3", true);
+            }
+        });
+        assert_eq!(ended.code, 1);
+        assert_eq!(
+            ended.lines,
+            vec!["await: fix 3 attempt 1: ended with no file"]
+        );
+        assert!(
+            log(&world).contains(" handback: fix 3 attempt 1: ended with no file\n"),
+            "{}",
+            log(&world)
+        );
+
+        // The successor's brief is written: its agent, not listed yet, then
+        // running, is waited for beside its ended predecessor.
+        put(&world, "brief-fix-3-2.md", "brief");
+        let waited = await_with(&world, &args, || {});
+        assert_eq!(waited.lines, vec!["await: running"]);
+        fixer_agent(&session, "f2", "s4 fix 3", false);
+        let waited = await_with(&world, &args, || {});
+        assert_eq!(waited.lines, vec!["await: running"]);
+
+        // An ended fixer that left its file has its file printed.
+        let text = fixer_file(&world, "3", &format!("{HEAD},{OTHER}"));
+        put(&world, "fixer-3.md", &text);
+        fixer_agent(&session, "f2", "s4 fix 3", true);
+        let printed = await_with(&world, &args, || {});
+        assert_eq!(printed.code, 0);
+        assert_eq!(
+            printed.lines.last().map(String::as_str),
+            Some("await: exit 0")
+        );
+
+        // Round 1's fixer is described with no number.
+        let first = await_args(&world, &dir(&world).join("fixer-1.md"), false);
+        fixer_agent(&session, "g1", "s4 fix", true);
+        let failed = await_with(&world, &first, || {});
+        assert_eq!(failed.code, 1);
+        assert_eq!(
+            failed.lines.last().map(String::as_str),
+            Some("await: fix 1 attempt 1: ended with no file")
+        );
+    }
+
+    #[test]
+    fn a_fixer_ending_with_no_file_fails_the_wait_on_github() {
+        a_fixer_ending_with_no_file(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_fixer_ending_with_no_file_fails_the_wait_on_gitlab() {
+        a_fixer_ending_with_no_file(ForgeKind::GitLab);
+    }
+
+    // #9444: another session's or run's fixers of the same description in
+    // the same transcript, ended or not, decide nothing about this wait.
+    fn another_lineage(kind: ForgeKind) {
+        let world = world(kind, 2);
+        let args = await_args(&world, &dir(&world).join("fixer-3.md"), false);
+        let session = args.transcripts.clone().expect("transcripts");
+        let subagents = session.join("subagents");
+        // An earlier session 1 (another run's, or this run's before) with
+        // its own owner of `s4` and a fixer of each kind.
+        session_agent(&subagents, "s0", "2025-06-01T00:00:00Z", "tu-o9");
+        agent_under(&session, "o9", "s4 own", "s0", true);
+        agent_under(&session, "x1", "s4 fix 3", "o9", true);
+        put(&world, "brief-fix-3.md", "brief");
+        let first = await_with(&world, &args, || {});
+        assert_eq!(
+            first.lines,
+            vec!["context fixer 160000 1 s4 own", "await: running"],
+            "an earlier session's ended fixer is not this one"
+        );
+        assert!(
+            !log(&world).contains("ended with no file"),
+            "{}",
+            log(&world)
+        );
+
+        // With the run's own session start unread, or tied with the
+        // earlier one, the lineage is uncertain: the end is unread, and the
+        // earlier session's ended fixer ends nothing.
+        let own = subagents.join("agent-s1.jsonl");
+        let kept = fs::read_to_string(&own).expect("own session");
+        fs::remove_file(&own).expect("unread start");
+        let unread = await_with(&world, &args, || {});
+        assert_eq!(unread.code, 0);
+        let last = unread.lines.last().expect("a line");
+        assert!(
+            last.starts_with("await: end unread: ") && last.contains("agent-s1's start is unread"),
+            "{last}"
+        );
+        fs::write(&own, &kept).expect("own session back");
+        session_agent(&subagents, "s0", "2026-01-01T00:00:00Z", "tu-o9");
+        let tied = await_with(&world, &args, || {});
+        let last = tied.lines.last().expect("a line");
+        assert!(
+            last.starts_with("await: end unread: ")
+                && last.contains("started at 2026-01-01T00:00:00Z"),
+            "{last}"
+        );
+        session_agent(&subagents, "s0", "2025-06-01T00:00:00Z", "tu-o9");
+        // An empty start is invalid, never ordered before the earlier one.
+        session_agent(&subagents, "s1", "", "tu-o1");
+        let invalid = await_with(&world, &args, || {});
+        let last = invalid.lines.last().expect("a line");
+        assert!(
+            last.starts_with("await: end unread: ")
+                && last.contains("agent-s1's start `` is invalid"),
+            "{last}"
+        );
+        session_agent(&subagents, "s1", "2026-01-01T00:00:00Z", "tu-o1");
+        assert!(
+            !log(&world).contains("ended with no file"),
+            "{}",
+            log(&world)
+        );
+
+        // An unfinished one of the other lineage keeps nothing waiting.
+        agent_under(&session, "x2", "s4 fix 3", "o9", false);
+        // Nor does a fixer of an owner that another session agent started.
+        agent_under(&session, "x3", "s4 fix 3", "s9", false);
+        fixer_agent(&session, "f1", "s4 fix 3", true);
+        let ended = await_with(&world, &args, || {});
+        assert_eq!(ended.code, 1);
+        assert_eq!(
+            ended.lines,
+            vec!["await: fix 3 attempt 1: ended with no file"]
+        );
+    }
+
+    #[test]
+    fn another_lineages_fixers_decide_nothing_on_github() {
+        another_lineage(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn another_lineages_fixers_decide_nothing_on_gitlab() {
+        another_lineage(ForgeKind::GitLab);
+    }
+
+    fn relayed(world: &World, attempt: u32) -> AwaitFileArgs {
+        let mut args = await_args(world, &dir(world).join("fixer-3.md"), true);
+        args.attempt = Some(attempt);
+        args
+    }
+
+    // #9444: a delayed relay of a handled attempt ends no successor.
+    fn a_late_relay(kind: ForgeKind) {
+        let world = world(kind, 2);
+        let args = await_args(&world, &dir(&world).join("fixer-3.md"), false);
+        let session = args.transcripts.clone().expect("transcripts");
+        put(&world, "brief-fix-3.md", "brief");
+        fixer_agent(&session, "f1", "s4 fix 3", true);
+        let ended = await_with(&world, &args, || {});
+        assert_eq!(
+            ended.lines.last().map(String::as_str),
+            Some("await: fix 3 attempt 1: ended with no file")
+        );
+        // The relay arrives before the successor's brief: handled already,
+        // and the end is not logged twice.
+        let again = await_with(&world, &relayed(&world, 1), || {});
+        assert_eq!(
+            again.lines,
+            vec![
+                "await: fix 3 attempt 1: handled already",
+                "await: fix 3 attempt 1: ended with no file",
+            ]
+        );
+        assert_eq!(log(&world).matches("ended with no file").count(), 1);
+
+        // The successor runs; the first attempt's relay arrives late.
+        put(&world, "brief-fix-3-2.md", "brief");
+        fixer_agent(&session, "f2", "s4 fix 3", false);
+        let late = await_with(&world, &relayed(&world, 1), || {});
+        assert_eq!(late.code, 0);
+        assert_eq!(
+            late.lines,
+            vec!["await: fix 3 attempt 1: handled already", "await: running"]
+        );
+        assert!(!log(&world).contains("attempt 2"), "{}", log(&world));
+
+        // The successor's own relay fails it, once.
+        let failed = await_with(&world, &relayed(&world, 2), || {
+            panic!("--ended looks once");
+        });
+        assert_eq!(failed.code, 1);
+        assert_eq!(
+            failed.lines,
+            vec!["await: fix 3 attempt 2: ended with no file"]
+        );
+        assert!(
+            log(&world).contains(" handback: fix 3 attempt 2: ended with no file\n"),
+            "{}",
+            log(&world)
+        );
+
+        // An attempt the round has no brief for is refused.
+        let mut none = await_args(&world, &dir(&world).join("fixer-5.md"), true);
+        none.attempt = Some(2);
+        assert!(
+            block_on(await_file_paced(
+                &none,
+                &world.pace,
+                &Settings::default(),
+                || {}
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_late_relay_ends_no_successor_on_github() {
+        a_late_relay(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_late_relay_ends_no_successor_on_gitlab() {
+        a_late_relay(ForgeKind::GitLab);
+    }
+
+    // #9444: a transcript the wait cannot read is surfaced, never read as a
+    // fixer running.
+    fn an_unread_end(kind: ForgeKind) {
+        let world = world(kind, 2);
+        put(&world, "brief-fix-3.md", "brief");
+        let mut args = await_args(&world, &dir(&world).join("fixer-3.md"), false);
+        let missing = world.scratch().join("gone");
+        args.transcripts = Some(missing.clone());
+        let unread = await_with(&world, &args, || {});
+        assert_eq!(unread.code, 0);
+        let last = unread.lines.last().expect("a line");
+        assert!(
+            last.starts_with(&format!(
+                "await: end unread: {}: ",
+                missing.join("subagents").display()
+            )),
+            "{last}"
+        );
+        assert!(!unread.lines.contains(&"await: running".to_owned()));
+        let again = await_with(&world, &args, || {});
+        assert_eq!(again.lines.last(), Some(last));
+        assert_eq!(log(&world).matches(" note: fix 3: end unread: ").count(), 1);
+
+        // A transcript with no session agent of the run: unread too.
+        let bare = world.scratch().join("bare");
+        fs::create_dir_all(bare.join("subagents")).expect("bare");
+        agent_under(&bare, "f1", "s4 fix 3", "o1", true);
+        args.transcripts = Some(bare);
+        let bare = await_with(&world, &args, || {});
+        let last = bare.lines.last().expect("a line");
+        assert!(
+            last.contains("holds no agent described `session 1`"),
+            "{last}"
+        );
+
+        // A valid session and owner with a fixer metadata file that cannot
+        // be parsed: unread, never a fixer missing and a wait running.
+        let session = transcripts(&world);
+        let broken = session.join("subagents/agent-f1.meta.json");
+        fs::write(&broken, "{\"description\": \"s4 fix 3\"").expect("broken meta");
+        args.transcripts = Some(session);
+        let malformed = await_with(&world, &args, || {});
+        assert_eq!(malformed.code, 0);
+        let last = malformed.lines.last().expect("a line");
+        assert!(
+            last.starts_with(&format!("await: end unread: {}: ", broken.display())),
+            "{last}"
+        );
+        assert!(!malformed.lines.contains(&"await: running".to_owned()));
+
+        // A relayed report still ends the wait.
+        args.ended = true;
+        let ended = await_with(&world, &args, || {});
+        assert_eq!(ended.code, 1);
+
+        // A finished fixer of the lineage beside an unrelated agent's
+        // metadata that cannot be parsed: the fixer has ended.
+        args.ended = false;
+        let session = args.transcripts.clone().expect("transcripts");
+        fixer_agent(&session, "f1", "s4 fix 3", true);
+        let unrelated = session.join("subagents/agent-u1.meta.json");
+        fs::write(&unrelated, "{\"description\"").expect("unrelated meta");
+        let ended = await_with(&world, &args, || {});
+        assert_eq!(ended.code, 1);
+        assert_eq!(
+            ended.lines.last().map(String::as_str),
+            Some("await: fix 3 attempt 1: ended with no file")
+        );
+
+        // The unread agent started an owner of `s4` after the run's session
+        // agent, or at an unread time: it may be a newer session agent.
+        agent_under(&session, "o2", "s4 own", "u1", false);
+        let uncertain = await_with(&world, &args, || {});
+        assert_eq!(uncertain.code, 0);
+        let last = uncertain.lines.last().expect("a line");
+        assert!(
+            last.starts_with("await: end unread: agent-u1 started owner agent-o2 of step s4: ")
+                && last.contains(&unrelated.display().to_string()),
+            "{last}"
+        );
+        let started = |time: &str| {
+            fs::write(
+                session.join("subagents/agent-u1.jsonl"),
+                format!("{}\n", json!({ "timestamp": time })),
+            )
+            .expect("unread agent's transcript");
+        };
+        started("2026-06-01T00:00:00Z");
+        let newer = await_with(&world, &args, || {});
+        assert!(
+            newer
+                .lines
+                .last()
+                .is_some_and(|last| last.starts_with("await: end unread: agent-u1")),
+            "{:?}",
+            newer.lines
+        );
+        // Started before it, it is an earlier session's agent.
+        started("2025-01-01T00:00:00Z");
+        let older = await_with(&world, &args, || {});
+        assert_eq!(older.code, 1);
+
+        // A running fixer the unread agent started may be the lineage's.
+        agent_under(&session, "o2", "s4 own", "s1", true);
+        agent_under(&session, "f9", "s4 fix 3", "u1", false);
+        let running = await_with(&world, &args, || {});
+        assert_eq!(running.code, 0);
+        let last = running.lines.last().expect("a line");
+        assert!(
+            last.starts_with("await: end unread: agent-u1 started running fixer agent-f9: "),
+            "{last}"
+        );
+    }
+
+    #[test]
+    fn an_unread_end_is_surfaced_on_github() {
+        an_unread_end(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn an_unread_end_is_surfaced_on_gitlab() {
+        an_unread_end(ForgeKind::GitLab);
     }
 
     fn check(world: &World) -> Outcome {
@@ -518,6 +935,7 @@ mod fixer_limit_tests {
                     step,
                     file: step_dir.join("fixer-2.md"),
                     ended: true,
+                    attempt: None,
                     transcripts: None,
                 },
                 &world.pace,

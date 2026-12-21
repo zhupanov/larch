@@ -11,8 +11,8 @@ use larch_core::implement_epic::{
     cost::{
         AgentFile, AgentRow, CARRIED_FILE, CARRIED_PARTIAL_FILE, Pricing, StepInputs, Trip,
         TripInputs, add_loop_line, agent_id, cli, kept_trip_line, measure, measure_tiered,
-        owner_reading, parse_carried, price_agents_in, prices::PriceTable, rejudge, session_root,
-        session_rows, step_tripwire, tripwire, unpriced_trip_line,
+        owner_reading, owner_step, parse_carried, price_agents_in, prices::PriceTable, rejudge,
+        session_root, session_rows, step_tripwire, tripwire, unpriced_trip_line,
     },
     is_token,
     settings::{Settings, context_tiers, dollars, parse_dollars},
@@ -23,9 +23,11 @@ use larch_core::implement_epic::{
 };
 use serde_json::Value;
 use std::{
+    collections::BTreeSet,
     env,
     ffi::OsString,
     fs,
+    io::{BufRead as _, BufReader},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -56,11 +58,16 @@ pub fn project_key(cwd: &Path) -> String {
         .collect()
 }
 
-fn description_of(meta: &Path) -> (String, Option<String>) {
-    let value: Value = fs::read_to_string(meta)
+/// An agent's `.meta.json`, `Null` when it cannot be read.
+fn meta_of(meta: &Path) -> Value {
+    fs::read_to_string(meta)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or(Value::Null);
+        .unwrap_or(Value::Null)
+}
+
+fn description_of(meta: &Path) -> (String, Option<String>) {
+    let value = meta_of(meta);
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
     (text("description").unwrap_or_default(), text("toolUseId"))
 }
@@ -236,10 +243,8 @@ pub fn find_transcripts(
     find_newest(description)
 }
 
-/// The descriptions of every agent under a session directory, read from
-/// their `.meta.json` files alone.
-#[must_use]
-pub fn agent_descriptions(dir: &Path) -> Vec<String> {
+/// The `.meta.json` files of every agent under a session directory.
+fn meta_files(dir: &Path) -> Vec<PathBuf> {
     fs::read_dir(dir.join("subagents")).map_or_default(|entries| {
         entries
             .flatten()
@@ -249,9 +254,269 @@ pub fn agent_descriptions(dir: &Path) -> Vec<String> {
                     .and_then(|name| name.to_str())
                     .is_some_and(|name| name.ends_with(".meta.json"))
             })
-            .map(|path| description_of(&path).0)
             .collect()
     })
+}
+
+/// One agent under a session directory, as its `.meta.json` gives it.
+struct AgentMeta {
+    /// The file stem, `agent-<id>`.
+    stem: String,
+    id: String,
+    description: String,
+    parent: Option<String>,
+    finished: bool,
+}
+
+/// An agent whose `.meta.json` cannot be read or parsed.
+struct UnreadMeta {
+    /// The file stem, `agent-<id>`.
+    stem: String,
+    id: String,
+    /// The file and why it is unread.
+    error: String,
+}
+
+/// Every agent's `.meta.json` under a session directory: those read, and
+/// those that cannot be read or parsed, kept so that one unrelated broken
+/// file leaves the rest readable (#9444).
+///
+/// # Errors
+/// Names a `subagents/` directory that cannot be read.
+fn agent_metas(dir: &Path) -> Result<(Vec<AgentMeta>, Vec<UnreadMeta>), String> {
+    let subagents = dir.join("subagents");
+    let entries =
+        fs::read_dir(&subagents).map_err(|error| format!("{}: {error}", subagents.display()))?;
+    let (mut metas, mut unread) = (Vec::new(), Vec::new());
+    for entry in entries {
+        let path = entry
+            .map_err(|error| format!("{}: {error}", subagents.display()))?
+            .path();
+        let Some(stem) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".meta.json"))
+        else {
+            continue;
+        };
+        let parsed = fs::read_to_string(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|text| {
+                serde_json::from_str::<Value>(&text).map_err(|error| error.to_string())
+            });
+        let meta = match parsed {
+            Ok(meta) => meta,
+            Err(error) => {
+                unread.push(UnreadMeta {
+                    stem: stem.to_owned(),
+                    id: agent_id(stem).to_owned(),
+                    error: format!("{}: {error}", path.display()),
+                });
+                continue;
+            }
+        };
+        let text = |key: &str| meta.get(key).and_then(Value::as_str).map(str::to_owned);
+        metas.push(AgentMeta {
+            stem: stem.to_owned(),
+            id: agent_id(stem).to_owned(),
+            description: text("description").unwrap_or_default(),
+            parent: text("parentAgentId").map(|parent| agent_id(&parent).to_owned()),
+            finished: meta.get("finished").and_then(Value::as_bool) == Some(true),
+        });
+    }
+    Ok((metas, unread))
+}
+
+/// The time of the first timed entry of the transcript `<stem>.jsonl` under
+/// a session directory's `subagents/`.
+///
+/// # Errors
+/// Says why the start is not known: `is unread` for a transcript that
+/// cannot be read or has no timed entry, and ``` `<time>` is invalid``` for a
+/// first time that is not an RFC 3339 timestamp, an empty one included
+/// (#9444).
+fn started_at(dir: &Path, stem: &str) -> Result<jiff::Timestamp, String> {
+    let unread = || "is unread".to_owned();
+    let file = fs::File::open(dir.join("subagents").join(format!("{stem}.jsonl")))
+        .map_err(|_| unread())?;
+    let time = BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|line| {
+            serde_json::from_str::<Value>(&line)
+                .ok()?
+                .get("timestamp")?
+                .as_str()
+                .map(str::to_owned)
+        })
+        .ok_or_else(unread)?;
+    time.parse::<jiff::Timestamp>()
+        .map_err(|_| format!("`{time}` is invalid"))
+}
+
+/// The newest agent described `wanted`: the only one, else the one whose
+/// transcript started last.
+///
+/// # Errors
+/// Names a directory with no such agent, and one with several whose order
+/// cannot be established, a start unread, invalid or tied: the lineage is
+/// then uncertain (#9444).
+fn newest_described<'a>(
+    dir: &Path,
+    metas: &'a [AgentMeta],
+    wanted: &str,
+) -> Result<&'a AgentMeta, String> {
+    let matching: Vec<&AgentMeta> = metas
+        .iter()
+        .filter(|meta| meta.description == wanted)
+        .collect();
+    match matching.as_slice() {
+        [] => Err(format!(
+            "{} holds no agent described `{wanted}`",
+            dir.display()
+        )),
+        [only] => Ok(only),
+        _ => {
+            let mut timed = Vec::new();
+            for meta in matching {
+                let started = started_at(dir, &meta.stem).map_err(|why| {
+                    format!(
+                        "{} holds several agents described `{wanted}` and {}'s start {why}",
+                        dir.display(),
+                        meta.stem
+                    )
+                })?;
+                timed.push((started, meta));
+            }
+            timed.sort_by_key(|(started, _)| std::cmp::Reverse(*started));
+            if timed[0].0 == timed[1].0 {
+                return Err(format!(
+                    "{} holds several agents described `{wanted}` started at {}",
+                    dir.display(),
+                    timed[0].0
+                ));
+            }
+            Ok(timed[0].1)
+        }
+    }
+}
+
+/// Whether the round's fixers described `description` have ended: at least
+/// `briefs` of them, one a fixer brief, each `"finished": true` in its
+/// `.meta.json`, and none running (#9444). Only the run's own lineage
+/// counts: the fixers an owner of `step` started, `<step> own[ <k>]`, whose
+/// starter is the newest agent described `session <session>`, so an earlier
+/// session's or another run's fixer of the same description in the same
+/// transcript decides nothing. An agent whose `.meta.json` cannot be read
+/// decides nothing either when the readable ones settle the answer.
+///
+/// # Errors
+/// Names a `subagents/` directory that cannot be read, a transcript with no
+/// such session agent, several whose order cannot be established, or no
+/// owner of `step` under it, and an unread `.meta.json` that may be an agent
+/// of the lineage: the starter of an owner of `step` that may be a newer
+/// session agent, the starter of a running fixer described `description`,
+/// or a missing fixer while fewer than `briefs` have ended. The fixer's end
+/// is then unread.
+pub fn fixers_ended(
+    dir: &Path,
+    session: u32,
+    step: &str,
+    description: &str,
+    briefs: usize,
+) -> Result<bool, String> {
+    let (metas, unread) = agent_metas(dir)?;
+    let unread_errors = || {
+        unread
+            .iter()
+            .map(|meta| meta.error.as_str())
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    // A reason the readable files leave the lineage unknown names the unread
+    // ones too: one of them may be the agent sought.
+    let uncertain = |why: String| {
+        if unread.is_empty() {
+            why
+        } else {
+            format!("{why}; {}", unread_errors())
+        }
+    };
+    let unread_of = |id: Option<&str>| id.and_then(|id| unread.iter().find(|meta| meta.id == id));
+    let wanted = format!("session {session}");
+    let root = newest_described(dir, &metas, &wanted).map_err(uncertain)?;
+    let step_owners = || {
+        metas
+            .iter()
+            .filter(|meta| owner_step(&meta.description) == Some(step))
+    };
+    // An owner of `step` whose starter is unread was started by a session
+    // agent that may be newer than `root`, unless it started before it.
+    for owner in step_owners() {
+        let Some(starter) = unread_of(owner.parent.as_deref()) else {
+            continue;
+        };
+        let older = match (started_at(dir, &starter.stem), started_at(dir, &root.stem)) {
+            (Ok(starter), Ok(root)) => starter < root,
+            _ => false,
+        };
+        if !older {
+            return Err(format!(
+                "{} started owner {} of step {step}: {}",
+                starter.stem, owner.stem, starter.error
+            ));
+        }
+    }
+    let owners: BTreeSet<&str> = step_owners()
+        .filter(|meta| meta.parent.as_deref() == Some(root.id.as_str()))
+        .map(|meta| meta.id.as_str())
+        .collect();
+    if owners.is_empty() {
+        return Err(uncertain(format!(
+            "{} holds no owner of step {step} that `{wanted}` started",
+            dir.display()
+        )));
+    }
+    let described = || metas.iter().filter(|meta| meta.description == description);
+    let fixers: Vec<&AgentMeta> = described()
+        .filter(|meta| {
+            meta.parent
+                .as_deref()
+                .is_some_and(|parent| owners.contains(parent))
+        })
+        .collect();
+    if fixers.iter().any(|meta| !meta.finished) {
+        return Ok(false);
+    }
+    // A running fixer whose starter is unread may be one of the lineage's.
+    if let Some((fixer, starter)) = described()
+        .filter(|meta| !meta.finished)
+        .find_map(|meta| unread_of(meta.parent.as_deref()).map(|starter| (meta, starter)))
+    {
+        return Err(format!(
+            "{} started running fixer {}: {}",
+            starter.stem, fixer.stem, starter.error
+        ));
+    }
+    if fixers.len() >= briefs {
+        return Ok(true);
+    }
+    // A fixer still missing may be an unread one.
+    if unread.is_empty() {
+        Ok(false)
+    } else {
+        Err(unread_errors())
+    }
+}
+
+/// The descriptions of every agent under a session directory, read from
+/// their `.meta.json` files alone.
+#[must_use]
+pub fn agent_descriptions(dir: &Path) -> Vec<String> {
+    meta_files(dir)
+        .iter()
+        .map(|path| description_of(path).0)
+        .collect()
 }
 
 /// Read every agent's files under a session directory, plus the main
