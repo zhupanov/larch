@@ -314,12 +314,12 @@ fn unmarked_end(dir: &Path, meta: &AgentMeta, now: i64) -> Option<String> {
             "{}'s .meta.json has `\"finished\": {value}`, not true or false: Claude Code may have changed the key",
             meta.stem
         )),
+        // The text is the same at every wait, so its note is logged once.
         Finished::Unmarked => changed
-            .map(|changed| now - changed)
-            .filter(|quiet| *quiet >= QUIET_SECONDS)
-            .map(|quiet| {
+            .filter(|changed| now - changed >= QUIET_SECONDS)
+            .map(|_| {
                 format!(
-                    "{}'s .meta.json has no `\"finished\": true`, yet its files are unchanged for {quiet} s: Claude Code may have renamed or dropped the key, or the agent stopped without it",
+                    "{}'s .meta.json has no `\"finished\": true`, yet its files are unchanged for {QUIET_SECONDS} s or more: Claude Code may have renamed or dropped the key, or the agent stopped without it",
                     meta.stem
                 )
             }),
@@ -390,13 +390,13 @@ fn agent_metas(dir: &Path) -> Result<(Vec<AgentMeta>, Vec<UnreadMeta>), String> 
 ///
 /// # Errors
 /// Says why the start is not known: `is unread` for a transcript that
-/// cannot be read or has no timed entry, and ``` `<time>` is invalid``` for a
-/// first time that is not an RFC 3339 timestamp, an empty one included
-/// (#9444).
+/// cannot be read, one naming the `timestamp` key for a transcript with no
+/// entry holding it, which Claude Code documents no more than its other
+/// keys (#9446), and ``` `<time>` is invalid``` for a first time that is not
+/// an RFC 3339 timestamp, an empty one included (#9444).
 fn started_at(dir: &Path, stem: &str) -> Result<jiff::Timestamp, String> {
-    let unread = || "is unread".to_owned();
     let file = fs::File::open(dir.join("subagents").join(format!("{stem}.jsonl")))
-        .map_err(|_| unread())?;
+        .map_err(|_| "is unread".to_owned())?;
     let time = BufReader::new(file)
         .lines()
         .map_while(Result::ok)
@@ -407,7 +407,9 @@ fn started_at(dir: &Path, stem: &str) -> Result<jiff::Timestamp, String> {
                 .as_str()
                 .map(str::to_owned)
         })
-        .ok_or_else(unread)?;
+        .ok_or_else(|| {
+            "is unknown: its transcript has no entry with a `timestamp` key, which Claude Code may have renamed or dropped".to_owned()
+        })?;
     time.parse::<jiff::Timestamp>()
         .map_err(|_| format!("`{time}` is invalid"))
 }

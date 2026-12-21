@@ -517,6 +517,20 @@ mod fixer_limit_tests {
             last.starts_with("await: end unread: ") && last.contains("agent-s1's start is unread"),
             "{last}"
         );
+        // A transcript whose entries hold no `timestamp` key names the key.
+        fs::write(
+            &own,
+            format!("{}\n", json!({ "time": "2026-01-01T00:00:00Z" })),
+        )
+        .expect("renamed key");
+        let renamed = await_with(&world, &args, || {});
+        let last = renamed.lines.last().expect("a line");
+        assert!(
+            last.contains(
+                "agent-s1's start is unknown: its transcript has no entry with a `timestamp` key, which Claude Code may have renamed or dropped"
+            ),
+            "{last}"
+        );
         fs::write(&own, &kept).expect("own session back");
         session_agent(&subagents, "s0", "2026-01-01T00:00:00Z", "tu-o9");
         let tied = await_with(&world, &args, || {});
@@ -819,18 +833,20 @@ mod fixer_limit_tests {
         let quiet = await_with(&world, &args, || {});
         assert_eq!(quiet.code, 0);
         let last = quiet.lines.last().expect("a line");
-        assert!(
-            last.starts_with("await: end unread: agent-f1's .meta.json has no `\"finished\": true`, yet its files are unchanged for ")
-                && last.contains("Claude Code may have renamed or dropped the key"),
-            "{last}"
+        assert_eq!(
+            last,
+            "await: end unread: agent-f1's .meta.json has no `\"finished\": true`, yet its files are unchanged for 900 s or more: Claude Code may have renamed or dropped the key, or the agent stopped without it"
         );
         assert!(
             !log(&world).contains("ended with no file"),
             "{}",
             log(&world)
         );
+        // Quiet longer at a later wait, the same note is not logged again.
+        quiet_for(&session, "f1", 7200);
         let again = await_with(&world, &args, || {});
         assert_eq!(again.code, 0);
+        assert_eq!(again.lines.last(), Some(last));
         assert_eq!(
             log(&world)
                 .matches(" note: fix 3: end unread: agent-f1's .meta.json has no ")
