@@ -504,6 +504,35 @@ mod fixer_limit_tests {
             log(&world)
         );
 
+        // With the run's own session start unread, or tied with the
+        // earlier one, the lineage is uncertain: the end is unread, and the
+        // earlier session's ended fixer ends nothing.
+        let own = subagents.join("agent-s1.jsonl");
+        let kept = fs::read_to_string(&own).expect("own session");
+        fs::remove_file(&own).expect("unread start");
+        let unread = await_with(&world, &args, || {});
+        assert_eq!(unread.code, 0);
+        let last = unread.lines.last().expect("a line");
+        assert!(
+            last.starts_with("await: end unread: ") && last.contains("agent-s1's start is unread"),
+            "{last}"
+        );
+        fs::write(&own, &kept).expect("own session back");
+        session_agent(&subagents, "s0", "2026-01-01T00:00:00Z", "tu-o9");
+        let tied = await_with(&world, &args, || {});
+        let last = tied.lines.last().expect("a line");
+        assert!(
+            last.starts_with("await: end unread: ")
+                && last.contains("started at 2026-01-01T00:00:00Z"),
+            "{last}"
+        );
+        session_agent(&subagents, "s0", "2025-06-01T00:00:00Z", "tu-o9");
+        assert!(
+            !log(&world).contains("ended with no file"),
+            "{}",
+            log(&world)
+        );
+
         // An unfinished one of the other lineage keeps nothing waiting.
         agent_under(&session, "x2", "s4 fix 3", "o9", false);
         // Nor does a fixer of an owner that another session agent started.
@@ -641,6 +670,21 @@ mod fixer_limit_tests {
             last.contains("holds no agent described `session 1`"),
             "{last}"
         );
+
+        // A valid session and owner with a fixer metadata file that cannot
+        // be parsed: unread, never a fixer missing and a wait running.
+        let session = transcripts(&world);
+        let broken = session.join("subagents/agent-f1.meta.json");
+        fs::write(&broken, "{\"description\": \"s4 fix 3\"").expect("broken meta");
+        args.transcripts = Some(session);
+        let malformed = await_with(&world, &args, || {});
+        assert_eq!(malformed.code, 0);
+        let last = malformed.lines.last().expect("a line");
+        assert!(
+            last.starts_with(&format!("await: end unread: {}: ", broken.display())),
+            "{last}"
+        );
+        assert!(!malformed.lines.contains(&"await: running".to_owned()));
 
         // A relayed report still ends the wait.
         args.ended = true;

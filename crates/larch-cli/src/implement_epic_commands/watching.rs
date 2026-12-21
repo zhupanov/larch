@@ -268,39 +268,49 @@ struct AgentMeta {
     finished: bool,
 }
 
-/// Every agent's `.meta.json` under a session directory; a file that cannot
-/// be read is no agent.
+/// Every agent's `.meta.json` under a session directory.
 ///
 /// # Errors
-/// Names a `subagents/` directory that cannot be read.
+/// Names a `subagents/` directory that cannot be read, and a `.meta.json`
+/// that cannot be read or parsed: any agent may be the one sought, so its
+/// status is then unread (#9444).
 fn agent_metas(dir: &Path) -> Result<Vec<AgentMeta>, String> {
     let subagents = dir.join("subagents");
     let entries =
         fs::read_dir(&subagents).map_err(|error| format!("{}: {error}", subagents.display()))?;
-    Ok(entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            let stem = path.file_name()?.to_str()?.strip_suffix(".meta.json")?;
-            let meta = meta_of(&path);
-            let text = |key: &str| meta.get(key).and_then(Value::as_str).map(str::to_owned);
-            Some(AgentMeta {
-                stem: stem.to_owned(),
-                id: agent_id(stem).to_owned(),
-                description: text("description").unwrap_or_default(),
-                parent: text("parentAgentId").map(|parent| agent_id(&parent).to_owned()),
-                finished: meta.get("finished").and_then(Value::as_bool) == Some(true),
-            })
-        })
-        .collect())
+    let mut metas = Vec::new();
+    for entry in entries {
+        let path = entry
+            .map_err(|error| format!("{}: {error}", subagents.display()))?
+            .path();
+        let Some(stem) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".meta.json"))
+        else {
+            continue;
+        };
+        let text =
+            fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let meta: Value =
+            serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+        let text = |key: &str| meta.get(key).and_then(Value::as_str).map(str::to_owned);
+        metas.push(AgentMeta {
+            stem: stem.to_owned(),
+            id: agent_id(stem).to_owned(),
+            description: text("description").unwrap_or_default(),
+            parent: text("parentAgentId").map(|parent| agent_id(&parent).to_owned()),
+            finished: meta.get("finished").and_then(Value::as_bool) == Some(true),
+        });
+    }
+    Ok(metas)
 }
 
 /// The time of the first entry of the transcript `<stem>.jsonl` under a
-/// session directory's `subagents/`, empty when none.
-fn started_at(dir: &Path, stem: &str) -> String {
-    let Ok(file) = fs::File::open(dir.join("subagents").join(format!("{stem}.jsonl"))) else {
-        return String::new();
-    };
+/// session directory's `subagents/`, `None` when it cannot be read or has no
+/// timed entry.
+fn started_at(dir: &Path, stem: &str) -> Option<String> {
+    let file = fs::File::open(dir.join("subagents").join(format!("{stem}.jsonl"))).ok()?;
     BufReader::new(file)
         .lines()
         .map_while(Result::ok)
@@ -311,7 +321,53 @@ fn started_at(dir: &Path, stem: &str) -> String {
                 .as_str()
                 .map(str::to_owned)
         })
-        .unwrap_or_default()
+}
+
+/// The newest agent described `wanted`: the only one, else the one whose
+/// transcript started last.
+///
+/// # Errors
+/// Names a directory with no such agent, and one with several whose order
+/// cannot be established, a start unread or tied: the lineage is then
+/// uncertain (#9444).
+fn newest_described<'a>(
+    dir: &Path,
+    metas: &'a [AgentMeta],
+    wanted: &str,
+) -> Result<&'a AgentMeta, String> {
+    let matching: Vec<&AgentMeta> = metas
+        .iter()
+        .filter(|meta| meta.description == wanted)
+        .collect();
+    match matching.as_slice() {
+        [] => Err(format!(
+            "{} holds no agent described `{wanted}`",
+            dir.display()
+        )),
+        [only] => Ok(only),
+        _ => {
+            let mut timed = Vec::new();
+            for meta in matching {
+                let started = started_at(dir, &meta.stem).ok_or_else(|| {
+                    format!(
+                        "{} holds several agents described `{wanted}` and {}'s start is unread",
+                        dir.display(),
+                        meta.stem
+                    )
+                })?;
+                timed.push((started, meta));
+            }
+            timed.sort_by(|left, right| right.0.cmp(&left.0));
+            if timed[0].0 == timed[1].0 {
+                return Err(format!(
+                    "{} holds several agents described `{wanted}` started at {}",
+                    dir.display(),
+                    timed[0].0
+                ));
+            }
+            Ok(timed[0].1)
+        }
+    }
 }
 
 /// How many fixers described `description` have ended, `"finished": true`
@@ -322,9 +378,10 @@ fn started_at(dir: &Path, stem: &str) -> String {
 /// fixer of the same description in the same transcript decides nothing.
 ///
 /// # Errors
-/// Names a `subagents/` directory that cannot be read, and a transcript with
-/// no such session agent or no owner of `step` under it: the fixer's end is
-/// then unread.
+/// Names a `subagents/` directory or an agent's `.meta.json` that cannot be
+/// read, a transcript with no such session agent, several whose order cannot
+/// be established, or no owner of `step` under it: the fixer's end is then
+/// unread.
 pub fn fixers_ended(
     dir: &Path,
     session: u32,
@@ -333,11 +390,7 @@ pub fn fixers_ended(
 ) -> Result<Option<usize>, String> {
     let metas = agent_metas(dir)?;
     let wanted = format!("session {session}");
-    let root = metas
-        .iter()
-        .filter(|meta| meta.description == wanted)
-        .max_by_key(|meta| started_at(dir, &meta.stem))
-        .ok_or_else(|| format!("{} holds no agent described `{wanted}`", dir.display()))?;
+    let root = newest_described(dir, &metas, &wanted)?;
     let owners: BTreeSet<&str> = metas
         .iter()
         .filter(|meta| {
