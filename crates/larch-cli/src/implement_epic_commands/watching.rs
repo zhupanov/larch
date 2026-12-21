@@ -390,26 +390,27 @@ fn agent_metas(dir: &Path) -> Result<(Vec<AgentMeta>, Vec<UnreadMeta>), String> 
 ///
 /// # Errors
 /// Says why the start is not known: `is unread` for a transcript that
-/// cannot be read, one naming the `timestamp` key for a transcript with no
-/// entry holding it, which Claude Code documents no more than its other
-/// keys (#9446), and ``` `<time>` is invalid``` for a first time that is not
-/// an RFC 3339 timestamp, an empty one included (#9444).
+/// cannot be opened or fails to read before its first timed entry, invalid
+/// UTF-8 included, one naming the `timestamp` key for a transcript read
+/// through with no entry holding it, which Claude Code documents no more
+/// than its other keys (#9446), and ``` `<time>` is invalid``` for a first
+/// time that is not an RFC 3339 timestamp, an empty one included (#9444).
 fn started_at(dir: &Path, stem: &str) -> Result<jiff::Timestamp, String> {
     let file = fs::File::open(dir.join("subagents").join(format!("{stem}.jsonl")))
         .map_err(|_| "is unread".to_owned())?;
-    let time = BufReader::new(file)
-        .lines()
-        .map_while(Result::ok)
-        .find_map(|line| {
-            serde_json::from_str::<Value>(&line)
-                .ok()?
-                .get("timestamp")?
-                .as_str()
-                .map(str::to_owned)
-        })
-        .ok_or_else(|| {
-            "is unknown: its transcript has no entry with a `timestamp` key, which Claude Code may have renamed or dropped".to_owned()
-        })?;
+    let mut first = None;
+    for line in BufReader::new(file).lines() {
+        let line = line.map_err(|_| "is unread".to_owned())?;
+        first = serde_json::from_str::<Value>(&line)
+            .ok()
+            .and_then(|entry| entry.get("timestamp")?.as_str().map(str::to_owned));
+        if first.is_some() {
+            break;
+        }
+    }
+    let time = first.ok_or_else(|| {
+        "is unknown: its transcript has no entry with a `timestamp` key, which Claude Code may have renamed or dropped".to_owned()
+    })?;
     time.parse::<jiff::Timestamp>()
         .map_err(|_| format!("`{time}` is invalid"))
 }

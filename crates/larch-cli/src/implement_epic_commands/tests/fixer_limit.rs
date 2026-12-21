@@ -531,6 +531,19 @@ mod fixer_limit_tests {
             ),
             "{last}"
         );
+        // A transcript that opens but fails to read before its first timed
+        // entry, here on invalid UTF-8, is unread, never a missing key.
+        let mut broken = b"\xff\xfe\n".to_vec();
+        broken.extend_from_slice(kept.as_bytes());
+        fs::write(&own, broken).expect("unreadable bytes");
+        let garbled = await_with(&world, &args, || {});
+        let last = garbled.lines.last().expect("a line");
+        assert!(
+            last.starts_with("await: end unread: ")
+                && last.contains("agent-s1's start is unread")
+                && !last.contains("`timestamp` key"),
+            "{last}"
+        );
         fs::write(&own, &kept).expect("own session back");
         session_agent(&subagents, "s0", "2026-01-01T00:00:00Z", "tu-o9");
         let tied = await_with(&world, &args, || {});
