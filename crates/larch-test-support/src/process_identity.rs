@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     path::Path,
     time::Duration,
@@ -29,12 +29,15 @@ pub enum FakeProcess {
     Unanswered,
     /// Its PID now belongs to a process with another birth identity.
     Recycled,
+    /// [`Self::Recycled`], but only its first `ps` probe is answered.
+    RecycledOnce,
 }
 
 /// An in-memory process table. A PID it does not hold has no process, each
 /// process leads a group of its own, and a signal ends the whole group.
 pub struct FakeProcessHost {
     processes: RefCell<BTreeMap<i32, FakeProcess>>,
+    answered: RefCell<BTreeSet<i32>>,
     signals: RefCell<Vec<(i32, TerminateSignal)>>,
     now: Cell<Duration>,
 }
@@ -47,6 +50,7 @@ impl FakeProcessHost {
         table.insert(CURRENT_PID, FakeProcess::Live);
         Self {
             processes: RefCell::new(table),
+            answered: RefCell::default(),
             signals: RefCell::default(),
             now: Cell::default(),
         }
@@ -127,7 +131,10 @@ impl ProcessIdentityHost for FakeProcessHost {
         match self.process(pid) {
             None => IdentityProbeOutput::Missing,
             Some(FakeProcess::Unanswered) => IdentityProbeOutput::Timeout,
-            Some(FakeProcess::Live | FakeProcess::Recycled) => {
+            Some(FakeProcess::RecycledOnce) if !self.answered.borrow_mut().insert(pid) => {
+                IdentityProbeOutput::Timeout
+            }
+            Some(FakeProcess::Live | FakeProcess::Recycled | FakeProcess::RecycledOnce) => {
                 IdentityProbeOutput::Stdout(format!("{START_TIME} worker"))
             }
         }
@@ -136,7 +143,7 @@ impl ProcessIdentityHost for FakeProcessHost {
     fn probe_process_birth_identity(&self, pid: i32) -> ProcessBirthIdentityProbeOutput {
         match self.process(pid) {
             None => ProcessBirthIdentityProbeOutput::Missing,
-            Some(FakeProcess::Recycled) => {
+            Some(FakeProcess::Recycled | FakeProcess::RecycledOnce) => {
                 ProcessBirthIdentityProbeOutput::Identity(birth_identity(pid, 2))
             }
             Some(FakeProcess::Live | FakeProcess::Unanswered) => {

@@ -712,10 +712,11 @@ validated anchor remains, larch retains the record instead of signaling a bare,
 possibly recycled numeric group.
 
 A recorded process is proven gone only when no process has its PID, or when the
-PID now has another kernel birth identity. A record without a birth identity
-falls back to its `ps` start time. A probe that timed out or failed proves
+PID now has another kernel birth identity. For a record without a birth
+identity, only a missing PID is proof. A probe that timed out or failed proves
 nothing, and neither does any other field that differs while the birth identity
-matches. Recovery and row removal require that proof (#9487). Without it, `wait`
+matches. An empty `ps` answer counts as a missing PID only when the kernel
+confirms it. Recovery and row removal require that proof (#9487). Without it, `wait`
 keeps waiting within its deadline, and `reap` keeps the row and reports it
 through `BGJOB_RECOVERY_FAILED`.
 

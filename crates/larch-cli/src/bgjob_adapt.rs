@@ -1083,7 +1083,7 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
 fn process_state(verdict: &LivenessVerdict) -> ProcessState {
     ProcessState {
         live: verdict.live,
-        proven_dead: !verdict.live && verdict.reason == "missing-pid",
+        proven_dead: verdict.gone,
         identity_mismatch: !verdict.live
             && matches!(
                 verdict.reason.as_str(),
@@ -2806,6 +2806,11 @@ mod tests {
         assert!(missing.proven_dead);
         assert!(!missing.identity_mismatch);
         assert!(process_state(&dead_verdict("expected-command-mismatch")).identity_mismatch);
+        let recycled = process_state(&LivenessVerdict {
+            gone: true,
+            ..dead_verdict("process-birth-identity-mismatch")
+        });
+        assert!(recycled.proven_dead);
 
         let sandbox = tempfile::tempdir().expect("tempdir");
         let empty = sandbox.path().join("empty-env.sh");

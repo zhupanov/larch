@@ -163,8 +163,8 @@ impl ValidationResult {
     ///
     /// `!ok` alone is not that proof. A probe that timed out or failed says
     /// nothing about the process, and a process that kept its birth identity
-    /// is the recorded one whatever else about it changed. A record without a
-    /// birth identity falls back to the start time.
+    /// is the recorded one whatever else about it changed. Without a recorded
+    /// birth identity, only a missing PID is proof.
     #[must_use]
     pub fn proves_gone(&self, recorded: &RecordedProcessIdentity) -> bool {
         if self.ok {
@@ -177,10 +177,7 @@ impl ValidationResult {
             .birth_identity
             .as_ref()
             .filter(|identity| identity.is_valid())
-            .map_or_else(
-                || self.reason == "start-time-mismatch",
-                |identity| current.birth_identity.as_ref() != Some(identity),
-            )
+            .is_some_and(|identity| current.birth_identity.as_ref() != Some(identity))
     }
 }
 
@@ -1891,18 +1888,13 @@ mod tests {
             check(Some(ps_stdout(command)), &shifted),
             expect(false, "start-time-mismatch")
         );
-        // A record from before birth identities has only its start time.
+        // A record from before birth identities cannot tell the two apart.
         shifted.birth_identity = None;
         assert_eq!(
             check(Some(ps_stdout(command)), &shifted),
-            expect(true, "start-time-mismatch")
+            expect(false, "start-time-mismatch")
         );
-        let mut undated = recorded();
-        undated.birth_identity = None;
-        assert_eq!(
-            check(Some(ps_stdout(command)), &undated),
-            expect(false, "missing-process-birth-identity")
-        );
+        assert_eq!(check(None, &shifted), expect(true, "missing-pid"));
     }
 
     #[test]

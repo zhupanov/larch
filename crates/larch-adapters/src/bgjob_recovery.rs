@@ -26,8 +26,10 @@ const TERMINAL_STDOUT_RECOVERY_BYTES: u64 = 64 * 1024;
 pub enum BgjobRecoveryOutcome {
     /// Teardown was proven and the durable row was removed.
     Recovered,
-    /// Another recovery claimant owns the row, or its daemon is not proven gone.
+    /// A healthy daemon or another recovery claimant still owns the row.
     Busy,
+    /// The daemon could not be checked, so nothing was touched.
+    Unverified(String),
     /// The row disappeared before it could be recovered.
     Gone,
     /// A safe teardown or durable cleanup step could not be proven.
@@ -56,9 +58,14 @@ pub fn recover_abandoned_entry(
         release_recovery_claim(&claim);
         return BgjobRecoveryOutcome::Gone;
     };
-    if !larch_core::daemon_liveness(host, &entry).gone {
+    let daemon = larch_core::daemon_liveness(host, &entry);
+    if !daemon.gone {
         release_recovery_claim(&claim);
-        return BgjobRecoveryOutcome::Busy;
+        return if daemon.live {
+            BgjobRecoveryOutcome::Busy
+        } else {
+            BgjobRecoveryOutcome::Unverified(daemon.reason)
+        };
     }
     if read_completed_result(&entry.tmpdir, &entry.result_env, &entry.step).is_some() {
         // A result is terminal only after group absence is independently proven.
@@ -544,6 +551,14 @@ mod tests {
     fn a_daemon_whose_probe_times_out_keeps_its_row_and_its_child() {
         assert_eq!(
             recover_with_daemon(Some(Unanswered)),
+            (
+                BgjobRecoveryOutcome::Unverified("identity-probe-timeout".to_owned()),
+                true,
+                Vec::new()
+            )
+        );
+        assert_eq!(
+            recover_with_daemon(Some(Live)),
             (BgjobRecoveryOutcome::Busy, true, Vec::new())
         );
     }

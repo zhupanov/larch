@@ -381,20 +381,18 @@ fn reap_entries(
         }
         let completed =
             read_completed_result(&entry.tmpdir, &entry.result_env, &entry.step).is_some();
-        if completed {
-            // Recovery verifies the group before either keeping the terminal
-            // envelope or removing it for safe teardown.
-            match recover_abandoned_entry(host, &path, &entry, REAP_CALLER, "reap-completed-result")
-            {
-                BgjobRecoveryOutcome::Recovered | BgjobRecoveryOutcome::Gone => count += 1,
-                BgjobRecoveryOutcome::Failed(reason) => failures.push(recovery_diag(&reason)),
-                BgjobRecoveryOutcome::Busy => {}
-            }
-            continue;
-        }
-        match recover_abandoned_entry(host, &path, &entry, REAP_CALLER, "reap-daemon-dead") {
+        // Recovery verifies the group before either keeping a terminal
+        // envelope or removing the row for safe teardown.
+        let context = if completed {
+            "reap-completed-result"
+        } else {
+            "reap-daemon-dead"
+        };
+        match recover_abandoned_entry(host, &path, &entry, REAP_CALLER, context) {
             BgjobRecoveryOutcome::Recovered | BgjobRecoveryOutcome::Gone => count += 1,
-            BgjobRecoveryOutcome::Failed(reason) => failures.push(recovery_diag(&reason)),
+            BgjobRecoveryOutcome::Failed(reason) | BgjobRecoveryOutcome::Unverified(reason) => {
+                failures.push(recovery_diag(&reason));
+            }
             BgjobRecoveryOutcome::Busy => {}
         }
     }
@@ -1818,14 +1816,15 @@ fn wait_once(
                         &evidence,
                     ));
                 }
-                BgjobRecoveryOutcome::Busy | BgjobRecoveryOutcome::Gone => {
+                BgjobRecoveryOutcome::Gone => {
                     // Another cleaner may have finished or a normal result
                     // may have appeared. Re-enter through the result read
-                    // rather than publishing a terminal state while recovery
-                    // remains unresolved.
+                    // rather than publishing a terminal state.
                     thread::sleep(poll_sleep(parsed.poll_interval_s, deadline));
                     continue;
                 }
+                // Recovery remains unresolved, which only the deadline ends.
+                BgjobRecoveryOutcome::Busy | BgjobRecoveryOutcome::Unverified(_) => {}
             }
         }
         if Instant::now() >= deadline {
@@ -2082,7 +2081,7 @@ mod tests {
     };
     use larch_test_support::{
         FAKE_CHILD_PID, FAKE_DAEMON_PID,
-        FakeProcess::{self, Live, Recycled, Unanswered},
+        FakeProcess::{self, Live, Recycled, RecycledOnce, Unanswered},
         FakeProcessHost, fake_registry_entry,
     };
     use std::{
@@ -2159,7 +2158,9 @@ mod tests {
             let output = wait_once(&host, &parsed, Some(&registry)).expect("wait");
             (output, row.exists(), host.signals().len())
         };
-        assert_eq!(wait(Some(Unanswered)), (wait_rows(0), true, 0));
+        for daemon in [Unanswered, RecycledOnce] {
+            assert_eq!(wait(Some(daemon)), (wait_rows(0), true, 0), "{daemon:?}");
+        }
         for daemon in [None, Some(Recycled)] {
             let (output, kept, signals) = wait(daemon);
             assert!(
@@ -2178,10 +2179,13 @@ mod tests {
             let reaped = reap_entries(&host, iter_entries_at(&registry));
             (reaped, row.exists(), host.signals().len())
         };
-        assert_eq!(
-            reap(Some(Unanswered)),
-            ((0, vec!["identity-probe-timeout".to_owned()]), true, 0)
-        );
+        for daemon in [Unanswered, RecycledOnce] {
+            assert_eq!(
+                reap(Some(daemon)),
+                ((0, vec!["identity-probe-timeout".to_owned()]), true, 0),
+                "{daemon:?}"
+            );
+        }
         assert_eq!(reap(Some(Live)), ((0, Vec::new()), true, 0));
         for daemon in [None, Some(Recycled)] {
             assert_eq!(reap(daemon), ((1, Vec::new()), false, 1), "{daemon:?}");

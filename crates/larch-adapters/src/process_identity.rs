@@ -119,19 +119,12 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
 
     fn probe_ps_identity(&self, process_id: i32) -> IdentityProbeOutput {
         let process_id_text = process_id.to_string();
-        match self.run_host_utility(
+        let answer = self.run_host_utility(
             HostUtilityProgram::Ps,
             &["-p", &process_id_text, "-o", "lstart=", "-o", "command="],
             PROCESS_IDENTITY_PS_TIMEOUT,
-        ) {
-            Ok((0, stdout)) => IdentityProbeOutput::Stdout(stdout),
-            Err(ProcessErrorKind::TimedOut) => IdentityProbeOutput::Timeout,
-            // POSIX `ps` uses status 1 when it finds no matching process.
-            // Every other process-runner failure is unverifiable rather than
-            // proof that the PID is absent.
-            Ok((1, _)) => IdentityProbeOutput::Missing,
-            Ok(_) | Err(_) => IdentityProbeOutput::Error,
-        }
+        );
+        ps_probe_output(answer, || probe_system_process_birth_identity(process_id))
     }
 
     fn probe_process_birth_identity(&self, process_id: i32) -> ProcessBirthIdentityProbeOutput {
@@ -661,6 +654,24 @@ fn probe_system_process_birth_identity(process_id: i32) -> ProcessBirthIdentityP
     }
 }
 
+/// Read one `ps` answer. `kernel` asks the kernel for the same process.
+fn ps_probe_output(
+    answer: Result<(i32, String), ProcessErrorKind>,
+    kernel: impl FnOnce() -> ProcessBirthIdentityProbeOutput,
+) -> IdentityProbeOutput {
+    match answer {
+        Ok((0, stdout)) => IdentityProbeOutput::Stdout(stdout),
+        Err(ProcessErrorKind::TimedOut) => IdentityProbeOutput::Timeout,
+        // POSIX `ps` uses status 1 when it finds no matching process, but also
+        // when it fails. Only the kernel's word makes it proof that the PID is
+        // absent. Every other failure is unverifiable.
+        Ok((1, _)) if kernel() == ProcessBirthIdentityProbeOutput::Missing => {
+            IdentityProbeOutput::Missing
+        }
+        Ok(_) | Err(_) => IdentityProbeOutput::Error,
+    }
+}
+
 /// The exit code and stdout of a finished host utility.
 ///
 /// One that a signal ended has no exit code. That is a failed probe: 1 would
@@ -762,8 +773,32 @@ fn linux_process_state(process_id: i32) -> Option<char> {
 
 #[cfg(test)]
 mod tests {
-    use super::exit_code_and_stdout;
-    use larch_core::{ProcessErrorKind, ProcessOutput, ProcessStatus};
+    use super::{exit_code_and_stdout, ps_probe_output};
+    use larch_core::{
+        IdentityProbeOutput, ProcessBirthIdentity, ProcessBirthIdentityProbeOutput,
+        ProcessErrorKind, ProcessOutput, ProcessStatus,
+    };
+
+    #[test]
+    fn an_empty_ps_answer_means_a_missing_process_only_when_the_kernel_agrees() {
+        let running = ProcessBirthIdentityProbeOutput::Identity(ProcessBirthIdentity::Darwin {
+            seconds: 1,
+            microseconds: 1,
+        });
+        for (kernel, expected) in [
+            (
+                ProcessBirthIdentityProbeOutput::Missing,
+                IdentityProbeOutput::Missing,
+            ),
+            (running, IdentityProbeOutput::Error),
+            (
+                ProcessBirthIdentityProbeOutput::Error,
+                IdentityProbeOutput::Error,
+            ),
+        ] {
+            assert_eq!(ps_probe_output(Ok((1, String::new())), || kernel), expected);
+        }
+    }
 
     #[test]
     fn a_host_utility_ended_by_a_signal_is_a_failed_probe_not_an_empty_answer() {
