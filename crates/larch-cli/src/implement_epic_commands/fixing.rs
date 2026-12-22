@@ -110,6 +110,14 @@ fn brief_name(number: u32, k: u32, first: &str) -> String {
     }
 }
 
+/// Whether a clone directory is one `brief` made for a fixer, `fix-<k>`.
+pub(super) fn is_fixer_clone(clone: &Path) -> bool {
+    clone
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("fix-"))
+}
+
 /// The clones of the step directory's fixers whose hand-back was taken in:
 /// the `clones/fix-<k>` each fixer brief of a round names, for a round that
 /// has its answers and whose `fixer-<n>.md` was written after that brief. A
@@ -404,7 +412,7 @@ pub fn fixer_check(args: &FixerCheckArgs) -> Verb {
         format!("answers {}", answers_path.display()),
         format!("heads {}", handback.heads_text()),
     ];
-    lines.extend(cleaning::free_known(&run, &args.step, false)?);
+    lines.extend(cleaning::free_fixers(&run, &args.step)?);
     Ok(Outcome::ok(lines))
 }
 

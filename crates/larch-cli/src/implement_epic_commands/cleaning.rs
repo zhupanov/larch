@@ -9,8 +9,8 @@
 //!
 //! While the step is open, only the build output of a clone whose agent has
 //! ended goes (#9467): `fixer-check` and `checkpoint` free a fixer's once its
-//! hand-back was taken in, and `checkpoint` and `record --reply` every
-//! clone's once the step's newest owner has ended. The clone itself stays.
+//! hand-back was taken in, and `checkpoint` an owner's once it handed back or
+//! was replaced. The clone itself stays.
 
 use super::{CleanArgs, Outcome, Run, Verb, binding::with_forge, fixing, replying};
 use larch_adapters::{
@@ -147,8 +147,12 @@ fn build_output(clone: PathBuf) -> Option<Entry> {
         GixRepository::open(&clone)
             .and_then(|repository| repository.tracked_paths())
             .is_ok_and(|paths| {
+                // A file system may fold case: `Target/` is `target/` there.
                 !paths.iter().any(|path| {
-                    path.as_bytes() == b"target" || path.as_bytes().starts_with(b"target/")
+                    path.as_bytes()
+                        .split(|byte| *byte == b'/')
+                        .next()
+                        .is_some_and(|top| top.eq_ignore_ascii_case(b"target"))
                 })
             })
     };
@@ -156,41 +160,55 @@ fn build_output(clone: PathBuf) -> Option<Entry> {
 }
 
 /// The build output of an open step's clones whose agent has ended, in this
-/// run and each earlier session's: every clone's where the newest owner has
-/// handed back and no fixer may still run, else its ended fixers'. A line
-/// says why each other one stays, unless this run lists the owner as at work.
+/// run and each earlier session's: a fixer's whose hand-back was taken in,
+/// and that of an owner that has handed back or was replaced, its fixers'
+/// with it unless one may still run. A line says why each other one stays,
+/// except one of the owner this run lists as at work.
 fn find_ended(run: &Run, step: &str) -> Found {
     let mut found = Found::default();
     let at_work = run.lists().running.iter().any(|name| name == step);
-    for root in scratch_roots(run) {
-        let builds: Vec<Entry> = match clones_under(&root, step) {
-            Ok(clones) => clones.into_iter().filter_map(build_output).collect(),
+    let roots = scratch_roots(run);
+    let dir_of = |root: &Path| root.join("steps").join(step);
+    // A successor is briefed only once its predecessor has ended, so a clone
+    // made before the newest owner's brief is a replaced owner's.
+    let newest = roots
+        .iter()
+        .filter_map(|root| replying::newest_owner(&dir_of(root), step).ok())
+        .map(|(_, brief)| brief)
+        .max();
+    for root in roots {
+        let clones = match clones_under(&root, step) {
+            Ok(clones) => clones,
             Err(kept) => {
                 found.kept.push(kept);
                 continue;
             }
         };
-        if builds.is_empty() {
-            continue;
-        }
-        let dir = root.join("steps").join(step);
+        let dir = dir_of(&root);
         let handed_back = replying::handed_back(&dir, step);
-        if handed_back && replying::open_fixers(&dir, step).is_ok_and(|open| open.is_empty()) {
-            found.entries.extend(builds);
-            continue;
-        }
-        let fixers = fixing::ended_clones(&dir);
-        let (ended, working): (Vec<Entry>, Vec<Entry>) = builds
-            .into_iter()
-            .partition(|build| fixers.contains(&build.clone));
-        found.entries.extend(ended);
-        if handed_back || !at_work || root != run.dir {
-            let who = if handed_back { "a fixer" } else { "its owner" };
-            found.kept.extend(
-                working
-                    .iter()
-                    .map(|build| format!("kept {} {who} may be at work", build.path.display())),
-            );
+        let open_fixer = !replying::open_fixers(&dir, step).is_ok_and(|open| open.is_empty());
+        let ended_fixers = fixing::ended_clones(&dir);
+        for build in clones.into_iter().filter_map(build_output) {
+            let made = fs::symlink_metadata(&build.clone).and_then(|meta| meta.created());
+            let owner_ended =
+                handed_back || newest.is_some_and(|newest| made.is_ok_and(|made| made < newest));
+            let who = if ended_fixers.contains(&build.clone) {
+                None
+            } else if !owner_ended {
+                Some("its owner")
+            } else if open_fixer && fixing::is_fixer_clone(&build.clone) {
+                Some("a fixer")
+            } else {
+                None
+            };
+            match who {
+                None => found.entries.push(build),
+                Some("its owner") if at_work && root == run.dir => {}
+                Some(who) => found.kept.push(format!(
+                    "kept {} {who} may be at work",
+                    build.path.display()
+                )),
+            }
         }
     }
     found
@@ -274,22 +292,21 @@ pub async fn free_ended(run: &Run, step: &str) -> Result<Vec<String>, String> {
     Ok(delete(run, step, find_ended(run, step)).await)
 }
 
-/// Free the build output of this run's clones of `step` that the caller knows
-/// no agent works in: its ended fixers' (`fixer-check`), or every clone's
-/// (`record --reply`, `all`). No line without any.
+/// Free the build output of the clones of this run's fixers of `step` whose
+/// hand-back was taken in (`fixer-check`). No line without any.
 ///
 /// # Errors
 /// Names the runtime that could not start.
-pub fn free_known(run: &Run, step: &str, all: bool) -> Result<Vec<String>, String> {
+pub fn free_fixers(run: &Run, step: &str) -> Result<Vec<String>, String> {
+    let fixers = fixing::ended_clones(&run.step_dir(step)?);
     let mut found = Found::default();
     match clones_under(&run.dir, step) {
-        Ok(mut clones) => {
-            if !all {
-                let fixers = fixing::ended_clones(&run.step_dir(step)?);
-                clones.retain(|clone| fixers.contains(clone));
-            }
-            found.entries = clones.into_iter().filter_map(build_output).collect();
-        }
+        Ok(clones) => found.entries.extend(
+            clones
+                .into_iter()
+                .filter(|clone| fixers.contains(clone))
+                .filter_map(build_output),
+        ),
         Err(kept) => found.kept.push(kept),
     }
     if found.entries.is_empty() && found.kept.is_empty() {

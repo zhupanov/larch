@@ -286,16 +286,6 @@ mod reply_left_tests {
             .run
             .log("s4", "- 2026-12-15T10:05:00Z start: s4 fix 2")
             .expect("log");
-        let target = dir(&world, "s4").join("clones/s4-1/target");
-        fs::create_dir_all(&target).expect("target");
-        fs::write(target.join("CACHEDIR.TAG"), "mark").expect("mark");
-        fs::write(target.with_file_name("main.rs"), "source").expect("source");
-        let init = std::process::Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
-            .args(["init", "-q"])
-            .current_dir(target.with_file_name(""))
-            .status()
-            .expect("git runs");
-        assert!(init.success());
         assert_eq!(
             lines(record(&world, "s4", Some(SENTENCE))),
             [
@@ -305,6 +295,14 @@ mod reply_left_tests {
         );
         assert!(dir(&world, "s4").join("deadline").exists());
         assert_eq!(world.run.read("anomalies.md"), "");
+        // A log that cannot be read leaves that unknown: no successor.
+        let log = dir(&world, "s4").join("log.md");
+        let text = fs::read(&log).expect("log");
+        fs::write(&log, b"\xff\n").expect("log");
+        let unread = record(&world, "s4", Some(SENTENCE)).expect_err("unread log");
+        assert!(unread.contains("log.md"), "{unread}");
+        assert!(dir(&world, "s4").join("deadline").exists());
+        fs::write(&log, text).expect("log");
         world
             .run
             .log(
@@ -312,18 +310,13 @@ mod reply_left_tests {
                 "- 2026-12-15T10:09:00Z handback: fix 2: ended with no file",
             )
             .expect("log");
-        // #9467: the owner has ended, so its build output goes at once.
-        assert!(target.is_dir());
         assert_eq!(
             lines(record(&world, "s4", Some(SENTENCE))),
             [
                 format!("no-handback s4: `{SENTENCE}` is not `key: value`"),
-                format!("removed {} 4", target.display()),
-                "freed s4 4".to_owned(),
                 "successor s4 why=stale".to_owned(),
             ]
         );
-        assert!(!target.exists() && target.with_file_name("main.rs").is_file());
         assert!(!dir(&world, "s4").join("deadline").exists());
     }
 

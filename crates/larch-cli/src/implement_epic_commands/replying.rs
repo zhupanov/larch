@@ -10,8 +10,8 @@
 //! their registry entries alone.
 
 use super::{
-    Outcome, RecordArgs, Run, StepOnlyArgs, StopJobsArgs, Verb, bindings, cleaning, file_names,
-    read_file, read_optional_file, steps, write_atomic,
+    Outcome, RecordArgs, Run, StepOnlyArgs, StopJobsArgs, Verb, bindings, file_names, read_file,
+    read_optional_file, steps, write_atomic,
 };
 use crate::bgjob_commands::{JobStop, stop_jobs_under};
 use larch_core::implement_epic::{
@@ -100,7 +100,7 @@ pub(super) fn modified(file: &Path) -> Option<SystemTime> {
 
 /// The newest owner brief in the step directory (`brief-own.md` is owner 1,
 /// `brief-own-<n>.md` owner `n`): its owner's description and its time.
-fn newest_owner(dir: &Path, step: &str) -> Result<(String, SystemTime), String> {
+pub(super) fn newest_owner(dir: &Path, step: &str) -> Result<(String, SystemTime), String> {
     let (number, name) = file_names(dir)
         .into_iter()
         .filter_map(|name| {
@@ -167,7 +167,6 @@ fn no_handback(run: &Run, step: &str, dir: &Path, owner: &str, why: &str) -> Ver
         "record --reply stopped the owner's jobs, took the deadline off and started a successor at once (why stale)",
         "-",
     )?;
-    lines.extend(cleaning::free_known(run, step, true)?);
     lines.push(format!("successor {step} why=stale"));
     Ok(Outcome::ok(lines))
 }
