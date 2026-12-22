@@ -42,7 +42,7 @@ use larch_core::implement_epic::{
     settings::MergeMethod,
     table::project_of,
 };
-use larch_core::{DONE_PREFIX, IMPLEMENTING_PREFIX};
+use larch_core::{DONE_PREFIX, IMPLEMENTING_PREFIX, redact_issue_text_outbound};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{
     Arc, Mutex, MutexGuard,
@@ -304,6 +304,9 @@ pub struct FakeState {
     pub fail_times: BTreeMap<String, u32>,
     /// Operations named in `fail_times` first pass this many more times.
     pub pass_first: BTreeMap<String, u32>,
+    /// Comment posts that land and are refused all the same, as after a
+    /// read-back that failed, this many more times.
+    pub landed_refusals: u32,
     /// Scripted refusals per operation name, of any kind (a child limit, a
     /// timeout, a refusal whose text names a limit): each call pops one
     /// before anything else is checked.
@@ -1488,6 +1491,13 @@ impl RunForge for FakeRunForge {
 
     fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> RunFuture<'a, String> {
         boxed(self.check("post_comment").and_then(|()| {
+            // As the adapters do: GitHub's posts the text redacted, GitLab's
+            // as written.
+            let kept = match self.kind {
+                ForgeKind::GitHub => redact_issue_text_outbound(body)
+                    .map_err(|error| Failure::new(FailureKind::Rejected, error.to_string()))?,
+                ForgeKind::GitLab => body.to_owned(),
+            };
             let id = self.new_number().to_string();
             let mut state = self.state();
             let comments =
@@ -1497,12 +1507,20 @@ impl RunForge for FakeRunForge {
                 author: "run-bot".to_owned(),
                 author_id: run_account().id,
                 trusted: true,
-                body: body.to_owned(),
+                body: kept,
                 created_at: String::new(),
                 system: false,
             });
             state.calls.push(format!("comment {target}"));
+            let refused = state.landed_refusals > 0;
+            state.landed_refusals = state.landed_refusals.saturating_sub(1);
             drop(state);
+            if refused {
+                return Err(Failure::new(
+                    FailureKind::Rejected,
+                    "protected-issue-mutation:comment-read-back-failed",
+                ));
+            }
             Ok(id)
         }))
     }
