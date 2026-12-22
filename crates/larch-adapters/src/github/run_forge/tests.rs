@@ -504,7 +504,11 @@ mod github_run_forge_tests {
     #[test]
     fn references_split_and_failures_classify() {
         assert!(parts("o/r#3").is_ok());
-        assert!(parts("nope").is_err());
+        let (dotted, number) = parts("o/.github#3").expect("a leading dot");
+        assert_eq!((dotted.name(), number), (".github", 3));
+        for bad in ["nope", "o/r", "o/r#+3", "o/r/x#3"] {
+            assert!(parts(bad).is_err(), "{bad}");
+        }
         assert!(repository("x").is_err());
         let denied = status_failure(403, &json!({"message": "no"}), "/x");
         assert_eq!(denied.kind, FailureKind::Denied);

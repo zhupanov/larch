@@ -64,8 +64,9 @@ impl Claim {
     /// them may have it.
     ///
     /// # Errors
-    /// Refuses when every drawn name is taken, or when a directory can't be
-    /// made; nothing is left behind.
+    /// Refuses when `<scratch>/audit-epic-run` is a symlink, which could lead
+    /// out of `scratch`, when every drawn name is taken, or when a directory
+    /// can't be made; nothing is left behind.
     pub fn take(
         scratch: &Path,
         epic: &str,
@@ -73,6 +74,9 @@ impl Claim {
         mut suffix: impl FnMut() -> u16,
     ) -> Result<Self, String> {
         let runs = scratch.join(RUNS_DIR);
+        if runs.is_symlink() {
+            return Err(format!("{} is a symlink", runs.display()));
+        }
         let slug = epic_slug(epic);
         for _ in 0..CLAIM_ATTEMPTS {
             let audit = session_id(started, suffix());
@@ -114,6 +118,7 @@ fn remove_empty(runs: &Path) {
 }
 
 /// Where an audit would be filed: a place on the epic's own forge, or none.
+/// Exactly one of the two fields is set.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Destination {
     /// `owner/repo` on GitHub, the group path on GitLab.
@@ -238,6 +243,19 @@ impl RunFacts {
             "gitlab" => ForgeKind::GitLab,
             _ => return Err(malformed("forge")),
         };
+        // A GitLab group may be named `none`: only the key says there is no
+        // destination.
+        let destination = match (value("destination")?, value("destination-key")?) {
+            (place, key) if key == "-" => Destination {
+                place: Some(place),
+                key: None,
+            },
+            (place, key) if place == "none" => Destination {
+                place: None,
+                key: Some(key),
+            },
+            _ => return Err(malformed("destination-key")),
+        };
         Ok(Self {
             audit: Some(value("audit")?)
                 .filter(|audit| is_session_id(audit))
@@ -252,10 +270,7 @@ impl RunFacts {
                 .ok_or_else(|| malformed("started"))?,
             larch: value("larch")?,
             dry_run: flag("dry-run", "yes", "no")?,
-            destination: Destination {
-                place: Some(value("destination")?).filter(|place| place != "none"),
-                key: Some(value("destination-key")?).filter(|key| key != "-"),
-            },
+            destination,
         })
     }
 }
@@ -373,6 +388,24 @@ mod tests {
         assert!(error.starts_with("cannot claim "), "{error}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_directory_of_runs_is_refused_and_not_followed() {
+        let root = tempfile::tempdir().expect("root");
+        let scratch = root.path().join("scratch");
+        let other = root.path().join("other");
+        fs::create_dir(&scratch).expect("scratch");
+        fs::create_dir(&other).expect("other");
+        let runs = scratch.join(RUNS_DIR);
+        std::os::unix::fs::symlink(&other, &runs).expect("symlink");
+        assert_eq!(
+            Claim::take(&scratch, "acme/x#7", STARTED, || 1),
+            Err(format!("{} is a symlink", runs.display()))
+        );
+        assert_eq!(fs::read_dir(&other).expect("other").count(), 0);
+        assert!(runs.is_symlink());
+    }
+
     #[test]
     fn the_destination_is_on_the_epics_forge_only() {
         let github = |homes| destination(ForgeKind::GitHub, "github.com", &homes);
@@ -436,6 +469,23 @@ mod tests {
     }
 
     #[test]
+    fn a_group_named_none_is_a_destination() {
+        let facts = RunFacts {
+            destination: Destination {
+                place: Some("none".to_owned()),
+                key: None,
+            },
+            ..facts()
+        };
+        let text = facts.render();
+        assert!(
+            text.ends_with("destination\tnone\ndestination-key\t-\n"),
+            "{text}"
+        );
+        assert_eq!(RunFacts::parse(&text), Ok(facts));
+    }
+
+    #[test]
     fn a_directory_without_a_whole_run_file_is_refused() {
         let dir = tempfile::tempdir().expect("dir");
         assert_eq!(
@@ -450,9 +500,18 @@ mod tests {
         for (text, why) in [
             (whole.replace("epic\tacme/tools&7\n", ""), "has no epic"),
             (whole.replace("Z-9f3a", ""), "has a malformed audit"),
+            // 21 bytes, with byte 16 inside the `é`.
+            (
+                whole.replace("20261213T101500Z-9f3a", "20261213T101500é9f3a"),
+                "has a malformed audit",
+            ),
             (whole.replace("\tgitlab\n", "\tother\n"), "malformed forge"),
             (whole.replace("\tclosed\n", "\tmerged\n"), "malformed state"),
             (whole.replace("\tyes\n", "\ttrue\n"), "malformed dry-run"),
+            (
+                whole.replace("\tnone\n", "\tacme/audits\n"),
+                "malformed destination-key",
+            ),
         ] {
             fs::write(&file, text).expect("write");
             let error = read_run(dir.path()).expect_err(why);

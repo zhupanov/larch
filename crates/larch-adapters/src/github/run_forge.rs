@@ -14,7 +14,7 @@ use larch_core::{
     GitHubRepositoryRef, GitHubService, IMPLEMENTING_PREFIX, IssueCreateRequest,
     IssueMutationField, IssueMutationRequest, ProcessCancellation,
     epic_forge::EpicForge,
-    forge::{EpicChildRef, LIST_PAGE_SIZES, smaller_page_size},
+    forge::{EpicChildRef, Forge, LIST_PAGE_SIZES, smaller_page_size},
     implement_epic::{
         approvals::{
             self, ClassicProtection, GitHubBranch, GitHubChange, MergeStatus, PrState, Ruleset,
@@ -136,15 +136,15 @@ fn comment_view(comment: &Value) -> Comment {
     }
 }
 
-/// Split `owner/repo#n` (or `owner/repo`) into a repository and a number.
+/// Split `owner/repo#n` into a repository and a number.
 fn parts(reference: &str) -> Result<(GitHubRepositoryRef, u64), Failure> {
-    let (project, number) = reference_parts(reference, '#').ok_or_else(|| {
-        failure(
+    match EpicChildRef::parse(reference, &Forge::GitHub) {
+        Ok(EpicChildRef::GitHub { repository, number }) => Ok((repository, number)),
+        _ => Err(failure(
             FailureKind::Rejected,
             format!("`{reference}` is no GitHub reference"),
-        )
-    })?;
-    Ok((repository(project)?, number))
+        )),
+    }
 }
 
 fn repository(project: &str) -> Result<GitHubRepositoryRef, Failure> {

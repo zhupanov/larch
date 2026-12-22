@@ -364,15 +364,12 @@ fn resolve_epic(
         }
         return in_origin(number);
     }
-    let gitlab = larch_core::gitlab::GitLabReference::parse(text).is_ok() && text.contains('&');
-    let github = larch_core::implement_epic::table::is_issue_ref(text);
-    if gitlab || github {
-        Ok(text.to_owned())
-    } else {
-        Err(EpicRefusal::NotAReference(format!(
-            "`{text}` is not an epic reference"
-        )))
+    if larch_core::gitlab::GitLabReference::parse(text).is_ok() && text.contains('&') {
+        return Ok(text.to_owned());
     }
+    EpicRef::parse(text, &Forge::GitHub)
+        .map(|epic| epic.to_string())
+        .map_err(|_| EpicRefusal::NotAReference(format!("`{text}` is not an epic reference")))
 }
 
 #[cfg(test)]
@@ -486,6 +483,27 @@ mod tests {
         );
         let error = resolve_on("&7", &group, None).expect_err("no origin");
         assert_eq!(error, "a GitLab epic needs a GitLab origin");
+    }
+
+    #[test]
+    fn a_github_reference_is_read_by_githubs_grammar() {
+        let none = EpicHomes::default();
+        for (text, epic) in [
+            ("acme/.github#12", "acme/.github#12"),
+            (
+                "https://github.com/acme/.github/issues/12",
+                "acme/.github#12",
+            ),
+            ("acme/widgets#012", "acme/widgets#12"),
+        ] {
+            assert_eq!(resolve(text, &none).as_deref(), Ok(epic), "{text}");
+        }
+        for text in ["acme/widgets#+12", "acme/widgets/extra#12", "acme/..#12"] {
+            assert_eq!(
+                resolve(text, &none),
+                Err(format!("`{text}` is not an epic reference"))
+            );
+        }
     }
 
     #[test]

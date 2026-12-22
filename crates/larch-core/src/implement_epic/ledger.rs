@@ -87,7 +87,8 @@ pub fn is_start_key(text: &str) -> bool {
 /// Whether `text` is a session id: a start time, `-`, four lowercase hex.
 #[must_use]
 pub fn is_session_id(text: &str) -> bool {
-    text.len() == 21
+    text.is_ascii()
+        && text.len() == 21
         && is_start_key(&text[..16])
         && text.as_bytes()[16] == b'-'
         && text[17..]
@@ -285,6 +286,9 @@ mod tests {
             "20260102T030405Z-9f3",
             "20260102T030405Z_9f3a",
             "2026010xT030405Z-9f3a",
+            // 21 bytes, with a slice point inside the `é`.
+            "20260102T030405é9f3a",
+            "20260102T030405Zé9f3",
         ] {
             assert!(!is_session_id(bad), "{bad}");
         }

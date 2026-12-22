@@ -22,7 +22,7 @@ destination <ref|none>
 set <key>
 ```
 
-`set <key>` is printed only with `destination none`. A refusal prints `refused <why>` on stderr, exits 1, and leaves no directory behind.
+`set <key>` is printed only when there is no destination. Go by that line: `destination none` without it names a GitLab group called `none`. A refusal prints `refused <why>` on stderr, exits 1, and leaves no directory behind.
 
 ### The epic
 
@@ -42,7 +42,7 @@ The audit's id is its UTC start time and a random suffix, `YYYYMMDDTHHMMSSZ-<4 l
 
 The run directory is `<dir>/audit-epic-run/<epic slug>-<audit id>`. The slug is the reference with every character outside `[A-Za-z0-9._-]` replaced by `_`: `acme/widgets#12` gives `acme_widgets_12`.
 
-The directory is made with an exclusive create, so two audits never share one, even when they start in the same second and their slugs are the same. A taken name draws another suffix. After five taken names, `start` refuses with `cannot claim a run directory under <dir>/audit-epic-run`.
+The directory is made with an exclusive create, so two audits never share one, even when they start in the same second and their slugs are the same. A taken name draws another suffix. After five taken names, `start` refuses with `cannot claim a run directory under <dir>/audit-epic-run`. A symlink at `<dir>/audit-epic-run` is refused, because it could lead out of `<dir>`.
 
 ### Where the audit would be filed
 
@@ -73,8 +73,8 @@ With the key unset, the destination is `none` and `start` names the key to set. 
 | `started` | the UTC start time, `YYYY-MM-DDTHH:MM:SSZ` |
 | `larch` | the larch version that started the audit, or `-` when it can't be read |
 | `dry-run` | `yes` or `no` |
-| `destination` | the destination, or `none` |
-| `destination-key` | the key to set with `none`, such as `[larch-epics] epic_repo`; else `-` |
+| `destination` | the destination, or `none` when `destination-key` names a key |
+| `destination-key` | the key to set when there is no destination, such as `[larch-epics] epic_repo`; else `-` |
 
 Every later command takes `--run <dir>` and reads the epic, the forge, and the audit's id from this file, never again from its own arguments. A directory without the file is refused with `<dir> has no run.tsv: run larch audit-epic-run start first`.
 

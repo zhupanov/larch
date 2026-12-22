@@ -80,7 +80,7 @@ Strict-permissions consumers invoking `/debate` need `Skill(issue)` and `Skill(l
 
 `/audit-epic` has no child Skill invocation. It needs its own paired Skill entries plus `Bash`, `Read`, `Write`, `Grep`, and `Glob` permission surfaces. Its Write hook permits scratch artifacts only below the temporary session root while it is active.
 
-`/audit-epic-run` has no child Skill invocation. It needs its own paired Skill entries plus `Bash`, `Read`, and `Write`. Its Write hook permits scratch artifacts only below the temporary session root while it is active. Its `LARCH_AUDIT_EPIC_RUN_<NAME>` settings are listed in [`docs/audit-epic-run.md`](audit-epic-run.md#settings).
+`/audit-epic-run` has no child Skill invocation. It needs its own paired Skill entries plus `Bash`, `Read`, and `Write`. While it is active, its Write hook permits writes only under canonical `/tmp` and larch's sessions root, `${XDG_CACHE_HOME:-$HOME/.cache}/larch/sessions`; it does not confine them to the audit's own session directory. Its `LARCH_AUDIT_EPIC_RUN_<NAME>` settings are listed in [`docs/audit-epic-run.md`](audit-epic-run.md#settings).
 
 `/audit-implement-epic` has no child Skill invocation either. It needs its own paired Skill entries plus `Bash`, `Read`, and `Write`. Its Write hook permits scratch artifacts only below the temporary session root while it is active.
 

@@ -17,7 +17,8 @@ use crate::implement_epic_commands::{
 use clap::{Args, Subcommand};
 use larch_core::{
     audit_epic_run::{Claim, RUN_FILE, RunFacts, destination},
-    implement_epic::table::{one_line, reference_parts},
+    forge::{EpicRef, Forge},
+    implement_epic::table::one_line,
 };
 use std::{
     path::{Path, PathBuf},
@@ -86,11 +87,12 @@ pub fn start(args: &StartArgs, suffix: impl FnMut() -> u16) -> Verb {
         EpicRefusal::NotAReference(_) => not_a_reference(&args.epic),
         EpicRefusal::Rule(why) => why,
     })?;
-    // `acme/widgets#012` is `acme/widgets#12`: the directory records one name.
+    // A bare `012` resolves to `acme/widgets#012`, which is `acme/widgets#12`:
+    // the directory records one name.
     if epic.contains('#') {
-        let (project, number) =
-            reference_parts(&epic, '#').ok_or_else(|| not_a_reference(&args.epic))?;
-        epic = format!("{project}#{number}");
+        epic = EpicRef::parse(&epic, &Forge::GitHub)
+            .map_err(|_| not_a_reference(&args.epic))?
+            .to_string();
     }
     let (view, forge, started) = with_forge(&epic, async |forge, pace| {
         let view = forge

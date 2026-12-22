@@ -201,6 +201,18 @@ mod audit_epic_run_tests {
             assert_eq!(lines[2], "epic acme/tools&7 gitlab open");
             assert_eq!(lines[3..], *rest);
         }
+        // A group named `none` is a destination: no `set` line follows.
+        let world = World::new(
+            ForgeKind::GitLab,
+            "[larch-epics]\nepic_group_url = \"https://forge.test/none\"\n",
+            &["acme/tools&7"],
+        );
+        let lines = lines(world.start("acme/tools&7"));
+        assert_eq!(lines[3..], ["destination none"]);
+        let destination = read_run(run_dir(&lines)).expect("facts").destination;
+        assert_eq!(destination.place.as_deref(), Some("none"));
+        assert_eq!(destination.key, None);
+        drop(world);
         let world = World::new(ForgeKind::GitLab, OTHER_GROUP, &["acme/tools&7"]);
         assert_eq!(
             world.refused("acme/tools&7"),
@@ -221,6 +233,12 @@ mod audit_epic_run_tests {
     fn bare_references_resolve_through_the_epics_table() {
         for (config, epic, resolved) in [
             ("", "12", "acme/widgets#12"),
+            ("", "012", "acme/widgets#12"),
+            (
+                "[larch-epics]\nepic_repo = \"acme/.github\"\n",
+                "12",
+                "acme/.github#12",
+            ),
             (EPIC_REPO, "12", "acme/audits#12"),
             (EPIC_REPO, "#12", "acme/audits#12"),
         ] {
@@ -279,6 +297,8 @@ mod audit_epic_run_tests {
             "acme/widgets",
             "acme/widgets#0",
             "acme/widgets#x",
+            "acme/widgets#+12",
+            "acme/widgets/extra#12",
             "0",
             "https://github.com/acme/widgets/pull/12",
             "https://example.com/acme/widgets/issues/12",
@@ -294,11 +314,27 @@ mod audit_epic_run_tests {
 
     #[test]
     fn urls_of_both_forges_are_accepted() {
-        let world = World::new(ForgeKind::GitHub, "", &["acme/widgets#12"]);
-        assert_eq!(
-            lines(world.start("https://github.com/acme/widgets/issues/12"))[2],
-            "epic acme/widgets#12 github open"
+        let world = World::new(
+            ForgeKind::GitHub,
+            "",
+            &["acme/widgets#12", "acme/.github#12"],
         );
+        for (epic, resolved) in [
+            (
+                "https://github.com/acme/widgets/issues/12",
+                "acme/widgets#12",
+            ),
+            (
+                "https://github.com/acme/.github/issues/12",
+                "acme/.github#12",
+            ),
+            ("acme/.github#12", "acme/.github#12"),
+        ] {
+            assert_eq!(
+                lines(world.start(epic))[2],
+                format!("epic {resolved} github open")
+            );
+        }
         drop(world);
         let world = World::new(ForgeKind::GitLab, "", &["acme/tools&7"]);
         on_gitlab(HOST, || {
