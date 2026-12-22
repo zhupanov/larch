@@ -1,7 +1,7 @@
 //! Retrospective difficulty calibration over a synchronized run-log corpus.
 
 use crate::{
-    RunLogSlug,
+    CLAUDE_OPUS_4_8_MODEL, RunLogSlug,
     difficulty::{HARD, MODERATE, TIERS, TRIVIAL, normalize_tier, tier_max, tier_rank},
     report::{
         RunLogCorpus, RunLogCorpusEvent, RunLogCorpusWarningKind, RunLogRoundSort, RunLogSelection,
@@ -592,6 +592,7 @@ fn vendor_cost(
 fn metrics(
     skill: &str,
     run_dir: &Path,
+    main_model: &str,
     environment: &BTreeMap<String, String>,
     state: &mut State,
 ) -> Metrics {
@@ -611,13 +612,31 @@ fn metrics(
         state,
         "missing_or_malformed_token_reports",
     ) {
-        let rates = display_rates(environment, "", &mut TokenObservations::default());
+        let rates_of =
+            |model: &str| display_rates(environment, model, &mut TokenObservations::default());
+        let rates = rates_of(main_model);
         let mut tokens = 0_i128;
         let mut cost = 0.0;
         for vendor in TOKEN_VENDORS {
             let totals = vendor_totals_from_report(&report, vendor);
             tokens = tokens.saturating_add(i128::from(effective_vendor_total(&totals, vendor)));
-            cost += vendor_cost(vendor, &totals, &rates);
+            let spawned = (vendor == TokenVendor::ClaudeSub)
+                .then(|| report.get("BUCKETS_claude_sub_by_model"))
+                .flatten()
+                .and_then(Value::as_object)
+                .filter(|split| !split.is_empty());
+            if let Some(split) = spawned {
+                for (model, bucket) in split {
+                    let lane = Map::from_iter([("BUCKETS_claude_sub".to_owned(), bucket.clone())]);
+                    let totals = vendor_totals_from_report(&lane, vendor);
+                    cost += vendor_cost(vendor, &totals, &rates_of(model));
+                }
+            } else if vendor == TokenVendor::ClaudeSub {
+                // A total that names no model is past usage.
+                cost += vendor_cost(vendor, &totals, &rates_of(CLAUDE_OPUS_4_8_MODEL));
+            } else {
+                cost += vendor_cost(vendor, &totals, &rates);
+            }
         }
         result.tokens = Some(tokens);
         result.cost = Some(cost);
@@ -758,6 +777,13 @@ fn collect(
             let run_id = run_dir
                 .file_name()
                 .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+            let manifest = manifest(&run_dir, &mut state);
+            let main_model = manifest
+                .get("model_roster")
+                .and_then(|roster| roster.get("main"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let metrics = metrics(skill, &run_dir, main_model, environment, &mut state);
             let relative = fs::canonicalize(&run_dir)
                 .ok()
                 .zip(fs::canonicalize(log_root).ok())
@@ -770,11 +796,11 @@ fn collect(
                 skill,
                 run_id: run_id.clone(),
                 rel_link,
-                manifest: manifest(&run_dir, &mut state),
+                manifest,
                 rating: run_rating,
                 classification,
                 realized_tier: realized,
-                metrics: metrics(skill, &run_dir, environment, &mut state),
+                metrics,
                 sidecar_rows: sidecar
                     .by_run
                     .get(&(skill.to_owned(), run_id))
@@ -1157,6 +1183,42 @@ pub fn difficulty_calibration_report(
 ) -> String {
     let (records, counters) = collect(log_root, state_root, environment);
     render(&records, &counters)
+}
+
+#[cfg(test)]
+mod metrics_tests {
+    use super::{State, metrics};
+    use serde_json::{Value, json};
+    use std::{collections::BTreeMap, fs};
+
+    #[test]
+    fn claude_usage_is_priced_at_the_model_that_ran() {
+        let temp = tempfile::tempdir().expect("temp");
+        let cost = |main_model: &str, report: &Value| {
+            fs::write(temp.path().join("token-report.json"), report.to_string()).expect("report");
+            let metrics = metrics(
+                "implement",
+                temp.path(),
+                main_model,
+                &BTreeMap::new(),
+                &mut State::default(),
+            );
+            format!("{:.2}", metrics.cost.expect("cost"))
+        };
+        let million = json!({"input": 1_000_000});
+        let main = json!({"BUCKETS_claude": million});
+        assert_eq!(cost("claude-opus-4-8", &main), "5.00");
+        assert_eq!(cost("claude-opus-5-6", &main), "4.00");
+        let both = json!({
+            "BUCKETS_claude_sub": {"input": 2_000_000},
+            "BUCKETS_claude_sub_by_model": {
+                "claude-opus-4-8": million, "claude-opus-5-6": million,
+            },
+        });
+        assert_eq!(cost("claude-opus-5-6", &both), "9.00");
+        let unsplit = json!({"BUCKETS_claude_sub": million});
+        assert_eq!(cost("claude-opus-5-6", &unsplit), "5.00");
+    }
 }
 
 #[cfg(test)]

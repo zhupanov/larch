@@ -4837,18 +4837,16 @@ fn estimate_cost(bundles: &[Value], model: &str) -> String {
         .filter_map(|path| fs::read(path).ok())
         .map(|bytes| String::from_utf8_lossy(&bytes).chars().count())
         .sum::<usize>();
-    let (input_rate, output_rate) = match model {
-        "claude-sonnet-4-6" => (3.0, 15.0),
-        "claude-fable-5" => (10.0, 50.0),
-        larch_core::CLAUDE_OPUS_MODEL => (4.0, 20.0),
-        // A run started before Opus 5.6 still names `claude-opus-4-8`.
-        _ => (5.0, 25.0),
-    };
+    let rates = larch_core::rate_row(
+        larch_core::TokenVendor::Claude,
+        model,
+        &mut larch_core::TokenObservations::default(),
+    );
     let input_tokens = characters as f64 / 4.0;
     let output_tokens = bundles.len() as f64 * 400.0;
     format!(
         "${:.2} estimated",
-        (input_tokens / 1_000_000.0 * input_rate) + (output_tokens / 1_000_000.0 * output_rate)
+        (input_tokens / 1_000_000.0 * rates.input) + (output_tokens / 1_000_000.0 * rates.output)
     )
 }
 
@@ -5766,17 +5764,24 @@ mod tests {
     }
 
     #[test]
-    fn deep_estimates_price_each_opus_at_its_own_rates() {
+    fn deep_estimates_price_each_model_at_its_own_rates() {
         // 1,000 bundles of 400 output tokens each, and no input.
         let bundles = vec![json!({}); 1_000];
-        assert_eq!(
-            estimate_cost(&bundles, "claude-opus-5-6"),
-            "$8.00 estimated"
-        );
-        assert_eq!(
-            estimate_cost(&bundles, "claude-opus-4-8"),
-            "$10.00 estimated"
-        );
+        for (model, dollars) in [
+            ("claude-opus-5-6", "$8.00"),
+            ("claude-opus-5-6[1m]", "$8.00"),
+            ("claude-opus-5-5", "$8.00"),
+            ("claude-opus-4-8", "$10.00"),
+            ("claude-opus-4-8[1m]", "$10.00"),
+            ("claude-sonnet-4-6", "$6.00"),
+            ("claude-fable-5", "$20.00"),
+        ] {
+            assert_eq!(
+                estimate_cost(&bundles, model),
+                format!("{dollars} estimated"),
+                "{model}"
+            );
+        }
     }
 
     #[test]

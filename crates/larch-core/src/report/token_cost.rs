@@ -305,7 +305,7 @@ pub fn rate_row(vendor: TokenVendor, model: &str, observations: &mut TokenObserv
     exact_rate_row(vendor, model).unwrap_or_else(|| {
         let applied = substitute_model(vendor, model);
         note_priced_as(vendor, model, applied, observations);
-        exact_rate_row(vendor, applied).expect("every substitute model has a rate row")
+        exact_rate_row(vendor, applied).unwrap_or_else(|| default_rate_row(vendor))
     })
 }
 

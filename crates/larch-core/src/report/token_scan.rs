@@ -39,7 +39,7 @@ use crate::{OrderedJson, ensure_ascii_json, python_json_dumps};
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     error::Error,
     fmt, fs,
     io::{BufRead, BufReader},
@@ -705,6 +705,10 @@ fn enclosing_step(marks: &[TokenStepMark], ts: Option<f64>) -> Option<&str> {
     })
 }
 
+fn message_model(row: &Map<String, Value>) -> String {
+    object_field(row, "message").map_or_default(|message| truthy_text(message.get("model")))
+}
+
 /// Extract deduplicated main-agent Claude usage rows from transcript rows.
 #[must_use]
 pub fn claude_usage_rows(
@@ -745,6 +749,7 @@ pub fn claude_usage_rows(
             cache_create_5m: cache5,
             cache_create_1h: cache1,
             total: input + cache_read + cache5 + cache1 + output,
+            model: message_model(row),
             ..TokenUsageRow::default()
         };
         let request_id = truthy_text(row.get("requestId"));
@@ -804,15 +809,19 @@ pub fn transcript_sources(
 pub struct TokenReportInputs {
     /// Ordered step marks.
     pub marks: Vec<TokenStepMark>,
-    /// Main-agent Claude usage rows.
+    /// Main-agent Claude usage rows, with the subagents that ran its model.
     pub claude: Vec<TokenUsageRow>,
-    /// Vendor usage rows.
+    /// Vendor usage rows, with the subagents that ran another Claude model.
     pub vendor: Vec<TokenUsageRow>,
     /// Extraction observations gathered while reading both sources.
     pub observations: TokenObservations,
 }
 
-/// Read one ledger and its transcripts into report inputs.
+/// Read one ledger and its transcripts into report inputs. The first transcript
+/// is the main agent's; the rest are its subagents'.
+///
+/// The `claude` lane is priced at one model, the main agent's. A subagent that
+/// ran another model goes to the `claude_sub` lane, which is priced per model.
 ///
 /// # Errors
 /// Returns [`TokenReportError::NoStepMarks`] when the ledger carries no mark.
@@ -827,13 +836,28 @@ pub fn read_report_inputs(
     }
     let mut observations = TokenObservations::default();
     let mut transcript_rows = Vec::new();
-    for path in transcript_paths {
+    let mut main_models = HashSet::from([
+        String::new(),
+        crate::implement_epic::cost::SYNTHETIC.to_owned(),
+    ]);
+    for (index, path) in transcript_paths.iter().enumerate() {
         if path.is_file() {
-            transcript_rows.extend(read_json_lines(path).unwrap_or_default());
+            let rows = read_json_lines(path).unwrap_or_default();
+            if index == 0 {
+                main_models.extend(rows.iter().map(message_model));
+            }
+            transcript_rows.extend(rows);
         }
     }
-    let claude = claude_usage_rows(&transcript_rows, &marks, &mut observations);
-    let vendor = ledger_vendor_rows(&ledger_rows, &mut observations);
+    let (claude, other_models): (Vec<_>, Vec<_>) =
+        claude_usage_rows(&transcript_rows, &marks, &mut observations)
+            .into_iter()
+            .partition(|row| main_models.contains(&row.model));
+    let mut vendor = ledger_vendor_rows(&ledger_rows, &mut observations);
+    vendor.extend(other_models.into_iter().map(|row| TokenUsageRow {
+        vendor: TokenVendor::ClaudeSub.as_str().to_owned(),
+        ..row
+    }));
     Ok(TokenReportInputs {
         marks,
         claude,
@@ -998,8 +1022,12 @@ fn lane_bucket_value(vendor: TokenVendor, tally: UsageTally) -> Value {
         TokenVendor::Claude | TokenVendor::ClaudeSub => bucket_value(&[
             ("input", tally.input),
             ("cache_read", tally.cache_read),
-            ("cache_create_5m", tally.cache_create),
-            ("cache_create_1h", 0),
+            // A ledger row has no tier split: its cache writes count as 5-minute.
+            (
+                "cache_create_5m",
+                tally.cache_create - tally.cache_create_1h,
+            ),
+            ("cache_create_1h", tally.cache_create_1h),
             ("output", tally.output),
             ("total", tally.total),
         ]),

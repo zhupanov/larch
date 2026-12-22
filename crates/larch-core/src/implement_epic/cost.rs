@@ -119,7 +119,7 @@ const REWRITE_TOKENS: u64 = 20_000;
 /// hand-back limit.
 const BANDS: [u64; 3] = [150_000, 200_000, 250_000];
 /// The model Claude Code names on lines no API request made.
-const SYNTHETIC: &str = "<synthetic>";
+pub(crate) const SYNTHETIC: &str = "<synthetic>";
 /// The summary ending of a notice that a started agent waits on its own
 /// background work.
 const WAITING: &str = " is waiting on its own background work";

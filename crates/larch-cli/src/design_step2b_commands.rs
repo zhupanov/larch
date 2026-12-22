@@ -1817,6 +1817,14 @@ struct VendorResult {
     model: String,
 }
 
+/// The Claude drafter's model: `LARCH_DESIGN_PLAN_MODEL`, or larch's Opus when
+/// it is unset or empty.
+fn plan_model(configured: Option<String>) -> String {
+    configured
+        .filter(|model| !model.is_empty())
+        .unwrap_or_else(|| larch_core::CLAUDE_OPUS_MODEL.to_owned())
+}
+
 /// `_resolve_step2b_drafter_vendor`.
 fn resolve_step2b_drafter_vendor() -> VendorResult {
     #[cfg(test)]
@@ -1842,15 +1850,11 @@ fn resolve_step2b_drafter_vendor() -> VendorResult {
         skip_reason: "no-vendor".to_owned(),
     });
     let model = if vendor == "claude" {
-        std::env::var("LARCH_DESIGN_PLAN_MODEL")
-            .unwrap_or_else(|_| larch_core::CLAUDE_OPUS_MODEL.to_owned())
+        plan_model(std::env::var("LARCH_DESIGN_PLAN_MODEL").ok())
     } else {
         String::new()
     };
-    if vendor == "claude"
-        && skip_reason.is_empty()
-        && (model.is_empty() || model.chars().any(char::is_whitespace))
-    {
+    if vendor == "claude" && skip_reason.is_empty() && model.chars().any(char::is_whitespace) {
         skip_reason = String::from("invalid-model");
     }
     VendorResult {
@@ -2946,6 +2950,14 @@ mod tests {
             .iter()
             .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn plan_model_defaults_to_larchs_opus() {
+        for unset in [None, Some(String::new())] {
+            assert_eq!(plan_model(unset), "claude-opus-5-6");
+        }
+        assert_eq!(plan_model(Some("sonnet".to_owned())), "sonnet");
     }
 
     #[test]

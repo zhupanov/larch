@@ -846,7 +846,11 @@ fn claude_bucket_argv(prefix: &str, bucket: &Map<String, Value>) -> Vec<String> 
 /// Spawned-Claude flags, split into the separately priced model families.
 ///
 /// A bucket with no split is past usage and keeps the Opus 4.8 rates.
-fn claude_sub_token_argv(report: &Map<String, Value>, bucket: &Map<String, Value>) -> Vec<String> {
+#[must_use]
+pub fn claude_sub_token_argv(
+    report: &Map<String, Value>,
+    bucket: &Map<String, Value>,
+) -> Vec<String> {
     let Some(by_model) =
         nested_object(report, "BUCKETS_claude_sub_by_model").filter(|split| !split.is_empty())
     else {

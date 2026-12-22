@@ -485,6 +485,37 @@ fn the_corpus_scan_streams_records_and_honors_the_run_budget() {
 }
 
 #[test]
+fn a_subagent_on_another_model_is_priced_at_that_model() {
+    let temp = TempDir::new().expect("temp");
+    let mark = r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}"#;
+    let ledger = ledger_in(temp.path(), "larch-tokens-e.jsonl", mark);
+    let row = |id: &str, model: &str| {
+        format!(
+            r#"{{"type":"assistant","requestId":"{id}","timestamp":"2026-06-25T00:00:10Z","message":{{"id":"{id}","model":"{model}","usage":{{"input_tokens":1000000,"cache_creation":{{"ephemeral_5m_input_tokens":3,"ephemeral_1h_input_tokens":4}}}}}}}}"#
+        )
+    };
+    let transcripts = [
+        ("main.jsonl", "claude-opus-4-8"),
+        ("same.jsonl", "claude-opus-4-8"),
+        ("other.jsonl", "claude-opus-5-6"),
+        ("synthetic.jsonl", "<synthetic>"),
+    ]
+    .map(|(name, model)| ledger_in(temp.path(), name, &row(name, model)));
+    let inputs = read_report_inputs(&ledger, &transcripts).expect("inputs");
+    let report = full_report(&inputs);
+    assert_eq!(report["BUCKETS_claude"]["input"], 3_000_000);
+    let spawned = json!({
+        "input": 1_000_000, "cache_read": 0, "cache_create_5m": 3, "cache_create_1h": 4,
+        "output": 0, "total": 1_000_007,
+    });
+    assert_eq!(report["BUCKETS_claude_sub"], spawned);
+    assert_eq!(
+        report["BUCKETS_claude_sub_by_model"],
+        json!({"claude-opus-5-6": spawned})
+    );
+}
+
+#[test]
 fn transcript_sources_reject_a_missing_primary_and_sort_subagents() {
     let temp = TempDir::new().expect("temp");
     let missing = temp.path().join("absent.jsonl");
