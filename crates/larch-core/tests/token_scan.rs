@@ -559,30 +559,33 @@ fn a_total_with_a_ledger_split_is_priced_by_model() {
         assert_eq!(argv[at + 1], "1000000");
         assert!(!argv.contains(&"--claude-sub-tokens".to_owned()));
     }
-    // A ledger that names only a total has nothing to price per bucket.
-    let _ledger = ledger_in(
-        temp.path(),
-        "larch-tokens-h.jsonl",
-        concat!(
-            r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}"#,
-            "\n",
-            r#"{"type":"vendor","vendor":"claude_sub","model":"claude-opus-4-8","total":1000000,"ts":"2026-06-25T00:00:10Z"}"#,
+    // A ledger that leaves usage without a priced kind changes nothing.
+    let total_only = r#"{"type":"vendor","vendor":"claude_sub","model":"claude-opus-4-8","total":1000000,"ts":"2026-06-25T00:00:10Z"}"#;
+    let detailed = r#"{"type":"vendor","vendor":"claude_sub","model":"claude-opus-5-5","input":1000000,"ts":"2026-06-25T00:00:10Z"}"#;
+    let mark = r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}"#;
+    for (report, rows) in [
+        (json!({"claude_sub": totals}), vec![total_only]),
+        (
+            json!({"BUCKETS_claude_sub": {"input": 1_000_000}}),
+            vec![total_only],
         ),
-    );
-    let mut report = json!({"claude_sub": totals})
-        .as_object()
-        .expect("object")
-        .clone();
-    let _recovered = enrich_by_model(
-        &mut report,
-        temp.path(),
-        "BUCKETS_claude_sub_by_model",
-        &mut TokenObservations::default(),
-    );
-    assert_eq!(
-        token_argv_from_report(&report),
-        ["--claude-sub-tokens", "1000000"]
-    );
+        (
+            json!({"claude_sub": {"totals": {"total": 2_000_000}}}),
+            vec![detailed, total_only],
+        ),
+    ] {
+        let ledger = format!("{mark}\n{}", rows.join("\n"));
+        let _path = ledger_in(temp.path(), "larch-tokens-h.jsonl", &ledger);
+        let before = report.as_object().expect("object").clone();
+        let mut after = before.clone();
+        assert!(!enrich_by_model(
+            &mut after,
+            temp.path(),
+            "BUCKETS_claude_sub_by_model",
+            &mut TokenObservations::default(),
+        ));
+        assert_eq!(after, before);
+    }
 }
 
 #[test]

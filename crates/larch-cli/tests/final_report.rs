@@ -237,6 +237,23 @@ fn the_summary_names_the_model_that_its_cost_is_for() {
         "{body}"
     );
     assert!(body.contains("TOTAL ~$4.00: Claude $4.00,"), "{body}");
+
+    // The same holds for a report with nothing to price.
+    run.write(
+        &format!("{run_dir}/token-report.json"),
+        r#"{"claude": {"totals": {"total": 0}}, "claude_model": "claude-opus-5-6"}"#,
+    );
+    let output = run
+        .command("write")
+        .arg("--skip-tracking-upsert")
+        .output()
+        .expect("final-report write");
+    assert!(output.status.success(), "{output:?}");
+    let body = summary(&run.tmpdir.join("summary-final.md"));
+    assert!(
+        body.contains("- **Main agent model**: claude-opus-5-6\n"),
+        "{body}"
+    );
 }
 
 #[test]

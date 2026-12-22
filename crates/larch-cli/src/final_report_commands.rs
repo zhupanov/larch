@@ -536,6 +536,8 @@ fn cost_fields(
     if data.is_empty() {
         return unavailable;
     }
+    report::report_claude_model(&data, &identity.main_model.clone())
+        .clone_into(&mut identity.main_model);
     if data
         .get("claude")
         .and_then(Value::as_object)
@@ -550,8 +552,6 @@ fn cost_fields(
     if argv.is_empty() {
         return unavailable;
     }
-    report::report_claude_model(&data, &identity.main_model.clone())
-        .clone_into(&mut identity.main_model);
     argv.splice(
         0..0,
         ["--claude-model".to_owned(), identity.main_model.clone()],

@@ -1480,6 +1480,15 @@ pub(super) fn is_ledger_name(path: &Path) -> bool {
         && path.extension().is_some_and(|part| part == "jsonl")
 }
 
+/// The spawned Claude tokens of a report that have a priced kind.
+fn priced_claude_sub_tokens(report: &Map<String, Value>) -> i64 {
+    let totals = VendorTotals {
+        total: 0,
+        ..vendor_totals_from_report(report, TokenVendor::ClaudeSub)
+    };
+    effective_vendor_total(&totals, TokenVendor::ClaudeSub)
+}
+
 /// Fill a report's missing per-model split `key` from the run's ledger.
 /// Returns whether it did.
 pub fn enrich_by_model(
@@ -1501,24 +1510,30 @@ pub fn enrich_by_model(
     else {
         return false;
     };
-    let _prior = report.insert(key.to_owned(), Value::Object(by_model.clone()));
-    // The lanes read the split only beside its aggregate bucket.
-    let aggregate = "BUCKETS_claude_sub";
-    let priceable = |source: &Map<String, Value>| {
-        object_field(source, aggregate).is_some_and(|bucket| {
+    if key == "BUCKETS_claude_sub_by_model" {
+        // A row that names only a total has nothing to price per bucket. If the
+        // rows leave usage out, the report's own counts stay.
+        let known = effective_vendor_total(
+            &vendor_totals_from_report(report, TokenVendor::ClaudeSub),
+            TokenVendor::ClaudeSub,
+        );
+        let priced = priced_claude_sub_tokens(&ledger_report);
+        if priced == 0 || priced < known {
+            return false;
+        }
+        // The lanes read the split only beside its aggregate bucket.
+        let aggregate = "BUCKETS_claude_sub";
+        let usable = object_field(report, aggregate).is_some_and(|bucket| {
             TokenVendor::ClaudeSub
                 .components()
                 .iter()
                 .any(|key| safe_int(bucket.get(*key), 0) > 0)
-        })
-    };
-    if key == "BUCKETS_claude_sub_by_model"
-        && !priceable(report)
-        && priceable(&ledger_report)
-        && let Some(bucket) = ledger_report.get(aggregate)
-    {
-        let _prior = report.insert(aggregate.to_owned(), bucket.clone());
+        });
+        if !usable && let Some(bucket) = ledger_report.get(aggregate) {
+            let _prior = report.insert(aggregate.to_owned(), bucket.clone());
+        }
     }
+    let _prior = report.insert(key.to_owned(), Value::Object(by_model.clone()));
     true
 }
 
