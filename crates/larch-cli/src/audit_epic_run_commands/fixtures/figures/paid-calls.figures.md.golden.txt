@@ -1,0 +1,48 @@
+# Figures: <epic>
+
+Read 1970-01-12T13:46:40Z. Sessions: 1, agents: 6, steps: 1. Dollars at list prices, as each session recorded them.
+
+Covers every session of the epic: `20260113T080000Z-00e1`.
+
+## Sessions
+
+| Session | Started | Ended | Skill | Recorded | Requests | Over 200k | Written again | Driver | Agents | Total | Steps finished | Average finished | Steps started | Average started | Targets counted | Average a target | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `20260113T080000Z-00e1` | 2026-01-13T08:01:00Z | 2026-01-13T11:00:00Z | `58.1.2` | in a run | 109 | 0 (0.0%) | 0 | 3.00 | 11.74 | 14.74 | 1 | 14.74 | 1 | 14.74 | - | - | `costs:20260113T080000Z-00e1` |
+
+*Over 200k*: requests sent with more than 200,000 tokens of context, and their share. *Written again*: requests that wrote their context to the cache again after it lapsed. The averages are the tripwire's, dollars a step, as the session recorded them; *Targets counted*, the skill-step targets the tripwire set the skill steps' dollars against; *Average a target*, those dollars over them; both - with no skill step's spend and in a record from before the columns.
+
+## Across sessions
+
+### How each session ended
+
+| Session | Ended | Why | Evidence |
+|---|---|---|---|
+| `20260113T080000Z-00e1` | blocked | the epic is open and no later session ran: blocked, denied, or still running | `costs:20260113T080000Z-00e1`, `timeline:20260113T080000Z-00e1` |
+
+### Recurring anomalies
+
+None: no anomaly shows in two or more sessions.
+
+### Work redone after a drain or a broken session
+
+None: no step got a new owner right after a drained or broken session it was under way in.
+
+### Steps seen in 3 or more sessions
+
+None: no step shows in 3 or more sessions.
+
+### Tripwire
+
+| Session | Tripwire | Evidence |
+|---|---|---|
+| `20260113T080000Z-00e1` | not recorded | `costs:20260113T080000Z-00e1` |
+
+### Cost by step kind
+
+| Kind | `20260113T080000Z-00e1` | Total | Evidence |
+|---|---|---|---|
+| issue | 11.74 | 11.74 | `costs:20260113T080000Z-00e1`, `state` |
+| run | 3.00 | 3.00 | `costs:20260113T080000Z-00e1` |
+
+Step kinds come from the final state table; `run` is the loop driver and session agents.

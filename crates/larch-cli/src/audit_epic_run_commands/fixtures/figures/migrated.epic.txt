@@ -1,0 +1,81 @@
+=== body
+The epic.
+
+<!-- implement-epic:plan:begin -->
+| Step | Status | Issue | Blocked by | What |
+|---|---|---|---|---|
+| s1 | done | acme/app#2 | - | The step |
+| s2 | done | acme/app#3 | - | The next step |
+<!-- implement-epic:plan:end -->
+
+<!-- implement-epic:state:begin -->
+Protocol: 2
+
+Written by larch 58.1.2.
+
+Migrated from protocol 1 at 2026-01-12T08:00:00Z: s1
+
+```state.tsv
+step	kind	issue	blocked_by	merge_after	state	mr	head	review	rounds	blocking	other	capped	red_after	note	decided_alone
+s1	issue	acme/app#2	-	-	done	acme/app<pr>51	1111111111111111111111111111111111111111	agreed	2	1	1	0	0	-	0
+s2	issue	acme/app#3	-	-	done	acme/app<pr>31	1111111111111111111111111111111111111111	agreed	1	1	0	0	0	-	0
+```
+
+```waiting.tsv
+kind	ref	holds	since	why
+```
+
+```found.tsv
+issue	found_in	against	filed	adopt
+```
+
+```moved.tsv
+issue	to
+```
+<!-- implement-epic:state:end -->
+=== costs:20251220T080000Z
+key	item	role	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	starts	notices	first	last	cost	description
+20251220T080000Z	-	session	6	0	52000	90	1500	300000	1000	20000	0	1	0	2025-12-20T08:00:00Z	2025-12-20T10:30:00Z	0.55	loop driver
+20251220T080000Z.1	1	session	44	3	212000	90	1500	300000	1000	20000	1	1	0	2025-12-20T08:01:00Z	2025-12-20T10:29:00Z	4.80	epic session 1
+20251220T080000Z.1	s1	own	35	0	99000	90	1500	300000	1000	20000	0	1	0	2025-12-20T08:04:00Z	2025-12-20T10:20:00Z	3.15	s1 own
+20251220T080000Z.1	s1	review	18	0	61000	90	1500	300000	1000	20000	0	1	0	2025-12-20T09:00:00Z	2025-12-20T09:20:00Z	1.05	s1 review 1
+20251220T080000Z.1	s1	review/sub	9	0	40000	90	1500	300000	1000	20000	0	1	0	2025-12-20T09:02:00Z	2025-12-20T09:10:00Z	0.45	s1 review 1 sub
+driver 2025-12-20T09:30:00Z 20 120000 5.10 0
+driver 2025-12-20T10:25:00Z 43 212000 9.80 1
+context 212000 over
+=== timeline:20251220T080000Z
+### run
+- 2025-12-20T08:01:00Z start: session 1
+### s1
+- 2025-12-20T08:04:00Z start: s1 own
+- 2025-12-20T08:50:00Z wait: acme/app<pr>51 111111111
+- 2025-12-20T08:58:00Z pipeline: green
+- 2025-12-20T10:15:00Z agreed: 111111111
+- 2025-12-20T10:20:00Z merged: acme/app<pr>51 888888888
+=== costs:20260112T080000Z-00d1
+table agents
+key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
+20260112T080000Z-00d1.1	e1	1	session	claude-opus-5-6	25	0	110000	100	2000	500000	0	40000	0	0	1	0	2026-01-12T08:01:00Z	2026-01-12T11:00:00Z	3.0000	session 1	25	0	0	0	21000	-	req_e1a	req_e1b
+20260112T080000Z-00d1.1	e2	s2	own	claude-opus-5-6	80	15	230000	100	2000	500000	0	40000	0	0	1	0	2026-01-12T08:05:00Z	2026-01-12T10:50:00Z	9.0000	s2 own	50	15	15	0	21000	-	req_e2a	req_e2b
+cli:s2:review:1:codex:1:failed	-	s2	review codex	gpt-6.3-astra	1	0	0	100	2000	500000	0	40000	0	0	1	0	2026-01-12T09:00:00Z	2026-01-12T09:01:00Z	0.0000	s2 review 1 codex	-	-	-	-	-	-	-	-
+cli:s2:review:1:codex:2:ok	-	s2	review codex	gpt-6.3-astra	1	0	0	100	2000	500000	0	40000	0	0	1	0	2026-01-12T09:02:00Z	2026-01-12T09:09:00Z	0.0000	s2 review 1 codex	-	-	-	-	-	-	-	-
+cli:s2:review:1:cursor:1:ok	-	s2	review cursor	composer-3	1	0	0	100	2000	500000	0	40000	0	0	1	0	2026-01-12T09:00:00Z	2026-01-12T09:07:00Z	0.0000	s2 review 1 cursor	-	-	-	-	-	-	-	-
+cli:s2:check:2:codex:1:ok	-	s2	check codex	gpt-6.3-astra	1	0	0	100	2000	500000	0	40000	0	0	1	0	2026-01-12T10:00:00Z	2026-01-12T10:04:00Z	0.0000	s2 check 2 codex	-	-	-	-	-	-	-	-
+
+table session
+session	first	last	skill	requests	over_200k	written_again	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_skills	note
+20260112T080000Z-00d1.1	2026-01-12T08:01:00Z	2026-01-12T11:00:00Z	58.1.2	109	15	0	3.0000	9.0000	12.0000	1	12.0000	1	12.0000	-	-	-
+
+table checkpoints
+session	time	requests	context	dollars	finished
+20260112T080000Z-00d1.1	2026-01-12T10:55:00Z	24	108000	11.5000	1
+
+skill 58.1.2 a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+=== timeline:20260112T080000Z-00d1
+### s2
+- 2026-01-12T08:05:00Z start: s2 own
+- 2026-01-12T08:55:00Z risk: moderate two modules
+- 2026-01-12T09:10:00Z review: 1 ran codex,cursor failed -
+- 2026-01-12T10:05:00Z note: ran make rust-check: passed
+- 2026-01-12T10:45:00Z agreed: 1111111111111111111111111111111111111111 rounds 1 blocking 1 other 0 capped 0 decided_alone 0
+- 2026-01-12T10:48:00Z merged: acme/app<pr>31 9999999999999999999999999999999999999999

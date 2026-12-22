@@ -1,0 +1,55 @@
+# Figures: <epic>
+
+Read 1970-01-12T13:46:40Z. Sessions: 3, agents: 9, steps: 3. Dollars at list prices, as each session recorded them.
+
+Covers every session of the epic: `20260108T100000Z-00c1`, `20260109T100000Z-00c2`, `20260110T100000Z-00c3`.
+
+## Sessions
+
+| Session | Started | Ended | Skill | Recorded | Requests | Over 200k | Written again | Driver | Agents | Total | Steps finished | Average finished | Steps started | Average started | Targets counted | Average a target | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `20260108T100000Z-00c1` | 2026-01-08T10:01:00Z | 2026-01-08T11:55:00Z | `58.1.2` | in a run | 96 | 1 (1.0%) | 1 | 4.45 | 7.00 | 11.45 | 1 | 11.10 | 1 | 11.10 | - | - | `costs:20260108T100000Z-00c1` |
+| `20260109T100000Z-00c2` | 2026-01-09T10:01:00Z | 2026-01-09T11:55:00Z | `58.1.2` | in a run | 98 | 2 (2.0%) | 2 | 4.60 | 7.00 | 11.60 | 1 | 11.20 | 1 | 11.20 | - | - | `costs:20260109T100000Z-00c2` |
+| `20260110T100000Z-00c3` | 2026-01-10T10:01:00Z | 2026-01-10T11:55:00Z | `58.1.2` | in a run | 100 | 3 (3.0%) | 1 | 4.75 | 7.00 | 11.75 | 1 | 11.30 | 1 | 11.30 | - | - | `costs:20260110T100000Z-00c3` |
+| all | 2026-01-08T10:01:00Z | 2026-01-10T11:55:00Z | - | - | 294 | 6 (2.0%) | 4 | 13.80 | 21.00 | 34.80 | 3 | - | 3 | - | - | - | `costs:20260108T100000Z-00c1`, `costs:20260109T100000Z-00c2`, `costs:20260110T100000Z-00c3` |
+
+*Over 200k*: requests sent with more than 200,000 tokens of context, and their share. *Written again*: requests that wrote their context to the cache again after it lapsed. The averages are the tripwire's, dollars a step, as the session recorded them; *Targets counted*, the skill-step targets the tripwire set the skill steps' dollars against; *Average a target*, those dollars over them; both - with no skill step's spend and in a record from before the columns.
+
+## Across sessions
+
+### How each session ended
+
+| Session | Ended | Why | Evidence |
+|---|---|---|---|
+| `20260108T100000Z-00c1` | blocked | it neither drained nor broke, and a later session ran | `costs:20260108T100000Z-00c1`, `timeline:20260108T100000Z-00c1` |
+| `20260109T100000Z-00c2` | blocked | it neither drained nor broke, and a later session ran | `costs:20260109T100000Z-00c2`, `timeline:20260109T100000Z-00c2` |
+| `20260110T100000Z-00c3` | blocked | the epic is open and no later session ran: blocked, denied, or still running | `costs:20260110T100000Z-00c3`, `timeline:20260110T100000Z-00c3` |
+
+### Recurring anomalies
+
+None: no anomaly shows in two or more sessions.
+
+### Work redone after a drain or a broken session
+
+None: no step got a new owner right after a drained or broken session it was under way in.
+
+### Steps seen in 3 or more sessions
+
+None: no step shows in 3 or more sessions.
+
+### Tripwire
+
+| Session | Tripwire | Evidence |
+|---|---|---|
+| `20260108T100000Z-00c1` | not recorded | `costs:20260108T100000Z-00c1` |
+| `20260109T100000Z-00c2` | not recorded | `costs:20260109T100000Z-00c2` |
+| `20260110T100000Z-00c3` | not recorded | `costs:20260110T100000Z-00c3` |
+
+### Cost by step kind
+
+| Kind | `20260108T100000Z-00c1` | `20260109T100000Z-00c2` | `20260110T100000Z-00c3` | Total | Evidence |
+|---|---|---|---|---|---|
+| issue | 7.00 | 7.00 | 7.00 | 21.00 | `costs:20260108T100000Z-00c1`, `costs:20260109T100000Z-00c2`, `costs:20260110T100000Z-00c3`, `state` |
+| run | 4.45 | 4.60 | 4.75 | 13.80 | `costs:20260108T100000Z-00c1`, `costs:20260109T100000Z-00c2`, `costs:20260110T100000Z-00c3` |
+
+Step kinds come from the final state table; `run` is the loop driver and session agents.

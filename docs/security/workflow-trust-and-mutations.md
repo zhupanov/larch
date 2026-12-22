@@ -1156,6 +1156,14 @@ refuses a step that is neither recorded as merged nor has every PR merged on
 the forge, and keeps any clone a running process works in, or every clone when
 it cannot read the processes.
 
+While a step is open, `/implement-epic` deletes only the `target` directory at
+the top of an ended agent's clone, and only when cargo marked it and git tracks
+nothing in it (#9467). It does so in the same places and with the same symlink
+and process checks. `fixer-check` and `checkpoint` do it for a fixer whose
+hand-back was accepted, and `checkpoint` for an owner that has handed back or
+was replaced. Where `checkpoint` cannot tell that the agent has ended, it keeps
+the directory and says so.
+
 SessionStart maintenance hooks are fail-soft and non-blocking. They must not
 turn local paths, logs, or subprocess diagnostics into advisory instructions.
 Automated merge remains gated on validated pull-request state and green
@@ -1411,6 +1419,8 @@ All of this text is untrusted data, whoever wrote it. It is parsed only against 
 The forge part of `read` (#9217) follows references in the records with the operator's forge credentials: the issues in the anomalies comments and the found table, and the repositories of the timelines' `merged` lines, whose default branches it lists. The found table comes from the epic's description, so whoever the forge lets edit it can choose which issues are read. A reference selects only a read, on the recorded forge and host: an issue's state and closure, whether its repository is archived, a repository's settings, and its first-parent commits. Those answers go only into the run directory's tables. An issue whose URL is on another host is never asked for. These reads don't fail closed as the trust checks above do: one the forge doesn't answer becomes `unknown` or `?` in its row, and no answer or missing answer trusts an author or grants anything.
 
 On disk both commands write only under the run directory. `read` claims it with an exclusive create, so one directory holds one read. A session's directory is named by its validated key. `rounds` refuses a step name that is not a safe token, takes only safe file names, and publishes each file whole with an exclusive hard link: a file that is there, or that a concurrent call makes first, is never replaced.
+
+`audit-epic-run figures` (#9221) calls no forge. It reads only the run directory and, with `--beside`, another audit's, and writes only `figures.md` and `figures.tsv` in the first. It refuses a table whose first line is not `read`'s header, and a session key out of its form before the key names a path. It stages both files in exclusively created temporary files, then renames them. The cells hold untrusted text: each is one line with its `|` escaped, and a path or a key is a code span longer than any run of backticks in it, so no recorded text can add a row or a column, and `figures.tsv`'s fields hold no tab.
 
 ## Audit implement-epic
 

@@ -6,10 +6,16 @@
 //! run of the same epic beside it (the run's scratch roots), and keeps the
 //! step's records. It follows no symlink, deletes no clone that a running
 //! process works in, and `checkpoint` retries what is left.
+//!
+//! While the step is open, only the build output of a clone whose agent has
+//! ended goes (#9467): `fixer-check` and `checkpoint` free a fixer's once its
+//! hand-back was taken in, and `checkpoint` an owner's once it handed back or
+//! was replaced. The clone itself stays.
 
-use super::{CleanArgs, Outcome, Run, Verb, binding::with_forge};
+use super::{CleanArgs, Outcome, Run, Verb, binding::with_forge, fixing, replying};
 use larch_adapters::{
-    NoopProcessObserver, TokioProcessRunner, probe_working_directories, runtime::Cancellation,
+    GixRepository, NoopProcessObserver, TokioProcessRunner, probe_working_directories,
+    runtime::Cancellation,
 };
 use larch_core::implement_epic::{forge::ChangeState, is_token};
 use std::{
@@ -64,54 +70,147 @@ fn scratch_roots(run: &Run) -> Vec<PathBuf> {
     roots
 }
 
-/// A clone entry to delete, or a line saying why a place was kept.
+/// What to delete, and the lines saying why a place was kept.
+#[derive(Default)]
 struct Found {
-    entries: Vec<PathBuf>,
+    entries: Vec<Entry>,
     kept: Vec<String>,
 }
 
-/// List the entries of the step's clone directories. A directory on the way
-/// that is a symlink, or no directory, is kept and reported: the helper never
-/// leaves the run's scratch roots.
+/// A path to delete, and the clone it is or is in: a process working anywhere
+/// in the clone keeps it.
+struct Entry {
+    clone: PathBuf,
+    path: PathBuf,
+}
+
+/// The entries of the step's clone directory under one scratch root, by name;
+/// none without one. The helper never leaves the run's scratch roots.
+///
+/// # Errors
+/// The `kept` line of a directory on the way that is a symlink or no
+/// directory, or that cannot be read.
+fn clones_under(root: &Path, step: &str) -> Result<Vec<PathBuf>, String> {
+    let mut path = root.to_path_buf();
+    for part in ["steps", step, CLONES] {
+        path.push(part);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "kept {} not a directory of the run",
+                    path.display()
+                ));
+            }
+            Err(_) => return Ok(Vec::new()),
+        }
+    }
+    let entries =
+        fs::read_dir(&path).map_err(|error| format!("kept {} {error}", path.display()))?;
+    let mut names: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// The step's clones under every scratch root, each to delete whole.
 fn find(run: &Run, step: &str) -> Found {
-    let mut found = Found {
-        entries: Vec::new(),
-        kept: Vec::new(),
-    };
+    let mut found = Found::default();
     for root in scratch_roots(run) {
-        let mut path = root;
-        let mut usable = true;
-        for part in ["steps", step, CLONES] {
-            path.push(part);
-            match fs::symlink_metadata(&path) {
-                Ok(meta) if meta.file_type().is_dir() => {}
-                Ok(_) => {
-                    found.kept.push(format!(
-                        "kept {} not a directory of the run",
-                        path.display()
-                    ));
-                    usable = false;
-                    break;
-                }
-                Err(_) => {
-                    usable = false;
-                    break;
-                }
-            }
+        match clones_under(&root, step) {
+            Ok(clones) => found.entries.extend(clones.into_iter().map(|clone| Entry {
+                path: clone.clone(),
+                clone,
+            })),
+            Err(kept) => found.kept.push(kept),
         }
-        if !usable {
-            continue;
+    }
+    found
+}
+
+/// The files cargo writes at the top of a `target` directory it builds in.
+const CARGO_MARKS: [&str; 2] = ["CACHEDIR.TAG", ".rustc_info.json"];
+
+/// The clone's build output: its own `target` directory, when cargo marked it
+/// and git tracks nothing in it. A symlink is none, nor is a `target` that
+/// something else made, nor one in a clone git cannot read.
+fn build_output(clone: PathBuf) -> Option<Entry> {
+    let kind = |path: &Path| fs::symlink_metadata(path).map(|meta| meta.file_type());
+    let is_dir = |path: &Path| kind(path).is_ok_and(|kind| kind.is_dir());
+    let path = clone.join("target");
+    let marked = CARGO_MARKS
+        .iter()
+        .any(|mark| kind(&path.join(mark)).is_ok_and(|kind| kind.is_file()));
+    let untracked = || {
+        GixRepository::open(&clone)
+            .and_then(|repository| repository.tracked_paths())
+            .is_ok_and(|paths| {
+                // A file system may fold case: `Target/` is `target/` there.
+                !paths.iter().any(|path| {
+                    path.as_bytes()
+                        .split(|byte| *byte == b'/')
+                        .next()
+                        .is_some_and(|top| top.eq_ignore_ascii_case(b"target"))
+                })
+            })
+    };
+    (is_dir(&clone) && is_dir(&path) && marked && untracked()).then_some(Entry { clone, path })
+}
+
+/// The build output of an open step's clones whose agent has ended, in this
+/// run and each earlier session's: a fixer's whose hand-back was taken in,
+/// and that of an owner that has handed back or was replaced, its fixers'
+/// with it unless one may still run. A line says why each other one stays,
+/// except one of the owner this run lists as at work.
+fn find_ended(run: &Run, step: &str) -> Found {
+    let mut found = Found::default();
+    let at_work = run.lists().running.iter().any(|name| name == step);
+    let dir_of = |root: &Path| root.join("steps").join(step);
+    // A place a symlink leads out of tells nothing about the epic's owners.
+    let mut places = Vec::new();
+    for root in scratch_roots(run) {
+        match clones_under(&root, step) {
+            Ok(clones) => places.push((root, clones)),
+            Err(kept) => found.kept.push(kept),
         }
-        match fs::read_dir(&path) {
-            Ok(entries) => {
-                let mut names: Vec<PathBuf> = entries
-                    .filter_map(Result::ok)
-                    .map(|entry| entry.path())
-                    .collect();
-                names.sort();
-                found.entries.extend(names);
+    }
+    // A successor is briefed only once its predecessor has ended, so a clone
+    // made before the newest owner's brief is a replaced owner's.
+    let newest = places
+        .iter()
+        .filter_map(|(root, _)| replying::newest_owner(&dir_of(root), step).ok())
+        .map(|(_, brief)| brief)
+        .max();
+    for (root, clones) in places {
+        let dir = dir_of(&root);
+        let handed_back = replying::handed_back(&dir, step);
+        let open_fixer = !replying::open_fixers(&dir, step).is_ok_and(|open| open.is_empty());
+        let ended_fixers = fixing::ended_clones(&dir);
+        for build in clones.into_iter().filter_map(build_output) {
+            // Where no creation time is kept, the later last change serves.
+            let made = fs::symlink_metadata(&build.clone)
+                .and_then(|meta| meta.created().or_else(|_| meta.modified()));
+            let owner_ended =
+                handed_back || newest.is_some_and(|newest| made.is_ok_and(|made| made < newest));
+            let who = if ended_fixers.contains(&build.clone) {
+                None
+            } else if !owner_ended {
+                Some("its owner")
+            } else if open_fixer && fixing::is_fixer_clone(&build.clone) {
+                Some("a fixer")
+            } else {
+                None
+            };
+            match who {
+                None => found.entries.push(build),
+                Some("its owner") if at_work && root == run.dir => {}
+                Some(who) => found.kept.push(format!(
+                    "kept {} {who} may be at work",
+                    build.path.display()
+                )),
             }
-            Err(error) => found.kept.push(format!("kept {} {error}", path.display())),
         }
     }
     found
@@ -133,13 +232,13 @@ fn tree_bytes(path: &Path) -> u64 {
     })
 }
 
-/// Delete the entries, keeping each one a running process works in. With no
-/// list of working directories every entry counts as busy.
-fn remove(step: &str, entries: &[PathBuf], working: Option<&[PathBuf]>) -> Vec<String> {
+/// Delete the entries, keeping each one whose clone a running process works
+/// in. With no list of working directories every entry counts as busy.
+fn remove(step: &str, entries: &[Entry], working: Option<&[PathBuf]>) -> Vec<String> {
     let mut lines = Vec::new();
     let mut freed = 0_u64;
-    for entry in entries {
-        let real = fs::canonicalize(entry).unwrap_or_else(|_| entry.clone());
+    for Entry { clone, path: entry } in entries {
+        let real = fs::canonicalize(clone).unwrap_or_else(|_| clone.clone());
         let is_dir = fs::symlink_metadata(entry).is_ok_and(|meta| meta.file_type().is_dir());
         if is_dir {
             match working {
@@ -180,7 +279,49 @@ pub async fn clean_step(run: &Run, step: &str) -> Result<Vec<String>, String> {
     if !is_token(step) {
         return Err(format!("`{step}` is not a step name"));
     }
-    let found = find(run, step);
+    Ok(delete(run, step, find(run, step)).await)
+}
+
+/// Free the build output of an open step's clones whose agent has ended
+/// (`checkpoint`). The last line is `freed <step> <bytes>`.
+///
+/// # Errors
+/// Refuses an unsafe step name.
+pub async fn free_ended(run: &Run, step: &str) -> Result<Vec<String>, String> {
+    if !is_token(step) {
+        return Err(format!("`{step}` is not a step name"));
+    }
+    Ok(delete(run, step, find_ended(run, step)).await)
+}
+
+/// Free the build output of the clones of this run's fixers of `step` whose
+/// hand-back was taken in (`fixer-check`). No line without any.
+///
+/// # Errors
+/// Names the runtime that could not start.
+pub fn free_fixers(run: &Run, step: &str) -> Result<Vec<String>, String> {
+    let fixers = fixing::ended_clones(&run.step_dir(step)?);
+    let mut found = Found::default();
+    match clones_under(&run.dir, step) {
+        Ok(clones) => found.entries.extend(
+            clones
+                .into_iter()
+                .filter(|clone| fixers.contains(clone))
+                .filter_map(build_output),
+        ),
+        Err(kept) => found.kept.push(kept),
+    }
+    if found.entries.is_empty() && found.kept.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(larch_adapters::runtime::LarchRuntime::new()
+        .map_err(|error| error.to_string())?
+        .block_on(delete(run, step, found)))
+}
+
+/// Delete what was found, keeping what a running process works in. The last
+/// line is `freed <step> <bytes>`.
+async fn delete(run: &Run, step: &str, found: Found) -> Vec<String> {
     let working = if found.entries.is_empty() {
         Some(Vec::new())
     } else {
@@ -189,7 +330,7 @@ pub async fn clean_step(run: &Run, step: &str) -> Result<Vec<String>, String> {
     };
     let mut lines = found.kept;
     lines.extend(remove(step, &found.entries, working.as_deref()));
-    Ok(lines)
+    lines
 }
 
 /// The `clean` verb: refuse a step that is not merged, then delete its clones.

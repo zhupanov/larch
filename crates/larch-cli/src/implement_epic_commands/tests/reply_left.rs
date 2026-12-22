@@ -295,6 +295,14 @@ mod reply_left_tests {
         );
         assert!(dir(&world, "s4").join("deadline").exists());
         assert_eq!(world.run.read("anomalies.md"), "");
+        // A log that cannot be read leaves that unknown: no successor.
+        let log = dir(&world, "s4").join("log.md");
+        let text = fs::read(&log).expect("log");
+        fs::write(&log, b"\xff\n").expect("log");
+        let unread = record(&world, "s4", Some(SENTENCE)).expect_err("unread log");
+        assert!(unread.contains("log.md"), "{unread}");
+        assert!(dir(&world, "s4").join("deadline").exists());
+        fs::write(&log, text).expect("log");
         world
             .run
             .log(
