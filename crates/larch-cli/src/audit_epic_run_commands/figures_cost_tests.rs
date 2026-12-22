@@ -188,6 +188,7 @@ mod audit_epic_run_figures_cost_tests {
             long("mixed", "0.1100", ["2", "1", "250000", "300000"]),
             past_300,
             line("unpriced", ("model", "later-1"), "3.0000", &TOKENS),
+            long("unknown", "0.1000", ["-", "-", "150000", "250000"]),
         ];
         craft(&world, &crafted.each_ref().map(Vec::as_slice));
         printed(&args(&world));
@@ -200,7 +201,8 @@ mod audit_epic_run_figures_cost_tests {
             ("mixed", "0.06", "0.11", "0.05", "1"),
             ("over-300", "0.12", "0.12", "0.00", "1"),
             ("unpriced", "0.00", "3.00", "3.00", "1"),
-            ("all", "4.70", "7.25", "2.55", "4"),
+            ("unknown", "0.05", "0.10", "0.05", "1"),
+            ("all", "4.75", "7.35", "2.60", "5"),
         ] {
             assert_eq!(
                 values(
@@ -249,6 +251,34 @@ mod audit_epic_run_figures_cost_tests {
             let [difference] = values(&world, "By token kind", role, ["Difference"]);
             assert_eq!(difference, "0.00", "{role}");
         }
+    }
+
+    #[test]
+    fn an_exact_half_cent_rounds_one_way_in_every_column() {
+        let world = world(ForgeKind::GitHub, PAID_CALLS);
+        craft(
+            &world,
+            &[&[
+                ("session", PAID),
+                ("role", "exact"),
+                OPUS,
+                ("input", "5250"),
+                ("output", "200"),
+                ("cost", "0.0250"),
+            ]],
+        );
+        printed(&args(&world));
+        let [by_kind, recorded, difference, not_exact] = values(
+            &world,
+            "By token kind",
+            "exact",
+            ["By kind", "Recorded", "Difference", "Not exact"],
+        );
+        assert_eq!(by_kind, recorded);
+        assert_eq!([difference, not_exact], ["0.00", "0"]);
+        // The same dollars read the same in the other tables.
+        let row = format!("{PAID} / exact");
+        assert_eq!(values(&world, "By role", &row, ["Dollars"]), [recorded]);
     }
 
     #[test]
@@ -487,6 +517,40 @@ mod audit_epic_run_figures_cost_tests {
             let shown = printed(&of_sessions(world, alone));
             assert!(shown.contains("spend: 0.35 over 1 sessions."), "{shown}");
             assert!(!shown.contains("repeat an earlier one's"), "{shown}");
+        });
+    }
+
+    #[test]
+    fn the_latest_row_of_a_transcript_is_told_within_one_second() {
+        on_each_forge(LOOP_OF_THREE, |world| {
+            replace(world, "sessions.tsv", "\t2\t", "\t1\t");
+            let row = |session, last, cost| {
+                [
+                    ("session", session),
+                    ("agent", "loop"),
+                    ("role", "loop"),
+                    ("first", "2026-01-08T10:00:00.250Z"),
+                    ("last", last),
+                    ("cost", cost),
+                ]
+            };
+            craft(
+                world,
+                &[
+                    &row(
+                        "20260108T100000Z-00c1",
+                        "2026-01-09T10:00:00.900Z",
+                        "2.0000",
+                    ),
+                    &row(
+                        "20260109T100000Z-00c2",
+                        "2026-01-09T10:00:00.100Z",
+                        "1.0000",
+                    ),
+                ],
+            );
+            let shown = printed(&args(world));
+            assert!(shown.contains("spend: 2.00 over 2 sessions."), "{shown}");
         });
     }
 

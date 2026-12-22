@@ -98,14 +98,19 @@ pub fn sum_count<'a>(rows: impl IntoIterator<Item = &'a Row>, column: &str) -> O
         .reduce(u64::saturating_add)
 }
 
-/// The sum of a column of dollars over the rows that recorded it, added in
+/// The sum of a column of dollars over the rows that recorded it, in
 /// ten-thousandths, so that no sum drifts.
 #[must_use]
-pub fn sum_dollars<'a>(rows: impl IntoIterator<Item = &'a Row>, column: &str) -> Option<f64> {
+pub fn sum_dollars4<'a>(rows: impl IntoIterator<Item = &'a Row>, column: &str) -> Option<u64> {
     rows.into_iter()
         .filter_map(|row| parse_dollars4(cell(row, column)))
         .reduce(u64::saturating_add)
-        .map(|sum| float(sum) / 10_000.0)
+}
+
+/// [`sum_dollars4`], in dollars.
+#[must_use]
+pub fn sum_dollars<'a>(rows: impl IntoIterator<Item = &'a Row>, column: &str) -> Option<f64> {
+    sum_dollars4(rows, column).map(|sum| float(sum) / 10_000.0)
 }
 
 /// A figure's text, `-` when it is unknown.

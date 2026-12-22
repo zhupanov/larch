@@ -8,7 +8,8 @@
 
 use super::{
     helpers::{
-        UNKNOWN, count, dollars, each, float, known, money, pct, secs, sum_count, sum_dollars,
+        UNKNOWN, count, dollars, each, float, known, money, pct, sum_count, sum_dollars,
+        sum_dollars4,
     },
     page::{Cell, Column, Page, TableRow},
     run::{Row, Run, cell, is_driver},
@@ -38,8 +39,11 @@ const NONE: &str = "None.";
 const DEAREST: usize = 10;
 /// The context a request of the *over 200k* column has more than.
 const LARGE: u64 = 200_000;
-/// A token at one micro-dollar a million tokens, in parts of a dollar.
-const TOKENS_AT_MICRO: f64 = 1e12;
+/// A token at one micro-dollar a million tokens, in the attodollars (10^-18 of
+/// a dollar) a line is priced in: fine enough for any factor of six places.
+const TOKEN_AT_MICRO: u128 = 1_000_000;
+/// A ten-thousandth of a dollar in attodollars.
+const TEN_THOUSANDTH: u64 = 100_000_000_000_000;
 /// The kinds of token, by their column in `agents.tsv` and in the table.
 const KINDS: [(&str, &str); 5] = [
     ("input", "Input"),
@@ -113,7 +117,8 @@ fn counted<'a>(run: &Run, rows: &[&'a Row]) -> Vec<&'a Row> {
             && first != UNKNOWN;
         whole.then_some(first)
     };
-    let last = |index: usize| secs(cell(rows[index], "last"));
+    // To the fraction of a second: a transcript's times have one.
+    let last = |index: usize| cell(rows[index], "last").parse::<jiff::Timestamp>().ok();
     let mut latest: BTreeMap<&str, usize> = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
         if let Some(first) = transcript(row) {
@@ -252,18 +257,19 @@ fn size(row: &Row, long: Option<LongContext>) -> Size {
         .map(of)
         .into_iter()
         .fold(0, u64::saturating_add);
-    let others = of("requests").saturating_sub(1);
-    let least = context.saturating_sub(others.saturating_mul(peak));
-    let all_large = count(row, "over200k") == Some(of("requests")) && long.over <= LARGE;
-    if others == 0 || all_large || least > long.over {
-        Size::Past(long)
-    } else {
-        Size::Mixed
-    }
+    // With no request count recorded, nothing is known of every request.
+    let every = count(row, "requests").is_some_and(|requests| {
+        let others = requests.saturating_sub(1);
+        let least = context.saturating_sub(others.saturating_mul(peak));
+        let all_large = count(row, "over200k") == Some(requests) && long.over <= LARGE;
+        others == 0 || all_large || least > long.over
+    });
+    if every { Size::Past(long) } else { Size::Mixed }
 }
 
-/// A line's dollars by kind of token, and whether they rest on no assumption.
-fn priced(row: &Row, prices: &PriceTable) -> ([f64; 5], bool) {
+/// A line's attodollars by kind of token, and whether they rest on no
+/// assumption.
+fn priced(row: &Row, prices: &PriceTable) -> ([u128; 5], bool) {
     let models = cell(row, "model");
     let (model, others) = models.split_once(',').unwrap_or((models, ""));
     // A costs comment doesn't record how a call was billed.
@@ -273,12 +279,12 @@ fn priced(row: &Row, prices: &PriceTable) -> ([f64; 5], bool) {
         Billing::Metered
     };
     let Ok(rate) = prices.lookup(model, billing) else {
-        return ([0.0; 5], false);
+        return ([0; 5], false);
     };
-    let (factor, sure) = match size(row, rate.long) {
-        Size::Base => (1.0, true),
-        Size::Past(long) => (float(long.numerator) / float(long.denominator), true),
-        Size::Mixed => (1.0, false),
+    let ((numerator, denominator), sure) = match size(row, rate.long) {
+        Size::Base => ((1, 1), true),
+        Size::Past(long) => ((long.numerator, long.denominator), true),
+        Size::Mixed => ((1, 1), false),
     };
     let mut kinds = [
         rate.input,
@@ -287,19 +293,33 @@ fn priced(row: &Row, prices: &PriceTable) -> ([f64; 5], bool) {
         rate.write_5m,
         rate.write_1h,
     ]
-    .map(float);
+    .map(u128::from);
     for (kind, (column, _)) in kinds.iter_mut().zip(KINDS) {
-        *kind *= float(count(row, column).unwrap_or_default()) * factor / TOKENS_AT_MICRO;
+        *kind = kind
+            .saturating_mul(u128::from(count(row, column).unwrap_or_default()))
+            .saturating_mul(TOKEN_AT_MICRO)
+            .saturating_mul(u128::from(numerator))
+            / u128::from(denominator);
     }
     (kinds, sure && others.is_empty())
 }
 
-/// Dollars to the cent, with no `-0.00`.
-fn rounded(dollars: f64) -> String {
-    if dollars.abs() < 0.005 {
-        money(0.0)
+/// Attodollars to the cent. A whole number of ten-thousandths becomes the very
+/// number [`sum_dollars`] gives for it, so it rounds as recorded dollars do.
+fn rounded(amount: u128) -> String {
+    let part = |units: u128| float(u64::try_from(units).unwrap_or(u64::MAX));
+    let unit = u128::from(TEN_THOUSANDTH);
+    let units = part(amount / unit) + part(amount % unit) / float(TEN_THOUSANDTH);
+    money(units / 10_000.0)
+}
+
+/// `a` less `b`, in attodollars, to the cent, with no `-0.00`.
+fn difference(a: u128, b: u128) -> String {
+    let apart = rounded(a.abs_diff(b));
+    if a < b && apart != money(0.0) {
+        format!("-{apart}")
     } else {
-        money(dollars)
+        apart
     }
 }
 
@@ -317,25 +337,26 @@ fn by_token_kind(run: &Run, prices: &PriceTable, page: &mut Page<'_>, once: &[&R
     let table: Vec<TableRow> = groups
         .iter()
         .map(|(role, rows)| {
-            let mut kinds = [0.0; 5];
+            let mut kinds = [0_u128; 5];
             let mut assumed = 0;
             // A line with no dollars recorded has no tokens recorded either.
             for row in rows.iter().filter(|row| dollars(row, "cost").is_some()) {
                 let (line, exact) = priced(row, prices);
                 for (sum, kind) in kinds.iter_mut().zip(line) {
-                    *sum += kind;
+                    *sum = sum.saturating_add(kind);
                 }
                 assumed += usize::from(!exact);
             }
-            let by_kind: f64 = kinds.iter().sum();
-            let total = spent(rows);
-            let shown = |dollars: f64| Cell::text(known(total, |_| rounded(dollars)));
+            let by_kind = kinds.into_iter().fold(0, u128::saturating_add);
+            let total = sum_dollars4(rows.iter().copied(), "cost")
+                .map(|total| u128::from(total) * u128::from(TEN_THOUSANDTH));
+            let shown = |amount: u128| Cell::text(known(total, |_| rounded(amount)));
             let mut cells = vec![Cell::text(*role), Cell::text(rows.len().to_string())];
             cells.extend(kinds.map(shown));
             cells.extend([
                 shown(by_kind),
-                recorded(rows),
-                Cell::text(known(total, |total| rounded(total - by_kind))),
+                Cell::text(known(total, rounded)),
+                Cell::text(known(total, |total| difference(total, by_kind))),
                 Cell::text(assumed.to_string()),
             ]);
             TableRow {
