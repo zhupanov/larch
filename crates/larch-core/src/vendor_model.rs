@@ -75,8 +75,8 @@ pub fn normalize_claude_ledger_model(model: &str) -> &str {
 ///
 /// The single Rust owner of the model-less `claude_sub` default. Callers that
 /// have an explicit recorded model must use it instead of this fallback.
-/// Every launcher now records its model, so a model-less row is past usage and
-/// keeps Opus 4.8, the Opus larch launched then.
+/// Every launcher now records its model, so a model-less row is past usage. A
+/// role that ran Opus keeps Opus 4.8, the Opus larch launched then.
 #[must_use]
 pub fn claude_sub_default_model(raw: &str) -> &'static str {
     match raw {

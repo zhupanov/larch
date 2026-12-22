@@ -134,7 +134,8 @@ pub fn mark_line(step: &str, timestamp: &str) -> String {
 /// tier. The row names it only when it is not 0.
 ///
 /// # Errors
-/// Returns the operator diagnostic when `vendor` is the reserved main-agent id.
+/// Returns the operator diagnostic when `vendor` is the reserved main-agent id,
+/// or when the one-hour part exceeds the whole.
 #[allow(clippy::too_many_arguments)] // mirrors the Python ledger row fields
 pub fn vendor_line(
     vendor: &str,
@@ -152,6 +153,9 @@ pub fn vendor_line(
         return Err(
             "vendor 'claude' is reserved; use 'claude_sub' for spawned-process Claude".to_owned(),
         );
+    }
+    if cache_create_1h > cache_create {
+        return Err("cache_create_1h must not exceed cache_create".to_owned());
     }
     // Emit keys in Python `json.dumps` insertion order so ledger bytes stay
     // stable without relying on serde_json preserve_order.
@@ -527,6 +531,7 @@ mod tests {
     #[test]
     fn vendor_line_rejects_reserved_claude() {
         assert!(vendor_line("claude", 1, 0, 0, 0, 0, 1, "x", "", "t").is_err());
+        assert!(vendor_line("claude_sub", 1, 0, 0, 2, 3, 3, "x", "", "t").is_err());
     }
 
     #[test]

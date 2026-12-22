@@ -1505,7 +1505,8 @@ pub fn enrich_by_model(
     // The lanes read the split only beside its aggregate bucket.
     let aggregate = "BUCKETS_claude_sub";
     if key == "BUCKETS_claude_sub_by_model"
-        && object_field(report, aggregate).is_none_or(Map::is_empty)
+        && !object_field(report, aggregate)
+            .is_some_and(|bucket| bucket.values().any(|count| safe_int(Some(count), 0) > 0))
         && let Some(bucket) = ledger_report.get(aggregate)
     {
         let _prior = report.insert(aggregate.to_owned(), bucket.clone());

@@ -539,21 +539,26 @@ fn a_total_with_a_ledger_split_is_priced_by_model() {
             r#"{"type":"vendor","vendor":"claude_sub","model":"claude-opus-4-8","input":1000000,"ts":"2026-06-25T00:00:10Z"}"#,
         ),
     );
-    let totals = json!({"claude_sub": {"totals": {"total": 1_000_000}}});
-    let mut report = totals.as_object().expect("object").clone();
-    assert!(enrich_by_model(
-        &mut report,
-        temp.path(),
-        "BUCKETS_claude_sub_by_model",
-        &mut TokenObservations::default(),
-    ));
-    let argv = token_argv_from_report(&report);
-    let at = argv
-        .iter()
-        .position(|flag| flag == "--claude-sub-opus-4-8-input-tokens")
-        .expect("priced at the recorded model");
-    assert_eq!(argv[at + 1], "1000000");
-    assert!(!argv.contains(&"--claude-sub-tokens".to_owned()));
+    let totals = json!({"totals": {"total": 1_000_000}});
+    for report in [
+        json!({"claude_sub": totals}),
+        json!({"claude_sub": totals, "BUCKETS_claude_sub": {"input": 0}}),
+    ] {
+        let mut report = report.as_object().expect("object").clone();
+        assert!(enrich_by_model(
+            &mut report,
+            temp.path(),
+            "BUCKETS_claude_sub_by_model",
+            &mut TokenObservations::default(),
+        ));
+        let argv = token_argv_from_report(&report);
+        let at = argv
+            .iter()
+            .position(|flag| flag == "--claude-sub-opus-4-8-input-tokens")
+            .expect("priced at the recorded model");
+        assert_eq!(argv[at + 1], "1000000");
+        assert!(!argv.contains(&"--claude-sub-tokens".to_owned()));
+    }
 }
 
 #[test]

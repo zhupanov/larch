@@ -516,10 +516,13 @@ fn live_main_model() -> String {
 }
 
 /// Resolve the priced cost fields for the run, degrading to `cost_unavailable`.
+///
+/// Sets the identity's model to the one the token report names, so the summary
+/// shows the model that the cost is for.
 fn cost_fields(
     implement_tmpdir: &Path,
     run_dir: &Path,
-    main_model: &str,
+    identity: &mut RunSummaryIdentity,
     overrides: &BTreeMap<String, String>,
 ) -> RunSummaryCost {
     let unavailable = RunSummaryCost {
@@ -547,8 +550,12 @@ fn cost_fields(
     if argv.is_empty() {
         return unavailable;
     }
-    let model = report::report_claude_model(&data, main_model).to_owned();
-    argv.splice(0..0, ["--claude-model".to_owned(), model]);
+    report::report_claude_model(&data, &identity.main_model.clone())
+        .clone_into(&mut identity.main_model);
+    argv.splice(
+        0..0,
+        ["--claude-model".to_owned(), identity.main_model.clone()],
+    );
     let Some(cost) = price_run_cost(&argv, overrides) else {
         return unavailable;
     };
@@ -918,13 +925,8 @@ fn write_final_report(options: &WriteOptions) -> ReportOutcome {
         }
     };
 
-    let identity = resolve_run_identity(&run_dir.join("manifest.json"), "", "", "");
-    let cost = cost_fields(
-        tmpdir,
-        &run_dir,
-        &identity.main_model,
-        &options.cost_overrides,
-    );
+    let mut identity = resolve_run_identity(&run_dir.join("manifest.json"), "", "", "");
+    let cost = cost_fields(tmpdir, &run_dir, &mut identity, &options.cost_overrides);
     let outcome_values: BTreeMap<String, String> = if options.normalized_outcome.is_empty() {
         stall_recovery::normalize_outcome(tmpdir, "")
             .unwrap_or_default()
