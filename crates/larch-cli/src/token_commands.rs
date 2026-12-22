@@ -232,7 +232,7 @@ pub fn record_vendor(arguments: &[OsString]) -> ExitCode {
         match key {
             "raw" => value.clone_into(&mut vals.raw),
             "model" => value.clone_into(&mut vals.model),
-            "input" | "output" | "cache_read" | "cache_create" | "total" => {
+            "input" | "output" | "cache_read" | "cache_create" | "cache_create_1h" | "total" => {
                 if !value.bytes().all(|byte| byte.is_ascii_digit()) {
                     eprintln!("token record-vendor: {key} must be a non-negative integer");
                     return ExitCode::from(1);
@@ -243,6 +243,7 @@ pub fn record_vendor(arguments: &[OsString]) -> ExitCode {
                     "output" => vals.output = parsed,
                     "cache_read" => vals.cache_read = parsed,
                     "cache_create" => vals.cache_create = parsed,
+                    "cache_create_1h" => vals.cache_create_1h = parsed,
                     "total" => vals.total = parsed,
                     _ => {}
                 }
@@ -1071,6 +1072,7 @@ struct VendorValues {
     output: u64,
     cache_read: u64,
     cache_create: u64,
+    cache_create_1h: u64,
     total: u64,
     raw: String,
     model: String,
@@ -1111,6 +1113,7 @@ fn record_vendor_values(vendor: &str, vals: &VendorValues, ledger: Option<&str>)
         vals.output,
         vals.cache_read,
         vals.cache_create,
+        vals.cache_create_1h,
         vals.total,
         &vals.raw,
         &vals.model,
@@ -1165,6 +1168,7 @@ fn record_vendor_from_sidecar(
         payload.output,
         payload.cache_read,
         payload.cache_create,
+        payload.cache_create_1h,
         payload.total,
         &payload.raw,
         &payload.model,

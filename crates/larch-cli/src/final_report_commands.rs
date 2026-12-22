@@ -520,6 +520,7 @@ fn live_main_model() -> String {
 fn cost_fields(
     implement_tmpdir: &Path,
     run_dir: &Path,
+    main_model: &str,
     overrides: &BTreeMap<String, String>,
 ) -> RunSummaryCost {
     let unavailable = RunSummaryCost {
@@ -547,16 +548,7 @@ fn cost_fields(
     if argv.is_empty() {
         return unavailable;
     }
-    let main_model = report::json_object(&run_dir.join("manifest.json"))
-        .get("model_roster")
-        .and_then(Value::as_object)
-        .and_then(|roster| roster.get("main"))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    if !main_model.is_empty() {
-        argv.splice(0..0, ["--claude-model".to_owned(), main_model]);
-    }
+    argv.splice(0..0, ["--claude-model".to_owned(), main_model.to_owned()]);
     let Some(cost) = price_run_cost(&argv, overrides) else {
         return unavailable;
     };
@@ -949,7 +941,13 @@ fn write_final_report(options: &WriteOptions) -> ReportOutcome {
         }
     };
 
-    let cost = cost_fields(tmpdir, &run_dir, &options.cost_overrides);
+    let identity = resolve_run_identity(&run_dir.join("manifest.json"), "", "", "");
+    let cost = cost_fields(
+        tmpdir,
+        &run_dir,
+        &identity.main_model,
+        &options.cost_overrides,
+    );
     let outcome_values: BTreeMap<String, String> = if options.normalized_outcome.is_empty() {
         stall_recovery::normalize_outcome(tmpdir, "")
             .unwrap_or_default()
@@ -1023,7 +1021,7 @@ fn write_final_report(options: &WriteOptions) -> ReportOutcome {
             .unwrap_or_else(|| "false".to_owned()),
         needs_user_reason,
         needs_user_next_action,
-        identity: resolve_run_identity(&run_dir.join("manifest.json"), "", "", ""),
+        identity,
         cost,
     });
     let issue_detail = report::build_issue_detail_section(&load_result, |kind, details| {

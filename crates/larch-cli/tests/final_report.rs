@@ -213,6 +213,39 @@ Cursor $0.00, Claude (subprocess) $0.00  |  Tokens: 1200k\n\
 }
 
 #[test]
+fn a_run_with_no_manifest_is_priced_at_the_model_it_names() {
+    let run = shipped_run();
+    fs::remove_file(run.run_dir().join("manifest.json")).expect("remove manifest");
+    run.write(
+        "transcript.jsonl",
+        "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-opus-4-8\"}}\n",
+    );
+    run.write(
+        "claude-source.env",
+        &format!(
+            "TRANSCRIPT_PATH={0}/transcript.jsonl\nSESSION_DIR={0}\nSESSION_UUID=s\n",
+            run.tmpdir.display()
+        ),
+    );
+    let output = run
+        .command("write")
+        .arg("--skip-tracking-upsert")
+        .env(
+            "LARCH_CLAUDE_SOURCE_FILE",
+            run.tmpdir.join("claude-source.env"),
+        )
+        .output()
+        .expect("final-report write");
+    assert!(output.status.success(), "{output:?}");
+    let body = summary(&run.tmpdir.join("summary-final.md"));
+    assert!(
+        body.contains("- **Main agent model**: claude-opus-4-8\n"),
+        "{body}"
+    );
+    assert!(body.contains("Claude $3.14,"), "{body}");
+}
+
+#[test]
 fn write_never_embeds_the_temporary_root_or_a_credential() {
     let run = shipped_run();
     let _output = run

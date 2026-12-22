@@ -107,6 +107,8 @@ pub struct TokenSidecarPayload {
     pub cache_read: u64,
     /// Cache-create tokens.
     pub cache_create: u64,
+    /// The part of `cache_create` written at the one-hour tier.
+    pub cache_create_1h: u64,
     /// Combined total tokens.
     pub total: u64,
     /// Optional model id already normalized for Claude ledger vendors.
@@ -128,6 +130,9 @@ pub fn mark_line(step: &str, timestamp: &str) -> String {
 
 /// Build one vendor ledger line, rejecting the reserved `claude` vendor.
 ///
+/// `cache_create_1h` is the part of `cache_create` written at the one-hour
+/// tier. The row names it only when it is not 0.
+///
 /// # Errors
 /// Returns the operator diagnostic when `vendor` is the reserved main-agent id.
 #[allow(clippy::too_many_arguments)] // mirrors the Python ledger row fields
@@ -137,6 +142,7 @@ pub fn vendor_line(
     output: u64,
     cache_read: u64,
     cache_create: u64,
+    cache_create_1h: u64,
     total: u64,
     raw: &str,
     model: &str,
@@ -160,9 +166,12 @@ pub fn vendor_line(
         ("raw", Value::String(raw.to_owned())),
         ("ts", Value::String(timestamp.to_owned())),
     ];
-    let mut parts = Vec::with_capacity(10);
+    let mut parts = Vec::with_capacity(11);
     for (key, value) in keys {
         parts.push(format!("\"{key}\":{value}"));
+    }
+    if cache_create_1h > 0 {
+        parts.push(format!("\"cache_create_1h\":{cache_create_1h}"));
     }
     if !model.is_empty() {
         let recorded = if vendor == "claude_sub" {
@@ -193,6 +202,9 @@ pub fn sidecar_ndjson_line(payload: &TokenSidecarPayload) -> String {
         ),
         format!("\"total\":{}", Value::Number(payload.total.into())),
     ];
+    if payload.cache_create_1h > 0 {
+        parts.push(format!("\"cache_create_1h\":{}", payload.cache_create_1h));
+    }
     if !payload.model.is_empty() {
         parts.push(format!(
             "\"model\":{}",
@@ -246,6 +258,7 @@ pub fn parse_token_record_sidecar(kv: &BTreeMap<String, String>) -> Option<Token
         output,
         cache_read,
         cache_create,
+        cache_create_1h: uint_key("CACHE_CREATE_1H"),
         total,
         model,
     })
@@ -513,7 +526,7 @@ mod tests {
 
     #[test]
     fn vendor_line_rejects_reserved_claude() {
-        assert!(vendor_line("claude", 1, 0, 0, 0, 1, "x", "", "t").is_err());
+        assert!(vendor_line("claude", 1, 0, 0, 0, 0, 1, "x", "", "t").is_err());
     }
 
     #[test]
@@ -524,6 +537,7 @@ mod tests {
             2,
             3,
             4,
+            1,
             10,
             "claude_review",
             "claude-sonnet-4-6[1m]",
@@ -531,6 +545,8 @@ mod tests {
         )
         .expect("vendor line");
         assert!(line.contains("\"model\":\"claude-sonnet-4-6\""));
+        assert!(line.contains("\"cache_create\":4,"));
+        assert!(line.contains("\"cache_create_1h\":1,"));
         assert!(line.ends_with('\n'));
     }
 
@@ -545,6 +561,12 @@ mod tests {
         assert_eq!(payload.raw, "codex_ci_fix");
         assert_eq!(active_ledger_vendor(&payload.tool), Some("codex"));
         assert!(sidecar_ndjson_line(&payload).contains("\"total\":7"));
+        assert!(!sidecar_ndjson_line(&payload).contains("cache_create_1h"));
+        kv.insert("CACHE_CREATE".to_owned(), "5".to_owned());
+        kv.insert("CACHE_CREATE_1H".to_owned(), "2".to_owned());
+        let payload = parse_token_record_sidecar(&kv).expect("payload");
+        assert_eq!((payload.cache_create, payload.cache_create_1h), (5, 2));
+        assert_eq!(payload.total, 12, "the one-hour part is not counted twice");
     }
 
     #[test]

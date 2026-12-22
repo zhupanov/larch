@@ -1666,6 +1666,8 @@ struct TokenBucket {
     input: i64,
     cache_read: i64,
     cache_create: i64,
+    /// The part of `cache_create` written at the one-hour tier.
+    cache_create_1h: i64,
     output: i64,
 }
 
@@ -1673,9 +1675,10 @@ impl TokenBucket {
     fn add_row(&mut self, row: &serde_json::Map<String, Value>) -> Result<(), ()> {
         self.input += token_count(row.get("input"))?;
         self.cache_read += token_count(row.get("cache_read"))?;
-        // The retired renderer passed the legacy `cache_create` value through
-        // the 5-minute cache-write pricing flag. Preserve that wire behavior.
+        // A row that names no one-hour part has all its cache writes at the
+        // five-minute tier.
         self.cache_create += token_count(row.get("cache_create"))?;
+        self.cache_create_1h += token_count(row.get("cache_create_1h"))?;
         self.output += token_count(row.get("output"))?;
         Ok(())
     }
@@ -1686,14 +1689,13 @@ struct TokenRates {
     input: f64,
     cache_read: f64,
     cache_create: f64,
+    cache_create_1h: f64,
     output: f64,
 }
 
 /// Read one lane rate row from the shared pricing owner.
 ///
-/// `larch_core::report::RATE_TABLE` is the single source of token rates. The
-/// legacy `cache_create` bucket priced at the five-minute cache-write tier, so
-/// that tier fills this renderer's single cache-creation rate.
+/// `larch_core::report::RATE_TABLE` is the single source of token rates.
 fn table_rates(vendor: TokenVendor, model: &str) -> TokenRates {
     from_rate_row(exact_rate_row(vendor, model).expect("a pinned model has a rate row"))
 }
@@ -1703,6 +1705,7 @@ const fn from_rate_row(row: RateRow) -> TokenRates {
         input: row.input,
         cache_read: row.cache_read,
         cache_create: row.cache_create_5m,
+        cache_create_1h: row.cache_create_1h,
         output: row.output,
     }
 }
@@ -1785,6 +1788,7 @@ fn round_vendor_cost(ledger: Option<&Path>, window: Option<(i64, i64)>) -> Strin
             codex_table.cache_read,
         ),
         cache_create: 0.0,
+        cache_create_1h: 0.0,
         output: env_rate_any(
             &["LARCH_CODEX_OUTPUT_RATE_PER_M", "LARCH_RATE_CODEX_OUTPUT"],
             codex_table.output,
@@ -1808,6 +1812,7 @@ fn round_vendor_cost(ledger: Option<&Path>, window: Option<(i64, i64)>) -> Strin
             codex_mini_table.cache_read,
         ),
         cache_create: 0.0,
+        cache_create_1h: 0.0,
         output: env_rate_any(
             &[
                 "LARCH_CODEX_MINI_OUTPUT_RATE_PER_M",
@@ -1834,6 +1839,7 @@ fn round_vendor_cost(ledger: Option<&Path>, window: Option<(i64, i64)>) -> Strin
             cursor_base.cache_read + surcharge,
         ),
         cache_create: 0.0,
+        cache_create_1h: 0.0,
         output: env_rate_any(
             &["LARCH_CURSOR_OUTPUT_RATE_PER_M", "LARCH_RATE_CURSOR_OUTPUT"],
             cursor_base.output + surcharge,
@@ -1847,6 +1853,7 @@ fn round_vendor_cost(ledger: Option<&Path>, window: Option<(i64, i64)>) -> Strin
             grok_table.cache_read,
         ),
         cache_create: 0.0,
+        cache_create_1h: 0.0,
         output: env_rate_any(&["LARCH_CURSOR_GROK_OUTPUT_RATE_PER_M"], grok_table.output),
     };
 
@@ -1898,7 +1905,11 @@ fn token_count(value: Option<&Value>) -> Result<i64, ()> {
 fn bucket_cost(bucket: TokenBucket, rates: TokenRates) -> f64 {
     round_token_component(bucket.input, rates.input)
         + round_token_component(bucket.cache_read, rates.cache_read)
-        + round_token_component(bucket.cache_create, rates.cache_create)
+        + round_token_component(
+            bucket.cache_create - bucket.cache_create_1h,
+            rates.cache_create,
+        )
+        + round_token_component(bucket.cache_create_1h, rates.cache_create_1h)
         + round_token_component(bucket.output, rates.output)
 }
 
@@ -2888,20 +2899,26 @@ mod round_cost_tests {
         let temp = tempfile::tempdir().expect("temp");
         let ledger = temp.path().join("tokens.jsonl");
         let cost = |models: &[&str]| {
-            let rows: String = models
+            let rows: Vec<String> = models
                 .iter()
                 .map(|model| {
                     format!(
-                        "{{\"type\":\"vendor\",\"vendor\":\"claude_sub\",\"model\":\"{model}\",\"raw\":\"claude_lint_fix\",\"input\":1000000,\"ts\":\"2026-01-01T00:00:00Z\"}}\n"
+                        r#"{{"type":"vendor","vendor":"claude_sub","model":"{model}","raw":"claude_lint_fix","input":1000000,"ts":"2026-01-01T00:00:00Z"}}"#
                     )
                 })
                 .collect();
-            std::fs::write(&ledger, rows).expect("ledger");
+            std::fs::write(&ledger, rows.join("\n")).expect("ledger");
             round_vendor_cost(Some(&ledger), Some((0, i64::MAX)))
         };
         assert_eq!(cost(&["claude-opus-5-6"]), "$4.00");
         assert_eq!(cost(&["claude-opus-4-8"]), "$5.00");
         assert_eq!(cost(&["claude-opus-4-8", "claude-opus-5-6"]), "$9.00");
         assert_eq!(cost(&[""]), "$5.00", "a row with no model is past usage");
+        let tiers = r#"{"type":"vendor","vendor":"claude_sub","model":"claude-opus-5-6","cache_create":2000000,"cache_create_1h":1000000,"ts":"2026-01-01T00:00:00Z"}"#;
+        std::fs::write(&ledger, tiers).expect("ledger");
+        assert_eq!(
+            round_vendor_cost(Some(&ledger), Some((0, i64::MAX))),
+            "$13.00"
+        );
     }
 }

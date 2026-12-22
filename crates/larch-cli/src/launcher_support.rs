@@ -216,6 +216,10 @@ pub fn record_claude_sub_usage(usage: ClaudeUsageTotals, raw: &str, ledger_model
         OsString::from(format!("output={}", usage.output_tokens())),
         OsString::from(format!("cache_read={}", usage.cache_read_tokens())),
         OsString::from(format!("cache_create={}", usage.cache_create_tokens())),
+        OsString::from(format!(
+            "cache_create_1h={}",
+            usage.cache_create_1h_tokens()
+        )),
         OsString::from(format!("total={}", usage.total_tokens())),
         OsString::from(format!("raw={raw}")),
         OsString::from(format!("model={ledger_model}")),

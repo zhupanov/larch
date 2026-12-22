@@ -6,8 +6,8 @@ use crate::{
     report::{
         RunLogCorpus, RunLogCorpusEvent, RunLogCorpusWarningKind, RunLogRoundSort, RunLogSelection,
         TOKEN_VENDORS, TokenObservations, TokenRates, TokenVendor, claude_effective_cache_create,
-        display_rates, effective_vendor_total, python_round, round_number_from_path, safe_int,
-        vendor_totals_from_report,
+        display_rates, effective_vendor_total, enrich_by_model, python_round,
+        round_number_from_path, safe_int, vendor_totals_from_report,
     },
     review::code_review_classification_required_fields,
     run_log::python_string,
@@ -607,11 +607,17 @@ fn metrics(
         "timing-report.json"
     };
     let mut result = Metrics::default();
-    if let Some(Value::Object(report)) = read_json(
+    if let Some(Value::Object(mut report)) = read_json(
         &run_dir.join(token_name),
         state,
         "missing_or_malformed_token_reports",
     ) {
+        let _recovered = enrich_by_model(
+            &mut report,
+            run_dir,
+            "BUCKETS_claude_sub_by_model",
+            &mut TokenObservations::default(),
+        );
         let rates_of =
             |model: &str| display_rates(environment, model, &mut TokenObservations::default());
         let rates = rates_of(main_model);
@@ -1218,6 +1224,17 @@ mod metrics_tests {
         assert_eq!(cost("claude-opus-5-6", &both), "9.00");
         let unsplit = json!({"BUCKETS_claude_sub": million});
         assert_eq!(cost("claude-opus-5-6", &unsplit), "5.00");
+        // The committed ledger names the model that the report does not.
+        fs::write(
+            temp.path().join("larch-tokens-a.jsonl"),
+            concat!(
+                r#"{"type":"mark","step":"Step 0","ts":"2026-01-01T00:00:00Z"}"#,
+                "\n",
+                r#"{"type":"vendor","vendor":"claude_sub","model":"claude-opus-5-6","input":1000000,"ts":"2026-01-01T00:00:01Z"}"#,
+            ),
+        )
+        .expect("ledger");
+        assert_eq!(cost("claude-opus-5-6", &unsplit), "4.00");
     }
 }
 

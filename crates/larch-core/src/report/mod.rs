@@ -95,6 +95,7 @@ pub use token_report::{
     RenderedReport, ReportSection, SectionPriority, assemble_issue_body, cache_ndjson, daily_costs,
     render_report, title_for_skill,
 };
+pub(crate) use token_scan::enrich_by_model;
 pub use token_scan::{
     CODEX_IMPLEMENT_RAW_LABEL, CURSOR_IMPLEMENT_RAW_LABEL, IMPLEMENT_STEP2_LABEL,
     IMPLEMENT_STEP2_PREFIX, TOKEN_VENDORS, TokenCorpusScan, TokenObservation, TokenObservationKind,

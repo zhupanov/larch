@@ -485,7 +485,29 @@ fn the_corpus_scan_streams_records_and_honors_the_run_budget() {
 }
 
 #[test]
-fn a_subagent_on_another_model_is_priced_at_that_model() {
+fn a_ledger_row_keeps_its_one_hour_cache_writes() {
+    let temp = TempDir::new().expect("temp");
+    let ledger = ledger_in(
+        temp.path(),
+        "larch-tokens-f.jsonl",
+        concat!(
+            r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}"#,
+            "\n",
+            r#"{"type":"vendor","vendor":"claude_sub","model":"claude-opus-5-6","cache_create":9,"cache_create_1h":7,"ts":"2026-06-25T00:00:10Z"}"#,
+        ),
+    );
+    let report = build_report_from_ledgers(&[ledger], &mut TokenObservations::default())
+        .expect("report");
+    let totals = vendor_totals_from_report(&report, TokenVendor::ClaudeSub);
+    assert_eq!((totals.cache_create_5m, totals.cache_create_1h), (2, 7));
+    let bucket = &report["BUCKETS_claude_sub_by_model"]["claude-opus-5-6"];
+    assert_eq!(bucket["cache_create_5m"], 2);
+    assert_eq!(bucket["cache_create_1h"], 7);
+    assert_eq!(bucket["total"], 9);
+}
+
+#[test]
+fn usage_of_another_model_leaves_the_main_lane() {
     let temp = TempDir::new().expect("temp");
     let mark = r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}"#;
     let ledger = ledger_in(temp.path(), "larch-tokens-e.jsonl", mark);
@@ -501,17 +523,37 @@ fn a_subagent_on_another_model_is_priced_at_that_model() {
         ("synthetic.jsonl", "<synthetic>"),
     ]
     .map(|(name, model)| ledger_in(temp.path(), name, &row(name, model)));
+    // The operator switched the main agent's model.
+    let switched = format!(
+        "{}\n{}",
+        row("main.jsonl", "claude-opus-4-8"),
+        row("switched", "claude-opus-5-5")
+    );
+    fs::write(&transcripts[0], switched).expect("main transcript");
     let inputs = read_report_inputs(&ledger, &transcripts).expect("inputs");
     let report = full_report(&inputs);
     assert_eq!(report["BUCKETS_claude"]["input"], 3_000_000);
-    let spawned = json!({
+    let one_row = json!({
         "input": 1_000_000, "cache_read": 0, "cache_create_5m": 3, "cache_create_1h": 4,
         "output": 0, "total": 1_000_007,
     });
-    assert_eq!(report["BUCKETS_claude_sub"], spawned);
     assert_eq!(
         report["BUCKETS_claude_sub_by_model"],
-        json!({"claude-opus-5-6": spawned})
+        json!({"claude-opus-5-5": one_row, "claude-opus-5-6": one_row})
+    );
+    let tiers = |bucket: &Value, five: &str, hour: &str| (bucket[five].clone(), bucket[hour].clone());
+    let two_rows = (json!(6), json!(8));
+    assert_eq!(
+        tiers(&report["BUCKETS_claude_sub"], "cache_create_5m", "cache_create_1h"),
+        two_rows
+    );
+    assert_eq!(
+        tiers(
+            &summary_report(&inputs)["claude_sub"],
+            "cache_write_5m",
+            "cache_write_1h"
+        ),
+        two_rows
     );
 }
 

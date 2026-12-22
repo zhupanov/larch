@@ -39,7 +39,7 @@ use crate::{OrderedJson, ensure_ascii_json, python_json_dumps};
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     error::Error,
     fmt, fs,
     io::{BufRead, BufReader},
@@ -653,9 +653,13 @@ pub fn ledger_vendor_rows(
             output: int_field(row, "output"),
             cache_read: int_field(row, "cache_read"),
             cache_create: int_field(row, "cache_create"),
+            cache_create_1h: int_field(row, "cache_create_1h"),
             total: int_field(row, "total"),
             ..TokenUsageRow::default()
         };
+        if usage.cache_create_1h > 0 {
+            usage.cache_create_5m = usage.cache_create - usage.cache_create_1h;
+        }
         usage.total = usage.effective_total();
         observations.note_model(&usage.vendor, &usage.model);
         usage_rows.push(usage);
@@ -810,8 +814,9 @@ pub struct TokenReportInputs {
     /// Ordered step marks.
     pub marks: Vec<TokenStepMark>,
     /// Main-agent Claude usage rows, with the subagents that ran its model.
+    /// The main agent's model is the first one its transcript names.
     pub claude: Vec<TokenUsageRow>,
-    /// Vendor usage rows, with the subagents that ran another Claude model.
+    /// Vendor usage rows, with the session's usage of any other Claude model.
     pub vendor: Vec<TokenUsageRow>,
     /// Extraction observations gathered while reading both sources.
     pub observations: TokenObservations,
@@ -820,8 +825,10 @@ pub struct TokenReportInputs {
 /// Read one ledger and its transcripts into report inputs. The first transcript
 /// is the main agent's; the rest are its subagents'.
 ///
-/// The `claude` lane is priced at one model, the main agent's. A subagent that
-/// ran another model goes to the `claude_sub` lane, which is priced per model.
+/// The `claude` lane is priced at one model, the main agent's: the first one
+/// its transcript names, as the run manifest records it. Usage of any other
+/// model, by a subagent or after a model switch, goes to the `claude_sub` lane,
+/// which is priced per model.
 ///
 /// # Errors
 /// Returns [`TokenReportError::NoStepMarks`] when the ledger carries no mark.
@@ -836,15 +843,18 @@ pub fn read_report_inputs(
     }
     let mut observations = TokenObservations::default();
     let mut transcript_rows = Vec::new();
-    let mut main_models = HashSet::from([
-        String::new(),
-        crate::implement_epic::cost::SYNTHETIC.to_owned(),
-    ]);
+    let names_model =
+        |model: &str| !model.is_empty() && model != crate::implement_epic::cost::SYNTHETIC;
+    let mut main_model = String::new();
     for (index, path) in transcript_paths.iter().enumerate() {
         if path.is_file() {
             let rows = read_json_lines(path).unwrap_or_default();
             if index == 0 {
-                main_models.extend(rows.iter().map(message_model));
+                main_model = rows
+                    .iter()
+                    .map(message_model)
+                    .find(|model| names_model(model))
+                    .unwrap_or_default();
             }
             transcript_rows.extend(rows);
         }
@@ -852,7 +862,7 @@ pub fn read_report_inputs(
     let (claude, other_models): (Vec<_>, Vec<_>) =
         claude_usage_rows(&transcript_rows, &marks, &mut observations)
             .into_iter()
-            .partition(|row| main_models.contains(&row.model));
+            .partition(|row| row.model == main_model || !names_model(&row.model));
     let mut vendor = ledger_vendor_rows(&ledger_rows, &mut observations);
     vendor.extend(other_models.into_iter().map(|row| TokenUsageRow {
         vendor: TokenVendor::ClaudeSub.as_str().to_owned(),
@@ -1022,7 +1032,7 @@ fn lane_bucket_value(vendor: TokenVendor, tally: UsageTally) -> Value {
         TokenVendor::Claude | TokenVendor::ClaudeSub => bucket_value(&[
             ("input", tally.input),
             ("cache_read", tally.cache_read),
-            // A ledger row has no tier split: its cache writes count as 5-minute.
+            // A row with no tier split has all its cache writes at five minutes.
             (
                 "cache_create_5m",
                 tally.cache_create - tally.cache_create_1h,
@@ -1210,8 +1220,11 @@ pub fn summary_report(inputs: &TokenReportInputs) -> Map<String, Value> {
             bucket_value(&[
                 ("input", claude_sub.input),
                 ("cache_read", claude_sub.cache_read),
-                ("cache_write_5m", claude_sub.cache_create),
-                ("cache_write_1h", 0),
+                (
+                    "cache_write_5m",
+                    claude_sub.cache_create - claude_sub.cache_create_1h,
+                ),
+                ("cache_write_1h", claude_sub.cache_create_1h),
                 ("output", claude_sub.output),
             ]),
         ),
@@ -1445,7 +1458,7 @@ pub(super) fn is_ledger_name(path: &Path) -> bool {
         && path.extension().is_some_and(|part| part == "jsonl")
 }
 
-fn enrich_by_model(
+pub fn enrich_by_model(
     report: &mut Map<String, Value>,
     run_dir: &Path,
     key: &str,
