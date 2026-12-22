@@ -354,6 +354,8 @@ The tables are computed from a copy of the run directory's tables, cut to the na
 - the timeline lines of those steps, whichever session wrote them, and the run's own lines. A step's rounds and phases are the step's, and cutting its lines at a session boundary would make up durations that never happened;
 - the issues found in or against those steps.
 
+[*Pipeline waits*](#pipeline-waits) reads every step's timeline lines instead and keeps those that fell in the named sessions, because a session can land a step none of its agents was charged to.
+
 `--session` always picks this epic's sessions, never those of `--beside`.
 
 ### *Sessions*
@@ -440,9 +442,9 @@ A row for each step: the state table's steps in its order, then any other by nam
 
 #### Pipeline waits
 
-A row for each project and session, with the median and the longest of the run's own waits (*Pipelines*, the `wait` lines) beside those of the CI's duration as the forge reported it (*Timed by the forge*, the `pipeline` lines). A long wait beside a short pipeline is a slow reaction, not a slow pipeline.
+A row for each project and session, with the median and the longest of the run's own waits (*Pipelines*, the `wait` lines) beside those of the CI's duration as the forge reported it (*Timed by the forge*, the `pipeline` lines). A long wait beside a short pipeline can be a slow reaction, but also the queue, which GitLab's duration leaves out, or a gap between two sessions.
 
-A wait's project is that of the first reference its line names, `-` with none. A `pipeline` line counts when a CI URL stands in it with whole seconds right after, and its project is read from the URL:
+A wait's project is that of the PR reference at the start of its text or right after `CI on` and a space, and `-` with neither. So a wait on the landing lock, whose text names the epic of the lock's holder, counts for no project. A `pipeline` line counts when a CI URL stands in it with whole seconds right after, and its project is read from the URL:
 
 | Forge | URL | Duration |
 |---|---|---|
@@ -451,7 +453,7 @@ A wait's project is that of the first reference its line names, `-` with none. A
 
 The two durations measure differently, so compare them within one forge only.
 
-A line falls in the session that started last at or before it, by the time in each session's key, and in `-` before any. `--session` leaves out the lines that fell elsewhere only after they are placed, so a session's row is the same in the full figures and in its own. The median of an even count is the whole part of the mean of the two middle values.
+A line falls in the session that started last at or before it, by the time in each session's key, and in `-` before any. `--session` places every step's lines first, those of steps its sessions' agents were not charged to included, and only then leaves out the lines that fell elsewhere. So a session's row is the same in the full figures and in its own. The median of an even count is the whole part of the mean of the two middle values.
 
 #### Each line
 

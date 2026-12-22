@@ -185,6 +185,77 @@ mod audit_epic_run_timelines_tests {
     }
 
     #[test]
+    fn a_selected_session_keeps_its_waits_on_a_step_it_was_not_charged_to() {
+        let (mark, mut landing) = timeline(
+            SECOND,
+            &[
+                "06T08:10:00Z wait: acme/app<pr>4 1111111111111111111111111111111111111111",
+                "06T08:14:00Z pipeline: green success https://forge.test/acme/app<pipelines>7 200 1111111111111111111111111111111111111111",
+                "06T08:15:00Z merged: acme/app<pr>4 2222222222222222222222222222222222222222",
+            ],
+        );
+        landing.push_str("### s2\n- 2026-01-06T08:20:00Z start: s2 own\n");
+        let comments = [
+            costs(FIRST, "s1"),
+            timeline(
+                FIRST,
+                &[
+                    "05T08:00:00Z start: s1 own",
+                    "05T08:10:00Z wait: acme/app<pr>4 1111111111111111111111111111111111111111",
+                    "05T08:20:00Z agreed: 1111111111111111111111111111111111111111 rounds 1 blocking 0 other 0 capped 0 decided_alone 0",
+                ],
+            ),
+            costs(SECOND, "s2"),
+            (mark, landing),
+        ];
+        each_forge(&comments, |world| {
+            let row = format!("acme/app / {SECOND}");
+            printed(&args(world));
+            let whole = values(world, "Pipeline waits", &row, WAITS);
+            assert_eq!(
+                whole,
+                ["1", "0:04:00", "0:04:00", "1", "0:03:20", "0:03:20"]
+            );
+            printed(&of_sessions(world, SECOND));
+            assert_eq!(values(world, "Pipeline waits", &row, WAITS), whole);
+            assert_eq!(rows(world, "Pipeline waits"), [row]);
+            // The other tables stay on the steps its agents were charged to.
+            assert_eq!(rows(world, "By step"), ["s2"]);
+            assert_eq!(
+                rows(world, "Each line"),
+                ["s2 / 2026-01-06T08:20:00Z / start"]
+            );
+        });
+    }
+
+    #[test]
+    fn a_wait_on_the_landing_lock_counts_for_no_project() {
+        let comments = [
+            costs(FIRST, "s1"),
+            timeline(
+                FIRST,
+                &[
+                    "05T08:00:00Z wait: landing lock held by 4 s2 of a/app#1",
+                    "05T08:05:00Z wait: CI on acme/app<pr>4 abc1234",
+                    "05T08:15:00Z merged: acme/app<pr>4 def5678",
+                ],
+            ),
+        ];
+        each_forge(&comments, |world| {
+            printed(&args(world));
+            let locked = format!("- / {FIRST}");
+            assert_eq!(
+                rows(world, "Pipeline waits"),
+                [locked.clone(), format!("acme/app / {FIRST}")]
+            );
+            assert_eq!(
+                values(world, "Pipeline waits", &locked, ["Pipelines", "Longest"]),
+                ["1", "0:05:00"]
+            );
+        });
+    }
+
+    #[test]
     fn waits_of_other_sessions_alone_are_left_out_and_said() {
         let comments = [
             costs(FIRST, "s1"),

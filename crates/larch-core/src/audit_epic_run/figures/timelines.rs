@@ -47,18 +47,14 @@ pub fn write(run: &Run, page: &mut Page<'_>) {
         page.text(sentences::NO_TIMELINE);
         return;
     }
-    let timeline = Timeline::sorted(run);
-    if timeline.lines.is_empty() {
+    let timelines = Timelines::new(run, Timeline::sorted(run));
+    if timelines.lines.is_empty() {
         page.text(&sentences::no_selected_step(&listed(&run.sessions(), "")));
         return;
     }
-    let timelines = Timelines {
-        run,
-        until: timeline.until(),
-        lines: timeline.lines,
-    };
     timelines.by_step(page);
-    timelines.pipeline_waits(page);
+    // A session can wait on a step none of its agents was charged to.
+    Timelines::new(run, Timeline::whole(run)).pipeline_waits(page);
     timelines.each_line(page);
 }
 
@@ -111,7 +107,7 @@ fn is_agreement(line: &Line) -> bool {
 
 /// A CI wait, or a pipeline the forge timed.
 struct Timed<'a> {
-    /// `-` for a wait that names no reference.
+    /// `-` for a wait that names no PR it waits on.
     project: &'a str,
     /// The session it fell in, by its place in the start order.
     session: Option<usize>,
@@ -139,6 +135,16 @@ fn ci_project(url: &str) -> Option<&str> {
     (!owner.is_empty() && !repo.is_empty() && is_number(id)).then_some(project)
 }
 
+/// The project of the PR a `wait` text waits on, which stands at its start or,
+/// in version 58's form, right after `CI on `. Any other reference is not the
+/// PR's: a wait on the landing lock names the holder's epic.
+fn wait_project(text: &str) -> Option<&str> {
+    let after = text.split_once("CI on ").map(|(_, after)| after);
+    std::iter::once(text)
+        .chain(after)
+        .find_map(|text| project_of(text.split_whitespace().next()?))
+}
+
 /// The project and the seconds of a `pipeline` text's `<url> <seconds>`.
 fn forge_time(text: &str) -> Option<(&str, i64)> {
     let words: Vec<&str> = text.split_whitespace().collect();
@@ -159,7 +165,15 @@ fn median(mut times: Vec<i64>) -> Option<i64> {
     })
 }
 
-impl Timelines<'_> {
+impl<'a> Timelines<'a> {
+    fn new(run: &'a Run, timeline: Timeline) -> Self {
+        Self {
+            run,
+            until: timeline.until(),
+            lines: timeline.lines,
+        }
+    }
+
     /// The time after line `i`.
     fn time(&self, i: usize) -> Option<i64> {
         self.until[i].map(|next| self.lines[next].time - self.lines[i].time)
@@ -278,9 +292,12 @@ impl Timelines<'_> {
                     let (project, seconds) = forge_time(&line.text)?;
                     (project, Some(seconds), vec![i])
                 } else if line.phase == "wait" {
-                    let named = line.text.split_whitespace().find_map(project_of);
                     let read = std::iter::once(i).chain(self.until[i]).collect();
-                    (named.unwrap_or(UNKNOWN), self.time(i), read)
+                    (
+                        wait_project(&line.text).unwrap_or(UNKNOWN),
+                        self.time(i),
+                        read,
+                    )
                 } else {
                     return None;
                 };

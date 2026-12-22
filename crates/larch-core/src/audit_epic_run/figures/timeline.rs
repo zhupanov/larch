@@ -1,6 +1,6 @@
 //! The steps' timeline lines in order, and the line each wait is timed to.
 
-use super::run::{RUN_LABEL, Run, cell};
+use super::run::{RUN_LABEL, Row, Run, STATE_FILE, cell};
 use crate::{
     audit_epic_run::read::TIMELINE_FILE,
     implement_epic::{
@@ -47,17 +47,26 @@ pub struct Timeline {
 }
 
 impl Timeline {
+    /// Of the steps `run` holds, which [`Run::select`] may have cut.
     #[must_use]
     pub fn sorted(run: &Run) -> Self {
-        let state = run.rows("state.tsv");
+        Self::of(run.rows(STATE_FILE), run.rows(TIMELINE_FILE))
+    }
+
+    /// Of every step of the epic, whichever sessions `run` was cut to.
+    #[must_use]
+    pub fn whole(run: &Run) -> Self {
+        Self::of(run.whole(STATE_FILE), run.whole(TIMELINE_FILE))
+    }
+
+    fn of(state: &[Row], timeline: &[Row]) -> Self {
         let place = |step: &str| {
             state
                 .iter()
                 .position(|row| cell(row, "step") == step)
                 .unwrap_or(state.len())
         };
-        let mut lines: Vec<Line> = run
-            .rows(TIMELINE_FILE)
+        let mut lines: Vec<Line> = timeline
             .iter()
             .filter(|row| cell(row, "label") != RUN_LABEL)
             .filter_map(|row| {
