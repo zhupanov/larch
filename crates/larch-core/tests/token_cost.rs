@@ -8,7 +8,7 @@
 //! intentional pricing-contract change.
 
 use larch_core::{
-    CLAUDE_OPUS_4_8_MODEL, RATE_TABLE, TOKEN_VENDORS, TokenCostError, TokenCounts,
+    CLAUDE_OPUS_4_8_MODEL, CLAUDE_OPUS_MODEL, RATE_TABLE, TOKEN_VENDORS, TokenCostError, TokenCounts,
     TokenObservationKind, TokenObservations, TokenRunRecord, TokenVendor, aggregate_vendor_tokens,
     cursor_buckets_are_detailed, display_rates, exact_rate_row, price_counts, price_run,
     python_round, rate_row, render_cost_kv, render_cost_line, vendor_totals_from_report,
@@ -163,7 +163,7 @@ fn every_recorded_run_report_prices_exactly_like_the_python_owner() {
 fn an_unpriced_main_model_is_reported_and_still_costs_more_than_zero() {
     let mut sink = observations();
     let rates = display_rates(&BTreeMap::new(), "made-up-model-9", &mut sink);
-    let opus = exact_rate_row(TokenVendor::Claude, CLAUDE_OPUS_4_8_MODEL).expect("opus row");
+    let opus = exact_rate_row(TokenVendor::Claude, CLAUDE_OPUS_MODEL).expect("opus row");
     assert!((rates.claude_input - opus.input).abs() < f64::EPSILON);
     assert!(rates.claude_input > 0.0);
     let reported: Vec<_> = sink
@@ -213,6 +213,82 @@ fn an_unpriced_per_model_bucket_is_reported_for_every_lane() {
     assert_eq!(counts.codex.total(), 35);
     assert_eq!(counts.cursor.total(), 35);
     assert_eq!(counts.claude_sub.total(), 35);
+}
+
+/// A run of `model` as the main agent and as the only spawned Claude, with a
+/// million tokens of every kind in each lane.
+fn opus_run(model: &str) -> TokenRunRecord {
+    let bucket = json!({
+        "input": 1_000_000, "cache_read": 1_000_000, "cache_create_5m": 1_000_000,
+        "cache_create_1h": 1_000_000, "output": 1_000_000,
+    });
+    let report = json!({
+        "BUCKETS_claude": bucket,
+        "BUCKETS_claude_sub": bucket,
+        "BUCKETS_claude_sub_by_model": {model: bucket},
+    });
+    record_from_report(report.as_object().expect("report object").clone(), model)
+}
+
+#[test]
+fn opus_5_6_prices_at_its_list_rates_and_is_the_default_claude_basis() {
+    let row = exact_rate_row(TokenVendor::Claude, "claude-opus-5-6").expect("opus 5.6 row");
+    assert_eq!(
+        [
+            row.input,
+            row.cache_read,
+            row.cache_create_5m,
+            row.cache_create_1h,
+            row.output
+        ],
+        [4.00, 0.20, 5.00, 8.00, 20.00]
+    );
+    assert_eq!(rate_row(TokenVendor::Claude, "", &mut observations()), row);
+    let mut sink = observations();
+    let cost = price_run(&opus_run("claude-opus-5-6"), &BTreeMap::new(), &mut sink);
+    assert_eq!((cost.claude_cost, cost.claude_sub_cost), (37.20, 37.20));
+    assert!(sink.entries().is_empty(), "{:?}", sink.entries());
+}
+
+#[test]
+fn recorded_older_opus_usage_keeps_its_own_rates() {
+    for (model, dollars) in [
+        ("claude-opus-4-8", 46.75),
+        ("claude-opus-4-8[1m]", 46.75),
+        ("claude-opus-4-7", 46.75),
+        ("claude-opus-5", 46.75),
+        ("claude-opus-5-5", 37.20),
+    ] {
+        let cost = price_run(&opus_run(model), &BTreeMap::new(), &mut observations());
+        assert_eq!(
+            (cost.claude_cost, cost.claude_sub_cost),
+            (dollars, dollars),
+            "{model}"
+        );
+    }
+}
+
+#[test]
+fn a_run_that_spawned_both_opus_versions_prices_each_at_its_own_rates() {
+    let million = json!({"input": 1_000_000});
+    let report = json!({
+        "BUCKETS_claude_sub": {"input": 2_000_000},
+        "BUCKETS_claude_sub_by_model": {
+            CLAUDE_OPUS_4_8_MODEL: million,
+            CLAUDE_OPUS_MODEL: million,
+        },
+    });
+    let record = record_from_report(report.as_object().expect("report object").clone(), "");
+    let cost = price_run(&record, &BTreeMap::new(), &mut observations());
+    assert!((cost.claude_sub_cost - 9.0).abs() < f64::EPSILON);
+}
+
+#[test]
+fn a_spawned_claude_bucket_with_no_model_split_is_past_usage_at_opus_4_8_rates() {
+    let report = json!({"BUCKETS_claude_sub": {"input": 1_000_000, "output": 1_000_000}});
+    let record = record_from_report(report.as_object().expect("report object").clone(), "");
+    let cost = price_run(&record, &BTreeMap::new(), &mut observations());
+    assert!((cost.claude_sub_cost - 30.0).abs() < f64::EPSILON);
 }
 
 #[test]
@@ -333,8 +409,8 @@ fn the_flag_grammar_accepts_exactly_the_python_flag_set() {
     let recorded: Vec<String> = serde_json::from_str(FLAGS).expect("recorded Python flags parse");
     assert_eq!(
         recorded.len(),
-        41,
-        "the Python owner defines 41 count flags"
+        46,
+        "the 41 count flags of the Python owner and the 5 of past spawned Opus usage"
     );
     for flag in &recorded {
         let argv = [flag.clone(), "7".to_owned()];
@@ -347,6 +423,7 @@ fn the_flag_grammar_accepts_exactly_the_python_flag_set() {
     for lane in [
         "claude",
         "claude-sub",
+        "claude-sub-opus-4-8",
         "claude-sub-sonnet",
         "claude-sub-haiku",
         "claude-sub-fable",

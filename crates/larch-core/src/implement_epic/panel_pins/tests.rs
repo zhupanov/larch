@@ -24,7 +24,7 @@ mod panel_pins_tests {
         assert_eq!(shipped.pins().len(), 12);
         assert_eq!(shipped.models(Cli::Codex), ["gpt-6.3-astra"]);
         assert_eq!(shipped.models(Cli::Cursor), ["composer-2.5"]);
-        assert_eq!(shipped.models(Cli::Opus), ["claude-opus-5-5"]);
+        assert_eq!(shipped.models(Cli::Opus), [crate::CLAUDE_OPUS_MODEL]);
         assert_eq!(shipped.models(Cli::Fable), ["claude-fable-5-2"]);
         assert!(
             SHIPPED

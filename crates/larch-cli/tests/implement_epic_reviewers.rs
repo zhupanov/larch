@@ -23,7 +23,7 @@ const CLAUDE_OK: &str = r#"echo '{"loggedIn": true, "authMethod": "claude.ai"}'"
 const ALL_OK: [&str; 8] = [
     "reviewer codex ok gpt-6.3-astra",
     "reviewer cursor ok composer-2.5",
-    "reviewer opus ok claude-opus-5-5",
+    "reviewer opus ok claude-opus-5-6",
     "reviewer fable ok claude-fable-5-2",
     "billing codex subscription",
     "billing cursor subscription",
@@ -604,7 +604,7 @@ fn a_cli_the_table_does_not_pin_is_unavailable_unprobed() {
     let table = panel.path("reviewers.tsv");
     fs::write(
         &table,
-        "role\tcli\tmodel\teffort\nreview\tcursor\tcomposer-2.5\t-\nreview\topus\tclaude-opus-5-5\thigh\n",
+        "role\tcli\tmodel\teffort\nreview\tcursor\tcomposer-2.5\t-\nreview\topus\tclaude-opus-5-6\thigh\n",
     )
     .expect("table");
     let (code, lines, _) = panel.run(&[(

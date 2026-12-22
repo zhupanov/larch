@@ -736,12 +736,39 @@ fn read_token_report(design_tmpdir: &Path) -> BTreeMap<String, i64> {
         buckets.insert("D_MINI_CR".to_owned(), mini.1);
         buckets.insert("D_MINI_OUT".to_owned(), mini.2);
     }
+    if let Some(Value::Object(by_model)) = data.get("BUCKETS_claude_sub_by_model") {
+        split_older_opus(by_model, &mut buckets);
+    }
     buckets.extend(cursor_buckets_by_model(&data));
     buckets
 }
 
+/// Move spawned usage of an Opus older than 5.5 out of the `CS_*` buckets, so
+/// it keeps its own rates.
+fn split_older_opus(by_model: &Map<String, Value>, buckets: &mut BTreeMap<String, i64>) {
+    for (model, raw) in by_model {
+        let Value::Object(bucket) = raw else {
+            continue;
+        };
+        if !larch_core::is_opus_before_5_5(model) {
+            continue;
+        }
+        for (suffix, field) in [
+            ("IN", "input"),
+            ("CR", "cache_read"),
+            ("CW5", "cache_create_5m"),
+            ("CW1", "cache_create_1h"),
+            ("OUT", "output"),
+        ] {
+            let count = json_int(bucket.get(field));
+            *buckets.entry(format!("CS_{suffix}")).or_default() -= count;
+            *buckets.entry(format!("CS_OPUS_4_8_{suffix}")).or_default() += count;
+        }
+    }
+}
+
 /// `(bucket-key, cost flag)` pairs in the exact order `_build_cost_args` emits.
-const COST_ARG_MAPPING: [(&str, &str); 26] = [
+const COST_ARG_MAPPING: [(&str, &str); 31] = [
     ("CLAUDE_T", "--claude-tokens"),
     ("CODEX_T", "--codex-tokens"),
     ("CURSOR_T", "--cursor-tokens"),
@@ -768,6 +795,17 @@ const COST_ARG_MAPPING: [(&str, &str); 26] = [
     ("CS_CW5", "--claude-sub-cache-write-5m-tokens"),
     ("CS_CW1", "--claude-sub-cache-write-1h-tokens"),
     ("CS_OUT", "--claude-sub-output-tokens"),
+    ("CS_OPUS_4_8_IN", "--claude-sub-opus-4-8-input-tokens"),
+    ("CS_OPUS_4_8_CR", "--claude-sub-opus-4-8-cache-read-tokens"),
+    (
+        "CS_OPUS_4_8_CW5",
+        "--claude-sub-opus-4-8-cache-write-5m-tokens",
+    ),
+    (
+        "CS_OPUS_4_8_CW1",
+        "--claude-sub-opus-4-8-cache-write-1h-tokens",
+    ),
+    ("CS_OPUS_4_8_OUT", "--claude-sub-opus-4-8-output-tokens"),
 ];
 
 /// Port of `_build_cost_args`.
@@ -2465,6 +2503,37 @@ mod tests {
         let buckets = read_token_report(dir.path());
         assert_eq!(buckets.get("D_MINI_IN"), Some(&3));
         assert_eq!(buckets.get("D_IN"), Some(&4));
+    }
+
+    #[test]
+    fn older_opus_usage_leaves_the_default_spawned_claude_flags() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let json = r#"{
+            "BUCKETS_claude_sub": {"input": 10, "cache_read": 20, "cache_create_5m": 30, "output": 40},
+            "BUCKETS_claude_sub_by_model": {
+                "claude-opus-4-8": {"input": 3, "cache_read": 4, "cache_create_5m": 5, "output": 6},
+                "claude-opus-5-6": {"input": 7, "cache_read": 16, "cache_create_5m": 25, "output": 34},
+                "broken": 5
+            }
+        }"#;
+        fs::write(dir.path().join("token-report-final.json"), json).expect("write");
+        assert_eq!(
+            build_cost_args(&read_token_report(dir.path())),
+            [
+                ("--claude-sub-input-tokens", "7"),
+                ("--claude-sub-cache-read-tokens", "16"),
+                ("--claude-sub-cache-write-5m-tokens", "25"),
+                ("--claude-sub-cache-write-1h-tokens", "0"),
+                ("--claude-sub-output-tokens", "34"),
+                ("--claude-sub-opus-4-8-input-tokens", "3"),
+                ("--claude-sub-opus-4-8-cache-read-tokens", "4"),
+                ("--claude-sub-opus-4-8-cache-write-5m-tokens", "5"),
+                ("--claude-sub-opus-4-8-cache-write-1h-tokens", "0"),
+                ("--claude-sub-opus-4-8-output-tokens", "6"),
+            ]
+            .map(|(flag, count)| [flag.to_owned(), count.to_owned()])
+            .concat()
+        );
     }
 
     #[test]

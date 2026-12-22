@@ -65,6 +65,13 @@ mod cost_tests {
             .map(|r| r.cost().expect("priced"))
             .sum();
         assert_eq!(cents(total), 400 + 20 + 500 + 800 + 2_000);
+        let current = parse_transcript(&text.replace("claude-opus-5-5", "claude-opus-5-6"))
+            .expect("parse")
+            .requests
+            .iter()
+            .map(|r| r.cost().expect("priced"))
+            .sum::<u128>();
+        assert_eq!(cents(current), cents(total), "Opus 5.6 costs what 5.5 does");
     }
 
     #[test]

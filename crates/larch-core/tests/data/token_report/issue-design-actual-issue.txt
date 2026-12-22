@@ -106,7 +106,7 @@ _1 runs lacked a parseable started_at date._
 
 ## Rates used for display/fallback
 
-Claude: input 5.0/M, cache read 0.5/M, output 25.0/M.
+Claude: input 4.0/M, cache read 0.2/M, output 20.0/M.
 Codex: input 5.0/M, cached input 0.5/M, output 30.0/M.
 Cursor Composer: input 0.75/M, cache read 0.45/M, output 2.75/M.
 Cursor Grok: input 2.0/M, cache read 0.5/M, output 6.0/M.

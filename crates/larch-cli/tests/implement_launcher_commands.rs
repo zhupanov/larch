@@ -703,7 +703,7 @@ fn the_fix_launchers_publish_the_envelope_result_and_their_ledger_labels() {
             "launch-claude-lint-fix",
             "You are Claude fixing local larch lint or check failures.",
             "claude_lint_fix",
-            "claude-opus-4-8",
+            "claude-opus-5-6",
         ),
         (
             "launch-claude-review-fix",

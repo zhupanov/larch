@@ -3462,7 +3462,7 @@ fi
                 [
                     ["codex", "ok", "subscription", "gpt-6.3-astra"],
                     ["cursor", "ok", "subscription", "composer-2.5"],
-                    ["opus", "ok", "metered", "claude-opus-5-5"],
+                    ["opus", "ok", "metered", "claude-opus-5-6"],
                 ]
             );
             assert_eq!(tokens(&rows[0]), ["6", "4", "0", "3", "0"]);

@@ -9,11 +9,11 @@ use crate::{TemporaryRoot, atomic_write_utf8_in, read_kv_raw, read_optional_utf8
 use indexmap::IndexMap;
 use larch_core::review::{raw_sole_finder_attribution, split_classification_attribution};
 use larch_core::{
-    CLAUDE_FABLE_5_MODEL, CLAUDE_HAIKU_4_5_MODEL, CLAUDE_OPUS_4_8_MODEL, CLAUDE_SONNET_4_6_MODEL,
-    CODEX_DEFAULT_MODEL, CODEX_MINI_MODELS, CODEX_REVIEW_MODEL_DEFAULT, CURSOR_COMPOSER_BASE_RATES,
-    CURSOR_GROK_4_6_HIGH_MODEL, CURSOR_GROK_MODELS, CURSOR_TEAMS_TOKEN_RATE_SURCHARGE_PER_M,
-    KvDocument, ParseOptions, RateRow, TokenVendor, claude_sub_default_model, ensure_ascii_json,
-    exact_rate_row,
+    CLAUDE_FABLE_5_MODEL, CLAUDE_HAIKU_4_5_MODEL, CLAUDE_OPUS_4_8_MODEL, CLAUDE_OPUS_MODEL,
+    CLAUDE_SONNET_4_6_MODEL, CODEX_DEFAULT_MODEL, CODEX_MINI_MODELS, CODEX_REVIEW_MODEL_DEFAULT,
+    CURSOR_COMPOSER_BASE_RATES, CURSOR_GROK_4_6_HIGH_MODEL, CURSOR_GROK_MODELS,
+    CURSOR_TEAMS_TOKEN_RATE_SURCHARGE_PER_M, KvDocument, ParseOptions, RateRow, TokenVendor,
+    claude_sub_default_model, ensure_ascii_json, exact_rate_row, is_opus_before_5_5,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -1717,6 +1717,7 @@ fn round_vendor_cost(ledger: Option<&Path>, window: Option<(i64, i64)>) -> Strin
     let mut cursor = TokenBucket::default();
     let mut cursor_grok = TokenBucket::default();
     let mut claude_sub_opus = TokenBucket::default();
+    let mut claude_sub_opus_4_8 = TokenBucket::default();
     let mut claude_sub_sonnet = TokenBucket::default();
     let mut claude_sub_haiku = TokenBucket::default();
     let mut claude_sub_fable = TokenBucket::default();
@@ -1753,7 +1754,8 @@ fn round_vendor_cost(ledger: Option<&Path>, window: Option<(i64, i64)>) -> Strin
                 CLAUDE_SONNET_4_6_MODEL => &mut claude_sub_sonnet,
                 CLAUDE_HAIKU_4_5_MODEL => &mut claude_sub_haiku,
                 CLAUDE_FABLE_5_MODEL => &mut claude_sub_fable,
-                // Model names outside the three explicit sub-agent buckets,
+                older if is_opus_before_5_5(older) => &mut claude_sub_opus_4_8,
+                // Model names outside the explicit sub-agent buckets,
                 // including the `[1m]` spelling, use the generic Opus lane.
                 _other => &mut claude_sub_opus,
             },
@@ -1855,9 +1857,10 @@ fn round_vendor_cost(ledger: Option<&Path>, window: Option<(i64, i64)>) -> Strin
     let cursor_cost = round_money(cursor_composer_cost + cursor_grok_cost);
     let mut claude_sub_cost = round_money(bucket_cost(
         claude_sub_opus,
-        table_rates(TokenVendor::ClaudeSub, CLAUDE_OPUS_4_8_MODEL),
+        table_rates(TokenVendor::ClaudeSub, CLAUDE_OPUS_MODEL),
     ));
     for (bucket, model) in [
+        (claude_sub_opus_4_8, CLAUDE_OPUS_4_8_MODEL),
         (claude_sub_sonnet, CLAUDE_SONNET_4_6_MODEL),
         (claude_sub_haiku, CLAUDE_HAIKU_4_5_MODEL),
         (claude_sub_fable, CLAUDE_FABLE_5_MODEL),
@@ -2873,5 +2876,32 @@ mod timestamp_tests {
         assert_eq!(parse_timestamp("1969-12-31T23:59:59.5Z"), Some(-1));
         assert_eq!(parse_timestamp("2024-01-01T00:00:00"), None);
         assert_eq!(parse_timestamp("2024-01-01"), None);
+    }
+}
+
+#[cfg(test)]
+mod round_cost_tests {
+    use super::round_vendor_cost;
+
+    #[test]
+    fn a_round_prices_each_spawned_opus_at_its_own_rates() {
+        let temp = tempfile::tempdir().expect("temp");
+        let ledger = temp.path().join("tokens.jsonl");
+        let cost = |models: &[&str]| {
+            let rows: String = models
+                .iter()
+                .map(|model| {
+                    format!(
+                        "{{\"type\":\"vendor\",\"vendor\":\"claude_sub\",\"model\":\"{model}\",\"raw\":\"claude_lint_fix\",\"input\":1000000,\"ts\":\"2026-01-01T00:00:00Z\"}}\n"
+                    )
+                })
+                .collect();
+            std::fs::write(&ledger, rows).expect("ledger");
+            round_vendor_cost(Some(&ledger), Some((0, i64::MAX)))
+        };
+        assert_eq!(cost(&["claude-opus-5-6"]), "$4.00");
+        assert_eq!(cost(&["claude-opus-4-8"]), "$5.00");
+        assert_eq!(cost(&["claude-opus-4-8", "claude-opus-5-6"]), "$9.00");
+        assert_eq!(cost(&[""]), "$5.00", "a row with no model is past usage");
     }
 }

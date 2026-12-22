@@ -1842,7 +1842,8 @@ fn resolve_step2b_drafter_vendor() -> VendorResult {
         skip_reason: "no-vendor".to_owned(),
     });
     let model = if vendor == "claude" {
-        std::env::var("LARCH_DESIGN_PLAN_MODEL").unwrap_or_else(|_| "claude-opus-4-8".to_owned())
+        std::env::var("LARCH_DESIGN_PLAN_MODEL")
+            .unwrap_or_else(|_| larch_core::CLAUDE_OPUS_MODEL.to_owned())
     } else {
         String::new()
     };
@@ -3274,7 +3275,7 @@ mod tests {
                 vendor: VendorResult {
                     vendor: "claude".to_owned(),
                     skip_reason: String::new(),
-                    model: "claude-opus-4-8".to_owned(),
+                    model: larch_core::CLAUDE_OPUS_MODEL.to_owned(),
                 },
                 porcelain: Some(String::new()),
                 pause_ok: true,

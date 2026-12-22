@@ -21,7 +21,7 @@ pub const CHECKS_FIXER_MAX_ROUNDS: u32 = 10;
 /// Per-tier lane deadline in seconds (Python `config.FIXER_LANE_TIMEOUT_SEC`).
 pub const FIXER_LANE_TIMEOUT_SEC: u64 = 1800;
 /// Model id the Claude lint-fix lane runs under (Python `config.CLAUDE_CI_FIX_MODEL`).
-pub const CLAUDE_CI_FIX_MODEL: &str = "claude-opus-4-8";
+pub const CLAUDE_CI_FIX_MODEL: &str = crate::CLAUDE_OPUS_MODEL;
 /// Launcher exit code that marks a lane timeout (Python `config.PROC_TIMEOUT_EXIT_CODE`).
 pub const PROC_TIMEOUT_EXIT_CODE: i32 = 124;
 /// Bytes of the checks log fed into the fixer prompt (Python `_PROMPT_TAIL_BYTES`).

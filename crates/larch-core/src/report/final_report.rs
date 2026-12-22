@@ -9,13 +9,16 @@ use std::{fmt::Write as _, fs, path::Path};
 use serde_json::{Map, Value};
 
 use crate::{
-    CLAUDE_FABLE_5_MODEL, CLAUDE_HAIKU_4_5_MODEL, CLAUDE_SONNET_4_6_MODEL, KvDocument,
-    ParseOptions, read_kv_from_text,
+    CLAUDE_FABLE_5_MODEL, CLAUDE_HAIKU_4_5_MODEL, CLAUDE_OPUS_4_8_MODEL, CLAUDE_SONNET_4_6_MODEL,
+    KvDocument, ParseOptions, is_opus_before_5_5, read_kv_from_text,
     report::{ClaudeCounts, CodexCounts, token_scan::safe_int},
 };
 
+/// Flag family that prices past spawned-Claude usage at the Opus 4.8 row.
+const CLAUDE_SUB_OPUS_4_8_FLAG_PREFIX: &str = "claude-sub-opus-4-8";
 /// Spawned-Claude models that price through their own flag family.
-const CLAUDE_SUB_MODEL_FLAG_PREFIXES: [(&str, &str); 3] = [
+const CLAUDE_SUB_MODEL_FLAG_PREFIXES: [(&str, &str); 4] = [
+    (CLAUDE_OPUS_4_8_MODEL, CLAUDE_SUB_OPUS_4_8_FLAG_PREFIX),
     (CLAUDE_SONNET_4_6_MODEL, "claude-sub-sonnet"),
     (CLAUDE_HAIKU_4_5_MODEL, "claude-sub-haiku"),
     (CLAUDE_FABLE_5_MODEL, "claude-sub-fable"),
@@ -841,11 +844,13 @@ fn claude_bucket_argv(prefix: &str, bucket: &Map<String, Value>) -> Vec<String> 
 }
 
 /// Spawned-Claude flags, split into the separately priced model families.
+///
+/// A bucket with no split is past usage and keeps the Opus 4.8 rates.
 fn claude_sub_token_argv(report: &Map<String, Value>, bucket: &Map<String, Value>) -> Vec<String> {
     let Some(by_model) =
         nested_object(report, "BUCKETS_claude_sub_by_model").filter(|split| !split.is_empty())
     else {
-        return claude_bucket_argv("claude-sub", bucket);
+        return claude_bucket_argv(CLAUDE_SUB_OPUS_4_8_FLAG_PREFIX, bucket);
     };
     let families = CLAUDE_SUB_MODEL_FLAG_PREFIXES;
     let empty = Map::new();
@@ -853,9 +858,14 @@ fn claude_sub_token_argv(report: &Map<String, Value>, bucket: &Map<String, Value
     let mut per_family = [ClaudeCounts::default(); CLAUDE_SUB_MODEL_FLAG_PREFIXES.len()];
     for (model, raw) in by_model {
         let counts = ClaudeCounts::from_bucket(raw.as_object().unwrap_or(&empty));
+        let priced_as = if is_opus_before_5_5(model) {
+            CLAUDE_OPUS_4_8_MODEL
+        } else {
+            model.as_str()
+        };
         let index = families
             .iter()
-            .position(|(family_model, _prefix)| *family_model == model.as_str());
+            .position(|(family_model, _prefix)| *family_model == priced_as);
         let target = index.map_or(&mut aggregate, |index| &mut per_family[index]);
         target.add(counts);
     }
@@ -1105,6 +1115,9 @@ escalated r2 MODERATE->HARD panel, panel skipped: trivial"
             "BUCKETS_claude_sub_by_model": {
                 CLAUDE_SONNET_4_6_MODEL: {"input": 5, "cache_read": 6, "output": 7},
                 CLAUDE_FABLE_5_MODEL: {"cache_create": 8},
+                CLAUDE_OPUS_4_8_MODEL: {"input": 11, "output": 12},
+                "claude-opus-4-7": {"input": 1},
+                crate::CLAUDE_OPUS_MODEL: {"input": 4, "output": 6},
                 "claude-unpriced": {"input": 9, "cache_create_1h": 2},
             },
             "BUCKETS_cursor": {"input": 1},
@@ -1140,7 +1153,8 @@ escalated r2 MODERATE->HARD panel, panel skipped: trivial"
             "1",
         ]);
         for (prefix, counts) in [
-            ("claude-sub", ["9", "0", "0", "2", "0"]),
+            ("claude-sub", ["13", "0", "0", "2", "6"]),
+            ("claude-sub-opus-4-8", ["12", "0", "0", "0", "12"]),
             ("claude-sub-sonnet", ["5", "6", "0", "0", "7"]),
             ("claude-sub-haiku", ["0", "0", "0", "0", "0"]),
             ("claude-sub-fable", ["0", "0", "8", "0", "0"]),
@@ -1184,15 +1198,15 @@ escalated r2 MODERATE->HARD panel, panel skipped: trivial"
                 "6",
                 "--cursor-tokens",
                 "6",
-                "--claude-sub-input-tokens",
+                "--claude-sub-opus-4-8-input-tokens",
                 "1",
-                "--claude-sub-cache-read-tokens",
+                "--claude-sub-opus-4-8-cache-read-tokens",
                 "2",
-                "--claude-sub-cache-write-5m-tokens",
+                "--claude-sub-opus-4-8-cache-write-5m-tokens",
                 "0",
-                "--claude-sub-cache-write-1h-tokens",
+                "--claude-sub-opus-4-8-cache-write-1h-tokens",
                 "0",
-                "--claude-sub-output-tokens",
+                "--claude-sub-opus-4-8-output-tokens",
                 "0",
             ])
         );

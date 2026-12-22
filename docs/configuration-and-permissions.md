@@ -534,7 +534,7 @@ The Claude model used by `/design` Step 2b's drafter subprocess on the default C
 - Step 2b uses this model for the subprocess-first plan drafting path via `scripts/larch.sh agent launch-claude-drafter`. The launcher validates it as one non-empty token with no whitespace or control characters before invoking Claude.
 
 **When not set:**
-- Defaults to `claude-opus-4-8`. Empty values also use this default. Has no effect when `LARCH_DESIGN_DRAFTER=codex`.
+- Defaults to `claude-opus-5-6`. Empty values also use this default. Has no effect when `LARCH_DESIGN_DRAFTER=codex`.
 
 Clean launcher, content, status, or delimiter failures fall back to inline Step 2b drafting. Only confirmed baseline-delta new mutations (`STATUS=dirty MODE=baseline-delta` in the drafter `.dirty-tree` sidecar) block fallback until recovery.
 
@@ -699,7 +699,7 @@ Default model basis:
 - **Codex default role**: `gpt-6-astra`, retaining the prior default estimates of `input=5.00`, `cached input=0.50`, and `output=30.00` per million tokens. These are estimates carried forward from the previous model, not verified Astra prices. Historical `gpt-5.6-sol` ledger rows retain their existing rates.
 - **Codex review role**: `gpt-5.6-luna`, with `input=1.00`, `cached input=0.10`, and `output=6.00` per million tokens. **Codex vote/fix roles**: `gpt-5.6-terra`, with `input=2.50`, `cached input=0.25`, and `output=15.00` per million tokens.
 - **Cursor**: `composer-2.5`, with `input=0.50`, `cache read=0.20`, and `output=2.50` per million tokens. `cursor-grok-4.6-high` has `input=2.00`, `cache read=0.50`, and `output=6.00` per million tokens; pinned `cursor-grok-4.6-high` usage is exempt from the Cursor Token Rate surcharge.
-- **Claude**: Opus 4.8, with `input=5.00`, `cache read=0.50`, `cache write 5m=6.25`, `cache write 1h=10.00`, and `output=25.00` per million tokens.
+- **Claude**: Opus 5.6, with `input=4.00`, `cache read=0.20`, `cache write 5m=5.00`, `cache write 1h=8.00`, and `output=20.00` per million tokens. Opus 5.5 has the same rates. Recorded usage of an older Opus keeps the Opus 4.8 rates: `input=5.00`, `cache read=0.50`, `cache write 5m=6.25`, `cache write 1h=10.00`, and `output=25.00`. So does a past `claude_sub` total that names no model. A main-agent model that larch has no rates for uses the Opus 5.6 rates.
 - **Claude GLM-5.2** (Z.ai main-agent lane): `input=1.40`, `cache read=0.26`, `cache write 5m=0.00`, `cache write 1h=0.00`, and `output=4.40` per million tokens. The recorded alias `glm-5.2[1m]` maps to this row for **main-agent** rate lookup and final-summary identity only. Other `[1m]` model names are not stripped or remapped. Subprocess (`claude_sub`) pricing continues to use the recorded model string without this alias mapping.
 
 Codex and Cursor blended defaults derive from the documented fleet mix of 7% input, 92% cache read, and 1% output. Claude's blended fallback remains the existing aggregate fallback.
@@ -730,7 +730,7 @@ On a failed required CI run, the ship driver distills the failure to `$IMPLEMENT
 
 Conflict resolution (`MODE=conflict`) uses the same `larch:ci-fixer` Agent-tool subagent. The subagent classifies and resolves conflicts, runs Phase 3 self-review for non-trivial `ship_pr_pre_push` resolutions, and continues the rebase locally with `push rebase --continue --no-push --keep-on-conflict`. Operator escalation on `needs-operator` stays with the main agent. The external registry role `implement.rebase_conflict_fixer` remains for any residual external-tier paths; the primary orchestrator path is the in-session ci-fixer conflict mode.
 
-Pre-ship lint-fix uses Claude/Opus 4.8, then Codex default-role `gpt-6-astra`, then Cursor `composer-2.5`. Each attempted tier gets an isolated artifact directory and a full 1800-second reservation. Capture, validation, and evidence-writing overhead does not consume the next tier reservation. Failed and no-op tiers advance; useful validated edits return to checks. `lint-fix-no-selectable-tier` and `lint-fix-budget-exhausted` stall with a bounded redacted `LINT_FIX_TIER_LEDGER_PATH`; `lint-fix-all-tiers-no-useful-delta` emits a `LINT_FIX_LEDGER_*` escalation and routes to the main agent. Structural failures remain fail-closed. This pre-ship contract does not change CI recovery or Step 8 ship-pr policy. Review-fix and plan-autofix Codex fixers use the fix role, default `gpt-5.6-terra`.
+Pre-ship lint-fix uses Claude/Opus 5.6, then Codex default-role `gpt-6-astra`, then Cursor `composer-2.5`. Each attempted tier gets an isolated artifact directory and a full 1800-second reservation. Capture, validation, and evidence-writing overhead does not consume the next tier reservation. Failed and no-op tiers advance; useful validated edits return to checks. `lint-fix-no-selectable-tier` and `lint-fix-budget-exhausted` stall with a bounded redacted `LINT_FIX_TIER_LEDGER_PATH`; `lint-fix-all-tiers-no-useful-delta` emits a `LINT_FIX_LEDGER_*` escalation and routes to the main agent. Structural failures remain fail-closed. This pre-ship contract does not change CI recovery or Step 8 ship-pr policy. Review-fix and plan-autofix Codex fixers use the fix role, default `gpt-5.6-terra`.
 
 ### `OOS_ISSUES_PER_RUN_CAP`
 

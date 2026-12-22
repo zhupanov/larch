@@ -40,13 +40,13 @@ use crate::{
     argparse_compat::split_inline_option,
     external_agent::ExternalAgentRouting,
     launcher_support::{
-        CLAUDE_OPUS_MODEL, CLAUDE_SONNET_1M_MODEL, ClaudeFixLane, ClaudeFixLaunch,
-        CursorPreflightRequest, FlagScanError, LauncherArtifacts, PreflightRefusal,
-        VendorLaunchExecution, VendorLaunchPlan, append_confined, cursor_configuration_context,
-        cursor_launch_credential, cursor_usage_buckets, emit_launcher_result, is_control_character,
-        is_non_empty_file, is_positive_int, launch_claude_fix, read_text,
-        record_codex_vendor_usage, run_vendor_launch_execution, scan_flag_arguments,
-        valid_model_token, vendor_on_path, vendor_workdir, write_confined, write_preflight_bundle,
+        CLAUDE_SONNET_1M_MODEL, ClaudeFixLane, ClaudeFixLaunch, CursorPreflightRequest,
+        FlagScanError, LauncherArtifacts, PreflightRefusal, VendorLaunchExecution,
+        VendorLaunchPlan, append_confined, cursor_configuration_context, cursor_launch_credential,
+        cursor_usage_buckets, emit_launcher_result, is_control_character, is_non_empty_file,
+        is_positive_int, launch_claude_fix, read_text, record_codex_vendor_usage,
+        run_vendor_launch_execution, scan_flag_arguments, valid_model_token, vendor_on_path,
+        vendor_workdir, write_confined, write_preflight_bundle,
     },
     run_log_entry_commands::{
         FailureRecordRequest, append_execution_issue, record_execution_failure,
@@ -1220,7 +1220,7 @@ impl ClaudeFix {
 
     const fn default_model(self) -> &'static str {
         match self {
-            Self::Lint => CLAUDE_OPUS_MODEL,
+            Self::Lint => larch_core::CLAUDE_OPUS_MODEL,
             Self::Review => CLAUDE_SONNET_1M_MODEL,
         }
     }

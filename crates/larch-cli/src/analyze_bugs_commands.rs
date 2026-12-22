@@ -2497,7 +2497,7 @@ fn same_record(old: Option<&Value>, next: &Value) -> bool {
 fn model_alias(alias: &str) -> Result<(&'static str, &'static str), String> {
     match alias {
         "sonnet" => Ok(("claude-sonnet-4-6", "claude-sonnet-4-6")),
-        "opus" => Ok(("claude-opus-4-8", "claude-opus-4-8")),
+        "opus" => Ok((larch_core::CLAUDE_OPUS_MODEL, larch_core::CLAUDE_OPUS_MODEL)),
         "fable" => Ok(("claude-fable-5", "claude-fable-5")),
         _ => Err(format!(
             "unsupported --deep-model '{alias}'; expected sonnet|opus|fable"
@@ -4840,6 +4840,8 @@ fn estimate_cost(bundles: &[Value], model: &str) -> String {
     let (input_rate, output_rate) = match model {
         "claude-sonnet-4-6" => (3.0, 15.0),
         "claude-fable-5" => (10.0, 50.0),
+        larch_core::CLAUDE_OPUS_MODEL => (4.0, 20.0),
+        // A run started before Opus 5.6 still names `claude-opus-4-8`.
         _ => (5.0, 25.0),
     };
     let input_tokens = characters as f64 / 4.0;
@@ -5754,8 +5756,26 @@ mod tests {
             Ok(("claude-sonnet-4-6", "claude-sonnet-4-6"))
         );
         assert_eq!(
+            model_alias("opus"),
+            Ok(("claude-opus-5-6", "claude-opus-5-6"))
+        );
+        assert_eq!(
             model_alias("unknown"),
             Err("unsupported --deep-model 'unknown'; expected sonnet|opus|fable".to_owned())
+        );
+    }
+
+    #[test]
+    fn deep_estimates_price_each_opus_at_its_own_rates() {
+        // 1,000 bundles of 400 output tokens each, and no input.
+        let bundles = vec![json!({}); 1_000];
+        assert_eq!(
+            estimate_cost(&bundles, "claude-opus-5-6"),
+            "$8.00 estimated"
+        );
+        assert_eq!(
+            estimate_cost(&bundles, "claude-opus-4-8"),
+            "$10.00 estimated"
         );
     }
 
