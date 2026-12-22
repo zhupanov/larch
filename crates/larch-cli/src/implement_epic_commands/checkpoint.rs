@@ -45,7 +45,7 @@ use larch_core::implement_epic::{
     scheduler::waiting_line,
     settings::{Settings, limits},
     sync::{self, Child, NotChild},
-    table::{StateTable, Step, StepState, WaitingKind, project_of},
+    table::{StateTable, Step, StepKind, StepState, WaitingKind, project_of},
     timeline::Holder,
     utc_now, waiting,
 };
@@ -1324,14 +1324,15 @@ pub async fn checkpoint_with(
     ];
     lines.extend(post_comments(forge, &epic, &key, comments, loop_row.as_ref()).await);
     lines.extend(sync_children(forge, run).await?);
-    for step in run
-        .table()?
-        .steps
-        .iter()
-        .filter(|step| step.state.is_landed())
-    {
-        // A clone a process still worked in at the step's `clean` is retried here.
-        let cleaned = super::cleaning::clean_step(run, &step.name).await?;
+    for step in &run.table()?.steps {
+        let cleaned = if step.state.is_landed() {
+            // A clone a process still worked in at the step's `clean` is retried here.
+            super::cleaning::clean_step(run, &step.name).await?
+        } else if step.kind == StepKind::Issue {
+            super::cleaning::free_ended(run, &step.name).await?
+        } else {
+            continue;
+        };
         if cleaned.len() > 1 {
             lines.extend(cleaned);
         }
