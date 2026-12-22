@@ -235,6 +235,8 @@ impl<'a> Page<'a> {
             if !keyed {
                 UNKNOWN.clone_into(&mut key);
             }
+            // As the file writes it, so that no two keys read the same there.
+            key = fold(&key);
             let same = keys.entry(key.clone()).or_default();
             *same += 1;
             if *same > 1 {

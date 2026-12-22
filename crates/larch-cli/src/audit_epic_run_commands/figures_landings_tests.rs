@@ -108,7 +108,7 @@ mod audit_epic_run_landings_tests {
 
     /// Each line is a minute after the one before it, the conflict's own at
     /// the hour.
-    const CASES: [Case; 13] = [
+    const CASES: [Case; 14] = [
         (
             "rows",
             &["note: rows: clean; merged a%20b.md a`b.md %2D", WAIT],
@@ -213,6 +213,19 @@ mod audit_epic_run_landings_tests {
                 "the owner, in line",
                 "unknown",
                 "0:04:00",
+            ],
+        ),
+        (
+            "dash",
+            &[
+                "note: conflict 2 acme/app<pr>4: merged 1111111111111111111111111111111111111111, conflicts -%2Cfile",
+                WAIT,
+            ],
+            [
+                "merged: -; left: -,file",
+                "the owner, in line",
+                "unknown",
+                "0:02:00",
             ],
         ),
         (
@@ -348,8 +361,39 @@ mod audit_epic_run_landings_tests {
             // Those of `CASES`, the second of `again`, and `known`'s.
             assert_has(
                 &text,
-                "; 12 of the 15 conflicts with no rows note, their paths unknown.",
+                "; 13 of the 16 conflicts with no rows note, their paths unknown.",
             );
+        });
+    }
+
+    #[test]
+    fn paths_stand_in_the_notes_order_each_under_a_key_of_its_own() {
+        let comments = [
+            costs(FIRST, "s1"),
+            timeline(
+                FIRST,
+                &[
+                    "05T08:00:00Z note: landing: ends conflict acme/app<pr>4: dirty",
+                    "05T08:01:00Z note: rows: conflicts left.rs a%09b; merged done.md a%20b",
+                ],
+            ),
+        ];
+        each_forge(&comments, |world| {
+            printed(&args(world));
+            assert_eq!(
+                rows(world, CONFLICTS),
+                [
+                    "s1 / 2026-01-05T08:00:00Z",
+                    "left.rs",
+                    "a b",
+                    "done.md",
+                    "a b (2)",
+                    "summary"
+                ]
+            );
+            let of = |path: &str| values(world, CONFLICTS, path, ["Merged by rows", "Left"]);
+            assert_eq!(of("a b"), ["0", "1"]);
+            assert_eq!(of("a b (2)"), ["1", "0"]);
         });
     }
 
@@ -404,6 +448,38 @@ mod audit_epic_run_landings_tests {
                 timeline(SECOND, &[&format!("05T08:11:00Z {takes}")]),
             ],
         )
+    }
+
+    #[test]
+    fn the_lines_of_no_step_are_in_no_table() {
+        let takes = |asked: &str, after: u32| {
+            let end = format!(", after {after}s");
+            request("takes", "acme/app", asked, &end)
+        };
+        let none = format!(
+            "### -\n- 2026-01-05T08:11:00Z {}\n- 2026-01-05T08:12:00Z note: landing: ends conflict acme/app<pr>5: dirty\n- 2026-01-05T08:13:00Z merged: acme/gone<pr>5 {HEAD}\n",
+            takes("08:10:00", 60)
+        );
+        let step = format!(
+            "### s1\n- 2026-01-05T08:30:00Z {}\n- 2026-01-05T08:40:00Z merged: acme/app<pr>4 {HEAD}\n",
+            takes("08:00:00", 1800)
+        );
+        let mark = format!("timeline:{FIRST}");
+        let both = [costs(FIRST, "s1"), (mark.clone(), format!("{none}{step}"))];
+        let other = epic(ForgeKind::GitLab, &both);
+        each_forge(&both, |world| {
+            for (run, requests) in [(args(world), 1), (beside(world, &other), 2)] {
+                let text = printed(&run);
+                assert_eq!(rows(world, "By step"), ["s1"]);
+                assert_eq!(rows(world, "Landings"), ["s1"]);
+                assert_has(&text, NO_CONFLICT);
+                assert_has(&text, &format!("None: of the {requests} requests "));
+                assert_eq!(rows(world, BRANCHES), ["acme/app"]);
+            }
+        });
+        each_forge(&[costs(FIRST, "s1"), (mark, none)], |world| {
+            assert_eq!(section(&printed(&args(world))), NO_TIMELINE);
+        });
     }
 
     fn beside(world: &World, other: &World) -> FiguresArgs {

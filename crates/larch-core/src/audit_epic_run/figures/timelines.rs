@@ -6,12 +6,12 @@ use super::{
     helpers::{UNKNOWN, hms, known},
     landings, listed, overtakes,
     page::{Cell, Column, Page, TableRow},
-    run::{RUN_LABEL, Run, cell},
+    run::Run,
     sentences,
     timeline::{Line, Timeline, is_own_phase},
 };
 use crate::{
-    audit_epic_run::read::{TIMELINE_FILE, evidence::block_id},
+    audit_epic_run::read::evidence::block_id,
     fluff_analysis::parse_ascii_digits,
     implement_epic::{
         blocks::key_started,
@@ -46,17 +46,13 @@ const WAIT_COLUMNS: [&str; 6] = [
 /// *Overtakes* sets beside this one's.
 pub fn write(run: &Run, beside: Option<&Run>, prices: &PriceTable, page: &mut Page<'_>) {
     page.heading(2, "Timelines");
-    let has_step = run
-        .whole(TIMELINE_FILE)
-        .iter()
-        .any(|row| cell(row, "label") != RUN_LABEL);
     let timelines = Timelines::new(run, Timeline::sorted(run));
     let beside = beside.map(|other| Timelines::new(other, Timeline::sorted(other)));
     if timelines.lines.is_empty() {
-        if has_step {
-            page.text(&sentences::no_selected_step(&listed(&run.sessions(), "")));
-        } else {
+        if Timeline::whole(run).lines.is_empty() {
             page.text(sentences::NO_TIMELINE);
+        } else {
+            page.text(&sentences::no_selected_step(&listed(&run.sessions(), "")));
         }
         if beside.is_some() {
             overtakes::write(&timelines, beside.as_ref(), page);

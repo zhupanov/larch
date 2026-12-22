@@ -339,7 +339,7 @@ Each table's last column, *Evidence*, holds the ids of `evidence.tsv` that the r
 | Column | What it holds |
 |---|---|
 | `table` | the heading the table stands under, without its `#` marks |
-| `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies). A row whose key an earlier row of its table has, as version-58 agents without an id or [a step's later owner in one session](#work-redone-after-a-drain-or-a-broken-session) or two lines of one phase in one second, has a space and `(2)`, `(3)` and so on after it. [*Quality*](#quality) has one row, `-` |
+| `row` | the row's key cells, joined with ` / `, their tabs and line breaks as spaces; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies). A row whose key an earlier row of its table has, as version-58 agents without an id or [a step's later owner in one session](#work-redone-after-a-drain-or-a-broken-session) or two lines of one phase in one second, has a space and `(2)`, `(3)` and so on after it. [*Quality*](#quality) has one row, `-` |
 | `column` | the column's name. The second *Its waiter*, *Asked* and *Waited* of [*Overtakes*](#overtakes) have `, the overtaker's` after it |
 | `value` | the cell's text, without backticks around it or escapes in it |
 | `sessions` | the keys of the sessions the cell rests on, comma-separated, or `-` |
@@ -487,7 +487,7 @@ One row for each issue of the found list but a skill step's follow-ups. *Worked 
 
 ### *Timelines*
 
-These tables show where the steps' time went and how they landed, from the step owners' logs. The run's own lines are left out. With no step's line in the epic, or with `--session` none of the selected steps', one sentence stands instead, and [*Overtakes*](#overtakes) after it with `--beside`. Times are `H:MM:SS`, and a row's evidence is the `timeline:<key>` of each session whose lines it read.
+These tables show where the steps' time went and how they landed, from the step owners' logs. The run's own lines, and those of no step (`-`), are left out. With no step's line in the epic, or with `--session` none of the selected steps', one sentence stands instead, and [*Overtakes*](#overtakes) after it with `--beside`. Times are `H:MM:SS`, and a row's evidence is the `timeline:<key>` of each session whose lines it read.
 
 **The time after a line** runs to the step's next line, whatever that is. So the time after `start` is an agent at work, and the time after `handback` is the owner deciding what comes next.
 
@@ -526,13 +526,13 @@ A row for each `landing: ends conflict <PR>: <why>` note. It covers the step's l
 | `git` | there is no `rows:` note, and the `conflict` note says `clean` | `0.00` |
 | `unknown: no wait or merge after it` | the step went on to no `wait` or `merged` line of the PR | the fixer's, or `unknown` |
 | `fixer <description>` | a fixer was started before the check after agreement, and its hand-back says it fixed something | the fixer's |
-| `unknown: fixer <description> ...` | that fixer `fixed none`, `ended with no file` or `handed back nothing` | the fixer's |
+| `unknown: fixer <description> ...` | that fixer `fixed none`, `ended with no file`, as a hand-back out of its form shows too, or `handed back nothing` | the fixer's |
 | `the owner, in line` | a note left paths, and no fixer was started | `unknown` |
 | `unknown` | nothing tells | `unknown` |
 
 The check after agreement starts at a `review` line or a `checked <m>:` note. A fixer's dollars are the cost rows of its description, however it ended, and `unknown` with none.
 
-A second table counts each path of the `rows:` notes over the conflicts. A sentence below them counts the owners started for a conflict (`own <n>: conflict`) in a step with no `ends conflict` note before that.
+A second table counts each path of the `rows:` notes over the conflicts, in the order the notes first name them. A sentence below them counts the owners started for a conflict (`own <n>: conflict`) in a step with no `ends conflict` note before that.
 
 #### Overtakes
 

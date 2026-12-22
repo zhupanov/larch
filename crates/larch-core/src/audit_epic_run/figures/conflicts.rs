@@ -16,7 +16,7 @@ use crate::{
         brief::Role,
         conflict_round::ConflictNote,
         table::project_of,
-        timeline::{LandingNote, RowsNote, Start, Text},
+        timeline::{LandingNote, RowsNote, Start, Text, is_full_sha},
         utc_seconds,
     },
 };
@@ -60,8 +60,8 @@ impl Fixer {
     }
 }
 
-/// How the fixer of round `number` ended, by its hand-back `text`; `None` for
-/// another line.
+/// How the fixer of round `number` ended, by its hand-back `text`, which tells
+/// what it fixed only in the whole form; `None` for another line.
 fn handed_back(text: &str, number: u32) -> Option<Ended> {
     let rest = text.strip_prefix("fix ")?;
     let round = rest.split([' ', ':']).next()?;
@@ -69,8 +69,26 @@ fn handed_back(text: &str, number: u32) -> Option<Ended> {
         return None;
     }
     let words: Vec<&str> = rest.split(' ').collect();
+    let count = |word: &str| parse_ascii_digits::<u64>(word);
     let fixed = match words.as_slice() {
-        [_, _, "fixed", fixed, "disputed", _, "later", _] => parse_ascii_digits::<u64>(fixed),
+        [
+            own,
+            heads,
+            "fixed",
+            fixed,
+            "disputed",
+            disputed,
+            "later",
+            later,
+        ] if *own == round
+            && heads
+                .split(',')
+                .all(|head| head == UNKNOWN || is_full_sha(head))
+            && count(disputed).is_some()
+            && count(later).is_some() =>
+        {
+            count(fixed)
+        }
         _ => None,
     };
     Some(match fixed {
@@ -329,14 +347,15 @@ struct ByPath<'a> {
     read: Vec<usize>,
 }
 
-/// The paths the conflicts' `rows:` notes name; nothing when none names one.
+/// The paths the conflicts' `rows:` notes name, in their order; nothing when
+/// none names one.
 fn by_path(timelines: &Timelines<'_>, conflicts: &[Conflict<'_>], page: &mut Page<'_>) {
     let mut paths: Vec<ByPath<'_>> = Vec::new();
     for (i, rows) in conflicts
         .iter()
         .filter_map(|conflict| conflict.rows.as_ref())
     {
-        for (named, is_merged) in [(&rows.merged, true), (&rows.conflicts, false)] {
+        for (named, is_merged) in [(&rows.conflicts, false), (&rows.merged, true)] {
             for path in named {
                 let at = paths
                     .iter()
@@ -417,6 +436,23 @@ mod tests {
             assert_eq!(handed_back(ended, 3), Some(Ended::NoFile), "{ended}");
         }
         assert_eq!(handed_back("own 3: more", 3), None);
+    }
+
+    #[test]
+    fn a_hand_back_out_of_its_form_is_no_file() {
+        let head = "1".repeat(40);
+        let short = &head[1..];
+        for ended in [
+            "fix 3 invalid fixed 1 disputed bad later bad".to_owned(),
+            format!("fix 3 {short} fixed 1 disputed 0 later 0"),
+            format!("fix 3 {head}, fixed 1 disputed 0 later 0"),
+            format!("fix 3: {head} fixed 1 disputed 0 later 0"),
+            format!("fix 3 {head} fixed bad disputed 0 later 0"),
+            format!("fix 3 {head} fixed 1 disputed bad later 0"),
+            format!("fix 3 {head} fixed 1 disputed 0 later bad"),
+        ] {
+            assert_eq!(handed_back(&ended, 3), Some(Ended::NoFile), "{ended}");
+        }
     }
 
     #[test]
