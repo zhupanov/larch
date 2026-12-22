@@ -245,7 +245,7 @@ Each table's last column, *Evidence*, holds the ids of `evidence.tsv` that the r
 | Column | What it holds |
 |---|---|
 | `table` | the heading the table stands under, without its `#` marks |
-| `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives. A row whose key an earlier row of its table has, as version-58 agents without an id, has ` (2)`, ` (3)` and so on after it |
+| `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives. A row whose key an earlier row of its table has, as version-58 agents without an id, has a space and `(2)`, `(3)` and so on after it |
 | `column` | the column's name |
 | `value` | the cell's text, without backticks around it or escapes in it |
 | `sessions` | the keys of the sessions the cell rests on, comma-separated, or `-` |
