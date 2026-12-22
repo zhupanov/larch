@@ -37,7 +37,7 @@ mod price_table_tests {
     #[test]
     fn the_shipped_file_parses_dated_with_a_subscription_row_per_pin() {
         let shipped = PriceTable::shipped().expect("the shipped prices.tsv parses");
-        assert_eq!(shipped.read_date(), "2026-11-14");
+        assert_eq!(shipped.read_date(), "2026-12-21");
         let pins = reviewer_pins();
         assert!(pins.len() >= 2, "a Codex and a Cursor pin: {pins:?}");
         for model in pins {
@@ -68,6 +68,43 @@ mod price_table_tests {
                     price.write_1h
                 ),
                 "{model} keeps protocol 1's rates"
+            );
+        }
+    }
+
+    #[test]
+    fn the_shipped_file_prices_the_claude_5_6_models() {
+        let shipped = PriceTable::shipped().expect("shipped");
+        for (model, input, output, cache_read, write_5m, write_1h) in [
+            (
+                "claude-opus-5-6",
+                4_000_000,
+                20_000_000,
+                200_000,
+                5_000_000,
+                8_000_000,
+            ),
+            (
+                "claude-sonnet-5-6",
+                2_000_000,
+                10_000_000,
+                100_000,
+                2_500_000,
+                4_000_000,
+            ),
+        ] {
+            let expected = Rate {
+                input,
+                output,
+                cache_read,
+                write_5m,
+                write_1h,
+                long: None,
+            };
+            assert_eq!(
+                shipped.lookup(model, Billing::Metered),
+                Ok(expected),
+                "{model}"
             );
         }
     }
