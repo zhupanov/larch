@@ -304,6 +304,9 @@ pub struct FakeState {
     pub fail_times: BTreeMap<String, u32>,
     /// Operations named in `fail_times` first pass this many more times.
     pub pass_first: BTreeMap<String, u32>,
+    /// Comment posts that land and are refused all the same, as after a
+    /// read-back that failed, this many more times.
+    pub landed_refusals: u32,
     /// Scripted refusals per operation name, of any kind (a child limit, a
     /// timeout, a refusal whose text names a limit): each call pops one
     /// before anything else is checked.
@@ -1502,7 +1505,15 @@ impl RunForge for FakeRunForge {
                 system: false,
             });
             state.calls.push(format!("comment {target}"));
+            let refused = state.landed_refusals > 0;
+            state.landed_refusals = state.landed_refusals.saturating_sub(1);
             drop(state);
+            if refused {
+                return Err(Failure::new(
+                    FailureKind::Rejected,
+                    "protected-issue-mutation:comment-read-back-failed",
+                ));
+            }
             Ok(id)
         }))
     }

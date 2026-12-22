@@ -16,6 +16,7 @@ use larch_core::implement_epic::{
     caps::REVIEW_CAP, forge::RunForge, rounds, settings::round_lock_seconds_setting,
     table::reference_parts, utc_now,
 };
+use larch_core::redact_issue_text_outbound;
 use std::{
     fs,
     io::Write as _,
@@ -397,7 +398,7 @@ fn reserve_locked(context: &Context, seconds: f64) -> Result<u32, String> {
     Ok(number)
 }
 
-/// `round-post`: post the file on `--pr`, a Codex total only once.
+/// `round-post`: post the file on `--pr`, the same text of it only once.
 pub fn round_post(args: &RoundPostArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let pr = args
@@ -409,36 +410,22 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
     if !rounds::is_round_file_name(&args.file) {
         return Err(format!("`{}` is not a round file name", args.file));
     }
-    if rounds::is_codex_total(&args.file) {
-        return with_forge(&run.epic(), async |forge, _| {
-            let what = args.what.as_deref();
-            let there = post_total(forge, &args.step, &dir, (pr, &args.file), what).await?;
-            let word = if there { "there" } else { "posted" };
-            Ok(Outcome::ok(vec![format!("{word} {pr} {}", args.file)]))
-        });
-    }
-    let content = read_file(&dir.join(&args.file))?;
-    let what = args
-        .what
-        .clone()
-        .unwrap_or_else(|| rounds::describe(&args.file));
-    let body = rounds::compose_protocol_two_comment(&args.step, &args.file, &what, &content)?;
     with_forge(&run.epic(), async |forge, _| {
-        forge
-            .post_comment(pr, &body)
-            .await
-            .map_err(|error| error.to_string())?;
-        Ok(Outcome::ok(vec![format!("posted {pr} {}", args.file)]))
+        let what = args.what.as_deref();
+        let there = post_once(forge, &args.step, &dir, (pr, &args.file), what).await?;
+        let word = if there { "there" } else { "posted" };
+        Ok(Outcome::ok(vec![format!("{word} {pr} {}", args.file)]))
     })
 }
 
-/// Post a Codex total `file` of the step directory on `pr`, once, saying
-/// what it is with `what` (else from its name): `true` when the run's
-/// account posted the same text of it there already, nothing posted.
+/// Post `file` of the step directory on `pr`, once, saying what it is with
+/// `what` (else from its name): `true` when the run's account posted the same
+/// text of it there already, nothing posted. So a post that landed and was
+/// refused all the same is not posted twice (#9465).
 ///
 /// # Errors
 /// A file that cannot be read, a forge read or post that fails.
-pub(super) async fn post_total(
+pub(super) async fn post_once(
     forge: &dyn RunForge,
     step: &str,
     dir: &Path,
@@ -448,15 +435,12 @@ pub(super) async fn post_total(
     let content = read_file(&dir.join(file))?;
     let what = what.map_or_else(|| rounds::describe(file), str::to_owned);
     let body = rounds::compose_protocol_two_comment(step, file, &what, &content)?;
+    // GitHub keeps the redacted text. A text that cannot be redacted is
+    // refused by the post itself.
+    let redacted = redact_issue_text_outbound(&body).unwrap_or_default();
     let account = run_account(forge).await?;
-    let there = comments_of(forge, &[pr.to_owned()])
-        .await?
-        .iter()
-        .any(|comment| {
-            comment.author == account
-                && rounds::parse_comment(step, &comment.body)
-                    == Some((file.to_owned(), content.clone()))
-        });
+    let comments = comments_of(forge, &[pr.to_owned()]).await?;
+    let there = rounds::posted_already(step, &[&body, &redacted], &comments, &account);
     if !there {
         forge
             .post_comment(pr, &body)

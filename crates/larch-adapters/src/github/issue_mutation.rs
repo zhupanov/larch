@@ -15,6 +15,7 @@ use larch_core::{
     snapshot_is_strictly_newer, validate_issue_mutation_request, verify_authorized_body_change,
     verify_created_issue,
 };
+use std::time::Duration;
 
 use super::{
     LiveMutationDecision, LiveMutationRequest, OctocrabGitHubService, check_live_mutation_auth,
@@ -366,6 +367,11 @@ impl<'service> IssueMutationOwner<'service> {
         }
     }
 
+    /// List the comments until `comment_id` is among them, and verify it. A
+    /// failed read, and a list that does not hold the comment yet, are asked
+    /// again after each of [`read_back_pauses`]: the write landed, so a
+    /// refusal here makes the caller post it twice (#9465). A listed comment
+    /// that differs is refused at once.
     async fn read_comment_back(
         &self,
         cancellation: &dyn ProcessCancellation,
@@ -374,21 +380,38 @@ impl<'service> IssueMutationOwner<'service> {
         comment_id: u64,
         expected_body: &str,
     ) -> Result<GitHubComment, IssueMutationError> {
-        let comments = self
-            .service
-            .list_comments(repository, issue, cancellation)
-            .await
-            .map_err(|_| IssueMutationError::new("comment-read-back-failed"))?;
-        let mut matching = comments
+        let mut pauses = read_back_pauses().into_iter();
+        loop {
+            let listed = self
+                .service
+                .list_comments(repository, issue, cancellation)
+                .await;
+            let mut matching = match listed {
+                Ok(comments) => comments,
+                Err(error) if error.kind() == GitHubOperationErrorKind::Cancelled => {
+                    return Err(IssueMutationError::new("comment-read-back-failed"));
+                }
+                Err(_) => Vec::new(),
+            }
             .into_iter()
             .filter(|comment| comment.id == comment_id);
-        let comment = matching
-            .next()
-            .ok_or_else(|| IssueMutationError::new("comment-read-back-failed"))?;
-        if matching.next().is_some() {
-            return Err(IssueMutationError::new("comment-read-back-failed"));
+            if let Some(comment) = matching.next() {
+                if matching.next().is_some() {
+                    return Err(IssueMutationError::new("comment-read-back-failed"));
+                }
+                return verify_comment_read_back(
+                    comment,
+                    expected_body,
+                    repository,
+                    issue,
+                    Some(comment_id),
+                );
+            }
+            let Some(pause) = pauses.next() else {
+                return Err(IssueMutationError::new("comment-read-back-failed"));
+            };
+            tokio::time::sleep(pause).await;
         }
-        verify_comment_read_back(comment, expected_body, repository, issue, Some(comment_id))
     }
 
     /// Close one issue as not planned, proving the close by its read-back.
@@ -638,6 +661,20 @@ const fn mutation_error_for(
         IssueMutationError::denied(reason)
     } else {
         IssueMutationError::new(reason)
+    }
+}
+
+/// The pauses before a comment's read-back is asked again. Each read asks a
+/// passing failure three times itself, moments apart.
+const fn read_back_pauses() -> [Duration; 3] {
+    if cfg!(any(test, feature = "test-support")) {
+        [Duration::ZERO; 3]
+    } else {
+        [
+            Duration::from_secs(1),
+            Duration::from_secs(3),
+            Duration::from_secs(6),
+        ]
     }
 }
 
@@ -1764,6 +1801,81 @@ mod tests {
             1,
             "the comment is posted once"
         );
+    }
+
+    /// Create a comment whose list read-back gives `lists` in turn; its
+    /// outcome and the requests' methods.
+    async fn create_read_back(
+        lists: Vec<(u16, String)>,
+    ) -> (Result<u64, &'static str>, Vec<String>) {
+        let mut exchanges = vec![
+            IssueServiceExchange::json(
+                "POST",
+                "/repos/owner/repo/issues/7/comments",
+                201,
+                comment_json_at(11, "note", PR_COMMENT_URL),
+            )
+            .expect("comment response"),
+        ];
+        exchanges.extend(lists.into_iter().map(|(status, body)| {
+            IssueServiceExchange::json(
+                "GET",
+                "/repos/owner/repo/issues/7/comments?per_page=100",
+                status,
+                body,
+            )
+            .expect("comment read-back")
+        }));
+        let (service, server) = service(exchanges);
+        let created = IssueMutationOwner::new(&service)
+            .create_comment(
+                &Cancellation::new(),
+                &operator_authorization(),
+                &repository(),
+                7,
+                "note",
+            )
+            .await;
+        let methods = server
+            .finish()
+            .expect("stub finished")
+            .into_iter()
+            .map(|request| request.method)
+            .collect();
+        (
+            created
+                .map(|comment| comment.id)
+                .map_err(IssueMutationError::reason),
+            methods,
+        )
+    }
+
+    /// #9465: a read-back that fails as in an outage, or that does not hold
+    /// the comment yet, is asked again; the comment is posted once.
+    #[tokio::test]
+    async fn a_failed_comment_read_back_is_asked_again() {
+        let down = || (503, r#"{"message":"No server is available"}"#.to_owned());
+        let listed = format!("[{}]", comment_json_at(11, "note", PR_COMMENT_URL));
+        // One read asks a 503 three times before it fails.
+        let (created, methods) = create_read_back(vec![
+            down(),
+            down(),
+            down(),
+            (200, "[]".to_owned()),
+            (200, listed),
+        ])
+        .await;
+        assert_eq!(created, Ok(11));
+        assert_eq!(methods, ["POST", "GET", "GET", "GET", "GET", "GET"]);
+
+        let (created, methods) = create_read_back(vec![(200, "[]".to_owned()); 4]).await;
+        assert_eq!(created, Err("comment-read-back-failed"));
+        assert_eq!(methods, ["POST", "GET", "GET", "GET", "GET"]);
+
+        let other = format!("[{}]", comment_json_at(11, "other", PR_COMMENT_URL));
+        let (created, methods) = create_read_back(vec![(200, other)]).await;
+        assert_eq!(created, Err("comment-read-back-failed"));
+        assert_eq!(methods, ["POST", "GET"], "a differing comment is final");
     }
 
     #[tokio::test]

@@ -16,6 +16,7 @@ mod round_files_tests {
         rounds::{compose_comment, parse_comment},
         table::{StateTable, Step, StepKind, StepState},
     };
+    use larch_core::redact_issue_text_outbound;
     use std::{fs, path::PathBuf, sync::Arc};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -170,6 +171,52 @@ mod round_files_tests {
                 parse_comment("s1", &posted[1]),
                 Some(("answers-1.md".to_owned(), String::new()))
             );
+        }
+    }
+
+    /// #9465: a post that landed and was refused is found by the next run of
+    /// the verb, and only the run account's comment of the same text is it.
+    #[test]
+    fn a_post_that_landed_and_was_refused_is_not_posted_again() {
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            let file = "answers-1.md";
+            // The adapter redacts what it posts, so the comment on GitHub
+            // differs from the file.
+            let token = format!("ghp_{}", "a1".repeat(18));
+            fs::write(dir(&world).join(file), format!("text {token}\n")).expect("file");
+            comment(&world, &pr, "mallory", file, &format!("text {token}\n"));
+            own(&world, &pr, file, "other text\n");
+            world.forge.state().landed_refusals = 1;
+            let args = RoundPostArgs {
+                run: world.run.dir.clone(),
+                step: "s1".to_owned(),
+                file: file.to_owned(),
+                what: None,
+                pr: Some(pr.clone()),
+            };
+            let refused = round_post(&args).expect_err("the read-back failed");
+            assert!(refused.contains("comment-read-back-failed"), "{refused}");
+            assert_eq!(bodies(&world, &pr).len(), 3, "the refused post landed");
+            assert_eq!(post(&world, &pr, file), [format!("there {pr} {file}")]);
+            let kept = redact_issue_text_outbound(&bodies(&world, &pr)[2]).expect("redacted");
+            assert!(!kept.contains(&token), "{kept}");
+            world
+                .forge
+                .state()
+                .changes
+                .get_mut(&pr)
+                .expect("pr")
+                .comments[2]
+                .body = kept;
+            assert_eq!(post(&world, &pr, file), [format!("there {pr} {file}")]);
+            assert_eq!(bodies(&world, &pr).len(), 3);
+
+            // What the PR holds is unknown, so nothing is posted.
+            world.forge.state().failing.insert("comments".to_owned());
+            assert!(round_post(&args).is_err());
+            world.forge.state().failing.clear();
+            assert_eq!(bodies(&world, &pr).len(), 3);
         }
     }
 
