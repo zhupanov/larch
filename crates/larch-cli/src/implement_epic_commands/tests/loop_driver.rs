@@ -12,7 +12,7 @@ mod loop_driver_tests {
         bindings::write_binding,
         checkpoint::checkpoint_with,
         ledger::{LEDGER, RUN_TSV, render_pairs},
-        loop_driver::recorded_late,
+        loop_driver::{LoopRow, recorded_late},
         record_session::record_session,
         watching::watch_once,
     };
@@ -421,6 +421,21 @@ mod loop_driver_tests {
         }))
     }
 
+    /// The loop row of the first loop's session 1 recorded late at 02:00,
+    /// after every launch: the clock `record_late` runs on stands in 1970.
+    fn late_row(fixture: &Fixture) -> LoopRow {
+        recorded_late(
+            Some(&fixture.runs[0]),
+            &fixture.epic,
+            1,
+            IDS[0],
+            &fixture.transcript,
+            &Pricing::Table(PriceTable::shipped().expect("prices")),
+            second("2026-01-01T02:00:00Z") * 1000,
+        )
+        .expect("priced")
+    }
+
     /// Acceptance 5: a session recorded late after the next session
     /// checkpointed has a `-` loop row naming it; recorded before, it
     /// counts its span and the next session's row starts after it.
@@ -589,16 +604,7 @@ mod loop_driver_tests {
             driver.push(untimed.to_string());
             fixture.write_driver(&driver);
             fixture.checkpointed(1, "2026-01-01T01:05:00Z");
-            let row = recorded_late(
-                Some(&fixture.runs[0]),
-                &fixture.epic,
-                1,
-                IDS[0],
-                &fixture.transcript,
-                &Pricing::Table(PriceTable::shipped().expect("prices")),
-                second("2026-01-01T02:00:00Z") * 1000,
-            )
-            .expect("priced");
+            let row = late_row(&fixture);
             let agents = row.row().expect("a loop row");
             assert_eq!(agents.requests, 1, "{row:?}");
             assert_eq!(agents.last_id, "d2");
@@ -636,6 +642,8 @@ mod loop_driver_tests {
         let dir = fixture.world.scratch().join("implement-epic/loop-b");
         fixture.add_loop(other, &dir, 2, &[0, 1], 1);
         let mut driver = driver_lines(&[2, 7]);
+        // The later loop would begin at this prompt.
+        driver.retain(|line| !line.contains("after the launch"));
         driver.push(request("e2", HAIKU, "2026-01-01T01:02:30Z"));
         driver.push(request("e12", HAIKU, "2026-01-01T01:12:30Z"));
         fixture.write_driver(&driver);
@@ -721,11 +729,10 @@ mod loop_driver_tests {
 
             // Neither has one.
             let (fixture, other) = chained_loops(kind);
-            fixture.session_agent(0, "2026-01-01T00:03:00Z");
-            record_late(&fixture, 0);
-            let costs = fixture.costs(&fixture.epic, IDS[0]);
-            assert_eq!(requests(&costs, IDS[0]), 2, "{costs}");
-            let (_, to) = ends(&costs);
+            let row = late_row(&fixture);
+            assert_eq!(row.row().expect("a loop row").requests, 2, "{row:?}");
+            row.record().expect("cut");
+            let (_, to) = ends(row.line().expect("a line"));
             assert_eq!(to, "2026-01-01T01:00:59.999Z");
             fixture.checkpointed(1, "2026-01-01T01:05:00Z");
             let costs = fixture.costs(other, &later_key(0));
@@ -743,7 +750,6 @@ mod loop_driver_tests {
         for kind in KINDS {
             for cut in [true, false] {
                 let (fixture, other) = chained_loops(kind);
-                fixture.session_agent(0, "2026-01-01T00:03:00Z");
                 let mut driver = driver_lines(&[2]);
                 driver.push(prompt("how is it going?", "2026-01-01T00:04:00Z"));
                 driver.push(request("d7", HAIKU, "2026-01-01T00:07:30Z"));
@@ -753,11 +759,17 @@ mod loop_driver_tests {
                     fixture.checkpointed(0, "2026-01-01T00:08:00Z");
                 }
                 fixture.checkpointed(1, "2026-01-01T01:05:00Z");
-                record_late(&fixture, 0);
-                let first = fixture.costs(&fixture.epic, IDS[0]);
+                let first = late_row(&fixture);
                 let second = fixture.costs(other, &later_key(0));
-                let counts = (requests(&first, IDS[0]), requests(&second, &later_key(0)));
-                assert_eq!(counts, if cut { (2, 1) } else { (1, 2) }, "{first}{second}");
+                let counts = (
+                    first.row().expect("a loop row").requests,
+                    requests(&second, &later_key(0)),
+                );
+                assert_eq!(
+                    counts,
+                    if cut { (2, 1) } else { (1, 2) },
+                    "{first:?}{second}"
+                );
                 let from = if cut {
                     "2026-01-01T00:08:00.000Z"
                 } else {
