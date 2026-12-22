@@ -635,32 +635,35 @@ fn latest_counts(name: &str) -> bool {
 }
 
 /// Whether `account` already posted a comment of `step` with the file name
-/// and text of one of `sent`, the forms a forge may keep a post in.
+/// and text of `sent`, a post's body as the forge keeps it.
 ///
-/// Where a file's latest comment counts, only that one is looked at, so a
+/// A body whose redaction dropped its closing fence reads as no round file:
+/// a comment whose whole body it is stands for it. Where a file's latest comment counts, only that one is looked at, so a
 /// file that went back to an earlier text is posted again.
 #[must_use]
-pub fn posted_already(step: &str, sent: &[&str], comments: &[IdComment], account: &str) -> bool {
-    sent.iter()
-        .filter_map(|body| parse_comment(step, body))
-        .any(|(file, text)| {
-            let mut own: Vec<((u64, usize), String)> = comments
-                .iter()
-                .enumerate()
-                .filter(|(_, comment)| comment.author == account)
-                .filter_map(|(index, comment)| {
-                    let (name, posted) = parse_comment(step, &comment.body)?;
-                    (name == file).then(|| (order_key(index, &comment.id), posted))
-                })
-                .collect();
-            own.sort();
-            let from = if latest_counts(&file) {
-                own.len().saturating_sub(1)
-            } else {
-                0
-            };
-            own[from..].iter().any(|(_, posted)| *posted == text)
+pub fn posted_already(step: &str, sent: &str, comments: &[IdComment], account: &str) -> bool {
+    let own = comments
+        .iter()
+        .enumerate()
+        .filter(|(_, comment)| comment.author == account);
+    let Some((file, text)) = parse_comment(step, sent) else {
+        return own
+            .map(|(_, comment)| comment)
+            .any(|comment| comment.body == sent);
+    };
+    let mut posts: Vec<((u64, usize), String)> = own
+        .filter_map(|(index, comment)| {
+            let (name, posted) = parse_comment(step, &comment.body)?;
+            (name == file).then(|| (order_key(index, &comment.id), posted))
         })
+        .collect();
+    posts.sort();
+    let from = if latest_counts(&file) {
+        posts.len().saturating_sub(1)
+    } else {
+        0
+    };
+    posts[from..].iter().any(|(_, posted)| *posted == text)
 }
 
 /// Choose, for each round-file name of `step`, the comment that counts.
@@ -755,6 +758,7 @@ pub fn select_by(step: &str, comments: &[IdComment], accounts: &[&str]) -> Selec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::redact_issue_text_outbound;
 
     #[test]
     fn rounds_number_from_both_kinds_of_file() {
@@ -971,7 +975,7 @@ mod tests {
             compose_protocol_two_comment("7b", file, "x", content).expect("body")
         };
         let there =
-            |body: &str, comments: &[IdComment]| posted_already("7b", &[body, ""], comments, "bot");
+            |body: &str, comments: &[IdComment]| posted_already("7b", body, comments, "bot");
         // A file with no last newline is the text its comment holds.
         let answers = sent("answers-1.md", "a");
         let posted = own(4, "answers-1.md", "a");
@@ -991,6 +995,20 @@ mod tests {
         let (first, last) = (own(4, "discuss-1-1.md", "a"), own(5, "discuss-1-1.md", "b"));
         assert!(there(&thread, std::slice::from_ref(&first)));
         assert!(!there(&thread, &[last, first]));
+        // An unterminated key block drops the closing fence from what GitHub
+        // keeps: the same whole body is the post.
+        let key = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+        let whole = sent("answers-1.md", &format!("a\n{key}\nsecret\n"));
+        let cut = redact_issue_text_outbound(&whole).expect("redacted");
+        assert_eq!(parse_comment("7b", &cut), None, "{cut}");
+        let kept = |author: &str, body: &str| IdComment {
+            author: author.to_owned(),
+            body: body.to_owned(),
+            ..own(4, "answers-1.md", "a")
+        };
+        assert!(there(&cut, &[kept("bot", &cut)]));
+        assert!(!there(&cut, &[kept("mallory", &cut)]));
+        assert!(!there(&cut, &[kept("bot", &answers)]));
     }
 
     #[test]

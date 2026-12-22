@@ -13,8 +13,12 @@ use super::{
     bindings, checkpoint, file_names, locks, read_file, write_atomic,
 };
 use larch_core::implement_epic::{
-    caps::REVIEW_CAP, forge::RunForge, rounds, settings::round_lock_seconds_setting,
-    table::reference_parts, utc_now,
+    caps::REVIEW_CAP,
+    forge::{ForgeKind, RunForge},
+    rounds,
+    settings::round_lock_seconds_setting,
+    table::reference_parts,
+    utc_now,
 };
 use larch_core::redact_issue_text_outbound;
 use std::{
@@ -435,12 +439,16 @@ pub(super) async fn post_once(
     let content = read_file(&dir.join(file))?;
     let what = what.map_or_else(|| rounds::describe(file), str::to_owned);
     let body = rounds::compose_protocol_two_comment(step, file, &what, &content)?;
-    // GitHub keeps the redacted text. A text that cannot be redacted is
-    // refused by the post itself.
-    let redacted = redact_issue_text_outbound(&body).unwrap_or_default();
+    // The GitHub adapter posts the text redacted, GitLab's as written.
+    let kept = match forge.kind() {
+        ForgeKind::GitHub => {
+            redact_issue_text_outbound(&body).map_err(|error| error.to_string())?
+        }
+        ForgeKind::GitLab => body.clone(),
+    };
     let account = run_account(forge).await?;
     let comments = comments_of(forge, &[pr.to_owned()]).await?;
-    let there = rounds::posted_already(step, &[&body, &redacted], &comments, &account);
+    let there = rounds::posted_already(step, &kept, &comments, &account);
     if !there {
         forge
             .post_comment(pr, &body)

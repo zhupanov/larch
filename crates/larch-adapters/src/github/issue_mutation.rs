@@ -368,10 +368,11 @@ impl<'service> IssueMutationOwner<'service> {
     }
 
     /// List the comments until `comment_id` is among them, and verify it. A
-    /// failed read, and a list that does not hold the comment yet, are asked
-    /// again after each of [`read_back_pauses`]: the write landed, so a
-    /// refusal here makes the caller post it twice (#9465). A listed comment
-    /// that differs is refused at once.
+    /// read that failed in passing, and a list that does not hold the comment
+    /// yet, are asked again after each of [`read_back_pauses`]: the write
+    /// landed, so a refusal here makes the caller post it twice (#9465). Any
+    /// other failed read, a rate-limited one that waited as GitHub asked among
+    /// them, and a listed comment that differs are refused at once.
     async fn read_comment_back(
         &self,
         cancellation: &dyn ProcessCancellation,
@@ -388,10 +389,17 @@ impl<'service> IssueMutationOwner<'service> {
                 .await;
             let mut matching = match listed {
                 Ok(comments) => comments,
-                Err(error) if error.kind() == GitHubOperationErrorKind::Cancelled => {
-                    return Err(IssueMutationError::new("comment-read-back-failed"));
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        GitHubOperationErrorKind::Transport
+                            | GitHubOperationErrorKind::Unreachable
+                            | GitHubOperationErrorKind::DeadlineExceeded
+                    ) =>
+                {
+                    Vec::new()
                 }
-                Err(_) => Vec::new(),
+                Err(_) => return Err(IssueMutationError::new("comment-read-back-failed")),
             }
             .into_iter()
             .filter(|comment| comment.id == comment_id);
@@ -410,7 +418,13 @@ impl<'service> IssueMutationOwner<'service> {
             let Some(pause) = pauses.next() else {
                 return Err(IssueMutationError::new("comment-read-back-failed"));
             };
-            tokio::time::sleep(pause).await;
+            tokio::select! {
+                biased;
+                () = cancellation.cancelled() => {
+                    return Err(IssueMutationError::new("comment-read-back-failed"));
+                }
+                () = tokio::time::sleep(pause) => {}
+            }
         }
     }
 
@@ -1876,6 +1890,11 @@ mod tests {
         let (created, methods) = create_read_back(vec![(200, other)]).await;
         assert_eq!(created, Err("comment-read-back-failed"));
         assert_eq!(methods, ["POST", "GET"], "a differing comment is final");
+
+        let denied = r#"{"message":"Resource not accessible"}"#.to_owned();
+        let (created, methods) = create_read_back(vec![(403, denied)]).await;
+        assert_eq!(created, Err("comment-read-back-failed"));
+        assert_eq!(methods, ["POST", "GET"], "a denied read is final");
     }
 
     #[tokio::test]

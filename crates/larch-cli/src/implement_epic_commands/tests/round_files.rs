@@ -181,8 +181,8 @@ mod round_files_tests {
         for kind in KINDS {
             let (world, pr, _) = world(kind);
             let file = "answers-1.md";
-            // The adapter redacts what it posts, so the comment on GitHub
-            // differs from the file.
+            // GitHub's adapter redacts what it posts, so the comment there
+            // differs from the file; GitLab's posts it as written.
             let token = format!("ghp_{}", "a1".repeat(18));
             fs::write(dir(&world).join(file), format!("text {token}\n")).expect("file");
             comment(&world, &pr, "mallory", file, &format!("text {token}\n"));
@@ -198,17 +198,16 @@ mod round_files_tests {
             let refused = round_post(&args).expect_err("the read-back failed");
             assert!(refused.contains("comment-read-back-failed"), "{refused}");
             assert_eq!(bodies(&world, &pr).len(), 3, "the refused post landed");
-            assert_eq!(post(&world, &pr, file), [format!("there {pr} {file}")]);
-            let kept = redact_issue_text_outbound(&bodies(&world, &pr)[2]).expect("redacted");
-            assert!(!kept.contains(&token), "{kept}");
-            world
-                .forge
-                .state()
-                .changes
-                .get_mut(&pr)
-                .expect("pr")
-                .comments[2]
-                .body = kept;
+            let written = bodies(&world, &pr)[2].clone();
+            let redacted = redact_issue_text_outbound(&written).expect("redacted");
+            assert!(!redacted.contains(&token), "{redacted}");
+            let keep = |body: &str| {
+                let mut state = world.forge.state();
+                body.clone_into(&mut state.changes.get_mut(&pr).expect("pr").comments[2].body);
+            };
+            if kind == ForgeKind::GitHub {
+                keep(&redacted);
+            }
             assert_eq!(post(&world, &pr, file), [format!("there {pr} {file}")]);
             assert_eq!(bodies(&world, &pr).len(), 3);
 
@@ -217,6 +216,13 @@ mod round_files_tests {
             assert!(round_post(&args).is_err());
             world.forge.state().failing.clear();
             assert_eq!(bodies(&world, &pr).len(), 3);
+
+            // On GitLab a comment with the redacted text is another text.
+            if kind == ForgeKind::GitLab {
+                keep(&redacted);
+                assert_eq!(post(&world, &pr, file), [format!("posted {pr} {file}")]);
+                assert_eq!(bodies(&world, &pr).len(), 4);
+            }
         }
     }
 
