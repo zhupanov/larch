@@ -309,8 +309,8 @@ fn next_loop_start(
     )
 }
 
-/// The binding of the session of `row` to its `transcript`, for one that has
-/// no binding file.
+/// The binding to write for the session of `row`, which has no binding file,
+/// to its `transcript`.
 fn missing_binding(
     epic: &str,
     place: &Loop,
@@ -318,9 +318,6 @@ fn missing_binding(
     number: u32,
     transcript: &Path,
 ) -> Option<Binding> {
-    if bindings_dir().ok()?.join(&row.id).exists() {
-        return None;
-    }
     Some(Binding {
         epic: epic.to_owned(),
         loop_dir: place.dir.display().to_string(),
@@ -340,7 +337,9 @@ fn missing_binding(
 /// session, of this loop or another, has a cut that starts where this
 /// session's requests do. Once one has, a session with its own cut is priced
 /// again over that cut, which stays as it is; one with none is unpriced,
-/// naming the session whose row counts it.
+/// naming the session whose row counts it. A session whose binding file is
+/// there but doesn't answer for it, or can't be read, records no cut, since
+/// no later loop could find it, and is unpriced as at a checkpoint.
 ///
 /// # Errors
 /// As [`at_checkpoint`].
@@ -353,8 +352,8 @@ pub fn recorded_late(
     pricing: &Pricing,
     now: i64,
 ) -> Result<LoopRow, String> {
-    let binding = read_binding(key, epic).ok().flatten();
-    let Some(place) = loop_of(run, binding.as_ref()) else {
+    let bound = read_binding(key, epic);
+    let Some(place) = loop_of(run, bound.as_ref().ok().and_then(Option::as_ref)) else {
         return Ok(LoopRow::Unpriced(NO_LOOP.to_owned()));
     };
     let rows = ledger(&place.dir)?;
@@ -399,6 +398,13 @@ pub fn recorded_late(
             },
         );
     }
+    let missing = match bound {
+        Ok(Some(_)) => None,
+        Ok(None) if bindings_dir().is_ok_and(|dir| !dir.join(key).exists()) => {
+            missing_binding(epic, &place, ours[at], number, transcript)
+        }
+        _ => return Ok(LoopRow::Unpriced(NO_TRANSCRIPT.to_owned())),
+    };
     let relaunched = later.first().and_then(|row| millis(&row.launched));
     let (to, end) = launched
         .and_then(|launched| next_loop_start(&others, &text, launched, relaunched))
@@ -423,7 +429,7 @@ pub fn recorded_late(
     };
     let mut row = price(&text, &place, &span, number, key, pricing)?;
     if let LoopRow::Priced { binding, .. } = &mut row {
-        *binding = missing_binding(epic, &place, ours[at], number, transcript).map(Box::new);
+        *binding = missing.map(Box::new);
     }
     Ok(row)
 }

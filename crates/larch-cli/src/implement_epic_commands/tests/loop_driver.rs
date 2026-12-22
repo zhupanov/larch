@@ -17,10 +17,10 @@ mod loop_driver_tests {
         watching::watch_once,
     };
     use larch_core::implement_epic::{
-        bindings::Binding,
+        bindings::{Binding, render_binding},
         cost::{
             AGENTS_HEADER, Pricing, ROWS_HEADER, SESSION_HEADER,
-            driver::{DRIVER_TSV, parse_cuts},
+            driver::{DRIVER_TSV, NO_TRANSCRIPT, parse_cuts},
             prices::PriceTable,
         },
         forge::{FailureKind, ForgeKind},
@@ -920,7 +920,8 @@ mod loop_driver_tests {
 
     /// #9463: a late record that leaves a cut for a session with no binding
     /// writes the binding, so a later loop in the transcript finds the cut.
-    /// One the session has, if only for another epic, stays as it is.
+    /// A file there for another epic, or malformed, stays as it is, and the
+    /// session is unpriced with no cut: the later loop counts its requests.
     #[test]
     fn a_late_record_binds_its_session_for_a_later_loop_on_both_forges() {
         for kind in KINDS {
@@ -942,16 +943,27 @@ mod loop_driver_tests {
             assert_eq!(requests(&costs, &later_key(0)), 1, "{costs}");
             assert_eq!(ends(&costs).0, ends(row.line().expect("a line")).1);
 
-            let (fixture, other) = chained_after(kind, 1, &[]);
-            let foreign = Binding {
+            let foreign = render_binding(&Binding {
                 epic: other.to_owned(),
                 ..binding
-            };
-            write_binding(&foreign).expect("binding");
-            let row = late_row_at(&fixture, 0, "2026-01-01T00:30:00Z");
-            row.record().expect("cut");
-            assert_eq!(parse_cuts(&fixture.cuts()).expect("cuts").len(), 1);
-            assert_eq!(read_binding(IDS[0], other), Ok(Some(foreign)));
+            });
+            for text in [foreign.as_str(), "no binding\n"] {
+                let (fixture, other) = chained_after(kind, 1, &[]);
+                let file = bindings_dir().expect("bindings").join(IDS[0]);
+                fs::write(&file, text).expect("binding");
+                let row = late_row_at(&fixture, 0, "2026-01-01T00:30:00Z");
+                assert!(
+                    matches!(&row, LoopRow::Unpriced(note) if note == NO_TRANSCRIPT),
+                    "{row:?}"
+                );
+                row.record().expect("no cut");
+                assert_eq!(fixture.cuts(), "");
+                assert_eq!(fs::read_to_string(&file).expect("read"), text);
+                fixture.checkpointed(1, "2026-01-01T01:05:00Z");
+                let costs = fixture.costs(other, &later_key(0));
+                // `d2`, `d7`, and its own `e2`, each in this row alone.
+                assert_eq!(requests(&costs, &later_key(0)), 3, "{costs}");
+            }
         }
     }
 
