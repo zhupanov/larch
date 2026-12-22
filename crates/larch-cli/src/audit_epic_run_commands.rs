@@ -31,6 +31,7 @@ use larch_core::{
             TIMELINE_FILE,
             body::{read_body, recorded_protocol},
             evidence::round_id,
+            forge_part::{self, ForgePart},
             rounds::{choose, step_protocol},
         },
         read_run, settings,
@@ -152,7 +153,7 @@ pub fn figures_usage(args: &[OsString], error: &clap::Error) -> Option<String> {
 pub fn run(command: AuditEpicRunCommand) -> ExitCode {
     emit(match command {
         AuditEpicRunCommand::Start(args) => start(&args, id_suffix),
-        AuditEpicRunCommand::Read(args) => read(&args),
+        AuditEpicRunCommand::Read(args) => read(&args, |name| env::var(name).ok()),
         AuditEpicRunCommand::Rounds(args) => rounds(&args),
         AuditEpicRunCommand::Decisions(args) => read_decisions(&args, |name| env::var(name).ok()),
         AuditEpicRunCommand::Figures(args) => write_figures(&args, stage),
@@ -331,8 +332,16 @@ async fn check_writers(
     Ok(())
 }
 
-/// `read`: the epic's records as the run directory's tables.
-pub fn read(args: &ReadArgs) -> Verb {
+/// `read`: the epic's records as the run directory's tables, with what the
+/// forge says became of them, reading its setting through `lookup`.
+pub fn read(args: &ReadArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
+    let pages = settings::read(
+        lookup,
+        forge_part::PAGES_SETTING,
+        forge_part::DEFAULT_PAGES,
+        "a whole number above 0",
+        decisions::above_zero,
+    )?;
     let mut facts = read_run(&args.run)?;
     let sessions = args.run.join(SESSIONS_DIR);
     let taken = || {
@@ -345,7 +354,7 @@ pub fn read(args: &ReadArgs) -> Verb {
         return Err(taken());
     }
     let epic = &facts.epic;
-    let (view, body, comments, now) = with_recorded_forge(&facts, async |forge, pace| {
+    let (view, records, part, now) = with_recorded_forge(&facts, async |forge, pace| {
         let view = forge
             .read_epic(epic)
             .await
@@ -359,15 +368,21 @@ pub fn read(args: &ReadArgs) -> Verb {
             marked_name(&comment.body).is_some()
         })
         .await?;
-        Ok((view, body, comments, pace.now()))
+        // When the epic was read: the forge part may pause long after it.
+        let now = pace.now();
+        let records = Records::read(body, &comments);
+        let part = ForgePart::ask(forge, &facts.host, &records, pages, async |seconds| {
+            pace.sleep(seconds).await;
+        })
+        .await;
+        Ok((view, records, part, now))
     })?;
-    let records = Records::read(body, &comments);
     // The exclusive create claims the directory for this read alone.
     fs::create_dir(&sessions).map_err(|error| match error.kind() {
         io::ErrorKind::AlreadyExists => taken(),
         _ => format!("{}: {error}", sessions.display()),
     })?;
-    for (path, text) in records.files() {
+    for (path, text) in records.files(&part) {
         write_atomic(&args.run.join(path), &text)?;
     }
     facts.read = Some(now);
@@ -379,6 +394,7 @@ pub fn read(args: &ReadArgs) -> Verb {
         if view.open { "open" } else { "closed" }
     )];
     lines.extend(records.counts());
+    lines.extend(part.counts());
     lines.push(format!(
         "evidence {}",
         args.run.join(EVIDENCE_FILE).display()

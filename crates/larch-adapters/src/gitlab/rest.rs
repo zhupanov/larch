@@ -1427,6 +1427,33 @@ impl GitLabClient {
         .await
     }
 
+    /// `GET projects/:id/repository/commits?first_parent=true`: the
+    /// first-parent commits of `branch` committed from `since` to `until`
+    /// (RFC 3339), newest first, every page.
+    ///
+    /// # Errors
+    /// Returns a typed error, one for a list past the page limit included.
+    pub async fn first_parent_commits(
+        &self,
+        project: &GitLabProjectPath,
+        branch: &str,
+        since: &str,
+        until: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabCommit>, GitLabError> {
+        self.get_paged(
+            &["projects", project.as_str(), "repository", "commits"],
+            &[
+                ("ref_name", branch),
+                ("since", since),
+                ("until", until),
+                ("first_parent", "true"),
+            ],
+            cancellation,
+        )
+        .await
+    }
+
     /// `GET projects/:id/merge_requests/:iid/pipelines`, every page.
     ///
     /// # Errors

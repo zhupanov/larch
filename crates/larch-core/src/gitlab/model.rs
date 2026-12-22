@@ -472,12 +472,18 @@ fn whole_seconds<'de, D: serde::Deserializer<'de>>(
     }))
 }
 
-/// `GET projects/:id/repository/commits/:sha`: the parents GitLab lists.
+/// A commit of `GET projects/:id/repository/commits`, the list or one by its
+/// id.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct GitLabCommit {
     pub id: String,
     #[serde(default)]
     pub parent_ids: Option<Vec<String>>,
+    /// The committer's RFC 3339 time.
+    #[serde(default)]
+    pub committed_date: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
 }
 
 /// One merge request of `GET projects/:id/repository/commits/:sha/merge_requests`:
@@ -752,6 +758,8 @@ pub struct GitLabWorkItem {
     pub state: GitLabWorkItemState,
     /// The RFC 3339 time of the item's last change, as GitLab reports it.
     pub updated_at: String,
+    /// The RFC 3339 time a closed item was closed.
+    pub closed_at: Option<String>,
     /// Whether only members with at least the Planner role can see it.
     pub confidential: bool,
     pub work_item_type: GitLabWorkItemType,

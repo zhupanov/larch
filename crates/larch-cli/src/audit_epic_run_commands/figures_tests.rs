@@ -279,10 +279,15 @@ mod audit_epic_run_figures_tests {
     #[test]
     fn the_forges_answers_and_the_skills_history_survive_a_cut() {
         let world = world(ForgeKind::GitHub, TWO_SESSIONS);
+        let issues = "issue\tstep\tkind\tstate\tclosed_as\tclosed\tarchived\n\
+acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
         for (name, text) in [
-            ("bugs.tsv", "issue\tstep\nacme/app#7\ts1\nacme/app#8\ts2\n"),
-            ("followups.tsv", "issue\nacme/app#7\nacme/app#8\n"),
-            ("merges.tsv", "project\tsince\nacme/app\t-\n"),
+            ("bugs.tsv", issues),
+            ("followups.tsv", issues),
+            (
+                "merges.tsv",
+                "project\tbranch\tcommit\ttime\trun\nacme/app\tmain\t-\t-\t-\n",
+            ),
             (
                 "skill-marks.tsv",
                 "commit\tsession\n1234567\t20260106T080000Z-00a1\n",

@@ -502,6 +502,7 @@ pub(super) mod gitlab_run_forge_tests {
             title: "Item".to_owned(),
             state: GitLabWorkItemState::Closed,
             updated_at: "2026-12-01T00:00:00Z".to_owned(),
+            closed_at: None,
             confidential: false,
             work_item_type: GitLabWorkItemType::Issue,
             reference: None,
@@ -523,6 +524,122 @@ pub(super) mod gitlab_run_forge_tests {
                     .collect(),
             ),
         }
+    }
+
+    #[test]
+    fn a_closure_names_only_what_the_status_widget_says() {
+        for (widget, status, closed_as) in [
+            (true, Some("Done"), Some(Resolution::Completed)),
+            (true, Some("Won't do"), Some(Resolution::NotPlanned)),
+            (true, Some("Duplicate"), Some(Resolution::Duplicate)),
+            (true, Some("In progress"), None),
+            (true, Some("Released"), None),
+            (true, Some(" "), None),
+            (true, None, None),
+            (false, None, None),
+        ] {
+            let mut item = work_item(widget, status, &[]);
+            item.closed_at = Some("2026-01-02T01:00:00+02:00".to_owned());
+            let closure = work_item_closure(&item).expect("closed");
+            assert!(!closure.open);
+            assert_eq!(closure.closed_at, parse_utc("2026-01-01T23:00:00Z"));
+            assert_eq!(closure.closed_as, closed_as, "{status:?}");
+            item.state = GitLabWorkItemState::Open;
+            let open = work_item_closure(&item).expect("open");
+            assert_eq!(
+                (open.open, open.closed_at, open.closed_as),
+                (true, None, None)
+            );
+            item.state = GitLabWorkItemState::Other("LOCKED".to_owned());
+            assert!(work_item_closure(&item).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_closure_is_read_by_gitlabs_status_names_whatever_done_is_called_here() {
+        use larch_test_support::IssueServiceStub;
+        use serde_json::json;
+        // The issue's number picks its status.
+        let stub = IssueServiceStub::start_with_handler(|request| {
+            let asked: Value = serde_json::from_slice(&request.body).expect("graphql body");
+            let status = if asked["variables"]["iid"] == "8" {
+                "Released"
+            } else {
+                "Done"
+            };
+            let body = json!({"data": {"namespace": {"workItem": {
+                "id": "gid://gitlab/WorkItem/1", "iid": "7", "title": "T",
+                "state": "CLOSED", "updatedAt": "2026-01-03T00:00:00Z",
+                "closedAt": "2026-01-02T00:00:00Z", "workItemType": {"name": "Issue"},
+                "widgets": [{"type": "STATUS", "status": {"id": "gid://gitlab/Status/1", "name": status}}]
+            }}}});
+            larch_test_support::HttpResponseBuilder::new(200)
+                .header("content-type", "application/json")
+                .expect("content type")
+                .body(body.to_string())
+                .build()
+                .expect("response")
+        })
+        .expect("stub");
+        let client = stub_client(stub.base_url()).await;
+        let cancellation = crate::runtime::Cancellation::new();
+        let lifecycle = GitLabLifecycleConfig::from_lookup(|name| {
+            (name == "LARCH_GITLAB_STATUS_DONE").then(|| "Released".to_owned())
+        })
+        .expect("lifecycle");
+        let forge = GitLabRunForge::new(&client, lifecycle, &cancellation);
+        for (issue, closed_as) in [("g/p#7", Some(Resolution::Completed)), ("g/p#8", None)] {
+            let closure = forge.issue_closure(issue).await.expect("closure");
+            assert_eq!(closure.closed_as, closed_as, "{issue}");
+            assert_eq!(closure.closed_at, parse_utc("2026-01-02T00:00:00Z"));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_first_parent_listing_is_filtered_by_gitlab() {
+        use larch_test_support::IssueServiceStub;
+        use serde_json::json;
+        let stub = IssueServiceStub::start_with_handler(|request| {
+            let target = request.path.clone();
+            let asked = ["first_parent=true", "ref_name=main", "since=2026-01-02T00%3A00%3A00Z", "until=2026-01-03T00%3A00%3A00Z"]
+                .iter()
+                .all(|pair| target.contains(pair));
+            let (status, body) = if target.contains("/repository/commits") && asked {
+                (200, json!([
+                    {"id": "b2", "parent_ids": ["a1", "x"], "committed_date": "2026-01-02T10:00:00.000+00:00", "message": "two"},
+                    {"id": "a1", "parent_ids": [], "committed_date": "2026-01-02T09:00:00.000+00:00"}
+                ]))
+            } else if target.contains("/repository/commits") {
+                (400, json!({"message": target}))
+            } else {
+                (200, json!({"archived": true}))
+            };
+            larch_test_support::HttpResponseBuilder::new(status)
+                .header("content-type", "application/json")
+                .expect("content type")
+                .body(body.to_string())
+                .build()
+                .expect("response")
+        })
+        .expect("stub");
+        let client = stub_client(stub.base_url()).await;
+        let cancellation = crate::runtime::Cancellation::new();
+        let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
+        let day = parse_utc("2026-01-02T00:00:00Z").expect("day");
+        let commits = forge
+            .first_parent_commits("g/p", "main", day, day + 86_400, 1)
+            .await
+            .expect("commits");
+        assert_eq!(
+            commits
+                .iter()
+                .map(|commit| commit.sha.as_str())
+                .collect::<Vec<_>>(),
+            ["a1", "b2"],
+            "oldest first"
+        );
+        assert_eq!(commits[1].parents, ["a1", "x"]);
+        assert_eq!(forge.repo_archived("g/p").await, Ok(Some(true)));
     }
 
     #[test]
