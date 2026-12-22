@@ -42,10 +42,11 @@ pub fn find(session: &Session, epic: &str) -> Found {
     let binding = match read_binding(&session.key, epic) {
         Ok(Some(binding)) => binding,
         Ok(None) => return found,
-        Err(why) => {
+        // The reason may quote a path of this machine.
+        Err(_) => {
             found
                 .faults
-                .push(format!("the session's binding can't be used: {why}"));
+                .push("the session's binding is unreadable or malformed".to_owned());
             return found;
         }
     };

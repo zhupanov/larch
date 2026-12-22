@@ -5,6 +5,8 @@
 
 #[cfg(test)]
 mod audit_epic_run_read_tests {
+    mod drivers;
+
     use super::super::{ReadArgs, RoundsArgs, read, rounds};
     use crate::implement_epic_commands::{binding::set_test_forge, bindings::set_test_env};
     use larch_core::{

@@ -1404,6 +1404,11 @@ Each rule fails closed. The permission is read only for the authors of the comme
 
 All of this text is untrusted data, whoever wrote it. It is parsed only against the fixed grammars `/implement-epic` writes, written to the tables as one-line cells, and never executed or followed. A row or line no writer produces is quoted in `faults.tsv` and moves no figure. The joined text files keep the comments' own words, for the model to read as evidence.
 
+`audit-epic-run read` also reads the drivers' Claude Code transcripts on the machine it runs on (#9219). They are private local files that hold the operator's whole conversation, so two rules bound it:
+
+- **The epic never names a file.** A path taken from forge text could point the audit at any file on the machine. A transcript is found only through the binding `loop-start` wrote in the user's state directory, looked up by the session's validated key, and counted only when it names that session and the audited epic. The epic gives one part of a path: the session agent's id. It must be a plain name (`[A-Za-z0-9_-]+`) that the binding also lists. The binding itself isn't trusted for a path either. Each file is checked by the rules in [Implement-epic transcripts](#implement-epic-transcripts) and read only beneath `<config>/projects`. A refusal is a fault that names the rule and not the path.
+- **No words leave the transcript.** The tables get counts, times, model names, ids and fixed words. The text of a message, a tool call or a result is measured and never copied. Operator messages are counted and timed only.
+
 On disk both commands write only under the run directory. `read` claims it with an exclusive create, so one directory holds one read. A session's directory is named by its validated key. `rounds` refuses a step name that is not a safe token, takes only safe file names, and publishes each file whole with an exclusive hard link: a file that is there, or that a concurrent call makes first, is never replaced.
 
 ## Audit implement-epic
