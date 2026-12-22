@@ -165,7 +165,7 @@ fn item(row: &Row) -> Option<&str> {
 
 /// Whether a cost row of `role` is a review: a review agent's, one it
 /// started, or a reviewer's CLI review call.
-fn is_review(role: &str) -> bool {
+pub(super) fn is_review(role: &str) -> bool {
     let review = Role::Review.as_str();
     role.strip_prefix(review)
         .is_some_and(|rest| ["", "/sub"].contains(&rest) || is_cli_role(role))
