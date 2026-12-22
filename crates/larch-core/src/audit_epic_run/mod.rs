@@ -8,10 +8,12 @@
 //! epic than the one its directory holds.
 //!
 //! * [`decisions`]: what the operator decided on earlier audits.
+//! * [`figures`]: the numbers an audit's proposal may quote, from those tables.
 //! * [`read`]: the tables `read` makes of the epic's records.
 //! * [`settings`]: the `LARCH_AUDIT_EPIC_RUN_<NAME>` environment variables.
 
 pub mod decisions;
+pub mod figures;
 pub mod read;
 pub mod settings;
 
@@ -34,6 +36,8 @@ use std::{
 pub const RUNS_DIR: &str = "audit-epic-run";
 /// The file of a run directory that holds the audit's facts.
 pub const RUN_FILE: &str = "run.tsv";
+/// `run.tsv`'s key for the time of `read`, which alone writes it.
+const READ_KEY: &str = "read";
 /// How many ids `start` draws before it gives up claiming a directory.
 const CLAIM_ATTEMPTS: u32 = 5;
 
@@ -185,6 +189,8 @@ pub struct RunFacts {
     pub larch: String,
     pub dry_run: bool,
     pub destination: Destination,
+    /// When `read` read the epic, in Unix seconds; `None` before it did.
+    pub read: Option<i64>,
 }
 
 impl RunFacts {
@@ -221,6 +227,9 @@ impl RunFacts {
         let mut text = String::new();
         for (key, value) in pairs {
             let _ = writeln!(text, "{key}\t{}", one_line(value));
+        }
+        if let Some(read) = self.read {
+            let _ = writeln!(text, "{READ_KEY}\t{}", utc_seconds(read));
         }
         text
     }
@@ -275,6 +284,12 @@ impl RunFacts {
             larch: value("larch")?,
             dry_run: flag("dry-run", "yes", "no")?,
             destination,
+            read: match value(READ_KEY) {
+                Ok(read) => Some(
+                    crate::implement_epic::parse_utc(&read).ok_or_else(|| malformed(READ_KEY))?,
+                ),
+                Err(_) => None,
+            },
         })
     }
 }
@@ -337,6 +352,7 @@ mod tests {
                 place: None,
                 key: Some("[larch-epics] epic_group_url".to_owned()),
             },
+            read: None,
         }
     }
 
@@ -462,6 +478,18 @@ mod tests {
              destination-key\t[larch-epics] epic_group_url\n"
         );
         assert_eq!(RunFacts::parse(&text), Ok(facts.clone()));
+
+        let read = RunFacts {
+            read: Some(STARTED + 60),
+            ..facts.clone()
+        };
+        let after = read.render();
+        assert_eq!(after, format!("{text}read\t2026-12-13T10:16:00Z\n"));
+        assert_eq!(RunFacts::parse(&after), Ok(read));
+        assert_eq!(
+            RunFacts::parse(&format!("{text}read\tsoon\n")),
+            Err("has a malformed read".to_owned())
+        );
 
         let hostile = RunFacts {
             title: "one\ntwo\tepic\tacme/other#1".to_owned(),

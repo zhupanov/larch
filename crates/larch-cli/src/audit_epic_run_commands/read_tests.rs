@@ -4,7 +4,7 @@
 //! writes them, so a reader and a writer that drift together still fail here.
 
 #[cfg(test)]
-mod audit_epic_run_read_tests {
+pub(super) mod audit_epic_run_read_tests {
     use super::super::{ReadArgs, RoundsArgs, read, rounds};
     use crate::implement_epic_commands::binding::set_test_forge;
     use larch_core::{
@@ -31,8 +31,8 @@ mod audit_epic_run_read_tests {
     const SESSION: &str = "session\tfirst\tlast\tskill\trequests\tover_200k\twritten_again\tdriver\tagents\ttotal\tsteps_finished\taverage_finished\tsteps_started\taverage_started\ttargets_counted\taverage_skills\tnote";
 
     /// One epic on one fake forge, and a run directory for it.
-    struct World {
-        forge: Arc<FakeRunForge>,
+    pub struct World {
+        pub forge: Arc<FakeRunForge>,
         kind: ForgeKind,
         run: tempfile::TempDir,
     }
@@ -44,7 +44,7 @@ mod audit_epic_run_read_tests {
     }
 
     impl World {
-        fn new(kind: ForgeKind, body: &str) -> Self {
+        pub fn new(kind: ForgeKind, body: &str) -> Self {
             let forge = Arc::new(FakeRunForge::new(kind));
             let run = tempfile::tempdir().expect("run"); // lint-tempfile-dir: ok a disposable run directory per test
             let world = Self { forge, kind, run };
@@ -85,7 +85,7 @@ mod audit_epic_run_read_tests {
                 .clear();
         }
 
-        fn epic(&self) -> &'static str {
+        pub fn epic(&self) -> &'static str {
             match self.kind {
                 ForgeKind::GitHub => "acme/app#1",
                 ForgeKind::GitLab => "acme&1",
@@ -93,7 +93,7 @@ mod audit_epic_run_read_tests {
         }
 
         /// `text` with `<pr>` as the forge's change separator.
-        fn own(&self, text: &str) -> String {
+        pub fn own(&self, text: &str) -> String {
             let separator = match self.kind {
                 ForgeKind::GitHub => "#",
                 ForgeKind::GitLab => "!",
@@ -130,6 +130,7 @@ mod audit_epic_run_read_tests {
                     place: None,
                     key: Some("[larch-epics] epic_repo".to_owned()),
                 },
+                read: None,
             };
             fs::write(self.run.path().join(RUN_FILE), facts.render()).expect("run.tsv");
         }
@@ -168,11 +169,11 @@ mod audit_epic_run_read_tests {
         }
 
         /// A trusted session comment of the epic; `mark` is `<name>:<key>[:<part>]`.
-        fn post(&self, id: &str, mark: &str, text: &str) {
+        pub fn post(&self, id: &str, mark: &str, text: &str) {
             self.comment_on(self.epic(), id, "runner", true, &marked(mark, text));
         }
 
-        fn read(&self) -> Vec<String> {
+        pub fn read(&self) -> Vec<String> {
             read(&ReadArgs { run: self.path() }).expect("read").lines
         }
 
@@ -191,11 +192,11 @@ mod audit_epic_run_read_tests {
             })
         }
 
-        fn path(&self) -> PathBuf {
+        pub fn path(&self) -> PathBuf {
             self.run.path().to_path_buf()
         }
 
-        fn file(&self, name: &str) -> String {
+        pub fn file(&self, name: &str) -> String {
             fs::read_to_string(self.run.path().join(name))
                 .unwrap_or_else(|error| panic!("{name}: {error}"))
         }

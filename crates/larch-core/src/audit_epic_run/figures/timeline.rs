@@ -1,0 +1,140 @@
+//! The steps' timeline lines in order, and the line each wait is timed to.
+
+use super::run::{RUN_LABEL, Run, cell};
+use crate::{
+    audit_epic_run::read::TIMELINE_FILE,
+    implement_epic::{
+        parse_utc,
+        timeline::{Text, parse},
+    },
+};
+
+/// One line of a step's log.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Line {
+    /// The session whose timeline comment holds it.
+    pub session: String,
+    pub step: String,
+    /// Its UTC time, in Unix seconds.
+    pub time: i64,
+    pub phase: String,
+    pub text: String,
+}
+
+impl Line {
+    /// Whether it is an owner's context reading, a `note` of the form
+    /// `context <verdict> <context> <requests>: <description>`.
+    #[must_use]
+    pub fn is_reading(&self) -> bool {
+        self.phase == "note" && matches!(parse("note", &self.text), Ok(Some(Text::Context(_))))
+    }
+}
+
+/// Every step's lines, the run's own left out: by the step's place in the
+/// state table, the steps it lacks after them by name, then by time. Lines of
+/// one second keep the order they were recorded in.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Timeline {
+    pub lines: Vec<Line>,
+}
+
+impl Timeline {
+    #[must_use]
+    pub fn sorted(run: &Run) -> Self {
+        let state = run.rows("state.tsv");
+        let place = |step: &str| {
+            state
+                .iter()
+                .position(|row| cell(row, "step") == step)
+                .unwrap_or(state.len())
+        };
+        let mut lines: Vec<Line> = run
+            .rows(TIMELINE_FILE)
+            .iter()
+            .filter(|row| cell(row, "label") != RUN_LABEL)
+            .filter_map(|row| {
+                Some(Line {
+                    session: cell(row, "session").to_owned(),
+                    step: cell(row, "label").to_owned(),
+                    time: parse_utc(cell(row, "time"))?,
+                    phase: cell(row, "phase").to_owned(),
+                    text: cell(row, "text").to_owned(),
+                })
+            })
+            .collect();
+        lines.sort_by_cached_key(|line| (place(&line.step), line.step.clone(), line.time));
+        Self { lines }
+    }
+
+    /// The first line after line `i` that isn't a reading of its step.
+    #[must_use]
+    pub fn past(&self, i: usize) -> Option<usize> {
+        let step = &self.lines[i].step;
+        (i + 1..self.lines.len()).find(|&next| {
+            let line = &self.lines[next];
+            line.step != *step || !line.is_reading()
+        })
+    }
+
+    /// The line that ends the wait of line `i`: the next of its step past the
+    /// readings logged as the wait began, which carry the wait's time and not
+    /// their own. `None` for a wait with only readings after it, and for a
+    /// line of another phase.
+    #[must_use]
+    pub fn till(&self, i: usize) -> Option<usize> {
+        let line = &self.lines[i];
+        self.past(i)
+            .filter(|&next| line.phase == "wait" && self.lines[next].step == line.step)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Line, Timeline};
+
+    fn timeline(lines: &[(&str, &str, &str)]) -> Timeline {
+        Timeline {
+            lines: (0..)
+                .zip(lines)
+                .map(|(time, (step, phase, text))| Line {
+                    session: "k".to_owned(),
+                    step: (*step).to_owned(),
+                    time,
+                    phase: (*phase).to_owned(),
+                    text: (*text).to_owned(),
+                })
+                .collect(),
+        }
+    }
+
+    const READING: &str = "context go-on 74828 4: s1 own";
+
+    #[test]
+    fn a_wait_is_timed_past_the_readings_logged_as_it_begins() {
+        let waited = timeline(&[
+            ("s1", "wait", "acme/app#4 0123"),
+            ("s1", "note", READING),
+            ("s1", "note", "context fixer 150001 9: s1 own"),
+            ("s1", "pipeline", "green"),
+            ("s1", "note", "context is short"),
+        ]);
+        assert_eq!(waited.past(0), Some(3));
+        assert_eq!(waited.till(0), Some(3));
+        assert_eq!(waited.till(3), None, "a pipeline line is no wait");
+        assert_eq!(waited.past(3), Some(4), "a note in another form counts");
+        assert_eq!(waited.past(4), None);
+    }
+
+    #[test]
+    fn a_wait_with_only_readings_after_it_has_no_time() {
+        let last = timeline(&[("s1", "wait", "acme/app#4 0123"), ("s1", "note", READING)]);
+        assert_eq!((last.past(0), last.till(0)), (None, None));
+        let another = timeline(&[
+            ("s1", "wait", "acme/app#4 0123"),
+            ("s1", "note", READING),
+            ("s2", "note", READING),
+        ]);
+        assert_eq!(another.past(0), Some(2), "another step's reading");
+        assert_eq!(another.till(0), None);
+    }
+}

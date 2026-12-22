@@ -1,0 +1,18 @@
+=== body
+The epic.
+=== costs:20260105T090000Z-1a2b
+table agents
+key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
+20260105T090000Z-1a2b.1	a1	1	session	claude-opus-5-6	12	0	88000	100	2000	500000	0	40000	0	0	1	0	2026-01-05T09:01:00Z	2026-01-05T09:40:00Z	1.2500	session 1	12	0	0	0	21000	-	req_a1a	req_a1b
+20260105T090000Z-1a2b.1	a2	s1	own	claude-opus-5-6	31	2	214000	100	2000	500000	0	40000	1	30000	1	0	2026-01-05T09:05:00Z	2026-01-05T09:38:00Z	4.3000	s1 own	29	0	2	0	21000	2026-01-05T09:38:00Z/30000	req_a2a	req_a2b
+
+table session
+session	first	last	skill	requests	over_200k	written_again	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_skills	note
+20260105T090000Z-1a2b.1	2026-01-05T09:01:00Z	2026-01-05T09:40:00Z	58.1.2	43	2	1	1.2500	4.3000	5.5500	-	-	-	-	-	-	-
+
+table checkpoints
+session	time	requests	context	dollars	finished
+
+skill 58.1.2 a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+
+recorded-late 2026-01-05T12:00:00Z
