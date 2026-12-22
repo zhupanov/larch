@@ -10,7 +10,7 @@
 mod approvals;
 mod authorizing;
 pub mod binding;
-mod bindings;
+pub mod bindings;
 mod carrying;
 mod checkpoint;
 mod checks;

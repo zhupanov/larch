@@ -125,7 +125,7 @@ pub(crate) const SYNTHETIC: &str = "<synthetic>";
 const WAITING: &str = " is waiting on its own background work";
 /// The origin kind Claude Code gives a background task notice, split so the
 /// retired-token harness does not match this file.
-const NOTICE_KIND: &str = concat!("task", "-notification");
+pub(crate) const NOTICE_KIND: &str = concat!("task", "-notification");
 
 /// Look a model up, ignoring a `[...]` suffix.
 #[must_use]
@@ -267,25 +267,14 @@ fn read_assistant(
 ) -> Result<(), String> {
     let message = entry.get("message").unwrap_or(&Value::Null);
     transcript.started.extend(agent_calls(message));
-    let Some(usage) = message.get("usage") else {
+    let Some(request) = read_request(entry, two) else {
         return Ok(());
     };
-    if message.get("model").and_then(Value::as_str) == Some(SYNTHETIC) {
+    let id = &request.id;
+    if !seen.insert(id.clone()) {
         return Ok(());
     }
-    let id = message
-        .get("id")
-        .and_then(Value::as_str)
-        .or_else(|| entry.get("requestId").and_then(Value::as_str))
-        .or_else(|| {
-            two.then(|| entry.get("uuid").and_then(Value::as_str))
-                .flatten()
-        })
-        .unwrap_or("")
-        .to_owned();
-    if id.is_empty() || !seen.insert(id.clone()) {
-        return Ok(());
-    }
+    let usage = message.get("usage").unwrap_or(&Value::Null);
     for (key, standard) in [("service_tier", "standard"), ("speed", "standard")] {
         if let Some(value) = usage.get(key).and_then(Value::as_str)
             && value != standard
@@ -293,10 +282,34 @@ fn read_assistant(
             return Err(format!("request {id} has {key} `{value}`"));
         }
     }
-    transcript
-        .requests
-        .push(request(id, message, entry, usage, two));
+    transcript.requests.push(request);
     Ok(())
+}
+
+/// The id of the request an `assistant` line belongs to: `message.id`, else
+/// `requestId`, else (`two`: protocol 2) `uuid`.
+pub(crate) fn request_id(entry: &Value, two: bool) -> Option<&str> {
+    entry
+        .pointer("/message/id")
+        .and_then(Value::as_str)
+        .or_else(|| entry.get("requestId").and_then(Value::as_str))
+        .or_else(|| {
+            two.then(|| entry.get("uuid").and_then(Value::as_str))
+                .flatten()
+        })
+        .filter(|id| !id.is_empty())
+}
+
+/// The request an `assistant` line records, priced or not: one with usage,
+/// an id, and a model an API request named.
+pub(crate) fn read_request(entry: &Value, two: bool) -> Option<Request> {
+    let message = entry.get("message")?;
+    let usage = message.get("usage")?;
+    if message.get("model").and_then(Value::as_str) == Some(SYNTHETIC) {
+        return None;
+    }
+    let id = request_id(entry, two)?.to_owned();
+    Some(request(id, message, entry, usage, two))
 }
 
 /// The tool-use ids of the Agent calls a message makes.

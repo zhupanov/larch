@@ -1205,13 +1205,13 @@ impl<'a> GitHubRunForge<'a> {
 
     /// Read every page of a list route, at most `PAGES` pages of 100.
     async fn pages(&self, route: &str, key: Option<&str>) -> Result<Vec<Value>, Failure> {
-        Ok(self.paged(route, key).await?.0)
+        Ok(self.paged(route, key, false).await?.0)
     }
 
-    /// [`Self::pages`], refusing a list the page limit would cut: one whose
-    /// last page read, page `PAGES`, is full.
+    /// [`Self::pages`], refusing a list the page limit would cut, one whose
+    /// last page read, page `PAGES`, is full, and an answer that is no list.
     async fn pages_complete(&self, route: &str, key: Option<&str>) -> Result<Vec<Value>, Failure> {
-        let (items, cut) = self.paged(route, key).await?;
+        let (items, cut) = self.paged(route, key, true).await?;
         if cut {
             return Err(failure(
                 FailureKind::Other,
@@ -1223,8 +1223,14 @@ impl<'a> GitHubRunForge<'a> {
 
     /// The rows of up to `PAGES` pages of 100, and whether the last was full.
     /// A page past the response cap is asked again in smaller pages
-    /// ([`LIST_PAGE_SIZES`]), down to one row a page.
-    async fn paged(&self, route: &str, key: Option<&str>) -> Result<(Vec<Value>, bool), Failure> {
+    /// ([`LIST_PAGE_SIZES`]), down to one row a page. An answer that holds no
+    /// list is a failure when `strict`, else an empty page.
+    async fn paged(
+        &self,
+        route: &str,
+        key: Option<&str>,
+        strict: bool,
+    ) -> Result<(Vec<Value>, bool), Failure> {
         let separator = if route.contains('?') { '&' } else { '?' };
         let mut items = Vec::new();
         let mut size = LIST_PAGE_SIZES[0];
@@ -1247,6 +1253,12 @@ impl<'a> GitHubRunForge<'a> {
             };
             let value = success(status, value, &paged)?;
             let list = key.map_or(&value, |key| value.get(key).unwrap_or(&Value::Null));
+            if strict && !list.is_array() {
+                return Err(failure(
+                    FailureKind::Other,
+                    format!("{paged}: the answer is no list"),
+                ));
+            }
             let batch = list.as_array().cloned().unwrap_or_default();
             let full = batch.len() == size;
             items.extend(batch);

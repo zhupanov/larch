@@ -12,10 +12,12 @@
 //! `rounds` copies one step's round files there (#9216). `figures` computes
 //! what a proposal may quote from those tables, and calls no forge (#9221).
 
+mod transcripts;
+
 use crate::implement_epic_commands::{
     Outcome, Verb,
     binding::{EpicRefusal, Pace, epic_host, resolve_epic_argument, with_forge},
-    emit, id_suffix,
+    bindings, emit, id_suffix,
     version::Identity,
     watching::price_table,
     write_atomic,
@@ -364,8 +366,9 @@ pub fn read(args: &ReadArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
     if sessions.symlink_metadata().is_ok() {
         return Err(taken());
     }
+    let limit = driver_context_setting(bindings::env)?;
     let epic = &facts.epic;
-    let (view, records, part, now) = with_recorded_forge(&facts, async |forge, pace| {
+    let (view, mut records, part, now) = with_recorded_forge(&facts, async |forge, pace| {
         let view = forge
             .read_epic(epic)
             .await
@@ -388,6 +391,7 @@ pub fn read(args: &ReadArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
         .await;
         Ok((view, records, part, now))
     })?;
+    records.read_drivers(epic, limit, |session| transcripts::find(session, epic));
     // The exclusive create claims the directory for this read alone.
     fs::create_dir(&sessions).map_err(|error| match error.kind() {
         io::ErrorKind::AlreadyExists => taken(),

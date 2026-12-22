@@ -12,6 +12,8 @@
 //! * [`evidence`]: the ids a figure or a proposal cites.
 //! * [`forge_part`]: what became of what the run filed and merged.
 //! * [`rounds`]: the round files of one step.
+//! * [`transcripts`]: the drivers' transcripts on this machine, and [`shell`]
+//!   the larch verbs they ran.
 //!
 //! Comment text is untrusted data: it is parsed against fixed grammars and
 //! rendered as one-line cells, never interpreted.
@@ -22,6 +24,8 @@ pub mod costs;
 pub mod evidence;
 pub mod forge_part;
 pub mod rounds;
+pub mod shell;
+pub mod transcripts;
 
 use crate::implement_epic::{
     audit::{Anomaly, Fault, Gathered, bad_lines_fault, gather, named_rows, parse_anomalies},
@@ -41,6 +45,7 @@ use std::{
     fmt::Write as _,
     path::Path,
 };
+use transcripts::{DriverTables, Found};
 
 /// The directory that holds each session's joined text. `read` claims a run
 /// directory by making it, so a second `read` is refused.
@@ -127,6 +132,8 @@ pub struct Session {
     pub skill_steps: Option<[Vec<Vec<String>>; 2]>,
     /// `None` without a readable anomalies comment.
     pub anomalies: Option<Vec<Anomaly>>,
+    /// What its drivers' transcripts say, once [`Records::read_drivers`] ran.
+    pub transcripts: DriverTables,
     pub faults: Vec<Fault>,
 }
 
@@ -394,6 +401,25 @@ impl Records {
         }
     }
 
+    /// Read each session's drivers' transcripts, as `find` finds them on this
+    /// machine. `limit` is the context at which a session agent drains.
+    pub fn read_drivers(&mut self, epic: &str, limit: u64, find: impl Fn(&Session) -> Found) {
+        let agents: BTreeSet<&str> = self
+            .sessions
+            .iter()
+            .filter_map(transcripts::session_agent)
+            .collect();
+        let read: Vec<_> = self
+            .sessions
+            .iter()
+            .map(|session| DriverTables::read(session, &find(session), epic, &agents, limit))
+            .collect();
+        for (session, (tables, faults)) in self.sessions.iter_mut().zip(read) {
+            session.transcripts = tables;
+            session.faults.extend(faults);
+        }
+    }
+
     /// Every fault: the body's, the comments' that name no session, then each
     /// session's.
     fn faults(&self) -> Vec<&Fault> {
@@ -526,7 +552,12 @@ impl Records {
                 }),
             ),
         );
-        for (name, text) in self.session_tables(part).into_iter().chain(part.tables()) {
+        for (name, text) in self
+            .session_tables(part)
+            .into_iter()
+            .chain(self.transcript_tables())
+            .chain(part.tables())
+        {
             file(name, text);
         }
         file(EVIDENCE_FILE, render_evidence(&self.evidence()));
@@ -615,6 +646,53 @@ impl Records {
                     ],
                     |session| anomaly_rows(session, part),
                 ),
+            ),
+        ]
+    }
+
+    /// The tables the drivers' transcripts give.
+    fn transcript_tables(&self) -> [(&'static str, String); 6] {
+        let led = |columns: &[&'static str]| -> Vec<&'static str> {
+            std::iter::once("session")
+                .chain(columns.iter().copied())
+                .collect()
+        };
+        [
+            (
+                "contexts.tsv",
+                self.by_session(&led(&transcripts::CONTEXT_COLUMNS), |session| {
+                    session.transcripts.contexts.clone()
+                }),
+            ),
+            (
+                "compactions.tsv",
+                self.by_session(&led(&transcripts::COMPACTION_COLUMNS), |session| {
+                    session.transcripts.compactions.clone()
+                }),
+            ),
+            (
+                "drivers.tsv",
+                self.by_session(&led(&transcripts::DRIVER_COLUMNS), |session| {
+                    session.transcripts.drivers.clone()
+                }),
+            ),
+            (
+                "messages.tsv",
+                self.by_session(&led(&transcripts::MESSAGE_COLUMNS), |session| {
+                    session.transcripts.messages.clone()
+                }),
+            ),
+            (
+                "loop-turns.tsv",
+                self.by_session(&led(&transcripts::TURN_COLUMNS), |session| {
+                    session.transcripts.turns.clone()
+                }),
+            ),
+            (
+                "loop-requests.tsv",
+                self.by_session(&led(&transcripts::REQUEST_COLUMNS), |session| {
+                    session.transcripts.requests.clone()
+                }),
             ),
         ]
     }
@@ -717,6 +795,25 @@ impl Records {
                     handbacks().next().is_some(),
                     handbacks().map(|[handbacks, _]| handbacks.len()).sum()
                 )
+            ),
+            format!(
+                "bindings {} of {}",
+                self.sessions
+                    .iter()
+                    .filter(|session| session.transcripts.is_bound)
+                    .count(),
+                self.sessions.len()
+            ),
+            format!(
+                "transcripts {} of {}",
+                self.sessions
+                    .iter()
+                    .map(|session| session.transcripts.read)
+                    .sum::<usize>(),
+                self.sessions
+                    .iter()
+                    .map(|session| session.transcripts.bound)
+                    .sum::<usize>()
             ),
         ]
     }
