@@ -318,3 +318,5 @@ By risk	-	Steps reviewed	1	20251220T080000Z	state,costs:20251220T080000Z
 By risk	-	Mean rounds a step	2.00	20251220T080000Z	state,costs:20251220T080000Z
 By risk	-	Reached the cap	0	20251220T080000Z	state,costs:20251220T080000Z
 By risk	-	Bugs	1	20251220T080000Z	state,costs:20251220T080000Z
+By reviewer	summary	Review agents naming no reviewer	2	20251220T080000Z	costs:20251220T080000Z
+By reviewer	summary	Review agents naming no reviewer, dollars	1.50	20251220T080000Z	costs:20251220T080000Z

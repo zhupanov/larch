@@ -442,7 +442,7 @@ acme/app#21\ts1\t-\topened\t-\t-\tno\nacme/app#22\ts3\t-\tclosed\tdone\t2026-01-
         on_each_forge(LATE_ALONE, |world| {
             let shown = printed(&args(world));
             assert!(
-                shown.ends_with(&format!("\n## Steps\n\n{absent}\n")),
+                shown.contains(&format!("\n## Steps\n\n{absent}\n\n### By reviewer\n")),
                 "{shown}"
             );
         });
@@ -452,7 +452,7 @@ acme/app#21\ts1\t-\topened\t-\t-\tno\nacme/app#22\ts3\t-\tclosed\tdone\t2026-01-
             let shown = printed(&args(world));
             let unread = "The epic's state block can't be read, so there are no steps to charge, and no review figures.";
             assert!(
-                shown.ends_with(&format!("\n## Steps\n\n{unread}\n")),
+                shown.contains(&format!("\n## Steps\n\n{unread}\n\n### By reviewer\n")),
                 "{shown}"
             );
         });

@@ -154,3 +154,11 @@ Each context an owner wrote again, by the operation it waited on: the phase of t
 ## Steps
 
 No state block in the epic: no run of /implement-epic has written one, so there are no steps to charge, and no review figures.
+
+### By reviewer
+
+No reviewer of the panel: no review, check or discuss call named one, and no round was recorded.
+
+### Calls by reviewer
+
+None: no call of a reviewer was recorded.

@@ -204,3 +204,25 @@ Each step once, under its *Risk* (Steps); - holds the steps with no risk line, a
 | Risk | Steps | Dollars | Dollars a step | Steps reviewed | Mean rounds a step | Reached the cap | Bugs | Evidence |
 |---|---|---|---|---|---|---|---|---|
 | moderate | 1 | 11.74 | 11.74 | 1 | 1.00 | 0 | 0 | `state`, `costs:20260113T080000Z-00e1`, `timeline:20260113T080000Z-00e1` |
+
+### By reviewer
+
+What each reviewer of the panel found, from the round records in the steps' timelines, and what its calls cost. *Findings raised*: the findings that name it, each one finding however many reviewers raised it; *Alone*: those that name it alone; *Kept*: those to be fixed or left for later, not dropped; *Blocking*: those kept that block. A finding a check raised new counts for the reviewer that raised it, and is kept or dropped as the first later record of its step settles it. *Dollars*: its review, check and discuss calls; a call billed by a subscription is $0. *all* counts each finding once.
+
+| Reviewer | Findings raised | Alone | Blocking | Kept | Dollars | Evidence |
+|---|---|---|---|---|---|---|
+| codex | - | - | - | - | 2.13 | `costs:20260113T080000Z-00e1` |
+| cursor | - | - | - | - | 0.61 | `costs:20260113T080000Z-00e1` |
+| all | - | - | - | - | 2.74 | `costs:20260113T080000Z-00e1` |
+
+Recorded: none, so the findings are unknown.
+
+### Calls by reviewer
+
+The reviewers' command-line calls, a cost row each attempt. *Reviews*: the rounds of a step it reviewed, by a review call that ran. *With no finding*: those whose round's record names it in no finding; *No record*: those whose round has none. *Calls*: every attempt of a review, a check or a discussion; *Failed*: those that failed or were stopped; *Late*: those that answered too late, which neither ran nor failed. *Seconds*: from a call's start to its end, summed.
+
+| Reviewer | Reviews | With no finding | No record | Calls | Failed | Late | Seconds | Seconds a call | Evidence |
+|---|---|---|---|---|---|---|---|---|---|
+| codex | 1 | 0 | 1 | 3 | 1 | 0 | 720 | 240 | `costs:20260113T080000Z-00e1` |
+| cursor | 1 | 0 | 1 | 1 | 0 | 0 | 420 | 420 | `costs:20260113T080000Z-00e1` |
+| all | 2 | 0 | 2 | 4 | 1 | 0 | 1140 | 285 | `costs:20260113T080000Z-00e1` |

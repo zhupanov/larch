@@ -441,7 +441,7 @@ Version 58 recorded no model, no bands, no tokens written again and no times for
 
 ### *Steps*
 
-What the run's dollars got for them: the steps, their reviews, and the bugs filed against them. Every figure but the dollars, the agents and the risk is the `state` block's, the run's latest. With no `state` block, or with one that can't be read, *Steps* is one sentence that says so, and the tables below it are left out.
+What the run's dollars got for them: the steps, their reviews, and the bugs filed against them. Every figure but the dollars, the agents and the risk is the `state` block's, the run's latest. With no `state` block, or with one that can't be read, *Steps* is one sentence that says so, and the tables below it are left out, but for the two [by reviewer](#by-reviewer), which don't need it.
 
 One row for each step, in the state's order:
 
@@ -480,6 +480,56 @@ One row for each issue of the found list but a skill step's follow-ups. *Worked 
 #### *By risk*
 
 *Steps* and *Quality* again by the level of [*Risk*](#steps): `easy`, `moderate`, `hard`, `risky`, any other level, then `-` for the steps with no risk line. A level with no step has no row.
+
+#### *By reviewer*
+
+What each reviewer of the panel found and what it cost, a row for each and a row `all`. A reviewer is named by its CLI: `codex`, `cursor`, `opus`, `fable`, then any other name a record gives, in the order first seen.
+
+The findings come from the [round records](implement-epic.md#timeline) that `/implement-epic` logs in a step's timeline: the `findings`, `checked` and `panel` notes. They are read by the parser that writes them. Of the records of one form for a step and round, only the last counts, since a round's record is compiled again when its triage changes.
+
+- ***Findings raised***: the findings that name the reviewer. A finding that three reviewers raised counts once for each of them, and once in `all`.
+- ***Alone***: those that name no other reviewer.
+- ***Kept***: those to be fixed, and those left for later. ***Blocking***: those kept that block.
+- ***Dollars***: the reviewer's review, check and discuss calls. A call billed by a subscription is $0.
+
+The counts are `-` when no round and no check was recorded, as in a run of version 58.
+
+**A finding a check raised new** counts for the reviewer that raised it. The first later record of its step that settles it decides:
+
+| Record | The finding is |
+|---|---|
+| a `checked` entry that is `settled`, answered `fixed` or `later` | kept |
+| a `checked` entry that is `settled`, answered `disputed` | dropped |
+| a `checked` entry that is `settled`, with no answer recorded | of unknown outcome: neither kept nor blocking |
+| a `checked` entry that is `later` | kept, left for later |
+| a `panel` entry | kept or dropped as the panel decided, at the severity it gave |
+
+A `checked` entry that is `open` settles nothing. Each review round numbers its findings from 1. So once a later round has another finding of the same number, the records of the rounds after that one mean that finding.
+
+A new finding that no record settles is kept, as left for later, when it doesn't block and its step was agreed or merged after the check that raised it. Otherwise it is still open, and neither kept nor blocking. A sentence below the table counts the findings of each such kind.
+
+*Beside them* counts the review agents that name no reviewer, as every one did before the panel. They are in no reviewer's row.
+
+A row cites the costs comments of the reviewer's dollars, then the timelines of the records that name it and of the lines that settled its findings. A reviewer that no record names raised nothing in any of them, so its row cites every record's timeline.
+
+With `--session`, the findings are those of the records of the steps covered, whatever session logged them, and the dollars are the named sessions' alone.
+
+#### *Calls by reviewer*
+
+How each reviewer's command-line calls went, from their `cli:<step>:<role>:<round>:<reviewer>:<attempt>:<status>` keys, a cost row for each attempt:
+
+| Status | The attempt |
+|---|---|
+| `ok`, `kept` | ran. `kept`: another call wrote the same answer while this one ran |
+| `failed`, `stopped` | failed |
+| `late` | answered too late: it neither ran nor failed, and is counted apart |
+
+- ***Reviews***: the rounds of a step that the reviewer reviewed, by a review call that ran.
+- ***With no finding***: those whose round's last `findings` record names the reviewer in no finding. ***No record***: those whose round has no such record.
+- ***Calls***: every attempt of a review, a check or a discussion.
+- ***Seconds***: from a call's start to its end, over the calls that recorded both. ***Seconds a call*** is their mean. A sentence below the table counts the calls that recorded only one or neither.
+
+A cost row whose `cli:` key has another form is counted in neither table by reviewer, and a sentence names it. `read` lists such a line as a [fault](#faults) and leaves it out, so only a run directory changed after `read` has one.
 
 ## `decisions`
 

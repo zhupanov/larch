@@ -232,3 +232,11 @@ Each step once, under its *Risk* (Steps); - holds the steps with no risk line, a
 | Risk | Steps | Dollars | Dollars a step | Steps reviewed | Mean rounds a step | Reached the cap | Bugs | Evidence |
 |---|---|---|---|---|---|---|---|---|
 | - | 3 | 21.00 | 7.00 | 0 | - | - | 0 | `state`, `costs:20260108T100000Z-00c1`, `costs:20260109T100000Z-00c2`, `costs:20260110T100000Z-00c3` |
+
+### By reviewer
+
+No reviewer of the panel: no review, check or discuss call named one, and no round was recorded.
+
+### Calls by reviewer
+
+None: no call of a reviewer was recorded.

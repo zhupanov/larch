@@ -694,3 +694,50 @@ By risk	-	Steps reviewed	1	20251220T080000Z	state,costs:20251220T080000Z
 By risk	-	Mean rounds a step	2.00	20251220T080000Z	state,costs:20251220T080000Z
 By risk	-	Reached the cap	0	20251220T080000Z	state,costs:20251220T080000Z
 By risk	-	Bugs	0	20251220T080000Z	state,costs:20251220T080000Z
+By reviewer	codex	Reviewer	codex	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By reviewer	codex	Findings raised	-	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By reviewer	codex	Alone	-	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By reviewer	codex	Blocking	-	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By reviewer	codex	Kept	-	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By reviewer	codex	Dollars	0.00	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By reviewer	cursor	Reviewer	cursor	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By reviewer	cursor	Findings raised	-	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By reviewer	cursor	Alone	-	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By reviewer	cursor	Blocking	-	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By reviewer	cursor	Kept	-	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By reviewer	cursor	Dollars	0.00	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By reviewer	all	Reviewer	all	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By reviewer	all	Findings raised	-	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By reviewer	all	Alone	-	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By reviewer	all	Blocking	-	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By reviewer	all	Kept	-	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By reviewer	all	Dollars	0.00	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By reviewer	summary	Review agents naming no reviewer	2	20251220T080000Z	costs:20251220T080000Z
+By reviewer	summary	Review agents naming no reviewer, dollars	1.50	20251220T080000Z	costs:20251220T080000Z
+Calls by reviewer	codex	Reviewer	codex	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	codex	Reviews	1	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	codex	With no finding	0	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	codex	No record	1	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	codex	Calls	3	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	codex	Failed	1	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	codex	Late	0	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	codex	Seconds	720	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	codex	Seconds a call	240	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	cursor	Reviewer	cursor	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	cursor	Reviews	1	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	cursor	With no finding	0	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	cursor	No record	1	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	cursor	Calls	1	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	cursor	Failed	0	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	cursor	Late	0	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	cursor	Seconds	420	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	cursor	Seconds a call	420	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	all	Reviewer	all	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	all	Reviews	2	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	all	With no finding	0	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	all	No record	2	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	all	Calls	4	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	all	Failed	1	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	all	Late	0	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	all	Seconds	1140	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Calls by reviewer	all	Seconds a call	285	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
