@@ -410,6 +410,38 @@ mod agent_transcript_tests {
     }
 
     #[test]
+    fn a_search_that_returns_the_harness_words_puts_nothing_in_the_background() {
+        on_each_forge(&body(&state_text()), |world| {
+            world.bind_agents(&AGENTS[2..]);
+            world.lay(
+                "skill1",
+                &[waits("03:31:00", "<task-id>kid1</task-id>", "a")],
+            );
+            let pattern = json!({"pattern": "background"});
+            world.lay(
+                "kid1",
+                &[
+                    sent("03:20:00", "r1", 100, &in_background("a1", "make")),
+                    sent("03:21:00", "r2", 100, &call("a2", "Grep", &pattern)),
+                    result("03:21:01", "a2", "Command was moved to the background"),
+                    sent("03:22:00", "r3", 100, &call("a3", "Grep", &pattern)),
+                    result("03:22:01", "a3", "Async agent launched successfully."),
+                    // Nor does either tool in the other's words.
+                    sent("03:23:00", "r4", 100, &bash("a4", "cat f")),
+                    result("03:23:01", "a4", "Async agent launched successfully."),
+                    sent("03:24:00", "r5", 100, &call("a5", "Agent", &json!({}))),
+                    result("03:24:01", "a5", "Command was moved to the background"),
+                ],
+            );
+            world.read();
+            assert_eq!(
+                world.cells("notices.tsv", ""),
+                ["skill1 s3 2026-01-02T03:31:00Z kid1 a command make"]
+            );
+        });
+    }
+
+    #[test]
     fn an_unreadable_transcript_is_that_agents_fault_alone() {
         on_each_forge(&body(&state_text()), |world| {
             world.bind_agents(&AGENTS);

@@ -12,8 +12,13 @@
 
 use std::{cmp::Reverse, collections::HashMap, str::Chars};
 
-/// The words of a part, and how much of the command was left where it began.
-type Read = (usize, Vec<String>);
+/// A part that was read. Where it began and its words ended is how much of the
+/// command was left there.
+struct Read {
+    start: usize,
+    words: Vec<String>,
+    ends: Vec<usize>,
+}
 
 /// The words before a command that leave it run.
 const PREFIXES: [&str; 15] = [
@@ -25,14 +30,25 @@ const PREFIXES: [&str; 15] = [
 #[derive(Default)]
 struct Part {
     words: Vec<String>,
+    /// How much of the command was left where each word ended.
+    ends: Vec<usize>,
     word: Option<String>,
     /// Whether the next word is a redirection's file.
     redirected: bool,
     /// How much of the command was left where the part began.
     start: Option<usize>,
+    /// How much of the command was left after the word so far.
+    left: usize,
 }
 
 impl Part {
+    /// The word was read on from where `from` of the command was left to
+    /// where `to` was.
+    fn reach(&mut self, from: usize, to: usize) {
+        self.start.get_or_insert(from);
+        self.left = to;
+    }
+
     fn push(&mut self, text: &str) {
         self.word.get_or_insert_default().push_str(text);
     }
@@ -42,7 +58,11 @@ impl Part {
         self.end_word();
         let part = std::mem::take(self);
         if !part.words.is_empty() {
-            parts.push((part.start.unwrap_or(0), part.words));
+            parts.push(Read {
+                start: part.start.unwrap_or(0),
+                words: part.words,
+                ends: part.ends,
+            });
         }
     }
 
@@ -51,6 +71,7 @@ impl Part {
             && !std::mem::take(&mut self.redirected)
         {
             self.words.push(word);
+            self.ends.push(self.left);
         }
     }
 
@@ -186,7 +207,7 @@ impl Shell<'_> {
             };
             if let Some(quoted) = self.quoted(character, true) {
                 part.push(&quoted);
-                part.start.get_or_insert(left);
+                part.reach(left, self.rest.as_str().len());
                 continue;
             }
             match character {
@@ -238,7 +259,7 @@ impl Shell<'_> {
                 _ => part.push(character.encode_utf8(&mut [0; 4])),
             }
             if part.word.is_some() {
-                part.start.get_or_insert(left);
+                part.reach(left, self.rest.as_str().len());
             }
         }
         part.end(&mut parts);
@@ -268,8 +289,8 @@ fn past_documents(mut rest: &str, documents: Vec<(String, bool)>) -> &str {
     rest
 }
 
-/// The words of each part of `command`, in the order the parts begin.
-fn parts(command: &str) -> Vec<Vec<String>> {
+/// The parts of `command`, in the order they begin.
+fn parts(command: &str) -> Vec<Read> {
     let mut shell = Shell {
         rest: command.chars(),
         substituted: Vec::new(),
@@ -277,8 +298,8 @@ fn parts(command: &str) -> Vec<Vec<String>> {
     };
     let mut parts = shell.read(None);
     parts.append(&mut shell.substituted);
-    parts.sort_by_key(|(start, _)| Reverse(*start));
-    parts.into_iter().map(|(_, words)| words).collect()
+    parts.sort_by_key(|part| Reverse(part.start));
+    parts
 }
 
 /// The variable `word` sets and its value, when it is an assignment.
@@ -341,44 +362,68 @@ fn is_subcommand(word: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte))
 }
 
-/// The variables a part of nothing but assignments sets.
-fn variables(words: &[String]) -> impl Iterator<Item = (&str, &str)> {
-    let words = match words.split_first() {
-        Some((first, rest)) if first == "export" => rest,
-        _ => words,
-    };
-    words
-        .iter()
-        .filter(|_| words.iter().all(|word| is_assignment(word)))
-        .filter_map(|word| assignment(word))
+/// The variables a command set, as its parts are gone through in the order
+/// they begin.
+#[derive(Default)]
+struct Variables<'a> {
+    known: HashMap<&'a str, &'a str>,
+    /// The assignments that may not be made yet, the next to be made at the
+    /// end: how much of the command is left where each is made, its variable
+    /// and its value. The commands of a `$(…)` in one run before it is made.
+    pending: Vec<(usize, &'a str, &'a str)>,
 }
 
-/// `word`, or the value of the variable that is all of it, when it has one.
-fn resolved<'a>(word: &'a str, variables: &HashMap<&str, &'a str>) -> &'a str {
-    word.strip_prefix('$')
-        .map(|name| {
-            name.strip_prefix('{')
-                .and_then(|name| name.strip_suffix('}'))
-                .unwrap_or(name)
-        })
-        .and_then(|name| variables.get(name).copied())
-        .filter(|value| !value.is_empty())
-        .unwrap_or(word)
+impl<'a> Variables<'a> {
+    /// Go on to `part`: make the assignments made before it begins, and note
+    /// its own when it is nothing but assignments.
+    fn enter(&mut self, part: &'a Read) {
+        while let Some((_, name, value)) = self.pending.pop_if(|(end, ..)| *end >= part.start) {
+            self.known.insert(name, value);
+        }
+        // `export` sets its variables once all its words are read.
+        let (words, exported) = match part.words.split_first() {
+            Some((first, rest)) if first == "export" => (rest, part.ends.last()),
+            _ => (&part.words[..], None),
+        };
+        if words.iter().all(|word| is_assignment(word)) {
+            let ends = &part.ends[part.ends.len() - words.len()..];
+            let made = words.iter().zip(ends).filter_map(|(word, end)| {
+                let (name, value) = assignment(word)?;
+                Some((*exported.unwrap_or(end), name, value))
+            });
+            self.pending.extend(made.rev());
+        }
+    }
+
+    /// `word`, or the value of the variable that is all of it, when it has
+    /// one.
+    fn resolved(&self, word: &'a str) -> &'a str {
+        word.strip_prefix('$')
+            .map(|name| {
+                name.strip_prefix('{')
+                    .and_then(|name| name.strip_suffix('}'))
+                    .unwrap_or(name)
+            })
+            .and_then(|name| self.known.get(name).copied())
+            .filter(|value| !value.is_empty())
+            .unwrap_or(word)
+    }
 }
 
 /// The programs `parts` run, past the words that leave a command run. A
 /// variable has the value last set before the program.
-fn programs(parts: &[Vec<String>]) -> Vec<Program> {
-    let mut known = HashMap::new();
+fn programs(parts: &[Read]) -> Vec<Program> {
+    let mut variables = Variables::default();
     parts
         .iter()
-        .filter_map(|words| {
-            known.extend(variables(words));
-            let mut words = words
+        .filter_map(|part| {
+            variables.enter(part);
+            let mut words = part
+                .words
                 .iter()
                 .skip_while(|word| is_assignment(word) || PREFIXES.contains(&word.as_str()));
             Some(Program {
-                path: resolved(words.next()?, &known).to_owned(),
+                path: variables.resolved(words.next()?).to_owned(),
                 arguments: words.cloned().collect(),
             })
         })
@@ -424,14 +469,14 @@ pub fn ran(command: &str) -> (&'static str, String) {
             .collect();
         return ("script", words.join(" "));
     }
-    let mut known = HashMap::new();
+    let mut variables = Variables::default();
     let first = parts
         .iter()
-        .find_map(|words| {
-            known.extend(variables(words));
-            words.iter().find(|word| !is_assignment(word))
+        .find_map(|part| {
+            variables.enter(part);
+            part.words.iter().find(|word| !is_assignment(word))
         })
-        .map(|word| base_name(resolved(word, &known)))
+        .map(|word| base_name(variables.resolved(word)))
         .filter(|name| is_command_name(name));
     ("command", first.unwrap_or("-").to_owned())
 }
@@ -528,6 +573,24 @@ mod tests {
                 "P=echo; P=larch; $P run-log list; P=echo",
                 "larch",
                 "run-log list",
+            ),
+            // An assignment is made after the commands of its own `$(…)`.
+            (
+                "P=echo && P=$(\"$P\" private words)/larch.sh",
+                "command",
+                "echo",
+            ),
+            (
+                "P=echo; P=\"$($P private words)/larch.sh\"; $P run-log list",
+                "larch",
+                "run-log list",
+            ),
+            ("P=larch OUT=$($P run-log list)", "larch", "run-log list"),
+            ("P=echo; O=$($P private) P=larch", "command", "echo"),
+            (
+                "P=echo; export P=larch O=$($P private)",
+                "command",
+                "export",
             ),
             (
                 "L=$(command -v larch); \"$L\" implement-epic log",

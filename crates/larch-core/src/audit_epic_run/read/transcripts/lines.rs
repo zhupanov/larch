@@ -295,12 +295,13 @@ impl Line {
             .map(|block| text_of(block, "/tool_use_id"))
     }
 
-    /// Whether the line's result, whose text is `text`, says that the harness
-    /// put its call in the background: a command it moved there, or an agent
-    /// it launched there. The words count only on a line with no
-    /// `toolUseResult`, since a command's output may quote them.
+    /// Whether the line's result of `call`, whose text is `text`, says that
+    /// the harness put the call in the background: a command it moved there,
+    /// or an agent it launched there. The words count only for the tool the
+    /// harness says them of, and on a line with no `toolUseResult`, since any
+    /// output may quote them.
     #[must_use]
-    pub fn is_backgrounded(&self, text: &str) -> bool {
+    pub fn is_backgrounded(&self, call: &Call, text: &str) -> bool {
         let moved = || {
             text.lines().any(|line| {
                 line.starts_with("Command ") && line.contains("was moved to the background")
@@ -308,7 +309,8 @@ impl Line {
         };
         !text_of(&self.entry, "/toolUseResult/backgroundTaskId").is_empty()
             || text_of(&self.entry, "/toolUseResult/status") == "async_launched"
-            || (self.entry.get("toolUseResult").is_none() && (self.is_launch(text) || moved()))
+            || (self.entry.get("toolUseResult").is_none()
+                && ((call.is_agent() && self.is_launch(text)) || (call.name == "Bash" && moved())))
     }
 
     #[must_use]

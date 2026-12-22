@@ -347,9 +347,9 @@ fn background_operation(transcript: &Transcript, until: i128) -> Option<String> 
             .filter(|call| call.is_background());
         let moved = line
             .results()
-            .filter(|(_, text)| line.is_backgrounded(text))
-            .filter_map(|(id, _)| call(id))
-            .filter(|call| !call.is_background());
+            .filter_map(|(id, text)| Some((call(id)?, text)))
+            .filter(|(call, text)| !call.is_background() && line.is_backgrounded(call, text))
+            .map(|(call, _)| call);
         for call in started.chain(moved) {
             if latest.is_none_or(|(other, _)| other <= time) {
                 latest = Some((time, call));
