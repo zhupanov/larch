@@ -6,14 +6,14 @@
 
 use super::{
     Run,
-    bindings::{bindings_dir, read_binding},
+    bindings::{bindings_dir, read_binding, write_binding},
     ledger::{RUN_TSV, ledger, read_pairs},
     read_optional_file,
     watching::check_transcript,
     write_atomic,
 };
 use larch_core::implement_epic::{
-    bindings::{Binding, parse_binding},
+    bindings::{Binding, parse_binding, transcript_id},
     cost::{
         AgentRow, Driver, Pricing,
         driver::{
@@ -21,6 +21,7 @@ use larch_core::implement_epic::{
             parse_cuts, recorded_span, render_cuts,
         },
     },
+    ledger::LedgerRow,
 };
 use std::{
     fs,
@@ -32,11 +33,13 @@ use std::{
 pub enum LoopRow {
     /// Priced over the session's interval: its row, its `driver-interval`
     /// line, and the cut to record once the costs comment is written (none
-    /// when its recorded cut stands).
+    /// when its recorded cut stands), with the binding to write beside it
+    /// when the session has none.
     Priced {
         row: Box<AgentRow>,
         line: String,
         cut: Option<Cut>,
+        binding: Option<Box<Binding>>,
         dir: PathBuf,
     },
     /// Not priced here: the row's note.
@@ -71,20 +74,25 @@ impl LoopRow {
         }
     }
 
-    /// Record the session's cut in its loop's `driver.tsv`, replaced whole;
-    /// an unpriced row, or one whose recorded cut stands, records nothing.
+    /// Record the session's cut in its loop's `driver.tsv`, replaced whole,
+    /// after the binding a later loop finds it by; an unpriced row, or one
+    /// whose recorded cut stands, records nothing.
     ///
     /// # Errors
     /// Fails on a malformed `driver.tsv` or a file error.
     pub fn record(&self) -> Result<(), String> {
         let Self::Priced {
             cut: Some(cut),
+            binding,
             dir,
             ..
         } = self
         else {
             return Ok(());
         };
+        if let Some(binding) = binding {
+            write_binding(binding)?;
+        }
         let mut cuts = read_cuts(dir)?;
         driver::record(&mut cuts, cut.clone());
         write_atomic(&dir.join(DRIVER_TSV), &render_cuts(&cuts))
@@ -138,6 +146,14 @@ fn first_launch(place: &Loop) -> Result<Option<i64>, String> {
         .and_then(|row| millis(&row.launched)))
 }
 
+/// When session `key` of `place` launched, Unix milliseconds.
+fn launch_of(place: &Loop, key: &str) -> Result<Option<i64>, String> {
+    Ok(ledger(&place.dir)?
+        .iter()
+        .find(|row| row.loop_id == place.loop_id && row.id == key)
+        .and_then(|row| millis(&row.launched)))
+}
+
 /// A session of another loop in the same transcript.
 struct OtherSession {
     id: String,
@@ -183,35 +199,33 @@ fn cuts_of<'a>(sessions: impl Iterator<Item = &'a OtherSession>) -> Result<Vec<C
     Ok(found)
 }
 
-/// The cuts of the transcript's loops that launched before `place` did:
-/// what its rows must not count again.
-fn earlier_cuts(place: &Loop, others: &[OtherSession]) -> Result<Vec<Cut>, String> {
-    let Some(first) = first_launch(place)? else {
-        return Ok(Vec::new());
-    };
-    cuts_of(others.iter().filter(|other| other.launched < first))
+/// The cuts of the `others` sessions that launched before the session
+/// launched at `launched` did: what its row must not count again.
+fn earlier_cuts(launched: Option<i64>, others: &[OtherSession]) -> Result<Vec<Cut>, String> {
+    cuts_of(
+        others
+            .iter()
+            .filter(|other| launched.is_some_and(|launched| other.launched < launched)),
+    )
 }
 
-/// Price session `number` (id `key`) of `place` from its transcript's
-/// `text` up to `to`, Unix milliseconds, past the cuts of `earlier` loops.
+/// Price session `number` (id `key`) of `place` over `span` from its
+/// transcript's `text`, with the cut to record.
 fn price(
     text: &str,
     place: &Loop,
-    earlier: &[Cut],
+    span: &Span,
     number: u32,
     key: &str,
-    to: i64,
     pricing: &Pricing,
 ) -> Result<LoopRow, String> {
-    let cuts = read_cuts(&place.dir)?;
-    let span = driver::span(&cuts, &place.loop_id, key, to).past(earlier);
-    price_span(text, place, &span, pricing, |from, untimed| {
+    price_span(text, place, span, pricing, |from, untimed| {
         Some(Cut {
             session: number,
             id: key.to_owned(),
             loop_id: place.loop_id.clone(),
             from,
-            to,
+            to: span.to,
             untimed,
         })
     })
@@ -230,6 +244,7 @@ fn price_span(
     Ok(LoopRow::Priced {
         line: interval_line(&place.loop_id, read.from, span.to),
         cut: cut(read.from, read.untimed),
+        binding: None,
         row: Box::new(read.row),
         dir: place.dir.clone(),
     })
@@ -254,8 +269,10 @@ pub fn at_checkpoint(run: &Run, pricing: &Pricing, now: i64) -> Result<LoopRow, 
         return Ok(LoopRow::Unpriced(NO_LOOP.to_owned()));
     };
     let text = read_transcript(&transcript)?;
-    let earlier = earlier_cuts(&place, &other_sessions(&transcript, &place.loop_id))?;
-    price(&text, &place, &earlier, number, &key, now, pricing)
+    let others = other_sessions(&transcript, &place.loop_id);
+    let earlier = earlier_cuts(launch_of(&place, &key)?, &others)?;
+    let span = driver::span(&read_cuts(&place.dir)?, &place.loop_id, &key, now).past(&earlier);
+    price(&text, &place, &span, number, &key, pricing)
 }
 
 /// Whether two paths name one file.
@@ -267,19 +284,21 @@ fn same_file(one: &Path, other: &Path) -> bool {
 }
 
 /// Where a session launched at `after`, Unix milliseconds, stops for the
-/// first of the `others` sessions that launched later: just before the
-/// operator's prompt that loop began at, and the index of the prompt's line,
-/// or with no prompt between the two launches just before the later one.
-/// None when none launched later.
+/// first of the `others` sessions that launched later, but before `next`,
+/// the launch of its own loop's next session: just before the operator's
+/// prompt that loop began at, and the index of the prompt's line, or with
+/// no prompt between the two launches just before the later one. None when
+/// none launched then.
 fn next_loop_start(
     others: &[OtherSession],
     text: &str,
     after: i64,
+    next: Option<i64>,
 ) -> Option<(i64, Option<usize>)> {
     let launched = others
         .iter()
         .map(|other| other.launched)
-        .filter(|&launched| launched > after)
+        .filter(|&launched| launched > after && next.is_none_or(|next| launched < next))
         .min()?;
     Some(
         driver::beginning(text, launched)
@@ -290,11 +309,35 @@ fn next_loop_start(
     )
 }
 
+/// The binding of the session of `row` to its `transcript`, for one that has
+/// no binding file.
+fn missing_binding(
+    epic: &str,
+    place: &Loop,
+    row: &LedgerRow,
+    number: u32,
+    transcript: &Path,
+) -> Option<Binding> {
+    if bindings_dir().ok()?.join(&row.id).exists() {
+        return None;
+    }
+    Some(Binding {
+        epic: epic.to_owned(),
+        loop_dir: place.dir.display().to_string(),
+        session: row.id.clone(),
+        number,
+        transcript: transcript.display().to_string(),
+        transcript_id: transcript_id(transcript.file_name()?.to_str()?)?.to_owned(),
+        loop_id: Some(place.loop_id.clone()),
+        launched: Some(row.launched.clone()),
+        agents: Vec::new(),
+    })
+}
+
 /// A late record's loop driver row: from the last cut to the last request
-/// before the next session's launch (when none launched, `now`, or just
-/// before a later loop's beginning in the same transcript), only while
-/// no later session has a cut that holds those requests: any cut of a later
-/// session of the loop, or a later loop's cut that starts where this
+/// before the next session's launch or a later loop's beginning in the same
+/// transcript, whichever is first (`now` with neither), only while no later
+/// session, of this loop or another, has a cut that starts where this
 /// session's requests do. Once one has, a session with its own cut is priced
 /// again over that cut, which stays as it is; one with none is unpriced,
 /// naming the session whose row counts it.
@@ -323,71 +366,64 @@ pub fn recorded_late(
         return Ok(LoopRow::Unpriced(NO_LOOP.to_owned()));
     };
     let later = &ours[at + 1..];
-    let cuts = read_cuts(&place.dir)?;
-    let cut_of = |id: &str| {
-        cuts.iter()
-            .find(|cut| cut.loop_id == place.loop_id && cut.id == id)
-    };
+    // The cuts of the loop's later sessions, and its others.
+    let (mut later_cuts, cuts): (Vec<Cut>, Vec<Cut>) = read_cuts(&place.dir)?
+        .into_iter()
+        .partition(|cut| cut.loop_id == place.loop_id && later.iter().any(|row| row.id == cut.id));
     let text = read_transcript(transcript)?;
     let launched = millis(&ours[at].launched);
     let others = other_sessions(transcript, &place.loop_id);
-    let earlier = earlier_cuts(&place, &others)?;
-    let own = cut_of(key);
+    let earlier = earlier_cuts(launched, &others)?;
+    later_cuts.extend(cuts_of(others.iter().filter(|other| {
+        launched.is_some_and(|launched| other.launched > launched)
+    }))?);
+    let own = cuts
+        .iter()
+        .find(|cut| cut.loop_id == place.loop_id && cut.id == key);
+    let span_to = |to: i64| driver::span(&cuts, &place.loop_id, key, to).past(&earlier);
     // Where the requests this session could still count start.
     let reached = own.map_or_else(
         || {
             let prompt = first_launch(&place)?.and_then(|first| driver::beginning(&text, first));
-            let span = driver::span(&cuts, &place.loop_id, key, now).past(&earlier);
-            Ok::<_, String>(span.after.max(prompt.map(|(_, time)| time)))
+            Ok::<_, String>(span_to(now).after.max(prompt.map(|(_, time)| time)))
         },
         |own| Ok(Some(own.to)),
     )?;
-    let next = cuts_of(
-        others
-            .iter()
-            .filter(|other| launched.is_some_and(|launched| other.launched > launched)),
-    )?
-    .into_iter()
-    .min_by_key(|cut| cut.from);
-    let holder = later
-        .iter()
-        .find(|row| cut_of(&row.id).is_some())
-        .map(|row| row.id.as_str())
-        .or_else(|| {
-            next.as_ref()
-                .filter(|cut| cut.from <= reached)
-                .map(|cut| cut.id.as_str())
-        });
-    if let Some(holder) = holder {
+    let next = later_cuts.iter().min_by_key(|cut| cut.from);
+    if let Some(holder) = next.filter(|cut| cut.from <= reached) {
         return own.map_or_else(
-            || Ok(LoopRow::Unpriced(counted_in(holder))),
+            || Ok(LoopRow::Unpriced(counted_in(&holder.id))),
             |own| {
                 let span = recorded_span(&cuts, own).past(&earlier);
                 price_span(&text, &place, &span, pricing, |_, _| None)
             },
         );
     }
-    let (to, end) = later.first().map_or_else(
-        || {
-            launched
-                .and_then(|launched| next_loop_start(&others, &text, launched))
-                .map_or((now, None), |(start, end)| (start.min(now), end))
-        },
-        |row| {
-            (
-                millis(&row.launched).map_or(now, |launched| launched - 1),
-                None,
-            )
-        },
-    );
+    let relaunched = later.first().and_then(|row| millis(&row.launched));
+    let (to, end) = launched
+        .and_then(|launched| next_loop_start(&others, &text, launched, relaunched))
+        .map_or_else(
+            || (relaunched.map_or(now, |next| next - 1), None),
+            |(start, end)| (start.min(now), end),
+        );
     let to = next
         .and_then(|cut| cut.from)
         .map_or(to, |from| to.min(from - 1));
-    // A request with no time is bounded by its place: only the lines before
-    // the later loop's beginning, whose own rows count the rest.
+    // A request with no time is bounded by its place, only the lines before
+    // the later loop's beginning, and by the later cuts that list it.
+    let mut span = span_to(to);
+    span.counted.extend(
+        later_cuts
+            .iter()
+            .flat_map(|cut| cut.untimed.iter().cloned()),
+    );
     let text = match end {
         Some(end) => text.lines().take(end).collect::<Vec<_>>().join("\n"),
         None => text,
     };
-    price(&text, &place, &earlier, number, key, to, pricing)
+    let mut row = price(&text, &place, &span, number, key, pricing)?;
+    if let LoopRow::Priced { binding, .. } = &mut row {
+        *binding = missing_binding(epic, &place, ours[at], number, transcript).map(Box::new);
+    }
+    Ok(row)
 }

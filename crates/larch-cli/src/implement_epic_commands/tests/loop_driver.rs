@@ -9,7 +9,7 @@ mod loop_driver_tests {
     use crate::implement_epic_commands::{
         RecordSessionArgs, Run,
         binding::Pace,
-        bindings::write_binding,
+        bindings::{bindings_dir, read_binding, write_binding},
         checkpoint::checkpoint_with,
         ledger::{LEDGER, RUN_TSV, render_pairs},
         loop_driver::{LoopRow, recorded_late},
@@ -424,14 +424,21 @@ mod loop_driver_tests {
     /// The loop row of the first loop's session 1 recorded late at 02:00,
     /// after every launch: the clock `record_late` runs on stands in 1970.
     fn late_row(fixture: &Fixture) -> LoopRow {
+        late_row_at(fixture, 0, "2026-01-01T02:00:00Z")
+    }
+
+    /// The loop row of run `n`'s session recorded late at `time`.
+    fn late_row_at(fixture: &Fixture, n: usize, time: &str) -> LoopRow {
+        let run = &fixture.runs[n];
+        let (number, key) = run.session();
         recorded_late(
-            Some(&fixture.runs[0]),
-            &fixture.epic,
-            1,
-            IDS[0],
+            Some(run),
+            &run.epic(),
+            number,
+            &key,
             &fixture.transcript,
             &Pricing::Table(PriceTable::shipped().expect("prices")),
-            second("2026-01-01T02:00:00Z") * 1000,
+            second(time) * 1000,
         )
         .expect("priced")
     }
@@ -630,7 +637,13 @@ mod loop_driver_tests {
     /// later, in one transcript with no prompt between their launches:
     /// the later loop's runs follow the earlier's in `runs`.
     fn chained_loops(kind: ForgeKind) -> (Fixture, &'static str) {
-        let mut fixture = Fixture::new(kind, 1, &[0]);
+        chained_after(kind, 1, &[0])
+    }
+
+    /// [`chained_loops`] whose earlier loop has `sessions` sessions, those
+    /// in `bound` with a binding.
+    fn chained_after(kind: ForgeKind, sessions: usize, bound: &[usize]) -> (Fixture, &'static str) {
+        let mut fixture = Fixture::new(kind, sessions, bound);
         let other = match kind {
             ForgeKind::GitHub => "a/app#9",
             ForgeKind::GitLab => "g&9",
@@ -777,6 +790,195 @@ mod loop_driver_tests {
                 };
                 assert_eq!(ends(&second).0, from);
             }
+        }
+    }
+
+    /// Two loops of two sessions each, A and B, launched in turn in one
+    /// transcript, an hour apart (A1, B1, A2, B2), with a request in each
+    /// one's hour and `prompts` between them. Their runs, and the keys
+    /// given, are in the order A1, A2, B1, B2.
+    fn interleaved_loops(kind: ForgeKind, prompts: &[&str]) -> (Fixture, [String; 4]) {
+        let (fixture, _) = chained_after(kind, 2, &[0, 1]);
+        for (dir, key, launched, moved) in [
+            ("loop-a", IDS[1].to_owned(), "T00:10", "T02:10"),
+            ("loop-b", later_key(1), "T01:10", "T03:10"),
+        ] {
+            let ledger = fixture.dir.with_file_name(dir).join(LEDGER);
+            for path in [ledger, bindings_dir().expect("bindings").join(&key)] {
+                let text = fs::read_to_string(&path).expect("read");
+                assert!(text.contains(launched), "{text}");
+                fs::write(&path, text.replace(launched, moved)).expect("write");
+            }
+        }
+        let mut timed: Vec<(String, String)> = [
+            ("a1", "2026-01-01T00:02:30Z"),
+            ("b1", "2026-01-01T01:02:30Z"),
+            ("a2", "2026-01-01T02:12:30Z"),
+            ("b2", "2026-01-01T03:12:30Z"),
+        ]
+        .map(|(id, time)| (time.to_owned(), request(id, HAIKU, time)))
+        .to_vec();
+        timed.extend(
+            prompts
+                .iter()
+                .map(|time| ((*time).to_owned(), prompt("go on", time))),
+        );
+        timed.sort();
+        let mut driver = vec![prompt("/implement-epic", "2026-01-01T00:00:59.900Z")];
+        driver.extend(timed.into_iter().map(|(_, line)| line));
+        fixture.write_driver(&driver);
+        let keys = [
+            IDS[0].to_owned(),
+            IDS[1].to_owned(),
+            later_key(0),
+            later_key(1),
+        ];
+        (fixture, keys)
+    }
+
+    /// #9463: the sessions of two loops in turn in one transcript: each row
+    /// starts at the last cut of the sessions before it, whichever loop's,
+    /// and recorded late again it stays as its checkpoint counted it.
+    #[test]
+    fn interleaved_loops_count_each_request_once_on_both_forges() {
+        for kind in KINDS {
+            let (fixture, keys) = interleaved_loops(kind, &[]);
+            let order = [0, 2, 1, 3];
+            for (n, time) in order.into_iter().zip([
+                "2026-01-01T00:05:00Z",
+                "2026-01-01T01:05:00Z",
+                "2026-01-01T02:15:00Z",
+                "2026-01-01T03:15:00Z",
+            ]) {
+                fixture.checkpointed(n, time);
+            }
+            let mut last = "2026-01-01T00:00:59.900Z".to_owned();
+            for (n, id) in order.into_iter().zip(["a1", "b1", "a2", "b2"]) {
+                let costs = fixture.costs(&fixture.runs[n].epic(), &keys[n]);
+                assert_eq!(requests(&costs, &keys[n]), 1, "{costs}");
+                assert_eq!(loop_cell(&costs, &keys[n], "first_id").as_deref(), Some(id));
+                let (from, to) = ends(&costs);
+                assert_eq!(from, last, "{costs}");
+                last = to;
+                if n != 3 {
+                    let late = late_row_at(&fixture, n, "2026-01-01T05:00:00Z");
+                    assert_eq!(late.line(), interval(&costs).as_deref());
+                    assert_eq!(late.row().expect("a loop row").requests, 1, "{late:?}");
+                }
+            }
+        }
+    }
+
+    /// #9463: A1 recorded late, with B1 of another loop and then A2 of its
+    /// own launched after it: it stops where B1 begins, and its requests are
+    /// B1's once B1's cut starts where they do.
+    #[test]
+    fn a_late_record_before_interleaved_loops_counts_once_on_both_forges() {
+        for kind in KINDS {
+            // Neither later session has a cut.
+            let (fixture, _) = interleaved_loops(kind, &[]);
+            let row = late_row_at(&fixture, 0, "2026-01-01T05:00:00Z");
+            assert_eq!(row.row().expect("a loop row").requests, 1, "{row:?}");
+            assert_eq!(
+                ends(row.line().expect("a line")).1,
+                "2026-01-01T01:00:59.999Z"
+            );
+
+            // Both have one, and B1's starts where A1's requests do.
+            fixture.checkpointed(2, "2026-01-01T01:05:00Z");
+            fixture.checkpointed(1, "2026-01-01T02:15:00Z");
+            let row = late_row_at(&fixture, 0, "2026-01-01T05:00:00Z");
+            assert!(
+                matches!(&row, LoopRow::Unpriced(note)
+                    if *note == format!("loop driver: counted in session {}", later_key(0))),
+                "{row:?}"
+            );
+
+            // Both have one, but B1's starts at a later prompt: no row
+            // counts A1's requests yet.
+            let (fixture, keys) = interleaved_loops(kind, &["2026-01-01T00:59:00Z"]);
+            fixture.checkpointed(2, "2026-01-01T01:05:00Z");
+            fixture.checkpointed(1, "2026-01-01T02:15:00Z");
+            let row = late_row_at(&fixture, 0, "2026-01-01T05:00:00Z");
+            assert_eq!(row.row().expect("a loop row").last_id, "a1", "{row:?}");
+            assert_eq!(
+                ends(row.line().expect("a line")),
+                (
+                    "2026-01-01T00:00:59.900Z".to_owned(),
+                    "2026-01-01T00:58:59.999Z".to_owned()
+                )
+            );
+            row.record().expect("cut");
+            let costs = fixture.costs(&fixture.epic, &keys[1]);
+            assert_eq!(requests(&costs, &keys[1]), 1, "{costs}");
+            assert_eq!(
+                loop_cell(&costs, &keys[1], "first_id").as_deref(),
+                Some("a2")
+            );
+        }
+    }
+
+    /// #9463: a late record that leaves a cut for a session with no binding
+    /// writes the binding, so a later loop in the transcript finds the cut.
+    /// One the session has, if only for another epic, stays as it is.
+    #[test]
+    fn a_late_record_binds_its_session_for_a_later_loop_on_both_forges() {
+        for kind in KINDS {
+            let (fixture, other) = chained_after(kind, 1, &[]);
+            let row = late_row_at(&fixture, 0, "2026-01-01T00:30:00Z");
+            assert_eq!(row.row().expect("a loop row").requests, 2, "{row:?}");
+            let bound = || read_binding(IDS[0], &fixture.epic).expect("read");
+            assert_eq!(bound(), None);
+            row.record().expect("cut");
+            let binding = bound().expect("binding");
+            assert_eq!(binding.loop_dir, fixture.dir.display().to_string());
+            assert_eq!(binding.number, 1);
+            assert_eq!(binding.transcript, fixture.transcript.display().to_string());
+            assert_eq!(binding.transcript_id, TRANSCRIPT);
+            assert_eq!(binding.loop_id.as_deref(), Some(IDS[0]));
+            assert_eq!(binding.launched.as_deref(), Some(LAUNCHED[0]));
+            fixture.checkpointed(1, "2026-01-01T01:05:00Z");
+            let costs = fixture.costs(other, &later_key(0));
+            assert_eq!(requests(&costs, &later_key(0)), 1, "{costs}");
+            assert_eq!(ends(&costs).0, ends(row.line().expect("a line")).1);
+
+            let (fixture, other) = chained_after(kind, 1, &[]);
+            let foreign = Binding {
+                epic: other.to_owned(),
+                ..binding
+            };
+            write_binding(&foreign).expect("binding");
+            let row = late_row_at(&fixture, 0, "2026-01-01T00:30:00Z");
+            row.record().expect("cut");
+            assert_eq!(parse_cuts(&fixture.cuts()).expect("cuts").len(), 1);
+            assert_eq!(read_binding(IDS[0], other), Ok(Some(foreign)));
+        }
+    }
+
+    /// #9463: a session recorded late with no prompt between its launch and
+    /// a later loop's leaves out the requests with no time that loop's cut
+    /// lists, though no line bounds them.
+    #[test]
+    fn a_late_record_leaves_out_a_later_loops_untimed_requests_on_both_forges() {
+        for kind in KINDS {
+            let (fixture, other) = chained_after(kind, 2, &[0, 1]);
+            let mut driver = driver_lines(&[2, 7]);
+            driver.push(prompt("go on", "2026-01-01T00:08:00Z"));
+            driver.push(request("d11", HAIKU, "2026-01-01T00:11:30Z"));
+            let mut untimed: serde_json::Value =
+                serde_json::from_str(&request("u2", HAIKU, "")).expect("json");
+            untimed.as_object_mut().expect("object").remove("timestamp");
+            fixture.write_driver(&driver);
+            fixture.checkpointed(0, "2026-01-01T00:05:00Z");
+            driver.push(untimed.to_string());
+            fixture.write_driver(&driver);
+            fixture.checkpointed(2, "2026-01-01T01:05:00Z");
+            let costs = fixture.costs(other, &later_key(0));
+            assert_eq!(requests(&costs, &later_key(0)), 2, "{costs}");
+            let row = late_row_at(&fixture, 1, "2026-01-01T02:00:00Z");
+            let agents = row.row().expect("a loop row");
+            assert_eq!(agents.requests, 1, "{row:?}");
+            assert_eq!(agents.last_id, "d7");
         }
     }
 

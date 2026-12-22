@@ -73,8 +73,8 @@ pub struct Cut {
     pub id: String,
     /// The loop's id.
     pub loop_id: String,
-    /// The interval's start; none when the loop's first interval had no
-    /// prompt to begin at.
+    /// The interval's start; none when the loop had neither a prompt nor an
+    /// earlier loop's cut to begin at.
     pub from: Option<i64>,
     /// The interval's end: the last confirmed checkpoint's time.
     pub to: i64,
@@ -184,14 +184,14 @@ pub fn record(cuts: &mut Vec<Cut>, cut: Cut) {
 /// Where a session's interval runs.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Span {
-    /// The last cut of another session of the loop, or of an earlier loop
-    /// of the transcript; none: the interval starts at the loop's prompt,
+    /// The last cut of another session of the loop, or of an earlier session
+    /// of the transcript's other loops; none: the interval starts at the loop's prompt,
     /// inclusive.
     pub after: Option<i64>,
     /// The interval's end, inclusive.
     pub to: i64,
-    /// Untimed request ids other sessions of the loop, or earlier loops of
-    /// the transcript, already counted.
+    /// Untimed request ids other sessions, of the loop or of the
+    /// transcript's other loops, already counted.
     pub counted: BTreeSet<String>,
     /// When set, the only untimed request ids it counts: a recorded cut
     /// priced again.
@@ -199,8 +199,8 @@ pub struct Span {
 }
 
 impl Span {
-    /// The span without what `earlier`, the cuts of the transcript's earlier
-    /// loops, already counted: it starts at their last `to` when that is
+    /// The span without what `earlier`, the cuts of the earlier sessions of
+    /// the transcript's other loops, already counted: it starts at their last `to` when that is
     /// later than its own start.
     #[must_use]
     pub fn past(mut self, earlier: &[Cut]) -> Self {
@@ -353,7 +353,8 @@ pub fn interval(
 
 /// The costs comment's line after the loop driver's row:
 /// `driver-interval <loop id> <from> <to>`, UTC to the millisecond, `from`
-/// `-` when the loop had no prompt to begin at.
+/// `-` when the loop had neither a prompt nor an earlier loop's cut to
+/// begin at.
 #[must_use]
 pub fn interval_line(loop_id: &str, from: Option<i64>, to: i64) -> String {
     format!(
