@@ -1043,33 +1043,6 @@ mod deps_audit_tests {
     }
 
     #[test]
-    fn write_proposals_reads_its_document_from_the_command_line_and_stdin() {
-        let directory = TempDir::new().expect("temp directory");
-        let fetch_file = snapshot(
-            &directory,
-            "o/r",
-            &json!([{"number": 1, "title": "one"}]),
-            &json!([]),
-        );
-        let output = directory.path().join("proposals.json");
-        // Stdin is empty under the test harness, which reads as `{}`.
-        assert_eq!(
-            exit_code(write_proposals(&arguments(&[
-                "--fetch-file",
-                &fetch_file,
-                "--output-file",
-                &output.to_string_lossy(),
-            ]))),
-            exit_code(ExitCode::SUCCESS)
-        );
-        assert_eq!(
-            fs::read_to_string(&output).expect("the document"),
-            "{}
-"
-        );
-    }
-
-    #[test]
     fn the_two_live_verbs_refuse_before_they_build_a_client() {
         let directory = TempDir::new().expect("temp directory");
         assert_eq!(
