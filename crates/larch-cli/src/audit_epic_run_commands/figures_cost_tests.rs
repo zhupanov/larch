@@ -2,7 +2,7 @@
 //! `figures_tests` and over cost rows crafted in their place.
 
 #[cfg(test)]
-mod audit_epic_run_figures_cost_tests {
+pub(super) mod audit_epic_run_figures_cost_tests {
     use super::super::{
         figures_tests::audit_epic_run_figures_tests::{
             Fixture, LATE_ALONE, LOOP_OF_THREE, MIGRATED, PAID_CALLS, PROTOCOL_1,
@@ -22,7 +22,7 @@ mod audit_epic_run_figures_cost_tests {
     const PANEL: &str = "The panel's roles: *review-*";
 
     /// The values of `columns` in one row of the last figures written.
-    fn values<const N: usize>(
+    pub fn values<const N: usize>(
         world: &World,
         table: &str,
         row: &str,
@@ -36,7 +36,7 @@ mod audit_epic_run_figures_cost_tests {
     }
 
     /// The rows of one table.
-    fn rows(world: &World, table: &str) -> BTreeSet<String> {
+    pub fn rows(world: &World, table: &str) -> BTreeSet<String> {
         cells(world)
             .into_keys()
             .filter(|[of, ..]| of == table)
@@ -45,7 +45,7 @@ mod audit_epic_run_figures_cost_tests {
     }
 
     /// The text under one heading.
-    fn section<'a>(shown: &'a str, heading: &str) -> &'a str {
+    pub fn section<'a>(shown: &'a str, heading: &str) -> &'a str {
         let (_, rest) = shown
             .split_once(&format!("# {heading}\n"))
             .unwrap_or_else(|| panic!("{heading}"));
@@ -54,7 +54,7 @@ mod audit_epic_run_figures_cost_tests {
 
     /// Put `rows` in the place of the cost rows: the named cells, `0` for a
     /// count that is not named and `-` for any other.
-    fn craft(world: &World, rows: &[&[(&str, &str)]]) {
+    pub fn craft(world: &World, rows: &[&[(&str, &str)]]) {
         const COUNTS: [&str; 9] = [
             "requests", "over200k", "peak", "input", "output", "read", "write5m", "write1h",
             "rewrites",
@@ -559,8 +559,9 @@ mod audit_epic_run_figures_cost_tests {
         let world = world(ForgeKind::GitHub, PAID_CALLS);
         craft(&world, &[]);
         let shown = printed(&args(&world));
+        let (costs, _) = shown.split_once("\n## Context\n").expect("the cost tables");
         assert_eq!(
-            shown.matches("No cost row in the sessions covered").count(),
+            costs.matches("No cost row in the sessions covered").count(),
             7
         );
     }

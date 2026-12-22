@@ -10,6 +10,7 @@
 //! * [`across`]: the tables that read the run as a sequence of sessions.
 //! * [`ending`]: how a session ended.
 //! * [`cost`]: the dollars by role, model and kind of token, and the dearest.
+//! * [`context`]: how large the contexts grew, and what was written again.
 //!
 //! A table is a module with one function that writes its section to the
 //! [`Page`], called from [`render`]. In every cell `-` is unknown, `0` was
@@ -17,6 +18,7 @@
 //! forge could not answer.
 
 pub mod across;
+pub mod context;
 pub mod cost;
 pub mod ending;
 pub mod helpers;
@@ -55,6 +57,7 @@ pub fn render(
     sessions::write(run, &mut page);
     across::write(run, driver_context, &mut page);
     cost::write(run, prices, &mut page);
+    context::write(run, prices, &mut page);
     page.finish()
 }
 
