@@ -116,7 +116,8 @@ fn status_failure(status: u16, body: &Value, route: &str) -> Failure {
     let message = body.get("message").and_then(Value::as_str).unwrap_or("");
     let kind = match status {
         401 | 403 => FailureKind::Denied,
-        404 => FailureKind::NotFound,
+        // GitHub answers 410 for a deleted issue.
+        404 | 410 => FailureKind::NotFound,
         409 => FailureKind::Conflict,
         422 | 405 => FailureKind::Rejected,
         _ => FailureKind::Other,
@@ -230,9 +231,16 @@ fn commit_view(value: &Value) -> Result<Commit, Failure> {
 }
 
 /// One row of a commits list: a row with no sha, no committer time, or a
-/// parent with no sha fails.
+/// parent with no sha fails. So does one with no list of parents, which would
+/// read as a root and end the walk early.
 fn branch_commit(value: &Value) -> Result<BranchCommit, Failure> {
     let Commit { id, parents } = commit_view(value)?;
+    if !value.get("parents").is_some_and(Value::is_array) {
+        return Err(failure(
+            FailureKind::Other,
+            format!("commit {id} has no list of parents"),
+        ));
+    }
     let time = value
         .pointer("/commit/committer")
         .and_then(|committer| time(committer, "date"))

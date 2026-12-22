@@ -191,23 +191,48 @@ pub fn work_item_resolution(
 }
 
 /// Whether a GitLab issue is open, and how it was closed, from its work item.
-/// Only the status widget says how: an item without one, or with no status in
-/// it, was closed as nothing GitLab names.
-#[must_use]
-pub fn work_item_closure(item: &GitLabWorkItem, lifecycle: &GitLabLifecycleConfig) -> IssueClosure {
-    let open = item.state != GitLabWorkItemState::Closed;
-    IssueClosure {
+/// Only the status widget says how, by GitLab's own status names, whatever
+/// this checkout calls its Done status: an item without one, or with no status
+/// in it, was closed as nothing GitLab names.
+///
+/// # Errors
+/// An item in a state that is neither open nor closed.
+pub fn work_item_closure(item: &GitLabWorkItem) -> Result<IssueClosure, Failure> {
+    let open = match &item.state {
+        GitLabWorkItemState::Open => true,
+        GitLabWorkItemState::Closed => false,
+        GitLabWorkItemState::Other(state) => {
+            return Err(Failure::new(
+                FailureKind::Rejected,
+                format!("a GitLab work item is in the unknown state {state:?}"),
+            ));
+        }
+    };
+    let status = item
+        .status
+        .as_ref()
+        .filter(|_| !open && item.has_status_widget)
+        .map(|status| {
+            status
+                .name
+                .trim()
+                .replace('\u{2019}', "'")
+                .to_ascii_lowercase()
+        });
+    Ok(IssueClosure {
         open,
         closed_at: item
             .closed_at
             .as_deref()
             .filter(|_| !open)
             .and_then(parse_utc),
-        closed_as: (!open && item.has_status_widget && item.status.is_some())
-            .then(|| work_item_resolution(item, lifecycle, false))
-            .flatten()
-            .filter(|resolution| *resolution != Resolution::Other),
-    }
+        closed_as: match status.as_deref() {
+            Some("done") => Some(Resolution::Completed),
+            Some("won't do") => Some(Resolution::NotPlanned),
+            Some("duplicate") => Some(Resolution::Duplicate),
+            _ => None,
+        },
+    })
 }
 
 /// The username of the last close's actor, from state events oldest first.
@@ -2771,7 +2796,7 @@ impl GitLabRunForge<'_> {
             .work_item(&namespace(&project)?, iid, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
-        Ok(work_item_closure(&item, &self.lifecycle))
+        work_item_closure(&item)
     }
 
     async fn repo_archived(&self, project_path: &str) -> Result<Option<bool>, Failure> {

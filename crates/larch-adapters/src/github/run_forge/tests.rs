@@ -3380,6 +3380,12 @@ mod github_run_forge_tests {
                 json!({"state": "closed"}),
             ),
             ("GET", "/repos/o/r/issues/9", 200, json!({})),
+            (
+                "GET",
+                "/repos/o/r/issues/10",
+                410,
+                json!({"message": "This issue was deleted"}),
+            ),
         ]);
         let forge = GitHubRunForge::new(&service, &cancellation);
         let at = |minute: i64| 1_767_312_000 + minute * 60;
@@ -3414,5 +3420,28 @@ mod github_run_forge_tests {
             (false, None, None)
         );
         assert!(forge.issue_closure("o/r#9").await.is_err(), "no state");
+        let deleted = forge.issue_closure("o/r#10").await.expect_err("deleted");
+        assert_eq!(deleted.kind, FailureKind::NotFound);
+    }
+
+    #[test]
+    fn a_listed_commit_without_its_parents_is_no_root() {
+        let row = |parents: Option<Value>| {
+            let mut row =
+                json!({"sha": "c1", "commit": {"committer": {"date": "2026-01-02T00:00:00Z"}}});
+            if let Some(parents) = parents {
+                row["parents"] = parents;
+            }
+            super::super::branch_commit(&row).map(|commit| commit.parents)
+        };
+        assert_eq!(row(Some(json!([]))), Ok(Vec::new()), "a root");
+        for parents in [
+            None,
+            Some(Value::Null),
+            Some(json!("c0")),
+            Some(json!([{"url": "c0"}])),
+        ] {
+            assert!(row(parents.clone()).is_err(), "{parents:?}");
+        }
     }
 }

@@ -23,8 +23,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const DEFAULT_PAGES: usize = 20;
 /// The setting for it, after the settings' prefix.
 pub const PAGES_SETTING: &str = "COMMIT_PAGES";
-/// The seconds the whole part may pause before it asks failed reads again: a
-/// forge that refuses every read must not hold `read` for a pause per issue.
+/// The seconds the part may pause, before it asks failed reads again, while
+/// the forge answers nothing: a forge that refuses every read must not hold
+/// `read` for a pause per issue.
 const PAUSE_SECONDS: u64 = 300;
 
 /// The columns of `followups.tsv` and `bugs.tsv`.
@@ -48,7 +49,7 @@ const SHORT_SHA: usize = 7;
 struct Asker<'a, P> {
     forge: &'a dyn RunForge,
     pause: P,
-    /// The pauses left, in seconds.
+    /// The pauses left until the forge answers a read again, in seconds.
     left: u64,
     asked: usize,
 }
@@ -57,24 +58,31 @@ impl<P: AsyncFn(u64)> Asker<'_, P> {
     /// The answer of `read`, or `None` when the forge can't give it.
     ///
     /// A failed read is asked again as `/implement-epic`'s are, except one no
-    /// second try can change: not found, or refused as it stands. However
-    /// often it is tried, it counts once.
+    /// second try can change: not found, or refused as it stands. Those are
+    /// answers too, and each answer gives the pauses back. However often a
+    /// read is tried, it counts once.
     async fn ask<'f, T>(&mut self, read: impl Fn() -> RunFuture<'f, T>) -> Option<T> {
         self.asked += 1;
-        for _ in 1..CI_READ_TRIES {
-            let error = match read().await {
-                Ok(answer) => return Some(answer),
-                Err(error) => error,
+        for tries in 1..=CI_READ_TRIES {
+            let answer = match read().await {
+                Ok(answer) => Some(answer),
+                Err(error)
+                    if matches!(error.kind, FailureKind::NotFound | FailureKind::Rejected) =>
+                {
+                    None
+                }
+                Err(_) if tries == CI_READ_TRIES || self.left == 0 => return None,
+                Err(_) => {
+                    let seconds = CI_POLL_SECONDS.min(self.left);
+                    self.left -= seconds;
+                    (self.pause)(seconds).await;
+                    continue;
+                }
             };
-            if matches!(error.kind, FailureKind::NotFound | FailureKind::Rejected) || self.left == 0
-            {
-                return None;
-            }
-            let seconds = CI_POLL_SECONDS.min(self.left);
-            self.left -= seconds;
-            (self.pause)(seconds).await;
+            self.left = PAUSE_SECONDS;
+            return answer;
         }
-        read().await.ok()
+        None
     }
 }
 

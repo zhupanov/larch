@@ -170,7 +170,7 @@ The joined text stays beside the tables, for what no table holds: `sessions/<ses
 
 ### What the forge knows
 
-After the records are read, `read` asks the forge what became of what they name. An answer the forge can't give is `unknown` or `?` in its row, and never stops `read`. A failed read is asked again as `/implement-epic`'s are, except one that was not found or refused as it stands, with at most 5 minutes of pauses for the whole part. `asked` counts a read once, however often it is tried.
+After the records are read, `read` asks the forge what became of what they name. An answer the forge can't give is `unknown` or `?` in its row, and never stops `read`. A failed read is asked again as `/implement-epic`'s are, except one that was not found or refused as it stands, with at most 5 minutes of pauses while the forge answers nothing: each answer, those two refusals included, starts the 5 minutes anew. `asked` counts a read once, however often it is tried.
 
 - **Anomalies' issues.** Each distinct issue in `anomalies.tsv` is read once. An issue whose URL is on another host than the audit's is `unknown` and is not asked for.
 - **Found issues.** Each row of `found.tsv` is one row of `followups.tsv` when its `found_in` step is a skill step, else of `bugs.tsv`.

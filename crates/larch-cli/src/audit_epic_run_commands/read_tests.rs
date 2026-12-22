@@ -6,9 +6,15 @@
 #[cfg(test)]
 mod audit_epic_run_read_tests {
     use super::super::{ReadArgs, RoundsArgs, read as read_with, rounds};
-    use crate::implement_epic_commands::{Verb, binding::set_test_forge};
+    use crate::implement_epic_commands::{
+        Verb,
+        binding::{set_test_forge, with_forge},
+    };
     use larch_core::{
-        audit_epic_run::{Destination, RUN_FILE, RunFacts},
+        audit_epic_run::{
+            Destination, RUN_FILE, RunFacts,
+            read::{Records, body::read_body, forge_part::ForgePart},
+        },
         implement_epic::{
             blocks::parts::split_part,
             forge::{
@@ -1641,9 +1647,10 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                         "12:00:00",
                         "acme/app<pr>5 3333333333333333333333333333333333333333",
                     ),
+                    ("12:30:00", "acme/empty<pr>1 4444444"),
                 ],
             );
-            for project in ["acme/app", "acme/quiet"] {
+            for project in ["acme/app", "acme/quiet", "acme/empty"] {
                 world.forge.add_project(project);
             }
             let three = "3".repeat(40);
@@ -1657,6 +1664,9 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                 commit("old", "08:00:00", &[]),
             ];
             let mut state = world.forge.state();
+            state
+                .branch_commits
+                .insert("acme/empty:main".to_owned(), Vec::new());
             state.branch_commits.insert(
                 "acme/quiet:main".to_owned(),
                 vec![commit("q", "08:00:00", &[])],
@@ -1674,9 +1684,10 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                     format!("acme/app\tmain\t{three}\t2026-01-02T12:00:00Z\tyes"),
                     "acme/quiet\tmain\t-\t-\t-".to_owned(),
                     "acme/gone\t?\t?\t?\t?".to_owned(),
+                    "acme/empty\tmain\t-\t-\t-".to_owned(),
                 ]
             );
-            assert!(lines.contains(&"merges 3".to_owned()), "{lines:?}");
+            assert!(lines.contains(&"merges 4".to_owned()), "{lines:?}");
             assert_eq!(
                 world.forge.state().first_parent_reads[0],
                 format!("acme/app main {} {} 20", at("09:00:00"), at("12:00:00"))
@@ -1749,7 +1760,7 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
 
     #[test]
     fn a_failed_read_is_asked_again_and_an_outage_ends_as_unknown() {
-        for (failures, state) in [(4, "opened"), (5, "unknown")] {
+        for (failures, cells) in [(4, "-\topened\t-\t-\t?"), (5, "-\tunknown\t-\t-\t?")] {
             let world = World::new(ForgeKind::GitHub, &body(&state_text()));
             world.forge.add_issue("acme/app#7", "Found", "");
             world
@@ -1758,8 +1769,70 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                 .fail_times
                 .insert("issue_closure".to_owned(), failures);
             world.read();
-            let row = &world.rows("bugs.tsv")[0];
-            assert_eq!(row.split('\t').nth(3), Some(state), "{row}");
+            assert_eq!(world.rows("bugs.tsv"), [format!("acme/app#7\ts1\t{cells}")]);
         }
+    }
+
+    #[test]
+    fn an_outage_ends_the_pauses_until_the_forge_answers_again() {
+        // Ask about four found issues whose closure reads fail `failures`
+        // times: each one's state and archive, and the seconds paused.
+        let ask = |failures: u32| {
+            let state = state_text().replace(
+                "acme/app#7\ts1\tnone\t2026-01-02\tno: child limit\n",
+                "acme/a#1\ts1\tnone\t-\t-\nacme/b#1\ts1\tnone\t-\t-\nacme/c#1\ts1\tnone\t-\t-\nacme/d#1\ts1\tnone\t-\t-\n",
+            );
+            let world = World::new(ForgeKind::GitHub, &body(&state));
+            for project in ["acme/a", "acme/b", "acme/c", "acme/d"] {
+                world.forge.add_issue(&format!("{project}#1"), "Found", "");
+                world
+                    .forge
+                    .state()
+                    .archived
+                    .insert(project.to_owned(), false);
+            }
+            let mut fake = world.forge.state();
+            fake.fail_times.insert("issue_closure".to_owned(), failures);
+            fake.fail_times.insert("repo_archived".to_owned(), 1);
+            drop(fake);
+            let paused = with_forge(world.epic(), async |forge, pace| {
+                let view = forge.read_epic(world.epic()).await.expect("epic");
+                let read = read_body(forge, world.epic(), &view.body).await?;
+                let records = Records::read(read, &[]);
+                let start = pace.now();
+                let part = ForgePart::ask(forge, "github.com", &records, 20, async |seconds| {
+                    pace.sleep(seconds).await;
+                })
+                .await;
+                Ok((pace.now() - start, part.tables()[1].1.clone()))
+            })
+            .expect("ask");
+            let cells: Vec<String> = paused
+                .1
+                .lines()
+                .skip(1)
+                .map(|row| {
+                    let cells: Vec<&str> = row.split('\t').collect();
+                    format!("{} {}", cells[3], cells[6])
+                })
+                .collect();
+            (paused.0, cells)
+        };
+        let gone = "unknown ?";
+        assert_eq!(
+            ask(1000),
+            (300, vec![gone.to_owned(); 4]),
+            "an unbroken outage"
+        );
+        // The third issue's reads spend the last pause. The fourth's closure is
+        // answered, so its archive read, which fails once, is asked again.
+        assert_eq!(
+            ask(13),
+            (
+                330,
+                [gone, gone, gone, "opened no"].map(str::to_owned).to_vec()
+            ),
+            "answered after an outage"
+        );
     }
 }

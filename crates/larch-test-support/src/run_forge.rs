@@ -2316,6 +2316,9 @@ impl RunForge for FakeRunForge {
                 .get(&key)
                 .cloned()
                 .ok_or_else(|| not_found(&key))?;
+            if commits.is_empty() {
+                return Ok(commits);
+            }
             let mut walk = FirstParents::new(since, until);
             let pages = match self.kind {
                 ForgeKind::GitHub => page_limit,
