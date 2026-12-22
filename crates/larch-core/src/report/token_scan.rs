@@ -1504,9 +1504,17 @@ pub fn enrich_by_model(
     let _prior = report.insert(key.to_owned(), Value::Object(by_model.clone()));
     // The lanes read the split only beside its aggregate bucket.
     let aggregate = "BUCKETS_claude_sub";
+    let priceable = |source: &Map<String, Value>| {
+        object_field(source, aggregate).is_some_and(|bucket| {
+            TokenVendor::ClaudeSub
+                .components()
+                .iter()
+                .any(|key| safe_int(bucket.get(*key), 0) > 0)
+        })
+    };
     if key == "BUCKETS_claude_sub_by_model"
-        && !object_field(report, aggregate)
-            .is_some_and(|bucket| bucket.values().any(|count| safe_int(Some(count), 0) > 0))
+        && !priceable(report)
+        && priceable(&ledger_report)
         && let Some(bucket) = ledger_report.get(aggregate)
     {
         let _prior = report.insert(aggregate.to_owned(), bucket.clone());

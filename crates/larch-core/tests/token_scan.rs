@@ -559,6 +559,30 @@ fn a_total_with_a_ledger_split_is_priced_by_model() {
         assert_eq!(argv[at + 1], "1000000");
         assert!(!argv.contains(&"--claude-sub-tokens".to_owned()));
     }
+    // A ledger that names only a total has nothing to price per bucket.
+    let _ledger = ledger_in(
+        temp.path(),
+        "larch-tokens-h.jsonl",
+        concat!(
+            r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}"#,
+            "\n",
+            r#"{"type":"vendor","vendor":"claude_sub","model":"claude-opus-4-8","total":1000000,"ts":"2026-06-25T00:00:10Z"}"#,
+        ),
+    );
+    let mut report = json!({"claude_sub": totals})
+        .as_object()
+        .expect("object")
+        .clone();
+    let _recovered = enrich_by_model(
+        &mut report,
+        temp.path(),
+        "BUCKETS_claude_sub_by_model",
+        &mut TokenObservations::default(),
+    );
+    assert_eq!(
+        token_argv_from_report(&report),
+        ["--claude-sub-tokens", "1000000"]
+    );
 }
 
 #[test]

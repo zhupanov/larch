@@ -513,7 +513,11 @@ fn trends(runs: &[PricedRun]) -> String {
 fn suggestions(runs: &[PricedRun]) -> String {
     let cache_read: i64 = runs
         .iter()
-        .map(|run| run.record.claude.cache_read + run.record.cursor.cache_read)
+        .map(|run| {
+            run.record.claude.cache_read
+                + run.record.claude_sub.cache_read
+                + run.record.cursor.cache_read
+        })
         .sum();
     let pricing_line = if runs.iter().any(|run| !run.cost.priced_by_token_cost) {
         "- Treat dollar values as estimates; rows marked `fallback` used blended display rates because per-bucket token counts were unavailable."
