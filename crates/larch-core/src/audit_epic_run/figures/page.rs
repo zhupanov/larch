@@ -6,7 +6,10 @@ use super::{
     helpers::{UNKNOWN, code, escaped, fold},
     run::Run,
 };
-use std::{collections::BTreeSet, fmt::Write as _};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 /// `figures.tsv`'s header.
 const CELLS_HEADER: &str = "table\trow\tcolumn\tvalue\tsessions\tevidence\n";
@@ -129,12 +132,17 @@ impl<'a> Page<'a> {
     }
 
     /// A table under the last heading, with its *Evidence* column.
+    ///
+    /// A row whose key an earlier one has, as version 58's agents, recorded
+    /// without an id, can, has its number after the key, so that every cell
+    /// can be told.
     pub fn table(&mut self, columns: &[Column], rows: &[TableRow]) {
         let names = columns.iter().map(|column| escaped(&column.name));
         let mut lines = vec![
             table_line(names.chain(["Evidence".to_owned()])),
             format!("|{}", "---|".repeat(columns.len() + 1)),
         ];
+        let mut keys: BTreeMap<String, usize> = BTreeMap::new();
         for row in rows {
             let evidence = if row.evidence.is_empty() {
                 UNKNOWN.to_owned()
@@ -145,13 +153,18 @@ impl<'a> Page<'a> {
             lines.push(table_line(
                 row.cells.iter().map(Cell::shown).chain([evidence]),
             ));
-            let key = columns
+            let mut key = columns
                 .iter()
                 .zip(&row.cells)
                 .filter(|(column, _)| column.key)
                 .map(|(_, cell)| cell.value.as_str())
                 .collect::<Vec<_>>()
                 .join(" / ");
+            let same = keys.entry(key.clone()).or_default();
+            *same += 1;
+            if *same > 1 {
+                let _ = write!(key, " ({same})");
+            }
             for (column, cell) in columns.iter().zip(&row.cells) {
                 self.cell(
                     &key,

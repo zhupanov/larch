@@ -34,10 +34,10 @@ table agents
 key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
 20260112T080000Z-00d1.1	e1	1	session	claude-opus-5-6	25	0	110000	100	2000	500000	0	40000	0	0	1	0	2026-01-12T08:01:00Z	2026-01-12T11:00:00Z	3.0000	session 1	25	0	0	0	21000	-	req_e1a	req_e1b
 20260112T080000Z-00d1.1	e2	s1	own	claude-opus-5-6	80	0	190000	100	2000	500000	0	40000	0	0	1	0	2026-01-12T08:05:00Z	2026-01-12T10:50:00Z	9.0000	s1 own	80	0	0	0	21000	-	req_e2a	req_e2b
-cli:s1:review:1:codex:1:failed	-	s1	review codex	gpt-6.3-astra	1	0	0	100	2000	500000	0	40000	0	0	1	0	2026-01-12T09:00:00Z	2026-01-12T09:01:00Z	0.0000	s1 review 1 codex	-	-	-	-	-	-	-	-
-cli:s1:review:1:codex:2:ok	-	s1	review codex	gpt-6.3-astra	1	0	0	100	2000	500000	0	40000	0	0	1	0	2026-01-12T09:02:00Z	2026-01-12T09:09:00Z	0.0000	s1 review 1 codex	-	-	-	-	-	-	-	-
-cli:s1:review:1:cursor:1:ok	-	s1	review cursor	composer-3	1	0	0	100	2000	500000	0	40000	0	0	1	0	2026-01-12T09:00:00Z	2026-01-12T09:07:00Z	0.0000	s1 review 1 cursor	-	-	-	-	-	-	-	-
-cli:s1:check:2:codex:1:ok	-	s1	check codex	gpt-6.3-astra	1	0	0	100	2000	500000	0	40000	0	0	1	0	2026-01-12T10:00:00Z	2026-01-12T10:04:00Z	0.0000	s1 check 2 codex	-	-	-	-	-	-	-	-
+cli:s1:review:1:codex:1:failed	-	s1	review-codex	gpt-6.3-astra	1	0	0	100	2000	500000	0	40000	0	0	1	0	2026-01-12T09:00:00Z	2026-01-12T09:01:00Z	0.0000	s1 review 1 codex	-	-	-	-	-	-	-	-
+cli:s1:review:1:codex:2:ok	-	s1	review-codex	gpt-6.3-astra	1	0	0	100	2000	500000	0	40000	0	0	1	0	2026-01-12T09:02:00Z	2026-01-12T09:09:00Z	0.0000	s1 review 1 codex	-	-	-	-	-	-	-	-
+cli:s1:review:1:cursor:1:ok	-	s1	review-cursor	composer-3	1	0	0	100	2000	500000	0	40000	0	0	1	0	2026-01-12T09:00:00Z	2026-01-12T09:07:00Z	0.0000	s1 review 1 cursor	-	-	-	-	-	-	-	-
+cli:s1:check:2:codex:1:ok	-	s1	check-codex	gpt-6.3-astra	1	0	0	100	2000	500000	0	40000	0	0	1	0	2026-01-12T10:00:00Z	2026-01-12T10:04:00Z	0.0000	s1 check 2 codex	-	-	-	-	-	-	-	-
 
 table session
 session	first	last	skill	requests	over_200k	written_again	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_skills	note

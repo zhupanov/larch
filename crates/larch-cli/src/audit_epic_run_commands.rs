@@ -17,6 +17,7 @@ use crate::implement_epic_commands::{
     binding::{EpicRefusal, Pace, epic_host, resolve_epic_argument, with_forge},
     emit, id_suffix,
     version::Identity,
+    watching::price_table,
     write_atomic,
 };
 use clap::{Args, Subcommand};
@@ -40,10 +41,12 @@ use larch_core::{
     implement_epic::{
         audit::marked_name,
         blocks,
+        cost::prices::PriceTable,
         forge::{AccessTier, Account, Comment, FailureKind, ForgeKind, RunForge, is_github_login},
         is_token,
         lift::create,
         rounds::parse_comment,
+        settings::Settings,
         table::{one_line, project_of},
     },
 };
@@ -156,7 +159,8 @@ pub fn run(command: AuditEpicRunCommand) -> ExitCode {
         AuditEpicRunCommand::Read(args) => read(&args, |name| env::var(name).ok()),
         AuditEpicRunCommand::Rounds(args) => rounds(&args),
         AuditEpicRunCommand::Decisions(args) => read_decisions(&args, |name| env::var(name).ok()),
-        AuditEpicRunCommand::Figures(args) => write_figures(&args, stage),
+        AuditEpicRunCommand::Figures(args) => Settings::from_lookup(|name| env::var(name).ok())
+            .and_then(|settings| write_figures(&args, &price_table(&settings)?, stage)),
     })
 }
 
@@ -486,9 +490,11 @@ pub fn rounds(args: &RoundsArgs) -> Verb {
 }
 
 /// `figures`: the run directory's figures, as `figures.md` and a line a cell
-/// in `figures.tsv`, each staged through `stage`.
+/// in `figures.tsv`, its lines priced by `prices` and each file staged
+/// through `stage`.
 pub fn write_figures(
     args: &FiguresArgs,
+    prices: &PriceTable,
     mut stage: impl FnMut(&Path, &str) -> Result<NamedTempFile, String>,
 ) -> Verb {
     let dir = std::path::absolute(&args.run)
@@ -507,7 +513,7 @@ pub fn write_figures(
     if let Some(file) = files.iter().find(|file| file.is_dir()) {
         return Err(format!("{} is a directory", file.display()));
     }
-    let (text, cells) = figures::render(&run, beside.as_ref());
+    let (text, cells) = figures::render(&run, beside.as_ref(), prices);
     // Both are staged before either is replaced, so that a failed write can't
     // leave new figures beside old cells.
     let staged = [stage(&dir, &text)?, stage(&dir, &cells)?];
@@ -593,6 +599,8 @@ fn decision_lines(file: &Path, items: &[&str], not_counted: usize, destination: 
     ])
 }
 
+#[cfg(test)]
+mod figures_cost_tests;
 #[cfg(test)]
 mod figures_tests;
 #[cfg(test)]

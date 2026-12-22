@@ -14,3 +14,76 @@ Covers every session of the epic: `20260108T100000Z-00c1`, `20260109T100000Z-00c
 | all | 2026-01-08T10:01:00Z | 2026-01-10T11:55:00Z | - | - | 294 | 6 (2.0%) | 4 | 13.80 | 21.00 | 34.80 | 3 | - | 3 | - | - | - | `costs:20260108T100000Z-00c1`, `costs:20260109T100000Z-00c2`, `costs:20260110T100000Z-00c3` |
 
 *Over 200k*: requests sent with more than 200,000 tokens of context, and their share. *Written again*: requests that wrote their context to the cache again after it lapsed. The averages are the tripwire's, dollars a step, as the session recorded them; *Targets counted*, the skill-step targets the tripwire set the skill steps' dollars against; *Average a target*, those dollars over them; both - with no skill step's spend and in a record from before the columns.
+
+## By role
+
+| Session | Role | Agents | Requests | Dollars | Share of the session | Dollars an agent | Evidence |
+|---|---|---|---|---|---|---|---|
+| `20260108T100000Z-00c1` | own | 1 | 60 | 7.00 | 61.1% | 7.00 | `costs:20260108T100000Z-00c1` |
+| `20260108T100000Z-00c1` | session | 1 | 31 | 4.10 | 35.8% | 4.10 | `costs:20260108T100000Z-00c1` |
+| `20260108T100000Z-00c1` | loop | 1 | 5 | 0.35 | 3.1% | 0.35 | `costs:20260108T100000Z-00c1` |
+| `20260109T100000Z-00c2` | own | 1 | 60 | 7.00 | 60.3% | 7.00 | `costs:20260109T100000Z-00c2` |
+| `20260109T100000Z-00c2` | session | 1 | 32 | 4.20 | 36.2% | 4.20 | `costs:20260109T100000Z-00c2` |
+| `20260109T100000Z-00c2` | loop | 1 | 6 | 0.40 | 3.4% | 0.40 | `costs:20260109T100000Z-00c2` |
+| `20260110T100000Z-00c3` | own | 1 | 60 | 7.00 | 59.6% | 7.00 | `costs:20260110T100000Z-00c3` |
+| `20260110T100000Z-00c3` | session | 1 | 33 | 4.30 | 36.6% | 4.30 | `costs:20260110T100000Z-00c3` |
+| `20260110T100000Z-00c3` | loop | 1 | 7 | 0.45 | 3.8% | 0.45 | `costs:20260110T100000Z-00c3` |
+| all | own | 3 | 180 | 21.00 | 60.3% | 7.00 | `costs:20260108T100000Z-00c1`, `costs:20260109T100000Z-00c2`, `costs:20260110T100000Z-00c3` |
+| all | session | 3 | 96 | 12.60 | 36.2% | 4.20 | `costs:20260108T100000Z-00c1`, `costs:20260109T100000Z-00c2`, `costs:20260110T100000Z-00c3` |
+| all | loop | 3 | 18 | 1.20 | 3.4% | 0.40 | `costs:20260108T100000Z-00c1`, `costs:20260109T100000Z-00c2`, `costs:20260110T100000Z-00c3` |
+
+A role is what the agent's description named as it was started (own, the owner of a step; implement, review, fix, check, skill; */sub* for an agent another started that names no step); *other* is an agent whose description names none. The drivers: *session*, a session agent, and *loop*, the loop driver.
+
+What the reviews found, beside these dollars: Steps and its Quality, and each session's under Session against session.
+
+## By model
+
+| Session | Model | Agents | Requests | Dollars | Share of the session | Dollars an agent | Evidence |
+|---|---|---|---|---|---|---|---|
+| `20260108T100000Z-00c1` | claude-opus-5-6 | 3 | 96 | 11.45 | 100.0% | 3.82 | `costs:20260108T100000Z-00c1` |
+| `20260109T100000Z-00c2` | claude-opus-5-6 | 3 | 98 | 11.60 | 100.0% | 3.87 | `costs:20260109T100000Z-00c2` |
+| `20260110T100000Z-00c3` | claude-opus-5-6 | 3 | 100 | 11.75 | 100.0% | 3.92 | `costs:20260110T100000Z-00c3` |
+| all | claude-opus-5-6 | 9 | 294 | 34.80 | 100.0% | 3.87 | `costs:20260108T100000Z-00c1`, `costs:20260109T100000Z-00c2`, `costs:20260110T100000Z-00c3` |
+
+## By token kind
+
+| Role | Lines | Input | Output | Cache reads | 5-minute writes | 1-hour writes | By kind | Recorded | Difference | Not exact | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| own | 3 | 0.00 | 0.12 | 0.30 | 0.00 | 0.96 | 1.38 | 21.00 | 19.62 | 0 | `costs:20260108T100000Z-00c1`, `costs:20260109T100000Z-00c2`, `costs:20260110T100000Z-00c3` |
+| session | 3 | 0.00 | 0.12 | 0.30 | 0.00 | 0.96 | 1.38 | 12.60 | 11.22 | 0 | `costs:20260108T100000Z-00c1`, `costs:20260109T100000Z-00c2`, `costs:20260110T100000Z-00c3` |
+| loop | 3 | 0.00 | 0.12 | 0.30 | 0.00 | 0.96 | 1.38 | 1.20 | -0.18 | 0 | `costs:20260108T100000Z-00c1`, `costs:20260109T100000Z-00c2`, `costs:20260110T100000Z-00c3` |
+| all | 9 | 0.00 | 0.36 | 0.90 | 0.00 | 2.88 | 4.14 | 34.80 | 30.66 | 0 | `costs:20260108T100000Z-00c1`, `costs:20260109T100000Z-00c2`, `costs:20260110T100000Z-00c3` |
+
+Each line, an agent's or a CLI call's, is priced again from its tokens, at the row of the prices read 2026-01-01 for the first model it names, in its billing mode: a CLI call recorded at $0 is taken as billed by a subscription, and every other line as metered. A kind's dollars are its tokens times its price, over a million; *By kind* is their sum, *Recorded* what the sessions recorded, and *Difference* *Recorded* less *By kind*. A cell is rounded to the cent, and less than half a cent is 0.00. A line is past when its model has a size threshold and its peak exceeds it. It is priced at the model's factor, on every kind, when every request is known to be past: it has one request; or each of its requests is over 200k and the threshold is 200,000 or less; or the least any request could have had, input + cache reads + both writes - (requests - 1) x peak, exceeds the threshold. *Not exact* counts the lines priced by assumption: a line of more than one model (priced at the first's), a past line not known to be past on every request (priced at the base prices), and a line whose model has no price row in its mode, or that names no model, as no protocol-1 line does (nothing priced, its dollars all in *Difference*). A protocol-1 row's dollars are recorded to the cent, a protocol-2 row's to four places, so a protocol-1 role shows its rounding in *Difference*.
+
+## The dearest agents
+
+The ten dearest, the drivers apart (Sessions has theirs).
+
+| Session | Agent | Role | Item | Model | Requests | Peak | Dollars | Started as | Evidence |
+|---|---|---|---|---|---|---|---|---|---|
+| `20260108T100000Z-00c1` | `d1` | own | s1 | claude-opus-5-6 | 60 | 130000 | 7.00 | s1 own | `costs:20260108T100000Z-00c1` |
+| `20260109T100000Z-00c2` | `d2` | own | s2 | claude-opus-5-6 | 60 | 130000 | 7.00 | s2 own | `costs:20260109T100000Z-00c2` |
+| `20260110T100000Z-00c3` | `d3` | own | s3 | claude-opus-5-6 | 60 | 130000 | 7.00 | s3 own | `costs:20260110T100000Z-00c3` |
+
+## The dearest paid CLI calls
+
+None: no CLI call was priced over $0.
+
+## Charged to no step
+
+None.
+
+### The drivers apart
+
+| Session | Role | Model | Requests | Dollars | Evidence |
+|---|---|---|---|---|---|
+| `20260108T100000Z-00c1` | loop | claude-opus-5-6 | 5 | 0.35 | `costs:20260108T100000Z-00c1` |
+| `20260108T100000Z-00c1` | session | claude-opus-5-6 | 31 | 4.10 | `costs:20260108T100000Z-00c1` |
+| `20260109T100000Z-00c2` | loop | claude-opus-5-6 | 6 | 0.40 | `costs:20260109T100000Z-00c2` |
+| `20260109T100000Z-00c2` | session | claude-opus-5-6 | 32 | 4.20 | `costs:20260109T100000Z-00c2` |
+| `20260110T100000Z-00c3` | loop | claude-opus-5-6 | 7 | 0.45 | `costs:20260110T100000Z-00c3` |
+| `20260110T100000Z-00c3` | session | claude-opus-5-6 | 33 | 4.30 | `costs:20260110T100000Z-00c3` |
+| all | - | - | 114 | 13.80 | `costs:20260108T100000Z-00c1`, `costs:20260109T100000Z-00c2`, `costs:20260110T100000Z-00c3` |
+
+The loop driver's spend: 1.20 over 3 sessions.

@@ -68,11 +68,13 @@ pub fn hms(seconds: i64) -> String {
     )
 }
 
+/// A count as a number to divide or multiply by.
+#[must_use]
 #[expect(
     clippy::cast_precision_loss,
     reason = "a run's counts and dollars are far below 2^53"
 )]
-const fn float(count: u64) -> f64 {
+pub const fn float(count: u64) -> f64 {
     count as f64
 }
 

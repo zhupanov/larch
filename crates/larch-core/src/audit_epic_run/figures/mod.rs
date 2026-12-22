@@ -7,12 +7,14 @@
 //! * [`page`]: the renderer, which writes `figures.md` and its cells at once.
 //! * [`sentences`]: what a table that can't be computed says instead.
 //! * [`sessions`]: the *Sessions* table.
+//! * [`cost`]: the dollars by role, model and kind of token, and the dearest.
 //!
 //! A table is a module with one function that writes its section to the
 //! [`Page`], called from [`render`]. In every cell `-` is unknown, `0` was
 //! counted, `none` was read and holds nothing of the kind, and `?` is what a
 //! forge could not answer.
 
+pub mod cost;
 pub mod helpers;
 pub mod page;
 pub mod run;
@@ -20,7 +22,7 @@ pub mod sentences;
 pub mod sessions;
 pub mod timeline;
 
-use crate::implement_epic::utc_seconds;
+use crate::implement_epic::{cost::prices::PriceTable, utc_seconds};
 use helpers::code;
 use page::Page;
 use run::Run;
@@ -33,13 +35,15 @@ pub const CELLS_FILE: &str = "figures.tsv";
 /// The two files' text: [`FIGURES_FILE`]'s and [`CELLS_FILE`]'s.
 ///
 /// `beside` is the other epic's run, whose sessions and lock requests some
-/// tables set beside this one's.
+/// tables set beside this one's. `prices` is the table `/implement-epic`
+/// prices a run's calls by.
 #[must_use]
-pub fn render(run: &Run, beside: Option<&Run>) -> (String, String) {
+pub fn render(run: &Run, beside: Option<&Run>, prices: &PriceTable) -> (String, String) {
     let mut page = Page::new(run);
     page.text(&format!("# Figures: {}", run.facts.epic));
     page.text(&preamble(run, beside));
     sessions::write(run, &mut page);
+    cost::write(run, prices, &mut page);
     page.finish()
 }
 

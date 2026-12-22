@@ -19,3 +19,64 @@ Covers every session of the epic: `20260106T080000Z-00a1`, `20260107T080000Z-00b
 Each session's note:
 
 - `20260106T080000Z-00a1`: drained once the operator had answered q1
+
+## By role
+
+| Session | Role | Agents | Requests | Dollars | Share of the session | Dollars an agent | Evidence |
+|---|---|---|---|---|---|---|---|
+| `20260106T080000Z-00a1` | own | 2 | 110 | 14.44 | 73.9% | 7.22 | `costs:20260106T080000Z-00a1` |
+| `20260106T080000Z-00a1` | session | 1 | 40 | 5.10 | 26.1% | 5.10 | `costs:20260106T080000Z-00a1` |
+| `20260107T080000Z-00b2` | own | 1 | 50 | 6.40 | 64.0% | 6.40 | `costs:20260107T080000Z-00b2` |
+| `20260107T080000Z-00b2` | session | 1 | 30 | 3.60 | 36.0% | 3.60 | `costs:20260107T080000Z-00b2` |
+| all | own | 3 | 160 | 20.84 | 70.5% | 6.95 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2` |
+| all | session | 2 | 70 | 8.70 | 29.5% | 4.35 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2` |
+
+A role is what the agent's description named as it was started (own, the owner of a step; implement, review, fix, check, skill; */sub* for an agent another started that names no step); *other* is an agent whose description names none. The drivers: *session*, a session agent, and *loop*, the loop driver.
+
+What the reviews found, beside these dollars: Steps and its Quality, and each session's under Session against session.
+
+## By model
+
+| Session | Model | Agents | Requests | Dollars | Share of the session | Dollars an agent | Evidence |
+|---|---|---|---|---|---|---|---|
+| `20260106T080000Z-00a1` | claude-opus-5-6 | 3 | 150 | 19.54 | 100.0% | 6.51 | `costs:20260106T080000Z-00a1` |
+| `20260107T080000Z-00b2` | claude-opus-5-6 | 2 | 80 | 10.00 | 100.0% | 5.00 | `costs:20260107T080000Z-00b2` |
+| all | claude-opus-5-6 | 5 | 230 | 29.54 | 100.0% | 5.91 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2` |
+
+## By token kind
+
+| Role | Lines | Input | Output | Cache reads | 5-minute writes | 1-hour writes | By kind | Recorded | Difference | Not exact | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| own | 3 | 0.00 | 0.12 | 0.30 | 0.00 | 0.96 | 1.38 | 20.84 | 19.46 | 0 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2` |
+| session | 2 | 0.00 | 0.08 | 0.20 | 0.00 | 0.64 | 0.92 | 8.70 | 7.78 | 0 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2` |
+| all | 5 | 0.00 | 0.20 | 0.50 | 0.00 | 1.60 | 2.30 | 29.54 | 27.24 | 0 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2` |
+
+Each line, an agent's or a CLI call's, is priced again from its tokens, at the row of the prices read 2026-01-01 for the first model it names, in its billing mode: a CLI call recorded at $0 is taken as billed by a subscription, and every other line as metered. A kind's dollars are its tokens times its price, over a million; *By kind* is their sum, *Recorded* what the sessions recorded, and *Difference* *Recorded* less *By kind*. A cell is rounded to the cent, and less than half a cent is 0.00. A line is past when its model has a size threshold and its peak exceeds it. It is priced at the model's factor, on every kind, when every request is known to be past: it has one request; or each of its requests is over 200k and the threshold is 200,000 or less; or the least any request could have had, input + cache reads + both writes - (requests - 1) x peak, exceeds the threshold. *Not exact* counts the lines priced by assumption: a line of more than one model (priced at the first's), a past line not known to be past on every request (priced at the base prices), and a line whose model has no price row in its mode, or that names no model, as no protocol-1 line does (nothing priced, its dollars all in *Difference*). A protocol-1 row's dollars are recorded to the cent, a protocol-2 row's to four places, so a protocol-1 role shows its rounding in *Difference*.
+
+## The dearest agents
+
+The ten dearest, the drivers apart (Sessions has theirs).
+
+| Session | Agent | Role | Item | Model | Requests | Peak | Dollars | Started as | Evidence |
+|---|---|---|---|---|---|---|---|---|---|
+| `20260106T080000Z-00a1` | `b2` | own | s1 | claude-opus-5-6 | 90 | 232000 | 12.34 | s1 own | `costs:20260106T080000Z-00a1` |
+| `20260107T080000Z-00b2` | `b5` | own | s2 | claude-opus-5-6 | 50 | 150000 | 6.40 | s2 own 2 | `costs:20260107T080000Z-00b2` |
+| `20260106T080000Z-00a1` | `b3` | own | s2 | claude-opus-5-6 | 20 | 70000 | 2.10 | s2 own | `costs:20260106T080000Z-00a1` |
+
+## The dearest paid CLI calls
+
+None: no CLI call was priced over $0.
+
+## Charged to no step
+
+None.
+
+### The drivers apart
+
+| Session | Role | Model | Requests | Dollars | Evidence |
+|---|---|---|---|---|---|
+| `20260106T080000Z-00a1` | session | claude-opus-5-6 | 40 | 5.10 | `costs:20260106T080000Z-00a1` |
+| `20260107T080000Z-00b2` | session | claude-opus-5-6 | 30 | 3.60 | `costs:20260107T080000Z-00b2` |
+| all | - | - | 70 | 8.70 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2` |
+
+The loop driver's spend: - over 0 sessions.
