@@ -372,7 +372,7 @@ fn agent_rows(session: &Session) -> Vec<Vec<String>> {
     session
         .costs
         .iter()
-        .flat_map(|costs| &costs.agents)
+        .flat_map(SessionCosts::charged)
         .map(|row| {
             AGENT_COLUMNS
                 .iter()
@@ -760,7 +760,7 @@ impl Records {
             format!("faults {}", self.faults().len()),
             format!(
                 "agents {}",
-                costs().map(|costs| costs.agents.len()).sum::<usize>()
+                costs().map(|costs| costs.charged().count()).sum::<usize>()
             ),
             format!(
                 "checkpoints {}",

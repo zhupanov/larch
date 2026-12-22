@@ -18,6 +18,7 @@ mod audit_epic_run_across_tests {
     const K3: &str = "20260103T080000Z-00c3";
     const OLD1: &str = "20251201T080000Z";
     const OLD2: &str = "20251202T080000Z";
+    const OLD3: &str = "20251203T080000Z";
 
     const STATE_HEADER: &str = "step\tkind\tissue\tblocked_by\tmerge_after\tstate\tmr\thead\treview\trounds\tblocking\tother\tcapped\tred_after\tnote\tdecided_alone\n";
     const AGENTS_HEADER: &str =
@@ -69,6 +70,25 @@ mod audit_epic_run_across_tests {
         format!(
             "{OLD_HEADER}{key}.1\ts1\town\t35\t0\t99000\t90\t1500\t300000\t1000\t20000\t0\t1\t0\t2025-12-01T08:04:00Z\t2025-12-01T10:20:00Z\t3.15\ts1 own\n{tail}\n"
         )
+    }
+
+    /// [`costs`] as version 58 wrote them.
+    fn old_agents(key: &str, agents: &[&str]) -> String {
+        let mut text = OLD_HEADER.to_owned();
+        for agent in agents {
+            let [item, role, dollars] =
+                <[&str; 3]>::try_from(agent.split(' ').collect::<Vec<_>>()).expect("three words");
+            let (row_key, role) = if role == "loop" {
+                (key.to_owned(), "session")
+            } else {
+                (format!("{key}.1"), role)
+            };
+            let _ = writeln!(
+                text,
+                "{row_key}\t{item}\t{role}\t5\t0\t9\t1\t2\t3\t4\t5\t0\t1\t0\t2025-12-01T08:04:00Z\t2025-12-01T10:20:00Z\t{dollars}\t{item} {role}"
+            );
+        }
+        text
     }
 
     /// `### <step>` with its lines, `<phase>: <text>`, one a minute.
@@ -596,6 +616,51 @@ mod audit_epic_run_across_tests {
             &printed(&of_sessions(&world, K2)),
             "No session has a readable costs block.",
         );
+    }
+
+    #[test]
+    fn a_kinds_only_row_with_an_unread_cost_makes_its_cell_unknown() {
+        type Costs = fn(&str, &[&str]) -> String;
+        let protocols: [([&str; 3], Costs); 2] = [
+            ([OLD1, OLD2, OLD3], old_agents),
+            ([K1, K2, K3], |key, agents| costs(key, agents, "")),
+        ];
+        for ([first, second, third], costs) in protocols {
+            for unread in ["-", "4.x"] {
+                let agents: [&[&str]; 3] = [
+                    &["- loop 0.50", "s1 own 3.00", "s2 own 4.00"],
+                    &[
+                        "- loop 0.50",
+                        "s1 own 1.00",
+                        &format!("s2 own {unread}"),
+                        &format!("s8 own {unread}"),
+                    ],
+                    &["- loop 0.50", "s1 own 2.00"],
+                ];
+                let mut comments = Vec::new();
+                for (key, agents) in [first, second, third].into_iter().zip(agents) {
+                    comments.extend(session(key, costs(key, agents), worked("s1")));
+                }
+                let world = world(&body("", &["s1 issue done", "s2 skill done"]), &comments);
+                let text = printed(&args(&world));
+                let all = format!("`costs:{first}`, `costs:{second}`, `costs:{third}`");
+                for line in [
+                    format!("| issue | 3.00 | 1.00 | 2.00 | 6.00 | {all}, `state` |"),
+                    format!("| run | 0.50 | 0.50 | 0.50 | 1.50 | {all} |"),
+                    format!("| skill | 4.00 | - | 0.00 | 4.00 | `costs:{first}`, `state` |"),
+                    "| unknown step | 0.00 | - | 0.00 | - | `state` |".to_owned(),
+                ] {
+                    shows(&text, &line);
+                }
+                let faults = world.file("faults.tsv");
+                assert!(
+                    faults.contains(&format!(
+                        "{second}\tcosts\tno\t2 line(s) match no writer's grammar"
+                    )),
+                    "{faults}"
+                );
+            }
+        }
     }
 
     #[test]

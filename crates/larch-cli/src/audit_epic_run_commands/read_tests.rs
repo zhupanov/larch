@@ -845,7 +845,12 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                     "requests=4"
                 ]
             );
-            assert_eq!(world.rows("agents.tsv").len(), 1);
+            // The row with a bad figure still says whose cost is unknown.
+            assert_eq!(
+                world.recorded("agents.tsv", 1),
+                [&format!("session={NEW}"), "item=s1", "role=own"]
+            );
+            assert_eq!(world.rows("agents.tsv").len(), 2);
             assert!(
                 world
                     .file("faults.tsv")
@@ -1011,6 +1016,28 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
             assert_eq!(world.rows("agents.tsv").len(), 3);
             let faults = world.file("faults.tsv");
             assert!(faults.contains(&format!("`{OLD}.2 s1 own")), "{faults}");
+        });
+    }
+
+    #[test]
+    fn a_version_58_session_whose_agents_costs_are_unread_has_no_figure_for_them() {
+        on_each_forge(&body(OLD_STATE), |world| {
+            for unread in ["-", "2.x"] {
+                world.fresh_run();
+                world.clear_comments();
+                let text = old_costs(OLD).replace("\t2.25\t", &format!("\t{unread}\t"));
+                world.post("1", &format!("costs:{OLD}"), &text);
+                let lines = world.read();
+                assert!(lines.contains(&"agents 3".to_owned()), "{lines:?}");
+                let session = world.recorded("sessions.tsv", 0);
+                assert!(session.contains(&"driver=3.50".to_owned()), "{session:?}");
+                assert!(
+                    !session.iter().any(|cell| cell.starts_with("agents=")),
+                    "{session:?}"
+                );
+                let faults = world.file("faults.tsv");
+                assert!(faults.contains(&format!("`{OLD}.1 s1 own")), "{faults}");
+            }
         });
     }
 

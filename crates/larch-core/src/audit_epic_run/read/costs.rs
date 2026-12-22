@@ -69,6 +69,9 @@ const KNOWN_TAGS: [&str; 9] = [
     "driver-interval",
 ];
 
+/// The cells that say whose cost an agents row is.
+const NAMES: [&str; 4] = ["key", "agent", "item", "role"];
+
 /// The tables every protocol-2 costs comment holds; it has a drains table
 /// only when the session drained.
 const REQUIRED_TABLES: [&str; 3] = [AGENTS_TABLE, SESSION_TABLE, CHECKPOINTS_TABLE];
@@ -80,6 +83,9 @@ pub struct SessionCosts {
     pub old: bool,
     /// The agents table's rows, `agent` and `role` named by the row's key.
     pub agents: Vec<Row>,
+    /// The rows with a malformed cell, their [`NAMES`] alone: whose cost is
+    /// unknown.
+    pub unread: Vec<Row>,
     /// The session's own row of `table session`.
     pub own: Option<Row>,
     /// The loop driver's row of `table session`.
@@ -91,6 +97,25 @@ pub struct SessionCosts {
 }
 
 impl SessionCosts {
+    /// The agents table's rows, then those whose figures are unknown.
+    pub fn charged(&self) -> impl Iterator<Item = &Row> {
+        self.agents.iter().chain(&self.unread)
+    }
+
+    /// Add what [`agent_row`] made of a line; whether that was a whole row.
+    fn charge(&mut self, row: Result<Row, Option<Row>>) -> bool {
+        match row {
+            Ok(row) => {
+                self.agents.push(row);
+                true
+            }
+            Err(unread) => {
+                self.unread.extend(unread);
+                false
+            }
+        }
+    }
+
     /// Whether it gave any record: a row of any table, or a tagged line.
     #[must_use]
     pub fn has_record(&self) -> bool {
@@ -174,20 +199,23 @@ fn session_number<'a>(row: &'a Row, session: &str) -> Option<&'a str> {
         .flatten()
 }
 
-/// Read one agents row; `None` for a line no writer produces.
-fn agent_row(header: &[&str], line: &str, session: &str, old: bool) -> Option<Row> {
-    let mut row = named_rows(&[&header.join("\t"), line], &mut Vec::new()).pop()?;
+/// Read one agents row. A line no writer produces is an error: its [`NAMES`]
+/// alone when only another cell is malformed, else `None`.
+fn agent_row(header: &[&str], line: &str, session: &str, old: bool) -> Result<Row, Option<Row>> {
+    let mut row = named_rows(&[&header.join("\t"), line], &mut Vec::new())
+        .pop()
+        .ok_or(None)?;
     let key = row.get("key").cloned();
     if key
         .as_ref()
         .is_some_and(|key| key != session && !is_own_key(key, session) && (old || !is_cli_key(key)))
     {
-        return None;
+        return Err(None);
     }
     let is_loop = key.as_deref() == Some(session);
-    let good = row.iter().all(|(name, cell)| {
+    let is_good = |name: &str, cell: &str| {
         let unknown = cell == "-";
-        match name.as_str() {
+        match name {
             "requests" | "over_200k" | "peak" | "input" | "output" | "cache_read" | "write_5m"
             | "write_1h" | "rewrites" | "rewritten" | "starts" => {
                 is_count(cell) || (is_loop && unknown)
@@ -208,9 +236,17 @@ fn agent_row(header: &[&str], line: &str, session: &str, old: bool) -> Option<Ro
             "first_id" | "last_id" => is_encoded_id(cell),
             _ => !cell.trim().is_empty(),
         }
-    });
+    };
+    let good = row.iter().all(|(name, cell)| is_good(name, cell));
     if !good {
-        return None;
+        // Without them, no telling what the cost was for.
+        if !["item", "role"]
+            .iter()
+            .all(|name| is_good(name, cell(&row, name)))
+        {
+            return Err(None);
+        }
+        row.retain(|name, cell| NAMES.contains(&name.as_str()) && is_good(name, cell));
     }
     if is_loop {
         row.insert("agent".to_owned(), LOOP_AGENT.to_owned());
@@ -218,7 +254,7 @@ fn agent_row(header: &[&str], line: &str, session: &str, old: bool) -> Option<Ro
     } else if let Some(key) = key.filter(|key| is_cli_key(key)) {
         row.insert("agent".to_owned(), key);
     }
-    Some(row)
+    if good { Ok(row) } else { Err(Some(row)) }
 }
 
 /// Read a session, checkpoints or drains table: a row whose `session` cell
@@ -274,7 +310,7 @@ fn is_other_tag(line: &str) -> bool {
 fn block_number(parts: &[CostPart<'_>], session: &str, old: bool) -> Option<String> {
     let number = |header: &str, line: &str| {
         let header: Vec<&str> = header.split('\t').collect();
-        session_number(&agent_row(&header, line, session, old)?, session).map(str::to_owned)
+        session_number(&agent_row(&header, line, session, old).ok()?, session).map(str::to_owned)
     };
     parts.iter().find_map(|part| match part {
         CostPart::Table { name, lines } if format!("table {name}") == AGENTS_TABLE => {
@@ -309,10 +345,15 @@ pub fn read_costs(session: &str, text: &str) -> Result<CostsRead, String> {
                 .is_none_or(|number| key == format!("{session}.{number}"))
     };
     let read_agent = |header: &[&str], line: &str| {
-        agent_row(header, line, session, old).filter(|row| {
+        let numbered = |row: &Row| {
             let key = cell(row, "key");
             !is_own_key(key, session) || own(key)
-        })
+        };
+        match agent_row(header, line, session, old) {
+            Ok(row) if numbered(&row) => Ok(row),
+            Ok(_) => Err(None),
+            Err(unread) => Err(unread.filter(numbered)),
+        }
     };
     let mut agents = old;
     let mut absent = if old {
@@ -324,14 +365,13 @@ pub fn read_costs(session: &str, text: &str) -> Result<CostsRead, String> {
         let (name, lines) = match part {
             CostPart::Table { name, lines } => (format!("table {name}"), lines),
             CostPart::Line { text, alone } => {
-                if old && let Some(row) = read_agent(&old_header, text) {
-                    costs.agents.push(row);
-                } else {
-                    let mut unread = Vec::new();
-                    tagged_line(text, &mut costs.lines, &mut unread);
-                    if old || !alone || !is_other_tag(text) {
-                        bad.extend(unread);
-                    }
+                if old && costs.charge(read_agent(&old_header, text)) {
+                    continue;
+                }
+                let mut unread = Vec::new();
+                tagged_line(text, &mut costs.lines, &mut unread);
+                if old || !alone || !is_other_tag(text) {
+                    bad.extend(unread);
                 }
                 continue;
             }
@@ -354,9 +394,8 @@ pub fn read_costs(session: &str, text: &str) -> Result<CostsRead, String> {
                 agents = true;
                 let header: Vec<&str> = table.0.split('\t').collect();
                 for line in table.1 {
-                    match read_agent(&header, line) {
-                        Some(row) => costs.agents.push(row),
-                        None => bad.push((*line).to_owned()),
+                    if !costs.charge(read_agent(&header, line)) {
+                        bad.push((*line).to_owned());
                     }
                 }
             }
@@ -419,7 +458,7 @@ pub fn session_figures(session: &str, costs: Option<&SessionCosts>, old: bool) -
             figures.insert("started", started);
         }
         if let Some(costs) = costs {
-            let rows = || costs.agents.iter();
+            let rows = || costs.charged();
             let drives = |row: &&Row| cell(row, "key") == session || cell(row, "role") == "session";
             if let Some(ended) = rows().filter_map(|row| parse_utc(cell(row, "last"))).max() {
                 figures.insert("ended", crate::implement_epic::utc_seconds(ended));
