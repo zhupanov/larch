@@ -637,6 +637,8 @@ mod figures_context_tests;
 #[cfg(test)]
 mod figures_cost_tests;
 #[cfg(test)]
+mod figures_landings_tests;
+#[cfg(test)]
 mod figures_steps_tests;
 #[cfg(test)]
 mod figures_tests;

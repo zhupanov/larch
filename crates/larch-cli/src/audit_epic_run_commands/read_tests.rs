@@ -1637,7 +1637,7 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
         }
     }
 
-    fn commit(sha: &str, clock: &str, parents: &[&str]) -> BranchCommit {
+    pub fn commit(sha: &str, clock: &str, parents: &[&str]) -> BranchCommit {
         BranchCommit {
             sha: sha.to_owned(),
             time: at(clock),

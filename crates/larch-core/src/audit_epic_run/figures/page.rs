@@ -20,6 +20,9 @@ const SUMMARY: &str = "summary";
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Column {
     name: String,
+    /// Its name in `figures.tsv`, where another column of the table has its
+    /// own.
+    recorded: Option<String>,
     key: bool,
     session: Option<String>,
 }
@@ -30,6 +33,7 @@ impl Column {
     pub fn new(name: &str) -> Self {
         Self {
             name: name.to_owned(),
+            recorded: None,
             key: false,
             session: None,
         }
@@ -52,6 +56,13 @@ impl Column {
             session: Some(session.to_owned()),
             ..Self::new(name)
         }
+    }
+
+    /// The column, named `name` in `figures.tsv` alone.
+    #[must_use]
+    pub fn recorded_as(mut self, name: &str) -> Self {
+        self.recorded = Some(name.to_owned());
+        self
     }
 }
 
@@ -114,6 +125,14 @@ impl Cell {
         self
     }
 
+    /// `other` after the cell.
+    #[must_use]
+    pub fn and(mut self, other: &Self) -> Self {
+        self.value.push_str(&other.value);
+        self.shown.push_str(&other.shown);
+        self
+    }
+
     /// The text that tells its row apart, where that isn't the cell's own.
     #[must_use]
     pub fn told_by(mut self, key: String) -> Self {
@@ -140,6 +159,8 @@ pub struct TableRow {
 /// `figures.md` and `figures.tsv`, being written.
 pub struct Page<'a> {
     run: &'a Run,
+    /// The other epic's run, whose evidence ids stand after its epic and `:`.
+    beside: Option<&'a Run>,
     text: String,
     cells: String,
     heading: String,
@@ -147,9 +168,10 @@ pub struct Page<'a> {
 
 impl<'a> Page<'a> {
     #[must_use]
-    pub fn new(run: &'a Run) -> Self {
+    pub fn new(run: &'a Run, beside: Option<&'a Run>) -> Self {
         Self {
             run,
+            beside,
             text: String::new(),
             cells: CELLS_HEADER.to_owned(),
             heading: String::new(),
@@ -221,7 +243,7 @@ impl<'a> Page<'a> {
             for (column, cell) in columns.iter().zip(&row.cells) {
                 self.cell(
                     &key,
-                    &column.name,
+                    column.recorded.as_ref().unwrap_or(&column.name),
                     &cell.value,
                     column.session.as_deref(),
                     cell.evidence.as_ref().unwrap_or(&row.evidence),
@@ -237,6 +259,20 @@ impl<'a> Page<'a> {
         self.cell(SUMMARY, column, value, None, evidence);
     }
 
+    /// The session an evidence id belongs to, an id of the run beside
+    /// included.
+    fn session_of(&self, id: &str) -> Option<String> {
+        self.run
+            .evidence_session(id)
+            .map(str::to_owned)
+            .or_else(|| {
+                let other = self.beside?;
+                let epic = &other.facts.epic;
+                let id = id.strip_prefix(epic.as_str())?.strip_prefix(':')?;
+                Some(format!("{epic}:{}", other.evidence_session(id)?))
+            })
+    }
+
     fn cell(
         &mut self,
         row: &str,
@@ -245,14 +281,14 @@ impl<'a> Page<'a> {
         session: Option<&str>,
         evidence: &[String],
     ) {
-        let sessions: BTreeSet<&str> = session.map_or_else(
+        let sessions: BTreeSet<String> = session.map_or_else(
             || {
                 evidence
                     .iter()
-                    .filter_map(|id| self.run.evidence_session(id))
+                    .filter_map(|id| self.session_of(id))
                     .collect()
             },
-            |session| BTreeSet::from([session]),
+            |session| BTreeSet::from([session.to_owned()]),
         );
         let joined = |items: Vec<&str>| {
             if items.is_empty() {
@@ -266,7 +302,7 @@ impl<'a> Page<'a> {
             row,
             column,
             value,
-            &joined(sessions.into_iter().collect()),
+            &joined(sessions.iter().map(String::as_str).collect()),
             &joined(evidence.iter().map(String::as_str).collect()),
         ]
         .map(fold);

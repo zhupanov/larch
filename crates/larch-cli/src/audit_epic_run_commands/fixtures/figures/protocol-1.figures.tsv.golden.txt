@@ -340,6 +340,13 @@ By step	s1	After note	-	20251220T080000Z	timeline:20251220T080000Z
 By step	s1	After ask	-	20251220T080000Z	timeline:20251220T080000Z
 By step	s1	After answer	-	20251220T080000Z	timeline:20251220T080000Z
 By step	s1	Agreed to merged	0:05:00	20251220T080000Z	timeline:20251220T080000Z
+Merges into the default branch	acme/app	Project	acme/app	20251220T080000Z	timeline:20251220T080000Z
+Merges into the default branch	acme/app	Branch	-	20251220T080000Z	timeline:20251220T080000Z
+Merges into the default branch	acme/app	From	2025-12-20T10:20:00Z	20251220T080000Z	timeline:20251220T080000Z
+Merges into the default branch	acme/app	To	2025-12-20T10:20:00Z	20251220T080000Z	timeline:20251220T080000Z
+Merges into the default branch	acme/app	Span	0:00:00	20251220T080000Z	timeline:20251220T080000Z
+Merges into the default branch	acme/app	The run's	1	20251220T080000Z	timeline:20251220T080000Z
+Merges into the default branch	acme/app	Others'	-	20251220T080000Z	timeline:20251220T080000Z
 Pipeline waits	acme/app / 20251220T080000Z	Project	acme/app	20251220T080000Z	timeline:20251220T080000Z
 Pipeline waits	acme/app / 20251220T080000Z	Session	20251220T080000Z	20251220T080000Z	timeline:20251220T080000Z
 Pipeline waits	acme/app / 20251220T080000Z	Pipelines	1	20251220T080000Z	timeline:20251220T080000Z
