@@ -147,14 +147,11 @@ fn parts(command: &str) -> Vec<Vec<String>> {
     }
 }
 
+/// Whether `word` opens with a variable's name and an `=`.
 fn is_assignment(word: &str) -> bool {
-    word.split_once('=').is_some_and(|(name, _)| {
-        !name.is_empty()
-            && !name.starts_with(|first: char| first.is_ascii_digit())
-            && name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    })
+    word.trim_start_matches(|next: char| next.is_ascii_alphanumeric() || next == '_')
+        .starts_with('=')
+        && !word.starts_with(|first: char| first == '=' || first.is_ascii_digit())
 }
 
 /// The verb of each `larch implement-epic <verb>` that `command` runs.
