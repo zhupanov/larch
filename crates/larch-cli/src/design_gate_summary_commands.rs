@@ -1522,6 +1522,13 @@ fn invoke_render(
         "--output-file",
         &out_file.display().to_string(),
     ]);
+    // The lane is priced at the model that ran, even if the manifest is older.
+    let report = larch_core::report::json_object(&design_tmpdir.join("token-report-final.json"));
+    let main_model = larch_core::report::report_claude_model(&report, "");
+    if !main_model.is_empty() {
+        args.push(OsString::from("--main-model"));
+        args.push(OsString::from(main_model));
+    }
     for value in cost_args {
         args.push(OsString::from(value));
     }

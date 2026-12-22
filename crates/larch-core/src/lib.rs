@@ -749,8 +749,8 @@ pub use vendor_model::{
     CURSOR_DEFAULT_MODEL, CURSOR_GROK_4_6_HIGH_MODEL, CodexModelRole, DEBATE_CLAUDE_MODEL,
     DEBATE_CODEX_MODEL, DEBATE_CURSOR_MODEL, ModelArgError, ModelArgResult, ModelTool,
     canonicalize_glm_main_model, claude_model_from_transcript, claude_sub_default_model,
-    is_opus_before_5_5, is_posix_cntrl, normalize_claude_ledger_model, resolve_model_args,
-    transcript_path_from_claude_source, validate_emitted_token,
+    is_opus_before_5_5, is_posix_cntrl, names_model, normalize_claude_ledger_model,
+    resolve_model_args, transcript_path_from_claude_source, validate_emitted_token,
 };
 pub use vendor_usage::{
     ClaudeUsageTotals, UsageParseError, UsageTotals, json_usage_number, parse_claude_usage,

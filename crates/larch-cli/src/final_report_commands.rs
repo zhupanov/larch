@@ -29,8 +29,7 @@ use larch_core::{
     read_kv_from_text, redact,
     report::{
         self, RunSummaryCost, RunSummaryFields, RunSummaryIdentity, TokenCounts, TokenObservations,
-        build_report_from_ledgers, display_rates, price_counts, render_cost_kv,
-        run_log_ledger_path,
+        display_rates, price_counts, render_cost_kv,
     },
 };
 use serde_json::{Map, Value};
@@ -548,7 +547,8 @@ fn cost_fields(
     if argv.is_empty() {
         return unavailable;
     }
-    argv.splice(0..0, ["--claude-model".to_owned(), main_model.to_owned()]);
+    let model = report::report_claude_model(&data, main_model).to_owned();
+    argv.splice(0..0, ["--claude-model".to_owned(), model]);
     let Some(cost) = price_run_cost(&argv, overrides) else {
         return unavailable;
     };
@@ -642,32 +642,9 @@ fn resolve_token_report(implement_tmpdir: &Path, run_dir: &Path) -> Option<PathB
 
 /// Merge per-model Codex and spawned-Claude buckets from the committed ledger.
 fn enrich_by_model(data: &mut Map<String, Value>, run_dir: &Path) {
-    let missing: Vec<&str> = ["BUCKETS_codex_by_model", "BUCKETS_claude_sub_by_model"]
-        .into_iter()
-        .filter(|key| {
-            data.get(*key)
-                .and_then(Value::as_object)
-                .is_none_or(Map::is_empty)
-        })
-        .collect();
-    if missing.is_empty() {
-        return;
-    }
-    let Some(ledger) = run_log_ledger_path(run_dir) else {
-        return;
-    };
-    let mut observations = TokenObservations::default();
-    let Ok(recovered) = build_report_from_ledgers(&[ledger], &mut observations) else {
-        return;
-    };
-    for key in missing {
-        if let Some(split) = recovered
-            .get(key)
-            .and_then(Value::as_object)
-            .filter(|split| !split.is_empty())
-        {
-            let _replaced = data.insert(key.to_owned(), Value::Object(split.clone()));
-        }
+    for key in ["BUCKETS_codex_by_model", "BUCKETS_claude_sub_by_model"] {
+        let _recovered =
+            report::enrich_by_model(data, run_dir, key, &mut TokenObservations::default());
     }
 }
 

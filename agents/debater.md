@@ -1,6 +1,7 @@
 ---
 name: debater
 description: "Read-only persistent Claude panelist for /debate. Reads the bounded subject, turn prompt, and relevant repository evidence, then returns only the strict point ledger."
+model: claude-opus-5-6
 tools:
   - Read
   - Grep

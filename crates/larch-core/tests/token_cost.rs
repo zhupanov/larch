@@ -256,7 +256,9 @@ fn recorded_older_opus_usage_keeps_its_own_rates() {
         ("claude-opus-4-8", 46.75),
         ("claude-opus-4-8[1m]", 46.75),
         ("claude-opus-4-7", 46.75),
+        ("claude-opus-4-7[1m]", 46.75),
         ("claude-opus-5", 46.75),
+        ("claude-opus-5[1m]", 46.75),
         ("claude-opus-5-5", 37.20),
     ] {
         let cost = price_run(&opus_run(model), &BTreeMap::new(), &mut observations());

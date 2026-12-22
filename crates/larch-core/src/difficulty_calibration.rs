@@ -6,7 +6,7 @@ use crate::{
     report::{
         RunLogCorpus, RunLogCorpusEvent, RunLogCorpusWarningKind, RunLogRoundSort, RunLogSelection,
         TOKEN_VENDORS, TokenObservations, TokenRates, TokenVendor, claude_effective_cache_create,
-        display_rates, effective_vendor_total, enrich_by_model, python_round,
+        display_rates, effective_vendor_total, enrich_by_model, python_round, report_claude_model,
         round_number_from_path, safe_int, vendor_totals_from_report,
     },
     review::code_review_classification_required_fields,
@@ -620,7 +620,7 @@ fn metrics(
         );
         let rates_of =
             |model: &str| display_rates(environment, model, &mut TokenObservations::default());
-        let rates = rates_of(main_model);
+        let rates = rates_of(report_claude_model(&report, main_model));
         let mut tokens = 0_i128;
         let mut cost = 0.0;
         for vendor in TOKEN_VENDORS {

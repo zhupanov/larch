@@ -1062,7 +1062,7 @@ fn transcript_main_model(
             .get("message")
             .and_then(|message| message.get("model"))
             .and_then(Value::as_str)
-            .filter(|model| !model.is_empty())
+            .filter(|model| larch_core::names_model(model))
         {
             return Some(model.to_owned());
         }

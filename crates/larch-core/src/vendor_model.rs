@@ -364,6 +364,13 @@ pub fn claude_model_from_transcript(text: &str) -> String {
     "unknown".to_owned()
 }
 
+/// Return whether a transcript line's model names one that ran: not blank, and
+/// not Claude Code's placeholder for a failed request.
+#[must_use]
+pub fn names_model(model: &str) -> bool {
+    !model.is_empty() && model != crate::implement_epic::cost::SYNTHETIC
+}
+
 fn assistant_model_from_line(raw: &str) -> Option<String> {
     if !raw.contains("\"assistant\"") {
         return None;
@@ -374,11 +381,7 @@ fn assistant_model_from_line(raw: &str) -> Option<String> {
         return None;
     }
     let model = object.get("message")?.get("model")?.as_str()?;
-    if model.is_empty() {
-        None
-    } else {
-        Some(model.to_owned())
-    }
+    names_model(model).then(|| model.to_owned())
 }
 
 /// Read `TRANSCRIPT_PATH` from a cached Claude source snapshot body.
@@ -558,6 +561,8 @@ mod tests {
     fn every_opus_launch_default_is_opus_5_6() {
         assert_eq!(CLAUDE_OPUS_MODEL, "claude-opus-5-6");
         assert_eq!(DEBATE_CLAUDE_MODEL, CLAUDE_OPUS_MODEL);
+        let debater = include_str!("../../../agents/debater.md");
+        assert!(debater.contains(&format!("\nmodel: {DEBATE_CLAUDE_MODEL}\n")));
         assert_eq!(crate::implement::CLAUDE_CI_FIX_MODEL, CLAUDE_OPUS_MODEL);
     }
 
@@ -601,6 +606,11 @@ mod tests {
             "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-opus-4\"}}\n",
         );
         assert_eq!(claude_model_from_transcript(body), "claude-opus-4");
+        let failed_first = format!(
+            "{}{body}",
+            "{\"type\":\"assistant\",\"message\":{\"model\":\"<synthetic>\"}}\n"
+        );
+        assert_eq!(claude_model_from_transcript(&failed_first), "claude-opus-4");
         assert_eq!(claude_model_from_transcript(""), "unknown");
     }
 }

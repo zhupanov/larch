@@ -95,17 +95,17 @@ pub use token_report::{
     RenderedReport, ReportSection, SectionPriority, assemble_issue_body, cache_ndjson, daily_costs,
     render_report, title_for_skill,
 };
-pub(crate) use token_scan::enrich_by_model;
 pub use token_scan::{
     CODEX_IMPLEMENT_RAW_LABEL, CURSOR_IMPLEMENT_RAW_LABEL, IMPLEMENT_STEP2_LABEL,
     IMPLEMENT_STEP2_PREFIX, TOKEN_VENDORS, TokenCorpusScan, TokenObservation, TokenObservationKind,
     TokenObservations, TokenPhaseRow, TokenReportError, TokenReportInputs, TokenRunRecord,
     TokenScanEvent, TokenScanWarning, TokenScanWarningKind, TokenStepMark, TokenUsageRow,
     TokenVendor, VendorTotals, build_report_from_ledgers, claude_effective_cache_create,
-    claude_usage_rows, effective_vendor_total, full_report, full_report_with_observations,
-    ledger_step_marks, ledger_vendor_rows, parse_epoch, read_ledger, read_report_inputs,
-    render_token_report_buckets, render_token_report_json, render_token_report_markdown,
-    render_token_report_summary_line, render_token_report_terse, report_has_numeric_tokens,
-    resolve_run_report, run_log_ledger_path, run_record, safe_int, summary_report,
-    token_phase_rows, token_report_basename, transcript_sources, vendor_totals_from_report,
+    claude_usage_rows, effective_vendor_total, enrich_by_model, full_report,
+    full_report_with_observations, ledger_step_marks, ledger_vendor_rows, parse_epoch, read_ledger,
+    read_report_inputs, render_token_report_buckets, render_token_report_json,
+    render_token_report_markdown, render_token_report_summary_line, render_token_report_terse,
+    report_claude_model, report_has_numeric_tokens, resolve_run_report, run_log_ledger_path,
+    run_record, safe_int, summary_report, token_phase_rows, token_report_basename,
+    transcript_sources, vendor_totals_from_report,
 };
