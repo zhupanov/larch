@@ -897,6 +897,16 @@ pub struct BranchCommit {
     pub message: String,
 }
 
+/// A commit with the paths it changed against its first parent.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CommitRead {
+    pub commit: BranchCommit,
+    /// A renamed file's old path too.
+    pub files: Vec<String>,
+    /// Whether `files` is every path: a forge lists only so many.
+    pub whole: bool,
+}
+
 /// Whether an issue is open, and when and as what it was closed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IssueClosure {
@@ -1380,7 +1390,8 @@ pub trait RunForge: Send + Sync {
     /// the branch's head through at most `page_limit` pages of 100 commits
     /// ([`FirstParents`](super::first_parents::FirstParents)); a walk that
     /// needs more fails as [`FailureKind::Rejected`]. GitLab filters itself,
-    /// and `page_limit` doesn't apply.
+    /// and `page_limit` doesn't apply. `branch` may be a commit's SHA instead,
+    /// whose own first-parent history is then read.
     fn first_parent_commits<'a>(
         &'a self,
         project: &'a str,
@@ -1389,6 +1400,9 @@ pub trait RunForge: Send + Sync {
         until: i64,
         page_limit: usize,
     ) -> RunFuture<'a, Vec<BranchCommit>>;
+    /// The commit a SHA or a branch names, with the paths it changed. One the
+    /// project doesn't have is an error.
+    fn read_commit<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, CommitRead>;
 }
 
 /// Implement [`RunForge`] by boxing a forge adapter's inherent async methods
@@ -1657,6 +1671,10 @@ macro_rules! impl_run_forge {
 
             fn first_parent_commits<'a>(&'a self, project: &'a str, branch: &'a str, since: i64, until: i64, page_limit: usize) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::BranchCommit>> {
                 Box::pin(self.first_parent_commits(project, branch, since, until, page_limit))
+            }
+
+            fn read_commit<'a>(&'a self, project: &'a str, sha: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::CommitRead> {
+                Box::pin(self.read_commit(project, sha))
             }
         }
     };

@@ -1664,12 +1664,7 @@ async fn refused_add(
 ) -> Result<Option<String>, String> {
     let epic = run.epic();
     if let Some(why) = NotChild::of(error.kind) {
-        let child = if why == NotChild::ChildLimit {
-            finding::a_child(forge, &epic, issue).await
-        } else {
-            Ok(false)
-        };
-        match child {
+        match finding::a_child(forge, &epic, issue).await {
             Ok(true) => return Ok(None),
             Ok(false) => {
                 let unmarked = unadopt(forge, run, &epic, issue, why).await?;

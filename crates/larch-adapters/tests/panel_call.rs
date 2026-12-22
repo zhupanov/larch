@@ -610,7 +610,6 @@ fn a_codex_call_with_no_effort_passes_no_effort_flag() {
     );
     assert_eq!(result.outcome, Outcome::Answered, "{result:?}");
     let workdir = dir.display().to_string();
-    let trust = format!("projects.\"{workdir}\".trust_level=\"trusted\"");
     let last = dir.join("out/last-message.txt").display().to_string();
     assert_eq!(
         lines(&dir.join("argv")),
@@ -622,8 +621,6 @@ fn a_codex_call_with_no_effort_passes_no_effort_flag() {
             &workdir,
             "-m",
             "gpt-5.5",
-            "-c",
-            &trust,
             "--output-last-message",
             &last,
             "--json",

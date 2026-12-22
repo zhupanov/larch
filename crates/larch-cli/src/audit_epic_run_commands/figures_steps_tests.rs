@@ -5,7 +5,9 @@
 mod audit_epic_run_figures_steps_tests {
     use super::super::{
         across_tests::audit_epic_run_across_tests::{costs, session, timeline, world_on},
-        figures_cost_tests::audit_epic_run_figures_cost_tests::{replace, rows, section, values},
+        figures_cost_tests::audit_epic_run_figures_cost_tests::{
+            craft, replace, rows, section, values,
+        },
         figures_tests::audit_epic_run_figures_tests::{
             LATE_ALONE, PROTOCOL_1, TWO_SESSIONS, args, cells, of_sessions, on_each_forge, printed,
         },
@@ -258,6 +260,20 @@ mod audit_epic_run_figures_steps_tests {
                 ),
                 ["4.50", "22.5%", "4.00", "0.50"]
             );
+        }
+    }
+
+    #[test]
+    fn dollars_no_row_recorded_are_unknown() {
+        for world in worlds(None) {
+            craft(
+                &world,
+                &[&[("session", K1), ("item", "s1"), ("role", "own")]],
+            );
+            let shown = printed(&args(&world));
+            assert_eq!(step(&world, "s1", ["Dollars", "Agents"]), ["-", "own 1"]);
+            let line = "Charged to no step: -, - of all (the drivers -, the other agents -).";
+            assert!(shown.lines().any(|other| other == line), "{shown}");
         }
     }
 

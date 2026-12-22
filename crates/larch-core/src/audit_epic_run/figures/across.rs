@@ -24,6 +24,8 @@ pub const STALL_SESSIONS: usize = 3;
 /// The kind of the drivers' cost rows, and of a row with no item.
 const RUN_KIND: &str = "run";
 const UNKNOWN_KIND: &str = "unknown step";
+/// The cells a cost row keeps when another of its cells was malformed.
+const NAMES: [&str; 4] = ["session", "agent", "item", "role"];
 /// The evidence id of the epic's state block.
 const STATE_ID: &str = "state";
 
@@ -424,18 +426,22 @@ impl<'a> Across<'a> {
 
     fn costs(&self, page: &mut Page<'_>) {
         page.heading(3, "Cost by step kind");
-        // The loop driver's row is always written, so a session with no row at
-        // all has lost its agents table.
-        let is_read = |session: &str| {
-            self.run
-                .rows(AGENTS_FILE)
-                .iter()
-                .any(|row| cell(row, "session") == session)
-        };
-        if !self.sessions.iter().any(|session| is_read(session.key)) {
+        let by_kind = self.by_kind();
+        if by_kind.is_empty() {
             page.text(sentences::NO_COSTS);
             return;
         }
+        // The loop driver's row is always written, so a session with no whole
+        // row has lost its agents table. A whole row records at least its
+        // description.
+        let is_read = |session: &str| {
+            self.run.rows(AGENTS_FILE).iter().any(|row| {
+                cell(row, "session") == session
+                    && row
+                        .iter()
+                        .any(|(name, cell)| !NAMES.contains(&name.as_str()) && cell != UNKNOWN)
+            })
+        };
         let evidence = |kind: &str, sessions: &[&str]| {
             let state = (kind != RUN_KIND).then(|| STATE_ID.to_owned());
             let costs = sessions.iter().map(|session| block_id("costs", session));
@@ -449,8 +455,7 @@ impl<'a> Across<'a> {
             )
             .chain([Column::new("Total")])
             .collect();
-        let rows: Vec<TableRow> = self
-            .by_kind()
+        let rows: Vec<TableRow> = by_kind
             .into_iter()
             .map(|(kind, charged)| {
                 let mut cells = vec![Cell::text(kind)];

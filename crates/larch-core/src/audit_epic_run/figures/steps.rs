@@ -397,10 +397,11 @@ impl<'a> Steps<'a> {
         let only = |keep: &dyn Fn(&Row) -> bool| -> Vec<&Row> {
             self.costs.iter().copied().filter(|row| keep(row)).collect()
         };
-        // No row of the kind is no dollars, once a session's rows were read.
+        // No row of the kind is no dollars, once any row's dollars were read.
+        let all = spent(&self.costs);
         let dollars = |rows: &[&Row]| {
-            if rows.is_empty() && !self.costs.is_empty() {
-                Some(0.0)
+            if rows.is_empty() {
+                all.map(|_| 0.0)
             } else {
                 spent(rows)
             }
@@ -408,7 +409,6 @@ impl<'a> Steps<'a> {
         let charged = only(&|row| item(row).is_none());
         let drivers = only(&is_driver);
         let others = only(&|row| item(row).is_none() && !is_driver(row));
-        let all = spent(&self.costs);
         let sum = dollars(&charged);
         let share = sum
             .zip(all)

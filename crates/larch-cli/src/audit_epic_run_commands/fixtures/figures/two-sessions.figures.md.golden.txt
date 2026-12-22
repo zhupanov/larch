@@ -118,6 +118,65 @@ None.
 
 The loop driver's spend: - over 0 sessions.
 
+## Context
+
+How large the agents' contexts grew, a row a role over the sessions covered. *Over 200k*: requests sent with more than 200,000 tokens of context, and their share. A peak is the largest context an agent sent. *Past 150,000*: the agents whose peak passed the fixer limit, past which an owner calls in a fixer; - for the drivers, which it does not bind. A CLI call has no context of its own, so *Over 200k*, the peaks and *Past 150,000* are - for its role. *Written again*: requests that wrote their context to the cache again after it lapsed. A protocol-1 record has no tokens for them, so those are -, and a sum leaves them out. *Their cost, estimated*: those tokens at the write price of the first model the agent names, in the agent's own mix of 5-minute and 1-hour writes, or at the 1-hour price when it wrote nothing at 5 minutes (as a driver does), with no size factor; - for a role with an agent whose model has no price row. *Waits, priced*, for the owners alone: what waiting awake would have cost, to set beside *Their cost, estimated*, what waking from a lapsed cache cost. It is the seconds after the timeline's wait lines (each to its step's next line past the context readings after it, a wait with only readings after it not counted), divided by 150, times the owners' mean peak, times the mean cache-read price of their first models, over a million; then the time in parentheses. The 150 seconds is the audit's model of an owner waiting in the foreground: one request each 150 seconds, re-reading its context from the cache. It is - with no wait timed, for any other role, and when an owner's model has no price row. A loop driver row of a protocol-1 record that a later one of the same transcript holds is left out, as in the cost tables.
+
+| Role | Agents | Requests | Over 200k | Largest peak | Mean peak | Past 150,000 | Written again | Tokens written again | Their cost, estimated | Waits, priced | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| own | 3 | 160 | 10 (6.2%) | 232000 | 150667 | 1 | 3 | 90000 | 0.72 | 0.14 (0:12:00) | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `timeline:20260106T080000Z-00a1` |
+| session | 2 | 70 | 5 (7.1%) | 221000 | 180500 | - | 1 | 30000 | 0.24 | - | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2` |
+
+### Written again, by session
+
+| Session | Role | Agents that wrote again | Written again | Tokens written again | Their cost, estimated | Evidence |
+|---|---|---|---|---|---|---|
+| `20260106T080000Z-00a1` | own | 1 | 2 | 60000 | 0.48 | `costs:20260106T080000Z-00a1` |
+| `20260106T080000Z-00a1` | session | 1 | 1 | 30000 | 0.24 | `costs:20260106T080000Z-00a1` |
+| `20260107T080000Z-00b2` | own | 1 | 1 | 30000 | 0.24 | `costs:20260107T080000Z-00b2` |
+
+### Agents past the fixer limit (150,000)
+
+| Session | Agent | Role | Item | Peak | Dollars | Started as | Evidence |
+|---|---|---|---|---|---|---|---|
+| `20260106T080000Z-00a1` | `b2` | own | s1 | 232000 | 12.34 | s1 own | `costs:20260106T080000Z-00a1` |
+
+### Agents started more than once
+
+An agent given more than one prompt was resumed, which /implement-epic forbids. The drivers apart: their prompts are the operator's, or a session agent's the loop driver's, an operator's message forwarded among them.
+
+None.
+
+### Notice turns
+
+The notices each role was sent that an agent it started is waiting on its own background work, each a turn on a message that carries no decision. Other messages that carry no decision look like those that do in a transcript, and are not counted. An agent recorded before the notices column is not counted either: a session with none counted has no row, which is no evidence that it had no notices.
+
+| Session | Role | Agents counted | Notices | Of their requests | Notices an agent | Evidence |
+|---|---|---|---|---|---|---|
+| `20260106T080000Z-00a1` | session | 1 | 2 | 5.0% | 2.00 | `costs:20260106T080000Z-00a1` |
+| `20260106T080000Z-00a1` | own | 2 | 0 | 0.0% | 0.00 | `costs:20260106T080000Z-00a1` |
+| `20260107T080000Z-00b2` | own | 1 | 0 | 0.0% | 0.00 | `costs:20260107T080000Z-00b2` |
+| `20260107T080000Z-00b2` | session | 1 | 0 | 0.0% | 0.00 | `costs:20260107T080000Z-00b2` |
+| all | session | 2 | 2 | 2.9% | 1.00 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2` |
+| all | own | 3 | 0 | 0.0% | 0.00 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2` |
+
+### Requests by context
+
+Each role's requests by the context they were sent with, the limits /implement-epic's defaults: 150,000 tokens, past which an owner calls in a fixer, and 250,000, past which an owner hands back. The bands are cut there whatever limits a run set, since no record holds a run's own. *Past the limit*: the share of requests at 250,000 or more. A CLI call has no context and no bands, and a protocol-1 record has none for any agent: neither is counted.
+
+| Role | Agents counted | Requests | Under 150k | 150k to 200k | 200k to 250k | 250k or more | Past the limit | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| session | 2 | 70 | 65 | 0 | 5 | 0 | 0.0% | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2` |
+| own | 3 | 160 | 150 | 0 | 10 | 0 | 0.0% | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2` |
+
+### Contexts written again, by the operation before
+
+Each context an owner wrote again, by the operation it waited on: the phase of the owner's own last timeline line by then, or *review* when its next own line is a review line, since an owner's context lapses while the panel reviews and that line is logged as the reviewers end. *unknown* has no such line, or no time. The owner's own lines are its step's between its first and last request, without its context readings, the operator's questions and answers, a session agent's lines (a question's hold, a new owner's reason), and a fixer's start and hand-back. An owner recorded before its rewrite times, as every protocol-1 owner was, is not counted.
+
+| Operation before | Written again | Tokens | Owners | Evidence |
+|---|---|---|---|---|
+| merged | 3 | 90000 | 2 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `timeline:20260106T080000Z-00a1`, `timeline:20260107T080000Z-00b2` |
+
 ## Steps
 
 One row a step, in the state's order. *Dollars* and *Agents* are those of the cost rows charged to the step in the sessions covered, a reviewer's CLI call among them, a line each attempt; - with none. *Risk* is the level its timeline's last risk line names, - with none. *Rounds* to *Red after agreed* are the state's: its review rounds; the findings that block and those that don't; those that *Reached the cap* of rounds; those the owner *Decided alone*; and the times CI went red after agreement. They are - for a step not reviewed. A step is reviewed when the state has a review or a round of it, or has it in review, and some session of the epic charged a review agent or a reviewer's CLI review call to it.

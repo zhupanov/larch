@@ -20,7 +20,7 @@ use larch_core::{
     ProbeStep, ProbeTtl, ProcessCancellation, ProcessErrorKind, ProcessRequest, VendorProgram,
     binary_on_path, codex_auth_args, codex_env_auth_from_key, codex_probe_identity,
     detect_codex_cli_gate, external_auth_verdict, extract_model_from_argv, probe_attempt_rc,
-    resolve_model_args, trust_config_arg,
+    resolve_model_args,
 };
 use regex::Regex;
 use std::{
@@ -522,7 +522,6 @@ async fn run_one_codex_probe<R: ExternalProcessRunner>(
         return CodexProbeAttempt::from_exit(PROBE_NO_RETRY_RC);
     }
 
-    let workdir = context.working_directory.to_string_lossy();
     let mut arguments = vec![
         OsString::from("exec"),
         OsString::from("--sandbox"),
@@ -531,8 +530,6 @@ async fn run_one_codex_probe<R: ExternalProcessRunner>(
         OsString::from(context.working_directory.as_os_str()),
     ];
     arguments.extend(model_args.iter().map(OsString::from));
-    arguments.push(OsString::from("-c"));
-    arguments.push(OsString::from(trust_config_arg(workdir.as_ref())));
     arguments.extend(codex_auth_args(auth).into_iter().map(OsString::from));
     arguments.push(OsString::from("--"));
     arguments.push(OsString::from(CODEX_PROBE_PROMPT));

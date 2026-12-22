@@ -54,7 +54,7 @@ pub(super) mod audit_epic_run_figures_cost_tests {
 
     /// Put `rows` in the place of the cost rows: the named cells, `0` for a
     /// count that is not named and `-` for any other.
-    fn craft(world: &World, rows: &[&[(&str, &str)]]) {
+    pub fn craft(world: &World, rows: &[&[(&str, &str)]]) {
         const COUNTS: [&str; 9] = [
             "requests", "over200k", "peak", "input", "output", "read", "write5m", "write1h",
             "rewrites",
@@ -559,8 +559,9 @@ pub(super) mod audit_epic_run_figures_cost_tests {
         let world = world(ForgeKind::GitHub, PAID_CALLS);
         craft(&world, &[]);
         let shown = printed(&args(&world));
+        let (costs, _) = shown.split_once("\n## Context\n").expect("the cost tables");
         assert_eq!(
-            shown.matches("No cost row in the sessions covered").count(),
+            costs.matches("No cost row in the sessions covered").count(),
             7
         );
     }
