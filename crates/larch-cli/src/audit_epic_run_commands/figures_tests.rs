@@ -9,10 +9,14 @@
 #[cfg(test)]
 mod audit_epic_run_figures_tests {
     use super::super::{
-        FiguresArgs, figures_usage, read_tests::audit_epic_run_read_tests::World, write_figures,
+        FiguresArgs, figures_usage, read_tests::audit_epic_run_read_tests::World, stage,
+        write_figures,
     };
     use clap::{Parser, Subcommand};
-    use larch_core::{audit_epic_run::figures::run::Run, implement_epic::forge::ForgeKind};
+    use larch_core::{
+        audit_epic_run::figures::run::{Run, cell},
+        implement_epic::forge::ForgeKind,
+    };
     use std::{collections::BTreeMap, ffi::OsString, fs};
 
     /// A fixture's input and expected files.
@@ -86,11 +90,15 @@ mod audit_epic_run_figures_tests {
     }
 
     fn printed(args: &FiguresArgs) -> String {
-        write_figures(args).expect("figures").lines.join("\n") + "\n"
+        write_figures(args, stage)
+            .expect("figures")
+            .lines
+            .join("\n")
+            + "\n"
     }
 
     fn refused(args: &FiguresArgs) -> String {
-        write_figures(args).expect_err("a refusal")
+        write_figures(args, stage).expect_err("a refusal")
     }
 
     /// Neither file is in the run directory.
@@ -273,6 +281,7 @@ mod audit_epic_run_figures_tests {
         let world = world(ForgeKind::GitHub, TWO_SESSIONS);
         for (name, text) in [
             ("bugs.tsv", "issue\tstep\nacme/app#7\ts1\nacme/app#8\ts2\n"),
+            ("followups.tsv", "issue\nacme/app#7\nacme/app#8\n"),
             ("merges.tsv", "project\tsince\nacme/app\t-\n"),
             (
                 "skill-marks.tsv",
@@ -282,11 +291,22 @@ mod audit_epic_run_figures_tests {
             fs::write(world.path().join(name), text).expect("a table");
         }
         let run = Run::load(&world.path()).expect("a run directory");
-        assert_eq!(run.rows("bugs.tsv").len(), 2);
+        for name in ["bugs.tsv", "followups.tsv"] {
+            assert_eq!(run.rows(name).len(), 2, "{name}");
+        }
         assert_eq!(run.table("run.tsv"), None);
         let cut = run.select(SECOND).expect("a session");
-        let kept = ["bugs.tsv", "merges.tsv", "skill-marks.tsv"].map(|name| cut.rows(name).len());
-        assert_eq!(kept, [1, 1, 1]);
+        // The second session's step found the second issue alone.
+        for name in ["bugs.tsv", "followups.tsv"] {
+            let issues: Vec<&str> = cut
+                .rows(name)
+                .iter()
+                .map(|row| cell(row, "issue"))
+                .collect();
+            assert_eq!(issues, ["acme/app#8"], "{name}");
+        }
+        let kept = ["merges.tsv", "skill-marks.tsv"].map(|name| cut.rows(name).len());
+        assert_eq!(kept, [1, 1]);
     }
 
     #[test]
@@ -337,6 +357,25 @@ mod audit_epic_run_figures_tests {
         fs::create_dir(world.path().join("figures.tsv.tmp")).expect("directory");
         printed(&of_sessions(&world, SECOND));
         assert_ne!(pair(), earlier);
+    }
+
+    #[test]
+    fn a_failed_second_staging_leaves_the_earlier_pair() {
+        let world = world(ForgeKind::GitHub, TWO_SESSIONS);
+        printed(&args(&world));
+        let pair = || ["figures.md", "figures.tsv"].map(|name| world.file(name));
+        let earlier = pair();
+        let mut calls = 0;
+        let refusal = write_figures(&of_sessions(&world, SECOND), |dir, text| {
+            calls += 1;
+            if calls == 2 {
+                return Err("no space left".to_owned());
+            }
+            stage(dir, text)
+        });
+        assert_eq!(refusal.expect_err("a refusal"), "no space left");
+        assert_eq!(calls, 2);
+        assert_eq!(pair(), earlier);
     }
 
     #[test]

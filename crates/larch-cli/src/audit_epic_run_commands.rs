@@ -155,7 +155,7 @@ pub fn run(command: AuditEpicRunCommand) -> ExitCode {
         AuditEpicRunCommand::Read(args) => read(&args),
         AuditEpicRunCommand::Rounds(args) => rounds(&args),
         AuditEpicRunCommand::Decisions(args) => read_decisions(&args, |name| env::var(name).ok()),
-        AuditEpicRunCommand::Figures(args) => write_figures(&args),
+        AuditEpicRunCommand::Figures(args) => write_figures(&args, stage),
     })
 }
 
@@ -470,8 +470,11 @@ pub fn rounds(args: &RoundsArgs) -> Verb {
 }
 
 /// `figures`: the run directory's figures, as `figures.md` and a line a cell
-/// in `figures.tsv`.
-pub fn write_figures(args: &FiguresArgs) -> Verb {
+/// in `figures.tsv`, each staged through `stage`.
+pub fn write_figures(
+    args: &FiguresArgs,
+    mut stage: impl FnMut(&Path, &str) -> Result<NamedTempFile, String>,
+) -> Verb {
     let dir = std::path::absolute(&args.run)
         .map_err(|error| format!("{}: {error}", args.run.display()))?;
     let mut run = Run::load(&dir)?;
