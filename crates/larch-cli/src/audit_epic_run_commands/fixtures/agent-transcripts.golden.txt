@@ -1,0 +1,27 @@
+owners 2 of 2
+skill-agents 1 of 1
+== owner-contexts.tsv
+session	agent	item	description	transcript	kind	name	times	characters	reread
+20260102T030405Z-9f3a	own1	s1	s1 own	yes	agents	-	1	9	36
+20260102T030405Z-9f3a	own1	s1	s1 own	yes	text	-	1	9	0
+20260102T030405Z-9f3a	own1	s1	s1 own	yes	calls	-	6	259	417
+20260102T030405Z-9f3a	own1	s1	s1 own	yes	larch	implement-epic log	1	6	18
+20260102T030405Z-9f3a	own1	s1	s1 own	yes	script	check.sh lint	1	6	12
+20260102T030405Z-9f3a	own1	s1	s1 own	yes	command	git	1	4	4
+20260102T030405Z-9f3a	own1	s1	s1 own	yes	file	findings-<n>.md	2	14	10
+20260102T030405Z-9f3a	own1	s1	s1 own	yes	tool	Grep	1	7	7
+20260102T030405Z-9f3a	own2	s2	s2 own	yes	text	-	3	15	15
+20260102T030405Z-9f3a	own2	s2	s2 own	yes	calls	-	3	99	410
+== owner-gaps.tsv
+session	agent	item	description	time	gap	written	kind	name
+20260102T030405Z-9f3a	own2	s2	s2 own	2026-01-02T03:20:00Z	300.0008	-	script	ci.sh wait
+20260102T030405Z-9f3a	own2	s2	s2 own	2026-01-02T03:20:01Z	0.9992	25000	file	b<n>.log
+== skill-handoffs.tsv
+session	agent	item	description	transcript	finished	outstanding
+20260102T030405Z-9f3a	skill1	s3	s3 skill	yes	no	acme/widgets#12,CI on #13
+== notices.tsv
+session	agent	item	time	child	child_description	operation
+20260102T030405Z-9f3a	skill1	s3	2026-01-02T03:30:00Z	kid1	s3 lane 1	larch bgjob wait
+20260102T030405Z-9f3a	skill1	s3	2026-01-02T03:31:00Z	kid2	s3 lane 2	script test.sh all
+20260102T030405Z-9f3a	skill1	s3	2026-01-02T03:32:00Z	-	s3 lane 3	unknown
+20260102T030405Z-9f3a	skill1	s3	2026-01-02T03:33:00Z	gone	s3 lane 4	unknown

@@ -12,8 +12,8 @@
 //! * [`evidence`]: the ids a figure or a proposal cites.
 //! * [`forge_part`]: what became of what the run filed and merged.
 //! * [`rounds`]: the round files of one step.
-//! * [`transcripts`]: the drivers' transcripts on this machine, and [`shell`]
-//!   the larch verbs they ran.
+//! * [`transcripts`]: the drivers', owners' and skill-step agents' transcripts
+//!   on this machine, and [`shell`] what the commands in them ran.
 //!
 //! Comment text is untrusted data: it is parsed against fixed grammars and
 //! rendered as one-line cells, never interpreted.
@@ -45,7 +45,10 @@ use std::{
     fmt::Write as _,
     path::Path,
 };
-use transcripts::{DriverTables, Found};
+use transcripts::{
+    DriverTables, Found,
+    agents::{self, AgentTables, Counted},
+};
 
 /// The directory that holds each session's joined text. `read` claims a run
 /// directory by making it, so a second `read` is refused.
@@ -132,8 +135,10 @@ pub struct Session {
     pub skill_steps: Option<[Vec<Vec<String>>; 2]>,
     /// `None` without a readable anomalies comment.
     pub anomalies: Option<Vec<Anomaly>>,
-    /// What its drivers' transcripts say, once [`Records::read_drivers`] ran.
+    /// What its drivers' transcripts say, once [`Records::read_transcripts`] ran.
     pub transcripts: DriverTables,
+    /// The same of its owners and skill-step agents.
+    pub agent_transcripts: AgentTables,
     pub faults: Vec<Fault>,
 }
 
@@ -401,9 +406,9 @@ impl Records {
         }
     }
 
-    /// Read each session's drivers' transcripts, as `find` finds them on this
-    /// machine. `limit` is the context at which a session agent drains.
-    pub fn read_drivers(&mut self, epic: &str, limit: u64, find: impl Fn(&Session) -> Found) {
+    /// Read each session's transcripts, as `find` finds them on this machine.
+    /// `limit` is the context at which a session agent drains.
+    pub fn read_transcripts(&mut self, epic: &str, limit: u64, find: impl Fn(&Session) -> Found) {
         let agents: BTreeSet<&str> = self
             .sessions
             .iter()
@@ -412,10 +417,17 @@ impl Records {
         let read: Vec<_> = self
             .sessions
             .iter()
-            .map(|session| DriverTables::read(session, &find(session), epic, &agents, limit))
+            .map(|session| {
+                let found = find(session);
+                (
+                    DriverTables::read(session, &found, epic, &agents, limit),
+                    AgentTables::read(session, &found),
+                )
+            })
             .collect();
-        for (session, (tables, faults)) in self.sessions.iter_mut().zip(read) {
+        for (session, ((tables, faults), agents)) in self.sessions.iter_mut().zip(read) {
             session.transcripts = tables;
+            session.agent_transcripts = agents;
             session.faults.extend(faults);
         }
     }
@@ -556,6 +568,7 @@ impl Records {
             .session_tables(part)
             .into_iter()
             .chain(self.transcript_tables())
+            .chain(self.agent_transcript_tables())
             .chain(part.tables())
         {
             file(name, text);
@@ -697,6 +710,36 @@ impl Records {
         ]
     }
 
+    /// The tables the owners' and skill-step agents' transcripts give.
+    fn agent_transcript_tables(&self) -> [(&'static str, String); 4] {
+        [
+            (
+                "owner-contexts.tsv",
+                self.by_session(&agents::CONTEXT_COLUMNS, |session| {
+                    session.agent_transcripts.contexts.clone()
+                }),
+            ),
+            (
+                "owner-gaps.tsv",
+                self.by_session(&agents::GAP_COLUMNS, |session| {
+                    session.agent_transcripts.gaps.clone()
+                }),
+            ),
+            (
+                "skill-handoffs.tsv",
+                self.by_session(&agents::HANDOFF_COLUMNS, |session| {
+                    session.agent_transcripts.handoffs.clone()
+                }),
+            ),
+            (
+                "notices.tsv",
+                self.by_session(&agents::NOTICE_COLUMNS, |session| {
+                    session.agent_transcripts.notices.clone()
+                }),
+            ),
+        ]
+    }
+
     fn anomalies_text(&self) -> String {
         let mut text = String::new();
         for session in &self.sessions {
@@ -714,6 +757,20 @@ impl Records {
             }
         }
         text
+    }
+
+    /// The line `<name> <read> of <all>` of the agents `of` counts.
+    fn found_agents(&self, name: &str, of: impl Fn(&AgentTables) -> Counted) -> String {
+        let counts = || {
+            self.sessions
+                .iter()
+                .map(|session| of(&session.agent_transcripts))
+        };
+        format!(
+            "{name} {} of {}",
+            counts().map(|counted| counted.read).sum::<usize>(),
+            counts().map(|counted| counted.all).sum::<usize>()
+        )
     }
 
     /// The lines between `epic` and the forge part's, in order.
@@ -815,6 +872,8 @@ impl Records {
                     .map(|session| session.transcripts.bound)
                     .sum::<usize>()
             ),
+            self.found_agents("owners", |tables| tables.owners),
+            self.found_agents("skill-agents", |tables| tables.skill_agents),
         ]
     }
 

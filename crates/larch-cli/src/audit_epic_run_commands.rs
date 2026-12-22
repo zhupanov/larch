@@ -383,7 +383,7 @@ pub fn read(args: &ReadArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
         .await;
         Ok((view, records, part, now))
     })?;
-    records.read_drivers(epic, limit, |session| transcripts::find(session, epic));
+    records.read_transcripts(epic, limit, |session| transcripts::find(session, epic));
     // The exclusive create claims the directory for this read alone.
     fs::create_dir(&sessions).map_err(|error| match error.kind() {
         io::ErrorKind::AlreadyExists => taken(),

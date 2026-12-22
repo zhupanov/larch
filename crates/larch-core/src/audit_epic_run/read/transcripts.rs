@@ -2,12 +2,15 @@
 //! two drivers, their compactions, the drain, the operator's messages by
 //! time, and the loop driver's turns and requests.
 //!
+//! [`agents`] reads those of its owners and skill-step agents (#9220).
+//!
 //! The CLI finds the files, only through the binding `/implement-epic` wrote
 //! on this machine, and hands their text over as a [`Found`]. A request
 //! counts by the reader the costs are priced with. Nothing of a message's
 //! text leaves this module: a table holds counts, times, models, ids, and
 //! fixed words.
 
+pub mod agents;
 pub mod lines;
 
 use super::{
@@ -23,7 +26,7 @@ use crate::implement_epic::{
 };
 use lines::{Driver, SOURCES, Sender, Transcript};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const CONTEXT_COLUMNS: [&str; 12] = [
     "driver",
@@ -62,6 +65,10 @@ pub struct Found {
     /// The text of each driver's transcript.
     pub loop_driver: Option<String>,
     pub session_agent: Option<String>,
+    /// The text of each owner's and skill-step agent's transcript, by id.
+    pub agents: BTreeMap<String, String>,
+    /// The same of each agent a skill-step agent was told waits.
+    pub children: BTreeMap<String, String>,
     /// Why a transcript, or the binding, was refused.
     pub faults: Vec<String>,
 }
@@ -104,12 +111,15 @@ fn agent_row<'a>(session: &'a Session, role: &str) -> Option<&'a Row> {
         .find(|row| cell(row, "role") == role)
 }
 
+/// `id`, when it is a plain name: it names a file.
+fn plain_id(id: &str) -> Option<&str> {
+    Some(id).filter(|id| is_token(id) && !id.contains('.'))
+}
+
 /// The id of the session's agent, when it is a plain name.
 #[must_use]
 pub fn session_agent(session: &Session) -> Option<&str> {
-    agent_row(session, "session")
-        .map(|row| cell(row, "agent"))
-        .filter(|id| is_token(id) && !id.contains('.'))
+    agent_row(session, "session").and_then(|row| plain_id(cell(row, "agent")))
 }
 
 /// The part of a transcript a session's figures count.
@@ -199,7 +209,9 @@ fn context_rows(
             start = until;
             let mut added = [0; SOURCES];
             for line in within {
-                line.add_to(driver, &transcript.calls, &mut added);
+                for addition in line.additions(driver, &transcript.calls) {
+                    added[addition.source as usize] += addition.characters;
+                }
             }
             let mut row = vec![
                 driver.as_str().to_owned(),

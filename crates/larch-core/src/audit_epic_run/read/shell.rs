@@ -1,11 +1,13 @@
-//! The larch verbs a Bash command runs, read as a shell reads it: quotes and
-//! escapes taken off, and parts split at `;`, `&`, `|`, newlines, `(`, `)`,
-//! backticks and `$(` outside quotes.
+//! What a Bash command runs, read as a shell reads it.
+//!
+//! Quotes and escapes are taken off, and parts split at `;`, `&`, `|`,
+//! newlines, `(`, `)`, backticks and `$(` outside quotes. A redirection's
+//! file is no word of its part.
 //!
 //! A command inside a quoted argument, a comment or a here-document is not
 //! run, so it is no part. One in a `$(…)` inside double quotes is run.
 
-use std::str::Chars;
+use std::{cmp::Reverse, collections::HashMap, str::Chars};
 
 /// The words before a command that leave it run.
 const PREFIXES: [&str; 15] = [
@@ -18,6 +20,10 @@ const PREFIXES: [&str; 15] = [
 struct Part {
     words: Vec<String>,
     word: Option<String>,
+    /// Whether the next word is a redirection's file.
+    redirected: bool,
+    /// How much of the command was left where the part began.
+    start: Option<usize>,
 }
 
 impl Part {
@@ -26,15 +32,27 @@ impl Part {
     }
 
     fn end_word(&mut self) {
-        self.words.extend(self.word.take());
+        if let Some(word) = self.word.take()
+            && !std::mem::take(&mut self.redirected)
+        {
+            self.words.push(word);
+        }
+    }
+
+    /// A `<` or `>` was read: the digits right before it are its descriptor.
+    fn redirect(&mut self) {
+        self.word
+            .take_if(|word| word.bytes().all(|byte| byte.is_ascii_digit()));
+        self.end_word();
+        self.redirected = true;
     }
 }
 
 /// A command being read.
 struct Shell<'a> {
     rest: Chars<'a>,
-    /// The words of each part read so far.
-    parts: Vec<Vec<String>>,
+    /// The words of each part read so far, and its start.
+    parts: Vec<(usize, Vec<String>)>,
     /// The here-documents the line opened: each one's delimiter, and whether
     /// its tabs are stripped.
     documents: Vec<(String, bool)>,
@@ -53,8 +71,9 @@ impl Shell<'_> {
 
     fn end_part(&mut self, part: &mut Part) {
         part.end_word();
+        let part = std::mem::take(part);
         if !part.words.is_empty() {
-            self.parts.push(std::mem::take(&mut part.words));
+            self.parts.push((part.start.unwrap_or(0), part.words));
         }
     }
 
@@ -150,9 +169,14 @@ impl Shell<'_> {
     fn read(&mut self, nested: bool) {
         let mut part = Part::default();
         let mut open = 0_usize;
-        while let Some(character) = self.rest.next() {
+        loop {
+            let left = self.rest.as_str().len();
+            let Some(character) = self.rest.next() else {
+                break;
+            };
             if let Some(quoted) = self.quoted(character, true) {
                 part.push(&quoted);
+                part.start.get_or_insert(left);
                 continue;
             }
             match character {
@@ -180,16 +204,29 @@ impl Shell<'_> {
                     open += 1;
                     self.end_part(&mut part);
                 }
+                '&' if self.next_is('>') => {
+                    part.end_word();
+                    part.redirected = true;
+                }
                 ';' | '&' | '|' | '`' => self.end_part(&mut part),
                 '<' if self.next_is('<') => {
                     part.end_word();
-                    if !self.next_is('<') {
+                    if self.next_is('<') {
+                        part.redirected = true;
+                    } else {
                         let document = self.delimiter();
                         self.documents.push(document);
                     }
                 }
-                ' ' | '\t' | '\r' | '<' | '>' => part.end_word(),
+                '<' | '>' => {
+                    part.redirect();
+                    self.next_if(|next| matches!(next, '&' | '|'));
+                }
+                ' ' | '\t' | '\r' => part.end_word(),
                 _ => part.push(character.encode_utf8(&mut [0; 4])),
+            }
+            if part.word.is_some() {
+                part.start.get_or_insert(left);
             }
         }
         self.end_part(&mut part);
@@ -218,7 +255,7 @@ fn past_documents(mut rest: &str, documents: Vec<(String, bool)>) -> &str {
     rest
 }
 
-/// The words of each part of `command`.
+/// The words of each part of `command`, in the order the parts begin.
 fn parts(command: &str) -> Vec<Vec<String>> {
     let mut shell = Shell {
         rest: command.chars(),
@@ -226,39 +263,240 @@ fn parts(command: &str) -> Vec<Vec<String>> {
         documents: Vec::new(),
     };
     shell.read(false);
-    shell.parts
+    shell.parts.sort_by_key(|(start, _)| Reverse(*start));
+    shell.parts.into_iter().map(|(_, words)| words).collect()
 }
 
-/// Whether `word` opens with a variable's name and an `=`.
+/// The variable `word` sets and its value, when it is an assignment.
+fn assignment(word: &str) -> Option<(&str, &str)> {
+    let rest = word.trim_start_matches(|next: char| next.is_ascii_alphanumeric() || next == '_');
+    let name = &word[..word.len() - rest.len()];
+    let value = rest.strip_prefix('=')?;
+    (!name.is_empty() && !name.starts_with(|first: char| first.is_ascii_digit()))
+        .then_some((name, value))
+}
+
 fn is_assignment(word: &str) -> bool {
-    word.trim_start_matches(|next: char| next.is_ascii_alphanumeric() || next == '_')
-        .starts_with('=')
-        && !word.starts_with(|first: char| first == '=' || first.is_ascii_digit())
+    assignment(word).is_some()
 }
 
-/// The verb of each `larch implement-epic <verb>` that `command` runs.
-///
-/// They are in order. `larch` is `larch` or `larch.sh` after any path, or a variable: the
-/// session's commands call it as `"$L"`, and nothing else has the family.
-#[must_use]
-pub fn epic_verbs(command: &str) -> Vec<String> {
-    parts(command)
-        .into_iter()
+/// A program a command runs: as written, or as the command set the variable it
+/// is named by, and its arguments.
+struct Program {
+    path: String,
+    arguments: Vec<String>,
+}
+
+impl Program {
+    /// The file name of its path.
+    fn name(&self) -> &str {
+        base_name(&self.path)
+    }
+
+    /// Whether it is larch: `larch` or `larch.sh` after any path, or a
+    /// variable set elsewhere with `implement-epic` after it, which nothing
+    /// else has.
+    fn is_larch(&self) -> bool {
+        matches!(self.name(), "larch" | "larch.sh")
+            || (self.path.starts_with('$')
+                && self
+                    .arguments
+                    .first()
+                    .is_some_and(|word| word == "implement-epic"))
+    }
+
+    /// Its first `count` arguments, up to one that is no subcommand.
+    fn subcommands(&self, count: usize) -> impl Iterator<Item = &str> {
+        self.arguments
+            .iter()
+            .map(String::as_str)
+            .take(count)
+            .take_while(|word| is_subcommand(word))
+    }
+}
+
+fn base_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Whether `word` is lowercase letters, digits, `-` and `_`, a letter first.
+fn is_subcommand(word: &str) -> bool {
+    word.starts_with(|first: char| first.is_ascii_lowercase())
+        && word
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte))
+}
+
+/// The variables that the parts of nothing but assignments set.
+fn variables(parts: &[Vec<String>]) -> HashMap<&str, &str> {
+    parts
+        .iter()
+        .map(|words| match words.split_first() {
+            Some((first, rest)) if first == "export" => rest,
+            _ => &words[..],
+        })
+        .filter(|words| words.iter().all(|word| is_assignment(word)))
+        .flatten()
+        .filter_map(|word| assignment(word))
+        .collect()
+}
+
+/// `word`, or the value of the variable that is all of it.
+fn resolved<'a>(word: &'a str, variables: &HashMap<&str, &'a str>) -> &'a str {
+    word.strip_prefix('$')
+        .map(|name| {
+            name.strip_prefix('{')
+                .and_then(|name| name.strip_suffix('}'))
+                .unwrap_or(name)
+        })
+        .and_then(|name| variables.get(name).copied())
+        .unwrap_or(word)
+}
+
+/// The programs `parts` run, past the words that leave a command run.
+fn programs(parts: &[Vec<String>]) -> Vec<Program> {
+    let variables = variables(parts);
+    parts
+        .iter()
         .filter_map(|words| {
             let mut words = words
-                .into_iter()
+                .iter()
                 .skip_while(|word| is_assignment(word) || PREFIXES.contains(&word.as_str()));
-            let program = words.next()?;
-            let name = program.rsplit('/').next()?;
-            let larch = matches!(name, "larch" | "larch.sh") || program.starts_with('$');
-            (larch && words.next()? == "implement-epic").then(|| words.next())?
+            Some(Program {
+                path: resolved(words.next()?, &variables).to_owned(),
+                arguments: words.cloned().collect(),
+            })
         })
         .collect()
 }
 
+/// The verb of each `larch implement-epic <verb>` that `command` runs, in
+/// order.
+#[must_use]
+pub fn epic_verbs(command: &str) -> Vec<String> {
+    programs(&parts(command))
+        .into_iter()
+        .filter(Program::is_larch)
+        .filter_map(|program| {
+            let mut words = program.arguments.into_iter();
+            (words.next()? == "implement-epic").then(|| words.next())?
+        })
+        .collect()
+}
+
+/// What `command` runs, as a kind and a name.
+///
+/// The first that applies: the first `larch` with its family and verb, the
+/// first other `<name>.sh` with its subcommand, the command's first word. A
+/// name is never a path, and a word no command's name could be is `-`.
+#[must_use]
+pub fn ran(command: &str) -> (&'static str, String) {
+    let parts = parts(command);
+    let programs = programs(&parts);
+    if let Some(larch) = programs.iter().find(|program| program.is_larch()) {
+        let words: Vec<&str> = larch.subcommands(2).collect();
+        return ("larch", words.join(" "));
+    }
+    let is_script = |program: &&Program| {
+        let name = program.name();
+        name.strip_suffix(".sh")
+            .is_some_and(|stem| !stem.is_empty())
+            && is_command_name(name)
+    };
+    if let Some(script) = programs.iter().find(is_script) {
+        let words: Vec<&str> = std::iter::once(script.name())
+            .chain(script.subcommands(1))
+            .collect();
+        return ("script", words.join(" "));
+    }
+    let variables = variables(&parts);
+    let first = parts
+        .iter()
+        .find_map(|words| words.iter().find(|word| !is_assignment(word)))
+        .map(|word| base_name(resolved(word, &variables)))
+        .filter(|name| is_command_name(name));
+    ("command", first.unwrap_or("-").to_owned())
+}
+
+/// Whether a command could be named `name`: no text of an argument is.
+fn is_command_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.+:[]{}!$@~".contains(&byte))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::epic_verbs;
+    use super::{epic_verbs, ran};
+
+    #[test]
+    fn a_command_is_named_by_what_it_runs() {
+        for (command, kind, name) in [
+            // larch, wherever the shell runs it.
+            (
+                "larch implement-epic log --run r",
+                "larch",
+                "implement-epic log",
+            ),
+            (
+                "cd /x && A=1 bash /x/scripts/larch.sh pr create --title t",
+                "larch",
+                "pr create",
+            ),
+            (
+                "L=\"/x y/larch.sh\"; \"$L\" bgjob start -- x.sh",
+                "larch",
+                "bgjob start",
+            ),
+            ("export L=/x/larch.sh\n${L} status", "larch", "status"),
+            ("\"$L\" implement-epic wait", "larch", "implement-epic wait"),
+            ("larch --help", "larch", ""),
+            ("larch report /Users/me", "larch", "report"),
+            (
+                "./run.sh; larch implement-epic log",
+                "larch",
+                "implement-epic log",
+            ),
+            (
+                "larch implement-epic log --text \"$(larch run-log list)\"",
+                "larch",
+                "implement-epic log",
+            ),
+            (">out 2>&1 larch run-log list", "larch", "run-log list"),
+            // Another script.
+            ("/x/scripts/check.sh lint --all", "script", "check.sh lint"),
+            ("exec sh ./check.sh /Users/me", "script", "check.sh"),
+            ("git status && bash check.sh Fix", "script", "check.sh"),
+            // Anything else, by its first word.
+            ("echo 'larch implement-epic log'", "command", "echo"),
+            (
+                "git commit -m \"ran\nlarch.sh pr create\"",
+                "command",
+                "git",
+            ),
+            ("git diff # larch.sh pr create", "command", "git"),
+            ("# larch.sh pr create\ngit diff", "command", "git"),
+            ("cat > f <<'EOF'\nlarch.sh pr create\nEOF", "command", "cat"),
+            ("cat x/larch.sh check.sh", "command", "cat"),
+            ("cargo test &> check.sh", "command", "cargo"),
+            ("cargo test > check.sh 2>&1", "command", "cargo"),
+            ("cat <<< check.sh", "command", "cat"),
+            (
+                "S=/Users/me; T=$(date) FOO=1 /usr/bin/git x",
+                "command",
+                "date",
+            ),
+            ("S=/Users/me\nA=1 /usr/bin/git x", "command", "git"),
+            ("echo \"$(date)\"", "command", "echo"),
+            ("bash -c 'larch implement-epic log'", "command", "bash"),
+            ("'a secret' x", "command", "-"),
+            ("S=/Users/me", "command", "-"),
+            ("", "command", "-"),
+        ] {
+            assert_eq!(ran(command), (kind, name.to_owned()), "{command}");
+        }
+    }
 
     #[test]
     fn a_command_counts_only_where_the_shell_runs_it() {
