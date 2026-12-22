@@ -10,7 +10,7 @@
 mod approvals;
 mod authorizing;
 pub mod binding;
-mod bindings;
+pub mod bindings;
 mod carrying;
 mod checkpoint;
 mod checks;
@@ -50,7 +50,7 @@ mod splitting;
 mod steps;
 pub mod version;
 mod waitlist;
-mod watching;
+pub mod watching;
 mod work;
 
 pub use ledger::suffix as id_suffix;

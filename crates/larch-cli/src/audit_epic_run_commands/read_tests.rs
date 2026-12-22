@@ -6,7 +6,7 @@
 #[cfg(test)]
 mod audit_epic_run_read_tests {
     use super::super::{ReadArgs, RoundsArgs, read, rounds};
-    use crate::implement_epic_commands::binding::set_test_forge;
+    use crate::implement_epic_commands::{binding::set_test_forge, bindings::set_test_env};
     use larch_core::{
         audit_epic_run::{Destination, RUN_FILE, RunFacts},
         implement_epic::{
@@ -40,6 +40,7 @@ mod audit_epic_run_read_tests {
     impl Drop for World {
         fn drop(&mut self) {
             set_test_forge(None);
+            set_test_env(None);
         }
     }
 
@@ -55,6 +56,9 @@ mod audit_epic_run_read_tests {
                 world.set_tier(writer, AccessTier::Write);
             }
             set_test_forge(Some(world.forge.clone() as Arc<dyn RunForge>));
+            // No binding of this machine's own is found.
+            let home = world.path().join("home").display().to_string();
+            set_test_env(Some([("HOME".to_owned(), home)].into()));
             world.fresh_run();
             world
         }

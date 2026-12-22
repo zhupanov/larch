@@ -11,10 +11,12 @@
 //! `read` turns the epic's records into the run directory's tables, once, and
 //! `rounds` copies one step's round files there (#9216).
 
+mod transcripts;
+
 use crate::implement_epic_commands::{
     Outcome, Verb,
     binding::{EpicRefusal, epic_host, resolve_epic_argument, with_forge},
-    emit, id_suffix,
+    bindings, emit, id_suffix,
     version::Identity,
     write_atomic,
 };
@@ -41,6 +43,7 @@ use larch_core::{
         is_token,
         lift::create,
         rounds::parse_comment,
+        settings::driver_context,
         table::{one_line, project_of},
     },
 };
@@ -300,6 +303,7 @@ pub fn read(args: &ReadArgs) -> Verb {
     if sessions.symlink_metadata().is_ok() {
         return Err(taken());
     }
+    let limit = driver_context(bindings::env)?;
     let epic = &facts.epic;
     let (view, body, comments) = with_recorded_forge(&facts, async |forge| {
         let view = forge
@@ -317,7 +321,8 @@ pub fn read(args: &ReadArgs) -> Verb {
         .await?;
         Ok((view, body, comments))
     })?;
-    let records = Records::read(body, &comments);
+    let mut records = Records::read(body, &comments);
+    records.read_drivers(epic, limit, |session| transcripts::find(session, epic));
     // The exclusive create claims the directory for this read alone.
     fs::create_dir(&sessions).map_err(|error| match error.kind() {
         io::ErrorKind::AlreadyExists => taken(),

@@ -81,7 +81,8 @@ pub struct Cut {
 }
 
 /// Decode a [`encode_id`] id.
-fn decode_id(text: &str) -> Option<String> {
+#[must_use]
+pub fn decode_id(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;

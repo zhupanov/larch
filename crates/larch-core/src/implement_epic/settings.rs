@@ -288,6 +288,31 @@ pub struct ContextTiers {
     pub hand_back: u64,
 }
 
+/// A setting that is a whole number of tokens above 0.
+fn tokens(
+    lookup: impl Fn(&str) -> Option<String>,
+    name: &str,
+    default: u64,
+) -> Result<u64, String> {
+    lookup(&format!("{ENV_PREFIX}{name}"))
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .map_or(Ok(default), |text| {
+            text.parse::<u64>()
+                .ok()
+                .filter(|number| *number > 0)
+                .ok_or_else(|| format!("{ENV_PREFIX}{name} must be a positive integer"))
+        })
+}
+
+/// Read `DRIVER_CONTEXT` (default 200000) alone, as [`Settings`] reads it.
+///
+/// # Errors
+/// Refuses a value that is not a whole number of tokens above 0.
+pub fn driver_context(lookup: impl Fn(&str) -> Option<String>) -> Result<u64, String> {
+    tokens(lookup, "DRIVER_CONTEXT", 200_000)
+}
+
 /// Read `FIXER_CONTEXT` (default 150000) and `HANDBACK_CONTEXT` (default
 /// 250000).
 ///
@@ -299,17 +324,7 @@ pub struct ContextTiers {
 /// Refuses a value that is not a whole number of tokens above 0, and a fixer
 /// limit not below the hand-back limit.
 pub fn context_tiers(lookup: impl Fn(&str) -> Option<String>) -> Result<ContextTiers, String> {
-    let read = |name: &str, default: u64| {
-        lookup(&format!("{ENV_PREFIX}{name}"))
-            .map(|text| text.trim().to_owned())
-            .filter(|text| !text.is_empty())
-            .map_or(Ok(default), |text| {
-                text.parse::<u64>()
-                    .ok()
-                    .filter(|number| *number > 0)
-                    .ok_or_else(|| format!("{ENV_PREFIX}{name} must be a positive integer"))
-            })
-    };
+    let read = |name: &str, default: u64| tokens(&lookup, name, default);
     let tiers = ContextTiers {
         fixer: read("FIXER_CONTEXT", 150_000)?,
         hand_back: read("HANDBACK_CONTEXT", 250_000)?,
