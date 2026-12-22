@@ -482,4 +482,16 @@ acme/app#21\ts1\t-\topened\t-\t-\tno\nacme/app#22\ts3\t-\tclosed\tdone\t2026-01-
             );
         }
     }
+
+    #[test]
+    fn a_selected_skill_steps_bug_is_listed_when_its_target_is_not_covered() {
+        // The second session's agents were charged to k1 and not to s2.
+        for world in worlds(Some(&["31 k1 s2", "32 k1 none"])) {
+            replace(&world, "agents.tsv", "\tzz\t", "\tk1\t");
+            printed(&of_sessions(&world, K2));
+            assert_eq!(quality(&world, FOUND), ["0", "2", "0", "0", "0", "0"]);
+            let listed = rows(&world, "Bugs filed during the run");
+            assert_eq!(listed.into_iter().collect::<Vec<_>>(), ["acme/app#31"]);
+        }
+    }
 }

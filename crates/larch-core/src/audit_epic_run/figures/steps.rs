@@ -549,9 +549,8 @@ impl<'a> Steps<'a> {
             .iter()
             .filter(|row| {
                 self.is_found(row, false)
-                    || [Against::Own, Against::Another]
-                        .into_iter()
-                        .any(|kind| self.is_bug(row, kind))
+                    || Against::of(row).is_bug()
+                        && (self.is_found(row, true) || self.covers(row, "against"))
             })
             .map(|row| {
                 let against = match cell(row, "against") {
