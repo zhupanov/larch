@@ -1030,8 +1030,12 @@ pub fn cursor_configuration_context() -> Result<CursorConfigContext, String> {
 pub fn record_codex_vendor_usage(totals: &larch_core::UsageTotals, label: &str, model: &str) {
     let mut arguments = vec![
         OsString::from("codex"),
-        OsString::from(format!("input={}", totals.uncached_input_tokens())),
+        OsString::from(format!("input={}", totals.ordinary_input_tokens())),
         OsString::from(format!("cache_read={}", totals.cached_input_tokens())),
+        OsString::from(format!(
+            "cache_create={}",
+            totals.cache_write_input_tokens()
+        )),
         OsString::from(format!("output={}", totals.output_tokens())),
         OsString::from(format!("total={}", totals.total_tokens())),
         OsString::from(format!("raw={label}")),

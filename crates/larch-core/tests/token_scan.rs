@@ -207,7 +207,7 @@ fn unknown_models_and_unknown_usage_fields_are_reported_not_dropped() {
         "claude_sub",
         "claude-opus-4-8"
     )));
-    assert!(kinds.contains(&(TokenObservationKind::DefaultedModel, "codex", "gpt-6-astra")));
+    assert!(kinds.contains(&(TokenObservationKind::DefaultedModel, "codex", "gpt-5.5")));
     // An unpinned vendor id keeps its exact spelling in the report.
     assert!(
         report
@@ -227,7 +227,7 @@ fn an_unpinned_model_id_is_reported_and_kept_verbatim() {
         "larch-tokens-e.jsonl",
         concat!(
             "{\"type\":\"mark\",\"step\":\"Step 0\",\"ts\":\"2026-06-25T00:00:00Z\"}\n",
-            r#"{"type":"vendor","vendor":"codex","model":"gpt-9-unreleased","input":4,"ts":"2026-06-25T00:00:10Z"}"#,
+            r#"{"type":"vendor","vendor":"codex","model":"gpt-9-unreleased","input":4,"cache_create":3,"ts":"2026-06-25T00:00:10Z"}"#,
             "\n",
         ),
     );
@@ -236,7 +236,9 @@ fn an_unpinned_model_id_is_reported_and_kept_verbatim() {
     assert_eq!(
         report.get("BUCKETS_codex_by_model"),
         Some(
-            &json!({"gpt-9-unreleased": {"cached_input": 0, "input": 4, "output": 0, "total": 4}})
+            &json!({"gpt-9-unreleased": {
+                "cache_create": 3, "cached_input": 0, "input": 4, "output": 0, "total": 7
+            }})
         )
     );
     assert!(observations.entries().iter().any(|entry| {
@@ -571,6 +573,52 @@ fn rows_with_and_without_a_cache_tier_add_up() {
 }
 
 #[test]
+fn a_codex_report_counts_its_cached_tokens() {
+    // Built from a ledger, the totals name the cached input `cache_read`.
+    let report = expected(FULL_REPORT);
+    let report = report.as_object().expect("object");
+    let totals = vendor_totals_from_report(report, TokenVendor::Codex);
+    assert_eq!(totals.cached_input, 501);
+    assert_eq!(effective_vendor_total(&totals, TokenVendor::Codex), 1521);
+}
+
+#[test]
+fn a_codex_ledger_split_is_taken_only_when_it_counts_the_same_tokens() {
+    let temp = TempDir::new().expect("temp");
+    let _ledger = ledger_in(
+        temp.path(),
+        "larch-tokens-c.jsonl",
+        concat!(
+            r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}"#,
+            "\n",
+            r#"{"type":"vendor","vendor":"codex","model":"gpt-5.4-mini","input":10,"cache_read":20,"output":3,"ts":"2026-06-25T00:00:10Z"}"#,
+        ),
+    );
+    for (cached, taken) in [(20, true), (21, false)] {
+        let mut report = json!({
+            "BUCKETS_codex": {"input": 10, "cached_input": cached, "output": 3},
+        });
+        let report = report.as_object_mut().expect("object");
+        assert_eq!(
+            enrich_by_model(
+                report,
+                temp.path(),
+                "BUCKETS_codex_by_model",
+                &mut TokenObservations::default(),
+            ),
+            taken
+        );
+        let argv = token_argv_from_report(report, "");
+        let flag = if taken {
+            "--codex-gpt-5-4-mini-input-tokens"
+        } else {
+            "--codex-gpt-5-5-input-tokens"
+        };
+        assert!(argv.contains(&flag.to_owned()), "{argv:?}");
+    }
+}
+
+#[test]
 fn a_total_with_a_ledger_split_is_priced_by_model() {
     let temp = TempDir::new().expect("temp");
     let _ledger = ledger_in(
@@ -594,7 +642,7 @@ fn a_total_with_a_ledger_split_is_priced_by_model() {
             "BUCKETS_claude_sub_by_model",
             &mut TokenObservations::default(),
         ));
-        let argv = token_argv_from_report(&report);
+        let argv = token_argv_from_report(&report, "");
         let at = argv
             .iter()
             .position(|flag| flag == "--claude-sub-opus-4-8-input-tokens")

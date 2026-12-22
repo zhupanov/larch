@@ -66,8 +66,8 @@ fn record_from_report(report: Map<String, Value>, main_model: &str) -> TokenRunR
         number: 8087,
         title: "fixture".to_owned(),
         url: String::new(),
-        started_at: "2026-07-01T00:00:00Z".to_owned(),
-        closed_at: "2026-07-01T01:00:00Z".to_owned(),
+        started_at: "2026-12-01T00:00:00Z".to_owned(),
+        closed_at: "2026-12-01T01:00:00Z".to_owned(),
         claude: vendor_totals_from_report(&report, TokenVendor::Claude),
         codex: vendor_totals_from_report(&report, TokenVendor::Codex),
         cursor: vendor_totals_from_report(&report, TokenVendor::Cursor),
@@ -312,6 +312,159 @@ fn historical_codex_sol_ledgers_remain_priced_without_unknown_model_warnings() {
     assert!(sink.entries().is_empty(), "{:?}", sink.entries());
 }
 
+/// A run started at `started_at` whose Codex lane used a million tokens of
+/// every kind on `model`, or with no model split when it is empty.
+fn codex_run(model: &str, started_at: &str) -> TokenRunRecord {
+    let bucket = json!({
+        "input": 1_000_000, "cached_input": 1_000_000, "cache_create": 1_000_000,
+        "output": 1_000_000, "total": 4_000_000,
+    });
+    let mut report = json!({"BUCKETS_codex": bucket});
+    if !model.is_empty() {
+        report["BUCKETS_codex_by_model"] = json!({model: bucket});
+    }
+    let mut record = record_from_report(report.as_object().expect("report object").clone(), "");
+    started_at.clone_into(&mut record.started_at);
+    record
+}
+
+/// `(Codex dollars, unpriced model ids)` of one [`codex_run`].
+fn codex_dollars(model: &str, started_at: &str) -> (f64, Vec<String>) {
+    let mut sink = observations();
+    let cost = price_run(&codex_run(model, started_at), &BTreeMap::new(), &mut sink);
+    let unpriced = sink
+        .entries()
+        .iter()
+        .map(|entry| entry.detail().to_owned())
+        .collect();
+    (cost.codex_cost, unpriced)
+}
+
+#[test]
+fn every_codex_model_prices_at_its_own_list_rates() {
+    // Input + cached input + 30-minute cache write + output, read 2026-12-22 from
+    // https://developers.openai.com/api/docs/pricing (standard, short context).
+    for (model, dollars) in [
+        ("gpt-6-astra", 10.00 + 1.00 + 12.50 + 50.00),
+        ("gpt-5.6-sol", 5.00 + 0.50 + 6.25 + 30.00),
+        ("gpt-5.6-terra", 2.00 + 0.20 + 2.50 + 12.00),
+        ("gpt-5.6-luna", 0.20 + 0.02 + 0.25 + 1.20),
+        // These two have no cache-write fee: a written token is ordinary input.
+        ("gpt-5.5", 5.00 + 0.50 + 5.00 + 30.00),
+        ("gpt-5.4-mini", 0.75 + 0.075 + 0.75 + 4.50),
+    ] {
+        let (cost, unpriced) = codex_dollars(model, "2026-12-01T00:00:00Z");
+        assert!(
+            (cost - python_round(dollars, 2)).abs() < f64::EPSILON,
+            "{model}: {cost}"
+        );
+        assert!(unpriced.is_empty(), "{model}: {unpriced:?}");
+    }
+}
+
+#[test]
+fn a_codex_cache_write_is_priced_once_at_the_write_rate() {
+    // 1,000,000 input tokens: 600,000 cached, 300,000 written, 100,000 ordinary.
+    let stream = r#"{"type":"turn.completed","usage":{"input_tokens":1000000,"cached_input_tokens":600000,"cache_write_input_tokens":300000,"output_tokens":10000}}"#;
+    let usage = larch_core::parse_codex_usage(stream).expect("usage");
+    let bucket = json!({
+        "input": usage.ordinary_input_tokens(),
+        "cached_input": usage.cached_input_tokens(),
+        "cache_create": usage.cache_write_input_tokens(),
+        "output": usage.output_tokens(),
+    });
+    let report = json!({
+        "BUCKETS_codex": bucket,
+        "BUCKETS_codex_by_model": {"gpt-6-astra": bucket},
+    });
+    let report = report.as_object().expect("report object").clone();
+    let record = record_from_report(report.clone(), "");
+    let cost = price_run(&record, &BTreeMap::new(), &mut observations());
+    // 0.1 * $10 + 0.6 * $1 + 0.3 * $12.50 + 0.01 * $50
+    assert!((cost.codex_cost - 5.85).abs() < f64::EPSILON, "{cost:?}");
+    assert_eq!(
+        aggregate_vendor_tokens(&record, TokenVendor::Codex),
+        1_010_000
+    );
+    // The final report prices the same run from the flags.
+    let argv = larch_core::report::token_argv_from_report(&report, "");
+    let (counts, _model) = TokenCounts::from_cost_argv(&argv).expect("counts");
+    let rates = display_rates(&BTreeMap::new(), "", &mut observations());
+    let values = price_counts(&counts, &rates);
+    assert!((values.codex_cost - 5.85).abs() < f64::EPSILON);
+    assert_eq!(values.codex_tokens, 1_010_000);
+}
+
+#[test]
+fn a_run_before_the_price_cut_keeps_the_price_it_paid() {
+    for (model, before, after) in [
+        ("gpt-5.6-luna", 8.35, 1.67),
+        ("gpt-5.6-terra", 20.88, 16.70),
+    ] {
+        for (started_at, dollars) in [
+            ("2026-07-10T00:00:00Z", before),
+            ("2026-07-29T23:59:59Z", before),
+            ("2026-07-30T00:00:00Z", after),
+            ("2026-12-01T00:00:00Z", after),
+            ("", after),
+        ] {
+            let (cost, unpriced) = codex_dollars(model, started_at);
+            assert!(
+                (cost - dollars).abs() < f64::EPSILON,
+                "{model} {started_at}: {cost}"
+            );
+            assert_eq!(unpriced, Vec::<String>::new());
+            // The run's own summary prices it from the flags.
+            let report = codex_run(model, started_at).raw_report;
+            let argv = larch_core::report::token_argv_from_report(&report, started_at);
+            let (counts, _model) = TokenCounts::from_cost_argv(&argv).expect("counts");
+            let rates = display_rates(&BTreeMap::new(), "", &mut observations());
+            let values = price_counts(&counts, &rates);
+            assert!(
+                (values.codex_cost - dollars).abs() < f64::EPSILON,
+                "{model} {started_at}: {argv:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn past_codex_usage_never_takes_the_default_models_price() {
+    let gpt_5_5 = 40.50;
+    let astra = 73.50;
+    for (model, dollars, unpriced) in [
+        ("", gpt_5_5, vec![]),
+        ("gpt-5.4", gpt_5_5, vec!["gpt-5.4".to_owned()]),
+        ("gpt-7", astra, vec!["gpt-7".to_owned()]),
+    ] {
+        assert_eq!(
+            codex_dollars(model, "2026-06-01T00:00:00Z"),
+            (dollars, unpriced),
+            "{model}"
+        );
+    }
+}
+
+#[test]
+fn a_codex_input_override_keeps_the_cache_write_ratio() {
+    let env = BTreeMap::from([
+        ("LARCH_CODEX_INPUT_RATE_PER_M".to_owned(), "20".to_owned()),
+        (
+            "LARCH_CODEX_MINI_INPUT_RATE_PER_M".to_owned(),
+            "4".to_owned(),
+        ),
+    ]);
+    let written = |model: &str| {
+        let bucket = json!({"cache_create": 1_000_000});
+        let report = json!({"BUCKETS_codex": bucket, "BUCKETS_codex_by_model": {model: bucket}});
+        let record = record_from_report(report.as_object().expect("object").clone(), "");
+        price_run(&record, &env, &mut observations()).codex_cost
+    };
+    assert!((written("gpt-6-astra") - 25.0).abs() < f64::EPSILON);
+    assert!((written("gpt-5.5") - 20.0).abs() < f64::EPSILON);
+    assert!((written("gpt-5.6-luna") - 5.0).abs() < f64::EPSILON);
+}
+
 #[test]
 fn legacy_cursor_grok_ledger_ids_keep_the_current_grok_rate() {
     let report = json!({
@@ -411,8 +564,9 @@ fn the_flag_grammar_accepts_exactly_the_python_flag_set() {
     let recorded: Vec<String> = serde_json::from_str(FLAGS).expect("recorded Python flags parse");
     assert_eq!(
         recorded.len(),
-        46,
-        "the 41 count flags of the Python owner and the 5 of past spawned Opus usage"
+        72,
+        "the 41 count flags of the Python owner, the 5 of past spawned Opus usage, and the 26 \
+         of Codex cache writes and per-model Codex usage"
     );
     for flag in &recorded {
         let argv = [flag.clone(), "7".to_owned()];
@@ -431,6 +585,12 @@ fn the_flag_grammar_accepts_exactly_the_python_flag_set() {
         "claude-sub-fable",
         "codex",
         "codex-mini",
+        "codex-terra",
+        "codex-terra-before-2026-07-30",
+        "codex-mini-before-2026-07-30",
+        "codex-sol",
+        "codex-gpt-5-5",
+        "codex-gpt-5-4-mini",
         "cursor",
         "cursor-grok",
     ] {
@@ -438,6 +598,7 @@ fn the_flag_grammar_accepts_exactly_the_python_flag_set() {
             "input",
             "cache-read",
             "cached-input",
+            "cache-write",
             "cache-write-5m",
             "cache-write-1h",
             "output",
