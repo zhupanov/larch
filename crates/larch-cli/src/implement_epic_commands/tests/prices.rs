@@ -455,10 +455,10 @@ mod prices_tests {
     /// Step `s1`'s usage rows: a Codex review on its subscription and an
     /// Opus check of a million tokens each kind, a quarter of its writes
     /// for an hour.
-    fn usage_rows(world: &World, codex_billing: &str) {
+    fn usage_rows(world: &World, codex_model: &str, codex_billing: &str) {
         let at = "2026-01-01T00:02:00Z";
         let usage = format!(
-            "{}\ns1\treview\t1\tcodex\t1\tgpt-6.3-astra\t6\t4\t0\t3\t0\t9\t{at}\t{at}\tok\t0\t{codex_billing}\ns1\tcheck\t2\topus\t1\tclaude-opus-5-5\t1000000\t1000000\t4000000\t1000000\t0\t9\t{at}\t{at}\tstopped\t1000000\tmetered\n",
+            "{}\ns1\treview\t1\tcodex\t1\t{codex_model}\t6\t4\t0\t3\t0\t9\t{at}\t{at}\tok\t0\t{codex_billing}\ns1\tcheck\t2\topus\t1\tclaude-opus-5-5\t1000000\t1000000\t4000000\t1000000\t0\t9\t{at}\t{at}\tstopped\t1000000\tmetered\n",
             cli::USAGE_HEADER
         );
         let dir = world.run.step_dir("s1").expect("step dir");
@@ -489,7 +489,7 @@ mod prices_tests {
         let n = names(kind);
         let world = world(kind, Some(2));
         let dir = transcripts(&world, "claude-haiku-5-5");
-        usage_rows(&world, "subscription");
+        usage_rows(&world, "gpt-6.3-astra", "subscription");
         // Step s1's own cost, 47.20, is over the default limit (#9354).
         world.run.write("tripwire", "100.00\n").expect("limit");
         for _ in 0..2 {
@@ -553,8 +553,8 @@ mod prices_tests {
             let n = names(kind);
             let world = world(kind, Some(2));
             let dir = transcripts(&world, "claude-haiku-5-5");
-            usage_rows(&world, "metered");
-            let unpriced = "unpriced model gpt-6.3-astra (metered): add its row to prices.tsv";
+            usage_rows(&world, "gpt-0.1-unpriced", "metered");
+            let unpriced = "unpriced model gpt-0.1-unpriced (metered): add its row to prices.tsv";
             let (written, code) = run_checkpoint(&world, &dir);
             assert_eq!(code, EXIT_UNPRICED, "{written:?}");
             assert!(

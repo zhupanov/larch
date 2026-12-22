@@ -16,7 +16,7 @@ use super::{
     read_file,
     reviewers::{probe, read_pins},
     version::{Identity, Release, stale_check},
-    watching::driver_transcript,
+    watching::{driver_transcript, price_table},
     write_atomic,
 };
 use larch_adapters::runtime::LarchRuntime;
@@ -311,9 +311,10 @@ pub fn loop_process(
 ///
 /// # Errors
 /// Fails on a forge or file error, a transcript not found, a closed epic, a
-/// panel that can't review, a live loop of the epic, or a version-58 loop
-/// still running; refuses `LARCH_IMPLEMENT_EPIC_PROTOCOL=1` and a `--limit`
-/// that is no number of steps.
+/// panel that can't review, a reviewer with no price, a live loop of the
+/// epic, or a version-58 loop still running; refuses
+/// `LARCH_IMPLEMENT_EPIC_PROTOCOL=1` and a `--limit` that is no number of
+/// steps.
 pub fn start_loop(
     site: &LoopPlace,
     given: Option<&Path>,
@@ -374,9 +375,9 @@ struct Two<'a> {
 }
 
 /// Protocol 2's `loop-start` once its loop is found. Its session brief,
-/// transcript and panel are checked before anything is written; the loop's
-/// lock is taken, under the epic's write lock, before a session is issued,
-/// and put back when the start fails or is stopped before its prompt.
+/// transcript, prices and panel are checked before anything is written; the
+/// loop's lock is taken, under the epic's write lock, before a session is
+/// issued, and put back when the start fails or is stopped before its prompt.
 #[expect(
     clippy::too_many_arguments,
     reason = "each input is one part of the loop's start"
@@ -393,7 +394,11 @@ fn start_two(
 ) -> Result<Vec<String>, String> {
     let template = read_template(&session_template(site.root)?, site.root)?;
     let transcript = transcript()?;
-    let panel = ledger::admit(&probe()?, two.new_loop)?;
+    let settings = Settings::from_lookup(lookup)?;
+    let prices = price_table(&settings)?;
+    let probes = probe()?;
+    let panel = ledger::admit(&probes, two.new_loop)?;
+    ledger::check_priced(&probes, &prices, settings.prices.as_deref())?;
     let processes = SystemProcesses::new();
     let own = loop_process(lookup, &processes)?;
     let locks = epic_locks(site.epic, site.scratch, lookup)?;

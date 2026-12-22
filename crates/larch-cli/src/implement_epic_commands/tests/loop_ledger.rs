@@ -17,10 +17,14 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     use larch_core::implement_epic::{
         bindings::parse_binding,
         blocks,
-        cost::{AGENTS_HEADER, SESSION_HEADER},
+        cost::{
+            AGENTS_HEADER, SESSION_HEADER,
+            prices::{Billing, HEADER},
+        },
         forge::{Comment, ForgeKind},
         ledger::{LEDGER_HEADER, parse_ledger},
         operator_answers::{ANSWERED, ANSWERED_HEADER, ASKED_HEADER, BOUND, BOUND_HEADER},
+        panel_pins::{Cli, ReviewerProbe},
         settings::{protocol_1_loop_removed, protocol_1_removed},
     };
     use std::{
@@ -107,10 +111,25 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             given: Option<&Path>,
             limit: Option<&str>,
         ) -> Result<Vec<String>, String> {
+            self.start_probed(scratch, protocol, &panel(down), None, given, limit)
+        }
+
+        /// `loop-start` with the panel probe's results `probes`, and the
+        /// prices file `prices` when one is named (#9455).
+        fn start_probed(
+            &self,
+            scratch: &Path,
+            protocol: Option<&str>,
+            probes: &[ReviewerProbe],
+            prices: Option<&str>,
+            given: Option<&Path>,
+            limit: Option<&str>,
+        ) -> Result<Vec<String>, String> {
             let pid = std::process::id().to_string();
             let lookup = |name: &str| match name {
                 "LARCH_IMPLEMENT_EPIC_PROTOCOL" => protocol.map(str::to_owned),
                 "LARCH_IMPLEMENT_EPIC_LOOP_PID" => Some(pid.clone()),
+                "LARCH_IMPLEMENT_EPIC_PRICES" => prices.map(str::to_owned),
                 _ => None,
             };
             start_loop(
@@ -126,7 +145,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 &lookup,
                 &Pace::fake(0),
                 &NoStops,
-                &|| Ok(panel(down)),
+                &|| Ok(probes.to_vec()),
             )
         }
 
@@ -729,6 +748,83 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 2,
                 "{later:?}"
             );
+        }
+    }
+
+    /// The probe's results with Codex on an API key and pinned to `model`.
+    fn metered_codex(model: &str, down: &[&str]) -> Vec<ReviewerProbe> {
+        let mut probes = panel(down);
+        for probe in &mut probes {
+            if probe.cli == Cli::Codex {
+                probe.models = vec![model.to_owned()];
+                probe.billing = Billing::Metered;
+            }
+        }
+        probes
+    }
+
+    /// #9455: every `loop-start`, a loop's first and a later one, refuses a
+    /// reviewer that can review but whose billing mode has no price, before
+    /// it writes anything; one that is out causes no refusal.
+    #[test]
+    fn a_start_refuses_a_reviewer_with_no_price() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let scratch = looped.scratch();
+            let start = |probes: &[ReviewerProbe], prices: Option<&str>| {
+                looped.start_probed(&scratch, Some("2"), probes, prices, None, None)
+            };
+            let unpriced = metered_codex("gpt-0.1-unpriced", &[]);
+            let refused = "no price for codex gpt-0.1-unpriced (metered): add each row to a copy of skills/implement-epic/prices.tsv and name the copy in LARCH_IMPLEMENT_EPIC_PRICES";
+            assert_eq!(start(&unpriced, None), Err(refused.to_owned()));
+            assert!(!scratch.exists(), "nothing written");
+
+            // The shipped pin is priced on an API key too.
+            let pin = panel(&[])[0].models[0].clone();
+            start(&metered_codex(&pin, &[]), None).expect("a priced panel");
+
+            // Billing changed between sessions: the later start refuses, and
+            // the loop is as it was.
+            let ledger = fs::read_to_string(looped.dir().join("sessions.tsv")).expect("ledger");
+            assert_eq!(start(&unpriced, None), Err(refused.to_owned()));
+            assert_eq!(
+                fs::read_to_string(looped.dir().join("sessions.tsv")).expect("ledger"),
+                ledger
+            );
+            assert!(!looped.dir().join("session-2-brief.md").exists());
+
+            // The operator's own file is the one read, and named.
+            let file = looped.root.path().join("prices.tsv");
+            let named = file.display().to_string();
+            let rows = |codex: &str| {
+                format!(
+                    "# Prices read 2026-12-22.\n{HEADER}\n{codex}composer-2.5\tsubscription\t0\t0\t0\t0\t0\t-\t-\n"
+                )
+            };
+            fs::write(&file, rows("")).expect("prices");
+            let probes = metered_codex("gpt-0.1-unpriced", &["fable"]);
+            let opus = &probes[2].models[0];
+            assert_eq!(
+                start(&probes, Some(&named)),
+                Err(format!(
+                    "no price for codex gpt-0.1-unpriced (metered), opus {opus} (metered): add each row to {named}"
+                ))
+            );
+            fs::write(
+                &file,
+                rows("gpt-0.1-unpriced\tmetered\t1\t1\t1\t1\t1\t-\t-\n"),
+            )
+            .expect("prices");
+            let claude_out = metered_codex("gpt-0.1-unpriced", &["opus", "fable"]);
+            start(&claude_out, Some(&named)).expect("priced by the operator's file");
+
+            // Codex is out: its missing price refuses nothing.
+            start(&metered_codex("gpt-0.1-unpriced", &["codex"]), None).expect("codex is out");
+
+            // A prices file that can't be read stops the start too.
+            let missing = looped.root.path().join("none.tsv").display().to_string();
+            let why = start(&panel(&[]), Some(&missing)).expect_err("no such file");
+            assert!(why.starts_with(&format!("{missing}: ")), "{why}");
         }
     }
 

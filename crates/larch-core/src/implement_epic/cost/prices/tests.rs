@@ -2,6 +2,7 @@
 mod price_table_tests {
     use super::super::super::{Pricing, Request, cents, parse_prices_read_line, prices_read_line};
     use super::super::*;
+    use crate::implement_epic::panel_pins::{Cli, PanelPins};
 
     const DATED: &str = "# Prices, read 2026-11-14.\n";
 
@@ -26,7 +27,6 @@ mod price_table_tests {
     /// The Codex and Cursor models the shipped `reviewers.tsv` pins, read by
     /// the one pins parser.
     fn reviewer_pins() -> Vec<String> {
-        use crate::implement_epic::panel_pins::{Cli, PanelPins};
         let pins = PanelPins::shipped().expect("the shipped reviewers.tsv parses");
         [Cli::Codex, Cli::Cursor]
             .into_iter()
@@ -35,7 +35,7 @@ mod price_table_tests {
     }
 
     #[test]
-    fn the_shipped_file_parses_dated_with_a_subscription_row_per_pin() {
+    fn the_shipped_file_parses_dated_with_its_rows_per_pin() {
         let shipped = PriceTable::shipped().expect("the shipped prices.tsv parses");
         assert_eq!(shipped.read_date(), "2026-12-21");
         let pins = reviewer_pins();
@@ -45,11 +45,24 @@ mod price_table_tests {
                 .lookup(&model, Billing::Subscription)
                 .unwrap_or_else(|why| panic!("reviewers.tsv pins {model}: {why}"));
             assert_eq!(rate.cost(&haiku(1_000_000)), 0, "{model}");
-            assert!(
-                shipped.lookup(&model, Billing::Metered).is_err(),
-                "no metered row is shipped for {model}"
-            );
         }
+        // Codex runs on a subscription or an API key, so its pins need both.
+        for model in PanelPins::shipped().expect("pins").models(Cli::Codex) {
+            shipped
+                .lookup(&model, Billing::Metered)
+                .unwrap_or_else(|why| panic!("reviewers.tsv pins {model}: {why}"));
+        }
+        assert_eq!(
+            shipped.lookup("gpt-6.3-astra", Billing::Metered),
+            Ok(Rate {
+                input: 8_000_000,
+                output: 40_000_000,
+                cache_read: 400_000,
+                write_5m: 10_000_000,
+                write_1h: 20_000_000,
+                long: None,
+            })
+        );
         for (model, price) in super::super::super::PRICES {
             let rate = shipped.lookup(model, Billing::Metered).expect(model);
             assert_eq!(
@@ -167,8 +180,8 @@ mod price_table_tests {
             Ok(0)
         );
         assert_eq!(
-            shipped.lookup("gpt-6.3-astra", Billing::Metered),
-            Err("model gpt-6.3-astra (metered): add its row to prices.tsv".to_owned())
+            shipped.lookup("gpt-0.1-unpriced", Billing::Metered),
+            Err("model gpt-0.1-unpriced (metered): add its row to prices.tsv".to_owned())
         );
         assert_eq!(
             shipped.lookup("claude-opus-5-5[1m]", Billing::Metered),

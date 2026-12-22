@@ -248,12 +248,13 @@ impl Drop for World {
 
 /// The panel probe's results with the CLIs in `down` unavailable.
 pub fn panel(down: &[&str]) -> Vec<larch_core::implement_epic::panel_pins::ReviewerProbe> {
-    use larch_core::implement_epic::panel_pins::{Cli, ReviewerProbe};
+    use larch_core::implement_epic::panel_pins::{Cli, PanelPins, ReviewerProbe};
+    let pins = PanelPins::shipped().expect("the shipped pins");
     Cli::ALL
         .into_iter()
         .map(|cli| ReviewerProbe {
             cli,
-            models: vec!["m".to_owned()],
+            models: pins.models(cli),
             unavailable: down
                 .contains(&cli.as_str())
                 .then(|| format!("{} is down", cli.as_str())),

@@ -132,9 +132,11 @@ fn field(object: &Value, key: &str) -> u64 {
     object.get(key).and_then(Value::as_u64).unwrap_or(0)
 }
 
-/// Sum Codex's `turn.completed` usage over a `--json` event stream: input is
-/// `input_tokens` less `cached_input_tokens`. Lines that are not JSON objects
-/// are skipped.
+/// Sum Codex's `turn.completed` usage over a `--json` event stream.
+///
+/// Codex's `input_tokens` holds the cache reads and the cache writes, and
+/// `OpenAI` bills each token at one of the three rates, so input is
+/// `input_tokens` less both. Lines that are not JSON objects are skipped.
 #[must_use]
 pub fn codex_usage(stream: &str) -> PanelUsage {
     let mut total = PanelUsage::default();
@@ -149,10 +151,13 @@ pub fn codex_usage(stream: &str) -> PanelUsage {
             continue;
         };
         let cached = field(usage, "cached_input_tokens");
+        let written = field(usage, "cache_write_input_tokens");
         total.add(PanelUsage {
-            input: field(usage, "input_tokens").saturating_sub(cached),
+            input: field(usage, "input_tokens")
+                .saturating_sub(cached)
+                .saturating_sub(written),
             cache_read: cached,
-            cache_write: field(usage, "cache_write_input_tokens"),
+            cache_write: written,
             cache_write_1h: 0,
             output: field(usage, "output_tokens"),
             reasoning: field(usage, "reasoning_output_tokens"),

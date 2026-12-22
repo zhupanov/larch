@@ -56,7 +56,7 @@ Its lines are tab-separated, `<key><TAB><value…>`, `protocol<TAB>2` first. Bin
 
 Report nothing else from it: not `loop`, `description` or `prompt`.
 
-A new loop's first `loop-start` refuses when neither Codex nor Cursor can review (`refused neither Codex nor Cursor can review: codex <why>; cursor <why>`, exit 1, nothing written). Report it as it stands, with what to install or log in to for each, and the loop does not start.
+A new loop's first `loop-start` refuses when neither Codex nor Cursor can review (`refused neither Codex nor Cursor can review: codex <why>; cursor <why>`, exit 1, nothing written). Report it as it stands, with what to install or log in to for each, and the loop does not start. Any `loop-start` refuses a reviewer it has no price for (`refused no price for <cli> <model> (<mode>): <fix>`, exit 1, nothing written). Report it as it stands: the operator runs the same command again once the price is there.
 
 ## Step 2: One session
 
