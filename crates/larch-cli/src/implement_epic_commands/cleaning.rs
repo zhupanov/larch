@@ -8,13 +8,14 @@
 //! process works in, and `checkpoint` retries what is left.
 //!
 //! While the step is open, only the build output of a clone whose agent has
-//! ended goes (#9467): `fixer-check` frees a round's fixers' once it took
-//! their hand-back in, and `checkpoint` and `record --reply` every clone's
-//! once the step's newest owner has ended. The clone itself stays.
+//! ended goes (#9467): `fixer-check` and `checkpoint` free a fixer's once its
+//! hand-back was taken in, and `checkpoint` and `record --reply` every
+//! clone's once the step's newest owner has ended. The clone itself stays.
 
 use super::{CleanArgs, Outcome, Run, Verb, binding::with_forge, fixing, replying};
 use larch_adapters::{
-    NoopProcessObserver, TokioProcessRunner, probe_working_directories, runtime::Cancellation,
+    GixRepository, NoopProcessObserver, TokioProcessRunner, probe_working_directories,
+    runtime::Cancellation,
 };
 use larch_core::implement_epic::{forge::ChangeState, is_token};
 use std::{
@@ -132,8 +133,9 @@ fn find(run: &Run, step: &str) -> Found {
 /// The files cargo writes at the top of a `target` directory it builds in.
 const CARGO_MARKS: [&str; 2] = ["CACHEDIR.TAG", ".rustc_info.json"];
 
-/// The clone's build output: its own `target` directory, when cargo marked
-/// it. A symlink is none, nor is a `target` that something else made.
+/// The clone's build output: its own `target` directory, when cargo marked it
+/// and git tracks nothing in it. A symlink is none, nor is a `target` that
+/// something else made, nor one in a clone git cannot read.
 fn build_output(clone: PathBuf) -> Option<Entry> {
     let kind = |path: &Path| fs::symlink_metadata(path).map(|meta| meta.file_type());
     let is_dir = |path: &Path| kind(path).is_ok_and(|kind| kind.is_dir());
@@ -141,13 +143,22 @@ fn build_output(clone: PathBuf) -> Option<Entry> {
     let marked = CARGO_MARKS
         .iter()
         .any(|mark| kind(&path.join(mark)).is_ok_and(|kind| kind.is_file()));
-    (is_dir(&clone) && is_dir(&path) && marked).then_some(Entry { clone, path })
+    let untracked = || {
+        GixRepository::open(&clone)
+            .and_then(|repository| repository.tracked_paths())
+            .is_ok_and(|paths| {
+                !paths.iter().any(|path| {
+                    path.as_bytes() == b"target" || path.as_bytes().starts_with(b"target/")
+                })
+            })
+    };
+    (is_dir(&clone) && is_dir(&path) && marked && untracked()).then_some(Entry { clone, path })
 }
 
-/// The build output of an open step's clones whose owner has ended, in this
-/// run and each earlier session's. Where a root's newest owner has handed
-/// nothing back, or a fixer of it may still run, that root's stays, with a
-/// line saying so unless this run lists the owner as at work.
+/// The build output of an open step's clones whose agent has ended, in this
+/// run and each earlier session's: every clone's where the newest owner has
+/// handed back and no fixer may still run, else its ended fixers'. A line
+/// says why each other one stays, unless this run lists the owner as at work.
 fn find_ended(run: &Run, step: &str) -> Found {
     let mut found = Found::default();
     let at_work = run.lists().running.iter().any(|name| name == step);
@@ -163,22 +174,24 @@ fn find_ended(run: &Run, step: &str) -> Found {
             continue;
         }
         let dir = root.join("steps").join(step);
-        let why = if !replying::handed_back(&dir, step) {
-            if at_work && root == run.dir {
-                continue;
-            }
-            "its owner may be at work"
-        } else if !replying::open_fixers(&dir, step).is_empty() {
-            "a fixer may be at work"
-        } else {
+        let handed_back = replying::handed_back(&dir, step);
+        if handed_back && replying::open_fixers(&dir, step).is_ok_and(|open| open.is_empty()) {
             found.entries.extend(builds);
             continue;
-        };
-        found.kept.extend(
-            builds
-                .iter()
-                .map(|build| format!("kept {} {why}", build.path.display())),
-        );
+        }
+        let fixers = fixing::ended_clones(&dir);
+        let (ended, working): (Vec<Entry>, Vec<Entry>) = builds
+            .into_iter()
+            .partition(|build| fixers.contains(&build.clone));
+        found.entries.extend(ended);
+        if handed_back || !at_work || root != run.dir {
+            let who = if handed_back { "a fixer" } else { "its owner" };
+            found.kept.extend(
+                working
+                    .iter()
+                    .map(|build| format!("kept {} {who} may be at work", build.path.display())),
+            );
+        }
     }
     found
 }
@@ -197,23 +210,6 @@ fn tree_bytes(path: &Path) -> u64 {
             .map(|entry| tree_bytes(&entry.path()))
             .sum()
     })
-}
-
-/// Delete a directory, cargo's marks at its top last, so [`build_output`]
-/// still knows a `target` whose deletion was cut short.
-fn remove_dir(dir: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if CARGO_MARKS.iter().any(|mark| entry.file_name() == *mark) {
-            continue;
-        }
-        if entry.file_type()?.is_dir() {
-            fs::remove_dir_all(entry.path())?;
-        } else {
-            fs::remove_file(entry.path())?;
-        }
-    }
-    fs::remove_dir_all(dir)
 }
 
 /// Delete the entries, keeping each one whose clone a running process works
@@ -239,7 +235,7 @@ fn remove(step: &str, entries: &[Entry], working: Option<&[PathBuf]>) -> Vec<Str
         }
         let bytes = tree_bytes(entry);
         let removed = if is_dir {
-            remove_dir(entry)
+            fs::remove_dir_all(entry)
         } else {
             fs::remove_file(entry)
         };
@@ -266,7 +262,7 @@ pub async fn clean_step(run: &Run, step: &str) -> Result<Vec<String>, String> {
     Ok(delete(run, step, find(run, step)).await)
 }
 
-/// Free the build output of an open step's clones once its owner has ended
+/// Free the build output of an open step's clones whose agent has ended
 /// (`checkpoint`). The last line is `freed <step> <bytes>`.
 ///
 /// # Errors
@@ -279,21 +275,18 @@ pub async fn free_ended(run: &Run, step: &str) -> Result<Vec<String>, String> {
 }
 
 /// Free the build output of this run's clones of `step` that the caller knows
-/// no agent works in: those of round `round`'s fixers (`fixer-check`), or
-/// with none given every clone (`record --reply`). No line without any.
+/// no agent works in: its ended fixers' (`fixer-check`), or every clone's
+/// (`record --reply`, `all`). No line without any.
 ///
 /// # Errors
 /// Names the runtime that could not start.
-pub fn free_known(run: &Run, step: &str, round: Option<u32>) -> Result<Vec<String>, String> {
+pub fn free_known(run: &Run, step: &str, all: bool) -> Result<Vec<String>, String> {
     let mut found = Found::default();
     match clones_under(&run.dir, step) {
         Ok(mut clones) => {
-            if let Some(round) = round {
-                let fixers = fixing::round_clones(&run.step_dir(step)?, step, round);
-                clones.retain(|clone| {
-                    let name = clone.file_name().and_then(|name| name.to_str());
-                    fixers.iter().any(|fixer| name == Some(fixer))
-                });
+            if !all {
+                let fixers = fixing::ended_clones(&run.step_dir(step)?);
+                clones.retain(|clone| fixers.contains(clone));
             }
             found.entries = clones.into_iter().filter_map(build_output).collect();
         }

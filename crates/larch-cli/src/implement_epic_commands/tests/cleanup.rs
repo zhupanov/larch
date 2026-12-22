@@ -58,10 +58,29 @@ mod cleanup_tests {
         fs::write(clone.join("target/CACHEDIR.TAG"), "").expect("mark");
     }
 
-    /// Write owner `brief` in a step directory, `age` seconds ago.
-    fn owner_brief(step_dir: &Path, brief: &str, age: u64) {
-        let path = step_dir.join(brief);
-        fs::write(&path, "brief\n").expect("brief");
+    /// `git` in `clone`.
+    fn git(clone: &Path, args: &[&str]) {
+        let done = std::process::Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
+            .args(args)
+            .current_dir(clone)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .expect("git runs");
+        assert!(done.success(), "git {args:?}");
+    }
+
+    /// [`clone_in`] with a real, empty repository in it.
+    fn repo_in(step_dir: &Path, word: &str) -> std::path::PathBuf {
+        let clone = clone_in(step_dir, word);
+        git(&clone, &["init", "-q"]);
+        clone
+    }
+
+    /// Write `name` in a step directory with `text`, `age` seconds ago.
+    fn put_aged(step_dir: &Path, name: &str, text: &str, age: u64) {
+        let path = step_dir.join(name);
+        fs::write(&path, text).expect(name);
         fs::File::options()
             .write(true)
             .open(&path)
@@ -336,13 +355,24 @@ mod cleanup_tests {
         assert_records_kept(&dir);
     }
 
+    fn kept(clone: &Path, who: &str) -> String {
+        format!(
+            "kept {} {who} may be at work",
+            clone.join("target").display()
+        )
+    }
+
+    fn removed(clone: &Path) -> String {
+        format!("removed {} 4096", clone.join("target").display())
+    }
+
     #[test]
     fn a_checkpoint_frees_an_ended_owners_build_output_alone() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let (world, _) = world(kind, StepState::Review);
             let dir = world.run.step_dir("s1").expect("dir");
-            let clone = clone_in(&dir, "s1");
-            let fix = clone_in(&dir, "fix");
+            let clone = repo_in(&dir, "s1");
+            let fix = repo_in(&dir, "fix");
             let earlier = Run {
                 dir: world.scratch().join("earlier"),
             };
@@ -351,59 +381,43 @@ mod cleanup_tests {
                 .write("epic", &world.run.read("epic"))
                 .expect("epic");
             let earlier_dir = earlier.step_dir("s1").expect("dir");
-            let old = clone_in(&earlier_dir, "s1");
-            // Owner 2 here is newer than its predecessor's hand-back, and
-            // the earlier session's owner handed nothing back.
+            let old = repo_in(&earlier_dir, "s1");
+            // The earlier session's owner handed nothing back, and owner 2
+            // here is newer than its predecessor's hand-back.
             fs::remove_file(earlier_dir.join("handback.md")).expect("handback");
-            owner_brief(&earlier_dir, "brief-own.md", 90);
-            owner_brief(&dir, "brief-own.md", 90);
-            fs::rename(dir.join("handback.md"), dir.join("earlier.md")).expect("move");
-            owner_brief(&dir, "handback.md", 60);
-            owner_brief(&dir, "brief-own-2.md", 30);
+            put_aged(&earlier_dir, "brief-own.md", "brief\n", 90);
+            put_aged(&dir, "brief-own.md", "brief\n", 90);
+            put_aged(&dir, "handback.md", "kept\n", 60);
+            put_aged(&dir, "brief-own-2.md", "brief\n", 30);
             world.run.write("running", "s1\n").expect("running");
-            let old_kept = format!(
-                "kept {} its owner may be at work",
-                old.join("target").display()
-            );
             assert_eq!(
                 checkpoint_cleaning(&world),
-                [old_kept.clone(), "freed s1 0".to_owned()]
+                [kept(&old, "its owner"), "freed s1 0".to_owned()]
             );
             // Given up, the owner may still be at work: kept, and said.
             world.run.write("running", "").expect("running");
-            let kept = checkpoint_cleaning(&world);
-            assert_eq!(kept.len(), 4, "{kept:?}");
+            let given_up = checkpoint_cleaning(&world);
+            assert_eq!(given_up.len(), 4, "{given_up:?}");
             for path in [&clone, &fix] {
-                let line = format!(
-                    "kept {} its owner may be at work",
-                    path.join("target").display()
-                );
-                assert!(kept.contains(&line), "{kept:?}");
+                assert!(given_up.contains(&kept(path, "its owner")), "{given_up:?}");
                 assert!(path.join("target/debug/larch").is_file());
             }
-            // Handed back, but a fixer of it may still run.
-            owner_brief(&dir, "handback.md", 10);
-            fs::write(
-                dir.join("log.md"),
-                "- 2026-01-02T00:00:00Z start: s1 fix 2\n",
-            )
-            .expect("log");
-            let kept = checkpoint_cleaning(&world);
-            assert!(
-                kept.contains(&format!(
-                    "kept {} a fixer may be at work",
-                    fix.join("target").display()
-                )),
-                "{kept:?}"
-            );
-            assert!(clone.join("target").is_dir() && fix.join("target").is_dir());
-            fs::write(dir.join("fixer-2.md"), "round: 2\n").expect("fixer");
+            // Handed back, but a fixer of it may still run: its log says so,
+            // or cannot be read.
+            put_aged(&dir, "handback.md", "kept\n", 10);
+            for log in [&b"- 2026-01-02T00:00:00Z start: s1 fix 2\n"[..], b"\xff\n"] {
+                fs::write(dir.join("log.md"), log).expect("log");
+                let open = checkpoint_cleaning(&world);
+                assert!(open.contains(&kept(&fix, "a fixer")), "{open:?}");
+                assert!(clone.join("target").is_dir() && fix.join("target").is_dir());
+            }
+            fs::write(dir.join("log.md"), "").expect("log");
             assert_eq!(
                 checkpoint_cleaning(&world),
                 [
-                    old_kept,
-                    format!("removed {} 4096", fix.join("target").display()),
-                    format!("removed {} 4096", clone.join("target").display()),
+                    kept(&old, "its owner"),
+                    removed(&fix),
+                    removed(&clone),
                     "freed s1 8192".to_owned(),
                 ]
             );
@@ -414,11 +428,70 @@ mod cleanup_tests {
             // An earlier session's owner that handed back ended too.
             fs::write(earlier_dir.join("handback.md"), "kept\n").expect("handback");
             assert_eq!(
-                checkpoint_cleaning(&world).last().map(String::as_str),
-                Some("freed s1 4096")
+                checkpoint_cleaning(&world),
+                [removed(&old), "freed s1 4096".to_owned()]
             );
             assert_only_build_output_gone(&old);
             assert!(checkpoint_cleaning(&world).is_empty());
+        }
+    }
+
+    /// While the owner works, a checkpoint frees an ended fixer's clone that
+    /// `fixer-check` left busy, and no other.
+    #[test]
+    fn a_checkpoint_frees_an_ended_fixers_build_output_while_its_owner_works() {
+        let (world, _) = world(ForgeKind::GitHub, StepState::Review);
+        let dir = world.run.step_dir("s1").expect("dir");
+        let own = repo_in(&dir, "s1");
+        let ended = repo_in(&dir, "fix");
+        let refused = repo_in(&dir, "fix");
+        let carried = repo_in(&dir, "fix");
+        let retried = repo_in(&dir, "fix");
+        let brief = |clone: &Path| format!("a fresh clone at {}, an empty\n", clone.display());
+        fs::remove_file(dir.join("handback.md")).expect("handback");
+        put_aged(&dir, "brief-own.md", "brief\n", 90);
+        world.run.write("running", "s1\n").expect("running");
+        // Round 1 was taken in; round 2's answers were not; round 3's brief,
+        // carried in, names an earlier session's clone of the same number;
+        // round 4 got a second fixer after a first one's hand-back.
+        put_aged(&dir, "brief-fix-1.md", &brief(&ended), 80);
+        put_aged(&dir, "brief-fix-2.md", &brief(&refused), 80);
+        put_aged(
+            &dir,
+            "brief-fix-3.md",
+            "a fresh clone at /x/earlier/steps/s1/clones/fix-3, an empty\n",
+            80,
+        );
+        assert!(carried.ends_with("steps/s1/clones/fix-3"));
+        put_aged(&dir, "brief-fix-4-2.md", &brief(&retried), 60);
+        for round in 1..=4 {
+            put_aged(&dir, &format!("fixer-{round}.md"), "round\n", 70);
+            if round != 2 {
+                put_aged(&dir, &format!("answers-{round}.md"), "kept\n", 70);
+            }
+        }
+        let mut child = std::process::Command::new("sleep") // lint-subprocess-via-runner: ok test-only stand-in for a process working in a clone
+            .arg("60")
+            .current_dir(&ended)
+            .spawn()
+            .expect("sleep");
+        let busy = checkpoint_cleaning(&world);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(
+            busy,
+            [
+                format!("busy {} process", ended.join("target").display()),
+                "freed s1 0".to_owned(),
+            ]
+        );
+        assert_eq!(
+            checkpoint_cleaning(&world),
+            [removed(&ended), "freed s1 4096".to_owned()]
+        );
+        assert_only_build_output_gone(&ended);
+        for clone in [&own, &refused, &carried, &retried] {
+            assert!(clone.join("target/debug/larch").is_file());
         }
     }
 
@@ -426,8 +499,8 @@ mod cleanup_tests {
     fn an_ended_owners_clone_a_process_works_in_keeps_its_build_output() {
         let (world, _) = world(ForgeKind::GitHub, StepState::Agreed);
         let dir = world.run.step_dir("s1").expect("dir");
-        let clone = clone_in(&dir, "s1");
-        owner_brief(&dir, "brief-own.md", 30);
+        let clone = repo_in(&dir, "s1");
+        put_aged(&dir, "brief-own.md", "brief\n", 30);
         // The process works beside `target`, not in it.
         let mut child = std::process::Command::new("sleep") // lint-subprocess-via-runner: ok test-only stand-in for a process working in a clone
             .arg("60")
@@ -446,8 +519,8 @@ mod cleanup_tests {
         );
         assert!(clone.join("target/debug/larch").is_file());
         assert_eq!(
-            checkpoint_cleaning(&world).last().map(String::as_str),
-            Some("freed s1 4096")
+            checkpoint_cleaning(&world),
+            [removed(&clone), "freed s1 4096".to_owned()]
         );
         assert_only_build_output_gone(&clone);
     }
@@ -458,29 +531,41 @@ mod cleanup_tests {
         let (world, _) = world(ForgeKind::GitHub, StepState::Agreed);
         let dir = world.run.step_dir("s1").expect("dir");
         let outside = world.scratch().join("outside");
+        fs::create_dir_all(&outside).expect("outside");
+        git(&outside, &["init", "-q"]);
         build(&outside);
-        // No `target`; a `target` of the repo's own; a `target` linked out of
-        // the clone; and a clone linked out of the run.
-        let plain = cleaning::new_clone_dir(&dir, "s1").expect("clone");
-        let own = cleaning::new_clone_dir(&dir, "s1").expect("clone");
-        fs::create_dir_all(own.join("target")).expect("target");
-        fs::write(own.join("target/list.txt"), "source").expect("source");
-        let linked = cleaning::new_clone_dir(&dir, "s1").expect("clone");
+        let empty = |step_dir: &Path| {
+            let clone = cleaning::new_clone_dir(step_dir, "s1").expect("clone");
+            git(&clone, &["init", "-q"]);
+            clone
+        };
+        // No `target`; a `target` cargo did not mark; one the repo tracks a
+        // file in, marked or not; a `target` linked out of the clone; and a
+        // clone linked out of the run.
+        empty(&dir);
+        let unmarked = empty(&dir);
+        fs::create_dir_all(unmarked.join("target")).expect("target");
+        fs::write(unmarked.join("target/app.jar"), "jar").expect("jar");
+        let tracked = empty(&dir);
+        build(&tracked);
+        fs::write(tracked.join("target/list.txt"), "source").expect("source");
+        git(&tracked, &["add", "-f", "target/list.txt"]);
+        let linked = empty(&dir);
         std::os::unix::fs::symlink(outside.join("target"), linked.join("target")).expect("link");
         std::os::unix::fs::symlink(&outside, dir.join("clones/s1-9")).expect("link");
-        owner_brief(&dir, "brief-own.md", 30);
+        put_aged(&dir, "brief-own.md", "brief\n", 30);
         fs::write(dir.join("handback.md"), "back\n").expect("handback");
         assert!(checkpoint_cleaning(&world).is_empty());
-        assert!(plain.is_dir());
-        assert!(own.join("target/list.txt").is_file());
+        assert!(unmarked.join("target/app.jar").is_file());
+        assert!(tracked.join("target/list.txt").is_file());
         assert!(fs::symlink_metadata(linked.join("target")).is_ok());
         assert!(outside.join("target/debug/larch").is_file());
         // A symlink inside build output goes; what it names stays.
-        build(&own);
-        std::os::unix::fs::symlink(&outside, own.join("target/link")).expect("link");
+        build(&unmarked);
+        std::os::unix::fs::symlink(&outside, unmarked.join("target/link")).expect("link");
         let freed = checkpoint_cleaning(&world);
         assert_eq!(freed.len(), 2, "{freed:?}");
-        assert!(!own.join("target").exists());
+        assert!(!unmarked.join("target").exists());
         assert!(outside.join("target/debug/larch").is_file());
     }
 

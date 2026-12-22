@@ -290,6 +290,12 @@ mod reply_left_tests {
         fs::create_dir_all(&target).expect("target");
         fs::write(target.join("CACHEDIR.TAG"), "mark").expect("mark");
         fs::write(target.with_file_name("main.rs"), "source").expect("source");
+        let init = std::process::Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
+            .args(["init", "-q"])
+            .current_dir(target.with_file_name(""))
+            .status()
+            .expect("git runs");
+        assert!(init.success());
         assert_eq!(
             lines(record(&world, "s4", Some(SENTENCE))),
             [

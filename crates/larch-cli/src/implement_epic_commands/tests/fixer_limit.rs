@@ -1024,7 +1024,7 @@ mod fixer_limit_tests {
     }
 
     // #9467: a hand-back taken in frees the build output of the round's
-    // fixers, both attempts', and of no other clone.
+    // fixers, both attempts', and of no fixer with none taken in.
     #[test]
     fn fixer_check_frees_the_build_output_of_the_rounds_fixers_alone() {
         let world = world(ForgeKind::GitHub, 2);
@@ -1034,6 +1034,12 @@ mod fixer_limit_tests {
             fs::create_dir_all(target(name)).expect("target");
             fs::write(clones.join(name).join("main.rs"), "source").expect("source");
             fs::write(target(name).join("CACHEDIR.TAG"), "mark").expect("mark");
+            let init = std::process::Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
+                .args(["init", "-q"])
+                .current_dir(clones.join(name))
+                .status()
+                .expect("git runs");
+            assert!(init.success());
         }
         let brief = |name: &str| format!("a fresh clone at {}.\n", clones.join(name).display());
         put(&world, "brief-fix-2.md", &brief("fix-1"));

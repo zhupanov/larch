@@ -7,7 +7,8 @@ use super::{
     AwaitFileArgs, FixerCheckArgs, Outcome, Run, Verb,
     binding::Pace,
     cleaning::{self, CLONES},
-    named_step, read_file,
+    file_names, named_step, read_file,
+    replying::modified,
     steps::settle_files,
     watching::{find_transcripts, first_context_line, fixers_ended},
 };
@@ -109,20 +110,35 @@ fn brief_name(number: u32, k: u32, first: &str) -> String {
     }
 }
 
-/// The names of the clones round `round`'s fixer briefs gave its fixers:
-/// each `fix-<k>` of the step's `clones/` a brief names.
-pub(super) fn round_clones(dir: &Path, step: &str, round: u32) -> Vec<String> {
-    let first = format!("brief-fix-{round}.md");
-    let place = format!("/steps/{step}/{CLONES}/fix-");
-    let mut names = Vec::new();
-    for k in 1..=FIXERS_A_ROUND {
-        let brief = fs::read_to_string(dir.join(brief_name(round, k, &first))).unwrap_or_default();
-        for after in brief.split(&place).skip(1) {
-            let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
-            names.push(format!("fix-{digits}"));
+/// The clones of the step directory's fixers whose hand-back was taken in:
+/// the `clones/fix-<k>` each fixer brief of a round names, for a round that
+/// has its answers and whose `fixer-<n>.md` was written after that brief. A
+/// brief carried from an earlier session names that session's clone.
+pub(super) fn ended_clones(dir: &Path) -> Vec<PathBuf> {
+    let place = format!("{}/{CLONES}/fix-", dir.display());
+    let mut clones = Vec::new();
+    for name in file_names(dir) {
+        let Some(round) = fixer::file_round(&name) else {
+            continue;
+        };
+        if !dir.join(format!("answers-{round}.md")).exists() {
+            continue;
+        }
+        let written = modified(&dir.join(&name));
+        let first = format!("brief-fix-{round}.md");
+        for k in 1..=FIXERS_A_ROUND {
+            let path = dir.join(brief_name(round, k, &first));
+            if modified(&path).is_none_or(|brief| written.is_none_or(|written| brief >= written)) {
+                continue;
+            }
+            let brief = fs::read_to_string(&path).unwrap_or_default();
+            for after in brief.split(&place).skip(1) {
+                let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+                clones.push(dir.join(CLONES).join(format!("fix-{digits}")));
+            }
         }
     }
-    names
+    clones
 }
 
 /// The round of a fixer's hand-back file `--file` names in the step
@@ -282,7 +298,8 @@ pub(super) async fn await_file_paced(
 }
 
 /// `fixer-check`: check `fixer-<n>.md` and the fixer's answers, then name
-/// them the round's answers and free the build output of the round's fixers.
+/// them the round's answers and free the build output of the step's ended
+/// fixers.
 ///
 /// # Errors
 /// Refuses a protocol-1 run and an unknown step; names a file that could not
@@ -387,7 +404,7 @@ pub fn fixer_check(args: &FixerCheckArgs) -> Verb {
         format!("answers {}", answers_path.display()),
         format!("heads {}", handback.heads_text()),
     ];
-    lines.extend(cleaning::free_known(&run, &args.step, Some(round))?);
+    lines.extend(cleaning::free_known(&run, &args.step, false)?);
     Ok(Outcome::ok(lines))
 }
 

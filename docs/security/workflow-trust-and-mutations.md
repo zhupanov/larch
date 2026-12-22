@@ -1152,12 +1152,14 @@ refuses a step that is neither recorded as merged nor has every PR merged on
 the forge, and keeps any clone a running process works in, or every clone when
 it cannot read the processes.
 
-While a step is open, `/implement-epic` deletes only the cargo-marked `target`
-directory at the top of an ended agent's clone (#9467), in the same places and
-with the same symlink and process checks. `fixer-check` does it once it accepts
-a fixer's hand-back, `record --reply` once an owner ended with no hand-back and
-no fixer may run, and `checkpoint` once a step's newest owner has handed back.
-Where it cannot tell that the agent has ended, it keeps the directory and says so.
+While a step is open, `/implement-epic` deletes only the `target` directory at
+the top of an ended agent's clone, and only when cargo marked it and git tracks
+nothing in it (#9467). It does so in the same places and with the same symlink
+and process checks. `fixer-check` and `checkpoint` do it for a fixer whose
+hand-back was accepted, `checkpoint` for a step whose newest owner has handed
+back, and `record --reply` for an owner that ended with no hand-back and left no
+fixer that may run. Where `checkpoint` cannot tell that the agent has ended, it
+keeps the directory and says so.
 
 SessionStart maintenance hooks are fail-soft and non-blocking. They must not
 turn local paths, logs, or subprocess diagnostics into advisory instructions.

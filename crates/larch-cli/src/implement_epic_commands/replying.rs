@@ -11,7 +11,7 @@
 
 use super::{
     Outcome, RecordArgs, Run, StepOnlyArgs, StopJobsArgs, Verb, bindings, cleaning, file_names,
-    read_file, steps, write_atomic,
+    read_file, read_optional_file, steps, write_atomic,
 };
 use crate::bgjob_commands::{JobStop, stop_jobs_under};
 use larch_core::implement_epic::{
@@ -94,7 +94,7 @@ fn form_line(
 }
 
 /// When a file was last written, if it exists.
-fn modified(file: &Path) -> Option<SystemTime> {
+pub(super) fn modified(file: &Path) -> Option<SystemTime> {
     fs::metadata(file).and_then(|meta| meta.modified()).ok()
 }
 
@@ -131,18 +131,21 @@ pub(super) fn handed_back(dir: &Path, step: &str) -> bool {
 }
 
 /// The rounds whose fixer the step's log says may still run.
-pub(super) fn open_fixers(dir: &Path, step: &str) -> Vec<u32> {
-    let log = fs::read_to_string(dir.join("log.md")).unwrap_or_default();
-    reply::running_fixers(&log, step, |number| {
+///
+/// # Errors
+/// Names a log that is there but cannot be read.
+pub(super) fn open_fixers(dir: &Path, step: &str) -> Result<Vec<u32>, String> {
+    let log = read_optional_file(&dir.join("log.md"))?;
+    Ok(reply::running_fixers(&log, step, |number| {
         dir.join(format!("fixer-{number}.md")).exists()
-    })
+    }))
 }
 
 /// A reply out of form: the fixers that may still run, or else the owner's
 /// jobs stopped, the deadline off, the anomaly, and a successor now.
 fn no_handback(run: &Run, step: &str, dir: &Path, owner: &str, why: &str) -> Verb {
     let mut lines = vec![format!("no-handback {step}: {why}")];
-    let fixers = open_fixers(dir, step);
+    let fixers = open_fixers(dir, step)?;
     if !fixers.is_empty() {
         lines.extend(
             fixers
@@ -164,7 +167,7 @@ fn no_handback(run: &Run, step: &str, dir: &Path, owner: &str, why: &str) -> Ver
         "record --reply stopped the owner's jobs, took the deadline off and started a successor at once (why stale)",
         "-",
     )?;
-    lines.extend(cleaning::free_known(run, step, None)?);
+    lines.extend(cleaning::free_known(run, step, true)?);
     lines.push(format!("successor {step} why=stale"));
     Ok(Outcome::ok(lines))
 }
