@@ -28,10 +28,10 @@ use larch_core::{
         forge::{
             AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch,
             BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
-            DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure,
-            LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait,
-            RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy,
-            StartResult, UpdateResult, cached_account, is_github_login,
+            CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
+            IssueClosure, LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline,
+            RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, Review, ReviewKind,
+            SourceClone, SquashPolicy, StartResult, UpdateResult, cached_account, is_github_login,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -61,6 +61,8 @@ macro_rules! edit_fields {
 const TRUSTED_ASSOCIATIONS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
 /// Pages read from a paginated list.
 const PAGES: usize = 10;
+/// The most files GitHub lists of one commit.
+const COMMIT_FILES: usize = 3000;
 /// The most changed files GitHub lists in a comparison.
 const COMPARE_FILES: usize = 300;
 /// The host lifts name GitHub by in their lock and count files.
@@ -227,6 +229,15 @@ fn commit_view(value: &Value) -> Result<Commit, Failure> {
         id: id.to_owned(),
         parents,
     })
+}
+
+/// The id of a commit answer's tree, empty where it has none.
+fn tree(value: &Value) -> String {
+    value
+        .pointer("/commit/tree/sha")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// One row of a commits list: a row with no sha, no committer time, or a
@@ -3240,6 +3251,71 @@ impl GitHubRunForge<'_> {
             FailureKind::Rejected,
             format!("{branch} of {project} needs more than {page_limit} pages of commits"),
         ))
+    }
+
+    /// The files come in pages of the commit itself, and GitHub lists only
+    /// the first [`COMMIT_FILES`]. Of a change past its limits it lists none,
+    /// as of an empty one: the two are told apart by their trees.
+    async fn read_commit(&self, project: &str, sha: &str) -> Result<CommitRead, Failure> {
+        let repository = repository(project)?;
+        let of = |sha: &str| {
+            route(
+                &repository,
+                &format!("commits/{}", encode_path_segment(sha)),
+            )
+        };
+        let mut at = of(sha);
+        let mut read: Option<(BranchCommit, String)> = None;
+        let (mut files, mut listed) = (Vec::new(), 0);
+        let mut size = LIST_PAGE_SIZES[0];
+        while listed < COMMIT_FILES {
+            let paged = format!("{at}?per_page={size}&page={}", listed / size + 1);
+            let Some((status, value)) = self.exchange_capped(Method::Get, &paged, None).await?
+            else {
+                size = smaller_page_size(size).ok_or_else(|| {
+                    failure(
+                        FailureKind::Rejected,
+                        format!("{paged}: one file alone passes the response cap"),
+                    )
+                })?;
+                continue;
+            };
+            let value = success(status, value, &paged)?;
+            if read.is_none() {
+                let commit = branch_commit(&value)?;
+                // A branch may move between two pages.
+                at = of(&commit.sha);
+                read = Some((commit, tree(&value)));
+            }
+            let batch = value
+                .get("files")
+                .and_then(Value::as_array)
+                .ok_or_else(|| failure(FailureKind::Other, format!("{paged} lists no files")))?;
+            files.extend(
+                batch
+                    .iter()
+                    .flat_map(|file| [text(file, "filename"), text(file, "previous_filename")])
+                    .filter(|path| !path.is_empty()),
+            );
+            listed += batch.len();
+            if batch.len() < size {
+                break;
+            }
+        }
+        let (commit, own) =
+            read.ok_or_else(|| failure(FailureKind::Other, format!("{at} was not read")))?;
+        let whole = match commit.parents.first() {
+            Some(parent) if listed == 0 => {
+                let parent = self.get(&format!("{}?per_page=1", of(parent))).await?;
+                !own.is_empty() && tree(&parent) == own
+            }
+            _ => listed < COMMIT_FILES,
+        };
+        Ok(CommitRead {
+            commit,
+            files,
+            whole,
+        })
     }
 }
 

@@ -25,10 +25,11 @@ use larch_core::implement_epic::{
     first_parents::FirstParents,
     forge::{
         AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch, BranchCommit,
-        ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, DefaultCi, EpicView,
-        Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, Kept, LiftReport, LiftRequest,
-        MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Requirement,
-        Resolution, RunForge, RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
+        ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, CommitRead, DefaultCi,
+        EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, Kept, LiftReport,
+        LiftRequest, MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings,
+        Requirement, Resolution, RunForge, RunFuture, SourceClone, SquashPolicy, StartResult,
+        UpdateResult,
     },
     forge::{ApprovalLift, ApprovalSetting, AutoMerge, Review, ReviewKind},
     identity::{Comparison, REBUILD_ARGUMENTS, REBUILD_ENVIRONMENT, rebuilt_patch},
@@ -323,6 +324,12 @@ pub struct FakeState {
     /// Every commit a branch reaches, by `project:branch`, newest first: a
     /// merged branch's own commits too. A branch not listed is not found.
     pub branch_commits: BTreeMap<String, Vec<BranchCommit>>,
+    /// The paths a commit of `branch_commits` changed, by `<project>@<sha>`;
+    /// one not listed changed none.
+    pub commit_files: BTreeMap<String, Vec<String>>,
+    /// The commits, as `commit_files` names them, whose files the forge
+    /// doesn't list whole.
+    pub cut_files: BTreeSet<String>,
     /// Every first-parent listing asked for: `<project> <branch> <since>
     /// <until> <page limit>`.
     pub first_parent_reads: Vec<String>,
@@ -2333,6 +2340,29 @@ impl RunForge for FakeRunForge {
                 FailureKind::Rejected,
                 format!("{key} needs more pages of commits"),
             ))
+        }))
+    }
+
+    fn read_commit<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, CommitRead> {
+        boxed(self.check("read_commit").and_then(|()| {
+            let state = self.state();
+            let head = state.branch_commits.get(&format!("{project}:{sha}"));
+            let mut reached = state
+                .branch_commits
+                .iter()
+                .filter(|(branch, _)| branch.split(':').next() == Some(project))
+                .flat_map(|(_, commits)| commits);
+            let commit = head
+                .and_then(|commits| commits.first())
+                .or_else(|| reached.find(|commit| commit.sha == sha))
+                .cloned()
+                .ok_or_else(|| not_found(sha))?;
+            let key = format!("{project}@{}", commit.sha);
+            Ok(CommitRead {
+                commit,
+                files: state.commit_files.get(&key).cloned().unwrap_or_default(),
+                whole: !state.cut_files.contains(&key),
+            })
         }))
     }
 }

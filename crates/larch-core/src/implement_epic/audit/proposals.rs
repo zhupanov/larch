@@ -18,18 +18,11 @@
 //! comments cited come from one session. A file with no proposals says
 //! `No proposals.` on a line of its own.
 
+use crate::implement_epic::skill_paths::SKILL_PATHS;
 use std::collections::BTreeSet;
 
 /// The labeled lines every proposal carries, in order.
 pub const FIELDS: [&str; 5] = ["Problem", "Sources", "Change", "Effect", "Scope"];
-
-/// The paths a proposal may change: the skill, its briefs, and its Rust rules.
-pub const CHANGE_PREFIXES: [&str; 4] = [
-    "skills/implement-epic/",
-    "crates/larch-core/src/implement_epic/",
-    "crates/larch-cli/src/implement_epic_commands",
-    "docs/implement-epic.md",
-];
 
 /// The `Scope` of a proposal backed by one session.
 pub const SINGLE_SESSION: &str = "single session";
@@ -113,11 +106,7 @@ pub fn cited_session(id: &str) -> Option<&str> {
 
 fn names_change(line: &str) -> bool {
     line.split(|c: char| c.is_whitespace() || c == '`' || c == ',')
-        .any(|word| {
-            CHANGE_PREFIXES
-                .iter()
-                .any(|prefix| word.starts_with(prefix))
-        })
+        .any(|word| SKILL_PATHS.iter().any(|prefix| word.starts_with(prefix)))
 }
 
 /// Check a proposals file. `known` holds every citable evidence id.
@@ -183,7 +172,7 @@ pub fn check(text: &str, known: &BTreeSet<String>) -> Result<usize, Vec<String>>
         {
             faults.push(format!(
                 "{name}'s change names no path under {}",
-                CHANGE_PREFIXES.join(", ")
+                SKILL_PATHS.join(", ")
             ));
         }
     }

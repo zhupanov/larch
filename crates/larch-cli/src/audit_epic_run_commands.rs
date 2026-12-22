@@ -13,7 +13,7 @@
 
 use crate::implement_epic_commands::{
     Outcome, Verb,
-    binding::{EpicRefusal, Pace, epic_host, resolve_epic_argument, with_forge},
+    binding::{EpicRefusal, Pace, epic_host, resolve_epic_argument, with_forge, with_github_forge},
     emit, id_suffix,
     version::Identity,
     write_atomic,
@@ -31,6 +31,7 @@ use larch_core::{
             evidence::round_id,
             forge_part::{self, ForgePart},
             rounds::{choose, step_protocol},
+            skill_part::{self, SkillPart},
         },
         read_run, settings,
     },
@@ -289,10 +290,18 @@ async fn check_writers(
 }
 
 /// `read`: the epic's records as the run directory's tables, with what the
-/// forge says became of them, reading its setting through `lookup`.
+/// forge says became of them and how the skill changed since, reading its
+/// settings through `lookup`.
 pub fn read(args: &ReadArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
+    let upstream = settings::read(
+        &lookup,
+        skill_part::UPSTREAM_SETTING,
+        skill_part::DEFAULT_UPSTREAM.to_owned(),
+        "owner/repo",
+        skill_part::upstream,
+    )?;
     let pages = settings::read(
-        lookup,
+        &lookup,
         forge_part::PAGES_SETTING,
         forge_part::DEFAULT_PAGES,
         "a whole number above 0",
@@ -331,12 +340,19 @@ pub fn read(args: &ReadArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
         .await;
         Ok((view, records, part))
     })?;
+    // larch ships from GitHub, whatever the audited epic's forge is. Without a
+    // login there the part is unknown, and the other tables stand.
+    let skill = with_github_forge(async |forge, pace| {
+        let pause = async |seconds| pace.sleep(seconds).await;
+        Ok(SkillPart::ask(forge, &facts, &upstream, &records, pages, pause).await)
+    })
+    .unwrap_or_else(|_| SkillPart::unread(&records));
     // The exclusive create claims the directory for this read alone.
     fs::create_dir(&sessions).map_err(|error| match error.kind() {
         io::ErrorKind::AlreadyExists => taken(),
         _ => format!("{}: {error}", sessions.display()),
     })?;
-    for (path, text) in records.files(&part) {
+    for (path, text) in records.files(&part, &skill) {
         write_atomic(&args.run.join(path), &text)?;
     }
     let mut lines = vec![format!(
@@ -346,6 +362,7 @@ pub fn read(args: &ReadArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
     )];
     lines.extend(records.counts());
     lines.extend(part.counts());
+    lines.push(skill.count());
     lines.push(format!(
         "evidence {}",
         args.run.join(EVIDENCE_FILE).display()
