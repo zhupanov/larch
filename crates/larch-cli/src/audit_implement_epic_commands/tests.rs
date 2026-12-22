@@ -96,6 +96,7 @@ mod audit_implement_epic_tests {
             let comment = Comment {
                 id: format!("n{}", self.next),
                 author: if trusted { "runner" } else { "stranger" }.to_owned(),
+                author_id: String::new(),
                 trusted,
                 body: body.to_owned(),
                 created_at: String::new(),
@@ -467,6 +468,7 @@ mod audit_implement_epic_tests {
                     Comment {
                         id: "r1".to_owned(),
                         author: "runner".to_owned(),
+                        author_id: String::new(),
                         trusted: true,
                         body: good,
                         created_at: String::new(),
@@ -475,6 +477,7 @@ mod audit_implement_epic_tests {
                     Comment {
                         id: "r2".to_owned(),
                         author: "stranger".to_owned(),
+                        author_id: String::new(),
                         trusted: false,
                         body: bad,
                         created_at: String::new(),

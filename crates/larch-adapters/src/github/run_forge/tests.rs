@@ -981,8 +981,14 @@ mod github_run_forge_tests {
 
     #[test]
     fn content_edits_map_to_distinct_editors_oldest_first() {
-        assert_eq!(content_editors(CREATED, &[]).expect("never edited"), []);
+        let zoe = account(&json!({"login": "zoe", "databaseId": 9}));
+        let zoe = zoe.as_ref();
+        assert_eq!(
+            content_editors(zoe, CREATED, &[]).expect("never edited"),
+            []
+        );
         let editors = content_editors(
+            zoe,
             CREATED,
             &[
                 edit("2026-01-03T00:00:00Z", 1, "ann"),
@@ -1005,22 +1011,44 @@ mod github_run_forge_tests {
             edit("2026-01-01T00:00:00Z", 10137, "ghost"),
         ] {
             assert!(
-                content_editors(CREATED, &[edit("2026-01-02T00:00:00Z", 1, "ann"), unnamed])
-                    .is_err()
+                content_editors(
+                    zoe,
+                    CREATED,
+                    &[edit("2026-01-02T00:00:00Z", 1, "ann"), unnamed]
+                )
+                .is_err()
             );
         }
         for deleted_author in [
             json!({"editedAt": CREATED, "editor": null}),
             edit(CREATED, 10137, "ghost"),
         ] {
-            let editors = content_editors(
-                CREATED,
-                &[edit("2026-01-02T00:00:00Z", 1, "ann"), deleted_author],
-            )
-            .expect("the original body is no edit");
-            assert_eq!(editors.len(), 1);
-            assert_eq!(editors[0].login, "ann");
+            assert!(
+                content_editors(
+                    None,
+                    CREATED,
+                    &[edit("2026-01-02T00:00:00Z", 1, "ann"), deleted_author]
+                )
+                .is_err(),
+                "two unnamed accounts are no match"
+            );
         }
+    }
+
+    #[test]
+    fn an_edit_in_the_second_of_creation_is_checked() {
+        let zoe = account(&json!({"login": "zoe", "databaseId": 9}));
+        let original = edit(CREATED, 9, "zoe");
+        for nodes in [
+            [edit(CREATED, 2, "eve"), original.clone()],
+            [original.clone(), edit(CREATED, 2, "eve")],
+        ] {
+            let editors = content_editors(zoe.as_ref(), CREATED, &nodes).expect("editors");
+            assert_eq!(editors.len(), 1);
+            assert_eq!(editors[0].login, "eve");
+        }
+        let unnamed = json!({"editedAt": CREATED, "editor": null});
+        assert!(content_editors(zoe.as_ref(), CREATED, &[unnamed, original]).is_err());
     }
 
     #[test]
@@ -1129,8 +1157,8 @@ mod github_run_forge_tests {
     /// body as an edit at this time.
     const CREATED: &str = "2025-12-31T00:00:00Z";
 
-    fn edits_page(nodes: &[Value], next: Option<&str>) -> Value {
-        json!({"data": {"repository": {"issue": {"createdAt": CREATED, "userContentEdits": {
+    fn edits_page(author: &Value, nodes: &[Value], next: Option<&str>) -> Value {
+        json!({"data": {"repository": {"issue": {"author": author, "createdAt": CREATED, "userContentEdits": {
             "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next},
             "nodes": nodes
         }}}}})
@@ -1151,19 +1179,34 @@ mod github_run_forge_tests {
                 "GET",
                 "/repos/o/r/collaborators/ann/permission",
                 200,
-                json!({"permission": "write", "role_name": "maintain"}),
+                json!({"permission": "write", "role_name": "maintain",
+                    "user": {"id": 1, "login": "ann"}}),
             ),
             (
                 "GET",
                 "/repos/o/r/collaborators/ann/permission",
                 200,
-                json!({"permission": "write", "role_name": "write"}),
+                json!({"permission": "write", "role_name": "write",
+                    "user": {"id": 1, "login": "ann"}}),
             ),
             (
                 "GET",
                 "/repos/o/r/collaborators/ann/permission",
                 502,
                 json!({"message": "Bad Gateway"}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/collaborators/ann/permission",
+                200,
+                json!({"permission": "admin", "role_name": "admin",
+                    "user": {"id": 2, "login": "ann"}}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/collaborators/ann/permission",
+                200,
+                json!({"permission": "admin", "role_name": "admin"}),
             ),
         ]);
         let forge = GitHubRunForge::new(&service, &cancellation);
@@ -1189,6 +1232,10 @@ mod github_run_forge_tests {
             .await
             .expect_err("a failed read is no tier");
         assert_eq!(outage.kind, FailureKind::Other);
+        for why in ["another account's login", "an answer that names no one"] {
+            let answer = forge.destination_access("o/r", &ann).await;
+            assert_eq!(answer.expect_err(why).kind, FailureKind::Other);
+        }
         let log = log.lock().expect("log").clone();
         assert_eq!(
             log.iter()
@@ -1208,12 +1255,14 @@ mod github_run_forge_tests {
 
     /// The answers `editor_source_and_size_reads` is scripted with.
     fn editor_source_and_size_answers() -> Vec<(&'static str, &'static str, u16, Value)> {
+        let zoe = json!({"login": "zoe", "databaseId": 9});
         vec![
             (
                 "POST",
                 "/graphql",
                 200,
                 edits_page(
+                    &zoe,
                     &[
                         edit("2026-01-03T00:00:00Z", 1, "ann"),
                         edit("2026-01-02T00:00:00Z", 2, "bob"),
@@ -1226,6 +1275,7 @@ mod github_run_forge_tests {
                 "/graphql",
                 200,
                 edits_page(
+                    &zoe,
                     &[
                         edit("2026-01-01T00:00:00Z", 1, "ann"),
                         edit(CREATED, 9, "zoe"),
@@ -1233,12 +1283,13 @@ mod github_run_forge_tests {
                     None,
                 ),
             ),
-            ("POST", "/graphql", 200, edits_page(&[], None)),
+            ("POST", "/graphql", 200, edits_page(&zoe, &[], None)),
             (
                 "POST",
                 "/graphql",
                 200,
                 edits_page(
+                    &Value::Null,
                     &[
                         edit("2026-01-01T00:00:00Z", 1, "ann"),
                         json!({"editedAt": CREATED, "editor": null}),
@@ -1251,6 +1302,7 @@ mod github_run_forge_tests {
                 "/graphql",
                 200,
                 edits_page(
+                    &zoe,
                     &[json!({"editedAt": "2026-01-01T00:00:00Z", "editor": null})],
                     None,
                 ),
@@ -1315,15 +1367,9 @@ mod github_run_forge_tests {
             ["ann", "bob"]
         );
         assert_eq!(forge.issue_editors("o/r#7").await.expect("unedited"), []);
-        assert_eq!(
-            forge
-                .issue_editors("o/r#7")
-                .await
-                .expect("a deleted author's original body is no edit")
-                .iter()
-                .map(|editor| editor.login.as_str())
-                .collect::<Vec<_>>(),
-            ["ann"]
+        assert!(
+            forge.issue_editors("o/r#7").await.is_err(),
+            "an unnamed author and an unnamed editor are no match"
         );
         assert!(forge.issue_editors("o/r#7").await.is_err());
         let source =
@@ -1349,6 +1395,145 @@ mod github_run_forge_tests {
             .collect::<Vec<_>>();
         assert!(pages[0].contains(r#""c":null"#), "{}", pages[0]);
         assert!(pages[1].contains(r#""c":"c1""#), "{}", pages[1]);
+    }
+
+    #[tokio::test]
+    async fn audit_items_and_comment_writers_are_read() {
+        let row = |number: u64, title: &str| {
+            json!({"number": number, "title": title, "state": "closed", "body": "B",
+                "repository_url": "https://api.github.com/repos/o/r",
+                "html_url": format!("https://github.com/o/r/issues/{number}"),
+                "user": {"id": 1, "login": "ann"}})
+        };
+        let mut pull = row(8, "/audit: x");
+        pull["pull_request"] = json!({});
+        let comment = |author: Value| {
+            json!({"data": {"node": {"author": author, "createdAt": CREATED,
+                "userContentEdits": {"pageInfo": {"hasNextPage": false},
+                    "nodes": [edit("2026-01-02T00:00:00Z", 2, "bob"), edit(CREATED, 1, "ann")]}}}})
+        };
+        let issues_page = |query| {
+            let base = "/repos/o/r/issues?state=all&sort=created&direction=desc";
+            Box::leak(format!("{base}{query}").into_boxed_str()) as &'static str
+        };
+        let note = "/repos/o/r/issues/comments/77";
+        let ann = json!({"login": "ann", "databaseId": 1});
+        let cancellation = crate::runtime::Cancellation::new();
+        let (service, log) = scripted(vec![
+            (
+                "GET",
+                issues_page("&per_page=2&page=1"),
+                200,
+                json!([row(9, "/audit: y"), pull]),
+            ),
+            (
+                "GET",
+                issues_page("&per_page=2&page=2"),
+                200,
+                json!([row(7, "x /audit: ")]),
+            ),
+            (
+                "GET",
+                issues_page("&per_page=2&page=1"),
+                200,
+                json!({"message": "odd"}),
+            ),
+            ("GET", note, 200, json!({"node_id": "IC_77"})),
+            ("POST", "/graphql", 200, comment(ann)),
+            ("GET", note, 200, json!({"node_id": "IC_77"})),
+            ("POST", "/graphql", 200, comment(Value::Null)),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let first = forge
+            .list_audit_items("o/r", "/audit: ", None, 2)
+            .await
+            .expect("page");
+        assert_eq!(first.items.len(), 1);
+        assert_eq!(first.items[0].reference, "o/r#9");
+        assert!(!first.items[0].open);
+        assert_eq!(first.next.as_deref(), Some("2"));
+        let ending = forge
+            .list_audit_items("o/r", "/audit: ", first.next.as_deref(), 2)
+            .await
+            .expect("last page");
+        assert_eq!((ending.items.len(), ending.next), (0, None));
+        assert!(
+            forge
+                .list_audit_items("o/r", "/audit: ", None, 2)
+                .await
+                .is_err()
+        );
+        let (author, editors) = forge.comment_writers("o/r#9", "77").await.expect("writers");
+        assert_eq!(author.login, "ann");
+        assert_eq!(editors.len(), 1);
+        assert_eq!(editors[0].login, "bob");
+        assert!(
+            forge.comment_writers("o/r#9", "77").await.is_err(),
+            "a deleted author"
+        );
+        let log = log.lock().expect("log").join("\n");
+        assert!(log.contains(r#""id":"IC_77""#), "{log}");
+    }
+
+    #[tokio::test]
+    async fn a_section_whose_edit_history_is_unreadable_does_not_count() {
+        use larch_core::audit_epic_run::decisions::collect;
+        const ID: &str = "20261101T000000Z-00aa";
+        let body = format!(
+            "<!-- larch:audit-epic-run-decisions:start {ID} -->\n## The operator's decisions (2026-11-01)\n\n1. taken: x\n   words: -\n<!-- larch:audit-epic-run-decisions:end {ID} -->\n"
+        );
+        let ann = json!({"login": "ann", "databaseId": 1});
+        let whole = edits_page(&ann, &[], None);
+        let edits = "/data/repository/issue/userContentEdits";
+        let without = |at: &str, key: &str| {
+            let mut page = whole.clone();
+            let part = page.pointer_mut(&format!("{edits}{at}")).expect("part");
+            part.as_object_mut().expect("object").remove(key);
+            page
+        };
+        let unnamed = json!({"editedAt": CREATED, "editor": null});
+        for (page, counted) in [
+            (whole.clone(), 1),
+            (edits_page(&ann, &[edit(CREATED, 1, "ann")], None), 1),
+            // The issues list still names the author, but the edit history
+            // names neither the author nor the editor at creation.
+            (edits_page(&Value::Null, &[unnamed], None), 0),
+            (without("/pageInfo", "hasNextPage"), 0),
+            (without("", "pageInfo"), 0),
+            (without("", "nodes"), 0),
+        ] {
+            let cancellation = crate::runtime::Cancellation::new();
+            let (service, _) = scripted(vec![
+                (
+                    "GET",
+                    "/repos/o/r/issues?state=all&sort=created&direction=desc&per_page=50&page=1",
+                    200,
+                    json!([{"number": 9, "title": "/audit-epic-run: x", "state": "open",
+                        "body": body, "repository_url": "https://api.github.com/repos/o/r",
+                        "user": {"id": 1, "login": "ann"}}]),
+                ),
+                (
+                    "GET",
+                    "/repos/o/r/issues/9/comments?per_page=100&page=1",
+                    200,
+                    json!([]),
+                ),
+                ("POST", "/graphql", 200, page),
+                (
+                    "GET",
+                    "/repos/o/r/collaborators/ann/permission",
+                    200,
+                    json!({"role_name": "write", "user": {"id": 1, "login": "ann"}}),
+                ),
+            ]);
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            let read = collect(&forge, "o/r", 1, 1).await.expect("read");
+            assert_eq!(read.items.len(), counted, "{:?}", read.not_counted);
+            if counted == 0 {
+                let why = "its editors can't be read".to_owned();
+                assert_eq!(read.not_counted, [("o/r#9, body".to_owned(), why)]);
+            }
+        }
     }
 
     /// The epic issue `o/r#7` with body `B`, as GitHub's issue read answers.
@@ -1424,7 +1609,7 @@ mod github_run_forge_tests {
                     json!({
                         "id": id, "body": format!("c{id}"), "author_association": "NONE",
                         "created_at": format!("2026-12-01T10:00:{:02}Z", id % 60),
-                        "user": {"login": "ann"},
+                        "user": {"login": "ann", "id": 7},
                     })
                 })
                 .collect(),
@@ -1462,9 +1647,10 @@ mod github_run_forge_tests {
         assert_eq!(
             (
                 comments[100].author.as_str(),
+                comments[100].author_id.as_str(),
                 comments[100].created_at.as_str()
             ),
-            ("ann", "2026-12-01T10:00:41Z")
+            ("ann", "7", "2026-12-01T10:00:41Z")
         );
     }
 
@@ -2306,7 +2492,8 @@ mod github_run_forge_tests {
                 "GET",
                 "/repos/o/r/collaborators/run-bot/permission",
                 200,
-                json!({"permission": "admin", "role_name": "admin"}),
+                json!({"permission": "admin", "role_name": "admin",
+                    "user": {"id": 5, "login": "run-bot"}}),
             ),
         ];
         let compare = json!({"behind_by": 0, "merge_base_commit": {"sha": "m"}});
@@ -2764,7 +2951,8 @@ mod github_run_forge_tests {
                 "GET",
                 "/repos/o/r/collaborators/run-bot/permission",
                 200,
-                json!({"permission": "admin", "role_name": "admin"}),
+                json!({"permission": "admin", "role_name": "admin",
+                    "user": {"id": 5, "login": "run-bot"}}),
             ),
             ("POST", "/graphql", 200, queued.clone()),
             ("POST", "/graphql", 200, queued),

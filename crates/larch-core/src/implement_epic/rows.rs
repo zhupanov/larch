@@ -554,8 +554,12 @@ fn indent(line: &str) -> (usize, &str) {
     (columns, "")
 }
 
-/// A fence opener's character, run length and indent, or none.
-fn opener(line: &str) -> Option<(char, usize, usize)> {
+/// An open fence: its opener's character, run length and indent.
+pub type Fence = (char, usize, usize);
+
+/// The fence a line opens outside any other, or none.
+#[must_use]
+pub fn opener(line: &str) -> Option<Fence> {
     let (columns, rest) = indent(line);
     if columns > 3 {
         return None;
@@ -571,7 +575,9 @@ fn opener(line: &str) -> Option<(char, usize, usize)> {
     Some((character, run, columns))
 }
 
-fn closes(line: &str, (character, run, columns): (char, usize, usize)) -> bool {
+/// Does a line inside a fence close it?
+#[must_use]
+pub fn closes(line: &str, (character, run, columns): Fence) -> bool {
     let (indent, rest) = indent(content(line));
     if indent > columns.max(3) {
         return false;

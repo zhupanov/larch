@@ -197,6 +197,7 @@ mod reviewed_gate_tests {
                 .push(Comment {
                     id,
                     author: author.to_owned(),
+                    author_id: String::new(),
                     trusted: true,
                     body: compose_comment("s1", file, "x", content).expect("body"),
                     created_at: String::new(),

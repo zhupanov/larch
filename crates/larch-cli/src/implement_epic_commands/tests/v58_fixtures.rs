@@ -444,6 +444,7 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
             .map(|comment| Comment {
                 id: text(&comment["id"]),
                 author: text(&comment["author"]),
+                author_id: String::new(),
                 trusted: comment["trusted"].as_bool().expect("trusted"),
                 body: text(&comment["body"]),
                 created_at: String::new(),

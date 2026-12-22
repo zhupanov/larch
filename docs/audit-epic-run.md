@@ -1,6 +1,6 @@
 # `/audit-epic-run`
 
-`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has its frame (the skill, `start`, and the run directory every later command works in) and the commands that read the epic's records: `read` and `rounds`. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
+`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the run directory every command works in, and four commands: `start`, `read` and `rounds`, which read the epic's records, and `decisions`. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
 
 The deterministic half is `larch audit-epic-run`, called through `scripts/larch.sh`. The skill is [`skills/audit-epic-run/SKILL.md`](../skills/audit-epic-run/SKILL.md).
 
@@ -175,10 +175,90 @@ larch audit-epic-run rounds --run <dir> --step <step>
 
 A step is protocol 2's when a protocol-2 session logged it, else protocol 1's when a version-58 session did, else what the `state` block says.
 
+## `decisions`
+
+```text
+larch audit-epic-run decisions --run <dir> [--count <n>]
+```
+
+`decisions` reads what the operator decided on earlier audits and writes it to `decisions.md` in the run directory. It writes nothing to a forge. On success it exits 0 and prints:
+
+```text
+wrote <path>
+audits <n>: <ref> ...
+not-counted <n>
+destination <ref|none>
+```
+
+`audits` names the items with a counted section, newest first, or prints `audits 0: none`. A refusal prints `refused <why>` on stderr, exits 1, and writes no `decisions.md`. Once the arguments, the page setting, and `run.tsv` are accepted, a refusal also removes an earlier `decisions.md`; before that, an earlier one stays. The forge refusing to list the items, or an item's comments, is such a refusal.
+
+### What it reads
+
+It reads only the destination in `run.tsv`: a GitHub repository's issues, or a GitLab group's own epics, open and closed, newest first. Pull requests are skipped. An item is read only when its title starts with `/audit-epic-run:` and a space. The title selects what to read and proves nothing.
+
+Reading stops when `--count` items (default 5) each gave a counted section, or after `LARCH_AUDIT_EPIC_RUN_DECISION_PAGES` pages. An item with no counted section takes no place in the count.
+
+With no destination, nothing is read. `decisions.md` then says `None: no destination is configured for <forge>; set <key>.`
+
+### The decisions section
+
+The operator's decisions are a marked section in an audit item's body or in one of its comments:
+
+```text
+<!-- larch:audit-epic-run-decisions:start <audit id> -->
+## The operator's decisions (<YYYY-MM-DD>)
+
+1. taken: <the item, in a line>
+   words: <the operator's words, one line, or ->
+2. not taken: <the item>
+   words: <...>
+3. changed: <the item as voted>
+   to: <the item as the operator changed it>
+   words: <...>
+4. taken: <the item>
+   changes: <earlier audit id> <item number>
+   words: <...>
+<!-- larch:audit-epic-run-decisions:end <audit id> -->
+```
+
+- Both marks carry the same audit id. The date is the UTC day the section was written.
+- An item has one disposition line, `taken:`, `not taken:`, or `changed:`, and ends with one `words:` line. `changed:` needs one `to:` line. `changes:` is optional. Item numbers are the voted list's, each used once.
+- `words:` holds a line break as `\n`, a tab as `\t`, and a backslash as `\\`. The reader keeps them so. A raw tab or carriage return, or any other escape, makes the section malformed.
+- Blank lines are allowed. Any other line makes the section malformed, as do a missing end mark, an end mark with another id, a second begin mark before the end, and a section with no items.
+- A second begin mark starts a section of its own, so a lost end mark doesn't hide the next section.
+- Marks inside a code fence are text.
+
+### Which sections count
+
+A section counts only when it is well formed, the author of its body or comment has write access at the destination, and so does every account that ever edited that body or comment. Write access is GitHub's `write` role or above, or GitLab's Developer role or above in the group, inherited membership included. An edit to a body voids every section in it, because the forge doesn't say which lines an edit touched.
+
+GitLab keeps only the last editor of a comment, so an edited GitLab comment never counts. Where the author, an editor, or an access level can't be read, the section doesn't count.
+
+### `decisions.md`
+
+```text
+# What the latest audits decided
+
+## <item ref>: <title> (<open|closed>)
+
+<item URL>
+
+### Audit <audit id>, <body|comment <id>>, <YYYY-MM-DD>
+
+1. taken: ...
+   words: ...
+
+## Not counted
+
+- <item ref>, <body|comment <id>>: <why>
+```
+
+It says `None.` when nothing counts. `## Not counted` is there only when a section didn't count: the operator should be asked for that decision again. A `changes:` line adds `(changed by <audit id>, item <m>)` to the item it names, or, when no counted item has that id and number, `(names no counted decision)` to itself.
+
 ## Settings
 
 A setting is an environment variable named `LARCH_AUDIT_EPIC_RUN_<NAME>`. Unset or blank keeps the default. A malformed value is refused with the variable's name.
 
 | Setting | Default | What it sets |
 |---|---|---|
-| none yet | | |
+| `LARCH_AUDIT_EPIC_RUN_DECISION_PAGES` | 4 | how many pages of 50 audit items `decisions` reads at most; a whole number above 0 |

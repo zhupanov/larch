@@ -97,7 +97,7 @@ impl Listing {
             return None;
         };
         let (k, n) = numbers.split_once('/')?;
-        let (k, n) = (number(k)?, number(n)?);
+        let (k, n) = (above_zero(k)?, above_zero(n)?);
         let hash = hash.strip_prefix("sha256:")?;
         let hex = hash.len() == 64
             && hash
@@ -114,7 +114,9 @@ impl Listing {
     }
 }
 
-fn number(text: &str) -> Option<usize> {
+/// A whole number above 0, in plain digits.
+#[must_use]
+pub fn above_zero(text: &str) -> Option<usize> {
     text.bytes()
         .all(|byte| byte.is_ascii_digit())
         .then(|| text.parse().ok())
@@ -213,7 +215,7 @@ pub fn parse_part_marker(line: &str) -> Option<(String, usize, usize)> {
         .strip_suffix(" -->")?;
     let (name, numbers) = inner.split_once(':')?;
     let (k, n) = numbers.split_once('/')?;
-    let (k, n) = (number(k)?, number(n)?);
+    let (k, n) = (above_zero(k)?, above_zero(n)?);
     (PART_NAMES.contains(&name) && k <= n).then(|| (name.to_owned(), k, n))
 }
 

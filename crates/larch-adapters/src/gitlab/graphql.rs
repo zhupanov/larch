@@ -610,6 +610,110 @@ impl GitLabClient {
         nodes.into_iter().map(convert_work_item).collect()
     }
 
+    /// Up to `rows` of a group's own epics after the cursor `after`, newest
+    /// first, unparsed, and the cursor of the next page if there is one. An
+    /// answer past the body limit is asked again for fewer rows.
+    ///
+    /// # Errors
+    /// Returns not-found-or-no-access for an unknown group.
+    pub async fn newest_group_epics(
+        &self,
+        group: &GitLabNamespacePath,
+        after: Option<&str>,
+        rows: usize,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<(Vec<Value>, Option<String>), GitLabError> {
+        let mut nodes: Vec<Value> = Vec::new();
+        let mut after = after.map(str::to_owned);
+        let mut size = rows;
+        while nodes.len() < rows {
+            let first = size.min(rows - nodes.len());
+            let answer = self
+                .graphql(
+                    NEWEST_EPICS_QUERY,
+                    json!({ "path": group.as_str(), "after": after, "first": first }),
+                    Idempotency::Read,
+                    cancellation,
+                )
+                .await;
+            let data = match answer {
+                Err(error) if error.kind() == GitLabErrorKind::LimitExceeded => {
+                    size = smaller_page_size(first).ok_or(error)?;
+                    continue;
+                }
+                answer => answer?,
+            };
+            let connection = data
+                .pointer("/group/workItems")
+                .filter(|connection| !connection.is_null())
+                .ok_or_else(|| not_found("GitLab returned no such group"))?;
+            let (page, next) = connection_page(Some(connection))?;
+            nodes.extend(page.iter().cloned());
+            let Some(cursor) = next else {
+                return Ok((nodes, None));
+            };
+            if page.is_empty() || after.as_deref() == Some(cursor) {
+                return Err(malformed("GitLab connection's next page does not advance"));
+            }
+            after = Some(cursor.to_owned());
+        }
+        Ok((nodes, after))
+    }
+
+    /// When and by whom a work item's description was last edited, unparsed:
+    /// its `DESCRIPTION` widget.
+    ///
+    /// # Errors
+    /// Returns a malformed-response error when there is no such widget.
+    pub async fn work_item_last_edit(
+        &self,
+        id: GitLabWorkItemId,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Value, GitLabError> {
+        let data = self
+            .graphql(
+                LAST_EDIT_QUERY,
+                json!({ "id": id.to_string() }),
+                Idempotency::Read,
+                cancellation,
+            )
+            .await?;
+        data.pointer("/workItem/widgets")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|widget| widget.get("lastEditedAt").is_some())
+            .cloned()
+            .ok_or_else(|| malformed("GitLab returned no description"))
+    }
+
+    /// One note by its global id, unparsed: its author and last edit time.
+    ///
+    /// # Errors
+    /// Refuses a non-global id; returns not-found-or-no-access when GitLab
+    /// answers with no note.
+    pub async fn note_edit(
+        &self,
+        note: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Value, GitLabError> {
+        if !note.starts_with("gid://gitlab/") {
+            return Err(malformed("a note id is a GitLab global id"));
+        }
+        let mut data = self
+            .graphql(
+                NOTE_EDIT_QUERY,
+                json!({ "id": note }),
+                Idempotency::Read,
+                cancellation,
+            )
+            .await?;
+        data.get_mut("note")
+            .map(Value::take)
+            .filter(|note| !note.is_null())
+            .ok_or_else(|| not_found("GitLab returned no such note"))
+    }
+
     /// Return an issue's work item id. Its REST `id` is not a global id.
     ///
     /// # Errors
@@ -1075,15 +1179,47 @@ impl GitLabClient {
         id: GitLabWorkItemId,
         cancellation: &dyn ProcessCancellation,
     ) -> Result<Vec<GitLabWorkItemNote>, GitLabError> {
+        let rows = self
+            .work_item_note_rows(WORK_ITEM_NOTES_QUERY, id, cancellation)
+            .await?;
+        Ok(rows
+            .iter()
+            .filter(|note| note.get("system").and_then(Value::as_bool) != Some(true))
+            .map(work_item_note)
+            .collect())
+    }
+
+    /// The notes of a work item, its system notes and the description
+    /// versions they made included, each row unparsed, oldest first.
+    ///
+    /// # Errors
+    /// Returns a typed error or a malformed-response error.
+    pub async fn work_item_history(
+        &self,
+        id: GitLabWorkItemId,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<Value>, GitLabError> {
+        self.work_item_note_rows(WORK_ITEM_HISTORY_QUERY, id, cancellation)
+            .await
+    }
+
+    /// Every note of a work item, every page of every discussion, oldest
+    /// first across discussions; notes of one time are in id order.
+    async fn work_item_note_rows(
+        &self,
+        document: &str,
+        id: GitLabWorkItemId,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<Value>, GitLabError> {
         let mut notes = Vec::new();
-        let mut after = Value::Null;
+        let mut after: Option<String> = None;
         let mut size = LIST_PAGE_SIZES[0];
         // The pages read so far, counted in pages of 100.
         let mut read = 0;
         while read < NOTE_PAGES * LIST_PAGE_SIZES[0] {
             let answer = self
                 .graphql(
-                    WORK_ITEM_NOTES_QUERY,
+                    document,
                     json!({ "id": id.to_string(), "after": after, "first": size }),
                     Idempotency::Read,
                     cancellation,
@@ -1102,32 +1238,45 @@ impl GitLabClient {
                 answer => answer?,
             };
             read += size;
-            let widgets = data
-                .pointer("/workItem/widgets")
-                .and_then(Value::as_array)
-                .ok_or_else(|| not_found("GitLab returned no such work item"))?;
-            let discussions = widgets.iter().find_map(|widget| widget.get("discussions"));
-            notes.extend(
-                discussions
-                    .and_then(|discussions| discussions.get("nodes"))
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|discussion| {
-                        discussion.pointer("/notes/nodes").and_then(Value::as_array)
-                    })
-                    .flatten()
-                    .filter(|note| note.get("system").and_then(Value::as_bool) != Some(true))
-                    .map(work_item_note),
-            );
-            let next = discussions
-                .and_then(|discussions| discussions.get("pageInfo"))
-                .filter(|info| info.get("hasNextPage").and_then(Value::as_bool) == Some(true))
-                .and_then(|info| info.get("endCursor"))
-                .cloned();
+            let (discussions, next) = connection_page(discussions(&data)?)?;
+            for discussion in discussions {
+                let (rows, mut more) = connection_page(discussion.get("notes"))?;
+                notes.extend(rows.iter().cloned());
+                // The rest of a long discussion: the same page of discussions,
+                // its notes after this one's cursor.
+                let mut page;
+                let mut pages = 1;
+                while let Some(cursor) = more {
+                    if pages == NOTE_PAGES {
+                        return Err(malformed(
+                            "GitLab returned more note pages than larch reads",
+                        ));
+                    }
+                    pages += 1;
+                    page = self
+                        .graphql(
+                            document,
+                            json!({ "id": id.to_string(), "after": after, "first": size, "notes": cursor }),
+                            Idempotency::Read,
+                            cancellation,
+                        )
+                        .await?;
+                    let same = connection_page(self::discussions(&page)?)?
+                        .0
+                        .iter()
+                        .find(|other| {
+                            other.get("id").is_some_and(Value::is_string)
+                                && other.get("id") == discussion.get("id")
+                        })
+                        .ok_or_else(|| malformed("GitLab lost a discussion between its pages"))?;
+                    let (rows, next) = connection_page(same.get("notes"))?;
+                    notes.extend(rows.iter().cloned());
+                    more = next;
+                }
+            }
             match next {
-                Some(cursor) => after = cursor,
-                None => return Ok(notes),
+                Some(cursor) => after = Some(cursor.to_owned()),
+                None => return in_time_order(notes),
             }
         }
         Err(malformed(
@@ -1225,6 +1374,56 @@ pub struct GitLabWorkItemNote {
     pub body: String,
 }
 
+/// The rows of one page of a connection, and the cursor of its next page if
+/// there is one. An answer without its rows or its page info is an error: it
+/// could be missing rows.
+fn connection_page(connection: Option<&Value>) -> Result<(&[Value], Option<&str>), GitLabError> {
+    let rows = connection
+        .and_then(|connection| connection.get("nodes"))
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed("GitLab connection has no nodes"))?;
+    let info = connection.and_then(|connection| connection.get("pageInfo"));
+    let more = info
+        .and_then(|info| info.get("hasNextPage"))
+        .and_then(Value::as_bool)
+        .ok_or_else(|| malformed("GitLab connection has no page info"))?;
+    let cursor = info
+        .and_then(|info| info.get("endCursor"))
+        .and_then(Value::as_str);
+    if more && cursor.is_none() {
+        return Err(malformed("GitLab connection has a next page but no cursor"));
+    }
+    Ok((rows, cursor.filter(|_| more)))
+}
+
+/// The discussions of a work item's answer, if it has the connection.
+fn discussions(data: &Value) -> Result<Option<&Value>, GitLabError> {
+    Ok(data
+        .pointer("/workItem/widgets")
+        .and_then(Value::as_array)
+        .ok_or_else(|| not_found("GitLab returned no such work item"))?
+        .iter()
+        .find_map(|widget| widget.get("discussions")))
+}
+
+/// Notes by creation time, then id.
+fn in_time_order(notes: Vec<Value>) -> Result<Vec<Value>, GitLabError> {
+    let mut timed = notes
+        .into_iter()
+        .map(|note| {
+            let text = |key: &str| note.get(key).and_then(Value::as_str);
+            let created = text("createdAt").and_then(|at| at.parse::<jiff::Timestamp>().ok());
+            let (Some(created), Some(id)) = (created, text("id")) else {
+                return Err(malformed("a GitLab note has no id or creation time"));
+            };
+            let number = id.rsplit('/').next().and_then(|id| id.parse::<u64>().ok());
+            Ok(((created, number, id.to_owned()), note))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    timed.sort_by(|(one, _), (other, _)| one.cmp(other));
+    Ok(timed.into_iter().map(|(_, note)| note).collect())
+}
+
 fn work_item_note(note: &Value) -> GitLabWorkItemNote {
     let text = |pointer: &str| {
         note.pointer(pointer)
@@ -1246,9 +1445,29 @@ fn work_item_note(note: &Value) -> GitLabWorkItemNote {
 
 /// Pages of 100 discussions read from one work item.
 const NOTE_PAGES: usize = 50;
-const WORK_ITEM_NOTES_QUERY: &str = "query($id: WorkItemID!, $after: String, $first: Int!) { workItem(id: $id) { widgets { \
-     ... on WorkItemWidgetNotes { discussions(first: $first, after: $after) { pageInfo { hasNextPage endCursor } nodes { notes(first: 100) { nodes { \
-     id body system author { id username } } } } } } } } }";
+macro_rules! work_item_notes_query {
+    ($fields:literal) => {
+        concat!(
+            "query($id: WorkItemID!, $after: String, $first: Int!, $notes: String) { workItem(id: $id) { widgets { \
+             ... on WorkItemWidgetNotes { discussions(first: $first, after: $after) { pageInfo { hasNextPage endCursor } nodes { id \
+             notes(first: 100, after: $notes) { pageInfo { hasNextPage endCursor } nodes { \
+             id body system createdAt author { id username }",
+            $fields,
+            " } } } } } } } }"
+        )
+    };
+}
+const WORK_ITEM_NOTES_QUERY: &str = work_item_notes_query!("");
+const WORK_ITEM_HISTORY_QUERY: &str =
+    work_item_notes_query!(" systemNoteMetadata { descriptionVersion { id } }");
+const LAST_EDIT_QUERY: &str = "query($id: WorkItemID!) { workItem(id: $id) { widgets { \
+     ... on WorkItemWidgetDescription { lastEditedAt lastEditedBy { id username } } } } }";
+const NOTE_EDIT_QUERY: &str =
+    "query($id: NoteID!) { note(id: $id) { author { id username } lastEditedAt } }";
+const NEWEST_EPICS_QUERY: &str = "query($path: ID!, $after: String, $first: Int!) { group(fullPath: $path) { \
+     workItems(types: [EPIC], sort: CREATED_DESC, first: $first, after: $after) { \
+     pageInfo { hasNextPage endCursor } nodes { iid title state webUrl reference(full: true) \
+     author { id username } widgets { ... on WorkItemWidgetDescription { description } } } } } }";
 const CREATE_NOTE: &str = "mutation($input: CreateNoteInput!) { createNote(input: $input) { \
      note { id } errors } }";
 const UPDATE_NOTE: &str = "mutation($input: UpdateNoteInput!) { updateNote(input: $input) { \

@@ -1881,6 +1881,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "rounds",
     ),
     CleanInstallCase::new(
+        "clean-install-audit-epic-run-decisions",
+        "audit-epic-run",
+        "decisions",
+    ),
+    CleanInstallCase::new(
         "clean-install-audit-epic-run-start",
         "audit-epic-run",
         "start",

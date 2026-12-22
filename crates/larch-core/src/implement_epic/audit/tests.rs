@@ -26,6 +26,7 @@ mod audit_tests {
         Comment {
             id: id.to_owned(),
             author: if trusted { "run" } else { "stranger" }.to_owned(),
+            author_id: String::new(),
             trusted,
             body: body.to_owned(),
             created_at: String::new(),

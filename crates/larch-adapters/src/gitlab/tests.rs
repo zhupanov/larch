@@ -559,8 +559,9 @@ mod gitlab_tests {
         let page = |first: u64, count: u64, next: Option<&str>| {
             let nodes: Vec<serde_json::Value> = (first..first + count)
                 .map(|id| {
-                    json!({"notes": {"nodes": [{
+                    json!({"notes": {"pageInfo": {"hasNextPage": false}, "nodes": [{
                         "id": format!("gid://gitlab/Note/{id}"),
+                        "createdAt": "2026-01-01T00:00:00Z",
                         "body": format!("n{id}{}", "x".repeat(LARGE_NOTE)),
                         "system": false,
                         "author": {"id": "gid://gitlab/User/3", "username": "ann"},
@@ -603,6 +604,200 @@ mod gitlab_tests {
             })
             .collect();
         assert_eq!(firsts, [json!(100), json!(50), json!(50), json!(50)]);
+    }
+
+    /// A note of `ann`, created `at` seconds past midnight.
+    fn thread_note(id: u64, at: u64, body: &str) -> serde_json::Value {
+        json!({"id": format!("gid://gitlab/Note/{id}"), "body": body, "system": false,
+            "createdAt": format!("2026-01-01T00:00:{at:02}Z"),
+            "author": {"id": "gid://gitlab/User/1", "username": "ann"}})
+    }
+
+    fn connection(nodes: &[serde_json::Value], next: Option<&str>) -> serde_json::Value {
+        json!({"pageInfo": {"hasNextPage": next.is_some(), "endCursor": next}, "nodes": nodes})
+    }
+
+    fn threads(discussions: &[(&str, serde_json::Value)], next: Option<&str>) -> serde_json::Value {
+        let nodes: Vec<_> = discussions
+            .iter()
+            .map(|(id, notes)| json!({"id": id, "notes": notes}))
+            .collect();
+        json!({"data": {"workItem": {"widgets": [{}, {"discussions": connection(&nodes, next)}]}}})
+    }
+
+    #[test]
+    fn every_reply_of_a_discussion_is_read_in_time_order() {
+        let pages = [
+            threads(
+                &[
+                    (
+                        "d1",
+                        connection(
+                            &[thread_note(1, 1, "a"), thread_note(4, 7, "d")],
+                            Some("n1"),
+                        ),
+                    ),
+                    ("d2", connection(&[thread_note(3, 3, "c")], None)),
+                ],
+                Some("c1"),
+            ),
+            threads(
+                &[
+                    ("d2", connection(&[], None)),
+                    ("d1", connection(&[thread_note(12, 9, "g")], Some("n2"))),
+                ],
+                Some("c1"),
+            ),
+            threads(
+                &[("d1", connection(&[thread_note(10, 9, "f")], None))],
+                Some("c1"),
+            ),
+            threads(
+                &[(
+                    "d3",
+                    connection(&[thread_note(2, 2, "b"), thread_note(9, 9, "e")], None),
+                )],
+                None,
+            ),
+        ];
+        let harness = Harness::new(
+            pages
+                .iter()
+                .map(|page| Exchange::new("POST", GQL, 200, &page.to_string()))
+                .collect(),
+            &["glpat-one"],
+        );
+        let epic = GitLabWorkItemId::parse("gid://gitlab/WorkItem/1").expect("id");
+        let read = harness
+            .run(harness.client.work_item_notes(epic, &NeverCancelled))
+            .expect("every note");
+        let bodies: Vec<_> = read.iter().map(|note| note.body.as_str()).collect();
+        assert_eq!(bodies, ["a", "b", "c", "d", "e", "f", "g"]);
+        let asked: Vec<_> = harness
+            .finish()
+            .iter()
+            .map(|request| {
+                let body: serde_json::Value = serde_json::from_str(&request.body).expect("body");
+                (
+                    body["variables"]["after"].clone(),
+                    body["variables"]["notes"].clone(),
+                )
+            })
+            .collect();
+        let null = serde_json::Value::Null;
+        assert_eq!(
+            asked,
+            [
+                (null.clone(), null.clone()),
+                (null.clone(), json!("n1")),
+                (null.clone(), json!("n2")),
+                (json!("c1"), null),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_incomplete_page_of_notes_is_an_error() {
+        let whole = threads(&[("d1", connection(&[thread_note(1, 1, "a")], None))], None);
+        let discussions = "/data/workItem/widgets/1/discussions";
+        let notes = format!("{discussions}/nodes/0/notes");
+        for (at, key) in [
+            ("/data/workItem/widgets/1", "discussions"),
+            (discussions, "nodes"),
+            (discussions, "pageInfo"),
+            (&format!("{discussions}/pageInfo"), "hasNextPage"),
+            (&format!("{discussions}/nodes/0"), "notes"),
+            (&notes, "nodes"),
+            (&notes, "pageInfo"),
+            (&format!("{notes}/pageInfo"), "hasNextPage"),
+            (&format!("{notes}/nodes/0"), "createdAt"),
+        ] {
+            let mut page = whole.clone();
+            let part = page.pointer_mut(at).expect("part");
+            part.as_object_mut().expect("object").remove(key);
+            let answer = page.to_string();
+            let harness = Harness::new(
+                vec![
+                    Exchange::new("POST", GQL, 200, &answer),
+                    Exchange::new("POST", GQL, 200, &answer),
+                ],
+                &["glpat-one"],
+            );
+            let epic = GitLabWorkItemId::parse("gid://gitlab/WorkItem/1").expect("id");
+            let client = &harness.client;
+            assert_eq!(
+                error_kind(harness.run(client.work_item_notes(epic, &NeverCancelled))),
+                GitLabErrorKind::MalformedResponse,
+                "{at} {key}"
+            );
+            assert_eq!(
+                error_kind(harness.run(client.work_item_history(epic, &NeverCancelled))),
+                GitLabErrorKind::MalformedResponse,
+                "{at} {key}"
+            );
+            harness.finish();
+        }
+    }
+
+    #[test]
+    fn a_decision_on_the_second_page_of_a_discussion_counts() {
+        use larch_core::audit_epic_run::decisions::collect;
+        const ID: &str = "20261101T000000Z-00aa";
+        let body = format!(
+            "<!-- larch:audit-epic-run-decisions:start {ID} -->\n## The operator's decisions (2026-11-01)\n\n1. taken: x\n   words: -\n<!-- larch:audit-epic-run-decisions:end {ID} -->\n"
+        );
+        let ann = json!({"id": "gid://gitlab/User/1", "username": "ann"});
+        let item = work_item_node(1, 1, "Epic", "OPEN", "null");
+        let epic = format!(r#"{{"data":{{"namespace":{{"workItem":{item}}}}}}}"#);
+        let row = json!({"iid": "1", "title": "/audit-epic-run: x", "state": "OPEN", "webUrl": "u",
+            "reference": "group&1", "author": ann, "widgets": [{"description": body}]});
+        let listed = json!({"data": {"group": {"workItems": connection(&[row], None)}}});
+        let first = threads(
+            &[("d1", connection(&[thread_note(1, 1, "talk")], Some("n1")))],
+            None,
+        );
+        let second = threads(
+            &[("d1", connection(&[thread_note(101, 2, &body)], None))],
+            None,
+        );
+        // The body's own history has no page info, so its section can't count.
+        let mut history = threads(&[("d1", connection(&[], None))], None);
+        history["data"]["workItem"]["widgets"][1]["discussions"]["nodes"][0]["notes"]["pageInfo"] =
+            json!(null);
+        let note = json!({"data": {"note": {"author": ann, "lastEditedAt": null}}});
+        let harness = Harness::new(
+            vec![
+                Exchange::new("POST", GQL, 200, &listed.to_string()),
+                Exchange::new("GET", "/api/v4/user", 200, r#"{"id":7,"username":"me"}"#),
+                Exchange::new("POST", GQL, 200, &epic),
+                Exchange::new("POST", GQL, 200, &first.to_string()),
+                Exchange::new("POST", GQL, 200, &second.to_string()),
+                Exchange::new("POST", GQL, 200, &epic),
+                Exchange::new("POST", GQL, 200, &history.to_string()),
+                Exchange::new("POST", GQL, 200, &note.to_string()),
+                Exchange::new(
+                    "GET",
+                    "/api/v4/groups/group/members/all/1",
+                    200,
+                    r#"{"id":1,"username":"ann","access_level":30}"#,
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let forge = GitLabRunForge::new(
+            &harness.client,
+            larch_core::gitlab::GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let read = harness
+            .run(collect(&forge, "group", 1, 1))
+            .expect("decisions");
+        assert_eq!(read.items.len(), 1, "{:?}", read.not_counted);
+        assert_eq!(read.items[0].1.len(), 1);
+        assert_eq!(read.items[0].1[0].carrier, "comment gid://gitlab/Note/101");
+        let why = "its editors can't be read".to_owned();
+        assert_eq!(read.not_counted, [("group&1, body".to_owned(), why)]);
+        harness.finish();
     }
 
     #[test]
@@ -1486,8 +1681,8 @@ mod gitlab_tests {
         use larch_core::implement_epic::forge::RunForge;
         let item = work_item_node(1, 1, "Epic", "OPEN", "null");
         let epic = format!(r#"{{"data":{{"namespace":{{"workItem":{item}}}}}}}"#);
-        let notes = r#"{"data":{"workItem":{"widgets":[{"discussions":{"nodes":[{"notes":{"nodes":[
-            {"id":"gid://gitlab/Note/5","body":"part","system":false,"author":{"id":"gid://gitlab/User/1","username":"ann"}}
+        let notes = r#"{"data":{"workItem":{"widgets":[{"discussions":{"pageInfo":{"hasNextPage":false},"nodes":[{"notes":{"pageInfo":{"hasNextPage":false},"nodes":[
+            {"id":"gid://gitlab/Note/5","createdAt":"2026-01-01T00:00:00Z","body":"part","system":false,"author":{"id":"gid://gitlab/User/1","username":"ann"}}
         ]}}]}}]}}}"#;
         let user = r#"{"id":1,"username":"ann"}"#;
         let harness = Harness::new(
@@ -1545,9 +1740,9 @@ mod gitlab_tests {
     #[allow(clippy::too_many_lines)]
     fn implement_epic_note_and_merge_request_operations_use_the_documented_paths() {
         let note = r#"{"id":12,"body":"edited","author":{"id":1,"username":"ann"},"system":false}"#;
-        let notes = r#"{"data":{"workItem":{"widgets":[{},{"discussions":{"nodes":[{"notes":{"nodes":[
-            {"id":"gid://gitlab/Note/5","body":"hi","system":false,"author":{"id":"gid://gitlab/User/3","username":"bot"}},
-            {"id":"gid://gitlab/Note/6","body":"moved","system":true,"author":{"id":"gid://gitlab/User/3","username":"bot"}}
+        let notes = r#"{"data":{"workItem":{"widgets":[{},{"discussions":{"pageInfo":{"hasNextPage":false},"nodes":[{"notes":{"pageInfo":{"hasNextPage":false},"nodes":[
+            {"id":"gid://gitlab/Note/5","createdAt":"2026-01-01T00:00:00Z","body":"hi","system":false,"author":{"id":"gid://gitlab/User/3","username":"bot"}},
+            {"id":"gid://gitlab/Note/6","createdAt":"2026-01-01T00:00:00Z","body":"moved","system":true,"author":{"id":"gid://gitlab/User/3","username":"bot"}}
         ]}}]}}]}}}"#;
         let harness = Harness::new(
             vec![

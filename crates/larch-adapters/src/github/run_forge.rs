@@ -24,11 +24,12 @@ use larch_core::{
             github_default_infra, github_infra, landed_change, wall_seconds,
         },
         forge::{
-            AccessTier, Account, ApprovalTarget, Approvals, Branch, ChangeRequest, ChangeSize,
-            ChangeState, Closer, Comment, Commit, DefaultCi, EpicView, Failure, FailureKind,
-            ForgeKind, Gate, Issue, LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline,
-            RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, Review, ReviewKind,
-            SourceClone, SquashPolicy, StartResult, UpdateResult, cached_account, is_github_login,
+            AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch,
+            ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, DefaultCi, EpicView,
+            Failure, FailureKind, ForgeKind, Gate, Issue, LiftReport, LiftRequest, MergeResult,
+            Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Requirement,
+            Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult,
+            cached_account, is_github_login,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -46,6 +47,13 @@ use std::{
     sync::OnceLock,
     time::Duration,
 };
+
+/// What the edit history of an issue or a comment is read from.
+macro_rules! edit_fields {
+    () => {
+        "author{login ... on User{databaseId} ... on Bot{databaseId}} createdAt userContentEdits(first:100,after:$c){pageInfo{hasNextPage endCursor} nodes{editedAt editor{login ... on User{databaseId} ... on Bot{databaseId}}}}"
+    };
+}
 
 /// Authors GitHub counts as having write access.
 const TRUSTED_ASSOCIATIONS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
@@ -127,6 +135,10 @@ fn comment_view(comment: &Value) -> Comment {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned(),
+        author_id: comment
+            .pointer("/user/id")
+            .and_then(Value::as_u64)
+            .map_or_else(String::new, |id| id.to_string()),
         trusted: TRUSTED_ASSOCIATIONS.contains(&text(comment, "author_association").as_str()),
         body: text(comment, "body"),
         created_at: text(comment, "created_at"),
@@ -424,6 +436,23 @@ pub fn account(user: &Value) -> Option<Account> {
     })
 }
 
+/// One row of a repository's issues list as an audit item; `None` for a pull
+/// request.
+fn audit_item(row: &Value) -> Option<AuditItem> {
+    if row.get("pull_request").is_some() {
+        return None;
+    }
+    let issue = issue_view(row);
+    Some(AuditItem {
+        reference: issue.reference,
+        title: issue.title,
+        open: issue.open,
+        url: issue.url,
+        body: issue.body,
+        author: issue.author,
+    })
+}
+
 /// The tier of a `collaborators/{login}/permission` answer: the higher of
 /// its `role_name` and the user's permission flags. The top-level
 /// `permission` field is not read: it reports the `maintain` role as `write`.
@@ -460,16 +489,26 @@ pub fn permission_tier(answer: &Value) -> AccessTier {
 /// first, each once.
 ///
 /// GitHub also keeps the issue's original body as a node, edited at the
-/// issue's `created` time by its author. That node is no edit, so it is skipped.
+/// issue's `created` time by its `author`. That one node is no edit, so it is
+/// skipped, but only when GitHub names both accounts and they match; any
+/// other node of that time is an edit.
 ///
 /// # Errors
 /// An edit whose editor GitHub does not name: the caller could never show
 /// that editor to be trusted.
-pub fn content_editors(created: &str, nodes: &[Value]) -> Result<Vec<Account>, Failure> {
-    let mut nodes = nodes
-        .iter()
-        .filter(|node| text(node, "editedAt") != created)
-        .collect::<Vec<_>>();
+pub fn content_editors(
+    author: Option<&Account>,
+    created: &str,
+    nodes: &[Value],
+) -> Result<Vec<Account>, Failure> {
+    let mut nodes = nodes.iter().collect::<Vec<_>>();
+    if let Some(original) = nodes.iter().position(|node| {
+        author.is_some()
+            && text(node, "editedAt") == created
+            && node.get("editor").and_then(account).as_ref() == author
+    }) {
+        nodes.remove(original);
+    }
     nodes.sort_by_key(|node| text(node, "editedAt"));
     let mut editors: Vec<Account> = Vec::new();
     for node in nodes {
@@ -2886,27 +2925,57 @@ impl GitHubRunForge<'_> {
                 &format!("collaborators/{}/permission", account.login),
             ))
             .await?;
+        // A login can change hands: the answer must be about this account.
+        if answer
+            .get("user")
+            .and_then(self::account)
+            .is_none_or(|user| user.id != account.id)
+        {
+            return Err(failure(
+                FailureKind::Other,
+                format!("GitHub's `{}` is not account {}", account.login, account.id),
+            ));
+        }
         Ok(permission_tier(&answer))
     }
 
     async fn issue_editors(&self, issue: &str) -> Result<Vec<Account>, Failure> {
         let (repository, number) = parts(issue)?;
-        let query = "query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){issue(number:$n){createdAt userContentEdits(first:100,after:$c){pageInfo{hasNextPage endCursor} nodes{editedAt editor{login ... on User{databaseId} ... on Bot{databaseId}}}}}}}";
+        let query = concat!(
+            "query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){issue(number:$n){",
+            edit_fields!(),
+            "}}}"
+        );
+        let variables = json!({"o": repository.owner(), "r": repository.name(), "n": number});
+        let (_, editors) = self
+            .content_edits(issue, query, variables, "/repository/issue")
+            .await?;
+        Ok(editors)
+    }
+
+    /// The author, if GitHub names one, and the editors of the content that
+    /// `query` answers at `pointer`, every page of its edits.
+    async fn content_edits(
+        &self,
+        what: &str,
+        query: &str,
+        mut variables: Value,
+        pointer: &str,
+    ) -> Result<(Option<Account>, Vec<Account>), Failure> {
         let mut nodes = Vec::new();
-        let mut cursor = Value::Null;
+        variables["c"] = Value::Null;
         for _ in 0..PAGES {
-            let variables =
-                json!({"o": repository.owner(), "r": repository.name(), "n": number, "c": cursor});
-            let data = self.graphql(query, variables).await?;
-            let edits = data
-                .pointer("/repository/issue/userContentEdits")
+            let data = self.graphql(query, variables.clone()).await?;
+            let content = data.pointer(pointer).unwrap_or(&Value::Null);
+            let edits = content
+                .get("userContentEdits")
                 .filter(|edits| !edits.is_null())
-                .ok_or_else(|| failure(FailureKind::NotFound, format!("{issue} has no edits")))?;
-            let created = data
-                .pointer("/repository/issue/createdAt")
+                .ok_or_else(|| failure(FailureKind::NotFound, format!("{what} has no edits")))?;
+            let created = content
+                .get("createdAt")
                 .and_then(Value::as_str)
                 .ok_or_else(|| {
-                    failure(FailureKind::Other, format!("{issue} has no creation time"))
+                    failure(FailureKind::Other, format!("{what} has no creation time"))
                 })?;
             nodes.extend(
                 edits
@@ -2916,14 +2985,16 @@ impl GitHubRunForge<'_> {
                     .iter()
                     .cloned(),
             );
-            if !edits
+            let more = edits
                 .pointer("/pageInfo/hasNextPage")
                 .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
-                return content_editors(created, &nodes);
+                .ok_or_else(|| failure(FailureKind::Other, "an edits page has no page info"))?;
+            if !more {
+                let author = content.get("author").and_then(account);
+                let editors = content_editors(author.as_ref(), created, &nodes)?;
+                return Ok((author, editors));
             }
-            cursor = edits
+            variables["c"] = edits
                 .pointer("/pageInfo/endCursor")
                 .cloned()
                 .filter(Value::is_string)
@@ -2931,8 +3002,94 @@ impl GitHubRunForge<'_> {
         }
         Err(failure(
             FailureKind::Other,
-            format!("{issue} has more edits than larch reads"),
+            format!("{what} has more edits than larch reads"),
         ))
+    }
+
+    async fn comment_writers(
+        &self,
+        item: &str,
+        comment: &str,
+    ) -> Result<(Account, Vec<Account>), Failure> {
+        let (repository, _) = parts(item)?;
+        let id = comment
+            .parse::<u64>()
+            .map_err(|_| failure(FailureKind::Rejected, "comment id"))?;
+        let row = self
+            .get(&route(&repository, &format!("issues/comments/{id}")))
+            .await?;
+        let query = concat!(
+            "query($id:ID!,$c:String){node(id:$id){... on IssueComment{",
+            edit_fields!(),
+            "}}}"
+        );
+        let what = format!("comment {id}");
+        let (author, editors) = self
+            .content_edits(&what, query, json!({"id": text(&row, "node_id")}), "/node")
+            .await?;
+        let author =
+            author.ok_or_else(|| failure(FailureKind::Other, format!("{what} names no author")))?;
+        Ok((author, editors))
+    }
+
+    async fn destination_access(
+        &self,
+        destination: &str,
+        account: &Account,
+    ) -> Result<AccessTier, Failure> {
+        self.access_level(destination, account).await
+    }
+
+    /// `after` is how many issues and pull requests come before the page. A
+    /// page past the response cap is asked again in smaller pages.
+    async fn list_audit_items(
+        &self,
+        destination: &str,
+        title_prefix: &str,
+        after: Option<&str>,
+        rows: usize,
+    ) -> Result<AuditPage, Failure> {
+        let route = route(
+            &repository(destination)?,
+            "issues?state=all&sort=created&direction=desc",
+        );
+        let start = after
+            .map_or(Ok(0), str::parse::<usize>)
+            .map_err(|_| failure(FailureKind::Rejected, "an issues page"))?;
+        let mut items = Vec::new();
+        let (mut read, mut size) = (0, rows);
+        while read < rows {
+            let page = (start + read) / size + 1;
+            let paged = format!("{route}&per_page={size}&page={page}");
+            let Some((status, value)) = self.exchange_capped(Method::Get, &paged, None).await?
+            else {
+                size = smaller_page_size(size).ok_or_else(|| {
+                    failure(
+                        FailureKind::Other,
+                        format!("{paged}: one issue alone passes the response cap"),
+                    )
+                })?;
+                continue;
+            };
+            let value = success(status, value, &paged)?;
+            let batch = value
+                .as_array()
+                .ok_or_else(|| failure(FailureKind::Other, format!("{paged} is no list")))?;
+            items.extend(
+                batch
+                    .iter()
+                    .filter_map(audit_item)
+                    .filter(|item| item.title.starts_with(title_prefix)),
+            );
+            read += batch.len();
+            if batch.len() < size {
+                return Ok(AuditPage { items, next: None });
+            }
+        }
+        Ok(AuditPage {
+            items,
+            next: Some((start + read).to_string()),
+        })
     }
 
     async fn change_size(&self, change: &str) -> Result<Option<ChangeSize>, Failure> {

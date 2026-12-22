@@ -67,6 +67,11 @@ mod audit_epic_run_read_tests {
                 .entry("acme/app".to_owned())
                 .or_default()
                 .insert(login.to_owned(), tier);
+            // The forge's answer must be about the comment's own account.
+            self.forge
+                .state()
+                .login_holders
+                .insert(login.to_owned(), format!("id-{login}"));
         }
 
         /// Take every comment off the epic.
@@ -143,6 +148,7 @@ mod audit_epic_run_read_tests {
             let comment = Comment {
                 id: id.to_owned(),
                 author: author.to_owned(),
+                author_id: format!("id-{author}"),
                 trusted,
                 body: self.own(body),
                 created_at: String::new(),
@@ -627,6 +633,19 @@ acme/app#7\ts1\ts1
             );
             assert!(!world.path().join("sessions").exists());
         }
+    }
+
+    /// A login can change hands: its new holder's access is not the author's.
+    #[test]
+    fn a_login_that_changed_hands_refuses() {
+        let world = World::new(ForgeKind::GitHub, &body(&state_text()));
+        post_protocol_two(&world);
+        let holder = "id-another".to_owned();
+        let mut state = world.forge.state();
+        state.login_holders.insert("runner".to_owned(), holder);
+        drop(state);
+        let refused = read(&ReadArgs { run: world.path() }).expect_err("refused");
+        assert!(refused.contains("runner's access to acme/app"), "{refused}");
     }
 
     /// The hash is an overflow part's whole trust, and another step's round

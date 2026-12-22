@@ -489,6 +489,7 @@ mod record_session_tests {
             let forged = Comment {
                 id: "c-forged".to_owned(),
                 author: "someone".to_owned(),
+                author_id: String::new(),
                 trusted: false,
                 body: format!("{}\n```text\nrow\n```\n", comment_marker("costs", KEY, 1)),
                 created_at: String::new(),
