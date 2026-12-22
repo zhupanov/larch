@@ -16,6 +16,7 @@ use crate::{
         cost::{LOOP_AGENT, driver::ROLE as LOOP_ROLE, may_count},
         limit::{StateLimit, read_state_line},
         read_optional,
+        reformat::fenced_blocks,
         table::one_line,
     },
 };
@@ -57,12 +58,14 @@ pub struct Run {
     /// Whether [`Self::select`] cut it.
     pub selected: bool,
     tables: BTreeMap<String, Vec<Row>>,
-    /// The tables [`Self::select`] cut by step, as they were before it.
+    /// The tables of [`Self::whole`], as they were before [`Self::select`].
     uncut: BTreeMap<String, Vec<Row>>,
     /// The tagged lines of each costs comment, by session.
     costs: BTreeMap<String, Costs>,
     /// Whether the epic's body has a state block that could be read.
     has_state: bool,
+    /// Whether that block has a found table.
+    has_found: bool,
     /// The state block's `--limit` line.
     pub limit: Option<StateLimit>,
 }
@@ -145,6 +148,9 @@ impl Run {
             uncut: BTreeMap::new(),
             costs,
             has_state: state.is_some(),
+            has_found: state
+                .as_deref()
+                .is_some_and(|state| !fenced_blocks(state, FOUND_FILE).is_empty()),
             limit: state.as_deref().and_then(read_state_line),
         })
     }
@@ -161,9 +167,9 @@ impl Run {
         self.table(name).unwrap_or_default()
     }
 
-    /// [`Self::rows`] before [`Self::select`] cut them by step: the state
-    /// table, and the timeline, whose rows a table of sessions tells apart by
-    /// their session.
+    /// [`Self::rows`] before [`Self::select`] cut them: the state table; the
+    /// timeline, whose rows a table of sessions tells apart by their session;
+    /// and the cost rows, for whether any session reviewed a step.
     #[must_use]
     pub fn whole(&self, name: &str) -> &[Row] {
         self.uncut
@@ -214,6 +220,13 @@ impl Run {
     #[must_use]
     pub fn state(&self) -> Option<&[Row]> {
         self.table(STATE_FILE).filter(|_| self.has_state)
+    }
+
+    /// The issues the run filed; `None` with no found table in the state block:
+    /// an older run did not write one, and `read` leaves its file empty.
+    #[must_use]
+    pub fn found(&self) -> Option<&[Row]> {
+        self.table(FOUND_FILE).filter(|_| self.has_found)
     }
 
     /// How many steps the state has, `none` with no state, `-` for a state
@@ -291,7 +304,7 @@ impl Run {
             .collect();
         self.tables
             .retain(|name, _| !UNCUT.contains(&name.as_str()));
-        for name in [TIMELINE_FILE, STATE_FILE] {
+        for name in [TIMELINE_FILE, STATE_FILE, AGENTS_FILE] {
             if let Some(rows) = self.tables.get(name) {
                 self.uncut.insert(name.to_owned(), rows.clone());
             }
@@ -438,6 +451,7 @@ mod tests {
             costs: BTreeMap::new(),
             limit: None,
             has_state: true,
+            has_found: true,
         }
     }
 

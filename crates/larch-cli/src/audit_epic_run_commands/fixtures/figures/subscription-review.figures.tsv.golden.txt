@@ -272,3 +272,45 @@ Requests by context	own	150k to 200k	0	20260112T080000Z-00d1	costs:20260112T0800
 Requests by context	own	200k to 250k	0	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
 Requests by context	own	250k or more	0	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
 Requests by context	own	Past the limit	0.0%	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Steps	s1	Step	s1	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+Steps	s1	Kind	issue	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+Steps	s1	State	done	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+Steps	s1	Dollars	9.00	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+Steps	s1	Agents	own 1, review-codex 2, review-cursor 1, check-codex 1	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+Steps	s1	PRs	acme/app<pr>31	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+Steps	s1	Risk	moderate	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+Steps	s1	Rounds	1	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+Steps	s1	Blocking	1	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+Steps	s1	Other	0	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+Steps	s1	Reached the cap	0	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+Steps	s1	Decided alone	0	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+Steps	s1	Red after agreed	0	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+By kind	issue	Kind	issue	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1
+By kind	issue	Steps	1	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1
+By kind	issue	Dollars	9.00	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1
+By kind	issue	Dollars a step	9.00	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1
+By kind	summary	Charged to no step	3.00	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By kind	summary	Charged to no step, of all	25.0%	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By kind	summary	Charged to no step, the drivers	3.00	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+By kind	summary	Charged to no step, the other agents	0.00	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Quality	-	Steps reviewed	1	-	state
+Quality	-	Mean rounds a step	1.00	-	state
+Quality	-	Findings that block	1	-	state
+Quality	-	Findings that don't	0	-	state
+Quality	-	Reached the cap	0	-	state
+Quality	-	Decided alone	0	-	state
+Quality	-	Red after agreed	0	-	state
+Quality	-	Filed during the run	0	-	state
+Quality	-	A skill step's issues	0	-	state
+Quality	-	Bugs left by a step's own review	0	-	state
+Quality	-	Bugs found afterwards	0	-	state
+Quality	-	Against no step	0	-	state
+Quality	-	Against unknown	0	-	state
+By risk	moderate	Risk	moderate	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+By risk	moderate	Steps	1	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+By risk	moderate	Dollars	9.00	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+By risk	moderate	Dollars a step	9.00	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+By risk	moderate	Steps reviewed	1	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+By risk	moderate	Mean rounds a step	1.00	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+By risk	moderate	Reached the cap	0	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+By risk	moderate	Bugs	0	20260112T080000Z-00d1	state,costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1

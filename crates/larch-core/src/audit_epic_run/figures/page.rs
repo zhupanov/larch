@@ -175,7 +175,7 @@ impl<'a> Page<'a> {
     ///
     /// A row whose key an earlier one has, as version 58's agents, recorded
     /// without an id, can, has its number after the key, so that every cell
-    /// can be told.
+    /// can be told. The one row of a table with no key column has the key `-`.
     pub fn table(&mut self, columns: &[Column], rows: &[TableRow]) {
         let names = columns.iter().map(|column| {
             escaped(&if column.session.is_some() {
@@ -189,6 +189,7 @@ impl<'a> Page<'a> {
             format!("|{}", "---|".repeat(columns.len() + 1)),
         ];
         let mut keys: BTreeMap<String, usize> = BTreeMap::new();
+        let keyed = columns.iter().any(|column| column.key);
         for row in rows {
             let evidence = if row.evidence.is_empty() {
                 UNKNOWN.to_owned()
@@ -209,6 +210,9 @@ impl<'a> Page<'a> {
                 .map(|(_, cell)| cell.key.as_ref().unwrap_or(&cell.value).as_str())
                 .collect::<Vec<_>>()
                 .join(" / ");
+            if !keyed {
+                UNKNOWN.clone_into(&mut key);
+            }
             let same = keys.entry(key.clone()).or_default();
             *same += 1;
             if *same > 1 {
