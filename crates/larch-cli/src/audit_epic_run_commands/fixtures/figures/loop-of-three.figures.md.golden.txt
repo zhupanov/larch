@@ -1,0 +1,16 @@
+# Figures: <epic>
+
+Read 1970-01-12T13:46:40Z. Sessions: 3, agents: 9, steps: 3. Dollars at list prices, as each session recorded them.
+
+Covers every session of the epic: `20260108T100000Z-00c1`, `20260109T100000Z-00c2`, `20260110T100000Z-00c3`.
+
+## Sessions
+
+| Session | Started | Ended | Skill | Recorded | Requests | Over 200k | Written again | Driver | Agents | Total | Steps finished | Average finished | Steps started | Average started | Targets counted | Average a target | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `20260108T100000Z-00c1` | 2026-01-08T10:01:00Z | 2026-01-08T11:55:00Z | `58.1.2` | in a run | 96 | 1 (1.0%) | 1 | 4.45 | 7.00 | 11.45 | 1 | 11.10 | 1 | 11.10 | - | - | `costs:20260108T100000Z-00c1` |
+| `20260109T100000Z-00c2` | 2026-01-09T10:01:00Z | 2026-01-09T11:55:00Z | `58.1.2` | in a run | 98 | 2 (2.0%) | 2 | 4.60 | 7.00 | 11.60 | 1 | 11.20 | 1 | 11.20 | - | - | `costs:20260109T100000Z-00c2` |
+| `20260110T100000Z-00c3` | 2026-01-10T10:01:00Z | 2026-01-10T11:55:00Z | `58.1.2` | in a run | 100 | 3 (3.0%) | 1 | 4.75 | 7.00 | 11.75 | 1 | 11.30 | 1 | 11.30 | - | - | `costs:20260110T100000Z-00c3` |
+| all | 2026-01-08T10:01:00Z | 2026-01-10T11:55:00Z | - | - | 294 | 6 (2.0%) | 4 | 13.80 | 21.00 | 34.80 | 3 | - | 3 | - | - | - | `costs:20260108T100000Z-00c1`, `costs:20260109T100000Z-00c2`, `costs:20260110T100000Z-00c3` |
+
+*Over 200k*: requests sent with more than 200,000 tokens of context, and their share. *Written again*: requests that wrote their context to the cache again after it lapsed. The averages are the tripwire's, dollars a step, as the session recorded them; *Targets counted*, the skill-step targets the tripwire set the skill steps' dollars against; *Average a target*, those dollars over them; both - with no skill step's spend and in a record from before the columns.

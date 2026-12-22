@@ -1198,6 +1198,12 @@ mod github_run_forge_tests {
             (
                 "GET",
                 "/repos/o/r/collaborators/ann/permission",
+                410,
+                json!({"message": "Gone"}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/collaborators/ann/permission",
                 200,
                 json!({"permission": "admin", "role_name": "admin",
                     "user": {"id": 2, "login": "ann"}}),
@@ -1227,11 +1233,12 @@ mod github_run_forge_tests {
             forge.access_level("o/r", &ann).await.expect("tier"),
             AccessTier::Write
         );
-        let outage = forge
-            .access_level("o/r", &ann)
-            .await
-            .expect_err("a failed read is no tier");
-        assert_eq!(outage.kind, FailureKind::Other);
+        // Only a 404 says the account is no collaborator: a 410 is a failed
+        // read, as a 502 is.
+        for why in ["a 502 is no tier", "a 410 is no tier"] {
+            let answer = forge.access_level("o/r", &ann).await;
+            assert_eq!(answer.expect_err(why).kind, FailureKind::Other, "{why}");
+        }
         for why in ["another account's login", "an answer that names no one"] {
             let answer = forge.destination_access("o/r", &ann).await;
             assert_eq!(answer.expect_err(why).kind, FailureKind::Other);
@@ -3302,5 +3309,154 @@ mod github_run_forge_tests {
             "more threads than read"
         );
         assert!(review_state(&json!({"repository": {"pullRequest": null}})).is_err());
+    }
+
+    #[test]
+    fn a_closed_issue_says_only_what_github_records() {
+        let closure = |state: &str, reason: Value| {
+            let read = super::super::issue_closure(&json!({
+                "state": state, "state_reason": reason, "closed_at": "2026-01-02T23:30:00Z"
+            }));
+            (read.open, read.closed_at.is_some(), read.closed_as)
+        };
+        for (reason, closed_as) in [
+            (json!("completed"), Some(Resolution::Completed)),
+            (json!("not_planned"), Some(Resolution::NotPlanned)),
+            (json!("duplicate"), Some(Resolution::Duplicate)),
+            (json!("other"), None),
+            (Value::Null, None),
+        ] {
+            assert_eq!(closure("closed", reason), (false, true, closed_as));
+        }
+        assert_eq!(closure("open", json!("reopened")), (true, false, None));
+    }
+
+    #[test]
+    fn the_audit_s_reads_walk_first_parents_and_refuse_what_they_cannot_answer() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(audit_reads());
+    }
+
+    async fn audit_reads() {
+        let row = |sha: String, minute: usize, parents: Vec<String>| {
+            json!({"sha": sha, "parents": parents.iter().map(|sha| json!({"sha": sha})).collect::<Vec<_>>(),
+                "commit": {"message": "m", "committer": {"date": format!("2026-01-02T{:02}:{:02}:00Z", minute / 60, minute % 60)}}})
+        };
+        // The head c200 merged `side`; c<n> was committed at minute n.
+        let mut rows: Vec<Value> = (1..=200)
+            .rev()
+            .map(|n| row(format!("c{n}"), n, vec![format!("c{}", n - 1)]))
+            .collect();
+        rows[0] = row(
+            "c200".to_owned(),
+            200,
+            vec!["c199".to_owned(), "side".to_owned()],
+        );
+        rows.insert(1, row("side".to_owned(), 199, vec!["c1".to_owned()]));
+        let cancellation = crate::runtime::Cancellation::new();
+        let (service, _log) = scripted(vec![
+            (
+                "GET",
+                "/repos/o/r/commits?sha=release%2F1&per_page=100&page=1",
+                200,
+                json!(rows[..100]),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits?sha=release%2F1&per_page=100&page=1",
+                200,
+                json!(rows[..100]),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits?sha=release%2F1&per_page=100&page=1",
+                200,
+                json!(rows[..100]),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits?sha=c200&per_page=100&page=2",
+                200,
+                json!(rows[100..200]),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/8",
+                200,
+                json!({"state": "closed"}),
+            ),
+            ("GET", "/repos/o/r/issues/9", 200, json!({})),
+            (
+                "GET",
+                "/repos/o/r/issues/10",
+                410,
+                json!({"message": "This issue was deleted"}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/10",
+                410,
+                json!({"message": "This issue was deleted"}),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let at = |minute: i64| 1_767_312_000 + minute * 60;
+        let read = async |since, pages| {
+            forge
+                .first_parent_commits("o/r", "release/1", at(since), at(200), pages)
+                .await
+                .map(|commits| {
+                    commits
+                        .into_iter()
+                        .map(|commit| commit.sha)
+                        .collect::<Vec<_>>()
+                })
+        };
+        assert_eq!(
+            read(198, 1).await.expect("one page"),
+            ["c198", "c199", "c200"]
+        );
+        let two = read(50, 2).await.expect("two pages");
+        assert_eq!((two.len(), two[0].as_str()), (151, "c50"));
+        let limit = read(50, 1).await.expect_err("past the page limit");
+        assert_eq!(limit.kind, FailureKind::Rejected);
+        assert!(
+            forge
+                .first_parent_commits("o/none", "main", 0, 1, 1)
+                .await
+                .is_err()
+        );
+        let closed = forge.issue_closure("o/r#8").await.expect("closed");
+        assert_eq!(
+            (closed.open, closed.closed_at, closed.closed_as),
+            (false, None, None)
+        );
+        assert!(forge.issue_closure("o/r#9").await.is_err(), "no state");
+        let deleted = forge.issue_closure("o/r#10").await.expect_err("deleted");
+        assert_eq!(deleted.kind, FailureKind::NotFound);
+        let deleted = forge.read_issue("o/r#10").await.expect_err("deleted");
+        assert_eq!(deleted.kind, FailureKind::NotFound);
+    }
+
+    #[test]
+    fn a_listed_commit_without_its_parents_is_no_root() {
+        let row = |parents: Option<Value>| {
+            let mut row =
+                json!({"sha": "c1", "commit": {"committer": {"date": "2026-01-02T00:00:00Z"}}});
+            if let Some(parents) = parents {
+                row["parents"] = parents;
+            }
+            super::super::branch_commit(&row).map(|commit| commit.parents)
+        };
+        assert_eq!(row(Some(json!([]))), Ok(Vec::new()), "a root");
+        for parents in [
+            None,
+            Some(Value::Null),
+            Some(json!("c0")),
+            Some(json!([{"url": "c0"}])),
+        ] {
+            assert!(row(parents.clone()).is_err(), "{parents:?}");
+        }
     }
 }

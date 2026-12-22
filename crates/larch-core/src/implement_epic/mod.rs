@@ -78,6 +78,7 @@ pub mod continuation;
 pub mod cost;
 pub mod cost_table;
 pub mod draft;
+pub mod first_parents;
 pub mod forge;
 pub mod found;
 pub mod grants;
@@ -144,6 +145,18 @@ pub fn utc_seconds(seconds: i64) -> String {
         |_| "1970-01-01T00:00:00Z".to_owned(),
         |timestamp| timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
     )
+}
+
+/// A file's text, `None` when there is none.
+///
+/// # Errors
+/// Names a file that is there and can't be read.
+pub fn read_optional(path: &std::path::Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
 }
 
 /// Parse an RFC 3339 timestamp into Unix seconds.

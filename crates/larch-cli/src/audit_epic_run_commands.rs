@@ -9,11 +9,12 @@
 //! [`larch_core::audit_epic_run`]'s.
 //!
 //! `read` turns the epic's records into the run directory's tables, once, and
-//! `rounds` copies one step's round files there (#9216).
+//! `rounds` copies one step's round files there (#9216). `figures` computes
+//! what a proposal may quote from those tables, and calls no forge (#9221).
 
 use crate::implement_epic_commands::{
     Outcome, Verb,
-    binding::{EpicRefusal, epic_host, resolve_epic_argument, with_forge},
+    binding::{EpicRefusal, Pace, epic_host, resolve_epic_argument, with_forge},
     emit, id_suffix,
     version::Identity,
     write_atomic,
@@ -24,11 +25,13 @@ use larch_core::{
         Claim, RUN_FILE, RunFacts,
         decisions::{self, DECISIONS_FILE},
         destination,
+        figures::{self, CELLS_FILE, FIGURES_FILE, run::Run},
         read::{
             ACCOUNTS_FILE, EVIDENCE_FILE, Records, SESSIONS_DIR, SESSIONS_FILE, STATE_TEXT,
             TIMELINE_FILE,
             body::{read_body, recorded_protocol},
             evidence::round_id,
+            forge_part::{self, ForgePart},
             rounds::{choose, step_protocol},
         },
         read_run, settings,
@@ -46,10 +49,14 @@ use larch_core::{
 };
 use std::{
     collections::BTreeMap,
-    env, fs, io,
+    env,
+    ffi::OsString,
+    fs,
+    io::{self, Write as _},
     path::{Path, PathBuf},
     process::ExitCode,
 };
+use tempfile::NamedTempFile;
 
 /// The `audit-epic-run` verbs.
 #[derive(Subcommand)]
@@ -62,6 +69,8 @@ pub enum AuditEpicRunCommand {
     Rounds(RoundsArgs),
     /// Read the operator's decisions on earlier audits into `decisions.md`.
     Decisions(DecisionsArgs),
+    /// Compute the figures a proposal may quote from the tables `read` wrote.
+    Figures(FiguresArgs),
 }
 
 #[derive(Args)]
@@ -105,14 +114,49 @@ pub struct RoundsArgs {
     pub step: String,
 }
 
+#[derive(Args)]
+pub struct FiguresArgs {
+    /// The run directory, after `read`.
+    #[arg(long)]
+    pub run: PathBuf,
+    /// Compute every table from these sessions alone, comma-separated.
+    #[arg(long, value_name = "KEY[,KEY...]")]
+    pub session: Option<String>,
+    /// Another epic's audit run directory, to set its sessions beside these.
+    #[arg(long, value_name = "DIR")]
+    pub beside: Option<PathBuf>,
+    /// Print the path of the written `figures.md` alone, not its text.
+    #[arg(long)]
+    pub path: bool,
+}
+
+const FIGURES_USAGE: &str = "usage: larch audit-epic-run figures --run <dir> [--session <key>[,<key>...]] [--beside <other run directory>] [--path]";
+
+/// The line that refuses a command line of `figures` clap could not read, for
+/// exit 1 like its other refusals; `None` for any other command, and for
+/// `--help`. `args` is the whole command line.
+pub fn figures_usage(args: &[OsString], error: &clap::Error) -> Option<String> {
+    let named = args.get(1).is_some_and(|domain| domain == "audit-epic-run")
+        && args.get(2).is_some_and(|verb| verb == "figures");
+    (named && error.use_stderr()).then(|| {
+        let text = error.to_string();
+        let why = text.lines().next().unwrap_or_default();
+        format!(
+            "refused {}: {FIGURES_USAGE}",
+            why.trim_start_matches("error: ").trim_end_matches(':')
+        )
+    })
+}
+
 /// Dispatch one verb: lines on stdout; a refusal as `refused <why>` on stderr
 /// with exit 1.
 pub fn run(command: AuditEpicRunCommand) -> ExitCode {
     emit(match command {
         AuditEpicRunCommand::Start(args) => start(&args, id_suffix),
-        AuditEpicRunCommand::Read(args) => read(&args),
+        AuditEpicRunCommand::Read(args) => read(&args, |name| env::var(name).ok()),
         AuditEpicRunCommand::Rounds(args) => rounds(&args),
         AuditEpicRunCommand::Decisions(args) => read_decisions(&args, |name| env::var(name).ok()),
+        AuditEpicRunCommand::Figures(args) => write_figures(&args, stage),
     })
 }
 
@@ -178,6 +222,7 @@ pub fn start(args: &StartArgs, suffix: impl FnMut() -> u16) -> Verb {
         larch: Identity::running().version,
         dry_run: args.dry_run,
         destination,
+        read: None,
     };
     if let Err(why) = write_atomic(&claim.dir.join(RUN_FILE), &facts.render()) {
         claim.release();
@@ -212,7 +257,7 @@ pub fn start(args: &StartArgs, suffix: impl FnMut() -> u16) -> Verb {
 /// Refuses a checkout bound to another forge or host, before any read.
 fn with_recorded_forge<T>(
     facts: &RunFacts,
-    operation: impl AsyncFnOnce(&dyn RunForge) -> Result<T, String>,
+    operation: impl AsyncFnOnce(&dyn RunForge, &Pace) -> Result<T, String>,
 ) -> Result<T, String> {
     let other = |found: &str| {
         format!(
@@ -224,11 +269,11 @@ fn with_recorded_forge<T>(
     if host != facts.host {
         return Err(other(&host));
     }
-    with_forge(&facts.epic, async |forge, _| {
+    with_forge(&facts.epic, async |forge, pace| {
         if forge.kind() != facts.forge {
             return Err(other(forge.kind().as_str()));
         }
-        operation(forge).await
+        operation(forge, pace).await
     })
 }
 
@@ -287,9 +332,17 @@ async fn check_writers(
     Ok(())
 }
 
-/// `read`: the epic's records as the run directory's tables.
-pub fn read(args: &ReadArgs) -> Verb {
-    let facts = read_run(&args.run)?;
+/// `read`: the epic's records as the run directory's tables, with what the
+/// forge says became of them, reading its setting through `lookup`.
+pub fn read(args: &ReadArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
+    let pages = settings::read(
+        lookup,
+        forge_part::PAGES_SETTING,
+        forge_part::DEFAULT_PAGES,
+        "a whole number above 0",
+        decisions::above_zero,
+    )?;
+    let mut facts = read_run(&args.run)?;
     let sessions = args.run.join(SESSIONS_DIR);
     let taken = || {
         format!(
@@ -301,7 +354,7 @@ pub fn read(args: &ReadArgs) -> Verb {
         return Err(taken());
     }
     let epic = &facts.epic;
-    let (view, body, comments) = with_recorded_forge(&facts, async |forge| {
+    let (view, records, part, now) = with_recorded_forge(&facts, async |forge, pace| {
         let view = forge
             .read_epic(epic)
             .await
@@ -315,23 +368,33 @@ pub fn read(args: &ReadArgs) -> Verb {
             marked_name(&comment.body).is_some()
         })
         .await?;
-        Ok((view, body, comments))
+        // When the epic was read: the forge part may pause long after it.
+        let now = pace.now();
+        let records = Records::read(body, &comments);
+        let part = ForgePart::ask(forge, &facts.host, &records, pages, async |seconds| {
+            pace.sleep(seconds).await;
+        })
+        .await;
+        Ok((view, records, part, now))
     })?;
-    let records = Records::read(body, &comments);
     // The exclusive create claims the directory for this read alone.
     fs::create_dir(&sessions).map_err(|error| match error.kind() {
         io::ErrorKind::AlreadyExists => taken(),
         _ => format!("{}: {error}", sessions.display()),
     })?;
-    for (path, text) in records.files() {
+    for (path, text) in records.files(&part) {
         write_atomic(&args.run.join(path), &text)?;
     }
+    facts.read = Some(now);
+    write_atomic(&args.run.join(RUN_FILE), &facts.render())?;
     let mut lines = vec![format!(
-        "epic {epic} {} {}",
+        "epic {} {} {}",
+        facts.epic,
         facts.forge.as_str(),
         if view.open { "open" } else { "closed" }
     )];
     lines.extend(records.counts());
+    lines.extend(part.counts());
     lines.push(format!(
         "evidence {}",
         args.run.join(EVIDENCE_FILE).display()
@@ -371,7 +434,7 @@ pub fn rounds(args: &RoundsArgs) -> Verb {
         recorded,
     );
     let read = if protocol == 2 { &prs[..] } else { &prs[..1] };
-    let comments = with_recorded_forge(&facts, async |forge| {
+    let comments = with_recorded_forge(&facts, async |forge, _| {
         let mut comments = Vec::new();
         for pr in read {
             let mut posted = forge
@@ -420,6 +483,52 @@ pub fn rounds(args: &RoundsArgs) -> Verb {
             .map(|why| format!("ignored {}", one_line(why))),
     );
     Ok(Outcome::ok(lines))
+}
+
+/// `figures`: the run directory's figures, as `figures.md` and a line a cell
+/// in `figures.tsv`, each staged through `stage`.
+pub fn write_figures(
+    args: &FiguresArgs,
+    mut stage: impl FnMut(&Path, &str) -> Result<NamedTempFile, String>,
+) -> Verb {
+    let dir = std::path::absolute(&args.run)
+        .map_err(|error| format!("{}: {error}", args.run.display()))?;
+    let mut run = Run::load(&dir)?;
+    let beside = args
+        .beside
+        .as_deref()
+        .map(Run::load)
+        .transpose()
+        .map_err(|why| format!("--beside is no audit run: {why}"))?;
+    if let Some(keys) = &args.session {
+        run = run.select(keys)?;
+    }
+    let files = [dir.join(FIGURES_FILE), dir.join(CELLS_FILE)];
+    if let Some(file) = files.iter().find(|file| file.is_dir()) {
+        return Err(format!("{} is a directory", file.display()));
+    }
+    let (text, cells) = figures::render(&run, beside.as_ref());
+    // Both are staged before either is replaced, so that a failed write can't
+    // leave new figures beside old cells.
+    let staged = [stage(&dir, &text)?, stage(&dir, &cells)?];
+    for (temporary, file) in staged.into_iter().zip(&files) {
+        temporary
+            .persist(file)
+            .map_err(|error| format!("cannot publish {}: {error}", file.display()))?;
+    }
+    Ok(Outcome::ok(vec![if args.path {
+        files[0].display().to_string()
+    } else {
+        text.trim_end().to_owned()
+    }]))
+}
+
+/// `text` in a new temporary file of `dir`, to be renamed into place.
+fn stage(dir: &Path, text: &str) -> Result<NamedTempFile, String> {
+    let failed = |error: io::Error| format!("cannot write in {}: {error}", dir.display());
+    let mut file = NamedTempFile::new_in(dir).map_err(failed)?;
+    file.write_all(text.as_bytes()).map_err(failed)?;
+    Ok(file)
 }
 
 /// `decisions`, reading its setting through `lookup`.
@@ -484,6 +593,8 @@ fn decision_lines(file: &Path, items: &[&str], not_counted: usize, destination: 
     ])
 }
 
+#[cfg(test)]
+mod figures_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]

@@ -24,7 +24,8 @@ use larch_core::{
         GitLabJob, GitLabLifecycle, GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest,
         GitLabNamespacePath, GitLabPipeline, GitLabProjectPath, GitLabReference,
         GitLabSquashOption, GitLabState, GitLabStateEvent, GitLabStateEventInput, GitLabWorkItem,
-        GitLabWorkItemUpdate, branch_pipeline, classify_failure_reason, default_branch_candidates,
+        GitLabWorkItemState, GitLabWorkItemUpdate, branch_pipeline, classify_failure_reason,
+        default_branch_candidates,
     },
     implement_epic::{
         approvals::{
@@ -39,11 +40,11 @@ use larch_core::{
         },
         forge::{
             AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch,
-            ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, DefaultCi, EpicView,
-            Failure, FailureKind, ForgeKind, Gate, Issue, Kept, LiftReport, LiftRequest,
-            MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings,
-            Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult,
-            UpdateResult, cached_account,
+            BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
+            DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, Kept,
+            LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait,
+            RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy,
+            StartResult, UpdateResult, cached_account,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -54,6 +55,7 @@ use larch_core::{
         ops::ChildStatus,
         parse_utc,
         settings::MergeMethod,
+        utc_seconds,
     },
 };
 use serde_json::Value;
@@ -186,6 +188,51 @@ pub fn work_item_resolution(
     } else {
         Some(read.unwrap_or(Resolution::Completed))
     }
+}
+
+/// Whether a GitLab issue is open, and how it was closed, from its work item.
+/// Only the status widget says how, by GitLab's own status names, whatever
+/// this checkout calls its Done status: an item without one, or with no status
+/// in it, was closed as nothing GitLab names.
+///
+/// # Errors
+/// An item in a state that is neither open nor closed.
+pub fn work_item_closure(item: &GitLabWorkItem) -> Result<IssueClosure, Failure> {
+    let open = match &item.state {
+        GitLabWorkItemState::Open => true,
+        GitLabWorkItemState::Closed => false,
+        GitLabWorkItemState::Other(state) => {
+            return Err(Failure::new(
+                FailureKind::Rejected,
+                format!("a GitLab work item is in the unknown state {state:?}"),
+            ));
+        }
+    };
+    let status = item
+        .status
+        .as_ref()
+        .filter(|_| !open && item.has_status_widget)
+        .map(|status| {
+            status
+                .name
+                .trim()
+                .replace('\u{2019}', "'")
+                .to_ascii_lowercase()
+        });
+    Ok(IssueClosure {
+        open,
+        closed_at: item
+            .closed_at
+            .as_deref()
+            .filter(|_| !open)
+            .and_then(parse_utc),
+        closed_as: match status.as_deref() {
+            Some("done") => Some(Resolution::Completed),
+            Some("won't do") => Some(Resolution::NotPlanned),
+            Some("duplicate") => Some(Resolution::Duplicate),
+            _ => None,
+        },
+    })
 }
 
 /// The username of the last close's actor, from state events oldest first.
@@ -2740,6 +2787,62 @@ impl GitLabRunForge<'_> {
                 additions,
                 deletions,
             }))
+    }
+
+    async fn issue_closure(&self, issue: &str) -> Result<IssueClosure, Failure> {
+        let (project, iid) = issue_parts(issue)?;
+        let item = self
+            .client
+            .work_item(&namespace(&project)?, iid, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        work_item_closure(&item)
+    }
+
+    async fn repo_archived(&self, project_path: &str) -> Result<Option<bool>, Failure> {
+        let path = project(project_path)?;
+        let answer = self.value(&["projects", path.as_str()]).await?;
+        Ok(answer.get("archived").and_then(Value::as_bool))
+    }
+
+    async fn first_parent_commits(
+        &self,
+        project_path: &str,
+        branch: &str,
+        since: i64,
+        until: i64,
+        _page_limit: usize,
+    ) -> Result<Vec<BranchCommit>, Failure> {
+        let mut commits = self
+            .client
+            .first_parent_commits(
+                &project(project_path)?,
+                branch,
+                &utc_seconds(since),
+                &utc_seconds(until),
+                self.cancellation,
+            )
+            .await
+            .map_err(|error| failure(&error))?
+            .into_iter()
+            .map(|commit| {
+                let time = commit.committed_date.as_deref().and_then(parse_utc);
+                let (Some(time), false) = (time, commit.id.is_empty()) else {
+                    return Err(Failure::new(
+                        FailureKind::Other,
+                        "a GitLab commit has no id or no committer time",
+                    ));
+                };
+                Ok(BranchCommit {
+                    sha: commit.id,
+                    time,
+                    parents: commit.parent_ids.unwrap_or_default(),
+                    message: commit.message.unwrap_or_default(),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        commits.reverse();
+        Ok(commits)
     }
 }
 

@@ -9,6 +9,10 @@ steps 2
 timeline 2
 anomalies 3
 skill-steps 1
+merges none
+followups 0
+bugs 1
+asked 1
 evidence <run>/evidence.tsv
 verdict audit
 == accounts.tsv
@@ -39,9 +43,12 @@ Instead: nothing
 
 == anomalies.tsv
 session	anomaly	what	where	instead	filed	state	why
-20260102T030405Z-9f3a	A1	The wait hung	s1	waited again	acme/larch#12	?	-
+20260102T030405Z-9f3a	A1	The wait hung	s1	waited again	acme/larch#12	unknown	-
 20260102T030405Z-9f3a	A2	Two agents	run	stopped one	-	-	no bug
 20260102T030405Z-9f3a	A3	No line	run	nothing	?	-	no Filed as: line
+== bugs.tsv
+issue	step	kind	state	closed_as	closed	archived
+acme/app#7	s1	-	unknown	-	-	?
 == checkpoints.tsv
 session	time	requests	context	dollars	finished
 20260102T030405Z-9f3a	2026-01-02T03:20:00Z	5	90000	0.7000	0
@@ -66,11 +73,15 @@ costs:20260103T030405Z-00ab	20260103T030405Z-00ab	21
 timeline:20260103T030405Z-00ab	20260103T030405Z-00ab	22
 == faults.tsv
 session	block	unreadable	why
+== followups.tsv
+issue	step	kind	state	closed_as	closed	archived
 == found.tsv
 issue	found_in	against	filed	adopt
 acme/app#7	s1	none	2026-01-02	no: child limit
 == ignored.tsv
 comment	author	block
+== merges.tsv
+project	branch	commit	time	run
 == moved.tsv
 issue	to
 acme/app#8	-
