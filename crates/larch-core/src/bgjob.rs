@@ -3447,6 +3447,25 @@ mod tests {
     }
 
     #[test]
+    fn an_unanswered_probe_makes_a_daemon_neither_live_nor_gone() {
+        let sandbox = tempfile::tempdir().expect("tempdir");
+        let mut record = entry(sandbox.path(), None);
+        record.daemon = live_identity(11);
+        record.child = live_identity(12);
+        let host = |live: bool, probe_error_pid: Option<i32>| LivenessHost {
+            live,
+            current_pid: 0,
+            probe_error_pid,
+        };
+        assert!(job_is_gone(&host(false, None), &record));
+        assert!(!job_is_gone(&host(true, None), &record));
+        let unread_daemon = host(true, Some(11));
+        assert!(!job_is_gone(&unread_daemon, &record));
+        let verdict = daemon_liveness(&unread_daemon, &record);
+        assert_eq!((verdict.live, verdict.gone), (false, false));
+    }
+
+    #[test]
     fn internal_registry_helpers_preserve_identity_and_liveness_rules() {
         let sandbox = tempfile::tempdir().expect("tempdir");
         let tmpdir = checked_dir(sandbox.path(), "tmpdir", true).expect("tmpdir");
@@ -3472,15 +3491,6 @@ mod tests {
         assert!(daemon_liveness(&live_host, &record).live);
         assert!(child_liveness(&live_host, &record).live);
         assert_eq!(child_liveness(&missing_host, &record).reason, "missing-pid");
-        assert!(job_is_gone(&missing_host, &record));
-        assert!(!job_is_gone(&live_host, &record));
-        let unread_daemon = LivenessHost {
-            live: true,
-            current_pid: 0,
-            probe_error_pid: Some(record.daemon.pid),
-        };
-        let verdict = daemon_liveness(&unread_daemon, &record);
-        assert_eq!((verdict.live, verdict.gone), (false, false));
         assert!(has_live_entry_at(
             &live_host,
             &env::current_dir().expect("cwd"),
