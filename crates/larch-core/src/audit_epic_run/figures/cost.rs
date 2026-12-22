@@ -21,7 +21,7 @@ use crate::{
         cost::{
             LOOP_AGENT,
             cli::{KEY_PREFIX, is_cli_role},
-            prices::{Billing, LongContext, PriceTable},
+            prices::{Billing, LongContext, PriceTable, Rate},
         },
         work::{is_qref, qref_of},
     },
@@ -41,7 +41,7 @@ const DEAREST: usize = 10;
 const LARGE: u64 = 200_000;
 /// A token at one micro-dollar a million tokens, in the attodollars (10^-18 of
 /// a dollar) a line is priced in: fine enough for any factor of six places.
-const TOKEN_AT_MICRO: u128 = 1_000_000;
+pub(super) const TOKEN_AT_MICRO: u128 = 1_000_000;
 /// A ten-thousandth of a dollar in attodollars.
 const TEN_THOUSANDTH: u64 = 100_000_000_000_000;
 /// The kinds of token, by their column in `agents.tsv` and in the table.
@@ -91,18 +91,18 @@ pub fn write(run: &Run, prices: &PriceTable, page: &mut Page<'_>) {
 }
 
 /// Whether a row is a reviewer's command-line call.
-fn is_call(row: &Row) -> bool {
+pub(super) fn is_call(row: &Row) -> bool {
     cell(row, "agent").starts_with(KEY_PREFIX)
 }
 
-fn only<'a>(rows: &[&'a Row], keep: impl Fn(&Row) -> bool) -> Vec<&'a Row> {
+pub(super) fn only<'a>(rows: &[&'a Row], keep: impl Fn(&Row) -> bool) -> Vec<&'a Row> {
     rows.iter().copied().filter(|row| keep(row)).collect()
 }
 
 /// The rows a sum over sessions adds: all but the loop driver's rows of
 /// protocol 1 that a later one of the same transcript holds. A row recorded
 /// with no dollars holds no other's.
-fn counted<'a>(run: &Run, rows: &[&'a Row]) -> Vec<&'a Row> {
+pub(super) fn counted<'a>(run: &Run, rows: &[&'a Row]) -> Vec<&'a Row> {
     let old: BTreeSet<&str> = run
         .rows(SESSIONS_FILE)
         .iter()
@@ -136,7 +136,7 @@ fn counted<'a>(run: &Run, rows: &[&'a Row]) -> Vec<&'a Row> {
 }
 
 /// The costs comments of the rows' sessions, in the sessions' order.
-fn evidence(run: &Run, rows: &[&Row]) -> Vec<String> {
+pub(super) fn evidence(run: &Run, rows: &[&Row]) -> Vec<String> {
     let of: BTreeSet<&str> = rows.iter().map(|row| cell(row, "session")).collect();
     run.sessions()
         .iter()
@@ -150,7 +150,7 @@ fn spent(rows: &[&Row]) -> Option<f64> {
     sum_dollars(rows.iter().copied(), "cost")
 }
 
-fn requests(rows: &[&Row]) -> Cell {
+pub(super) fn requests(rows: &[&Row]) -> Cell {
     Cell::text(known(sum_count(rows.iter().copied(), "requests"), |sum| {
         sum.to_string()
     }))
@@ -267,18 +267,24 @@ fn size(row: &Row, long: Option<LongContext>) -> Size {
     if every { Size::Past(long) } else { Size::Mixed }
 }
 
-/// A line's attodollars by kind of token, and whether they rest on no
-/// assumption.
-fn priced(row: &Row, prices: &PriceTable) -> ([u128; 5], bool) {
-    let models = cell(row, "model");
-    let (model, others) = models.split_once(',').unwrap_or((models, ""));
+/// The price row of the first model a line names, in its billing mode; `None`
+/// without one.
+pub(super) fn first_rate(row: &Row, prices: &PriceTable) -> Option<Rate> {
+    let model = cell(row, "model").split(',').next()?;
     // A costs comment doesn't record how a call was billed.
     let billing = if is_call(row) && dollars(row, "cost") == Some(0.0) {
         Billing::Subscription
     } else {
         Billing::Metered
     };
-    let Ok(rate) = prices.lookup(model, billing) else {
+    prices.lookup(model, billing).ok()
+}
+
+/// A line's attodollars by kind of token, and whether they rest on no
+/// assumption.
+fn priced(row: &Row, prices: &PriceTable) -> ([u128; 5], bool) {
+    let one_model = !cell(row, "model").contains(',');
+    let Some(rate) = first_rate(row, prices) else {
         return ([0; 5], false);
     };
     let ((numerator, denominator), sure) = match size(row, rate.long) {
@@ -301,12 +307,12 @@ fn priced(row: &Row, prices: &PriceTable) -> ([u128; 5], bool) {
             .saturating_mul(u128::from(numerator))
             / u128::from(denominator);
     }
-    (kinds, sure && others.is_empty())
+    (kinds, sure && one_model)
 }
 
 /// Attodollars to the cent. A whole number of ten-thousandths becomes the very
 /// number [`sum_dollars`] gives for it, so it rounds as recorded dollars do.
-fn rounded(amount: u128) -> String {
+pub(super) fn rounded(amount: u128) -> String {
     let part = |units: u128| float(u64::try_from(units).unwrap_or(u64::MAX));
     let unit = u128::from(TEN_THOUSANDTH);
     let units = part(amount / unit) + part(amount % unit) / float(TEN_THOUSANDTH);
@@ -383,7 +389,7 @@ fn dearest<'a>(rows: &[&'a Row]) -> Vec<&'a Row> {
 
 /// A row's cells: its session and agent as code, `cost` as dollars, and every
 /// other of `columns` as it is recorded.
-fn line(run: &Run, row: &Row, columns: &[&str]) -> TableRow {
+pub(super) fn line(run: &Run, row: &Row, columns: &[&str]) -> TableRow {
     let cells = columns
         .iter()
         .map(|column| match *column {
