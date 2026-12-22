@@ -46,3 +46,70 @@ None: no step shows in 3 or more sessions.
 | run | 3.00 | 3.00 | `costs:20260113T080000Z-00e1` |
 
 Step kinds come from the final state table; `run` is the loop driver and session agents.
+
+## By role
+
+| Session | Role | Agents | Requests | Dollars | Share of the session | Dollars an agent | Evidence |
+|---|---|---|---|---|---|---|---|
+| `20260113T080000Z-00e1` | own | 1 | 80 | 9.00 | 61.1% | 9.00 | `costs:20260113T080000Z-00e1` |
+| `20260113T080000Z-00e1` | session | 1 | 25 | 3.00 | 20.4% | 3.00 | `costs:20260113T080000Z-00e1` |
+| `20260113T080000Z-00e1` | review-codex | 2 | 2 | 1.42 | 9.6% | 0.71 | `costs:20260113T080000Z-00e1` |
+| `20260113T080000Z-00e1` | check-codex | 1 | 1 | 0.71 | 4.8% | 0.71 | `costs:20260113T080000Z-00e1` |
+| `20260113T080000Z-00e1` | review-cursor | 1 | 1 | 0.61 | 4.1% | 0.61 | `costs:20260113T080000Z-00e1` |
+
+A role is what the agent's description named as it was started (own, the owner of a step; implement, review, fix, check, skill; */sub* for an agent another started that names no step); *other* is an agent whose description names none. The drivers: *session*, a session agent, and *loop*, the loop driver.
+
+The panel's roles: *review-*, *discuss-* and *check-*, then the reviewer's CLI. A CLI call is a line each attempt, a failed one among them, its tokens summed over the command's own turns and no context of its own: it is no agent in the agents' counts. A call billed by a subscription is counted at $0; a metered call at its model's price.
+
+What the reviews found, beside these dollars: Steps and its Quality, and each session's under Session against session.
+
+## By model
+
+| Session | Model | Agents | Requests | Dollars | Share of the session | Dollars an agent | Evidence |
+|---|---|---|---|---|---|---|---|
+| `20260113T080000Z-00e1` | claude-opus-5-6 | 2 | 105 | 12.00 | 81.4% | 6.00 | `costs:20260113T080000Z-00e1` |
+| `20260113T080000Z-00e1` | gpt-6.3-astra | 3 | 3 | 2.13 | 14.5% | 0.71 | `costs:20260113T080000Z-00e1` |
+| `20260113T080000Z-00e1` | claude-sonnet-5-6 | 1 | 1 | 0.61 | 4.1% | 0.61 | `costs:20260113T080000Z-00e1` |
+
+## By token kind
+
+| Role | Lines | Input | Output | Cache reads | 5-minute writes | 1-hour writes | By kind | Recorded | Difference | Not exact | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| own | 1 | 0.00 | 0.04 | 0.10 | 0.00 | 0.32 | 0.46 | 9.00 | 8.54 | 0 | `costs:20260113T080000Z-00e1` |
+| session | 1 | 0.00 | 0.04 | 0.10 | 0.00 | 0.32 | 0.46 | 3.00 | 2.54 | 0 | `costs:20260113T080000Z-00e1` |
+| review-codex | 2 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 1.42 | 1.42 | 1 | `costs:20260113T080000Z-00e1` |
+| check-codex | 1 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.71 | 0.71 | 1 | `costs:20260113T080000Z-00e1` |
+| review-cursor | 1 | 0.00 | 0.02 | 0.05 | 0.00 | 0.16 | 0.23 | 0.61 | 0.38 | 0 | `costs:20260113T080000Z-00e1` |
+| all | 6 | 0.00 | 0.10 | 0.25 | 0.00 | 0.80 | 1.15 | 14.74 | 13.59 | 2 | `costs:20260113T080000Z-00e1` |
+
+Each line, an agent's or a CLI call's, is priced again from its tokens, at the row of the prices read 2026-01-01 for the first model it names, in its billing mode: a CLI call recorded at $0 is taken as billed by a subscription, and every other line as metered. A kind's dollars are its tokens times its price, over a million; *By kind* is their sum, *Recorded* what the sessions recorded, and *Difference* *Recorded* less *By kind*. A cell is rounded to the cent, and less than half a cent is 0.00. A line is past when its model has a size threshold and its peak exceeds it. It is priced at the model's factor, on every kind, when every request is known to be past: it has one request; or each of its requests is over 200k and the threshold is 200,000 or less; or the least any request could have had, input + cache reads + both writes - (requests - 1) x peak, exceeds the threshold. *Not exact* counts the lines priced by assumption: a line of more than one model (priced at the first's), a past line not known to be past on every request (priced at the base prices), and a line whose model has no price row in its mode, or that names no model, as no protocol-1 line does (nothing priced, its dollars all in *Difference*). A protocol-1 row's dollars are recorded to the cent, a protocol-2 row's to four places, so a protocol-1 role shows its rounding in *Difference*.
+
+## The dearest agents
+
+The ten dearest, the drivers apart (Sessions has theirs).
+
+| Session | Agent | Role | Item | Model | Requests | Peak | Dollars | Started as | Evidence |
+|---|---|---|---|---|---|---|---|---|---|
+| `20260113T080000Z-00e1` | `e2` | own | s1 | claude-opus-5-6 | 80 | 190000 | 9.00 | s1 own | `costs:20260113T080000Z-00e1` |
+
+## The dearest paid CLI calls
+
+| Session | Call | Role | Item | Model | Tokens | Dollars | Started as | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| `20260113T080000Z-00e1` | `cli:s1:review:1:codex:2:ok` | review-codex | s1 | gpt-6.3-astra | 81000 | 1.42 | s1 review 1 codex | `costs:20260113T080000Z-00e1` |
+| `20260113T080000Z-00e1` | `cli:s1:check:2:codex:1:ok` | check-codex | s1 | gpt-6.3-astra | 30000 | 0.71 | s1 check 2 codex | `costs:20260113T080000Z-00e1` |
+| `20260113T080000Z-00e1` | `cli:s1:review:1:cursor:1:ok` | review-cursor | s1 | claude-sonnet-5-6 | 64000 | 0.61 | s1 review 1 cursor | `costs:20260113T080000Z-00e1` |
+
+All the paid CLI calls: 3, 2.74 dollars.
+
+## Charged to no step
+
+None.
+
+### The drivers apart
+
+| Session | Role | Model | Requests | Dollars | Evidence |
+|---|---|---|---|---|---|
+| `20260113T080000Z-00e1` | session | claude-opus-5-6 | 25 | 3.00 | `costs:20260113T080000Z-00e1` |
+
+The loop driver's spend: - over 0 sessions.
