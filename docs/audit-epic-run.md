@@ -197,6 +197,8 @@ An anomaly whose fix has merged since the session ran is no evidence that the sk
 
 The history is upstream's: `zhupanov/larch` on GitHub, whatever forge the epic is on, because `/implement-epic` ships from there. `LARCH_AUDIT_EPIC_RUN_UPSTREAM` names a fork to read instead. It needs a GitHub login; without one, or where GitHub can't answer, the cells are `?` and `read` goes on. This part's reads are not in `asked`.
 
+The reads are made one after another: one for each later commit, and two or three for each issue. On an epic whose first session was 8 days old, with 144 later commits, 127 of them the skill's, and 259 issues, `read` took 4 minutes 36 seconds, so give it more time than a short command.
+
 - **`skills.tsv`** has one row a session, in start order.
   - `version`, `projection` and `source` are the release, projection commit and source commit the session recorded, `-` where it recorded none, as in version 58.
   - `source_time` is the source commit's committer time: `-` with no source commit, `?` for one upstream doesn't have, such as a local build's.
@@ -215,7 +217,7 @@ The history is upstream's: `zhupanov/larch` on GitHub, whatever forge the epic i
 - `worth a look`, short of that: the message, or the title or body of an issue it closes or names, names the audited epic or an anomaly's issue. The epic is named by its reference or by its URL on its own host. In GitHub's text a GitLab issue is named only by its URL, or by a path of more than two names, since `a/b#1` is GitHub's; a bare `&<n>` names no epic.
 - `-`: neither.
 
-`why` gives the evidence, separated by `; `, each piece as `<key>: <session> A<n>, <session> A<n>` with the anomalies it matches, or the key alone where the epic is named:
+`why` gives the evidence, its pieces separated by a semicolon and a space, each as `<key>: <session> A<n>, <session> A<n>` with the anomalies it matches, or the key alone where the epic is named:
 
 | Key | The evidence |
 |---|---|
