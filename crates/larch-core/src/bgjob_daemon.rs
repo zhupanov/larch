@@ -114,12 +114,12 @@ pub struct DaemonTermination {
     pub signal: Option<i32>,
 }
 
-/// Consecutive owner-validation failures and when the grace clock started.
+/// Polls that proved the owner gone, and when the grace clock started.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct OwnerValidationState {
-    /// Monotonic instant at which the owner first stayed unvalidatable.
+    /// Monotonic instant at which the owner was first counted as gone.
     pub missing_since: Option<Duration>,
-    /// Consecutive validation failures observed so far.
+    /// Polls that proved the owner gone since it was last validated.
     pub failure_count: u32,
 }
 
@@ -309,7 +309,7 @@ pub fn parse_timing_override(
     Ok(value)
 }
 
-/// Return the seconds an unvalidatable owner keeps its job alive.
+/// Return the seconds a job outlives an owner that is proven gone.
 ///
 /// # Errors
 ///
