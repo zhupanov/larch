@@ -209,3 +209,33 @@ Beside them, 2 review agent(s) naming no reviewer (role review, from before the 
 ### Calls by reviewer
 
 None: no call of a reviewer was recorded.
+
+## Timelines
+
+### By step
+
+The time after a line runs to the step's next line, whatever that is: after `start` an agent is at work, after `handback` the owner is deciding what comes next. A `wait` line is timed past the context readings logged as the wait begins, which carry the wait's time and get none of their own. A step's last line has no time. A gap between two sessions counts in the time. Times are `H:MM:SS`.
+
+| Step | First | Last | Elapsed | After start | After handback | After wait | After pipeline | After risk | After review | After triage | After discuss | After settled | After decided | After escalate | After agreed | After merged | After end | After note | After ask | After answer | Agreed to merged | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| s1 | 2025-12-20T08:04:00Z | 2025-12-20T10:20:00Z | 2:16:00 | 1, 0:46:00 | - | 1, 0:08:00 | 1, 1:17:00 | - | - | - | - | - | - | - | 1, 0:05:00 | 1, - | - | - | - | - | 0:05:00 | `timeline:20251220T080000Z` |
+
+*After* a phase: its lines and the time after them; `<lines>, -` when none of them has a time, and - with no line of the phase. An `own <n>` line, an owner start in version 58's log, counts as `start`; any other phase is in *Each line* alone. *Agreed to merged*: from the step's last agreement (an `agreed` line, a note starting `agreed `, or an `end` starting `agreed`) to its last `merged` line after it.
+
+### Pipeline waits
+
+| Project | Session | Pipelines | Median | Longest | Timed by the forge | Median, the forge's | Longest, the forge's | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| acme/app | `20251220T080000Z` | 1 | 0:08:00 | 0:08:00 | 0 | - | - | `timeline:20251220T080000Z` |
+
+*Pipelines* are the `wait` lines, with the median and the longest of the run's own waits. *Timed by the forge* are the `pipeline` lines with the CI's URL and its duration, as the forge reported it. GitLab gives the pipeline's duration, which leaves out the queue; on GitHub it is the span from the first check's start to the last one's end. The two measure differently, so compare them within a forge only. Each line falls in the session that started last at or before it, - before any. A pipeline that grew mid-run shows as a jump from one session to the next.
+
+### Each line
+
+| Step | Time | Phase | Until the next | Text | Evidence |
+|---|---|---|---|---|---|
+| s1 | 2025-12-20T08:04:00Z | start | 0:46:00 | s1 own | `timeline:20251220T080000Z` |
+| s1 | 2025-12-20T08:50:00Z | wait | 0:08:00 | acme/app<pr>51 111111111 | `timeline:20251220T080000Z` |
+| s1 | 2025-12-20T08:58:00Z | pipeline | 1:17:00 | green | `timeline:20251220T080000Z` |
+| s1 | 2025-12-20T10:15:00Z | agreed | 0:05:00 | 111111111 | `timeline:20251220T080000Z` |
+| s1 | 2025-12-20T10:20:00Z | merged | - | acme/app<pr>51 888888888 | `timeline:20251220T080000Z` |

@@ -162,3 +162,7 @@ No reviewer of the panel: no review, check or discuss call named one, and no rou
 ### Calls by reviewer
 
 None: no call of a reviewer was recorded.
+
+## Timelines
+
+No timeline in the epic: no checkpoint has recorded a step owner's log, so the steps' phases and their durations are unknown.

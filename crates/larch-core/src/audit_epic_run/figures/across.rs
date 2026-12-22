@@ -6,6 +6,7 @@ use super::{
     page::{Cell, Column, Page, TableRow},
     run::{RUN_LABEL, Row, Run, STATE_FILE, cell, is_driver},
     sentences,
+    timeline::is_own_phase,
 };
 use crate::{
     audit_epic_run::read::{
@@ -124,10 +125,7 @@ fn is_in(row: &Row, states: &[StepState]) -> bool {
 /// protocol 2's note `own <n>: <reason>`.
 fn starts_owner(row: &Row) -> bool {
     let (phase, text) = (cell(row, "phase"), cell(row, "text"));
-    phase
-        .strip_prefix("own ")
-        .is_some_and(|number| number.parse::<u32>().is_ok())
-        || (phase == "note" && matches!(parse(phase, text), Ok(Some(Text::Own(_)))))
+    is_own_phase(phase) || (phase == "note" && matches!(parse(phase, text), Ok(Some(Text::Own(_)))))
 }
 
 /// A session, and how it ended.

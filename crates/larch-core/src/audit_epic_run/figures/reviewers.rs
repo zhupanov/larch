@@ -261,7 +261,9 @@ impl<'a> Records<'a> {
         }
         self.timeline.lines[raised.at + 1..]
             .iter()
-            .find(|line| line.step == raised.line.step && is_agreement(line))
+            .find(|line| {
+                line.step == raised.line.step && (line.phase == "merged" || line.is_agreement())
+            })
             .map_or((Fate::Open, None), |line| {
                 (Fate::Left, Some(line.session.as_str()))
             })
@@ -283,16 +285,6 @@ fn checked(entry: &CheckedEntry, number: u32, blocking: bool) -> Option<Fate> {
             (CheckState::Settled | CheckState::Later, _) => Some(Fate::Kept { blocking }),
         },
         _ => None,
-    }
-}
-
-/// Whether a line says that its step was agreed.
-fn is_agreement(line: &Line) -> bool {
-    match line.phase.as_str() {
-        "agreed" | "merged" => true,
-        "end" => line.text.starts_with("agreed"),
-        "note" => line.text.starts_with("agreed "),
-        _ => false,
     }
 }
 

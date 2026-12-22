@@ -2,9 +2,10 @@
 //!
 //! Each fixture under `fixtures/figures` is one epic: `<name>.epic.txt` holds
 //! its body and its session comments, each after a line `=== <mark>`, with
-//! `<pr>` for the forge's change separator. The expected files are
+//! `<pr>` for the forge's change separator and `<pipelines>` for what stands
+//! before the id in a CI run's URL. The expected files are
 //! `<name>.figures.md.golden.txt` and `<name>.figures.tsv.golden.txt`, with
-//! `<epic>` for the epic's reference and `<pr>` as in the input.
+//! the same marks and `<epic>` for the epic's reference.
 
 #[cfg(test)]
 pub(super) mod audit_epic_run_figures_tests {
@@ -47,6 +48,7 @@ pub(super) mod audit_epic_run_figures_tests {
     pub const PAID_CALLS: Fixture = fixture!("paid-calls");
     pub const PROTOCOL_1: Fixture = fixture!("protocol-1");
     pub const MIGRATED: Fixture = fixture!("migrated");
+    pub const TIMELINES: Fixture = fixture!("timelines");
 
     /// `TWO_SESSIONS`' keys.
     const FIRST: &str = "20260106T080000Z-00a1";
@@ -223,6 +225,11 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
     }
 
     #[test]
+    fn steps_that_wait_and_land_match_their_golden_files() {
+        matches_golden(TIMELINES);
+    }
+
+    #[test]
     fn a_late_session_shows_what_its_last_checkpoint_recorded() {
         let columns = [
             "Average finished",
@@ -296,6 +303,10 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
                 "{shown}"
             );
             for ([table, row, _], [value, sessions, _]) in cells(world) {
+                // A step's lines are kept whole, whichever session wrote them.
+                if ["By step", "Each line"].contains(&table.as_str()) {
+                    continue;
+                }
                 // The loop driver's spend is unknown here, so it rests on none,
                 // and what the state block alone gives is no session's.
                 let states = ["Quality", "Bugs filed during the run"].contains(&table.as_str());
