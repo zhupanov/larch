@@ -190,7 +190,7 @@ fn round_three(reviewers: &Reviewers<'_>) {
     // Long enough for the fake to log its read on a loaded machine.
     set_test_var("LARCH_IMPLEMENT_EPIC_CLI_SECONDS", "3");
     let timed = reviewers.call("cursor", "3", "1");
-    set_test_var("LARCH_IMPLEMENT_EPIC_CLI_SECONDS", "30");
+    set_test_var("LARCH_IMPLEMENT_EPIC_CLI_SECONDS", "600");
     failed(
         &timed,
         "failed timed out after 3s (LARCH_IMPLEMENT_EPIC_CLI_SECONDS)",

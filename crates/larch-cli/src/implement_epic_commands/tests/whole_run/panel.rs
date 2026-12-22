@@ -219,14 +219,14 @@ impl FakePanel {
             ),
         };
         let mut body = format!(
-            "#!/bin/sh\necho \"{program} $*\" >> '{panel}/calls'\nmode=$(cat '{panel}/{program}.mode' 2>/dev/null)\ncase \"$1 $2\" in\n\"{status}\")\nif [ \"$mode\" = logged-out ]; then {logged_out}; fi\n{logged_in}\n;;\n"
+            "#!/bin/sh\necho \"{program} $*\" >> '{panel}/calls'\nmode=\nif [ -f '{panel}/{program}.mode' ]; then read -r mode < '{panel}/{program}.mode'; fi\ncase \"$1 $2\" in\n\"{status}\")\nif [ \"$mode\" = logged-out ]; then {logged_out}; fi\n{logged_in}\n;;\n"
         );
         if let Some((arguments, script)) = listing {
             let _ = write!(body, "\"{arguments}\")\n{script}\n;;\n");
         }
         let _ = write!(
             body,
-            "*) exec sh '{panel}/review.sh' {program} '{panel}' \"$@\";;\nesac\n"
+            "*) set -- {program} '{panel}' \"$@\"\n. '{panel}/review.sh'\n;;\nesac\n"
         );
         let path = self.dir("bin").join(program);
         fs::write(&path, body).expect("fake program");

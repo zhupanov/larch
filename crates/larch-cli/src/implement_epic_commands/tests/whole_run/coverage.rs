@@ -27,7 +27,6 @@ use std::{
     panic::{self, AssertUnwindSafe},
     sync::{LazyLock, OnceLock},
     thread,
-    time::{Duration, Instant},
 };
 
 /// A scenario: its name and its script on one forge.
@@ -78,15 +77,22 @@ fn named() -> BTreeSet<String> {
     verbs
 }
 
-/// The longest the gate may wait for one run of every scenario on the fake
-/// GitHub forge, the scenarios run side by side, as the suite's tests run,
-/// and the longest a scenario's own test may wait for its two runs, one on
-/// each fake forge. Every whole-run test is one of these, so acceptance
-/// 5's five minutes hold with room.
-const ONE_RUN_BUDGET: Duration = Duration::from_secs(100);
+/// The most work ([`Harness::work`]) one run of every scenario on the fake
+/// GitHub forge may do. Almost all of a run's time goes to the programs it
+/// starts, so this holds acceptance 5's five minutes on CI. It is a count
+/// and not a time because a time also measures what else the machine runs:
+/// nine scenarios once went over a 100 s budget on a loaded one (#9491).
+/// One run does about 3,100.
+const ONE_RUN_WORK: usize = 3_500;
 
-/// One scenario's run on one forge: the verbs it called, or why it failed.
-type Ran = Result<BTreeSet<String>, String>;
+/// What one scenario's run on one forge did.
+struct Done {
+    verbs: BTreeSet<String>,
+    work: usize,
+}
+
+/// One scenario's run on one forge, or why it failed.
+type Ran = Result<Done, String>;
 
 /// The run of scenario `index` on `kind`, made once in this process and
 /// shared by its own test and the gate, so under `cargo test` the gate adds
@@ -100,19 +106,24 @@ fn ran(index: usize, kind: ForgeKind) -> &'static Ran {
     };
     RUNS[index][slot].get_or_init(|| {
         let (_, scenario) = SCENARIOS[index];
-        panic::catch_unwind(AssertUnwindSafe(|| scenario(kind).verbs()))
-            .map(|verbs| verbs.into_iter().collect())
-            .map_err(|payload| {
-                payload
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| {
-                        payload
-                            .downcast_ref::<&str>()
-                            .map(|text| (*text).to_owned())
-                    })
-                    .unwrap_or_default()
-            })
+        panic::catch_unwind(AssertUnwindSafe(|| {
+            let harness = scenario(kind);
+            Done {
+                verbs: harness.verbs().into_iter().collect(),
+                work: harness.work(),
+            }
+        }))
+        .map_err(|payload| {
+            payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| {
+                    payload
+                        .downcast_ref::<&str>()
+                        .map(|text| (*text).to_owned())
+                })
+                .unwrap_or_default()
+        })
     })
 }
 
@@ -125,8 +136,8 @@ fn run_on_github() {
     });
 }
 
-/// The verbs scenario `index` called on the fake GitHub forge.
-fn on_github(index: usize) -> &'static BTreeSet<String> {
+/// What scenario `index` did on the fake GitHub forge.
+fn on_github(index: usize) -> &'static Done {
     let (name, _) = SCENARIOS[index];
     ran(index, ForgeKind::GitHub)
         .as_ref()
@@ -141,17 +152,11 @@ pub fn passes(name: &str) {
         .position(|(listed, _)| *listed == name)
         .unwrap_or_else(|| panic!("no scenario `{name}`"));
     let kinds = [ForgeKind::GitHub, ForgeKind::GitLab];
-    let started = Instant::now();
     thread::scope(|scope| {
         for kind in kinds {
             scope.spawn(move || ran(index, kind));
         }
     });
-    let took = started.elapsed();
-    assert!(
-        took < ONE_RUN_BUDGET,
-        "{name} took {took:?} on both forges, over {ONE_RUN_BUDGET:?}"
-    );
     for kind in kinds {
         if let Err(why) = ran(index, kind) {
             panic!("{name} failed on {kind:?}: {why}");
@@ -162,7 +167,7 @@ pub fn passes(name: &str) {
 /// The verbs the scenarios at `indices` call.
 fn called(indices: impl Iterator<Item = usize>) -> BTreeSet<String> {
     indices
-        .flat_map(|index| on_github(index).iter().cloned())
+        .flat_map(|index| on_github(index).verbs.iter().cloned())
         .collect()
 }
 
@@ -196,29 +201,34 @@ fn gate(
 #[cfg(test)]
 mod tests {
     use super::{
-        NOT_YET_CALLED, ONE_RUN_BUDGET, SCENARIOS, called, gate, named, on_github, run_on_github,
+        NOT_YET_CALLED, ONE_RUN_WORK, SCENARIOS, called, gate, named, on_github, run_on_github,
     };
-    use std::{collections::BTreeSet, time::Instant};
+    use std::collections::BTreeSet;
 
     /// Rule 11 and acceptances 4 and 5 in one test, so CI's
     /// process-per-test runner runs the scenarios for the gate once: the
-    /// gate passes in time, and fails when any one scenario is removed.
+    /// gate passes within its work, and fails when any one scenario is removed.
     #[test]
     fn every_verb_a_v2_brief_names_is_called_by_a_scenario() {
         let named = named();
         assert!(named.len() > 50, "{named:?}");
-        let started = Instant::now();
         run_on_github();
         let all = called(0..SCENARIOS.len());
-        let took = started.elapsed();
+        let work: Vec<(&str, usize)> = SCENARIOS
+            .iter()
+            .enumerate()
+            .map(|(index, (name, _))| (*name, on_github(index).work))
+            .collect();
+        let total: usize = work.iter().map(|(_, work)| work).sum();
         assert!(
-            took < ONE_RUN_BUDGET,
-            "one run of every scenario took {took:?}, over {ONE_RUN_BUDGET:?}"
+            total <= ONE_RUN_WORK,
+            "one run of every scenario did {total} calls, over {ONE_RUN_WORK}: {work:?}"
         );
         assert_eq!(gate(&named, &all, NOT_YET_CALLED), Ok(()));
         for (index, (name, _)) in SCENARIOS.iter().enumerate() {
             let without = called((0..SCENARIOS.len()).filter(|other| *other != index));
             let only_here: Vec<&String> = on_github(index)
+                .verbs
                 .iter()
                 .filter(|verb| {
                     named.contains(*verb)

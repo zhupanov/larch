@@ -779,6 +779,11 @@ mod tripwire_v2_tests {
             from_process("LARCH_IMPLEMENT_EPIC_TRIPWIRE", || Some("50")),
             None
         );
+        // #9491: nor the installed larch, which a test run as its job is given.
+        assert_eq!(
+            from_process("CLAUDE_PLUGIN_ROOT", || Some("/x/larch/58.1.2")),
+            None
+        );
         assert_eq!(from_process("HOME", || Some("/home/x")), Some("/home/x"));
         assert_eq!(env("LARCH_IMPLEMENT_EPIC_TRIPWIRE"), None);
         assert_eq!(
