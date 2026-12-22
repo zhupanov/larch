@@ -1412,6 +1412,9 @@ mod tests {
             ),
             "fork parent mismatch",
         );
+        // On a terminal stdin, this unconfirmed sync would prompt and wait.
+        nix::unistd::dup2_stdin(fs::File::open("/dev/null").expect("null device"))
+            .expect("redirect stdin");
         assert_error(
             handle_repository_lookup(
                 &setup,
