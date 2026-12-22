@@ -7,8 +7,8 @@ use crate::{
 use larch_core::{
     ChildEnvironment, ExternalProcessRunner, ExternalProgram, HostUtilityProgram,
     IdentityProbeOutput, PROCESS_IDENTITY_PS_TIMEOUT, ProcessBirthIdentity,
-    ProcessBirthIdentityProbeOutput, ProcessErrorKind, ProcessIdentityHost, ProcessRequest,
-    TerminateSignal,
+    ProcessBirthIdentityProbeOutput, ProcessErrorKind, ProcessIdentityHost, ProcessOutput,
+    ProcessRequest, TerminateSignal,
 };
 
 const SYSTEM_HOST_UTILITY_PATH: &str = "/usr/bin:/bin";
@@ -95,10 +95,7 @@ impl SystemProcessIdentityHost {
             .runtime
             .block_on(self.runner.run(request, &cancellation))
         {
-            Ok(output) => Ok((
-                output.status().code().unwrap_or(1),
-                String::from_utf8_lossy(output.stdout()).into_owned(),
-            )),
+            Ok(output) => exit_code_and_stdout(&output),
             Err(error) => Err(error.kind()),
         }
     }
@@ -664,6 +661,15 @@ fn probe_system_process_birth_identity(process_id: i32) -> ProcessBirthIdentityP
     }
 }
 
+/// The exit code and stdout of a finished host utility.
+///
+/// One that a signal ended has no exit code. That is a failed probe: 1 would
+/// read as the "no matching process" of `ps` and `pgrep`.
+fn exit_code_and_stdout(output: &ProcessOutput) -> Result<(i32, String), ProcessErrorKind> {
+    let code = output.status().code().ok_or(ProcessErrorKind::Wait)?;
+    Ok((code, String::from_utf8_lossy(output.stdout()).into_owned()))
+}
+
 const fn to_nix_signal(signal: TerminateSignal) -> Signal {
     match signal {
         TerminateSignal::Term => Signal::SIGTERM,
@@ -752,4 +758,31 @@ fn linux_process_state(process_id: i32) -> Option<char> {
     let stat = fs::read_to_string(format!("/proc/{process_id}/stat")).ok()?;
     let (_, fields) = stat.rsplit_once(") ")?;
     fields.chars().next()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exit_code_and_stdout;
+    use larch_core::{ProcessErrorKind, ProcessOutput, ProcessStatus};
+
+    #[test]
+    fn a_host_utility_ended_by_a_signal_is_a_failed_probe_not_an_empty_answer() {
+        let finished = |code| {
+            ProcessOutput::new(
+                ProcessStatus::new(false, code),
+                Vec::new(),
+                Vec::new(),
+                false,
+                false,
+            )
+        };
+        assert_eq!(
+            exit_code_and_stdout(&finished(Some(1))),
+            Ok((1, String::new()))
+        );
+        assert_eq!(
+            exit_code_and_stdout(&finished(None)),
+            Err(ProcessErrorKind::Wait)
+        );
+    }
 }

@@ -341,6 +341,10 @@ pub enum RecoveryClaim {
 pub struct LivenessVerdict {
     /// Whether the identity still names a live process.
     pub live: bool,
+    /// Whether the recorded process is proven gone. Neither `live` nor `gone`
+    /// means that the check could not tell. Only `gone` permits recovering or
+    /// discarding the job.
+    pub gone: bool,
     /// Stable identity-validation reason.
     pub reason: String,
 }
@@ -1800,16 +1804,7 @@ pub fn release_recovery_claim(claim: &RecoveryLease) {
 /// Validate the recorded child identity against a host process table.
 #[must_use]
 pub fn child_liveness(host: &dyn ProcessIdentityHost, entry: &RegistryEntry) -> LivenessVerdict {
-    let validation =
-        validate_process_identity_with_policy(host, &entry.child, child_identity_policy(entry));
-    LivenessVerdict {
-        live: validation.ok,
-        reason: if validation.ok {
-            "ok".to_owned()
-        } else {
-            validation.reason
-        },
-    }
+    liveness(host, &entry.child, child_identity_policy(entry))
 }
 
 /// Return the validation policy persisted with a job child identity.
@@ -1825,7 +1820,17 @@ pub const fn child_identity_policy(entry: &RegistryEntry) -> ProcessIdentityVali
 /// Validate the recorded daemon identity against a host process table.
 #[must_use]
 pub fn daemon_liveness(host: &dyn ProcessIdentityHost, entry: &RegistryEntry) -> LivenessVerdict {
-    liveness(host, &entry.daemon)
+    liveness(
+        host,
+        &entry.daemon,
+        ProcessIdentityValidationPolicy::ExactCommand,
+    )
+}
+
+/// Return whether both the daemon and the child of an entry are proven gone.
+#[must_use]
+pub fn job_is_gone(host: &dyn ProcessIdentityHost, entry: &RegistryEntry) -> bool {
+    child_liveness(host, entry).gone && daemon_liveness(host, entry).gone
 }
 
 /// Return whether an entry's daemon heartbeat is stale.
@@ -1967,15 +1972,16 @@ pub fn write_merge_result_env(
     private_atomic_write(&destination, &rendered, &root)
 }
 
-fn liveness(host: &dyn ProcessIdentityHost, identity: &RecordedProcessIdentity) -> LivenessVerdict {
-    let validation = validate_process_identity(host, identity);
+fn liveness(
+    host: &dyn ProcessIdentityHost,
+    identity: &RecordedProcessIdentity,
+    policy: ProcessIdentityValidationPolicy,
+) -> LivenessVerdict {
+    let validation = validate_process_identity_with_policy(host, identity, policy);
     LivenessVerdict {
         live: validation.ok,
-        reason: if validation.ok {
-            "ok".to_owned()
-        } else {
-            validation.reason
-        },
+        gone: validation.proves_gone(identity),
+        reason: validation.reason,
     }
 }
 
@@ -2436,15 +2442,16 @@ mod tests {
         checked_dir, child_liveness, claim_recovery, completion_result_is_visible, daemon_liveness,
         daemon_status_path, default_run_id, ensure_directory, ensure_under, entry_expired,
         entry_expired_at, epoch_now, expand_home, finish_completion_transaction, has_live_entry_at,
-        identity_rows, iter_entries_at, log_paths, parse_identity, prepare_completion_transaction,
-        private_atomic_write, read_completion_transaction, read_entry, read_recovery_lease,
-        refresh_wait_lease, refresh_wait_lease_at, refresh_wait_lease_for_pid, registry_path,
-        reject_line_value, release_recovery_claim, render_rows, resolve_candidate, resolve_run_id,
-        resolved_directory, result_env_path, set_recovery_lease_fault, startup_env_path,
-        temporary_path, unlink_entry, validate_initial_merge_rows, validate_merge_result_env,
-        validate_parent_chain, validate_run_id, validate_slug, validate_terminal_stdout_key,
-        validated_path, wait_lease_is_fresh, wait_lease_is_fresh_at, wait_lease_path,
-        write_entry_at, write_merge_result_env,
+        identity_rows, iter_entries_at, job_is_gone, log_paths, parse_identity,
+        prepare_completion_transaction, private_atomic_write, read_completion_transaction,
+        read_entry, read_recovery_lease, refresh_wait_lease, refresh_wait_lease_at,
+        refresh_wait_lease_for_pid, registry_path, reject_line_value, release_recovery_claim,
+        render_rows, resolve_candidate, resolve_run_id, resolved_directory, result_env_path,
+        set_recovery_lease_fault, startup_env_path, temporary_path, unlink_entry,
+        validate_initial_merge_rows, validate_merge_result_env, validate_parent_chain,
+        validate_run_id, validate_slug, validate_terminal_stdout_key, validated_path,
+        wait_lease_is_fresh, wait_lease_is_fresh_at, wait_lease_path, write_entry_at,
+        write_merge_result_env,
     };
     use crate::{
         IdentityProbeOutput, ProcessBirthIdentity, ProcessBirthIdentityProbeOutput,
@@ -3422,6 +3429,15 @@ mod tests {
         assert!(daemon_liveness(&live_host, &record).live);
         assert!(child_liveness(&live_host, &record).live);
         assert_eq!(child_liveness(&missing_host, &record).reason, "missing-pid");
+        assert!(job_is_gone(&missing_host, &record));
+        assert!(!job_is_gone(&live_host, &record));
+        let unread_daemon = LivenessHost {
+            live: true,
+            current_pid: 0,
+            probe_error_pid: Some(record.daemon.pid),
+        };
+        let verdict = daemon_liveness(&unread_daemon, &record);
+        assert_eq!((verdict.live, verdict.gone), (false, false));
         assert!(has_live_entry_at(
             &live_host,
             &env::current_dir().expect("cwd"),

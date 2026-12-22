@@ -1577,6 +1577,7 @@ mod tests {
     fn verdict(live: bool) -> LivenessVerdict {
         LivenessVerdict {
             live,
+            gone: !live,
             reason: if live { "ok" } else { "missing-pid" }.to_owned(),
         }
     }
@@ -1584,6 +1585,7 @@ mod tests {
     fn dead_verdict(reason: &str) -> LivenessVerdict {
         LivenessVerdict {
             live: false,
+            gone: reason == "missing-pid",
             reason: reason.to_owned(),
         }
     }

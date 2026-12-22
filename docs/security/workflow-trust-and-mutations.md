@@ -667,7 +667,8 @@ atomic writer with mode `0600`. The Step 3 copy path preserves first-key order
 and the last value for duplicates, matching the retired Python reader.
 
 The daemon monitor binds the owner's recorded process identity, never a bare
-pid, so a reused pid never keeps an orphaned job alive (#6604). It terminates a
+pid, so a reused pid never keeps an orphaned job alive (#6604). A poll that
+could not check the owner does not count toward orphaning. It terminates a
 timed-out or orphaned child only through validated process-group termination.
 Before it reports `STARTED`, the monitor creates a private-gated persistent
 worker as the process-group leader, captures its and the monitor's identities,
@@ -709,6 +710,14 @@ escalation, larch captures and revalidates a live non-leader group member before
 using it as a one-call escalation anchor. If neither the leader nor such a
 validated anchor remains, larch retains the record instead of signaling a bare,
 possibly recycled numeric group.
+
+A recorded process is proven gone only when no process has its PID, or when the
+PID now has another kernel birth identity. A record without a birth identity
+falls back to its `ps` start time. A probe that timed out or failed proves
+nothing, and neither does any other field that differs while the birth identity
+matches. Recovery and row removal require that proof (#9487). Without it, `wait`
+keeps waiting within its deadline, and `reap` keeps the row and reports it
+through `BGJOB_RECOVERY_FAILED`.
 
 When a daemon dies, `wait` and `reap` share an exclusive, process-identity-bound
 recovery lease for its durable registry row. The lease holder validates the

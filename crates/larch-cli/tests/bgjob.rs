@@ -2250,25 +2250,28 @@ fn reap_retains_an_expired_row_when_its_child_birth_identity_is_stale() {
             sleep(POLL);
         }
     };
-    let mut stale_child = capture(recycled_pid);
-    stale_child.birth_identity = Some(match stale_child.birth_identity.expect("birth identity") {
-        ProcessBirthIdentity::Darwin {
-            seconds,
-            microseconds,
-        } => ProcessBirthIdentity::Darwin {
-            seconds,
-            microseconds: (microseconds + 1) % 1_000_000,
-        },
-        ProcessBirthIdentity::Linux {
-            boot_id,
-            start_ticks,
-        } => ProcessBirthIdentity::Linux {
-            boot_id,
-            start_ticks: start_ticks.saturating_add(1),
-        },
-    });
-    let mut stale_daemon = capture(daemon_pid);
-    stale_daemon.start_time = format!("stale {}", stale_daemon.start_time);
+    let recycled = |pid: i32| -> RecordedProcessIdentity {
+        let mut identity = capture(pid);
+        identity.birth_identity = Some(match identity.birth_identity.expect("birth identity") {
+            ProcessBirthIdentity::Darwin {
+                seconds,
+                microseconds,
+            } => ProcessBirthIdentity::Darwin {
+                seconds,
+                microseconds: (microseconds + 1) % 1_000_000,
+            },
+            ProcessBirthIdentity::Linux {
+                boot_id,
+                start_ticks,
+            } => ProcessBirthIdentity::Linux {
+                boot_id,
+                start_ticks: start_ticks.saturating_add(1),
+            },
+        });
+        identity
+    };
+    let stale_child = recycled(recycled_pid);
+    let stale_daemon = recycled(daemon_pid);
 
     let entry = RegistryEntry {
         step: "reap-recycled".to_owned(),
