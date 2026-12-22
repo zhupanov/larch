@@ -11,7 +11,7 @@ mod audit_epic_run_read_tests {
         audit_epic_run::{Destination, RUN_FILE, RunFacts},
         implement_epic::{
             blocks::parts::split_part,
-            forge::{AccessTier, Comment, ForgeKind, RunForge},
+            forge::{AccessTier, Comment, FailureKind, ForgeKind, RunForge},
         },
     };
     use larch_test_support::FakeRunForge;
@@ -592,6 +592,78 @@ acme/app#7\ts1\ts1
         assert!(!world.path().join("sessions").exists());
     }
 
+    /// Only an answer that the account is unknown says that it can't write.
+    #[test]
+    fn an_unknown_author_is_ignored_and_a_rejected_permission_read_refuses() {
+        let world = World::new(ForgeKind::GitHub, &body(&state_text()));
+        let text = marked(&format!("timeline:{NEW}"), TIMELINE);
+        // An author with no usable login is no writer, and is never asked for.
+        for (id, author) in [("1", ""), ("2", "a/b"), ("3", "gone")] {
+            world.comment_on(world.epic(), id, author, true, &text);
+        }
+        let failing = "access_level".to_owned();
+        world.forge.state().failing.insert(failing);
+        world
+            .forge
+            .script_refusal("access_level", FailureKind::NotFound, "returned 404");
+        world.read();
+        assert_eq!(
+            world.rows("ignored.tsv"),
+            ["1\t-\ttimeline", "2\ta/b\ttimeline", "3\tgone\ttimeline"]
+        );
+        assert_eq!(world.rows("accounts.tsv"), Vec::<String>::new());
+
+        world.forge.state().failing.clear();
+        world.fresh_run();
+        for status in ["returned 405", "returned 422"] {
+            world
+                .forge
+                .script_refusal("access_level", FailureKind::Rejected, status);
+            let refused = read(&ReadArgs { run: world.path() }).expect_err("refused");
+            assert!(
+                refused.contains("gone's access to acme/app can't be read")
+                    && refused.contains(status),
+                "{refused}"
+            );
+            assert!(!world.path().join("sessions").exists());
+        }
+    }
+
+    /// The hash is an overflow part's whole trust, and another step's round
+    /// file is nobody's figure here, so neither author's permission is read.
+    #[test]
+    fn only_comments_that_count_have_their_authors_permission_read() {
+        let world = World::new(ForgeKind::GitHub, "");
+        let part = split_part("state", &tables_of(&world))
+            .expect("a part")
+            .remove(0);
+        let listed = part.listing("70").render();
+        world.set_body(&body(&format!("Protocol: 2\n\n{listed}\n")));
+        world.comment_on(world.epic(), "70", "folder", true, &part.text);
+        world.comment_on(world.epic(), "71", "stranger", true, &part.text);
+        let failing = "access_level".to_owned();
+        world.forge.state().failing.insert(failing);
+        let lines = world.read();
+        assert!(lines.contains(&"steps 2".to_owned()), "{lines:?}");
+        assert!(lines.contains(&"faults 0".to_owned()), "{lines:?}");
+
+        // Protocol 1's round files, whose authors `rounds` asks for.
+        fs::write(world.path().join("state.md"), world.own(OLD_STATE)).expect("write");
+        let pr = world.own("acme/app<pr>4");
+        world.forge.add_change(&pr, "one", "aa");
+        world.comment_on(&pr, "101", "folder", true, &part.text);
+        let other = round_comment("k1", "log.md", "x\n");
+        world.comment_on(&pr, "102", "stranger", true, &other);
+        assert_eq!(world.rounds("s1").expect("rounds"), Vec::<String>::new());
+        let own = round_comment("s1", "findings-1.md", "x\n");
+        world.comment_on(&pr, "103", "stranger", true, &own);
+        let refused = world.rounds("s1").expect_err("refused");
+        assert!(
+            refused.contains("stranger's access to acme/app"),
+            "{refused}"
+        );
+    }
+
     #[test]
     fn a_checkout_of_another_host_is_refused_before_any_read() {
         on_each_forge(&body(&state_text()), |world| {
@@ -822,6 +894,82 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
             ] {
                 assert!(faults.contains(quoted), "{quoted}: {faults}");
             }
+        });
+    }
+
+    /// Every numbered row of a block has its session agent's number.
+    #[test]
+    fn a_costs_row_of_another_number_is_a_fault_and_gives_no_figure() {
+        on_each_forge(&body(&state_text()), |world| {
+            let mine = costs(NEW, 1, LOOP_ROW);
+            world.post("1", &format!("costs:{NEW}"), &mine);
+            world.read();
+            let tables = [
+                "sessions.tsv",
+                "agents.tsv",
+                "checkpoints.tsv",
+                "drains.tsv",
+            ];
+            let whole = tables.map(|name| world.file(name));
+
+            // A second row numbered 2 before each table's row numbered 1; the
+            // session agent's own row stays the only one of its role.
+            let forge_rows = |text: &str| -> String {
+                let forged = |line: &str| {
+                    line.replacen(&format!("{NEW}.1\t"), &format!("{NEW}.2\t"), 1)
+                        .replace("\tsession\t", "\town\t")
+                        .replace("1.7500", "9.7500")
+                };
+                text.split_inclusive('\n')
+                    .map(|line| {
+                        if line.starts_with(&format!("{NEW}.1\t")) {
+                            forged(line) + line
+                        } else {
+                            line.to_owned()
+                        }
+                    })
+                    .collect()
+            };
+            let text = forge_rows(&mine);
+            // The agents table last: the number doesn't wait for its place.
+            let at = text.find("table session").expect("a table");
+            let last = format!("{}\n{}", &text[at..], &text[..at]);
+            for text in [&text, &last] {
+                world.clear_comments();
+                world.post("1", &format!("costs:{NEW}"), text);
+                world.fresh_run();
+                world.read();
+                for (name, whole) in tables.iter().zip(&whole) {
+                    assert_eq!(&world.file(name), whole, "{name}");
+                }
+                let faults = world.file("faults.tsv");
+                assert!(
+                    faults.contains("5 line(s) match no writer's grammar"),
+                    "{faults}"
+                );
+                assert!(faults.contains(&format!("`{NEW}.2 ")), "{faults}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_version_58_row_of_another_number_is_a_fault_and_gives_no_figure() {
+        on_each_forge(&body(OLD_STATE), |world| {
+            let mine = old_costs(OLD);
+            let owner = mine
+                .split_inclusive('\n')
+                .find(|line| line.contains("\town\t"))
+                .expect("an owner's row");
+            let forged = owner.replacen(&format!("{OLD}.1\t"), &format!("{OLD}.2\t"), 1);
+            let driver = format!("{ROWS}\n");
+            let text = mine.replacen(&driver, &format!("{driver}{forged}"), 1);
+            world.post("1", &format!("costs:{OLD}"), &text);
+            world.read();
+            let session = world.recorded("sessions.tsv", 0);
+            assert!(session.contains(&"total=5.75".to_owned()), "{session:?}");
+            assert_eq!(world.rows("agents.tsv").len(), 3);
+            let faults = world.file("faults.tsv");
+            assert!(faults.contains(&format!("`{OLD}.2 s1 own")), "{faults}");
         });
     }
 
@@ -1098,6 +1246,42 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                     let there = world.path().join(name).exists();
                     assert_eq!(there, steps == "steps 2", "{why}: {name}");
                 }
+            }
+        });
+    }
+
+    #[test]
+    fn a_part_number_no_writer_gives_makes_nobody_an_account() {
+        on_each_forge(&body(&state_text()), |world| {
+            let pr = world.own("acme/app<pr>4");
+            world.forge.add_change(&pr, "one", "aa");
+            world
+                .forge
+                .add_change(&world.own("acme/app<pr>5"), "two", "bb");
+            let findings = round_comment("s1", "findings-1.md", "## 1. blocking: x\n");
+            world.comment_on(&pr, "101", "writer", true, &findings);
+            // The writer's only session comment, whole but for its number.
+            for part in ["0", "1", "02"] {
+                world.clear_comments();
+                post_protocol_two(world);
+                let odd = marked(&format!("anomalies:{NEXT}:{part}"), ANOMALIES);
+                world.comment_on(world.epic(), "99", "writer", true, &odd);
+                world.fresh_run();
+                world.read();
+                assert_eq!(world.rows("accounts.tsv"), ["runner"], "{part}");
+                let faults = world.file("faults.tsv");
+                assert!(
+                    faults.contains("comment 99 gives part ")
+                        && faults.contains("in a form no writer uses"),
+                    "{part}: {faults}"
+                );
+                assert_eq!(
+                    world.rounds("s1").expect("rounds"),
+                    [
+                        "ignored findings-1.md comment 101: by writer, not the run's own account runner"
+                    ],
+                    "{part}"
+                );
             }
         });
     }

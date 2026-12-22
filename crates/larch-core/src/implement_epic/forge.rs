@@ -117,6 +117,13 @@ pub struct Account {
     pub login: String,
 }
 
+/// Whether `text` can be a GitHub login in a request's path. A comment whose
+/// account is gone has none.
+#[must_use]
+pub fn is_github_login(text: &str) -> bool {
+    !text.is_empty() && !text.contains(['/', '?', '#', '%'])
+}
+
 /// A user's access tier on a project, ordered from none to admin.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum AccessTier {

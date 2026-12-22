@@ -32,10 +32,12 @@ use larch_core::{
     },
     forge::{EpicRef, Forge},
     implement_epic::{
+        audit::marked_name,
         blocks,
-        forge::{AccessTier, Account, Comment, FailureKind, ForgeKind, RunForge},
+        forge::{AccessTier, Account, Comment, FailureKind, ForgeKind, RunForge, is_github_login},
         is_token,
         lift::create,
+        rounds::parse_comment,
         table::{one_line, project_of},
     },
 };
@@ -214,13 +216,15 @@ fn with_recorded_forge<T>(
     })
 }
 
-/// Trust a marked comment on GitHub only when its author can write to the
-/// repository of `target`.
+/// Trust a comment that `counts` on GitHub only when its author can write to
+/// the repository of `target`.
 ///
 /// The forge's `trusted` there is the author's association, and an
 /// organization member or a collaborator may have read access alone. An
-/// account the repository doesn't know is no writer. GitLab's `trusted` is
-/// already the run account's or a member's access.
+/// author with no login, or one the repository doesn't know, is no writer.
+/// GitLab's `trusted` is already the run account's or a member's access. A
+/// comment that doesn't count keeps the association: nothing here trusts it,
+/// an overflow part included, whose hash alone is its trust.
 ///
 /// # Errors
 /// Refuses when a permission can't be read: the figures would silently lack
@@ -229,6 +233,7 @@ async fn check_writers(
     forge: &dyn RunForge,
     target: &str,
     comments: &mut [Comment],
+    counts: impl Fn(&Comment) -> bool + Send + Sync,
 ) -> Result<(), String> {
     if forge.kind() != ForgeKind::GitHub {
         return Ok(());
@@ -237,11 +242,13 @@ async fn check_writers(
     let mut checked: BTreeMap<String, bool> = BTreeMap::new();
     for comment in comments
         .iter_mut()
-        .filter(|comment| comment.trusted && comment.body.starts_with("<!-- implement-epic:"))
+        .filter(|comment| comment.trusted && counts(comment))
     {
         let known = checked.get(&comment.author).copied();
         comment.trusted = if let Some(writes) = known {
             writes
+        } else if !is_github_login(&comment.author) {
+            false
         } else {
             let account = Account {
                 id: String::new(),
@@ -249,11 +256,7 @@ async fn check_writers(
             };
             let writes = match forge.access_level(project, &account).await {
                 Ok(tier) => tier >= AccessTier::Write,
-                Err(error)
-                    if matches!(error.kind, FailureKind::NotFound | FailureKind::Rejected) =>
-                {
-                    false
-                }
+                Err(error) if error.kind == FailureKind::NotFound => false,
                 Err(error) => {
                     return Err(format!(
                         "{}'s access to {project} can't be read: {error}",
@@ -292,7 +295,10 @@ pub fn read(args: &ReadArgs) -> Verb {
             .comments(epic)
             .await
             .map_err(|error| error.to_string())?;
-        check_writers(forge, epic, &mut comments).await?;
+        check_writers(forge, epic, &mut comments, |comment| {
+            marked_name(&comment.body).is_some()
+        })
+        .await?;
         Ok((view, body, comments))
     })?;
     let records = Records::read(body, &comments);
@@ -359,7 +365,10 @@ pub fn rounds(args: &RoundsArgs) -> Verb {
             // A protocol-2 step's authors are checked against `accounts.tsv`,
             // which holds writers alone.
             if protocol != 2 {
-                check_writers(forge, pr, &mut posted).await?;
+                check_writers(forge, pr, &mut posted, |comment| {
+                    parse_comment(step, &comment.body).is_some()
+                })
+                .await?;
             }
             comments.extend(posted);
         }

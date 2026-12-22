@@ -166,6 +166,14 @@ fn is_own_key(key: &str, session: &str) -> bool {
         })
 }
 
+/// The session's number, by the key of its agent's own row; `None` for any
+/// other row.
+fn session_number<'a>(row: &'a Row, session: &str) -> Option<&'a str> {
+    (cell(row, "role") == "session")
+        .then(|| cell(row, "key").strip_prefix(session)?.strip_prefix('.'))
+        .flatten()
+}
+
 /// Read one agents row; `None` for a line no writer produces.
 fn agent_row(header: &[&str], line: &str, session: &str, old: bool) -> Option<Row> {
     let mut row = named_rows(&[&header.join("\t"), line], &mut Vec::new()).pop()?;
@@ -261,6 +269,23 @@ fn is_other_tag(line: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
+/// The number of a block's session agent, by its own row wherever the block
+/// has it: the block's writer gives every numbered row the same one.
+fn block_number(parts: &[CostPart<'_>], session: &str, old: bool) -> Option<String> {
+    let number = |header: &str, line: &str| {
+        let header: Vec<&str> = header.split('\t').collect();
+        session_number(&agent_row(&header, line, session, old)?, session).map(str::to_owned)
+    };
+    parts.iter().find_map(|part| match part {
+        CostPart::Table { name, lines } if format!("table {name}") == AGENTS_TABLE => {
+            let (header, rows) = split_table(AGENTS_TABLE, lines, "key").ok()?;
+            rows.iter().find_map(|line| number(header, line))
+        }
+        CostPart::Line { text, .. } if old => number(ROWS_HEADER, text),
+        _ => None,
+    })
+}
+
 /// Read the joined costs block of `session`: every table and line that can be
 /// read, beside what can't.
 ///
@@ -276,6 +301,19 @@ pub fn read_costs(session: &str, text: &str) -> Result<CostsRead, String> {
     };
     let mut bad = Vec::new();
     let mut broken = Vec::new();
+    let number = block_number(&parts, session, old);
+    let own = |key: &str| {
+        is_own_key(key, session)
+            && number
+                .as_ref()
+                .is_none_or(|number| key == format!("{session}.{number}"))
+    };
+    let read_agent = |header: &[&str], line: &str| {
+        agent_row(header, line, session, old).filter(|row| {
+            let key = cell(row, "key");
+            !is_own_key(key, session) || own(key)
+        })
+    };
     let mut agents = old;
     let mut absent = if old {
         Vec::new()
@@ -286,7 +324,7 @@ pub fn read_costs(session: &str, text: &str) -> Result<CostsRead, String> {
         let (name, lines) = match part {
             CostPart::Table { name, lines } => (format!("table {name}"), lines),
             CostPart::Line { text, alone } => {
-                if old && let Some(row) = agent_row(&old_header, text, session, true) {
+                if old && let Some(row) = read_agent(&old_header, text) {
                     costs.agents.push(row);
                 } else {
                     let mut unread = Vec::new();
@@ -311,13 +349,12 @@ pub fn read_costs(session: &str, text: &str) -> Result<CostsRead, String> {
                 continue;
             }
         };
-        let own = |key: &str| is_own_key(key, session);
         match name.as_str() {
             AGENTS_TABLE => {
                 agents = true;
                 let header: Vec<&str> = table.0.split('\t').collect();
                 for line in table.1 {
-                    match agent_row(&header, line, session, false) {
+                    match read_agent(&header, line) {
                         Some(row) => costs.agents.push(row),
                         None => bad.push((*line).to_owned()),
                     }
@@ -410,11 +447,10 @@ pub fn session_figures(session: &str, costs: Option<&SessionCosts>, old: bool) -
         if let Some(interval) = &costs.lines.driver_interval {
             figures.insert("loop", interval.loop_id.clone());
         }
-        let number = costs.agents.iter().find_map(|row| {
-            (cell(row, "role") == "session")
-                .then(|| cell(row, "key").strip_prefix(session)?.strip_prefix('.'))
-                .flatten()
-        });
+        let number = costs
+            .agents
+            .iter()
+            .find_map(|row| session_number(row, session));
         figures.insert("number", number.map_or_else(dash, str::to_owned));
         if let Some([version, projection, source]) = &costs.lines.skill {
             figures.insert("version", version.clone());

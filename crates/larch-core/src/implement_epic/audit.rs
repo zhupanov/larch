@@ -21,7 +21,7 @@
 pub mod proposals;
 pub mod report;
 
-use super::blocks::{COMMENT_NAMES, parse_comment, parse_marker};
+use super::blocks::{COMMENT_NAMES, comment_marker, parse_comment, parse_marker};
 use super::cost::{
     AGENTS_HEADER, AGENTS_TABLE, CHECKPOINTS_TABLE, DRAINS_TABLE, ROWS_HEADER, SESSION_TABLE,
     TripLine, cli::KEY_PREFIX, parse_context_line, parse_dollars4, parse_prices_read_line,
@@ -90,7 +90,8 @@ pub struct Gathered {
     pub faults: Vec<Fault>,
     pub ignored: Vec<Ignored>,
     /// The authors of the trusted, valid session comments: a marker alone, on a
-    /// comment that can't be read or names no session key, adds none.
+    /// comment that can't be read, or whose session key or part number no writer
+    /// gives, adds none.
     pub accounts: BTreeSet<String>,
 }
 
@@ -105,11 +106,12 @@ impl Gathered {
     }
 }
 
-/// The session-comment name a first line marks, if any.
-fn marked_name(first: &str) -> Option<&'static str> {
+/// The session-comment name a comment's first line marks, if any.
+#[must_use]
+pub fn marked_name(body: &str) -> Option<&'static str> {
     COMMENT_NAMES
         .into_iter()
-        .find(|name| first.starts_with(&format!("<!-- implement-epic:{name}:")))
+        .find(|name| body.starts_with(&format!("<!-- implement-epic:{name}:")))
 }
 
 /// Gather the per-session blocks from an epic's comments, oldest first.
@@ -152,13 +154,17 @@ pub fn gather(comments: &[Comment]) -> Gathered {
             ));
             continue;
         };
-        if !is_session_key(&key) {
-            gathered.faults.push(Fault::new(
-                "-",
-                name,
-                format!("comment {} names no session key", comment.id),
-                true,
-            ));
+        // `parse_marker` also reads part numbers no writer gives, such as 0.
+        let odd = if !is_session_key(&key) {
+            Some("names no session key".to_owned())
+        } else if first != comment_marker(name, &key, part) {
+            Some(format!("gives part {part} in a form no writer uses"))
+        } else {
+            None
+        };
+        if let Some(why) = odd {
+            let why = format!("comment {} {why}", comment.id);
+            gathered.faults.push(Fault::new(&session, name, why, true));
             continue;
         }
         gathered.accounts.insert(comment.author.clone());

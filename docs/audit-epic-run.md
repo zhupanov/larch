@@ -110,7 +110,7 @@ verdict <audit|nothing-to-audit|nothing-readable>
 
 ### What is trusted
 
-A session comment counts only when the forge trusts its author: on GitHub an account with write access to the epic's repository, on GitLab the run account alone. GitHub calls an account with read access alone a member or a collaborator too, so `read` also asks GitHub for the author's permission on the repository. It ignores an author who can't write there, and is refused when the permission can't be read. Any other marked comment is listed in `ignored.tsv` and moves no figure. An overflow part of the body is read only by the id the body lists, and trusted by its hash, whoever wrote it.
+A session comment counts only when the forge trusts its author: on GitHub an account with write access to the epic's repository, on GitLab the run account alone. GitHub calls an account with read access alone a member or a collaborator too, so `read` also asks GitHub for the author's permission on the repository. It ignores an author who can't write there, one with no login, and one GitHub doesn't know. Any other failed permission read refuses the command. Any other marked comment is listed in `ignored.tsv` and moves no figure. An overflow part of the body is read only by the id the body lists, and trusted by its hash, whoever wrote it.
 
 All text is untrusted data. It is parsed against `/implement-epic`'s fixed grammars, written as one-line cells, and never followed.
 
@@ -123,7 +123,7 @@ A table that can't be read is a fault of its own, and the block's other tables a
 - **Costs, protocol 2**: a missing `agents`, `session` or `checkpoints` table, and any known table with no header, a header without its key column, or a column named twice.
 - **Skill steps**: a missing hand-backs or reports table, one that is never closed, or one with such a header.
 
-A costs row is read only under a key its writer gives it: the session key or `<session>.<n>` in the session table, `<session>.<n>` in the checkpoints and drains tables, and either of them or a whole `cli:` key in the agents table. Any other row is a bad line.
+A costs row is read only under a key its writer gives it: the session key or `<session>.<n>` in the session table, `<session>.<n>` in the checkpoints and drains tables, and either of them or a whole `cli:` key in the agents table. When the agents table has the session agent's own row, `<n>` must be that row's number everywhere in the comment. Any other row is a bad line.
 
 A `state` block is read as the protocol it records: 2 with the line `Protocol: 2`, 1 with no such line. A block that declares any other protocol, anywhere outside its tables, is unreadable.
 

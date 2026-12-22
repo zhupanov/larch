@@ -28,7 +28,7 @@ use larch_core::{
             ChangeState, Closer, Comment, Commit, DefaultCi, EpicView, Failure, FailureKind,
             ForgeKind, Gate, Issue, LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline,
             RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, Review, ReviewKind,
-            SourceClone, SquashPolicy, StartResult, UpdateResult, cached_account,
+            SourceClone, SquashPolicy, StartResult, UpdateResult, cached_account, is_github_login,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -2874,7 +2874,7 @@ impl GitHubRunForge<'_> {
 
     async fn access_level(&self, project: &str, account: &Account) -> Result<AccessTier, Failure> {
         let repository = repository(project)?;
-        if account.login.is_empty() || account.login.contains(['/', '?', '#', '%']) {
+        if !is_github_login(&account.login) {
             return Err(failure(
                 FailureKind::Rejected,
                 format!("`{}` is no GitHub login", account.login),
