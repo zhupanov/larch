@@ -693,6 +693,10 @@ mod audit_epic_run_across_tests {
             }
             let agents = world.file("agents.tsv");
             assert_eq!(agents.matches(second).count(), 2, "{agents}");
+            let alone = printed(&of_sessions(&world, second));
+            for line in ["| issue | - | - | `state` |", "| run | - | - | - |"] {
+                shows(&alone, line);
+            }
         }
     }
 
