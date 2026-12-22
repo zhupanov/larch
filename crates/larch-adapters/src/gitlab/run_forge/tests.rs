@@ -642,6 +642,59 @@ pub(super) mod gitlab_run_forge_tests {
         assert_eq!(forge.repo_archived("g/p").await, Ok(Some(true)));
     }
 
+    #[tokio::test]
+    async fn a_commit_is_read_with_every_path_it_changed() {
+        use larch_test_support::IssueServiceStub;
+        use serde_json::json;
+        let stub = IssueServiceStub::start_with_handler(|request| {
+            let target = request.path.clone();
+            let changed = |old: &str, new: &str| {
+                json!({"old_path": old, "new_path": new, "diff": "", "new_file": false,
+                    "renamed_file": old != new, "deleted_file": false})
+            };
+            let mut next = "";
+            let (status, body) = if target.contains("/commits/b2/diff") {
+                let second = target.split(['?', '&']).any(|pair| pair == "page=2");
+                if second {
+                    (200, json!([changed("old", "new")]))
+                } else {
+                    next = "2";
+                    (200, json!(vec![changed("same", "same"); 100]))
+                }
+            } else if target.contains("/commits/main") {
+                (
+                    200,
+                    json!({"id": "b2", "parent_ids": ["a1"], "message": "two",
+                    "committed_date": "2026-01-02T10:00:00.000+00:00"}),
+                )
+            } else {
+                (404, json!({"message": "404 Commit Not Found"}))
+            };
+            larch_test_support::HttpResponseBuilder::new(status)
+                .header("content-type", "application/json")
+                .expect("content type")
+                .header("x-next-page", next)
+                .expect("next page")
+                .body(body.to_string())
+                .build()
+                .expect("response")
+        })
+        .expect("stub");
+        let client = stub_client(stub.base_url()).await;
+        let cancellation = crate::runtime::Cancellation::new();
+        let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
+        let read = forge.read_commit("g/p", "main").await.expect("commit");
+        assert_eq!(
+            (read.commit.sha.as_str(), read.commit.parents.as_slice()),
+            ("b2", &["a1".to_owned()][..])
+        );
+        assert_eq!(read.files.len(), 102);
+        assert_eq!(read.files[99..], ["same", "old", "new"]);
+        assert!(read.whole);
+        let missing = forge.read_commit("g/p", "c3").await.expect_err("missing");
+        assert_eq!(missing.kind, FailureKind::NotFound);
+    }
+
     #[test]
     fn a_closed_issue_reads_how_it_was_closed_from_its_status_or_labels() {
         let lifecycle = GitLabLifecycleConfig::default();

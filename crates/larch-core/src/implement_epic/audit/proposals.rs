@@ -18,18 +18,11 @@
 //! comments cited come from one session. A file with no proposals says
 //! `No proposals.` on a line of its own.
 
+use crate::implement_epic::skill_paths::{SKILL_PATHS, is_skill_path};
 use std::collections::BTreeSet;
 
 /// The labeled lines every proposal carries, in order.
 pub const FIELDS: [&str; 5] = ["Problem", "Sources", "Change", "Effect", "Scope"];
-
-/// The paths a proposal may change: the skill, its briefs, and its Rust rules.
-pub const CHANGE_PREFIXES: [&str; 4] = [
-    "skills/implement-epic/",
-    "crates/larch-core/src/implement_epic/",
-    "crates/larch-cli/src/implement_epic_commands",
-    "docs/implement-epic.md",
-];
 
 /// The `Scope` of a proposal backed by one session.
 pub const SINGLE_SESSION: &str = "single session";
@@ -111,13 +104,22 @@ pub fn cited_session(id: &str) -> Option<&str> {
     super::is_session_key(key).then_some(key)
 }
 
+/// The path a word of prose holds: the word without the brackets, quote marks
+/// and punctuation around it, a tail from its first `:` or `#` (a line, an
+/// item, an anchor), or a possessive `'s`.
+fn path_of(word: &str) -> &str {
+    let quote = |c: char| matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’');
+    let path = word.trim_start_matches(|c| c == '(' || quote(c));
+    let path = path.split([':', '#']).next().unwrap_or(path);
+    let path = path.trim_end_matches(|c| matches!(c, ')' | '.' | ';' | '!' | '?') || quote(c));
+    path.strip_suffix("'s")
+        .or_else(|| path.strip_suffix("’s"))
+        .unwrap_or(path)
+}
+
 fn names_change(line: &str) -> bool {
     line.split(|c: char| c.is_whitespace() || c == '`' || c == ',')
-        .any(|word| {
-            CHANGE_PREFIXES
-                .iter()
-                .any(|prefix| word.starts_with(prefix))
-        })
+        .any(|word| is_skill_path(path_of(word)))
 }
 
 /// Check a proposals file. `known` holds every citable evidence id.
@@ -183,7 +185,7 @@ pub fn check(text: &str, known: &BTreeSet<String>) -> Result<usize, Vec<String>>
         {
             faults.push(format!(
                 "{name}'s change names no path under {}",
-                CHANGE_PREFIXES.join(", ")
+                SKILL_PATHS.join(", ")
             ));
         }
     }
