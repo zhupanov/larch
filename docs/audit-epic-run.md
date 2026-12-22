@@ -1,6 +1,6 @@
 # `/audit-epic-run`
 
-`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the run directory every command works in, and four commands: `start`, `read` and `rounds`, which read the epic's records, and `decisions`. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
+`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the run directory every command works in, and five commands: `start`, `read` and `rounds`, which read the epic's records, `figures`, and `decisions`. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
 
 The deterministic half is `larch audit-epic-run`, called through `scripts/larch.sh`. The skill is [`skills/audit-epic-run/SKILL.md`](../skills/audit-epic-run/SKILL.md).
 
@@ -75,8 +75,9 @@ With the key unset, the destination is `none` and `start` names the key to set. 
 | `dry-run` | `yes` or `no` |
 | `destination` | the destination, or `none` when `destination-key` names a key |
 | `destination-key` | the key to set when there is no destination, such as `[larch-epics] epic_repo`; else `-` |
+| `read` | the UTC time `read` read the epic; `read` adds it once every table is written |
 
-Every later command takes `--run <dir>` and reads the epic, the forge, and the audit's id from this file, never again from its own arguments. A directory without the file is refused with `<dir> has no run.tsv: run larch audit-epic-run start first`.
+Every later command takes `--run <dir>` and reads the epic, the forge, and the audit's id from this file, never again from its own arguments. A directory without the file is refused with `<dir> has no run.tsv: run larch audit-epic-run start first`; `figures` has [its own message](#figures).
 
 ## `read`
 
@@ -238,6 +239,78 @@ larch audit-epic-run rounds --run <dir> --step <step>
 - **A protocol-1 step**: the step's first PR, and the latest comment of each name by an account with write access to the PR's repository, checked as `read` checks it.
 
 A step is protocol 2's when a protocol-2 session logged it, else protocol 1's when a version-58 session did, else what the `state` block says.
+
+## `figures`
+
+```text
+larch audit-epic-run figures --run <dir> [--session <key>[,<key>...]] [--beside <other run directory>] [--path]
+```
+
+`figures` turns the tables `read` wrote into the numbers a proposal may quote. It reads only the run directory and calls no forge. It writes `figures.md` and `figures.tsv` there, both anew on every call, then prints `figures.md`.
+
+| Option | What it does |
+|---|---|
+| `--session <key>[,<key>...]` | computes every table from these sessions alone |
+| `--beside <dir>` | names another epic's audit run directory, to set its sessions beside this epic's |
+| `--path` | prints the absolute path of `figures.md` alone, once both files are written |
+
+`figures.md` opens with when `read` read the epic, how many sessions, cost rows and steps the figures cover, and which sessions those are. *steps* is `none` with no `state` block and `-` with one that can't be read.
+
+Every refusal prints one line on stderr, exits 1, and writes nothing:
+
+- `run.tsv`, `sessions.tsv` or `agents.tsv` is missing;
+- the first line of a table is not `read`'s header for it, or a row has more or fewer cells than the header;
+- a key in `sessions.tsv` is not in a session key's form;
+- a `--session` key is empty or none of the epic's sessions;
+- a directory is in the place of `figures.md` or `figures.tsv`;
+- the command line has an unknown option, or an option without its value.
+
+The first three also hold for the directory of `--beside`. Both files are staged before either is replaced, so a write that fails leaves the earlier pair.
+
+### Unknown is `-`
+
+| Cell | What it says |
+|---|---|
+| `-` | unknown: nothing was recorded to compute it from |
+| `0` | it was counted, and there were none |
+| `none` | the record was read and holds nothing of the kind |
+| `?` | a forge was asked and couldn't answer |
+
+A table that can't be computed at all is replaced by one fixed sentence that says what is missing. A sum adds the sessions that recorded the figure, and is `-` when none did.
+
+### The evidence of a figure
+
+Each table's last column, *Evidence*, holds the ids of `evidence.tsv` that the row was computed from, or `-`. `figures.tsv` holds one line for each other cell, for the proposal's check to look a quoted figure up:
+
+| Column | What it holds |
+|---|---|
+| `table` | the heading the table stands under, without its `#` marks |
+| `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives |
+| `column` | the column's name |
+| `value` | the cell's text, without backticks around it or escapes in it |
+| `sessions` | the keys of the sessions the cell rests on, comma-separated, or `-` |
+| `evidence` | the row's evidence ids, comma-separated, or `-` |
+
+A cell rests on the sessions of its row's evidence. In a table with a column for each session, it rests on its column's session alone. A figure that one session supports so never reads as a trend.
+
+### `--session`
+
+The tables are computed from a copy of the run directory's tables, cut to the named sessions. The copy keeps:
+
+- those sessions' rows of every table with a `session` column;
+- the `state.tsv` rows of the steps their agents were charged to. A driver's row charges no step;
+- the timeline lines of those steps, whichever session wrote them, and the run's own lines. A step's rounds and phases are the step's, and cutting its lines at a session boundary would make up durations that never happened;
+- the issues found in or against those steps.
+
+`--session` always picks this epic's sessions, never those of `--beside`.
+
+### *Sessions*
+
+One row for each session, and with more than one an `all` row: the earliest start, the latest end, and the sums. Its Skill, Recorded, average and target cells are `-`.
+
+- ***Recorded***: `in a run` when a checkpoint wrote the costs comment, `recorded late` when `record-session` did, `protocol 1` for a version-58 record, and `-` with no costs comment.
+- ***Over 200k*** is `-` for a version-58 session, which recorded no such count. The `all` row sets the recorded counts against every session's requests, so with a version-58 session among them the share is a lower bound.
+- **Dollars** are shown to the cent.
 
 ## `decisions`
 

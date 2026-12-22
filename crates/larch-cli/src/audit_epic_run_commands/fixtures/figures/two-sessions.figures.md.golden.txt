@@ -1,0 +1,21 @@
+# Figures: <epic>
+
+Read 1970-01-12T13:46:40Z. Sessions: 2, agents: 5, steps: 3. Dollars at list prices, as each session recorded them.
+
+Covers every session of the epic: `20260106T080000Z-00a1`, `20260107T080000Z-00b2`.
+
+## Sessions
+
+| Session | Started | Ended | Skill | Recorded | Requests | Over 200k | Written again | Driver | Agents | Total | Steps finished | Average finished | Steps started | Average started | Targets counted | Average a target | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `20260106T080000Z-00a1` | 2026-01-06T08:01:00Z | 2026-01-06T11:00:00Z | `58.1.2` | in a run | 150 | 15 (10.0%) | 3 | 5.10 | 14.44 | 19.54 | 1 | 14.44 | 2 | 9.77 | - | - | `costs:20260106T080000Z-00a1` |
+| `20260107T080000Z-00b2` | 2026-01-07T08:01:00Z | 2026-01-07T10:20:00Z | `58.1.2` | recorded late | 80 | 0 (0.0%) | 1 | 3.60 | 6.40 | 10.00 | 1 | 8.00 | 1 | 8.00 | 2 | 1.25 | `costs:20260107T080000Z-00b2` |
+| all | 2026-01-06T08:01:00Z | 2026-01-07T10:20:00Z | - | - | 230 | 15 (6.5%) | 4 | 8.70 | 20.84 | 29.54 | 2 | - | 3 | - | - | - | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2` |
+
+*Over 200k*: requests sent with more than 200,000 tokens of context, and their share. *Written again*: requests that wrote their context to the cache again after it lapsed. The averages are the tripwire's, dollars a step, as the session recorded them; *Targets counted*, the skill-step targets the tripwire set the skill steps' dollars against; *Average a target*, those dollars over them; both - with no skill step's spend and in a record from before the columns.
+
+*Recorded late*: written by record-session after the session ended without its last checkpoint, from its transcripts: its tripwire figures are those of its last checkpoint, - for a session no checkpoint recorded.
+
+Each session's note:
+
+- `20260106T080000Z-00a1`: drained once the operator had answered q1

@@ -149,6 +149,18 @@ pub fn utc_seconds(seconds: i64) -> String {
     )
 }
 
+/// A file's text, `None` when there is none.
+///
+/// # Errors
+/// Names a file that is there and can't be read.
+pub fn read_optional(path: &std::path::Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
 /// Parse an RFC 3339 timestamp into Unix seconds.
 #[must_use]
 pub fn parse_utc(text: &str) -> Option<i64> {

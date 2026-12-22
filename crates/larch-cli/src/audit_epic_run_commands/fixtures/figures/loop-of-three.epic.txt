@@ -1,0 +1,104 @@
+=== body
+The epic.
+
+<!-- implement-epic:plan:begin -->
+| Step | Status | Issue | Blocked by | What |
+|---|---|---|---|---|
+| s1 | done | acme/app#2 | - | The step |
+| s2 | done | acme/app#3 | - | The step |
+| s3 | done | acme/app#4 | - | The step |
+<!-- implement-epic:plan:end -->
+
+<!-- implement-epic:state:begin -->
+Protocol: 2
+
+Written by larch 58.1.2.
+
+```state.tsv
+step	kind	issue	blocked_by	merge_after	state	mr	head	review	rounds	blocking	other	capped	red_after	note	decided_alone
+s1	issue	acme/app#2	-	-	done	acme/app<pr>21	1111111111111111111111111111111111111111	agreed	1	0	0	0	0	-	0
+s2	issue	acme/app#3	-	-	done	acme/app<pr>22	2222222222222222222222222222222222222222	agreed	1	0	0	0	0	-	0
+s3	issue	acme/app#4	-	-	done	acme/app<pr>23	3333333333333333333333333333333333333333	agreed	1	0	0	0	0	-	0
+```
+
+```waiting.tsv
+kind	ref	holds	since	why
+```
+
+```found.tsv
+issue	found_in	against	filed	adopt
+```
+
+```moved.tsv
+issue	to
+```
+<!-- implement-epic:state:end -->
+=== costs:20260108T100000Z-00c1
+table agents
+key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
+20260108T100000Z-00c1	loop	-	loop	claude-opus-5-6	5	0	51000	100	2000	500000	0	40000	0	0	1	0	2026-01-08T10:00:00Z	2026-01-08T12:00:00Z	0.3500	loop driver	5	0	0	0	21000	-	req_loopa	req_loopb
+20260108T100000Z-00c1.1	c1	1	session	claude-opus-5-6	31	1	190000	100	2000	500000	0	40000	0	0	1	0	2026-01-08T10:01:00Z	2026-01-08T11:55:00Z	4.1000	session 1	30	0	1	0	21000	-	req_c1a	req_c1b
+20260108T100000Z-00c1.1	d1	s1	own	claude-opus-5-6	60	0	130000	100	2000	500000	0	40000	1	30000	1	0	2026-01-08T10:03:00Z	2026-01-08T11:50:00Z	7.0000	s1 own	60	0	0	0	21000	2026-01-08T11:50:00Z/30000	req_d1a	req_d1b
+
+table session
+session	first	last	skill	requests	over_200k	written_again	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_skills	note
+20260108T100000Z-00c1.1	2026-01-08T10:01:00Z	2026-01-08T11:55:00Z	58.1.2	91	1	1	4.1000	7.0000	11.1000	1	11.1000	1	11.1000	-	-	-
+20260108T100000Z-00c1	2026-01-08T10:00:00Z	2026-01-08T12:00:00Z	58.1.2	5	0	0	0.3500	0.0000	0.3500	-	-	-	-	-	-	-
+
+table checkpoints
+session	time	requests	context	dollars	finished
+20260108T100000Z-00c1.1	2026-01-08T11:52:00Z	28	170000	10.0000	1
+
+skill 58.1.2 a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+
+driver-interval 20260108T095900Z-10ad - 2026-01-08T12:00:00.000Z
+=== timeline:20260108T100000Z-00c1
+### s1
+- 2026-01-08T10:03:00Z start: s1 own
+- 2026-01-08T11:45:00Z merged: acme/app<pr>21 5555555555555555555555555555555555555555
+=== costs:20260109T100000Z-00c2
+table agents
+key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
+20260109T100000Z-00c2	loop	-	loop	claude-opus-5-6	6	0	52000	100	2000	500000	0	40000	1	30000	1	0	2026-01-09T10:00:00Z	2026-01-09T12:00:00Z	0.4000	loop driver	6	0	0	0	21000	2026-01-09T12:00:00Z/30000	req_loopa	req_loopb
+20260109T100000Z-00c2.2	c2	2	session	claude-opus-5-6	32	2	200000	100	2000	500000	0	40000	0	0	1	0	2026-01-09T10:01:00Z	2026-01-09T11:55:00Z	4.2000	session 2	30	0	2	0	21000	-	req_c2a	req_c2b
+20260109T100000Z-00c2.2	d2	s2	own	claude-opus-5-6	60	0	130000	100	2000	500000	0	40000	1	30000	1	0	2026-01-09T10:03:00Z	2026-01-09T11:50:00Z	7.0000	s2 own	60	0	0	0	21000	2026-01-09T11:50:00Z/30000	req_d2a	req_d2b
+
+table session
+session	first	last	skill	requests	over_200k	written_again	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_skills	note
+20260109T100000Z-00c2.2	2026-01-09T10:01:00Z	2026-01-09T11:55:00Z	58.1.2	92	2	1	4.2000	7.0000	11.2000	1	11.2000	1	11.2000	-	-	-
+20260109T100000Z-00c2	2026-01-09T10:00:00Z	2026-01-09T12:00:00Z	58.1.2	6	0	1	0.4000	0.0000	0.4000	-	-	-	-	-	-	-
+
+table checkpoints
+session	time	requests	context	dollars	finished
+20260109T100000Z-00c2.2	2026-01-09T11:52:00Z	28	170000	10.0000	1
+
+skill 58.1.2 a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+
+driver-interval 20260108T095900Z-10ad 2026-01-08T12:00:00.000Z 2026-01-09T12:00:00.000Z
+=== timeline:20260109T100000Z-00c2
+### s2
+- 2026-01-09T10:03:00Z start: s2 own
+- 2026-01-09T11:45:00Z merged: acme/app<pr>22 6666666666666666666666666666666666666666
+=== costs:20260110T100000Z-00c3
+table agents
+key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
+20260110T100000Z-00c3	loop	-	loop	claude-opus-5-6	7	0	53000	100	2000	500000	0	40000	0	0	1	0	2026-01-10T10:00:00Z	2026-01-10T12:00:00Z	0.4500	loop driver	7	0	0	0	21000	-	req_loopa	req_loopb
+20260110T100000Z-00c3.3	c3	3	session	claude-opus-5-6	33	3	210000	100	2000	500000	0	40000	0	0	1	0	2026-01-10T10:01:00Z	2026-01-10T11:55:00Z	4.3000	session 3	30	0	3	0	21000	-	req_c3a	req_c3b
+20260110T100000Z-00c3.3	d3	s3	own	claude-opus-5-6	60	0	130000	100	2000	500000	0	40000	1	30000	1	0	2026-01-10T10:03:00Z	2026-01-10T11:50:00Z	7.0000	s3 own	60	0	0	0	21000	2026-01-10T11:50:00Z/30000	req_d3a	req_d3b
+
+table session
+session	first	last	skill	requests	over_200k	written_again	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_skills	note
+20260110T100000Z-00c3.3	2026-01-10T10:01:00Z	2026-01-10T11:55:00Z	58.1.2	93	3	1	4.3000	7.0000	11.3000	1	11.3000	1	11.3000	-	-	-
+20260110T100000Z-00c3	2026-01-10T10:00:00Z	2026-01-10T12:00:00Z	58.1.2	7	0	0	0.4500	0.0000	0.4500	-	-	-	-	-	-	-
+
+table checkpoints
+session	time	requests	context	dollars	finished
+20260110T100000Z-00c3.3	2026-01-10T11:52:00Z	28	170000	10.0000	1
+
+skill 58.1.2 a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+
+driver-interval 20260108T095900Z-10ad 2026-01-09T12:00:00.000Z 2026-01-10T12:00:00.000Z
+=== timeline:20260110T100000Z-00c3
+### s3
+- 2026-01-10T10:03:00Z start: s3 own
+- 2026-01-10T11:45:00Z merged: acme/app<pr>23 7777777777777777777777777777777777777777

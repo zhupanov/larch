@@ -5118,7 +5118,17 @@ fn dispatch_scope_anchor(command: ScopeAnchorCommand) -> ExitCode {
 
 fn main() -> ExitCode {
     let metadata = larch_adapters::build_metadata();
-    let matches = Cli::command().version(metadata.version()).get_matches();
+    let matches = match Cli::command().version(metadata.version()).try_get_matches() {
+        Ok(matches) => matches,
+        Err(error) => {
+            let args: Vec<_> = env::args_os().collect();
+            if let Some(refusal) = audit_epic_run_commands::figures_usage(&args, &error) {
+                eprintln!("{refusal}");
+                return ExitCode::FAILURE;
+            }
+            error.exit()
+        }
+    };
     let cli = Cli::from_arg_matches(&matches)
         .expect("arguments already validated by the generated Clap command");
     if forge_guard::forge_scoped(&cli.domain)
