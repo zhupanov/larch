@@ -734,7 +734,21 @@ pub fn claude_usage_rows(
     let first_ts = marks.first().map(|mark| mark.ts);
     let mut order: Vec<TokenUsageRow> = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut named: HashMap<String, String> = HashMap::new();
     for row in transcript_rows {
+        let request_id = truthy_text(row.get("requestId"));
+        let message_id =
+            object_field(row, "message").map_or_default(|message| truthy_text(message.get("id")));
+        let request = format!("{request_id}|{message_id}");
+        let mut model = transcript_row_model(row).to_owned();
+        // A repeat that names no model is still the same request.
+        if request != "|" {
+            if crate::names_model(&model) {
+                let _prior = named.insert(request.clone(), model.clone());
+            } else if let Some(earlier) = named.get(&request) {
+                model.clone_from(earlier);
+            }
+        }
         let Some(usage) = usage_object(row) else {
             continue;
         };
@@ -754,7 +768,7 @@ pub fn claude_usage_rows(
         } else {
             attribution
         };
-        let mut usage_row = TokenUsageRow {
+        let usage_row = TokenUsageRow {
             ts,
             skill,
             input,
@@ -764,23 +778,16 @@ pub fn claude_usage_rows(
             cache_create_5m: cache5,
             cache_create_1h: cache1,
             total: input + cache_read + cache5 + cache1 + output,
-            model: transcript_row_model(row).to_owned(),
+            model,
             ..TokenUsageRow::default()
         };
-        let request_id = truthy_text(row.get("requestId"));
-        let message_id =
-            object_field(row, "message").map_or_default(|message| truthy_text(message.get("id")));
-        let fingerprint = if request_id.is_empty() && message_id.is_empty() {
+        let fingerprint = if request == "|" {
             format!("{input}/{cache_read}/{cache5}/{cache1}/{output}")
         } else {
             String::new()
         };
-        let key = format!("{request_id}|{message_id}|{fingerprint}");
+        let key = format!("{request}|{fingerprint}");
         if let Some(index) = seen.get(&key) {
-            // A repeat that names no model is still the same request.
-            if !crate::names_model(&usage_row.model) {
-                usage_row.model = std::mem::take(&mut order[*index].model);
-            }
             order[*index] = usage_row;
         } else {
             let _prior = seen.insert(key, order.len());
@@ -1512,12 +1519,17 @@ pub fn enrich_by_model(
         return false;
     };
     if key == "BUCKETS_claude_sub_by_model" {
-        // A row that names only a total has nothing to price per bucket. If the
-        // rows leave usage out, the report's own counts stay.
-        let totals = vendor_totals_from_report(report, TokenVendor::ClaudeSub);
-        let known = effective_vendor_total(&totals, TokenVendor::ClaudeSub).max(totals.total);
+        // The ledger only splits what the report counts. If the two disagree,
+        // or a row names only a total, the report's own counts stay.
+        let known = vendor_totals_from_report(report, TokenVendor::ClaudeSub);
+        let split = vendor_totals_from_report(&ledger_report, TokenVendor::ClaudeSub);
         let priced = priced_claude_sub_tokens(&ledger_report);
-        if priced == 0 || priced < known {
+        let same_total =
+            effective_vendor_total(&known, TokenVendor::ClaudeSub).max(known.total) == priced;
+        let same_kinds = priced_claude_sub_tokens(report) == 0
+            || (known.input, known.cache_read, known.output)
+                == (split.input, split.cache_read, split.output);
+        if priced == 0 || !same_total || !same_kinds {
             return false;
         }
         // The lanes read the split only beside its aggregate bucket.

@@ -516,13 +516,15 @@ fn a_repeated_request_keeps_the_model_it_named() {
         r#"{"type":"assistant","requestId":"a","message":{"id":"a","model":"claude-opus-5-6","usage":{"input_tokens":1}}}"#,
         r#"{"type":"assistant","requestId":"b","message":{"id":"b","model":"claude-opus-4-8","usage":{"input_tokens":2}}}"#,
         r#"{"type":"assistant","requestId":"b","message":{"id":"b","usage":{"input_tokens":3}}}"#,
+        r#"{"type":"assistant","requestId":"c","message":{"id":"c","model":"claude-opus-4-8"}}"#,
+        r#"{"type":"assistant","requestId":"c","message":{"id":"c","usage":{"input_tokens":4}}}"#,
     ];
     let transcript = ledger_in(temp.path(), "repeat.jsonl", &rows.join("\n"));
     let report = full_report(&read_report_inputs(&ledger, &[transcript]).expect("inputs"));
     assert_eq!(report["BUCKETS_claude"]["input"], 1);
     assert_eq!(
         report["BUCKETS_claude_sub_by_model"]["claude-opus-4-8"]["input"],
-        3
+        7
     );
 }
 
@@ -600,7 +602,7 @@ fn a_total_with_a_ledger_split_is_priced_by_model() {
         assert_eq!(argv[at + 1], "1000000");
         assert!(!argv.contains(&"--claude-sub-tokens".to_owned()));
     }
-    // A ledger that leaves usage without a priced kind changes nothing.
+    // A ledger that counts other usage than the report changes nothing.
     let total_only = r#"{"type":"vendor","vendor":"claude_sub","model":"claude-opus-4-8","total":1000000,"ts":"2026-06-25T00:00:10Z"}"#;
     let detailed = r#"{"type":"vendor","vendor":"claude_sub","model":"claude-opus-5-5","input":1000000,"ts":"2026-06-25T00:00:10Z"}"#;
     let mark = r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}"#;
@@ -618,6 +620,15 @@ fn a_total_with_a_ledger_split_is_priced_by_model() {
             json!({"claude_sub": {"totals": {"input": 1_000_000, "total": 2_000_000}}}),
             vec![detailed, total_only],
         ),
+        (
+            json!({"BUCKETS_claude_sub": {"input": 1_000_000}}),
+            vec![detailed, detailed],
+        ),
+        (
+            json!({"BUCKETS_claude_sub": {"output": 1_000_000}}),
+            vec![detailed],
+        ),
+        (json!({}), vec![detailed]),
     ] {
         let ledger = format!("{mark}\n{}", rows.join("\n"));
         let _path = ledger_in(temp.path(), "larch-tokens-h.jsonl", &ledger);
