@@ -8,6 +8,10 @@
 //! step's PR), and a resumed call counts only what it added to the highest
 //! total kept for its thread.
 //!
+//! On disk, in both files, a Codex `input` holds the cache writes too, as
+//! larch 58.1.2 and older wrote it (#9455). Reading takes them off, so files
+//! of every version price and resume alike.
+//!
 //! Every function here is pure; the CLI owns the files and the forge.
 
 use super::{AgentRow, TEN_THOUSANDTH, prices::Billing, prices::PriceTable};
@@ -102,6 +106,20 @@ pub fn is_cli_role(role: &str) -> bool {
         .is_some_and(|(role, cli)| Role::parse(role).is_some() && Cli::parse(cli).is_some())
 }
 
+/// The `input` cell a usage row of `cli` holds: Codex's with its cache
+/// writes, any other's as counted.
+#[must_use]
+pub const fn input_cell(cli: Cli, usage: &PanelUsage) -> u64 {
+    match cli {
+        Cli::Codex => codex_input_on_disk(usage),
+        Cli::Cursor | Cli::Opus | Cli::Fable => usage.input,
+    }
+}
+
+const fn codex_input_on_disk(usage: &PanelUsage) -> u64 {
+    usage.input.saturating_add(usage.cache_write)
+}
+
 /// Read a step's `cli-usage.tsv` by column name. `name` says which file it
 /// is in a fault.
 ///
@@ -185,10 +203,15 @@ fn parse_row(columns: &[&str], line: &str) -> Result<UsageRow, String> {
             .ok_or_else(|| format!("billing `{text}` is neither subscription nor metered"))?,
         None => reviewer.billing(false),
     };
+    let input = number("input")?;
+    let cache_write = number("cache_write")?;
     let usage = PanelUsage {
-        input: number("input")?,
+        input: match reviewer {
+            Cli::Codex => input.saturating_sub(cache_write),
+            Cli::Cursor | Cli::Opus | Cli::Fable => input,
+        },
         cache_read: number("cache_read")?,
-        cache_write: number("cache_write")?,
+        cache_write,
         cache_write_1h: number("cache_write_1h")?,
         output: number("output")?,
         reasoning: number("reasoning")?,
@@ -301,13 +324,18 @@ pub fn recorded_row(row: &CostRow) -> Option<AgentRow> {
     })
 }
 
-/// The one line of a Codex thread's total: `<thread id>` and its input,
-/// cache read, cache write, output and reasoning totals, tab-separated.
+/// The one line of a Codex thread's total: `<thread id>` and its input (its
+/// cache writes included), cache read, cache write, output and reasoning
+/// totals, tab-separated.
 #[must_use]
 pub fn total_line(thread: &str, total: &PanelUsage) -> String {
     format!(
         "{thread}\t{}\t{}\t{}\t{}\t{}",
-        total.input, total.cache_read, total.cache_write, total.output, total.reasoning
+        codex_input_on_disk(total),
+        total.cache_read,
+        total.cache_write,
+        total.output,
+        total.reasoning
     )
 }
 
@@ -327,12 +355,13 @@ pub fn parse_total(text: &str) -> Option<(String, PanelUsage)> {
     if !is_token(thread) {
         return None;
     }
+    let cache_write = cache_write.parse().ok()?;
     Some((
         (*thread).to_owned(),
         PanelUsage {
-            input: input.parse().ok()?,
+            input: input.parse::<u64>().ok()?.saturating_sub(cache_write),
             cache_read: cache_read.parse().ok()?,
-            cache_write: cache_write.parse().ok()?,
+            cache_write,
             cache_write_1h: 0,
             output: output.parse().ok()?,
             reasoning: reasoning.parse().ok()?,

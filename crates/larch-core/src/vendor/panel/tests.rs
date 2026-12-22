@@ -199,7 +199,7 @@ mod panel_tests {
     }
 
     #[test]
-    fn codex_usage_sums_turns_with_input_less_cached() {
+    fn codex_usage_sums_turns_with_each_input_token_in_one_kind() {
         let stream = format!(
             "{{\"type\":\"thread.started\",\"thread_id\":\"{THREAD}\"}}\n\
              not json\n\
@@ -209,7 +209,7 @@ mod panel_tests {
         assert_eq!(
             codex_usage(&stream),
             PanelUsage {
-                input: 110,
+                input: 105,
                 cache_read: 40,
                 cache_write: 5,
                 cache_write_1h: 0,

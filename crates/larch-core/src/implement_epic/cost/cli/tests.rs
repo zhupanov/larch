@@ -81,13 +81,41 @@ mod cli_cost_tests {
     /// unpriced, naming the model and mode.
     #[test]
     fn a_metered_call_with_no_price_is_unpriced() {
-        let text = file(&[row(&[("billing", "metered")])]);
+        let text = file(&[row(&[
+            ("model", "gpt-0.1-unpriced"),
+            ("billing", "metered"),
+        ])]);
         let rows = parse_usage("u", &text).expect("parses");
         let why = price_usage(&rows, &shipped()).expect_err("unpriced");
         assert_eq!(
             why,
-            "model gpt-6.3-astra (metered): add its row to prices.tsv"
+            "model gpt-0.1-unpriced (metered): add its row to prices.tsv"
         );
+    }
+
+    /// #9455: a metered Codex call's row, as larch 58.1.2 wrote it and as
+    /// larch writes it now, its input cell holding the cache writes: each
+    /// token is priced once and counts once in the peak.
+    #[test]
+    fn a_metered_codex_call_pays_for_each_token_once() {
+        let text = file(&[row(&[
+            ("input", "87694"),
+            ("cache_read", "985670"),
+            ("cache_write", "87634"),
+            ("output", "1000"),
+            ("billing", "metered"),
+        ])]);
+        let rows = parse_usage("u", &text).expect("parses");
+        assert_eq!(rows[0].usage.input, 60);
+        assert_eq!(input_cell(Cli::Codex, &rows[0].usage), 87_694);
+        assert_eq!(input_cell(Cli::Opus, &rows[0].usage), 60);
+        let priced = price_usage(&rows, &shipped()).expect("priced");
+        assert_eq!(
+            priced[0].cost,
+            60 * 8_000_000 + 985_670 * 400_000 + 87_634 * 10_000_000 + 1_000 * 40_000_000
+        );
+        assert_eq!(priced[0].peak, 60 + 985_670 + 87_634);
+        assert_eq!(priced[0].input, 60);
     }
 
     /// Acceptance 6: a file without `billing` prices Codex and Cursor as
@@ -298,7 +326,8 @@ mod cli_cost_tests {
             ..PanelUsage::default()
         };
         let line = total_line("thread-1", &total);
-        assert_eq!(line, "thread-1\t10\t4\t1\t3\t2");
+        // The input cell holds the cache write too, as every version wrote it.
+        assert_eq!(line, "thread-1\t11\t4\t1\t3\t2");
         assert_eq!(
             parse_total(&format!("{line}\n")),
             Some(("thread-1".to_owned(), total))
@@ -317,10 +346,10 @@ mod cli_cost_tests {
             "3",
             2,
             Some(Cli::Cursor),
-            "thread-1\t11\t4\t1\t3\t2",
+            "thread-1\t12\t4\t1\t3\t2",
         );
         assert_ne!(name, other, "two totals of one call keep two files");
-        let later = "thread-1\t20\t2\t1\t9\t2\n";
+        let later = "thread-1\t21\t2\t1\t9\t2\n";
         let elsewhere = "thread-2\t99\t99\t99\t99\t99\n";
         assert_eq!(
             baseline("thread-1", [line.as_str(), later, elsewhere, "junk"]),

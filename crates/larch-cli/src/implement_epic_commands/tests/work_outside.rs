@@ -801,7 +801,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             fs::write(
                 setup.dir().join(cli::USAGE_FILE),
                 format!(
-                    "{}\n@q6\treview\t1\tcodex\t1\tgpt-6.3-astra\t6\t4\t0\t3\t0\t9\t{at}\t{at}\tok\t0\tmetered\n",
+                    "{}\n@q6\treview\t1\tcodex\t1\tgpt-0.1-unpriced\t6\t4\t0\t3\t0\t9\t{at}\t{at}\tok\t0\tmetered\n",
                     cli::USAGE_HEADER
                 ),
             )

@@ -43,7 +43,7 @@ use larch_core::{
     VendorSessionHandle, codex_env_auth_from_key,
     implement_epic::{
         clone::parse_prs,
-        cost::cli::{USAGE_FILE, USAGE_HEADER, baseline, total_file_name, total_line},
+        cost::cli::{USAGE_FILE, USAGE_HEADER, baseline, input_cell, total_file_name, total_line},
         forge::{ChangeRequest, ChangeState, Comment, Issue, RunForge},
         panel_answer::{self, CheckGround, Grammar, VoteGround},
         panel_pins::{Cli, PanelPins, Role},
@@ -1507,7 +1507,7 @@ fn record_usage(
         request.cli.as_str().to_owned(),
         request.attempt.to_string(),
         request.model.clone(),
-        usage.input.to_string(),
+        input_cell(request.cli, &usage).to_string(),
         usage.cache_read.to_string(),
         usage.cache_write.to_string(),
         usage.output.to_string(),

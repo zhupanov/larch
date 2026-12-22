@@ -20,7 +20,10 @@ use larch_core::implement_epic::{
     audit::{gather, parse_costs, to_cents},
     bindings::{Binding, next_session, transcript_id},
     blocks, continuation,
-    cost::parse_dollars4,
+    cost::{
+        parse_dollars4,
+        prices::{PriceTable, row_model},
+    },
     forge::Comment,
     ledger::{
         BROKEN, LedgerRow, broke_before, ledger_running, loop_key, loop_name, next_start,
@@ -35,7 +38,7 @@ use larch_core::implement_epic::{
         ANSWERED, ASKED, answerable, asked_rows, carried_entries, parse_answered, render_asked,
     },
     panel_pins::{Cli, ReviewerProbe},
-    settings::{dollars, parse_dollars, parse_protocol},
+    settings::{ENV_PREFIX, dollars, parse_dollars, parse_protocol},
     table::{WaitingRow, one_line, parse_waiting_for},
     utc_seconds,
 };
@@ -419,6 +422,46 @@ pub fn admit(probes: &[ReviewerProbe], new_loop: bool) -> Result<(Vec<String>, S
             .join("; ")
     };
     Ok((lines, value))
+}
+
+/// Refuse a panel the run could not pay for (#9455): a CLI that can review
+/// and pins a model with no row in `table` for its billing mode, whose first
+/// call would leave the session unpriced. `file` is the prices file the
+/// operator named, if any.
+///
+/// # Errors
+/// Names each such CLI, model and mode, and where to add the row.
+pub fn check_priced(
+    probes: &[ReviewerProbe],
+    table: &PriceTable,
+    file: Option<&str>,
+) -> Result<(), String> {
+    let missing: Vec<String> = probes
+        .iter()
+        .filter(|probe| probe.available())
+        .flat_map(|probe| probe.models.iter().map(move |model| (probe, model)))
+        .filter(|(probe, model)| table.lookup(model, probe.billing).is_err())
+        .map(|(probe, model)| {
+            format!(
+                "{} {} ({})",
+                probe.cli.as_str(),
+                row_model(model),
+                probe.billing.as_str()
+            )
+        })
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let fix = file.map_or_else(
+        || {
+            format!(
+                "add each row to a copy of skills/implement-epic/prices.tsv and name the copy in {ENV_PREFIX}PRICES"
+            )
+        },
+        |file| format!("add each row to {file}"),
+    );
+    Err(format!("no price for {}: {fix}", missing.join(", ")))
 }
 
 /// A `loop-start` line of words as a tab-separated one: the first word,

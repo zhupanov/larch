@@ -22,7 +22,7 @@ mod review_cli_tests {
         ChildEnvironment,
         gitlab::{GitLabHost, GitLabProjectPath},
         implement_epic::{
-            cost::cli::{total_file_name, total_line},
+            cost::cli::{parse_usage, total_file_name, total_line},
             forge::{ChangeState, Comment, FailureKind, ForgeKind},
             panel_pins::{PanelPins, Role},
             rounds,
@@ -3721,6 +3721,61 @@ fi
             );
             let rows = Setup::rows_of(&run_c.step_dir("s1").expect("step"));
             assert_eq!(tokens(&rows[0]), ["1", "1", "0", "1", "0"]);
+        }
+    }
+
+    /// #9455: a thread whose total larch 58.1.2 posted, its input holding
+    /// the cache writes, is resumed: the call counts only its own tokens,
+    /// each kind once, and its row and total keep that form on disk.
+    #[test]
+    fn an_older_codex_total_is_resumed_by_its_own_tokens() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let outcome = setup.outcome(&setup.args(&clone, "review", "1"));
+            assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+            fs::remove_file(setup.dir().join(one_turn_total("review", "1", 1))).expect("total");
+            // Thread so far: 1000 in, 400 of them read and 500 written.
+            fs::write(
+                setup.dir().join("usage-review-1-codex-1-0123456789ab.md"),
+                format!("{THREAD}\t600\t400\t500\t30\t0\n"),
+            )
+            .expect("an older total");
+            // Then 1100 in, 900 read, 150 written and 20 out of its own.
+            setup.usage(
+                "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":2100,\"cached_input_tokens\":1300,\"cache_write_input_tokens\":650,\"output_tokens\":50}}\n",
+            );
+            let outcome = setup.outcome(&setup.args(&clone, "review", "2"));
+            assert_eq!(
+                last(&outcome),
+                "wrote findings-2-codex.md",
+                "{:?}",
+                outcome.lines
+            );
+            let text = read(&setup.dir(), "cli-usage.tsv");
+            let rows = parse_usage("u", &text).expect("rows");
+            assert_eq!(
+                rows[1].usage,
+                PanelUsage {
+                    input: 50,
+                    cache_read: 900,
+                    cache_write: 150,
+                    output: 20,
+                    ..PanelUsage::default()
+                }
+            );
+            assert_eq!(tokens(&setup.rows()[1]), ["200", "900", "150", "20", "0"]);
+            let total = PanelUsage {
+                input: 150,
+                cache_read: 1300,
+                cache_write: 650,
+                output: 50,
+                ..PanelUsage::default()
+            };
+            assert_eq!(
+                read(&setup.dir(), &total_name("review", "2", 1, &total)),
+                format!("{THREAD}\t800\t1300\t650\t50\t0\n")
+            );
         }
     }
 
