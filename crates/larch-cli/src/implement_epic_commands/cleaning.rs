@@ -167,29 +167,31 @@ fn build_output(clone: PathBuf) -> Option<Entry> {
 fn find_ended(run: &Run, step: &str) -> Found {
     let mut found = Found::default();
     let at_work = run.lists().running.iter().any(|name| name == step);
-    let roots = scratch_roots(run);
     let dir_of = |root: &Path| root.join("steps").join(step);
+    // A place a symlink leads out of tells nothing about the epic's owners.
+    let mut places = Vec::new();
+    for root in scratch_roots(run) {
+        match clones_under(&root, step) {
+            Ok(clones) => places.push((root, clones)),
+            Err(kept) => found.kept.push(kept),
+        }
+    }
     // A successor is briefed only once its predecessor has ended, so a clone
     // made before the newest owner's brief is a replaced owner's.
-    let newest = roots
+    let newest = places
         .iter()
-        .filter_map(|root| replying::newest_owner(&dir_of(root), step).ok())
+        .filter_map(|(root, _)| replying::newest_owner(&dir_of(root), step).ok())
         .map(|(_, brief)| brief)
         .max();
-    for root in roots {
-        let clones = match clones_under(&root, step) {
-            Ok(clones) => clones,
-            Err(kept) => {
-                found.kept.push(kept);
-                continue;
-            }
-        };
+    for (root, clones) in places {
         let dir = dir_of(&root);
         let handed_back = replying::handed_back(&dir, step);
         let open_fixer = !replying::open_fixers(&dir, step).is_ok_and(|open| open.is_empty());
         let ended_fixers = fixing::ended_clones(&dir);
         for build in clones.into_iter().filter_map(build_output) {
-            let made = fs::symlink_metadata(&build.clone).and_then(|meta| meta.created());
+            // Where no creation time is kept, the later last change serves.
+            let made = fs::symlink_metadata(&build.clone)
+                .and_then(|meta| meta.created().or_else(|_| meta.modified()));
             let owner_ended =
                 handed_back || newest.is_some_and(|newest| made.is_ok_and(|made| made < newest));
             let who = if ended_fixers.contains(&build.clone) {

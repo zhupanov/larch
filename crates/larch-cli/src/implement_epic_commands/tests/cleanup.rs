@@ -495,6 +495,41 @@ mod cleanup_tests {
         assert!(successor.join("target/debug/larch").is_file());
     }
 
+    /// A newer brief a symlink leads to, through an earlier session's step
+    /// directory or as a brief file, does not end the owner at work.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_brief_ends_no_owner_at_work() {
+        let (world, _) = world(ForgeKind::GitHub, StepState::Doing);
+        let dir = world.run.step_dir("s1").expect("dir");
+        let clone = repo_in(&dir, "s1");
+        fs::remove_file(dir.join("handback.md")).expect("handback");
+        put_aged(&dir, "brief-own.md", "brief\n", 90);
+        world.run.write("running", "s1\n").expect("running");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let outside = world.scratch().join("outside");
+        fs::create_dir_all(outside.join("clones")).expect("outside");
+        fs::write(outside.join("brief-own.md"), "newer\n").expect("brief");
+        let earlier = world.scratch().join("earlier");
+        fs::create_dir_all(earlier.join("steps")).expect("earlier");
+        fs::write(earlier.join("epic"), world.run.read("epic")).expect("epic");
+        let link = earlier.join("steps/s1");
+        std::os::unix::fs::symlink(&outside, &link).expect("link");
+        assert_eq!(
+            checkpoint_cleaning(&world),
+            [
+                format!("kept {} not a directory of the run", link.display()),
+                "freed s1 0".to_owned(),
+            ]
+        );
+        assert!(clone.join("target/debug/larch").is_file());
+        fs::remove_file(&link).expect("unlink");
+        std::os::unix::fs::symlink(outside.join("brief-own.md"), dir.join("brief-own-2.md"))
+            .expect("link");
+        assert_eq!(checkpoint_cleaning(&world), [""; 0]);
+        assert!(clone.join("target/debug/larch").is_file());
+    }
+
     /// While the owner works, a checkpoint frees an ended fixer's clone that
     /// `fixer-check` left busy, and no other.
     #[test]

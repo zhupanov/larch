@@ -93,9 +93,10 @@ fn form_line(
     format!("form {step} {}", handback.owner.verdict.as_str())
 }
 
-/// When a file was last written, if it exists.
+/// When a file was last written, if it exists. A symlink is no such file.
 pub(super) fn modified(file: &Path) -> Option<SystemTime> {
-    fs::metadata(file).and_then(|meta| meta.modified()).ok()
+    let meta = fs::symlink_metadata(file).ok()?;
+    meta.is_file().then(|| meta.modified().ok()).flatten()
 }
 
 /// The newest owner brief in the step directory (`brief-own.md` is owner 1,
