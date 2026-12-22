@@ -25,6 +25,7 @@ use crate::{
         token_scan::{TokenRunRecord, TokenVendor},
     },
     vendor::python_json_dumps,
+    vendor_model::CODEX_DEFAULT_MODEL,
 };
 
 /// How many leading characters of a timestamp form its date.
@@ -538,6 +539,7 @@ fn suggestions(runs: &[PricedRun]) -> String {
 }
 
 fn rates_text(rates: &TokenRates) -> String {
+    let codex = rates.codex_default();
     [
         "## Rates used for display/fallback".to_owned(),
         String::new(),
@@ -548,10 +550,11 @@ fn rates_text(rates: &TokenRates) -> String {
             python_float(rates.claude_output)
         ),
         format!(
-            "Codex: input {}/M, cached input {}/M, output {}/M.",
-            python_float(rates.codex_input),
-            python_float(rates.codex_cached_input),
-            python_float(rates.codex_output)
+            "Codex {CODEX_DEFAULT_MODEL}: input {}/M, cached input {}/M, cache write {}/M, output {}/M.",
+            python_float(codex.input),
+            python_float(codex.cache_read),
+            python_float(codex.cache_create_5m),
+            python_float(codex.output)
         ),
         format!(
             "Cursor Composer: input {}/M, cache read {}/M, output {}/M.",

@@ -207,7 +207,7 @@ fn unknown_models_and_unknown_usage_fields_are_reported_not_dropped() {
         "claude_sub",
         "claude-opus-4-8"
     )));
-    assert!(kinds.contains(&(TokenObservationKind::DefaultedModel, "codex", "gpt-6-astra")));
+    assert!(kinds.contains(&(TokenObservationKind::DefaultedModel, "codex", "gpt-5.5")));
     // An unpinned vendor id keeps its exact spelling in the report.
     assert!(
         report
@@ -227,7 +227,7 @@ fn an_unpinned_model_id_is_reported_and_kept_verbatim() {
         "larch-tokens-e.jsonl",
         concat!(
             "{\"type\":\"mark\",\"step\":\"Step 0\",\"ts\":\"2026-06-25T00:00:00Z\"}\n",
-            r#"{"type":"vendor","vendor":"codex","model":"gpt-9-unreleased","input":4,"ts":"2026-06-25T00:00:10Z"}"#,
+            r#"{"type":"vendor","vendor":"codex","model":"gpt-9-unreleased","input":4,"cache_create":3,"ts":"2026-06-25T00:00:10Z"}"#,
             "\n",
         ),
     );
@@ -236,7 +236,9 @@ fn an_unpinned_model_id_is_reported_and_kept_verbatim() {
     assert_eq!(
         report.get("BUCKETS_codex_by_model"),
         Some(
-            &json!({"gpt-9-unreleased": {"cached_input": 0, "input": 4, "output": 0, "total": 4}})
+            &json!({"gpt-9-unreleased": {
+                "cache_create": 3, "cached_input": 0, "input": 4, "output": 0, "total": 7
+            }})
         )
     );
     assert!(observations.entries().iter().any(|entry| {

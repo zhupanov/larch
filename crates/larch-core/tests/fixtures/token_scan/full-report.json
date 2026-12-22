@@ -34,17 +34,26 @@
     }
   },
   "BUCKETS_codex": {
+    "cache_create": 0,
     "cached_input": 501,
     "input": 1007,
     "output": 13,
     "total": 1521
   },
   "BUCKETS_codex_by_model": {
+    "gpt-5.5": {
+      "cache_create": 0,
+      "cached_input": 1,
+      "input": 7,
+      "output": 3,
+      "total": 11
+    },
     "gpt-6-astra": {
-      "cached_input": 501,
-      "input": 1007,
-      "output": 13,
-      "total": 1521
+      "cache_create": 0,
+      "cached_input": 500,
+      "input": 1000,
+      "output": 10,
+      "total": 1510
     }
   },
   "BUCKETS_cursor": {

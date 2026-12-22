@@ -53,7 +53,7 @@ wrapper noise
 JSONL
 if [[ "$RUST_AVAILABLE" == 1 ]]; then
     codex_usage=$("$REPO_ROOT/scripts/larch.sh" agent parse-codex-usage "$TMP/codex.events.jsonl" 2>/dev/null || true)
-    eq "codex parse usage" $'INPUT=115\nCACHED_INPUT=905\nOUTPUT=57\nTOTAL=1077' "$codex_usage"
+    eq "codex parse usage" $'INPUT=115\nCACHED_INPUT=905\nCACHE_WRITE=0\nOUTPUT=57\nTOTAL=1077' "$codex_usage"
 else
     skip "codex parse usage"
 fi
@@ -79,7 +79,7 @@ cat > "$TMP/codex-rollup.events.jsonl" <<'JSONL'
 JSONL
 if [[ "$RUST_AVAILABLE" == 1 ]]; then
     codex_rollup=$("$REPO_ROOT/scripts/larch.sh" agent parse-codex-usage "$TMP/codex-rollup.events.jsonl" 2>/dev/null || true)
-    eq "codex token_usage sums with per-turn usage while ignoring non-token_usage top-level lifecycle fields" $'INPUT=877\nCACHED_INPUT=7900\nOUTPUT=272\nTOTAL=9049' "$codex_rollup"
+    eq "codex token_usage sums with per-turn usage while ignoring non-token_usage top-level lifecycle fields" $'INPUT=877\nCACHED_INPUT=7900\nCACHE_WRITE=0\nOUTPUT=272\nTOTAL=9049' "$codex_rollup"
 else
     skip "codex token_usage rollup sums"
 fi

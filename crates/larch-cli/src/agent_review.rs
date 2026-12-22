@@ -1981,25 +1981,8 @@ fn record_codex_usage(artifacts: &ReviewArtifacts, _session: &ReviewSession, mod
             return;
         }
     };
-    let token_record = if model.is_empty() {
-        format!(
-            "TOOL=codex\nINPUT={}\nOUTPUT={}\nCACHE_READ={}\nTOTAL={}\nRAW=codex_review\n",
-            totals.uncached_input_tokens(),
-            totals.output_tokens(),
-            totals.cached_input_tokens(),
-            totals.total_tokens(),
-        )
-    } else {
-        format!(
-            "TOOL=codex\nMODEL={model}\nINPUT={}\nOUTPUT={}\nCACHE_READ={}\nTOTAL={}\nRAW=codex_review\n",
-            totals.uncached_input_tokens(),
-            totals.output_tokens(),
-            totals.cached_input_tokens(),
-            totals.total_tokens(),
-        )
-    };
     let path = artifacts.path(LauncherArtifactKind::TokenRecord);
-    artifacts.write(&path, &token_record);
+    artifacts.write(&path, &totals.token_record(model, "codex_review"));
     crate::token_commands::record_vendor_sidecar_best_effort([
         OsString::from("--input"),
         path.as_os_str().to_owned(),
@@ -3047,13 +3030,15 @@ mod tests {
 
         artifacts.write(
             &artifacts.path(LauncherArtifactKind::Events),
-            "{\"type\":\"message\",\"usage\":{\"input_tokens\":4,\"cached_input_tokens\":1,\"output_tokens\":2}}\n",
+            "{\"type\":\"message\",\"usage\":{\"input_tokens\":4,\"cached_input_tokens\":1,\"cache_write_input_tokens\":2,\"output_tokens\":2}}\n",
         );
         record_codex_usage(&artifacts, &session, "codex-model");
         assert!(
             artifacts
                 .read(&artifacts.path(LauncherArtifactKind::TokenRecord))
-                .contains("MODEL=codex-model")
+                .contains(
+                    "MODEL=codex-model\nINPUT=1\nOUTPUT=2\nCACHE_READ=1\nCACHE_CREATE=2\nTOTAL=6\n"
+                )
         );
         artifacts.write(&artifacts.path(LauncherArtifactKind::Events), "not json");
         record_codex_usage(&artifacts, &session, "");

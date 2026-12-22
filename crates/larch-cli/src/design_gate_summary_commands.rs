@@ -25,8 +25,8 @@ use serde_json::{Map, Value};
 use larch_core::{
     DESIGN_ASSESSMENT, ReviewProvenance, guideline_active_exception, redact_outbound,
     report::{
-        CODEX_MINI_MODELS, CURSOR_GROK_MODELS, LoadResult, build_issue_detail_section,
-        count_load_result, load_issue_detail_groups, map_outcome_display,
+        CURSOR_GROK_MODELS, LoadResult, build_issue_detail_section, count_load_result,
+        load_issue_detail_groups, map_outcome_display,
     },
     review::{
         PlanReviewRoundArtifacts, dyn_plan_archetype_slug, format_launched_dynamic_archetypes,
@@ -690,13 +690,13 @@ fn read_token_report(design_tmpdir: &Path) -> BTreeMap<String, i64> {
     let mut buckets: BTreeMap<String, i64> = BTreeMap::new();
     for (vendor, prefix) in [
         ("claude", "C"),
-        ("codex", "D"),
+        ("codex", ""),
         ("cursor", "U"),
-        ("claude_sub", "CS"),
+        ("claude_sub", ""),
     ] {
         let bkey = format!("BUCKETS_{vendor}");
-        // The spawned Claude bucket is split by model below.
-        if vendor != "claude_sub"
+        // The Codex and spawned Claude buckets are split by model below.
+        if !prefix.is_empty()
             && let Some(Value::Object(bucket)) = data.get(&bkey)
         {
             buckets.insert(format!("{prefix}_IN"), json_int(bucket.get("input")));
@@ -722,44 +722,26 @@ fn read_token_report(design_tmpdir: &Path) -> BTreeMap<String, i64> {
             );
         }
     }
-    if let Some(Value::Object(by_model)) = data.get("BUCKETS_codex_by_model") {
-        let mut main = (0i64, 0i64, 0i64);
-        let mut mini = (0i64, 0i64, 0i64);
-        for (model, raw) in by_model {
-            let Value::Object(bucket) = raw else {
-                continue;
-            };
-            let target = if CODEX_MINI_MODELS.contains(&model.as_str()) {
-                &mut mini
-            } else {
-                &mut main
-            };
-            target.0 += json_int(bucket.get("input"));
-            target.1 += json_int(bucket.get("cached_input"));
-            target.2 += json_int(bucket.get("output"));
-        }
-        buckets.insert("D_IN".to_owned(), main.0);
-        buckets.insert("D_CR".to_owned(), main.1);
-        buckets.insert("D_OUT".to_owned(), main.2);
-        buckets.insert("D_MINI_IN".to_owned(), mini.0);
-        buckets.insert("D_MINI_CR".to_owned(), mini.1);
-        buckets.insert("D_MINI_OUT".to_owned(), mini.2);
+    let no_bucket = Map::new();
+    let codex_bucket = data.get("BUCKETS_codex").and_then(Value::as_object);
+    let mut model_flags = Vec::new();
+    if codex_bucket.is_some() || data.contains_key("BUCKETS_codex_by_model") {
+        model_flags =
+            larch_core::report::codex_token_argv(&data, codex_bucket.unwrap_or(&no_bucket));
     }
     if let Some(Value::Object(bucket)) = data.get("BUCKETS_claude_sub") {
-        for [flag, count] in larch_core::report::claude_sub_token_argv(&data, bucket)
-            .as_chunks::<2>()
-            .0
-        {
-            buckets.insert(flag.clone(), count.parse().unwrap_or_default());
-        }
+        model_flags.extend(larch_core::report::claude_sub_token_argv(&data, bucket));
+    }
+    for [flag, count] in model_flags.as_chunks::<2>().0 {
+        buckets.insert(flag.clone(), count.parse().unwrap_or_default());
     }
     buckets.extend(cursor_buckets_by_model(&data));
     buckets
 }
 
 /// `(bucket-key, cost flag)` pairs in the exact order `_build_cost_args` emits.
-/// The spawned-Claude buckets are keyed by their flag and follow these.
-const COST_ARG_MAPPING: [(&str, &str); 21] = [
+/// The Codex and spawned-Claude buckets are keyed by their flag and follow these.
+const COST_ARG_MAPPING: [(&str, &str); 15] = [
     ("CLAUDE_T", "--claude-tokens"),
     ("CODEX_T", "--codex-tokens"),
     ("CURSOR_T", "--cursor-tokens"),
@@ -769,12 +751,6 @@ const COST_ARG_MAPPING: [(&str, &str); 21] = [
     ("C_CW5", "--claude-cache-write-5m-tokens"),
     ("C_CW1", "--claude-cache-write-1h-tokens"),
     ("C_OUT", "--claude-output-tokens"),
-    ("D_IN", "--codex-input-tokens"),
-    ("D_CR", "--codex-cached-input-tokens"),
-    ("D_OUT", "--codex-output-tokens"),
-    ("D_MINI_IN", "--codex-mini-input-tokens"),
-    ("D_MINI_CR", "--codex-mini-cached-input-tokens"),
-    ("D_MINI_OUT", "--codex-mini-output-tokens"),
     ("U_IN", "--cursor-input-tokens"),
     ("U_CR", "--cursor-cache-read-tokens"),
     ("U_OUT", "--cursor-output-tokens"),
@@ -2130,7 +2106,7 @@ mod tests {
         let buckets = read_token_report(dir.path());
         assert_eq!(buckets.get("C_IN"), Some(&4));
         assert_eq!(buckets.get("CLAUDE_T"), Some(&12));
-        assert_eq!(buckets.get("D_IN"), Some(&7));
+        assert_eq!(buckets.get("--codex-input-tokens"), Some(&7));
         assert_eq!(buckets.get("U_IN"), Some(&1));
     }
 
@@ -2477,7 +2453,7 @@ mod tests {
         // Invalid JSON yields an empty map.
         fs::write(dir.path().join("token-report-final.json"), "not json").expect("write");
         assert!(read_token_report(dir.path()).is_empty());
-        // A codex mini model routes to the mini triple; a non-object entry is skipped.
+        // Each codex model routes to its own flags; a non-object entry is skipped.
         let json = r#"{
             "BUCKETS_codex_by_model": {
                 "gpt-5.4-mini": {"input": 3, "cached_input": 1, "output": 2},
@@ -2487,8 +2463,8 @@ mod tests {
         }"#;
         fs::write(dir.path().join("token-report-final.json"), json).expect("write");
         let buckets = read_token_report(dir.path());
-        assert_eq!(buckets.get("D_MINI_IN"), Some(&3));
-        assert_eq!(buckets.get("D_IN"), Some(&4));
+        assert_eq!(buckets.get("--codex-gpt-5-4-mini-input-tokens"), Some(&3));
+        assert_eq!(buckets.get("--codex-gpt-5-5-input-tokens"), Some(&4));
     }
 
     #[test]

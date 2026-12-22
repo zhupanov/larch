@@ -178,7 +178,7 @@ fn renderer_preserves_tally_timing_and_panel_artifacts() {
     write(
         &tokens,
         concat!(
-            "{\"type\":\"vendor\",\"ts\":\"1970-01-01T00:02:30Z\",\"vendor\":\"codex\",\"model\":\"gpt-5.4\",\"raw\":\"\",\"input\":1000,\"cache_read\":10,\"cache_create\":0,\"output\":20}\n",
+            "{\"type\":\"vendor\",\"ts\":\"1970-01-01T00:02:30Z\",\"vendor\":\"codex\",\"model\":\"gpt-6-astra\",\"raw\":\"\",\"input\":100000,\"cache_read\":600000,\"cache_create\":300000,\"output\":10000}\n",
             "{\"type\":\"vendor\",\"ts\":\"1970-01-01T00:04:05Z\",\"vendor\":\"cursor\",\"model\":\"\",\"raw\":\"\",\"input\":1000,\"cache_read\":0,\"cache_create\":0,\"output\":20}\n",
         ),
     );
@@ -191,7 +191,12 @@ fn renderer_preserves_tally_timing_and_panel_artifacts() {
         top_n: 2,
         gantt_enabled: true,
     });
-    assert!(report.contains("| 1 | 3 | 1 | 1 | 1 | 2m 40s | $"));
+    // Each Codex input token is priced once: 0.1 * $10 + 0.6 * $1 + 0.3 * $12.50,
+    // and 0.01 * $50 of output.
+    assert!(
+        report.contains("| 1 | 3 | 1 | 1 | 1 | 2m 40s | $5.85 |"),
+        "{report}"
+    );
     assert!(report.contains("**Top reviewers**"));
     assert!(report.contains("cursor-specialist-correctness-output.txt: 2"));
     assert!(report.contains("**Reviewer slot failures**: 3"));

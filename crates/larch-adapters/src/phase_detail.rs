@@ -10,10 +10,10 @@ use indexmap::IndexMap;
 use larch_core::review::{raw_sole_finder_attribution, split_classification_attribution};
 use larch_core::{
     CLAUDE_FABLE_5_MODEL, CLAUDE_HAIKU_4_5_MODEL, CLAUDE_OPUS_4_8_MODEL, CLAUDE_OPUS_MODEL,
-    CLAUDE_SONNET_4_6_MODEL, CODEX_DEFAULT_MODEL, CODEX_MINI_MODELS, CODEX_REVIEW_MODEL_DEFAULT,
-    CURSOR_COMPOSER_BASE_RATES, CURSOR_GROK_4_6_HIGH_MODEL, CURSOR_GROK_MODELS,
-    CURSOR_TEAMS_TOKEN_RATE_SURCHARGE_PER_M, KvDocument, ParseOptions, RateRow, TokenVendor,
-    claude_sub_default_model, ensure_ascii_json, exact_rate_row, is_opus_before_5_5,
+    CLAUDE_SONNET_4_6_MODEL, CURSOR_COMPOSER_BASE_RATES, CURSOR_GROK_4_6_HIGH_MODEL,
+    CURSOR_GROK_MODELS, CURSOR_TEAMS_TOKEN_RATE_SURCHARGE_PER_M, CodexCounts, CodexLaneCounts,
+    KvDocument, ParseOptions, RateRow, TokenVendor, claude_sub_default_model, codex_lane_rates,
+    ensure_ascii_json, exact_rate_row, is_opus_before_5_5,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -1715,8 +1715,7 @@ fn round_vendor_cost(ledger: Option<&Path>, window: Option<(i64, i64)>) -> Strin
     let (Some(ledger), Some((start, end))) = (ledger, window) else {
         return "N/A".to_owned();
     };
-    let mut codex = TokenBucket::default();
-    let mut codex_mini = TokenBucket::default();
+    let mut codex = CodexLaneCounts::default();
     let mut cursor = TokenBucket::default();
     let mut cursor_grok = TokenBucket::default();
     let mut claude_sub_opus = TokenBucket::default();
@@ -1741,10 +1740,24 @@ fn round_vendor_cost(ledger: Option<&Path>, window: Option<(i64, i64)>) -> Strin
         let model = value_string(row.get("model"));
         let raw = value_string(row.get("raw"));
         let bucket = match vendor.as_str() {
-            // The Python owner groups all non-mini Codex rows into its default
-            // bucket; a recorded Terra model does not receive Terra pricing.
-            "codex" if CODEX_MINI_MODELS.contains(&model.as_str()) => &mut codex_mini,
-            "codex" => &mut codex,
+            "codex" => {
+                let mut used = TokenBucket::default();
+                if used.add_row(&row).is_err() {
+                    return "N/A".to_owned();
+                }
+                saw_vendor = true;
+                codex.add(
+                    &model,
+                    "",
+                    CodexCounts {
+                        input: used.input,
+                        cached_input: used.cache_read,
+                        cache_write: used.cache_create,
+                        output: used.output,
+                    },
+                );
+                continue;
+            }
             "cursor" if CURSOR_GROK_MODELS.contains(&model.as_str()) => &mut cursor_grok,
             "cursor" => &mut cursor,
             "claude_sub" => match if model.is_empty() {
@@ -1773,54 +1786,6 @@ fn round_vendor_cost(ledger: Option<&Path>, window: Option<(i64, i64)>) -> Strin
         return "$0.00".to_owned();
     }
 
-    let codex_table = table_rates(TokenVendor::Codex, CODEX_DEFAULT_MODEL);
-    let codex_default_rates = TokenRates {
-        input: env_rate_any(
-            &["LARCH_CODEX_INPUT_RATE_PER_M", "LARCH_RATE_CODEX_INPUT"],
-            codex_table.input,
-        ),
-        cache_read: env_rate_any(
-            &[
-                "LARCH_CODEX_CACHED_INPUT_RATE_PER_M",
-                "LARCH_RATE_CODEX_CACHE_READ",
-                "LARCH_RATE_CODEX_CACHED_INPUT",
-            ],
-            codex_table.cache_read,
-        ),
-        cache_create: 0.0,
-        cache_create_1h: 0.0,
-        output: env_rate_any(
-            &["LARCH_CODEX_OUTPUT_RATE_PER_M", "LARCH_RATE_CODEX_OUTPUT"],
-            codex_table.output,
-        ),
-    };
-    let codex_mini_table = table_rates(TokenVendor::Codex, CODEX_REVIEW_MODEL_DEFAULT);
-    let codex_mini_rates = TokenRates {
-        input: env_rate_any(
-            &[
-                "LARCH_CODEX_MINI_INPUT_RATE_PER_M",
-                "LARCH_RATE_CODEX_MINI_INPUT",
-            ],
-            codex_mini_table.input,
-        ),
-        cache_read: env_rate_any(
-            &[
-                "LARCH_CODEX_MINI_CACHED_INPUT_RATE_PER_M",
-                "LARCH_RATE_CODEX_MINI_CACHE_READ",
-                "LARCH_RATE_CODEX_MINI_CACHED_INPUT",
-            ],
-            codex_mini_table.cache_read,
-        ),
-        cache_create: 0.0,
-        cache_create_1h: 0.0,
-        output: env_rate_any(
-            &[
-                "LARCH_CODEX_MINI_OUTPUT_RATE_PER_M",
-                "LARCH_RATE_CODEX_MINI_OUTPUT",
-            ],
-            codex_mini_table.output,
-        ),
-    };
     let surcharge = env_rate_any(
         &["LARCH_CURSOR_TEAMS_SURCHARGE_PER_M"],
         CURSOR_TEAMS_TOKEN_RATE_SURCHARGE_PER_M,
@@ -1857,8 +1822,10 @@ fn round_vendor_cost(ledger: Option<&Path>, window: Option<(i64, i64)>) -> Strin
         output: env_rate_any(&["LARCH_CURSOR_GROK_OUTPUT_RATE_PER_M"], grok_table.output),
     };
 
-    let codex_cost = round_money(bucket_cost(codex, codex_default_rates));
-    let codex_mini_cost = round_money(bucket_cost(codex_mini, codex_mini_rates));
+    let environment: BTreeMap<String, String> = env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .collect();
+    let (codex_cost, codex_mini_cost) = codex.costs(&codex_lane_rates(&environment));
     let cursor_composer_cost = round_money(bucket_cost(cursor, cursor_rates));
     let cursor_grok_cost = round_money(bucket_cost(cursor_grok, cursor_grok_rates));
     let cursor_cost = round_money(cursor_composer_cost + cursor_grok_cost);

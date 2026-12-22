@@ -15,6 +15,7 @@
   },
   "claude_sub_ledger_total": 95,
   "codex": {
+    "cache_write": 0,
     "cached_input": 501,
     "input": 1007,
     "output": 13

@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use crate::{
     CLAUDE_FABLE_5_MODEL, CLAUDE_HAIKU_4_5_MODEL, CLAUDE_OPUS_4_8_MODEL, CLAUDE_SONNET_4_6_MODEL,
     KvDocument, ParseOptions, is_opus_before_5_5, read_kv_from_text,
-    report::{ClaudeCounts, CodexCounts, token_scan::safe_int},
+    report::{ClaudeCounts, CodexLaneCounts, TokenObservations, token_scan::safe_int},
 };
 
 /// Flag family that prices past spawned-Claude usage at the Opus 4.8 row.
@@ -787,39 +787,12 @@ pub fn merged_line_count_state(existing: &str, pr_number: &str, rows: &[(&str, S
     preserved
 }
 
-/// Codex token flags split by model, folding mini-class rows into the mini bucket.
-fn codex_token_argv(report: &Map<String, Value>, bucket: &Map<String, Value>) -> Vec<String> {
-    let Some(by_model) =
-        nested_object(report, "BUCKETS_codex_by_model").filter(|split| !split.is_empty())
-    else {
-        return codex_flag_argv("codex", &CodexCounts::from_bucket(bucket));
-    };
-    let empty = Map::new();
-    let mut main = CodexCounts::default();
-    let mut mini = CodexCounts::default();
-    for (model, raw) in by_model {
-        let counts = CodexCounts::from_bucket(raw.as_object().unwrap_or(&empty));
-        if super::CODEX_MINI_MODELS.contains(&model.as_str()) {
-            mini.add(counts);
-        } else {
-            main.add(counts);
-        }
-    }
-    let mut argv = codex_flag_argv("codex", &main);
-    argv.extend(codex_flag_argv("codex-mini", &mini));
-    argv
-}
-
-/// Codex-shaped flags for one display bucket.
-fn codex_flag_argv(prefix: &str, counts: &CodexCounts) -> Vec<String> {
-    vec![
-        format!("--{prefix}-input-tokens"),
-        counts.input.to_string(),
-        format!("--{prefix}-cached-input-tokens"),
-        counts.cached_input.to_string(),
-        format!("--{prefix}-output-tokens"),
-        counts.output.to_string(),
-    ]
+/// Codex token flags, split by model.
+///
+/// A bucket with no split is past usage and keeps the GPT-5.5 rates.
+#[must_use]
+pub fn codex_token_argv(report: &Map<String, Value>, bucket: &Map<String, Value>) -> Vec<String> {
+    CodexLaneCounts::from_report(report, bucket, "", &mut TokenObservations::default()).flag_argv()
 }
 
 /// Claude-shaped flags for one lane prefix and its accumulated counts.
@@ -1110,7 +1083,7 @@ escalated r2 MODERATE->HARD panel, panel skipped: trivial"
         let report = report_object(serde_json::json!({
             "BUCKETS_codex": {"input": 1},
             "BUCKETS_codex_by_model": {
-                "gpt-5.5": {"input": 10, "cached_input": 2, "output": 3},
+                "gpt-5.5": {"input": 10, "cached_input": 2, "cache_create": 7, "output": 3},
                 "gpt-5.4-mini": {"input": 4, "cached_input": 1, "output": 1},
                 crate::CODEX_REVIEW_MODEL_DEFAULT: {"input": 1, "cached_input": 0, "output": 1},
                 "malformed": "not a bucket",
@@ -1132,17 +1105,37 @@ escalated r2 MODERATE->HARD panel, panel skipped: trivial"
         }));
         let mut expected = flags(&[
             "--codex-input-tokens",
-            "10",
+            "0",
             "--codex-cached-input-tokens",
-            "2",
+            "0",
+            "--codex-cache-write-tokens",
+            "0",
             "--codex-output-tokens",
-            "3",
+            "0",
             "--codex-mini-input-tokens",
-            "5",
-            "--codex-mini-cached-input-tokens",
             "1",
+            "--codex-mini-cached-input-tokens",
+            "0",
+            "--codex-mini-cache-write-tokens",
+            "0",
             "--codex-mini-output-tokens",
+            "1",
+            "--codex-gpt-5-5-input-tokens",
+            "10",
+            "--codex-gpt-5-5-cached-input-tokens",
             "2",
+            "--codex-gpt-5-5-cache-write-tokens",
+            "7",
+            "--codex-gpt-5-5-output-tokens",
+            "3",
+            "--codex-gpt-5-4-mini-input-tokens",
+            "4",
+            "--codex-gpt-5-4-mini-cached-input-tokens",
+            "1",
+            "--codex-gpt-5-4-mini-cache-write-tokens",
+            "0",
+            "--codex-gpt-5-4-mini-output-tokens",
+            "1",
             "--cursor-input-tokens",
             "3",
             "--cursor-cache-read-tokens",
@@ -1195,10 +1188,20 @@ escalated r2 MODERATE->HARD panel, panel skipped: trivial"
                 "--claude-tokens",
                 "42",
                 "--codex-input-tokens",
-                "4",
+                "0",
                 "--codex-cached-input-tokens",
-                "5",
+                "0",
+                "--codex-cache-write-tokens",
+                "0",
                 "--codex-output-tokens",
+                "0",
+                "--codex-gpt-5-5-input-tokens",
+                "4",
+                "--codex-gpt-5-5-cached-input-tokens",
+                "5",
+                "--codex-gpt-5-5-cache-write-tokens",
+                "0",
+                "--codex-gpt-5-5-output-tokens",
                 "6",
                 "--cursor-tokens",
                 "6",

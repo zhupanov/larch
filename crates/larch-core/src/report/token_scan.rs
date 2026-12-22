@@ -30,10 +30,10 @@ use crate::text::python_str as truthy_text;
 use crate::timestamp;
 use crate::vendor_model::{
     CLAUDE_FABLE_5_MODEL, CLAUDE_HAIKU_4_5_MODEL, CLAUDE_OPUS_4_8_MODEL, CLAUDE_OPUS_MODEL,
-    CLAUDE_SONNET_4_6_MODEL, CODEX_DEFAULT_MODEL, CODEX_FIX_MODEL_DEFAULT, CODEX_LEGACY_SOL_MODEL,
-    CODEX_REVIEW_MODEL_DEFAULT, CODEX_VOTE_MODEL_DEFAULT, CURSOR_DEFAULT_MODEL,
-    CURSOR_GROK_4_6_HIGH_MODEL, claude_sub_default_model, normalize_claude_ledger_model,
-    transcript_row_model,
+    CLAUDE_SONNET_4_6_MODEL, CODEX_DEFAULT_MODEL, CODEX_FIX_MODEL_DEFAULT,
+    CODEX_LEGACY_GPT_5_5_MODEL, CODEX_LEGACY_SOL_MODEL, CODEX_REVIEW_MODEL_DEFAULT,
+    CODEX_VOTE_MODEL_DEFAULT, CURSOR_DEFAULT_MODEL, CURSOR_GROK_4_6_HIGH_MODEL,
+    claude_sub_default_model, normalize_claude_ledger_model, transcript_row_model,
 };
 use crate::vendor_usage::json_usage_number;
 use crate::{OrderedJson, ensure_ascii_json, python_json_dumps};
@@ -65,7 +65,7 @@ const CLAUDE_COMPONENTS: [&str; 6] = [
     "cache_create_1h",
     "output",
 ];
-const CODEX_COMPONENTS: [&str; 3] = ["input", "cached_input", "output"];
+const CODEX_COMPONENTS: [&str; 4] = ["input", "cached_input", "cache_create", "output"];
 const CURSOR_COMPONENTS: [&str; 3] = ["input", "cache_read", "output"];
 const KNOWN_USAGE_FIELDS: [&str; 6] = [
     "input_tokens",
@@ -266,7 +266,9 @@ pub const fn effective_vendor_total(totals: &VendorTotals, vendor: TokenVendor) 
             let (five_minute, one_hour) = claude_effective_cache_create(totals);
             totals.input + totals.cache_read + five_minute + one_hour + totals.output
         }
-        TokenVendor::Codex => totals.input + totals.cached_input + totals.output,
+        TokenVendor::Codex => {
+            totals.input + totals.cached_input + totals.cache_create + totals.output
+        }
         TokenVendor::Cursor => totals.input + totals.cache_read + totals.output,
     };
     if component > 0 {
@@ -1043,6 +1045,7 @@ fn lane_bucket_value(vendor: TokenVendor, tally: UsageTally) -> Value {
         TokenVendor::Codex => bucket_value(&[
             ("input", tally.input),
             ("cached_input", tally.cache_read),
+            ("cache_create", tally.cache_create),
             ("output", tally.output),
             ("total", tally.total),
         ]),
@@ -1110,7 +1113,8 @@ fn resolve_row_model(
     }
     if row.model.is_empty() {
         let default = if vendor == TokenVendor::Codex {
-            CODEX_DEFAULT_MODEL
+            // Every live launch names its model, so this is past usage.
+            CODEX_LEGACY_GPT_5_5_MODEL
         } else {
             CURSOR_DEFAULT_MODEL
         };
@@ -1233,6 +1237,7 @@ pub fn summary_report(inputs: &TokenReportInputs) -> Map<String, Value> {
             bucket_value(&[
                 ("input", codex.input),
                 ("cached_input", codex.cache_read),
+                ("cache_write", codex.cache_create),
                 ("output", codex.output),
             ]),
         ),
@@ -1324,9 +1329,10 @@ pub fn render_token_report_buckets(inputs: &TokenReportInputs, vendor: TokenVend
             field("output"),
         ),
         TokenVendor::Codex => format!(
-            "INPUT={} CACHED_INPUT={} OUTPUT={}",
+            "INPUT={} CACHED_INPUT={} CACHE_WRITE={} OUTPUT={}",
             field("input"),
             field("cached_input"),
+            field("cache_create"),
             field("output"),
         ),
         TokenVendor::Cursor => format!(

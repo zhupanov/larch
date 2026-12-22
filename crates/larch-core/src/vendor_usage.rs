@@ -14,6 +14,7 @@ use crate::text::split_text_lines;
 pub struct UsageTotals {
     input_tokens: i64,
     cached_input_tokens: i64,
+    cache_write_input_tokens: i64,
     output_tokens: i64,
 }
 
@@ -125,11 +126,20 @@ impl UsageTotals {
         Self {
             input_tokens,
             cached_input_tokens,
+            cache_write_input_tokens: 0,
             output_tokens,
         }
     }
 
-    /// Return the total input tokens, including the cached share.
+    /// Name the part of the uncached input that was written to the cache.
+    #[must_use]
+    pub const fn with_cache_write(mut self, tokens: i64) -> Self {
+        let uncached = self.input_tokens.saturating_sub(self.cached_input_tokens);
+        self.cache_write_input_tokens = if tokens < uncached { tokens } else { uncached };
+        self
+    }
+
+    /// Return the total input tokens, including the cached and written shares.
     #[must_use]
     pub const fn input_tokens(self) -> i64 {
         self.input_tokens
@@ -141,24 +151,56 @@ impl UsageTotals {
         self.cached_input_tokens
     }
 
+    /// Return the share of the input tokens written to the cache.
+    #[must_use]
+    pub const fn cache_write_input_tokens(self) -> i64 {
+        self.cache_write_input_tokens
+    }
+
     /// Return the output tokens.
     #[must_use]
     pub const fn output_tokens(self) -> i64 {
         self.output_tokens
     }
 
-    /// Return the input tokens that were not served from cache.
+    /// Return the input tokens neither read from nor written to the cache.
+    ///
+    /// `OpenAI` bills each input token once, at one of three rates: cached,
+    /// cache write, or this one.
     #[must_use]
-    pub const fn uncached_input_tokens(self) -> i64 {
-        self.input_tokens.saturating_sub(self.cached_input_tokens)
+    pub const fn ordinary_input_tokens(self) -> i64 {
+        self.input_tokens
+            .saturating_sub(self.cached_input_tokens)
+            .saturating_sub(self.cache_write_input_tokens)
     }
 
     /// Return the billed total across every bucket.
     #[must_use]
     pub const fn total_tokens(self) -> i64 {
-        self.uncached_input_tokens()
-            .saturating_add(self.cached_input_tokens)
-            .saturating_add(self.output_tokens)
+        self.input_tokens.saturating_add(self.output_tokens)
+    }
+
+    /// Render the token sidecar one Codex launch leaves. It names the cache
+    /// writes only when there are some.
+    #[must_use]
+    pub fn token_record(self, model: &str, raw: &str) -> String {
+        let model_line = if model.is_empty() {
+            String::new()
+        } else {
+            format!("MODEL={model}\n")
+        };
+        let cache_write = if self.cache_write_input_tokens > 0 {
+            format!("CACHE_CREATE={}\n", self.cache_write_input_tokens)
+        } else {
+            String::new()
+        };
+        format!(
+            "TOOL=codex\n{model_line}INPUT={}\nOUTPUT={}\nCACHE_READ={}\n{cache_write}TOTAL={}\nRAW={raw}\n",
+            self.ordinary_input_tokens(),
+            self.output_tokens,
+            self.cached_input_tokens,
+            self.total_tokens(),
+        )
     }
 
     const fn plus(self, other: Self) -> Self {
@@ -167,6 +209,9 @@ impl UsageTotals {
             cached_input_tokens: self
                 .cached_input_tokens
                 .saturating_add(other.cached_input_tokens),
+            cache_write_input_tokens: self
+                .cache_write_input_tokens
+                .saturating_add(other.cache_write_input_tokens),
             output_tokens: self.output_tokens.saturating_add(other.output_tokens),
         }
     }
@@ -285,16 +330,21 @@ fn usage_row(record: &Value) -> Result<UsageTotals, UsageParseError> {
         dig_from(usage, &["input_tokens"]),
         dig(record, &["input_tokens"]),
     ]))?;
-    let cached = number(first_present(&[
-        from_message(&["cached_input_tokens"]),
-        from_message(&["input_tokens_details", "cached_tokens"]),
-        dig(record, &["msg", "cached_input_tokens"]),
-        dig(record, &["msg", "input_tokens_details", "cached_tokens"]),
-        dig_from(usage, &["cached_input_tokens"]),
-        dig_from(usage, &["input_tokens_details", "cached_tokens"]),
-        dig(record, &["cached_input_tokens"]),
-        dig(record, &["input_tokens_details", "cached_tokens"]),
-    ]))?;
+    // One share of the input, under its flat Codex name or its API name.
+    let input_share = |flat: &str, detail: &str| {
+        number(first_present(&[
+            from_message(&[flat]),
+            from_message(&["input_tokens_details", detail]),
+            dig(record, &["msg", flat]),
+            dig(record, &["msg", "input_tokens_details", detail]),
+            dig_from(usage, &[flat]),
+            dig_from(usage, &["input_tokens_details", detail]),
+            dig(record, &[flat]),
+            dig(record, &["input_tokens_details", detail]),
+        ]))
+    };
+    let cached = input_share("cached_input_tokens", "cached_tokens")?;
+    let cache_write = input_share("cache_write_input_tokens", "cache_write_tokens")?;
     let output = number(first_present(&[
         from_message(&["output_tokens"]),
         dig(record, &["msg", "output_tokens"]),
@@ -304,7 +354,7 @@ fn usage_row(record: &Value) -> Result<UsageTotals, UsageParseError> {
     if cached > input {
         return Err(UsageParseError::CachedExceedsInput);
     }
-    Ok(UsageTotals::new(input, cached, output))
+    Ok(UsageTotals::new(input, cached, output).with_cache_write(cache_write))
 }
 
 const TOKEN_PATHS: [&[&str]; 8] = [
@@ -468,8 +518,37 @@ mod tests {
         );
         let totals = parse_codex_usage(events).expect("totals");
         assert_eq!(totals, UsageTotals::new(110, 42, 10));
-        assert_eq!(totals.uncached_input_tokens(), 68);
+        assert_eq!(totals.ordinary_input_tokens(), 68);
         assert_eq!(totals.total_tokens(), 120);
+    }
+
+    #[test]
+    fn cache_writes_are_named_apart_and_counted_once() {
+        for event in [
+            r#"{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":600,"cache_write_input_tokens":300,"output_tokens":10}}"#,
+            r#"{"usage":{"input_tokens":1000,"input_tokens_details":{"cached_tokens":600,"cache_write_tokens":300},"output_tokens":10}}"#,
+        ] {
+            let totals = parse_codex_usage(event).expect("totals");
+            assert_eq!(
+                totals,
+                UsageTotals::new(1000, 600, 10).with_cache_write(300)
+            );
+            assert_eq!(totals.ordinary_input_tokens(), 100);
+            assert_eq!(totals.total_tokens(), 1010);
+            assert_eq!(
+                totals.token_record("gpt-6-astra", "codex_review"),
+                "TOOL=codex\nMODEL=gpt-6-astra\nINPUT=100\nOUTPUT=10\nCACHE_READ=600\nCACHE_CREATE=300\nTOTAL=1010\nRAW=codex_review\n"
+            );
+        }
+        // A launch with no writes leaves the record it always left.
+        assert_eq!(
+            UsageTotals::new(1000, 600, 10).token_record("", "codex_ci_fix"),
+            "TOOL=codex\nINPUT=400\nOUTPUT=10\nCACHE_READ=600\nTOTAL=1010\nRAW=codex_ci_fix\n"
+        );
+        // Writes past the uncached input never count a token twice.
+        let excess = UsageTotals::new(1000, 600, 10).with_cache_write(500);
+        assert_eq!(excess.cache_write_input_tokens(), 400);
+        assert_eq!(excess.ordinary_input_tokens(), 0);
     }
 
     #[test]
@@ -536,7 +615,7 @@ mod tests {
             "\n",
         );
         let totals = parse_codex_usage(per_turn).expect("totals");
-        assert_eq!(totals.uncached_input_tokens(), 115);
+        assert_eq!(totals.ordinary_input_tokens(), 115);
         assert_eq!(totals.cached_input_tokens(), 905);
         assert_eq!(totals.output_tokens(), 57);
         assert_eq!(totals.total_tokens(), 1077);
@@ -555,7 +634,7 @@ mod tests {
             "\n",
         );
         let totals = parse_codex_usage(rollup).expect("totals");
-        assert_eq!(totals.uncached_input_tokens(), 877);
+        assert_eq!(totals.ordinary_input_tokens(), 877);
         assert_eq!(totals.cached_input_tokens(), 7900);
         assert_eq!(totals.output_tokens(), 272);
         assert_eq!(totals.total_tokens(), 9049);
