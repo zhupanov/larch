@@ -5210,11 +5210,11 @@ mod tests {
     use super::{
         SIBLING_SITE, analytics_record_from_ledger, append_records, bundle_for_issue, cap_text,
         changed_symbols, closure_pull_numbers, compute, cross_language_consumer, deep_candidates,
-        excluded_consumer_path, find_fix, has_exact_issue_reference, hydrate_evidence, ingest,
-        is_baseline_path, ledger, load_ledger, load_runtime_results, marker_evidence,
-        metadata_record, model_alias, path_text, prefetch, prefetch_with_evidence, render_report,
-        report, repository_path_text, required_evidence_complete, risk_source, runtime,
-        runtime_verify, sanitize_repo, test_sweep_repository_root, validate_agent_row,
+        estimate_cost, excluded_consumer_path, find_fix, has_exact_issue_reference,
+        hydrate_evidence, ingest, is_baseline_path, ledger, load_ledger, load_runtime_results,
+        marker_evidence, metadata_record, model_alias, path_text, prefetch, prefetch_with_evidence,
+        render_report, report, repository_path_text, required_evidence_complete, risk_source,
+        runtime, runtime_verify, sanitize_repo, test_sweep_repository_root, validate_agent_row,
         validate_evidence_token, zones_for_files,
     };
     use crate::github_service::with_test_github_service;
