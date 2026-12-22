@@ -290,7 +290,7 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
             ),
             (
                 "skill-marks.tsv",
-                "commit\tsession\n1234567\t20260106T080000Z-00a1\n",
+                "commit\tmark\tkey\tsession\tanomaly\n1234567\tworth a look\tnames acme/app#8\t20260106T080000Z-00a1\tA1\n",
             ),
         ] {
             fs::write(world.path().join(name), text).expect("a table");

@@ -1996,21 +1996,26 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
         assert!(lines.contains(&"skills 0".to_owned()), "{lines:?}");
     }
 
+    /// The epic's reference, its URL, and the URL of another host's epic.
+    const fn epic_names(kind: ForgeKind) -> (&'static str, &'static str, &'static str) {
+        match kind {
+            ForgeKind::GitHub => (
+                "acme/app#1",
+                "https://github.com/acme/app/issues/1",
+                "https://github.example.com/acme/app/issues/1",
+            ),
+            ForgeKind::GitLab => (
+                "acme&1",
+                "https://forge.test/groups/acme/-/epics/1",
+                "https://other.test/groups/acme/-/epics/1",
+            ),
+        }
+    }
+
     #[test]
     fn commits_are_marked_by_the_anomalies_and_the_epic_they_name() {
         on_each_forge(&body(&state_text()), |world| {
-            let (epic, url, other) = match world.kind {
-                ForgeKind::GitHub => (
-                    "acme/app#1",
-                    "https://github.com/acme/app/issues/1",
-                    "https://github.example.com/acme/app/issues/1",
-                ),
-                ForgeKind::GitLab => (
-                    "acme&1",
-                    "https://forge.test/groups/acme/-/epics/1",
-                    "https://other.test/groups/acme/-/epics/1",
-                ),
-            };
+            let (epic, url, other) = epic_names(world.kind);
             let named = format!("For {url}");
             let foreign = format!("For {other}");
             let github = upstream(
@@ -2178,18 +2183,16 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
         assert_eq!(ask(&fail("read_commit"), "1"), "? ? ?");
         // One commit whose files aren't all listed may touch the skill.
         let cut = |github: &FakeRunForge| {
-            let mut state = github.state();
-            state.cut_files.insert(format!("{LARCH}@c1"));
+            let commit = format!("{LARCH}@c1");
+            github.state().cut_files.insert(commit);
         };
         assert_eq!(ask(&cut, "1"), format!("2026-01-02T07:00:00Z {main}"));
         let long = |github: &FakeRunForge| {
             let commits = (0..150)
                 .map(|n| commit(&format!("b{n}"), "10:00:00", &[&format!("b{}", n + 1)]))
                 .collect();
-            let mut state = github.state();
-            state
-                .branch_commits
-                .insert(format!("{LARCH}:main"), commits);
+            let main = format!("{LARCH}:main");
+            github.state().branch_commits.insert(main, commits);
         };
         assert_eq!(ask(&long, "1"), "? ? ?", "past the page limit");
     }
@@ -2204,7 +2207,7 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
             let file = world.file(&format!("{name}.tsv"));
             assert_eq!(file.lines().count(), 1, "{name}");
         }
-        assert!(github.state().first_parent_reads.is_empty());
+        assert_eq!(github.state().first_parent_reads, Vec::<String>::new());
     }
 
     #[test]
