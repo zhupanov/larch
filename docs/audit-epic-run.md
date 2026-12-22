@@ -85,7 +85,7 @@ Every later command takes `--run <dir>` and reads the epic, the forge, and the a
 larch audit-epic-run read --run <dir>
 ```
 
-`read` reads the epic's body and every comment on it, and writes what `/implement-epic` recorded there as tab-separated tables in the run directory. It then asks the forge [what became of it](#what-the-forge-knows). On the machine that ran the sessions it also reads [their drivers' transcripts](#the-drivers-transcripts). It writes nothing to a forge. It reads version 58's records (protocol 1) and protocol 2's, each session by the form of its own comments, so an epic that migrated between them reads whole.
+`read` reads the epic's body and every comment on it, and writes what `/implement-epic` recorded there as tab-separated tables in the run directory. It then asks the forge [what became of it](#what-the-forge-knows), and larch's own repository [how the skill changed since](#the-skill-since-each-session). On the machine that ran the sessions it also reads [their drivers' transcripts](#the-drivers-transcripts). It writes nothing to a forge. It reads version 58's records (protocol 1) and protocol 2's, each session by the form of its own comments, so an epic that migrated between them reads whole.
 
 One run directory holds one read. A second `read` is refused, and so is a forge failure, before anything is written: `read` can then run again. `read` and `rounds` are also refused, before they read anything, in a checkout whose forge or GitLab host is not the one in `run.tsv`, since another host may hold an epic of the same reference.
 
@@ -109,11 +109,12 @@ merges <n|none>
 followups <n|none>
 bugs <n|none>
 asked <n>
+skills <n|none|?>
 evidence <path>
 verdict <audit|nothing-to-audit|nothing-readable>
 ```
 
-`none` means the epic holds no such record, and `steps ?` that its `state` block can't be read. `timeline` counts distinct steps, and `skill-steps` the hand-back rows. `bindings` counts the sessions with a binding on this machine, and `transcripts` the drivers those bindings name. `merges` counts repositories, `followups` and `bugs` rows, and `asked` the forge reads of [what the forge knows](#what-the-forge-knows). The verdict is `audit` when at least one session is readable (any one record of it can be read, or a whole block with no fault), `nothing-to-audit` when the epic has no marked session comment at all, and `nothing-readable` when every one was ignored or faulty.
+`none` means the epic holds no such record, and `steps ?` that its `state` block can't be read. `timeline` counts distinct steps, and `skill-steps` the hand-back rows. `bindings` counts the sessions with a binding on this machine, and `transcripts` the drivers those bindings name. `merges` counts repositories, `followups` and `bugs` rows, and `asked` the forge reads of [what the forge knows](#what-the-forge-knows). `skills` counts the rows of `skill-commits.tsv`: `none` means there is no session to start from, and `?` that upstream can't answer. The verdict is `audit` when at least one session is readable (any one record of it can be read, or a whole block with no fault), `nothing-to-audit` when the epic has no marked session comment at all, and `nothing-readable` when every one was ignored or faulty.
 
 ### What is trusted
 
@@ -160,6 +161,10 @@ In every table `-` means "not recorded", never "none" or zero. `?` means a value
 | `evidence.tsv` | `id session comments` |
 | `followups.tsv`, `bugs.tsv` | `issue step kind state closed_as closed archived` |
 | `merges.tsv` | `project branch commit time run` |
+| `skills.tsv` | `session version projection source source_time main main_time` |
+| `skill-commits.tsv` | `commit time title closes refers mark why` |
+| `skill-issues.tsv` | `issue state` |
+| `skill-marks.tsv` | `commit mark key session anomaly` |
 | `contexts.tsv` | `session driver span from to end operator agents handbacks text calls results harness` |
 | `compactions.tsv` | `session driver time trigger before after` |
 | `drivers.tsv` | `session driver transcript opening drained context from` |
@@ -193,6 +198,44 @@ After the records are read, `read` asks the forge what became of what they name.
 The three tables have their header even with no row. With no readable `state` block, `followups` and `bugs` are `none`.
 
 GitLab filters first parents itself. GitHub lists every commit a branch reaches, those of merged branches included, so larch follows first parents from the branch's head until a commit older than the span. It reads at most `LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES` pages of 100 commits; a walk that needs more leaves that repository's row `? ? ? ?`.
+
+### The skill since each session
+
+An anomaly whose fix has merged since the session ran is no evidence that the skill is still wrong. So `read` last sets each session beside the history of the skill it ran, and marks the later commits that may have fixed something.
+
+The history is upstream's: `zhupanov/larch` on GitHub, whatever forge the epic is on, because `/implement-epic` ships from there. `LARCH_AUDIT_EPIC_RUN_UPSTREAM` names a fork to read instead. It needs a GitHub login; without one, or where GitHub can't answer, the cells are `?` and `read` goes on. This part's reads are not in `asked`.
+
+The reads are made one after another: one for each later commit, and two or three for each issue. On an epic whose first session was 8 days old, with 144 later commits, 127 of them the skill's, and 259 issues, `read` took 4 minutes 36 seconds, so give it more time than a short command.
+
+- **`skills.tsv`** has one row a session, in start order.
+  - `version`, `projection` and `source` are the release, projection commit and source commit the session recorded, `-` where it recorded none, as in version 58.
+  - `source_time` is the source commit's committer time: `-` with no source commit, `?` for one upstream doesn't have, such as a local build's.
+  - `main` and `main_time` are the default branch's newest first-parent commit at or before the session's start.
+- **The baseline** is the earliest, over the sessions, of each one's `source_time`, or its start where that is no time.
+- **`skill-commits.tsv`** lists the default branch's first-parent commits after the baseline that touch the skill, oldest first. The skill's paths are `skills/implement-epic/`, `crates/larch-core/src/implement_epic/`, `crates/larch-cli/src/implement_epic_commands` (the directory and the `.rs` file) and `docs/implement-epic.md`. The title of a PR's merge commit is the PR's.
+- **`skill-issues.tsv`** has the state of each issue in `closes` or `refers`: `opened`, `closed`, or `unknown`. An `unknown` issue gives no evidence from its text.
+
+`skill-commits.tsv` is one row of `?`, and the two tables after it have their header alone, when upstream can't be read, when the walk needs more pages than `LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES`, or when a commit's files can't be told. GitHub lists at most 3000 files of a commit, and none of a very large one: such a commit is kept when a listed file is the skill's, and otherwise makes the list unknown.
+
+**Closing and naming.** `closes` is what the commit message closes, as GitHub reads it: a keyword (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`, in any case, with an optional `:`), then one or more references on the same line, separated by spaces, commas or `and`. A reference is `#<n>`, `owner/repo#<n>`, or `https://github.com/owner/repo/issues/<n>`. `refers` is every other reference in the message. Upstream's own issues are written `#<n>`.
+
+**Marks.** `mark` is one of:
+
+- `explicit fix`: the commit closes the issue an anomaly was filed as, or closes an issue whose own title or body closes it.
+- `worth a look`, short of that: the message, or the title or body of an issue it closes or names, names the audited epic or an anomaly's issue. The epic is named by its reference or by its URL on its own host. In GitHub's text a GitLab issue is named only by its URL, or by a path of more than two names, since `a/b#1` is GitHub's; a bare `&<n>` names no epic.
+- `-`: neither.
+
+`why` gives all the evidence, that of an explicit fix first, its pieces separated by a semicolon and a space, each as `<key>: <session> A<n>, <session> A<n>` with the anomalies it matches, or the key alone where the epic is named:
+
+| Key | The evidence |
+|---|---|
+| `<anomaly's issue>` | the commit closes it |
+| `<anomaly's issue> by <closed issue>` | the commit closes an issue whose text closes it |
+| `the commit names <epic>` | the message names the epic |
+| `<issue> names <epic>` | the text of an issue it closes or names does |
+| `names <anomaly's issue>` | the message, or such a text, names it, and the commit is no explicit fix of it |
+
+`skill-marks.tsv` has the same evidence, one row for each key and anomaly, with `- -` where the epic is named, so that a figure over some of the sessions needn't parse `why`. Its `mark` is the mark that piece alone gives: `explicit fix` for the first two keys, `worth a look` for the others. A commit that fixes one session's anomaly and names another's therefore has rows of both marks, and `explicit fix` in `skill-commits.tsv`.
 
 ### The drivers' transcripts
 
@@ -483,4 +526,5 @@ A setting is an environment variable named `LARCH_AUDIT_EPIC_RUN_<NAME>`. Unset 
 | Setting | Default | What it sets |
 |---|---|---|
 | `LARCH_AUDIT_EPIC_RUN_DECISION_PAGES` | 4 | how many pages of 50 audit items `decisions` reads at most; a whole number above 0 |
-| `LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES` | 20 | how many pages of 100 commits `read` reads at most for one GitHub repository's first-parent walk; a whole number above 0 |
+| `LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES` | 20 | how many pages of 100 commits `read` reads at most for one GitHub repository's first-parent walk, upstream's included; a whole number above 0 |
+| `LARCH_AUDIT_EPIC_RUN_UPSTREAM` | `zhupanov/larch` | the GitHub repository, `owner/repo`, whose history `read` sets the sessions beside |
