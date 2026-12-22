@@ -108,22 +108,41 @@ fn is_round(text: &str) -> bool {
     text.split('-').count() <= 2 && text.split('-').all(is_number)
 }
 
+/// What a key as [`UsageRow::key`] writes it says of its call.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CallKey<'a> {
+    pub step: &'a str,
+    pub role: Role,
+    pub round: &'a str,
+    pub reviewer: Cli,
+    /// One of [`STATUSES`].
+    pub status: &'a str,
+}
+
+impl<'a> CallKey<'a> {
+    /// Read a key; `None` for a text [`UsageRow::key`] doesn't write.
+    #[must_use]
+    pub fn parse(text: &'a str) -> Option<Self> {
+        let words: Vec<&str> = text.strip_prefix(KEY_PREFIX)?.split(':').collect();
+        let [step, role, round, reviewer, attempt, status] = *words.as_slice() else {
+            return None;
+        };
+        let key = Self {
+            step,
+            role: Role::parse(role)?,
+            round,
+            reviewer: Cli::parse(reviewer)?,
+            status,
+        };
+        (is_step(step) && is_round(round) && is_number(attempt) && STATUSES.contains(&status))
+            .then_some(key)
+    }
+}
+
 /// Whether `text` is a key as [`UsageRow::key`] writes it.
 #[must_use]
 pub fn is_cli_key(text: &str) -> bool {
-    let Some(rest) = text.strip_prefix(KEY_PREFIX) else {
-        return false;
-    };
-    let words: Vec<&str> = rest.split(':').collect();
-    let [step, role, round, reviewer, attempt, status] = words.as_slice() else {
-        return false;
-    };
-    is_step(step)
-        && Role::parse(role).is_some()
-        && is_round(round)
-        && Cli::parse(reviewer).is_some()
-        && is_number(attempt)
-        && STATUSES.contains(status)
+    CallKey::parse(text).is_some()
 }
 
 /// A CLI call's cost role: `review-codex`, `discuss-cursor`, `check-opus`.

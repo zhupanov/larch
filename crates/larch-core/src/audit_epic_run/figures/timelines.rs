@@ -96,15 +96,6 @@ fn phase(line: &Line) -> &str {
     }
 }
 
-fn is_agreement(line: &Line) -> bool {
-    match line.phase.as_str() {
-        "agreed" => true,
-        "note" => line.text.starts_with("agreed "),
-        "end" => line.text.starts_with("agreed"),
-        _ => false,
-    }
-}
-
 /// A CI wait, or a pipeline the forge timed.
 struct Timed<'a> {
     /// `-` for a wait that names no PR it waits on.
@@ -206,7 +197,7 @@ impl<'a> Timelines<'a> {
     }
 
     fn agreed_to_merged(&self, step: Range<usize>) -> Option<i64> {
-        let agreed = step.clone().rfind(|&i| is_agreement(&self.lines[i]))?;
+        let agreed = step.clone().rfind(|&i| self.lines[i].is_agreement())?;
         let merged = (agreed..step.end).rfind(|&i| self.lines[i].phase == "merged")?;
         Some(self.lines[merged].time - self.lines[agreed].time)
     }
