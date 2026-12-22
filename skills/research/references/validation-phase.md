@@ -160,7 +160,7 @@ Run Codex **second** in the parallel message (after Cursor):
 **On success**, start the Codex lane with bgjob:
 
 ```bash
-# launch-codex-exec.sh owns Codex model args, trust, auth, and retry metadata.
+# launch-codex-exec.sh owns Codex model args, auth, and retry metadata.
 VALIDATION_CODEX_MERGE_ENV="$RESEARCH_TMPDIR/.validation-codex-merge.env"
 : > "$VALIDATION_CODEX_MERGE_ENV"
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob start \
