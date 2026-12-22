@@ -55,6 +55,7 @@ const ACTIVATION_SCAN_LIMIT: usize = 4_096;
 pub const DENY_EDIT_WRITE_TOKENS: &[&str] = &[
     "research",
     "audit-epic",
+    "audit-epic-run",
     "audit-implement-epic",
     "file-bug",
     "debate",
@@ -925,6 +926,21 @@ fn recognized_edit_token(token: &str) -> bool {
     DENY_EDIT_WRITE_TOKENS.contains(&token)
 }
 
+/// Whether the sentinel `name`, `<token>-<suffix>`, is `token`'s own. The
+/// longest registered token in `name` owns it: `audit-epic-run-7` is not a
+/// sentinel of `audit-epic`.
+fn sentinel_belongs_to(name: &[u8], token: &str) -> bool {
+    DENY_EDIT_WRITE_TOKENS
+        .iter()
+        .copied()
+        .filter(|registered| {
+            name.strip_prefix(registered.as_bytes())
+                .is_some_and(|suffix| suffix.starts_with(b"-"))
+        })
+        .max_by_key(|registered| registered.len())
+        == Some(token)
+}
+
 fn activation_is_live(token: &str, cache_root: &Path, now: SystemTime) -> bool {
     if !recognized_edit_token(token) {
         return false;
@@ -932,7 +948,6 @@ fn activation_is_live(token: &str, cache_root: &Path, now: SystemTime) -> bool {
     let activation = cache_root.join("larch/deny-edit-write-active");
     let mut pending = vec![activation];
     let mut observed = 0_usize;
-    let prefix = format!("{token}-");
     while let Some(directory) = pending.pop() {
         let Ok(entries) = fs::read_dir(directory) else {
             return false;
@@ -953,10 +968,7 @@ fn activation_is_live(token: &str, cache_root: &Path, now: SystemTime) -> bool {
                 continue;
             }
             if !metadata.file_type().is_file()
-                || !entry
-                    .file_name()
-                    .as_encoded_bytes()
-                    .starts_with(prefix.as_bytes())
+                || !sentinel_belongs_to(entry.file_name().as_encoded_bytes(), token)
             {
                 continue;
             }
@@ -1670,18 +1682,18 @@ mod tests {
     use super::{
         ACTIVATION_TTL, AUDIT_LOG_RELATIVE, BACKGROUND_CWD_REASON, BACKGROUND_MALFORMED_REASON,
         BACKGROUND_PARSE_REASON, BACKGROUND_REGISTRY_REASON, BLOCK_ABSOLUTE_REASON,
-        BLOCK_PARSE_REASON, CLEANUP_LOG_PREFIX, DENY_EDIT_WRITE_REASON, HookContext, REMINDER_TEXT,
-        ReadEvent, SESSIONSTART_DIRTY, SESSIONSTART_GIT_MISSING, SESSIONSTART_INTERRUPTED,
-        SESSIONSTART_JQ_GIT_FALLBACK, SESSIONSTART_JQ_ONLY_FALLBACK, SESSIONSTART_SPARSE_DRIFT,
-        SESSIONSTART_STASH, SESSIONSTART_UNMERGED, STATE_DIR_NAME, StateDirectory, StateRow,
-        activation_is_live, active_edit_reason, append_audit_input, block_submodule_reason,
-        count_for, deny_envelope, deny_run_in_background_reason, elapsed_is_in_window,
-        health_advisories, hook_context, implement_session_dir_exists, increment_decimal,
-        launch_cleanup_sessionstart, marketplace_sparse_cone_drift, normalize_decimal,
-        parse_payload, parse_state_row, path_hash, pending_review_boundary, process_event_at,
-        reflog_contains_larch, repository_health_advisories, review_boundary_advisory,
-        sessionstart_envelope, sparse_checkout_dirs, stalled_run_advisory, state_basename,
-        stop_envelope, stop_reason, write_state_row,
+        BLOCK_PARSE_REASON, CLEANUP_LOG_PREFIX, DENY_EDIT_WRITE_REASON, DENY_EDIT_WRITE_TOKENS,
+        HookContext, REMINDER_TEXT, ReadEvent, SESSIONSTART_DIRTY, SESSIONSTART_GIT_MISSING,
+        SESSIONSTART_INTERRUPTED, SESSIONSTART_JQ_GIT_FALLBACK, SESSIONSTART_JQ_ONLY_FALLBACK,
+        SESSIONSTART_SPARSE_DRIFT, SESSIONSTART_STASH, SESSIONSTART_UNMERGED, STATE_DIR_NAME,
+        StateDirectory, StateRow, activation_is_live, active_edit_reason, append_audit_input,
+        block_submodule_reason, count_for, deny_envelope, deny_run_in_background_reason,
+        elapsed_is_in_window, health_advisories, hook_context, implement_session_dir_exists,
+        increment_decimal, launch_cleanup_sessionstart, marketplace_sparse_cone_drift,
+        normalize_decimal, parse_payload, parse_state_row, path_hash, pending_review_boundary,
+        process_event_at, reflog_contains_larch, repository_health_advisories,
+        review_boundary_advisory, sessionstart_envelope, sparse_checkout_dirs,
+        stalled_run_advisory, state_basename, stop_envelope, stop_reason, write_state_row,
     };
     use larch_adapters::GixRepository;
     use larch_test_support::{GitFixture, GitRepository};
@@ -1878,6 +1890,7 @@ mod tests {
 
         for token in [
             "audit-epic",
+            "audit-epic-run",
             "audit-implement-epic",
             "file-bug",
             "debate",
@@ -1897,6 +1910,49 @@ mod tests {
             &temporary.path().join("absent"),
             SystemTime::now(),
         ));
+    }
+
+    #[test]
+    fn a_sentinel_activates_only_its_own_registered_token() {
+        for token in DENY_EDIT_WRITE_TOKENS {
+            let temporary = TempDir::new().expect("temporary cache");
+            let activation = temporary.path().join("larch/deny-edit-write-active");
+            fs::create_dir_all(&activation).expect("activation directory");
+            fs::write(activation.join(format!("{token}-1")), "").expect("sentinel");
+            let live: Vec<&str> = DENY_EDIT_WRITE_TOKENS
+                .iter()
+                .copied()
+                .filter(|other| activation_is_live(other, temporary.path(), SystemTime::now()))
+                .collect();
+            assert_eq!(live, [*token]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fresh_audit_epic_run_sentinel_denies_a_write_outside_the_scratch_roots() {
+        let cache = TempDir::new_in(env!("CARGO_MANIFEST_DIR")).expect("non-tmp cache root");
+        let session = cache.path().join("larch/sessions/session-a");
+        let activation = cache.path().join("larch/deny-edit-write-active");
+        fs::create_dir_all(&session).expect("session directory");
+        fs::create_dir_all(&activation).expect("activation directory");
+        fs::write(activation.join("audit-epic-run-1"), "").expect("sentinel");
+        assert!(activation_is_live(
+            "audit-epic-run",
+            cache.path(),
+            SystemTime::now()
+        ));
+        assert_eq!(
+            active_edit_reason(
+                &file_payload(&cache.path().join("repo/file.md")),
+                cache.path()
+            ),
+            Some(DENY_EDIT_WRITE_REASON)
+        );
+        assert_eq!(
+            active_edit_reason(&file_payload(&session.join("list.md")), cache.path()),
+            None
+        );
     }
 
     #[cfg(unix)]

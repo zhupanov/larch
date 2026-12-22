@@ -18,6 +18,7 @@ const DIRECT_FILES: &[&str] = &[
     "LICENSE",
     "SECURITY.md",
     "docs/analysis-state.md",
+    "docs/audit-epic-run.md",
     "docs/ci-latency-evidence.md",
     "docs/configuration-and-permissions.md",
     "docs/dev-hook-audit.md",
@@ -584,6 +585,16 @@ mod tests {
         let paths = runtime_paths(&root).expect("runtime path selection");
 
         assert!(paths.contains("docs/implement-epic.md"));
+    }
+
+    #[test]
+    fn includes_audit_epic_run_guide_in_runtime_projection() {
+        let fixture = fixture();
+        let root = repository_root(fixture.path());
+
+        let paths = runtime_paths(&root).expect("runtime path selection");
+
+        assert!(paths.contains("docs/audit-epic-run.md"));
     }
 
     #[test]

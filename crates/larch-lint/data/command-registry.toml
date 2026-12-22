@@ -628,6 +628,15 @@ migration_issue = 8795
 clean_install_test = "clean-install-architectural-invariants-write-staged-assessment"
 
 [[commands]]
+domain = "audit-epic-run"
+verb = "start"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9213
+migration_issue = 9214
+clean_install_test = "clean-install-audit-epic-run-start"
+
+[[commands]]
 domain = "audit-implement-epic"
 verb = "check"
 machine_stdout = false
@@ -7092,6 +7101,11 @@ rust = ["alias generate", "alias resolve-target", "checks run-relevant", "verify
 path = "skills/audit-epic/SKILL.md"
 kind = "skill"
 rust = ["gh resolve-repo", "issue resolve-repo", "run-log lifecycle-start", "session setup"]
+
+[[callers]]
+path = "skills/audit-epic-run/SKILL.md"
+kind = "skill"
+rust = ["audit-epic-run start", "run-log lifecycle-start", "session setup"]
 
 [[callers]]
 path = "skills/audit-implement-epic/SKILL.md"
