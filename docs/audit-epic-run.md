@@ -435,7 +435,7 @@ Three tables show where the steps' time went, from the step owners' logs. The ru
 A row for each step: the state table's steps in its order, then any other by name.
 
 - ***After*** and a phase: `<lines>, <the time after them>`, `<lines>, -` when none of them has a time, and `-` with no line of the phase. Version 58's `own <n>` line counts as `start`. A phase that isn't one of protocol 2's 17 is in *Each line* alone.
-- ***Agreed to merged***: from the step's last agreement to its last `merged` line after it. An agreement is an `agreed` line, a note that starts `agreed `, or an `end` that starts `agreed`.
+- ***Agreed to merged***: from the step's last agreement to its last `merged` line after it. An agreement is an `agreed` line, a note that starts with `agreed` and a space, or an `end` that starts `agreed`.
 - ***all***, with more than one step: the sums over the steps, and in *Agreed to merged* `<steps with one>, <sum>`. The steps overlap, so the sums can exceed *Elapsed*.
 
 #### Pipeline waits
