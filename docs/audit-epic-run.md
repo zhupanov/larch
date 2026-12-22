@@ -97,7 +97,7 @@ destination <ref|none>
 
 ### What it reads
 
-It reads only the destination in `run.tsv`: a GitHub repository's issues, or a GitLab group's own epics, open and closed, newest first. Pull requests are skipped. An item is read only when its title starts with `/audit-epic-run: `. The title selects what to read and proves nothing.
+It reads only the destination in `run.tsv`: a GitHub repository's issues, or a GitLab group's own epics, open and closed, newest first. Pull requests are skipped. An item is read only when its title starts with `/audit-epic-run:` and a space. The title selects what to read and proves nothing.
 
 Reading stops when `--count` items (default 5) each gave a counted section, or after `LARCH_AUDIT_EPIC_RUN_DECISION_PAGES` pages. An item with no counted section takes no place in the count.
 
