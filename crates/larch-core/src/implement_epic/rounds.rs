@@ -629,6 +629,44 @@ fn choose_vote(
     }
 }
 
+/// Whether the latest comment of the round file `name` counts: a thread, and
+/// a round's decisions (#9189), grow.
+fn latest_counts(name: &str) -> bool {
+    name.starts_with("discuss-") || name.starts_with("decided-")
+}
+
+/// Whether `account` already posted a comment of `step` with the file name
+/// and text of `sent`, a post's body as the forge keeps it.
+///
+/// A body whose redaction dropped its closing fence reads as no round file:
+/// a comment whose whole body it is stands for it. Where a file's latest comment counts, only that one is looked at, so a
+/// file that went back to an earlier text is posted again.
+#[must_use]
+pub fn posted_already(step: &str, sent: &str, comments: &[IdComment], account: &str) -> bool {
+    let own = comments
+        .iter()
+        .enumerate()
+        .filter(|(_, comment)| comment.author == account);
+    let Some((file, text)) = parse_comment(step, sent) else {
+        return own
+            .map(|(_, comment)| comment)
+            .any(|comment| comment.body == sent);
+    };
+    let mut posts: Vec<((u64, usize), String)> = own
+        .filter_map(|(index, comment)| {
+            let (name, posted) = parse_comment(step, &comment.body)?;
+            (name == file).then(|| (order_key(index, &comment.id), posted))
+        })
+        .collect();
+    posts.sort();
+    let from = if latest_counts(&file) {
+        posts.len().saturating_sub(1)
+    } else {
+        0
+    };
+    posts[from..].iter().any(|(_, posted)| *posted == text)
+}
+
 /// Choose, for each round-file name of `step`, the comment that counts.
 ///
 /// Section "Round files on a PR", rule 5. `comments` are in posting order;
@@ -679,8 +717,7 @@ pub fn select_by(step: &str, comments: &[IdComment], accounts: &[&str]) -> Selec
             choose_vote(&mut selection, name, &own, &of_name, (round, thread));
             continue;
         }
-        // A thread, and a round's decisions (#9189), grow: the latest counts.
-        if name.starts_with("discuss-") || name.starts_with("decided-") {
+        if latest_counts(name) {
             if let Some((last, earlier)) = of_name.split_last() {
                 for entry in earlier {
                     skip(&mut selection, entry.1, "a later post of the file counts");
@@ -722,6 +759,7 @@ pub fn select_by(step: &str, comments: &[IdComment], accounts: &[&str]) -> Selec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::redact_issue_text_outbound;
 
     #[test]
     fn rounds_number_from_both_kinds_of_file() {
@@ -929,6 +967,49 @@ mod tests {
             )
         );
         assert!(select("7b", &comments, "other").files.is_empty());
+    }
+
+    /// #9465: which earlier comments stand for a post.
+    #[test]
+    fn a_post_is_there_already_only_by_its_account_with_its_text() {
+        let sent = |file: &str, content: &str| {
+            compose_protocol_two_comment("7b", file, "x", content).expect("body")
+        };
+        let there =
+            |body: &str, comments: &[IdComment]| posted_already("7b", body, comments, "bot");
+        // A file with no last newline is the text its comment holds.
+        let answers = sent("answers-1.md", "a");
+        let posted = own(4, "answers-1.md", "a");
+        assert!(there(&answers, std::slice::from_ref(&posted)));
+        assert!(!there(&answers, &[own(4, "answers-1.md", "b")]));
+        assert!(!there(&answers, &[own(4, "answers-2.md", "a")]));
+        assert!(!there(
+            &answers,
+            &[IdComment {
+                author: "mallory".to_owned(),
+                ..posted.clone()
+            }]
+        ));
+        assert!(there(&answers, &[posted, own(5, "answers-1.md", "b")]));
+        // A thread's latest comment counts, so an earlier one is no post.
+        let thread = sent("discuss-1-1.md", "a");
+        let (first, last) = (own(4, "discuss-1-1.md", "a"), own(5, "discuss-1-1.md", "b"));
+        assert!(there(&thread, std::slice::from_ref(&first)));
+        assert!(!there(&thread, &[last, first]));
+        // An unterminated key block drops the closing fence from what GitHub
+        // keeps: the same whole body is the post.
+        let key = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+        let whole = sent("answers-1.md", &format!("a\n{key}\nsecret\n"));
+        let cut = redact_issue_text_outbound(&whole).expect("redacted");
+        assert_eq!(parse_comment("7b", &cut), None, "{cut}");
+        let kept = |author: &str, body: &str| IdComment {
+            author: author.to_owned(),
+            body: body.to_owned(),
+            ..own(4, "answers-1.md", "a")
+        };
+        assert!(there(&cut, &[kept("bot", &cut)]));
+        assert!(!there(&cut, &[kept("mallory", &cut)]));
+        assert!(!there(&cut, &[kept("bot", &answers)]));
     }
 
     #[test]

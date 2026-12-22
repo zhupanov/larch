@@ -427,8 +427,12 @@ later base drift is never silently carried past Step 0 or past a ship gate.
 for issue title, body, label, comment, and close writes. Tracking comment
 creation, replacement, and deletion pass through this owner, which verifies the
 returned comment identity and body, then verifies create and replacement with a
-same-surface comment-list read-back; deletion is verified by absence from that
-list. Issue creation accepts a canonical create response only after a same-issue
+same-surface comment-list read-back. A list read that fails in transport or
+passes its deadline, or a list that lacks the comment, is asked again up to
+three times and never writes again; any other failed read, a permission failure
+or a rate limit among them, and a listed comment that differs are refused at
+once. Deletion is verified by absence from
+that list. Issue creation accepts a canonical create response only after a same-issue
 GET proves its title, body, labels, identity, and open state; a failed proof
 names the orphan for best-effort closure.
 Tracking lease activation also applies the lease body and `[IMPLEMENTING]`
