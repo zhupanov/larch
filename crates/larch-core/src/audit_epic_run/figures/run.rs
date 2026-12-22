@@ -14,12 +14,12 @@ use crate::{
     implement_epic::{
         audit::named_rows,
         cost::{LOOP_AGENT, driver::ROLE as LOOP_ROLE, parse_recorded_late_line},
+        read_optional,
         table::one_line,
     },
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, io,
     path::Path,
 };
 
@@ -60,14 +60,6 @@ pub struct Run {
     has_state: bool,
 }
 
-fn read_file(path: &Path) -> Result<Option<String>, String> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("{}: {error}", path.display())),
-    }
-}
-
 impl Run {
     /// Read the run directory `dir`.
     ///
@@ -86,7 +78,7 @@ impl Run {
         let facts = read_run(dir)?;
         let mut tables = BTreeMap::new();
         for (name, header) in table_headers() {
-            let Some(text) = read_file(&dir.join(&name))? else {
+            let Some(text) = read_optional(&dir.join(&name))? else {
                 continue;
             };
             let lines: Vec<&str> = text.lines().collect();
@@ -114,7 +106,7 @@ impl Run {
         let mut writers = BTreeMap::new();
         for key in &epic_sessions {
             let costs = dir.join(SESSIONS_DIR).join(key).join("costs.md");
-            if let Some(text) = read_file(&costs)? {
+            if let Some(text) = read_optional(&costs)? {
                 let late = text
                     .lines()
                     .any(|line| parse_recorded_late_line(line).is_some());
