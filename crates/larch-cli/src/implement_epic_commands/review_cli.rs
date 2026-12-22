@@ -27,7 +27,7 @@ use super::{
     file_names, locks, looping, named_step, read_file, real_dir,
     reviewers::read_pins,
     round_files::{
-        RoundLock, adopt_text, counting, post_and_adopt, post_text, post_text_and_adopt, post_total,
+        RoundLock, adopt_text, counting, post_and_adopt, post_once, post_text, post_text_and_adopt,
     },
     write_atomic,
 };
@@ -1410,7 +1410,7 @@ async fn post_codex_total(
     pr: &str,
     file: &str,
 ) -> String {
-    match post_total(forge, step, dir, (pr, file), None).await {
+    match post_once(forge, step, dir, (pr, file), None).await {
         Ok(true) => format!("posted {file} there already"),
         Ok(false) => format!("posted {file}"),
         Err(why) => format!("unposted {file} {why}"),

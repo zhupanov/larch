@@ -389,22 +389,16 @@ mod audit_tests {
             tripped("tripwire 20.00 tripped started 22.70"),
             (
                 Ending::Tripwire,
-                "the tripwire tripped: started average 22.70 USD per step".to_owned()
+                "the started average was 22.70 USD per step".to_owned()
             )
         );
         assert_eq!(
             tripped("tripwire 20.00 tripped s2 21.00"),
-            (
-                Ending::Tripwire,
-                "the tripwire tripped: step s2 cost 21.00 USD".to_owned()
-            )
+            (Ending::Tripwire, "step s2 cost 21.00 USD".to_owned())
         );
         assert_eq!(
             tripped("tripwire 20.00 tripped @q6 21.00"),
-            (
-                Ending::Tripwire,
-                "the tripwire tripped: work @q6 cost 21.00 USD".to_owned()
-            )
+            (Ending::Tripwire, "work @q6 cost 21.00 USD".to_owned())
         );
     }
 

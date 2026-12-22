@@ -13,3 +13,38 @@ Covers every session of the epic: `20260105T090000Z-1a2b`.
 *Over 200k*: requests sent with more than 200,000 tokens of context, and their share. *Written again*: requests that wrote their context to the cache again after it lapsed. The averages are the tripwire's, dollars a step, as the session recorded them; *Targets counted*, the skill-step targets the tripwire set the skill steps' dollars against; *Average a target*, those dollars over them; both - with no skill step's spend and in a record from before the columns.
 
 *Recorded late*: written by record-session after the session ended without its last checkpoint, from its transcripts: its tripwire figures are those of its last checkpoint, - for a session no checkpoint recorded.
+
+## Across sessions
+
+### How each session ended
+
+| Session | Ended | Why | Evidence |
+|---|---|---|---|
+| `20260105T090000Z-1a2b` | broken | a block is missing or unreadable (see its faults) | `costs:20260105T090000Z-1a2b` |
+
+### Recurring anomalies
+
+None: no anomaly shows in two or more sessions.
+
+### Work redone after a drain or a broken session
+
+None: no step got a new owner right after a drained or broken session it was under way in.
+
+### Steps seen in 3 or more sessions
+
+None: no step shows in 3 or more sessions.
+
+### Tripwire
+
+| Session | Tripwire | Evidence |
+|---|---|---|
+| `20260105T090000Z-1a2b` | not recorded | `costs:20260105T090000Z-1a2b` |
+
+### Cost by step kind
+
+| Kind | `20260105T090000Z-1a2b` | Total | Evidence |
+|---|---|---|---|
+| run | 1.25 | 1.25 | `costs:20260105T090000Z-1a2b` |
+| unknown step | 4.30 | 4.30 | `costs:20260105T090000Z-1a2b` |
+
+Step kinds come from the final state table; `run` is the loop driver and session agents.

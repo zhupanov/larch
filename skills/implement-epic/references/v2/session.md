@@ -107,7 +107,7 @@ Run `record --run $RUN --step <step>`, then `checkpoint --run $RUN`.
 - Exit 1 is a refusal. `blocked no review of <head>: <why>`: a successor `--why other`, with the line in its context; while ending early, start none and give the step up (*Ending early*).
 - `replay <step>: ...` alone: nothing to act on but a `remainder add` line after it.
 - `landing blocked left-lifted …`: the owner's landing left an approval lifted. Wind the session down `blocked` (*Ending early*), the line in its why, whatever `next` line follows it: land nothing more.
-- Right after a `record` or `land-record` leaves a step `merged` or `done` (a `merged` or `already-done` hand-back, a `merged` or `already-merged` landing), run `clean --run $RUN --step <step>`: it deletes the step's clones and their build output in every session's run directory, and prints `removed <path> <bytes>` for each and `freed <step> <bytes>`. A `busy` clone stays until a later `checkpoint` deletes it.
+- Right after a `record` or `land-record` leaves a step `merged` or `done` (a `merged` or `already-done` hand-back, a `merged` or `already-merged` landing), run `clean --run $RUN --step <step>`: it deletes the step's clones and their build output in every session's run directory, and prints `removed <path> <bytes>` for each and `freed <step> <bytes>`. A `busy` clone stays until a later `checkpoint` deletes it. While a step is open, `checkpoint` deletes only the `target` of its ended agents' clones; its `removed`, `freed`, `busy` and `kept` lines need nothing from you.
 
 By `next <verdict>`:
 

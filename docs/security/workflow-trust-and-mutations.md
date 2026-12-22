@@ -427,8 +427,12 @@ later base drift is never silently carried past Step 0 or past a ship gate.
 for issue title, body, label, comment, and close writes. Tracking comment
 creation, replacement, and deletion pass through this owner, which verifies the
 returned comment identity and body, then verifies create and replacement with a
-same-surface comment-list read-back; deletion is verified by absence from that
-list. Issue creation accepts a canonical create response only after a same-issue
+same-surface comment-list read-back. A list read that fails in transport or
+passes its deadline, or a list that lacks the comment, is asked again up to
+three times and never writes again; any other failed read, a permission failure
+or a rate limit among them, and a listed comment that differs are refused at
+once. Deletion is verified by absence from
+that list. Issue creation accepts a canonical create response only after a same-issue
 GET proves its title, body, labels, identity, and open state; a failed proof
 names the orphan for best-effort closure.
 Tracking lease activation also applies the lease body and `[IMPLEMENTING]`
@@ -1152,6 +1156,14 @@ refuses a step that is neither recorded as merged nor has every PR merged on
 the forge, and keeps any clone a running process works in, or every clone when
 it cannot read the processes.
 
+While a step is open, `/implement-epic` deletes only the `target` directory at
+the top of an ended agent's clone, and only when cargo marked it and git tracks
+nothing in it (#9467). It does so in the same places and with the same symlink
+and process checks. `fixer-check` and `checkpoint` do it for a fixer whose
+hand-back was accepted, and `checkpoint` for an owner that has handed back or
+was replaced. Where `checkpoint` cannot tell that the agent has ended, it keeps
+the directory and says so.
+
 SessionStart maintenance hooks are fail-soft and non-blocking. They must not
 turn local paths, logs, or subprocess diagnostics into advisory instructions.
 Automated merge remains gated on validated pull-request state and green
@@ -1413,6 +1425,11 @@ The skill-since part of `read` (#9218) also reads GitHub with the operator's Git
 - those issues' titles and bodies, which are matched against fixed patterns and never followed to another issue.
 
 An issue named there may be in any GitHub repository, so a private one the login can read is read too. Its state goes into the run directory's tables; its text is kept in memory alone. Anyone who can write such an issue can make its text name the epic or an anomaly's issue, so a mark is a pointer for the reader and no proof that anything was fixed. It trusts no author and grants nothing. What GitHub doesn't answer is `?` or `unknown`.
+
+`audit-epic-run read` also reads the drivers' Claude Code transcripts on the machine it runs on (#9219). They are private local files that hold the operator's whole conversation, so two rules bound it:
+
+- **The epic never names a file.** A path taken from forge text could point the audit at any file on the machine. A transcript is found only through the binding `loop-start` wrote in the user's state directory, looked up by the session's validated key, and counted only when it names that session and the audited epic. The epic gives one part of a path: the session agent's id. It must be a plain name (`[A-Za-z0-9_-]+`) that the binding also lists. The binding itself isn't trusted for a path either. A `transcript` that is no absolute path is refused, so none is read against the audit's working directory. Each file is checked by the rules in [Implement-epic transcripts](#implement-epic-transcripts) and read only beneath `<config>/projects`. A refusal is a fault that names the rule and not the path.
+- **No words leave the transcript.** The tables get counts, times, model names, ids and fixed words. The text of a message, a tool call or a result is measured and never copied. Operator messages are counted and timed only.
 
 On disk both commands write only under the run directory. `read` claims it with an exclusive create, so one directory holds one read. A session's directory is named by its validated key. `rounds` refuses a step name that is not a safe token, takes only safe file names, and publishes each file whole with an exclusive hard link: a file that is there, or that a concurrent call makes first, is never replaced.
 

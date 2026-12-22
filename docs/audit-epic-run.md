@@ -85,7 +85,7 @@ Every later command takes `--run <dir>` and reads the epic, the forge, and the a
 larch audit-epic-run read --run <dir>
 ```
 
-`read` reads the epic's body and every comment on it, and writes what `/implement-epic` recorded there as tab-separated tables in the run directory. It then asks the forge [what became of it](#what-the-forge-knows), and larch's own repository [how the skill changed since](#the-skill-since-each-session). It writes nothing to a forge. It reads version 58's records (protocol 1) and protocol 2's, each session by the form of its own comments, so an epic that migrated between them reads whole.
+`read` reads the epic's body and every comment on it, and writes what `/implement-epic` recorded there as tab-separated tables in the run directory. It then asks the forge [what became of it](#what-the-forge-knows), and larch's own repository [how the skill changed since](#the-skill-since-each-session). On the machine that ran the sessions it also reads [their drivers' transcripts](#the-drivers-transcripts). It writes nothing to a forge. It reads version 58's records (protocol 1) and protocol 2's, each session by the form of its own comments, so an epic that migrated between them reads whole.
 
 One run directory holds one read. A second `read` is refused, and so is a forge failure, before anything is written: `read` can then run again. `read` and `rounds` are also refused, before they read anything, in a checkout whose forge or GitLab host is not the one in `run.tsv`, since another host may hold an epic of the same reference.
 
@@ -103,6 +103,8 @@ steps <n|none|?>
 timeline <n|none>
 anomalies <n|none>
 skill-steps <n|none>
+bindings <n> of <sessions>
+transcripts <n read> of <n drivers bound>
 merges <n|none>
 followups <n|none>
 bugs <n|none>
@@ -112,7 +114,7 @@ evidence <path>
 verdict <audit|nothing-to-audit|nothing-readable>
 ```
 
-`none` means the epic holds no such record, and `steps ?` that its `state` block can't be read. `timeline` counts distinct steps, and `skill-steps` the hand-back rows. `merges` counts repositories, `followups` and `bugs` rows, and `asked` the forge reads of [what the forge knows](#what-the-forge-knows). `skills` counts the rows of `skill-commits.tsv`: `none` means there is no session to start from, and `?` that upstream can't answer. The verdict is `audit` when at least one session is readable (any one record of it can be read, or a whole block with no fault), `nothing-to-audit` when the epic has no marked session comment at all, and `nothing-readable` when every one was ignored or faulty.
+`none` means the epic holds no such record, and `steps ?` that its `state` block can't be read. `timeline` counts distinct steps, and `skill-steps` the hand-back rows. `bindings` counts the sessions with a binding on this machine, and `transcripts` the drivers those bindings name. `merges` counts repositories, `followups` and `bugs` rows, and `asked` the forge reads of [what the forge knows](#what-the-forge-knows). `skills` counts the rows of `skill-commits.tsv`: `none` means there is no session to start from, and `?` that upstream can't answer. The verdict is `audit` when at least one session is readable (any one record of it can be read, or a whole block with no fault), `nothing-to-audit` when the epic has no marked session comment at all, and `nothing-readable` when every one was ignored or faulty.
 
 ### What is trusted
 
@@ -163,6 +165,12 @@ In every table `-` means "not recorded", never "none" or zero. `?` means a value
 | `skill-commits.tsv` | `commit time title closes refers mark why` |
 | `skill-issues.tsv` | `issue state` |
 | `skill-marks.tsv` | `commit mark key session anomaly` |
+| `contexts.tsv` | `session driver span from to end operator agents handbacks text calls results harness` |
+| `compactions.tsv` | `session driver time trigger before after` |
+| `drivers.tsv` | `session driver transcript opening drained context from` |
+| `messages.tsv` | `session time what number` |
+| `loop-turns.tsv` | `session turn time prompt purpose messages` |
+| `loop-requests.tsv` | `session turn time model input output read write5m write1h` |
 
 - **Sessions** are in start order. `started` to `note` come from the session's own row of protocol 2's session table. `requests`, `over200k`, `rewrites`, `driver` and `total` add the loop driver's row, when that row has figures.
 - **A version-58 session** has no session row. `started` is its key's time, `ended` its agents' latest `last`, and `requests`, `driver`, `agents` and `total` are summed from its agent rows. Every other column is `-`.
@@ -229,6 +237,46 @@ The reads are made one after another: one for each later commit, and two or thre
 
 `skill-marks.tsv` has the same evidence, one row for each key and anomaly, with `- -` where the epic is named, so that a figure over some of the sessions needn't parse `why`. Its `mark` is the mark that piece alone gives: `explicit fix` for the first two keys, `worth a look` for the others. A commit that fixes one session's anomaly and names another's therefore has rows of both marks, and `explicit fix` in `skill-commits.tsv`.
 
+### The drivers' transcripts
+
+The last six tables come from the Claude Code transcripts of a session's two drivers: `loop`, the loop driver in the operator's own conversation, and `session`, the session agent. The costs comment says what each driver spent. The transcripts say why.
+
+**Finding them.** A transcript is found only through the [binding](implement-epic.md#transcripts) `loop-start` wrote for the session in larch's state directory on this machine, never through anything the epic says. A binding counts only when its file is named for the session and it names that session and the audited epic. The loop driver's transcript is the binding's `transcript`, which must be an absolute path to a file named `<transcript_id>.jsonl`. The session agent's is `subagents/agent-<id>.jsonl` beside it, where `<id>` is the session agent's in `agents.tsv` and the binding lists it. Each must be a regular file, not a symbolic link, beneath `<config>/projects` once `..` and links in its directories are resolved. `<config>` is `CLAUDE_CONFIG_DIR`, or `$HOME/.claude` when that is unset or empty.
+
+- **No binding**: a session run on another machine, a version-58 session, or a cleaned state directory. Its rows are `-`, except what `drivers.tsv` takes from the costs comment. That is no fault.
+- **No file**: a missing root or file and an empty transcript read as no transcript, with no fault.
+- **A malformed or unreadable binding**: read as no binding, with a `transcript` fault.
+- **A refused or unreadable file**: its rows are `-` too, and a `transcript` fault names the rule it broke, without the path. When the loop driver's transcript is refused, the session agent's isn't read either.
+
+**What is private.** The operator's words are theirs. The tables hold counts, times, models, ids and fixed words. No text of any message, call or result is copied into the run directory.
+
+**What counts.** A line that is no JSON object is skipped, and a `uuid` counts once. A request counts once, by the reader `/implement-epic` prices with, and a line of it written again later counts for nothing. The session agent's transcript counts whole. The loop driver's holds the operator's whole conversation, so only the interval its costs row priced counts: from the request `first_id` to the request `last_id`. For contexts and compactions, the interval begins at the operator's prompt before `first_id`, or, with no such prompt, right after the request before it. The interval is empty when an id is missing or not found, when the last comes before the first, or when their times lie outside the row's `first` and `last`. The loop driver's `contexts.tsv`, `compactions.tsv`, `loop-turns.tsv` and `loop-requests.tsv` rows and its `opening` are then `-`.
+
+- **`contexts.tsv`** splits each transcript into spans at its first line at or after the session's first checkpoint, and at each compaction. `end` is `first checkpoint`, `compaction` or `end`. The columns from `operator` on are the characters the span added, by source. They are not tokens, which can't be told apart by source:
+
+  | Column | What it counts |
+  |---|---|
+  | `operator` | the operator's messages |
+  | `agents` | messages from other agents, and the session agent's own starting prompt |
+  | `handbacks` | agents' hand-backs, and the answer of an agent call that ran in the foreground |
+  | `text` | the driver's own text |
+  | `calls` | its tool calls' input, as JSON |
+  | `results` | every other tool result, an agent's launch acknowledgement included |
+  | `harness` | reminders, notices, compaction summaries and other attachments |
+
+  Thinking, system-prompt snapshots and deferred-tool records count for nothing.
+- **`compactions.tsv`** has one row for each compaction: what triggered it, and the tokens before and after it.
+- **`drivers.tsv`**: `transcript` is `yes` or `no`. `opening` is the first request's context, or the costs row's without a transcript. `drained` and `context` say when the session agent drained and at how many tokens, and `from` where that was found, the first of:
+  1. `recorded`: the costs comment's drain.
+  2. `transcript`: the first `checkpoint` result that says `driver <tokens> over` for the audited epic. When every one says `ok` and none is missing, `drained` is `none` and `from` is `-`.
+  3. `checkpoint`: the first row of `checkpoints.tsv` at or over `LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT` (default 200000). It says only that the context had reached the limit by then. A value that is no whole number above 0 is refused.
+- **`messages.tsv`** reads the loop driver's transcript whole. Each `operator` row is one operator message, by its time alone. Each `session` row is one session agent started for the audited epic, with its number.
+- **`loop-turns.tsv`** covers the whole transcript. A turn is the requests from the input that began it to the next such input.
+  - `prompt` is the first that applies of `operator`, `answer` (to the loop driver's question), `checkpoint` (a session agent's hand-back, or its result when it ran in the foreground), `relay` (another agent's message), `notice` (a background task's notice alone) and `other` (no input before it).
+  - `purpose` is what the driver did for the run in the turn: `start`, `end`, `answer`, `grant` and `hold` for the `loop-*` commands it ran, `ask` for a question to the operator, and `relay` for a message to an agent. In a turn with priced requests, only their calls count.
+  - `messages` lists the operator's messages and answers in the prompt, as `<prompt>@<UTC>`.
+- **`loop-requests.tsv`** has each request of the interval once, with its turn and its usage.
+
 ## `rounds`
 
 ```text
@@ -265,6 +313,7 @@ Every refusal prints one line on stderr, exits 1, and writes nothing:
 - a key in `sessions.tsv` is not in a session key's form;
 - a `--session` key is empty or none of the epic's sessions;
 - a directory is in the place of `figures.md` or `figures.tsv`;
+- `LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT`, read for [how a session ended](#how-each-session-ended), is not a whole number above 0;
 - the command line has an unknown option, or an option without its value.
 
 The first three also hold for the directory of `--beside`. Both files are staged before either is replaced, so a write that fails leaves the earlier pair.
@@ -287,11 +336,11 @@ Each table's last column, *Evidence*, holds the ids of `evidence.tsv` that the r
 | Column | What it holds |
 |---|---|
 | `table` | the heading the table stands under, without its `#` marks |
-| `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives |
+| `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies), and a step's later owner in one session has [a number](#work-redone-after-a-drain-or-a-broken-session) |
 | `column` | the column's name |
 | `value` | the cell's text, without backticks around it or escapes in it |
 | `sessions` | the keys of the sessions the cell rests on, comma-separated, or `-` |
-| `evidence` | the row's evidence ids, comma-separated, or `-` |
+| `evidence` | the row's evidence ids, comma-separated, or `-`; in a session's own column, that session's alone |
 
 A cell rests on the sessions of its row's evidence. In a table with a column for each session, it rests on its column's session alone. A figure that one session supports so never reads as a trend.
 
@@ -313,6 +362,49 @@ One row for each session, and with more than one an `all` row: the earliest star
 - ***Recorded***: `in a run` when a checkpoint wrote the costs comment, `recorded late` when `record-session` did, `protocol 1` for a version-58 record, and `-` with no costs comment.
 - ***Over 200k*** is `-` for a version-58 session, which recorded no such count. The `all` row sets the recorded counts against every session's requests, so with a version-58 session among them the share is a lower bound.
 - **Dollars** are shown to the cent.
+
+### *Across sessions*
+
+Six tables read the run as a sequence of sessions, protocol 1's and protocol 2's alike. With `--session` each is computed from the named sessions alone, but how a session ended never changes with what was named: *the last session* is the last of the epic's. A session's timeline here is every step line it wrote, whichever steps its agents were charged to.
+
+#### How each session ended
+
+One row for each session, with *Ended* and *Why*. The first rule that matches wins:
+
+| Ended | When |
+|---|---|
+| `broken` | one of its comments is missing or unreadable, by its `unreadable` [faults](#faults) |
+| `done` | it is the last session, and the epic is closed |
+| `tripwire` | the last tripwire line of its costs comment is a tripped one |
+| `drained` | the session agent went over its context limit |
+| `limit` | it is the last session of an open epic, a `--limit <n>` run has started `<n>` different steps by the state block's `Limit:` line, and no step is `doing`, `review` or `agreed` |
+| `blocked` | anything else: it stopped on questions, was denied, or is still running |
+
+Protocol 2 records a drain in its drains table. For protocol 1 it is the `context <tokens> over` line or, in a record with no `context` line, a last driver line of at least `LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT` tokens (200,000 by default).
+
+`limit` can be told for the last session alone, since the state block holds only the run's latest line. An earlier session that ended so is `blocked`.
+
+#### Recurring anomalies
+
+Anomalies are the same when their normalized texts are: lower case, each run of digits as one `#`, and single spaces. So the same failure logged with another step or PR number counts as the same.
+
+An anomaly seen in two or more sessions is a row with its first text, the number of sessions, and the first of them. Those of one session alone stand in a second table, *Seen in a single session (not a trend)*, with how many times each was logged.
+
+#### Work redone after a drain or a broken session
+
+A row for each owner started in the session right after a `drained` or `broken` one, for a step that has a line in the first session and neither merged nor ended there. An owner start is protocol 1's `own <n>` line, or protocol 2's note `own <n>: <reason>`. A step can get several owners in one session. In `figures.tsv` the first start's `row` is `<step> / <session>`, and each later one's `<step> / <session> (<k>)`, `<k>` from 2. A line under the table says when the first session's timeline is missing or unreadable, so nothing can be told.
+
+#### Steps seen in 3 or more sessions
+
+Each step with a line in at least 3 sessions' timelines, with its state in the epic's state table; `-` when that table lacks the step.
+
+#### Tripwire
+
+`ok`, `tripped:` with the average (or the step's or work's own cost) that passed the limit, or `not recorded`, from the last tripwire line of each session's costs comment.
+
+#### Cost by step kind
+
+The dollars of the cost rows, a column for each session and a *Total*. `run` is the loop driver, the session agents and any row with no item. Any other row has the kind that the final state table gives its step, or `unknown step`. A session with no readable cost row shows `-`. A row's evidence names the sessions that recorded dollars for its kind.
 
 ## `decisions`
 
@@ -395,6 +487,8 @@ GitLab keeps only the last editor of a comment, so an edited GitLab comment neve
 It says `None.` when nothing counts. `## Not counted` is there only when a section didn't count: the operator should be asked for that decision again. A `changes:` line adds `(changed by <audit id>, item <m>)` to the item it names, or, when no counted item has that id and number, `(names no counted decision)` to itself.
 
 ## Settings
+
+`read` also takes `/implement-epic`'s `LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT`, for a [drain](#the-drivers-transcripts) nothing recorded.
 
 A setting is an environment variable named `LARCH_AUDIT_EPIC_RUN_<NAME>`. Unset or blank keeps the default. A malformed value is refused with the variable's name.
 

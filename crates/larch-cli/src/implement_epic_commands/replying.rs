@@ -11,7 +11,7 @@
 
 use super::{
     Outcome, RecordArgs, Run, StepOnlyArgs, StopJobsArgs, Verb, bindings, file_names, read_file,
-    steps, write_atomic,
+    read_optional_file, steps, write_atomic,
 };
 use crate::bgjob_commands::{JobStop, stop_jobs_under};
 use larch_core::implement_epic::{
@@ -93,14 +93,15 @@ fn form_line(
     format!("form {step} {}", handback.owner.verdict.as_str())
 }
 
-/// When a file was last written, if it exists.
-fn modified(file: &Path) -> Option<SystemTime> {
-    fs::metadata(file).and_then(|meta| meta.modified()).ok()
+/// When a file was last written, if it exists. A symlink is no such file.
+pub(super) fn modified(file: &Path) -> Option<SystemTime> {
+    let meta = fs::symlink_metadata(file).ok()?;
+    meta.is_file().then(|| meta.modified().ok()).flatten()
 }
 
 /// The newest owner brief in the step directory (`brief-own.md` is owner 1,
 /// `brief-own-<n>.md` owner `n`): its owner's description and its time.
-fn newest_owner(dir: &Path, step: &str) -> Result<(String, SystemTime), String> {
+pub(super) fn newest_owner(dir: &Path, step: &str) -> Result<(String, SystemTime), String> {
     let (number, name) = file_names(dir)
         .into_iter()
         .filter_map(|name| {
@@ -123,14 +124,29 @@ fn newest_owner(dir: &Path, step: &str) -> Result<(String, SystemTime), String> 
     Ok((description(step, Role::Owner, number), time))
 }
 
+/// Whether the step's newest owner has written its hand-back, its last act.
+pub(super) fn handed_back(dir: &Path, step: &str) -> bool {
+    newest_owner(dir, step).is_ok_and(|(_, brief)| {
+        modified(&dir.join("handback.md")).is_some_and(|written| written > brief)
+    })
+}
+
+/// The rounds whose fixer the step's log says may still run.
+///
+/// # Errors
+/// Names a log that is there but cannot be read.
+pub(super) fn open_fixers(dir: &Path, step: &str) -> Result<Vec<u32>, String> {
+    let log = read_optional_file(&dir.join("log.md"))?;
+    Ok(reply::running_fixers(&log, step, |number| {
+        dir.join(format!("fixer-{number}.md")).exists()
+    }))
+}
+
 /// A reply out of form: the fixers that may still run, or else the owner's
 /// jobs stopped, the deadline off, the anomaly, and a successor now.
 fn no_handback(run: &Run, step: &str, dir: &Path, owner: &str, why: &str) -> Verb {
     let mut lines = vec![format!("no-handback {step}: {why}")];
-    let log = fs::read_to_string(dir.join("log.md")).unwrap_or_default();
-    let fixers = reply::running_fixers(&log, step, |number| {
-        dir.join(format!("fixer-{number}.md")).exists()
-    });
+    let fixers = open_fixers(dir, step)?;
     if !fixers.is_empty() {
         lines.extend(
             fixers

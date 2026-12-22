@@ -9,6 +9,8 @@ steps 2
 timeline 2
 anomalies 3
 skill-steps 1
+bindings 0 of 2
+transcripts 0 of 0
 merges none
 followups 0
 bugs 1
@@ -56,10 +58,28 @@ session	time	requests	context	dollars	finished
 20260102T030405Z-9f3a	2026-01-02T03:50:00Z	9	210000	1.4000	1
 20260103T030405Z-00ab	2026-01-02T03:20:00Z	5	90000	0.7000	0
 20260103T030405Z-00ab	2026-01-02T03:50:00Z	9	210000	1.4000	1
+== compactions.tsv
+session	driver	time	trigger	before	after
+20260102T030405Z-9f3a	loop	-	-	-	-
+20260102T030405Z-9f3a	session	-	-	-	-
+20260103T030405Z-00ab	loop	-	-	-	-
+20260103T030405Z-00ab	session	-	-	-	-
+== contexts.tsv
+session	driver	span	from	to	end	operator	agents	handbacks	text	calls	results	harness
+20260102T030405Z-9f3a	loop	-	-	-	-	-	-	-	-	-	-	-
+20260102T030405Z-9f3a	session	-	-	-	-	-	-	-	-	-	-	-
+20260103T030405Z-00ab	loop	-	-	-	-	-	-	-	-	-	-	-
+20260103T030405Z-00ab	session	-	-	-	-	-	-	-	-	-	-	-
 == drains.tsv
 session	time	context
 20260102T030405Z-9f3a	2026-01-02T03:55:00Z	210000
 20260103T030405Z-00ab	2026-01-02T03:55:00Z	210000
+== drivers.tsv
+session	driver	transcript	opening	drained	context	from
+20260102T030405Z-9f3a	loop	no	-	-	-	-
+20260102T030405Z-9f3a	session	no	30000	2026-01-02T03:55:00Z	210000	recorded
+20260103T030405Z-00ab	loop	no	-	-	-	-
+20260103T030405Z-00ab	session	no	30000	2026-01-02T03:55:00Z	210000	recorded
 == evidence.tsv
 id	session	comments
 state	-	-
@@ -81,8 +101,20 @@ issue	found_in	against	filed	adopt
 acme/app#7	s1	none	2026-01-02	no: child limit
 == ignored.tsv
 comment	author	block
+== loop-requests.tsv
+session	turn	time	model	input	output	read	write5m	write1h
+20260102T030405Z-9f3a	-	-	-	-	-	-	-	-
+20260103T030405Z-00ab	-	-	-	-	-	-	-	-
+== loop-turns.tsv
+session	turn	time	prompt	purpose	messages
+20260102T030405Z-9f3a	-	-	-	-	-
+20260103T030405Z-00ab	-	-	-	-	-
 == merges.tsv
 project	branch	commit	time	run
+== messages.tsv
+session	time	what	number
+20260102T030405Z-9f3a	-	-	-
+20260103T030405Z-00ab	-	-	-
 == moved.tsv
 issue	to
 acme/app#8	-

@@ -1686,6 +1686,42 @@ mod github_run_forge_tests {
         assert_eq!(log.lock().expect("log").len(), 10);
     }
 
+    #[test]
+    fn a_comment_answer_that_is_no_list_is_refused() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(comments_that_are_no_list());
+    }
+
+    /// #9465: read as no comments, it would allow a second post.
+    async fn comments_that_are_no_list() {
+        use http_body_util::Full;
+        for body in ["[{\"id\": 1", r#"{"message": "odd"}"#, ""] {
+            let client = octocrab::OctocrabBuilder::new_empty()
+                .with_service(tower::service_fn(
+                    move |_: http::Request<octocrab::OctoBody>| {
+                        std::future::ready(Ok::<_, std::convert::Infallible>(
+                            http::Response::builder()
+                                .status(200)
+                                .header("content-type", "application/json")
+                                .body(Full::new(bytes::Bytes::from(body)))
+                                .expect("response"),
+                        ))
+                    },
+                ))
+                .with_auth(octocrab::AuthState::None)
+                .build()
+                .expect("client");
+            let service = OctocrabGitHubService::with_test_client(client);
+            let cancellation = crate::runtime::Cancellation::new();
+            let refused = GitHubRunForge::new(&service, &cancellation)
+                .comments("o/r#5")
+                .await
+                .expect_err("no list of comments");
+            assert!(refused.detail.contains("no list"), "{body}: {refused}");
+        }
+    }
+
     /// Comment rows in GitHub's REST shape whose bodies hold `bytes` bytes
     /// each, ids from `first`.
     fn sized_comments(first: u64, count: u64, bytes: usize) -> Value {
