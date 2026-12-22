@@ -22,12 +22,13 @@ use larch_core::implement_epic::{
         self, GitHubBranch, GitHubChange, GitLabBranch, GitLabChange, MergeStatus, PrState,
     },
     ci::{self, ChangedFile, Check, HeadPipeline},
+    first_parents::FirstParents,
     forge::{
-        AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch,
+        AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch, BranchCommit,
         ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, DefaultCi, EpicView,
-        Failure, FailureKind, ForgeKind, Gate, Issue, Kept, LiftReport, LiftRequest, MergeResult,
-        Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution,
-        RunForge, RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
+        Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, Kept, LiftReport, LiftRequest,
+        MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Requirement,
+        Resolution, RunForge, RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
     },
     forge::{ApprovalLift, ApprovalSetting, AutoMerge, Review, ReviewKind},
     identity::{Comparison, REBUILD_ARGUMENTS, REBUILD_ENVIRONMENT, rebuilt_patch},
@@ -73,6 +74,8 @@ pub struct FakeIssue {
     /// How it was closed; `None` reads from `status` (not planned, else
     /// completed). A status write clears it.
     pub resolution: Option<Resolution>,
+    /// When it was closed, in Unix seconds.
+    pub closed_at: Option<i64>,
 }
 
 /// One fake PR or MR.
@@ -317,6 +320,14 @@ pub struct FakeState {
     /// The commits between two refs by `project:from...to`; a missing one is
     /// not found.
     pub histories: BTreeMap<String, Vec<String>>,
+    /// Every commit a branch reaches, by `project:branch`, newest first: a
+    /// merged branch's own commits too. A branch not listed is not found.
+    pub branch_commits: BTreeMap<String, Vec<BranchCommit>>,
+    /// Every first-parent listing asked for: `<project> <branch> <since>
+    /// <until> <page limit>`.
+    pub first_parent_reads: Vec<String>,
+    /// Whether a project is archived; one not listed doesn't say.
+    pub archived: BTreeMap<String, bool>,
     /// GitLab's `ci_config_path` by project; unset is `.gitlab-ci.yml`, read
     /// from `contents` at the commit.
     pub ci_config_paths: BTreeMap<String, String>,
@@ -2258,6 +2269,71 @@ impl RunForge for FakeRunForge {
     fn change_size<'a>(&'a self, change: &'a str) -> RunFuture<'a, Option<ChangeSize>> {
         let state = self.state();
         boxed(Ok(state.changes.get(change).and_then(|item| item.size)))
+    }
+
+    /// An issue's `resolution` is what the forge says it was closed as.
+    fn issue_closure<'a>(&'a self, issue: &'a str) -> RunFuture<'a, IssueClosure> {
+        boxed(self.check("issue_closure").and_then(|()| {
+            self.state()
+                .issues
+                .get(issue)
+                .map(|item| IssueClosure {
+                    open: item.open,
+                    closed_at: item.closed_at.filter(|_| !item.open),
+                    closed_as: item
+                        .resolution
+                        .filter(|resolution| !item.open && *resolution != Resolution::Other),
+                })
+                .ok_or_else(|| not_found(issue))
+        }))
+    }
+
+    fn repo_archived<'a>(&'a self, project: &'a str) -> RunFuture<'a, Option<bool>> {
+        boxed(
+            self.check("repo_archived")
+                .map(|()| self.state().archived.get(project).copied()),
+        )
+    }
+
+    /// GitHub's walk is the binding's own, through pages of 100; GitLab
+    /// filters whatever the page limit.
+    fn first_parent_commits<'a>(
+        &'a self,
+        project: &'a str,
+        branch: &'a str,
+        since: i64,
+        until: i64,
+        page_limit: usize,
+    ) -> RunFuture<'a, Vec<BranchCommit>> {
+        self.state()
+            .first_parent_reads
+            .push(format!("{project} {branch} {since} {until} {page_limit}"));
+        boxed(self.check("first_parent_commits").and_then(|()| {
+            let key = format!("{project}:{branch}");
+            let commits = self
+                .state()
+                .branch_commits
+                .get(&key)
+                .cloned()
+                .ok_or_else(|| not_found(&key))?;
+            if commits.is_empty() {
+                return Ok(commits);
+            }
+            let mut walk = FirstParents::new(since, until);
+            let pages = match self.kind {
+                ForgeKind::GitHub => page_limit,
+                ForgeKind::GitLab => usize::MAX,
+            };
+            for page in commits.chunks(100).take(pages) {
+                if walk.page(page.to_vec()) {
+                    return Ok(walk.into_commits());
+                }
+            }
+            Err(Failure::new(
+                FailureKind::Rejected,
+                format!("{key} needs more pages of commits"),
+            ))
+        }))
     }
 }
 

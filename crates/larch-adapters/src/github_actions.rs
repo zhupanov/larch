@@ -989,7 +989,7 @@ fn repository_route(repository: &GitHubRepositoryRef) -> String {
     format!("/repos/{}/{}", repository.owner(), repository.name())
 }
 
-fn encode_path_segment(value: &str) -> String {
+pub fn encode_path_segment(value: &str) -> String {
     form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 

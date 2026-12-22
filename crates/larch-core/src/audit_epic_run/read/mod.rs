@@ -10,6 +10,7 @@
 //! * [`costs`]: a costs comment of either protocol, by column name.
 //! * [`anomalies`]: the issue an anomaly was filed as.
 //! * [`evidence`]: the ids a figure or a proposal cites.
+//! * [`forge_part`]: what became of what the run filed and merged.
 //! * [`rounds`]: the round files of one step.
 //! * [`transcripts`]: the drivers' transcripts on this machine, and [`shell`]
 //!   the larch verbs they ran.
@@ -21,6 +22,7 @@ pub mod anomalies;
 pub mod body;
 pub mod costs;
 pub mod evidence;
+pub mod forge_part;
 pub mod rounds;
 pub mod shell;
 pub mod transcripts;
@@ -37,13 +39,19 @@ use crate::implement_epic::{
 use body::{Body, State};
 use costs::{AGENT_COLUMNS, CostsRead, SessionCosts, cell, read_costs};
 use evidence::{Evidence, anomaly_id, block_id, render_evidence};
-use std::{collections::BTreeSet, fmt::Write as _};
+use forge_part::ForgePart;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    path::Path,
+};
 use transcripts::{DriverTables, Found};
 
 /// The directory that holds each session's joined text. `read` claims a run
 /// directory by making it, so a second `read` is refused.
 pub const SESSIONS_DIR: &str = "sessions";
 pub const SESSIONS_FILE: &str = "sessions.tsv";
+pub const AGENTS_FILE: &str = "agents.tsv";
 pub const TIMELINE_FILE: &str = "timeline.tsv";
 pub const STATE_TEXT: &str = "state.md";
 pub const EVIDENCE_FILE: &str = "evidence.tsv";
@@ -294,6 +302,22 @@ pub struct Records {
     pub sessions: Vec<Session>,
 }
 
+/// The first line of every table `read` can write, by file name: a reader of
+/// the run directory refuses a table with another.
+#[must_use]
+pub fn table_headers() -> BTreeMap<String, String> {
+    Records::default()
+        .files(&ForgePart::default())
+        .into_iter()
+        .filter(|(name, _)| {
+            Path::new(name)
+                .extension()
+                .is_some_and(|kind| kind == "tsv")
+        })
+        .map(|(name, text)| (name, text.lines().next().unwrap_or_default().to_owned()))
+        .collect()
+}
+
 /// A table's text: `columns`, then each row with every cell on one line and
 /// an empty one as `-`.
 fn table(columns: &[&str], rows: impl IntoIterator<Item = Vec<String>>) -> String {
@@ -324,8 +348,8 @@ fn or_none(present: bool, count: usize) -> String {
     }
 }
 
-/// `anomalies.tsv`'s rows of one session.
-fn anomaly_rows(session: &Session) -> Vec<Vec<String>> {
+/// `anomalies.tsv`'s rows of one session, each issue's state from `part`.
+fn anomaly_rows(session: &Session, part: &ForgePart) -> Vec<Vec<String>> {
     session
         .anomalies
         .iter()
@@ -337,7 +361,7 @@ fn anomaly_rows(session: &Session) -> Vec<Vec<String>> {
                 entry.place.clone(),
                 entry.instead.clone(),
             ];
-            row.extend(anomalies::filed_cells(entry));
+            row.extend(anomalies::filed_cells(entry, part.anomaly_state(entry)));
             row
         })
         .collect()
@@ -461,7 +485,7 @@ impl Records {
     /// An unreadable state block leaves its four tables out: an empty one
     /// would say the run had no steps.
     #[must_use]
-    pub fn files(&self) -> Vec<(String, String)> {
+    pub fn files(&self, part: &ForgePart) -> Vec<(String, String)> {
         let mut files: Vec<(String, String)> = Vec::new();
         for (name, text) in &self.body.texts {
             files.push((format!("{name}.md"), text.clone()));
@@ -529,9 +553,10 @@ impl Records {
             ),
         );
         for (name, text) in self
-            .session_tables()
+            .session_tables(part)
             .into_iter()
             .chain(self.transcript_tables())
+            .chain(part.tables())
         {
             file(name, text);
         }
@@ -540,7 +565,7 @@ impl Records {
     }
 
     /// The tables with a row's session in its first column.
-    fn session_tables(&self) -> [(&'static str, String); 8] {
+    fn session_tables(&self, part: &ForgePart) -> [(&'static str, String); 8] {
         let agent_columns: Vec<&str> = std::iter::once("session")
             .chain(AGENT_COLUMNS.iter().map(|(name, _)| *name))
             .collect();
@@ -571,7 +596,7 @@ impl Records {
                     vec![row]
                 }),
             ),
-            ("agents.tsv", self.by_session(&agent_columns, agent_rows)),
+            (AGENTS_FILE, self.by_session(&agent_columns, agent_rows)),
             (
                 "checkpoints.tsv",
                 self.by_session(&CHECKPOINT_COLUMNS, |session| {
@@ -619,7 +644,7 @@ impl Records {
                     &[
                         "session", "anomaly", "what", "where", "instead", "filed", "state", "why",
                     ],
-                    anomaly_rows,
+                    |session| anomaly_rows(session, part),
                 ),
             ),
         ]
@@ -691,7 +716,7 @@ impl Records {
         text
     }
 
-    /// The lines between `epic` and `evidence`, in order.
+    /// The lines between `epic` and the forge part's, in order.
     #[must_use]
     pub fn counts(&self) -> Vec<String> {
         let costs = || {

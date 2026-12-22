@@ -1,6 +1,6 @@
 # `/audit-epic-run`
 
-`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the run directory every command works in, and four commands: `start`, `read` and `rounds`, which read the epic's records, and `decisions`. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
+`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the run directory every command works in, and five commands: `start`, `read` and `rounds`, which read the epic's records, `figures`, and `decisions`. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
 
 The deterministic half is `larch audit-epic-run`, called through `scripts/larch.sh`. The skill is [`skills/audit-epic-run/SKILL.md`](../skills/audit-epic-run/SKILL.md).
 
@@ -75,8 +75,9 @@ With the key unset, the destination is `none` and `start` names the key to set. 
 | `dry-run` | `yes` or `no` |
 | `destination` | the destination, or `none` when `destination-key` names a key |
 | `destination-key` | the key to set when there is no destination, such as `[larch-epics] epic_repo`; else `-` |
+| `read` | the UTC time `read` read the epic; `read` adds it once every table is written |
 
-Every later command takes `--run <dir>` and reads the epic, the forge, and the audit's id from this file, never again from its own arguments. A directory without the file is refused with `<dir> has no run.tsv: run larch audit-epic-run start first`.
+Every later command takes `--run <dir>` and reads the epic, the forge, and the audit's id from this file, never again from its own arguments. A directory without the file is refused with `<dir> has no run.tsv: run larch audit-epic-run start first`; `figures` has [its own message](#figures).
 
 ## `read`
 
@@ -84,7 +85,7 @@ Every later command takes `--run <dir>` and reads the epic, the forge, and the a
 larch audit-epic-run read --run <dir>
 ```
 
-`read` reads the epic's body and every comment on it, and writes what `/implement-epic` recorded there as tab-separated tables in the run directory. On the machine that ran the sessions it also reads [their drivers' transcripts](#the-drivers-transcripts). It writes nothing to a forge. It reads version 58's records (protocol 1) and protocol 2's, each session by the form of its own comments, so an epic that migrated between them reads whole.
+`read` reads the epic's body and every comment on it, and writes what `/implement-epic` recorded there as tab-separated tables in the run directory. It then asks the forge [what became of it](#what-the-forge-knows). On the machine that ran the sessions it also reads [their drivers' transcripts](#the-drivers-transcripts). It writes nothing to a forge. It reads version 58's records (protocol 1) and protocol 2's, each session by the form of its own comments, so an epic that migrated between them reads whole.
 
 One run directory holds one read. A second `read` is refused, and so is a forge failure, before anything is written: `read` can then run again. `read` and `rounds` are also refused, before they read anything, in a checkout whose forge or GitLab host is not the one in `run.tsv`, since another host may hold an epic of the same reference.
 
@@ -104,11 +105,15 @@ anomalies <n|none>
 skill-steps <n|none>
 bindings <n> of <sessions>
 transcripts <n read> of <n drivers bound>
+merges <n|none>
+followups <n|none>
+bugs <n|none>
+asked <n>
 evidence <path>
 verdict <audit|nothing-to-audit|nothing-readable>
 ```
 
-`none` means the epic holds no such record, and `steps ?` that its `state` block can't be read. `timeline` counts distinct steps, and `skill-steps` the hand-back rows. `bindings` counts the sessions with a binding on this machine, and `transcripts` the drivers those bindings name. The verdict is `audit` when at least one session is readable (any one record of it can be read, or a whole block with no fault), `nothing-to-audit` when the epic has no marked session comment at all, and `nothing-readable` when every one was ignored or faulty.
+`none` means the epic holds no such record, and `steps ?` that its `state` block can't be read. `timeline` counts distinct steps, and `skill-steps` the hand-back rows. `bindings` counts the sessions with a binding on this machine, and `transcripts` the drivers those bindings name. `merges` counts repositories, `followups` and `bugs` rows, and `asked` the forge reads of [what the forge knows](#what-the-forge-knows). The verdict is `audit` when at least one session is readable (any one record of it can be read, or a whole block with no fault), `nothing-to-audit` when the epic has no marked session comment at all, and `nothing-readable` when every one was ignored or faulty.
 
 ### What is trusted
 
@@ -153,6 +158,8 @@ In every table `-` means "not recorded", never "none" or zero. `?` means a value
 | `ignored.tsv` | `comment author block` |
 | `accounts.tsv` | `account`: who wrote the trusted session comments |
 | `evidence.tsv` | `id session comments` |
+| `followups.tsv`, `bugs.tsv` | `issue step kind state closed_as closed archived` |
+| `merges.tsv` | `project branch commit time run` |
 | `contexts.tsv` | `session driver span from to end operator agents handbacks text calls results harness` |
 | `compactions.tsv` | `session driver time trigger before after` |
 | `drivers.tsv` | `session driver transcript opening drained context from` |
@@ -164,11 +171,28 @@ In every table `-` means "not recorded", never "none" or zero. `?` means a value
 - **A version-58 session** has no session row. `started` is its key's time, `ended` its agents' latest `last`, and `requests`, `driver`, `agents` and `total` are summed from its agent rows. Every other column is `-`.
 - **Dollars** keep the places of the record: 4 under protocol 2, 2 under version 58.
 - **`agent`** is the agent's id, `loop` for the loop driver, and the row's whole `cli:` key for a reviewer's command-line call. Version 58 recorded no ids, so its other rows have `-`.
-- **`filed`** is the issue an anomaly was filed as, `-` when its record says why it was not filed, and `?` when no issue is named. `why` holds the reason. `state` is `?` for every filed issue.
+- **`filed`** is the issue an anomaly was filed as, `-` when its record says why it was not filed, and `?` when no issue is named. `why` holds the reason. `state` is the filed issue's: `opened`, `closed`, or `unknown`.
 - **The `state` block's four tables** have protocol 2's columns whichever version wrote them. Version 58's `step` in the found table is `found_in`, and its `bug_of` is `against`. It had no `filed`, `adopt` or `decided_alone`, so those are `-`. `adopt` is otherwise `-` or `no: child limit`. A skill step's `head` holds its PRs' states under protocol 2 and their commits under version 58.
 - **`evidence.tsv`** lists every id a figure or a proposal may cite: `state`, `plan`, `<block>:<session>` and `anomalies:<session>#A<n>`, each with the ids of the comments it was joined from.
 
 The joined text stays beside the tables, for what no table holds: `sessions/<session>/<block>.md`, `state.md`, `plan.md`, and `anomalies.md` with every session's entries.
+
+### What the forge knows
+
+After the records are read, `read` asks the forge what became of what they name. An answer the forge can't give is `unknown` or `?` in its row, and never stops `read`. A failed read is asked again as `/implement-epic`'s are, except one that was not found or refused as it stands, with at most 5 minutes of pauses while the forge answers nothing: each answer, those two refusals included, starts the 5 minutes anew. `asked` counts a read once, however often it is tried.
+
+- **Anomalies' issues.** Each distinct issue in `anomalies.tsv` is read once. An issue whose URL is on another host than the audit's is `unknown` and is not asked for.
+- **Found issues.** Each row of `found.tsv` is one row of `followups.tsv` when its `found_in` step is a skill step, else of `bugs.tsv`.
+  - `kind` is the kind the skill-step records give that issue in their `follow_ups`, hand-backs before reports. It is `-` where they give none, and always in `bugs.tsv`.
+  - `closed_as` is `done`, `not-planned`, `duplicate`, or `-`: GitHub's `state_reason`, or GitLab's status `Done`, `Won't do` or `Duplicate`. Any other value, or a project without statuses, is `-`.
+  - `closed` is the UTC day the issue was closed, `-` while it is open, and `?` where the forge gives no time.
+  - `archived` is `yes` or `no` for the issue's repository or project.
+  - An issue the forge can't read is `<issue> <step> - unknown - - ?`.
+- **Merges.** The repositories are those of the timelines' `merged` lines. For each, `merges.tsv` lists the first-parent commits of its default branch from the first of those lines' times to the last, inclusive, oldest first. `time` is the committer time. `run` is `yes` when a `merged` line of that repository names the commit, by a full or a short id, and else `no`. A repository with no commit in the span has one row `<project> <branch> - - -`, and one the forge can't answer for has `<project> ? ? ? ?`. A `merged` line is logged just after its merge, so the run's first merge into a repository is often just before the span.
+
+The three tables have their header even with no row. With no readable `state` block, `followups` and `bugs` are `none`.
+
+GitLab filters first parents itself. GitHub lists every commit a branch reaches, those of merged branches included, so larch follows first parents from the branch's head until a commit older than the span. It reads at most `LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES` pages of 100 commits; a walk that needs more leaves that repository's row `? ? ? ?`.
 
 ### The drivers' transcripts
 
@@ -222,6 +246,78 @@ larch audit-epic-run rounds --run <dir> --step <step>
 - **A protocol-1 step**: the step's first PR, and the latest comment of each name by an account with write access to the PR's repository, checked as `read` checks it.
 
 A step is protocol 2's when a protocol-2 session logged it, else protocol 1's when a version-58 session did, else what the `state` block says.
+
+## `figures`
+
+```text
+larch audit-epic-run figures --run <dir> [--session <key>[,<key>...]] [--beside <other run directory>] [--path]
+```
+
+`figures` turns the tables `read` wrote into the numbers a proposal may quote. It reads only the run directory and calls no forge. It writes `figures.md` and `figures.tsv` there, both anew on every call, then prints `figures.md`.
+
+| Option | What it does |
+|---|---|
+| `--session <key>[,<key>...]` | computes every table from these sessions alone |
+| `--beside <dir>` | names another epic's audit run directory, to set its sessions beside this epic's |
+| `--path` | prints the absolute path of `figures.md` alone, once both files are written |
+
+`figures.md` opens with when `read` read the epic, how many sessions, cost rows and steps the figures cover, and which sessions those are. *steps* is `none` with no `state` block and `-` with one that can't be read.
+
+Every refusal prints one line on stderr, exits 1, and writes nothing:
+
+- `run.tsv`, `sessions.tsv` or `agents.tsv` is missing;
+- the first line of a table is not `read`'s header for it, or a row has more or fewer cells than the header;
+- a key in `sessions.tsv` is not in a session key's form;
+- a `--session` key is empty or none of the epic's sessions;
+- a directory is in the place of `figures.md` or `figures.tsv`;
+- the command line has an unknown option, or an option without its value.
+
+The first three also hold for the directory of `--beside`. Both files are staged before either is replaced, so a write that fails leaves the earlier pair.
+
+### Unknown is `-`
+
+| Cell | What it says |
+|---|---|
+| `-` | unknown: nothing was recorded to compute it from |
+| `0` | it was counted, and there were none |
+| `none` | the record was read and holds nothing of the kind |
+| `?` | a forge was asked and couldn't answer |
+
+A table that can't be computed at all is replaced by one fixed sentence that says what is missing. A sum adds the sessions that recorded the figure, and is `-` when none did.
+
+### The evidence of a figure
+
+Each table's last column, *Evidence*, holds the ids of `evidence.tsv` that the row was computed from, or `-`. `figures.tsv` holds one line for each other cell, for the proposal's check to look a quoted figure up:
+
+| Column | What it holds |
+|---|---|
+| `table` | the heading the table stands under, without its `#` marks |
+| `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives |
+| `column` | the column's name |
+| `value` | the cell's text, without backticks around it or escapes in it |
+| `sessions` | the keys of the sessions the cell rests on, comma-separated, or `-` |
+| `evidence` | the row's evidence ids, comma-separated, or `-` |
+
+A cell rests on the sessions of its row's evidence. In a table with a column for each session, it rests on its column's session alone. A figure that one session supports so never reads as a trend.
+
+### `--session`
+
+The tables are computed from a copy of the run directory's tables, cut to the named sessions. The copy keeps:
+
+- those sessions' rows of every table with a `session` column;
+- the `state.tsv` rows of the steps their agents were charged to. A driver's row charges no step;
+- the timeline lines of those steps, whichever session wrote them, and the run's own lines. A step's rounds and phases are the step's, and cutting its lines at a session boundary would make up durations that never happened;
+- the issues found in or against those steps.
+
+`--session` always picks this epic's sessions, never those of `--beside`.
+
+### *Sessions*
+
+One row for each session, and with more than one an `all` row: the earliest start, the latest end, and the sums. Its Skill, Recorded, average and target cells are `-`.
+
+- ***Recorded***: `in a run` when a checkpoint wrote the costs comment, `recorded late` when `record-session` did, `protocol 1` for a version-58 record, and `-` with no costs comment.
+- ***Over 200k*** is `-` for a version-58 session, which recorded no such count. The `all` row sets the recorded counts against every session's requests, so with a version-58 session among them the share is a lower bound.
+- **Dollars** are shown to the cent.
 
 ## `decisions`
 
@@ -312,3 +408,4 @@ A setting is an environment variable named `LARCH_AUDIT_EPIC_RUN_<NAME>`. Unset 
 | Setting | Default | What it sets |
 |---|---|---|
 | `LARCH_AUDIT_EPIC_RUN_DECISION_PAGES` | 4 | how many pages of 50 audit items `decisions` reads at most; a whole number above 0 |
+| `LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES` | 20 | how many pages of 100 commits `read` reads at most for one GitHub repository's first-parent walk; a whole number above 0 |

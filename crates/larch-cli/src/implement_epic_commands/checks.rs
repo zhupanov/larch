@@ -10,16 +10,14 @@ use super::{
     steps::{KINDS, note_once, read_worker_file, settle_files, step_of},
 };
 use clap::{Args, Subcommand};
+pub(super) use larch_core::implement_epic::read_optional;
 use larch_core::implement_epic::{
     checks,
     panel_answer::{self, CheckGround},
     staging::{counts_for_highest, filter_findings, highest, parse_numbers},
     timeline::CheckedNote,
 };
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 #[derive(Args)]
 pub struct ChecksArgs {
@@ -266,15 +264,6 @@ fn red(args: &RedArgs) -> Verb {
                 format!("blocking: {jobs}   not blocking: 0"),
             ]))
         }
-    }
-}
-
-/// A file's text, `None` when there is none.
-pub(super) fn read_optional(path: &Path) -> Result<Option<String>, String> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("{}: {error}", path.display())),
     }
 }
 
