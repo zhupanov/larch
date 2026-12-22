@@ -1729,8 +1729,8 @@ fn round_vendor_cost(ledger: Option<&Path>, window: Option<(i64, i64)>) -> Strin
         if value_string(row.get("type")) != "vendor" {
             continue;
         }
-        let timestamp = value_string(row.get("ts"));
-        let Some(timestamp) = parse_timestamp(&timestamp) else {
+        let recorded_at = value_string(row.get("ts"));
+        let Some(timestamp) = parse_timestamp(&recorded_at) else {
             continue;
         };
         if timestamp < start || timestamp > end {
@@ -1748,7 +1748,7 @@ fn round_vendor_cost(ledger: Option<&Path>, window: Option<(i64, i64)>) -> Strin
                 saw_vendor = true;
                 codex.add(
                     &model,
-                    "",
+                    &recorded_at,
                     CodexCounts {
                         input: used.input,
                         cached_input: used.cache_read,

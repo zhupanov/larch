@@ -661,12 +661,10 @@ fn metrics(
         state,
         "missing_or_malformed_token_reports",
     ) {
-        let _recovered = enrich_by_model(
-            &mut report,
-            run_dir,
-            "BUCKETS_claude_sub_by_model",
-            &mut TokenObservations::default(),
-        );
+        for key in ["BUCKETS_codex_by_model", "BUCKETS_claude_sub_by_model"] {
+            let _recovered =
+                enrich_by_model(&mut report, run_dir, key, &mut TokenObservations::default());
+        }
         let rates = display_rates(
             environment,
             report_claude_model(&report, main_model),
@@ -1296,10 +1294,13 @@ mod metrics_tests {
                 r#"{"type":"mark","step":"Step 0","ts":"2026-01-01T00:00:00Z"}"#,
                 "\n",
                 r#"{"type":"vendor","vendor":"claude_sub","model":"claude-opus-5-6","input":1000000,"ts":"2026-01-01T00:00:01Z"}"#,
+                "\n",
+                r#"{"type":"vendor","vendor":"codex","model":"gpt-5.4-mini","input":1000000,"ts":"2026-01-01T00:00:02Z"}"#,
             ),
         )
         .expect("ledger");
         assert_eq!(cost("claude-opus-5-6", &unsplit), "4.00");
+        assert_eq!(cost("", &codex_unsplit), "0.75");
     }
 }
 

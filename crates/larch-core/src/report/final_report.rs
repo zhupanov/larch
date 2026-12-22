@@ -787,12 +787,22 @@ pub fn merged_line_count_state(existing: &str, pr_number: &str, rows: &[(&str, S
     preserved
 }
 
-/// Codex token flags, split by model.
+/// Codex token flags, split by model, of a run started at `started_at`.
 ///
 /// A bucket with no split is past usage and keeps the GPT-5.5 rates.
 #[must_use]
-pub fn codex_token_argv(report: &Map<String, Value>, bucket: &Map<String, Value>) -> Vec<String> {
-    CodexLaneCounts::from_report(report, bucket, "", &mut TokenObservations::default()).flag_argv()
+pub fn codex_token_argv(
+    report: &Map<String, Value>,
+    bucket: &Map<String, Value>,
+    started_at: &str,
+) -> Vec<String> {
+    CodexLaneCounts::from_report(
+        report,
+        bucket,
+        started_at,
+        &mut TokenObservations::default(),
+    )
+    .flag_argv()
 }
 
 /// Claude-shaped flags for one lane prefix and its accumulated counts.
@@ -900,8 +910,9 @@ static EMPTY_MAP: std::sync::LazyLock<Map<String, Value>> = std::sync::LazyLock:
 /// A lane with a nonzero report bucket prices per bucket; a lane with only a
 /// nonzero aggregate total prices blended; a lane with neither contributes no
 /// flags at all, which is what makes an empty result mean "cost unavailable".
+/// `started_at` is when the run started, and selects a price that has since changed.
 #[must_use]
-pub fn token_argv_from_report(report: &Map<String, Value>) -> Vec<String> {
+pub fn token_argv_from_report(report: &Map<String, Value>, started_at: &str) -> Vec<String> {
     let mut argv: Vec<String> = Vec::new();
     for (vendor, bucket_key, flag_prefix) in [
         ("claude", "BUCKETS_claude", "claude"),
@@ -934,7 +945,7 @@ pub fn token_argv_from_report(report: &Map<String, Value>) -> Vec<String> {
                     ]);
                 }
                 "claude_sub" => argv.extend(claude_sub_token_argv(report, bucket)),
-                "codex" => argv.extend(codex_token_argv(report, bucket)),
+                "codex" => argv.extend(codex_token_argv(report, bucket, started_at)),
                 _cursor => argv.extend(cursor_token_argv(report, bucket)),
             }
             continue;
@@ -1169,7 +1180,7 @@ escalated r2 MODERATE->HARD panel, panel skipped: trivial"
                 expected.extend([format!("--{prefix}-{suffix}"), count.to_owned()]);
             }
         }
-        assert_eq!(token_argv_from_report(&report), expected);
+        assert_eq!(token_argv_from_report(&report, ""), expected);
     }
 
     #[test]
@@ -1183,7 +1194,7 @@ escalated r2 MODERATE->HARD panel, panel skipped: trivial"
             "claude": {"totals": {"total": 42}},
         }));
         assert_eq!(
-            token_argv_from_report(&report),
+            token_argv_from_report(&report, ""),
             flags(&[
                 "--claude-tokens",
                 "42",
@@ -1217,7 +1228,10 @@ escalated r2 MODERATE->HARD panel, panel skipped: trivial"
                 "0",
             ])
         );
-        assert_eq!(token_argv_from_report(&Map::new()), Vec::<String>::new());
+        assert_eq!(
+            token_argv_from_report(&Map::new(), ""),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -1269,7 +1283,7 @@ escalated r2 MODERATE->HARD panel, panel skipped: trivial"
         )
         .expect("fixture parses");
         assert_eq!(
-            token_argv_from_report(&report),
+            token_argv_from_report(&report, ""),
             vec![
                 "--claude-input-tokens",
                 "10",
@@ -1290,7 +1304,7 @@ escalated r2 MODERATE->HARD panel, panel skipped: trivial"
     #[test]
     fn empty_report_yields_no_pricing_flags() {
         assert_eq!(
-            token_argv_from_report(&Map::new()),
+            token_argv_from_report(&Map::new(), ""),
             [] as [std::string::String; 0]
         );
     }

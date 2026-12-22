@@ -49,11 +49,11 @@ trap 'rm -rf "$TMP"' EXIT
 cat > "$TMP/codex.events.jsonl" <<'JSONL'
 wrapper noise
 {"msg":{"usage":{"input_tokens":1000,"cached_input_tokens":900,"output_tokens":50}}}
-{"usage":{"input_tokens":20,"input_tokens_details":{"cached_tokens":5},"output_tokens":7}}
+{"usage":{"input_tokens":20,"input_tokens_details":{"cached_tokens":5,"cache_write_tokens":4},"output_tokens":7}}
 JSONL
 if [[ "$RUST_AVAILABLE" == 1 ]]; then
     codex_usage=$("$REPO_ROOT/scripts/larch.sh" agent parse-codex-usage "$TMP/codex.events.jsonl" 2>/dev/null || true)
-    eq "codex parse usage" $'INPUT=115\nCACHED_INPUT=905\nCACHE_WRITE=0\nOUTPUT=57\nTOTAL=1077' "$codex_usage"
+    eq "codex parse usage" $'INPUT=111\nCACHED_INPUT=905\nCACHE_WRITE=4\nOUTPUT=57\nTOTAL=1077' "$codex_usage"
 else
     skip "codex parse usage"
 fi
@@ -302,6 +302,7 @@ JSONL
     "$REPO_ROOT/scripts/larch.sh" token render-cost-line \
         --codex-input-tokens 100 \
         --codex-cached-input-tokens 900 \
+        --codex-cache-write-tokens 30 \
         --codex-output-tokens 50 >"$TMP/render-cost.out" 2>"$TMP/render-cost.err"
     render_cost_rc=$?
     set -e

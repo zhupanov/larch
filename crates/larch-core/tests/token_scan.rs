@@ -596,7 +596,7 @@ fn a_total_with_a_ledger_split_is_priced_by_model() {
             "BUCKETS_claude_sub_by_model",
             &mut TokenObservations::default(),
         ));
-        let argv = token_argv_from_report(&report);
+        let argv = token_argv_from_report(&report, "");
         let at = argv
             .iter()
             .position(|flag| flag == "--claude-sub-opus-4-8-input-tokens")

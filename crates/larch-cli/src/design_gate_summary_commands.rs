@@ -670,7 +670,7 @@ fn cursor_buckets_by_model(data: &Map<String, Value>) -> BTreeMap<String, i64> {
 }
 
 /// Port of `_read_token_report`.
-fn read_token_report(design_tmpdir: &Path) -> BTreeMap<String, i64> {
+fn read_token_report(design_tmpdir: &Path, started_at: &str) -> BTreeMap<String, i64> {
     let tok_json = design_tmpdir.join("token-report-final.json");
     if !is_regular_file(&tok_json) {
         return BTreeMap::new();
@@ -726,8 +726,11 @@ fn read_token_report(design_tmpdir: &Path) -> BTreeMap<String, i64> {
     let codex_bucket = data.get("BUCKETS_codex").and_then(Value::as_object);
     let mut model_flags = Vec::new();
     if codex_bucket.is_some() || data.contains_key("BUCKETS_codex_by_model") {
-        model_flags =
-            larch_core::report::codex_token_argv(&data, codex_bucket.unwrap_or(&no_bucket));
+        model_flags = larch_core::report::codex_token_argv(
+            &data,
+            codex_bucket.unwrap_or(&no_bucket),
+            started_at,
+        );
     }
     if let Some(Value::Object(bucket)) = data.get("BUCKETS_claude_sub") {
         model_flags.extend(larch_core::report::claude_sub_token_argv(&data, bucket));
@@ -1425,6 +1428,21 @@ fn run_design_failure_report_gate(
     }
 }
 
+/// Resolve the run's manifest: the live one, else the published copy.
+fn run_manifest_path(design_tmpdir: &Path, run_id: &str) -> PathBuf {
+    let live = design_tmpdir.join("manifest.json");
+    let published = design_tmpdir
+        .join("larch-logs")
+        .join("design")
+        .join(run_id)
+        .join("manifest.json");
+    if !live.is_file() && published.is_file() {
+        published
+    } else {
+        live
+    }
+}
+
 /// Port of `invoke_render`: call the in-process Rust `render run-summary` owner
 /// with an unchanged argument vector so the rendered body stays byte-identical.
 #[allow(clippy::too_many_arguments)]
@@ -1447,18 +1465,7 @@ fn invoke_render(
     cost_args: &[String],
 ) -> i32 {
     let out_file = design_tmpdir.join("final-summary.md");
-    let manifest_candidates = [
-        design_tmpdir.join("manifest.json"),
-        design_tmpdir
-            .join("larch-logs")
-            .join("design")
-            .join(run_id)
-            .join("manifest.json"),
-    ];
-    let manifest_path = manifest_candidates
-        .iter()
-        .find(|candidate| candidate.is_file())
-        .unwrap_or(&manifest_candidates[0])
+    let manifest_path = run_manifest_path(design_tmpdir, run_id)
         .display()
         .to_string();
     let issue_number = if issue.is_empty() { "0" } else { issue };
@@ -1671,7 +1678,11 @@ fn render_final_summary_impl(arguments: &[OsString]) -> ExitCode {
 
     persist_difficulty_record(&design_tmpdir, &run_id);
     refresh_final_reports(&design_tmpdir);
-    let cost_args = build_cost_args(&read_token_report(&design_tmpdir));
+    let started_at = run_manifest_path(&design_tmpdir, &run_id)
+        .parent()
+        .map(larch_core::report::manifest_only_started_at_text)
+        .unwrap_or_default();
+    let cost_args = build_cost_args(&read_token_report(&design_tmpdir, &started_at));
     let duration = duration(&design_tmpdir);
     let (oos_count, oos_urls) = oos_info(&design_tmpdir);
     let run_logs_path = published_run_logs_path(&design_tmpdir, &run_id);
@@ -2095,7 +2106,7 @@ mod tests {
     #[test]
     fn read_token_report_parses_vendor_buckets() {
         let dir = tempfile::tempdir().expect("tmp");
-        assert!(read_token_report(dir.path()).is_empty());
+        assert!(read_token_report(dir.path(), "").is_empty());
         let json = r#"{
             "BUCKETS_claude": {"input": 4, "cache_read": 1, "cache_create_5m": 2, "cache_create_1h": 3, "output": 5},
             "claude": {"totals": {"total": 12}},
@@ -2103,7 +2114,7 @@ mod tests {
             "BUCKETS_cursor_by_model": {"composer": {"input": 1, "cache_read": 0, "output": 1}}
         }"#;
         fs::write(dir.path().join("token-report-final.json"), json).expect("write");
-        let buckets = read_token_report(dir.path());
+        let buckets = read_token_report(dir.path(), "");
         assert_eq!(buckets.get("C_IN"), Some(&4));
         assert_eq!(buckets.get("CLAUDE_T"), Some(&12));
         assert_eq!(buckets.get("--codex-input-tokens"), Some(&7));
@@ -2452,7 +2463,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tmp");
         // Invalid JSON yields an empty map.
         fs::write(dir.path().join("token-report-final.json"), "not json").expect("write");
-        assert!(read_token_report(dir.path()).is_empty());
+        assert!(read_token_report(dir.path(), "").is_empty());
         // Each codex model routes to its own flags; a non-object entry is skipped.
         let json = r#"{
             "BUCKETS_codex_by_model": {
@@ -2462,9 +2473,17 @@ mod tests {
             }
         }"#;
         fs::write(dir.path().join("token-report-final.json"), json).expect("write");
-        let buckets = read_token_report(dir.path());
+        let buckets = read_token_report(dir.path(), "");
         assert_eq!(buckets.get("--codex-gpt-5-4-mini-input-tokens"), Some(&3));
         assert_eq!(buckets.get("--codex-gpt-5-5-input-tokens"), Some(&4));
+        // A run from before a price cut names the price it paid.
+        let json = r#"{"BUCKETS_codex_by_model": {"gpt-5.6-luna": {"input": 5}}}"#;
+        fs::write(dir.path().join("token-report-final.json"), json).expect("write");
+        let buckets = read_token_report(dir.path(), "2026-07-10T00:00:00Z");
+        assert_eq!(
+            buckets.get("--codex-mini-before-2026-07-30-input-tokens"),
+            Some(&5)
+        );
     }
 
     #[test]
@@ -2472,7 +2491,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tmp");
         let spawned = |json: &str| -> Vec<(String, String)> {
             fs::write(dir.path().join("token-report-final.json"), json).expect("write");
-            build_cost_args(&read_token_report(dir.path()))
+            build_cost_args(&read_token_report(dir.path(), ""))
                 .as_chunks::<2>()
                 .0
                 .iter()

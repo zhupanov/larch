@@ -387,7 +387,7 @@ fn a_codex_cache_write_is_priced_once_at_the_write_rate() {
         1_010_000
     );
     // The final report prices the same run from the flags.
-    let argv = larch_core::report::token_argv_from_report(&report);
+    let argv = larch_core::report::token_argv_from_report(&report, "");
     let (counts, _model) = TokenCounts::from_cost_argv(&argv).expect("counts");
     let rates = display_rates(&BTreeMap::new(), "", &mut observations());
     let values = price_counts(&counts, &rates);
@@ -414,6 +414,16 @@ fn a_run_before_the_price_cut_keeps_the_price_it_paid() {
                 "{model} {started_at}: {cost}"
             );
             assert!(unpriced.is_empty());
+            // The run's own summary prices it from the flags.
+            let report = codex_run(model, started_at).raw_report;
+            let argv = larch_core::report::token_argv_from_report(&report, started_at);
+            let (counts, _model) = TokenCounts::from_cost_argv(&argv).expect("counts");
+            let rates = display_rates(&BTreeMap::new(), "", &mut observations());
+            let values = price_counts(&counts, &rates);
+            assert!(
+                (values.codex_cost - dollars).abs() < f64::EPSILON,
+                "{model} {started_at}: {argv:?}"
+            );
         }
     }
 }
@@ -554,8 +564,8 @@ fn the_flag_grammar_accepts_exactly_the_python_flag_set() {
     let recorded: Vec<String> = serde_json::from_str(FLAGS).expect("recorded Python flags parse");
     assert_eq!(
         recorded.len(),
-        64,
-        "the 41 count flags of the Python owner, the 5 of past spawned Opus usage, and the 18 \
+        72,
+        "the 41 count flags of the Python owner, the 5 of past spawned Opus usage, and the 26 \
          of Codex cache writes and per-model Codex usage"
     );
     for flag in &recorded {
@@ -576,6 +586,8 @@ fn the_flag_grammar_accepts_exactly_the_python_flag_set() {
         "codex",
         "codex-mini",
         "codex-terra",
+        "codex-terra-before-2026-07-30",
+        "codex-mini-before-2026-07-30",
         "codex-sol",
         "codex-gpt-5-5",
         "codex-gpt-5-4-mini",

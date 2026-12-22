@@ -247,49 +247,52 @@ pub static RATE_TABLE: [(TokenVendor, &str, RateRow); 15] = [
     ),
 ];
 
-/// What selects the rates of one [`CODEX_LANES`] lane.
+/// One separately priced group of Codex tokens.
 #[derive(Clone, Copy, Debug)]
-enum CodexLaneBasis {
-    /// The model's [`RATE_TABLE`] row. The text is the lane's `token cost` flag
-    /// prefix, as in `--<prefix>-input-tokens`.
-    Current(&'static str),
-    /// Rates that a run paid when it started before the day `YYYY-MM-DD`.
-    Before(&'static str, RateRow),
+struct CodexLane {
+    /// The model that used the tokens.
+    model: &'static str,
+    /// The `token cost` flag prefix, as in `--<prefix>-input-tokens`.
+    flag_prefix: &'static str,
+    /// A price that has since changed: the day `YYYY-MM-DD` it ended, and the
+    /// rates that a run started before that day paid. With none, the lane is
+    /// priced by the model's [`RATE_TABLE`] row.
+    past: Option<(&'static str, RateRow)>,
 }
 
-/// The separately priced groups of Codex tokens, each with its model.
+impl CodexLane {
+    const fn current(model: &'static str, flag_prefix: &'static str) -> Self {
+        Self {
+            model,
+            flag_prefix,
+            past: None,
+        }
+    }
+}
+
+/// Every separately priced group of Codex tokens.
 ///
 /// A past price comes before its model's current one, so the first lane that
 /// fits a run is the one it paid. `OpenAI` cut the price of GPT-5.6 Luna by 80%
 /// and of GPT-5.6 Terra by 20% on 2026-07-30
 /// ([changelog](https://developers.openai.com/api/docs/changelog)).
-static CODEX_LANES: [(&str, CodexLaneBasis); CODEX_LANE_COUNT] = [
-    (CODEX_DEFAULT_MODEL, CodexLaneBasis::Current("codex")),
-    (
-        CODEX_VOTE_MODEL_DEFAULT,
-        CodexLaneBasis::Before("2026-07-30", RateRow::codex(2.50, 0.25, 3.125, 15.00)),
-    ),
-    (
-        CODEX_VOTE_MODEL_DEFAULT,
-        CodexLaneBasis::Current("codex-terra"),
-    ),
-    (
-        CODEX_REVIEW_MODEL_DEFAULT,
-        CodexLaneBasis::Before("2026-07-30", RateRow::codex(1.00, 0.10, 1.25, 6.00)),
-    ),
-    (
-        CODEX_REVIEW_MODEL_DEFAULT,
-        CodexLaneBasis::Current("codex-mini"),
-    ),
-    (CODEX_LEGACY_SOL_MODEL, CodexLaneBasis::Current("codex-sol")),
-    (
-        CODEX_LEGACY_GPT_5_5_MODEL,
-        CodexLaneBasis::Current("codex-gpt-5-5"),
-    ),
-    (
-        CODEX_LEGACY_MINI_MODEL,
-        CodexLaneBasis::Current("codex-gpt-5-4-mini"),
-    ),
+static CODEX_LANES: [CodexLane; CODEX_LANE_COUNT] = [
+    CodexLane::current(CODEX_DEFAULT_MODEL, "codex"),
+    CodexLane {
+        model: CODEX_VOTE_MODEL_DEFAULT,
+        flag_prefix: "codex-terra-before-2026-07-30",
+        past: Some(("2026-07-30", RateRow::codex(2.50, 0.25, 3.125, 15.00))),
+    },
+    CodexLane::current(CODEX_VOTE_MODEL_DEFAULT, "codex-terra"),
+    CodexLane {
+        model: CODEX_REVIEW_MODEL_DEFAULT,
+        flag_prefix: "codex-mini-before-2026-07-30",
+        past: Some(("2026-07-30", RateRow::codex(1.00, 0.10, 1.25, 6.00))),
+    },
+    CodexLane::current(CODEX_REVIEW_MODEL_DEFAULT, "codex-mini"),
+    CodexLane::current(CODEX_LEGACY_SOL_MODEL, "codex-sol"),
+    CodexLane::current(CODEX_LEGACY_GPT_5_5_MODEL, "codex-gpt-5-5"),
+    CodexLane::current(CODEX_LEGACY_MINI_MODEL, "codex-gpt-5-4-mini"),
 ];
 const CODEX_LANE_COUNT: usize = 8;
 
@@ -306,14 +309,11 @@ fn codex_lane(model: &str, started_at: &str) -> usize {
     };
     CODEX_LANES
         .iter()
-        .position(|(lane_model, basis)| {
-            *lane_model == priced
-                && match basis {
-                    CodexLaneBasis::Current(_prefix) => true,
-                    CodexLaneBasis::Before(day, _row) => {
-                        !started_at.is_empty() && started_at < *day
-                    }
-                }
+        .position(|lane| {
+            lane.model == priced
+                && lane
+                    .past
+                    .is_none_or(|(day, _row)| !started_at.is_empty() && started_at < day)
         })
         .expect("every Codex rate row has a current lane")
 }
@@ -322,13 +322,15 @@ fn codex_lane(model: &str, started_at: &str) -> usize {
 /// display bucket.
 #[must_use]
 pub fn codex_lane_rates(env: &BTreeMap<String, String>) -> CodexLaneRates {
-    CODEX_LANES.map(|(model, basis)| {
-        let row = match basis {
-            CodexLaneBasis::Current(_prefix) => exact_rate_row(TokenVendor::Codex, model)
-                .expect("every Codex lane model has a rate row"),
-            CodexLaneBasis::Before(_day, row) => row,
-        };
-        codex_env_row(env, row, CODEX_MINI_MODELS.contains(&model))
+    CODEX_LANES.map(|lane| {
+        let row = lane.past.map_or_else(
+            || {
+                exact_rate_row(TokenVendor::Codex, lane.model)
+                    .expect("every Codex lane model has a rate row")
+            },
+            |(_day, row)| row,
+        );
+        codex_env_row(env, row, CODEX_MINI_MODELS.contains(&lane.model))
     })
 }
 
@@ -928,17 +930,15 @@ impl CodexLaneCounts {
     }
 
     /// Render the `token cost` flags of the default model and of every other
-    /// model that holds tokens. A past price has no flags.
+    /// group that holds tokens.
     #[must_use]
     pub fn flag_argv(&self) -> Vec<String> {
         let mut argv = Vec::new();
-        for ((model, basis), counts) in CODEX_LANES.iter().zip(&self.0) {
-            let CodexLaneBasis::Current(prefix) = basis else {
-                continue;
-            };
-            if counts.is_zero() && *model != CODEX_DEFAULT_MODEL {
+        for (lane, counts) in CODEX_LANES.iter().zip(&self.0) {
+            if counts.is_zero() && lane.model != CODEX_DEFAULT_MODEL {
                 continue;
             }
+            let prefix = lane.flag_prefix;
             for (field, count) in [
                 ("input", counts.input),
                 ("cached-input", counts.cached_input),
@@ -956,8 +956,8 @@ impl CodexLaneCounts {
     pub fn costs(&self, rates: &CodexLaneRates) -> (f64, f64) {
         let mut default_cost = 0.0;
         let mut mini_cost = 0.0;
-        for (((model, _basis), counts), row) in CODEX_LANES.iter().zip(&self.0).zip(rates) {
-            if CODEX_MINI_MODELS.contains(model) {
+        for ((lane, counts), row) in CODEX_LANES.iter().zip(&self.0).zip(rates) {
+            if CODEX_MINI_MODELS.contains(&lane.model) {
                 mini_cost += counts.cost(*row);
             } else {
                 default_cost += counts.cost(*row);
@@ -979,10 +979,7 @@ impl CodexLaneCounts {
         CODEX_LANES
             .iter()
             .zip(&mut self.0)
-            .find_map(|((_model, basis), counts)| match basis {
-                CodexLaneBasis::Current(prefix) => counts.slot(lane_field(body, prefix)?),
-                CodexLaneBasis::Before(_day, _row) => None,
-            })
+            .find_map(|(lane, counts)| counts.slot(lane_field(body, lane.flag_prefix)?))
     }
 }
 
