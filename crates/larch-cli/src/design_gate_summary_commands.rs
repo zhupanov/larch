@@ -681,12 +681,14 @@ fn read_token_report(design_tmpdir: &Path, started_at: &str) -> BTreeMap<String,
     let Ok(Value::Object(mut data)) = serde_json::from_str::<Value>(&text) else {
         return BTreeMap::new();
     };
-    let _recovered = larch_core::report::enrich_by_model(
-        &mut data,
-        design_tmpdir,
-        "BUCKETS_claude_sub_by_model",
-        &mut larch_core::report::TokenObservations::default(),
-    );
+    for key in ["BUCKETS_codex_by_model", "BUCKETS_claude_sub_by_model"] {
+        let _recovered = larch_core::report::enrich_by_model(
+            &mut data,
+            design_tmpdir,
+            key,
+            &mut larch_core::report::TokenObservations::default(),
+        );
+    }
     let mut buckets: BTreeMap<String, i64> = BTreeMap::new();
     for (vendor, prefix) in [
         ("claude", "C"),
@@ -2476,6 +2478,22 @@ mod tests {
         let buckets = read_token_report(dir.path(), "");
         assert_eq!(buckets.get("--codex-gpt-5-4-mini-input-tokens"), Some(&3));
         assert_eq!(buckets.get("--codex-gpt-5-5-input-tokens"), Some(&4));
+        // The ledger names the model that the report does not.
+        let ledger = dir.path().join("larch-tokens-a.jsonl");
+        fs::write(
+            &ledger,
+            concat!(
+                r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}"#,
+                "\n",
+                r#"{"type":"vendor","vendor":"codex","model":"gpt-5.4-mini","input":9,"ts":"2026-06-25T00:00:10Z"}"#,
+            ),
+        )
+        .expect("write");
+        let json = r#"{"BUCKETS_codex": {"input": 9}}"#;
+        fs::write(dir.path().join("token-report-final.json"), json).expect("write");
+        let buckets = read_token_report(dir.path(), "");
+        assert_eq!(buckets.get("--codex-gpt-5-4-mini-input-tokens"), Some(&9));
+        fs::remove_file(ledger).expect("remove");
         // A run from before a price cut names the price it paid.
         let json = r#"{"BUCKETS_codex_by_model": {"gpt-5.6-luna": {"input": 5}}}"#;
         fs::write(dir.path().join("token-report-final.json"), json).expect("write");
