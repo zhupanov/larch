@@ -98,15 +98,33 @@ mod agent_transcript_tests {
         call(id, "Read", &json!({"file_path": path}))
     }
 
+    const NOTICE: &str = concat!("task", "-notification");
+    const WAITS: &str = "is waiting on its own background work";
+
+    /// A notification of the agent `task`, whose result names another task.
+    fn notification(task: &str, agent: &str, what: &str) -> String {
+        format!(
+            "{PRIVATE}\n<{NOTICE}>\n{task}<status>completed</status>\n\
+             <summary>Agent \"{agent}\" {what}</summary>\n\
+             <result>{PRIVATE}<task-id>quoted</task-id></result>\n</{NOTICE}>"
+        )
+    }
+
+    fn notified(time: &str, text: &str) -> Value {
+        said(time, &json!({"kind": NOTICE}), text)
+    }
+
     /// A notice that the agent `task` waits.
     fn waits(time: &str, task: &str, agent: &str) -> Value {
-        let kind = concat!("task", "-notification");
-        let text = format!(
-            "{PRIVATE}\n<{kind}>\n{task}<status>completed</status>\n\
-             <summary>Agent \"{agent}\" is waiting on its own background work</summary>\n\
-             <result>{PRIVATE}</result>\n</{kind}>"
-        );
-        said(time, &json!({"kind": kind}), &text)
+        notified(time, &notification(task, agent, WAITS))
+    }
+
+    /// What Claude Code writes in an agent's place.
+    fn synthetic(time: &str, block: &Value) -> Value {
+        let message = json!({
+            "id": "x", "model": "<synthetic>", "usage": {}, "content": [block],
+        });
+        line(time, "assistant", json!({"message": message}))
     }
 
     fn handback(time: &str, message: &str) -> Value {
@@ -263,24 +281,26 @@ mod agent_transcript_tests {
     #[test]
     fn an_agent_whose_transcript_is_not_found_has_dashes() {
         on_each_forge(&body(&state_text()), |world| {
-            // No binding, a version-58 row, an id that is a path, and one the
-            // binding doesn't list.
+            // No binding, a version-58 row, an id that is a path, and ones the
+            // binding, which lists another agent, doesn't.
             world.post("21", &format!("costs:{OLD}"), &old_costs(OLD));
             let agents = [
                 ("x/own1", "s1", "own"),
                 ("own2", "s2", "own"),
                 ("skill1", "s3", "skill"),
+                ("skill2", "s4", "skill"),
             ];
             world.bind_agents(&agents);
             let binding = Binding {
-                agents: vec!["x/own1".to_owned()],
+                agents: vec!["skill2".to_owned()],
                 ..world.binding()
             };
             world.bind(NEW, &binding);
-            for agent in ["x/own1", "own2", "skill1"] {
+            for agent in ["x/own1", "own2", "skill1", "skill2"] {
                 world.lay(agent, &second_owner());
             }
-            assert_eq!(world.counted(), ["owners 0 of 3", "skill-agents 0 of 1"]);
+            assert_eq!(world.counted(), ["owners 0 of 3", "skill-agents 1 of 2"]);
+            assert_eq!(world.refusals(), Vec::<String>::new());
             assert_eq!(
                 world.cells("owner-contexts.tsv", ""),
                 [
@@ -291,12 +311,101 @@ mod agent_transcript_tests {
             );
             assert_eq!(
                 world.cells("skill-handoffs.tsv", ""),
-                ["skill1 s3 s3 skill no - -"]
+                ["skill1 s3 s3 skill no - -", "skill2 s4 s4 skill yes - -"]
             );
             for name in ["owner-gaps.tsv", "notices.tsv"] {
                 assert_eq!(world.cells(name, ""), Vec::<String>::new());
                 assert!(world.file(name).starts_with("session\tagent\t"), "{name}");
             }
+        });
+    }
+
+    #[test]
+    fn a_malformed_binding_finds_no_agent() {
+        on_each_forge(&body(&state_text()), |world| {
+            world.bind_agents(&[("own1", "s1", "own"), ("x/own2", "s2", "own")]);
+            world.lay("own1", &first_owner());
+            assert_eq!(world.counted(), ["owners 0 of 2", "skill-agents 0 of 0"]);
+            assert_eq!(
+                world.refusals(),
+                ["the session's binding is unreadable or malformed"]
+            );
+        });
+    }
+
+    #[test]
+    fn what_claude_code_writes_in_an_owners_place_is_skipped() {
+        on_each_forge(&body(&state_text()), |world| {
+            world.bind_agents(&AGENTS[..1]);
+            world.lay(
+                "own1",
+                &[
+                    sent("03:10:00", "r1", 100, &bash("a1", "git status")),
+                    synthetic("03:10:01", &text("API Error")),
+                    synthetic("03:10:02", &bash("a2", "make")),
+                    sent("03:15:01", "r2", 100, &text("four")),
+                ],
+            );
+            assert_eq!(world.counted(), ["owners 1 of 1", "skill-agents 0 of 0"]);
+            assert_eq!(
+                world.cells("owner-contexts.tsv", ""),
+                [
+                    "own1 s1 s1 own yes text - 1 4 0",
+                    "own1 s1 s1 own yes calls - 1 24 24",
+                ]
+            );
+            assert_eq!(
+                world.cells("owner-gaps.tsv", ""),
+                ["own1 s1 s1 own 2026-01-02T03:15:01Z 301 - command git"]
+            );
+        });
+    }
+
+    #[test]
+    fn a_wait_notice_is_its_own_notifications() {
+        let one = "<task-id>kid1</task-id>";
+        let two = "<task-id>kid2</task-id>";
+        on_each_forge(&body(&state_text()), |world| {
+            world.bind_agents(&AGENTS[2..]);
+            let ended = notification(one, "a", "completed");
+            let waits = |task: &str, agent: &str| notification(task, agent, WAITS);
+            world.lay(
+                "skill1",
+                &[
+                    notified("03:30:58", &(ended + &waits(two, "b"))),
+                    notified("03:31:00", &(waits(one, "a") + &waits(two, "b"))),
+                    notified("03:32:00", &waits("", "c")),
+                ],
+            );
+            // With no `toolUseResult`, a result's words say it was moved.
+            let moved = "a line\nCommand did not complete within its 120s timeout and \
+                         was moved to the background (ID: b1). Output is being written to: f";
+            world.lay(
+                "kid2",
+                &[
+                    sent("03:20:00", "r1", 100, &bash("a2", "/x/test.sh all")),
+                    sent("03:20:30", "r2", 100, &in_background("a1", "make")),
+                    result("03:30:59", "a2", moved),
+                ],
+            );
+            let agent = json!({"description": "d"});
+            world.lay(
+                "kid1",
+                &[
+                    sent("03:20:00", "r1", 100, &call("a1", "Agent", &agent)),
+                    result("03:20:01", "a1", "Async agent launched successfully."),
+                ],
+            );
+            world.read();
+            assert_eq!(
+                world.cells("notices.tsv", ""),
+                [
+                    "skill1 s3 2026-01-02T03:30:58Z kid2 b command make",
+                    "skill1 s3 2026-01-02T03:31:00Z kid1 a tool Agent",
+                    "skill1 s3 2026-01-02T03:31:00Z kid2 b script test.sh all",
+                    "skill1 s3 2026-01-02T03:32:00Z - c unknown",
+                ]
+            );
         });
     }
 
@@ -323,12 +432,6 @@ mod agent_transcript_tests {
 
     #[test]
     fn a_hand_off_says_whether_the_skill_finished() {
-        let synthetic = |words: &str| {
-            let message = json!({
-                "id": "x", "model": "<synthetic>", "usage": {}, "content": [text(words)],
-            });
-            line("03:50:00", "assistant", json!({"message": message}))
-        };
         for (lines, cells) in [
             (
                 vec![handback("03:40:00", "finished: yes\nwaiting: a#1")],
@@ -354,7 +457,7 @@ mod agent_transcript_tests {
                 vec![
                     sent("03:40:00", "r1", 100, &text("finished: no\nwaiting for: a")),
                     sent("03:41:00", "r2", 100, &text(" ")),
-                    synthetic("API Error"),
+                    synthetic("03:50:00", &text("API Error")),
                 ],
                 "no a",
             ),

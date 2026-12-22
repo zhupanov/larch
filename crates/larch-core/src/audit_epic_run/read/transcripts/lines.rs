@@ -280,11 +280,9 @@ impl Line {
             .map(|block| text_of(block, "/id"))
     }
 
-    /// The texts the agent itself wrote on the line; one Claude Code writes in
-    /// its place, an API error say, is none.
+    /// The texts the agent wrote on the line.
     pub fn texts(&self) -> impl Iterator<Item = &str> {
-        let own = text_of(&self.entry, "/type") == "assistant"
-            && text_of(&self.entry, "/message/model") != SYNTHETIC;
+        let own = text_of(&self.entry, "/type") == "assistant";
         blocks(&self.entry)
             .filter(move |block| own && block_type(block) == "text")
             .map(|block| text_of(block, "/text"))
@@ -297,12 +295,20 @@ impl Line {
             .map(|block| text_of(block, "/tool_use_id"))
     }
 
-    /// Whether the line's result says that the harness put its call in the
-    /// background: a command it moved there, or an agent it launched there.
+    /// Whether the line's result, whose text is `text`, says that the harness
+    /// put its call in the background: a command it moved there, or an agent
+    /// it launched there. The words count only on a line with no
+    /// `toolUseResult`, since a command's output may quote them.
     #[must_use]
-    pub fn is_backgrounded(&self) -> bool {
+    pub fn is_backgrounded(&self, text: &str) -> bool {
+        let moved = || {
+            text.lines().any(|line| {
+                line.starts_with("Command ") && line.contains("was moved to the background")
+            })
+        };
         !text_of(&self.entry, "/toolUseResult/backgroundTaskId").is_empty()
             || text_of(&self.entry, "/toolUseResult/status") == "async_launched"
+            || (self.entry.get("toolUseResult").is_none() && (self.is_launch(text) || moved()))
     }
 
     #[must_use]
@@ -426,10 +432,12 @@ impl Transcript {
             && (blocks(entry).any(marked) || prompted())
     }
 
-    /// Read a transcript; `None` when no line of it is a JSON object.
+    /// Read a transcript; `None` when no line of it is a JSON object. What
+    /// Claude Code writes in the agent's place, an API error say, is skipped.
     #[must_use]
     pub fn read(text: &str) -> Option<Self> {
         let mut read = Self::default();
+        let mut found = false;
         let mut uuids = HashSet::new();
         let mut known = HashSet::new();
         // The request whose lines are being read.
@@ -438,6 +446,10 @@ impl Transcript {
             let Ok(entry @ Value::Object(_)) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
+            found = true;
+            if text_of(&entry, "/message/model") == SYNTHETIC {
+                continue;
+            }
             if let Some(uuid) = entry.get("uuid").and_then(Value::as_str)
                 && !uuids.insert(uuid.to_owned())
             {
@@ -486,6 +498,6 @@ impl Transcript {
             }
             read.lines.push(line);
         }
-        (!read.lines.is_empty()).then_some(read)
+        found.then_some(read)
     }
 }

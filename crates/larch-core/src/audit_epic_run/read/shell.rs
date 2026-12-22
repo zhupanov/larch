@@ -1,13 +1,19 @@
 //! What a Bash command runs, read as a shell reads it.
 //!
 //! Quotes and escapes are taken off, and parts split at `;`, `&`, `|`,
-//! newlines, `(`, `)`, backticks and `$(` outside quotes. A redirection's
-//! file is no word of its part.
+//! newlines, `(` and `)` outside quotes. A redirection's file is no word of
+//! its part, and neither are an array's elements.
+//!
+//! The commands of a `$(…)`, of backticks and of a `<(…)` are parts of their
+//! own, and the part around them goes on after them.
 //!
 //! A command inside a quoted argument, a comment or a here-document is not
 //! run, so it is no part. One in a `$(…)` inside double quotes is run.
 
 use std::{cmp::Reverse, collections::HashMap, str::Chars};
+
+/// The words of a part, and how much of the command was left where it began.
+type Read = (usize, Vec<String>);
 
 /// The words before a command that leave it run.
 const PREFIXES: [&str; 15] = [
@@ -31,6 +37,15 @@ impl Part {
         self.word.get_or_insert_default().push_str(text);
     }
 
+    /// End the part, and add it to `parts` when it has a word.
+    fn end(&mut self, parts: &mut Vec<Read>) {
+        self.end_word();
+        let part = std::mem::take(self);
+        if !part.words.is_empty() {
+            parts.push((part.start.unwrap_or(0), part.words));
+        }
+    }
+
     fn end_word(&mut self) {
         if let Some(word) = self.word.take()
             && !std::mem::take(&mut self.redirected)
@@ -51,8 +66,8 @@ impl Part {
 /// A command being read.
 struct Shell<'a> {
     rest: Chars<'a>,
-    /// The words of each part read so far, and its start.
-    parts: Vec<(usize, Vec<String>)>,
+    /// The parts read of the substitutions so far.
+    substituted: Vec<Read>,
     /// The here-documents the line opened: each one's delimiter, and whether
     /// its tabs are stripped.
     documents: Vec<(String, bool)>,
@@ -67,14 +82,6 @@ impl Shell<'_> {
 
     fn next_is(&mut self, wanted: char) -> bool {
         self.next_if(|next| next == wanted).is_some()
-    }
-
-    fn end_part(&mut self, part: &mut Part) {
-        part.end_word();
-        let part = std::mem::take(part);
-        if !part.words.is_empty() {
-            self.parts.push((part.start.unwrap_or(0), part.words));
-        }
     }
 
     /// The text of the quoted string that `first`, just read, opens; `None`
@@ -105,17 +112,19 @@ impl Shell<'_> {
                     Some(next @ ('"' | '\\' | '$' | '`')) => text.push(next),
                     Some(next) => text.extend(['\\', next]),
                 },
-                '$' if runs && self.next_is('(') => text.push_str(&self.substitution()),
+                '$' if runs && self.next_is('(') => text.push_str(&self.substitution(')')),
                 _ => text.push(character),
             }
         }
         text
     }
 
-    /// A `$(…)` as written, whose `$(` was read. Its commands are read as parts.
-    fn substitution(&mut self) -> String {
+    /// A substitution as written, but opened by `$(`, whose opening was read
+    /// and which `close` ends. Its commands are read as parts.
+    fn substitution(&mut self, close: char) -> String {
         let inside = self.rest.as_str();
-        self.read(true);
+        let parts = self.read(Some(close));
+        self.substituted.extend(parts);
         let read = inside.len() - self.rest.as_str().len();
         format!("$({}", &inside[..read])
     }
@@ -152,9 +161,9 @@ impl Shell<'_> {
             if let Some(quoted) = self.quoted(next, false) {
                 text.push_str(&quoted);
             } else if next == '$' && self.next_is('(') {
-                let ran = self.parts.len();
-                text.push_str(&self.substitution());
-                self.parts.truncate(ran);
+                let ran = self.substituted.len();
+                text.push_str(&self.substitution(')'));
+                self.substituted.truncate(ran);
             } else if next == '\\' {
                 text.extend(self.rest.next());
             } else {
@@ -164,9 +173,10 @@ impl Shell<'_> {
         (text, stripped)
     }
 
-    /// Read the parts to the end or, when `nested`, past the `)` that closes
-    /// the `$(` just read.
-    fn read(&mut self, nested: bool) {
+    /// The parts up to the end or, in a substitution, past the `close` that
+    /// ends it.
+    fn read(&mut self, close: Option<char>) -> Vec<Read> {
+        let mut parts = Vec::new();
         let mut part = Part::default();
         let mut open = 0_usize;
         loop {
@@ -187,28 +197,30 @@ impl Shell<'_> {
                 }
                 '#' if part.word.is_none() => while self.next_if(|next| next != '\n').is_some() {},
                 '\n' => {
-                    self.end_part(&mut part);
+                    part.end(&mut parts);
                     let documents = std::mem::take(&mut self.documents);
                     self.rest = past_documents(self.rest.as_str(), documents).chars();
                 }
-                ')' if nested && open == 0 => break,
+                _ if close == Some(character) && open == 0 => break,
                 ')' => {
                     open = open.saturating_sub(1);
-                    self.end_part(&mut part);
+                    part.end(&mut parts);
+                }
+                // An array's elements are not run.
+                '(' if part.word.as_ref().is_some_and(|word| word.ends_with('=')) => {
+                    self.read(Some(')'));
                 }
                 '(' => {
                     open += 1;
-                    self.end_part(&mut part);
+                    part.end(&mut parts);
                 }
-                '$' if self.next_is('(') => {
-                    open += 1;
-                    self.end_part(&mut part);
-                }
+                '$' | '<' | '>' if self.next_is('(') => part.push(&self.substitution(')')),
+                '`' => part.push(&self.substitution('`')),
                 '&' if self.next_is('>') => {
                     part.end_word();
                     part.redirected = true;
                 }
-                ';' | '&' | '|' | '`' => self.end_part(&mut part),
+                ';' | '&' | '|' => part.end(&mut parts),
                 '<' if self.next_is('<') => {
                     part.end_word();
                     if self.next_is('<') {
@@ -229,7 +241,8 @@ impl Shell<'_> {
                 part.start.get_or_insert(left);
             }
         }
-        self.end_part(&mut part);
+        part.end(&mut parts);
+        parts
     }
 }
 
@@ -259,12 +272,13 @@ fn past_documents(mut rest: &str, documents: Vec<(String, bool)>) -> &str {
 fn parts(command: &str) -> Vec<Vec<String>> {
     let mut shell = Shell {
         rest: command.chars(),
-        parts: Vec::new(),
+        substituted: Vec::new(),
         documents: Vec::new(),
     };
-    shell.read(false);
-    shell.parts.sort_by_key(|(start, _)| Reverse(*start));
-    shell.parts.into_iter().map(|(_, words)| words).collect()
+    let mut parts = shell.read(None);
+    parts.append(&mut shell.substituted);
+    parts.sort_by_key(|(start, _)| Reverse(*start));
+    parts.into_iter().map(|(_, words)| words).collect()
 }
 
 /// The variable `word` sets and its value, when it is an assignment.
@@ -327,21 +341,19 @@ fn is_subcommand(word: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte))
 }
 
-/// The variables that the parts of nothing but assignments set.
-fn variables(parts: &[Vec<String>]) -> HashMap<&str, &str> {
-    parts
+/// The variables a part of nothing but assignments sets.
+fn variables(words: &[String]) -> impl Iterator<Item = (&str, &str)> {
+    let words = match words.split_first() {
+        Some((first, rest)) if first == "export" => rest,
+        _ => words,
+    };
+    words
         .iter()
-        .map(|words| match words.split_first() {
-            Some((first, rest)) if first == "export" => rest,
-            _ => &words[..],
-        })
-        .filter(|words| words.iter().all(|word| is_assignment(word)))
-        .flatten()
+        .filter(|_| words.iter().all(|word| is_assignment(word)))
         .filter_map(|word| assignment(word))
-        .collect()
 }
 
-/// `word`, or the value of the variable that is all of it.
+/// `word`, or the value of the variable that is all of it, when it has one.
 fn resolved<'a>(word: &'a str, variables: &HashMap<&str, &'a str>) -> &'a str {
     word.strip_prefix('$')
         .map(|name| {
@@ -350,20 +362,23 @@ fn resolved<'a>(word: &'a str, variables: &HashMap<&str, &'a str>) -> &'a str {
                 .unwrap_or(name)
         })
         .and_then(|name| variables.get(name).copied())
+        .filter(|value| !value.is_empty())
         .unwrap_or(word)
 }
 
-/// The programs `parts` run, past the words that leave a command run.
+/// The programs `parts` run, past the words that leave a command run. A
+/// variable has the value last set before the program.
 fn programs(parts: &[Vec<String>]) -> Vec<Program> {
-    let variables = variables(parts);
+    let mut known = HashMap::new();
     parts
         .iter()
         .filter_map(|words| {
+            known.extend(variables(words));
             let mut words = words
                 .iter()
                 .skip_while(|word| is_assignment(word) || PREFIXES.contains(&word.as_str()));
             Some(Program {
-                path: resolved(words.next()?, &variables).to_owned(),
+                path: resolved(words.next()?, &known).to_owned(),
                 arguments: words.cloned().collect(),
             })
         })
@@ -409,11 +424,14 @@ pub fn ran(command: &str) -> (&'static str, String) {
             .collect();
         return ("script", words.join(" "));
     }
-    let variables = variables(&parts);
+    let mut known = HashMap::new();
     let first = parts
         .iter()
-        .find_map(|words| words.iter().find(|word| !is_assignment(word)))
-        .map(|word| base_name(resolved(word, &variables)))
+        .find_map(|words| {
+            known.extend(variables(words));
+            words.iter().find(|word| !is_assignment(word))
+        })
+        .map(|word| base_name(resolved(word, &known)))
         .filter(|name| is_command_name(name));
     ("command", first.unwrap_or("-").to_owned())
 }
@@ -485,7 +503,46 @@ mod tests {
             (
                 "S=/Users/me; T=$(date) FOO=1 /usr/bin/git x",
                 "command",
-                "date",
+                "git",
+            ),
+            // What follows a substitution is its command's, not a command.
+            (
+                "printf '%s\\n' $(date) 'larch.sh' private words",
+                "command",
+                "printf",
+            ),
+            ("printf `date` larch.sh private", "command", "printf"),
+            ("diff <(date) larch.sh private", "command", "diff"),
+            ("A=(larch.sh private) git x", "command", "git"),
+            ("echo $(larch run-log list) x", "larch", "run-log list"),
+            ("echo `larch run-log list` x", "larch", "run-log list"),
+            ("cat <(larch run-log list)", "larch", "run-log list"),
+            ("$(git root)/larch.sh pr create", "larch", "pr create"),
+            // A variable has the value it was last given.
+            (
+                "P=echo && \"$P\" private words && P=larch",
+                "command",
+                "echo",
+            ),
+            (
+                "P=echo; P=larch; $P run-log list; P=echo",
+                "larch",
+                "run-log list",
+            ),
+            (
+                "L=$(command -v larch); \"$L\" implement-epic log",
+                "larch",
+                "implement-epic log",
+            ),
+            (
+                "export L=`which larch`; $L implement-epic log",
+                "larch",
+                "implement-epic log",
+            ),
+            (
+                "L=; \"$L\" implement-epic log",
+                "larch",
+                "implement-epic log",
             ),
             ("S=/Users/me\nA=1 /usr/bin/git x", "command", "git"),
             ("echo \"$(date)\"", "command", "echo"),
@@ -512,6 +569,10 @@ mod tests {
             (
                 "L=/x/larch.sh; \"$L\" implement-epic checkpoint --run $RUN; echo $?",
                 vec!["checkpoint"],
+            ),
+            (
+                "L=$(command -v larch); \"$L\" implement-epic log",
+                vec!["log"],
             ),
             (
                 "A=1 B='2 3' exec larch implement-epic loop-hold",

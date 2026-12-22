@@ -18,7 +18,7 @@ use crate::{
         costs::{Row, cell},
         shell::ran,
     },
-    implement_epic::cost::waiting_notice,
+    implement_epic::cost::waiting_notices,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -131,7 +131,8 @@ pub fn waiting_children(session: &Session, agents: &BTreeMap<String, String>) ->
             transcript
                 .lines
                 .iter()
-                .filter_map(|line| waiting_notice(&line.entry)?.task)
+                .flat_map(|line| waiting_notices(&line.entry))
+                .filter_map(|notice| notice.task)
                 .filter_map(plain_id)
                 .map(str::to_owned)
                 .collect::<Vec<_>>()
@@ -346,7 +347,7 @@ fn background_operation(transcript: &Transcript, until: i128) -> Option<String> 
             .filter(|call| call.is_background());
         let moved = line
             .results()
-            .filter(|_| line.is_backgrounded())
+            .filter(|(_, text)| line.is_backgrounded(text))
             .filter_map(|(id, _)| call(id))
             .filter(|call| !call.is_background());
         for call in started.chain(moved) {
@@ -365,7 +366,7 @@ fn notice_rows(transcript: &Transcript, children: &BTreeMap<String, String>) -> 
     transcript
         .lines
         .iter()
-        .filter_map(|line| Some((line, waiting_notice(&line.entry)?)))
+        .flat_map(|line| waiting_notices(&line.entry).map(move |notice| (line, notice)))
         .map(|(line, notice)| {
             let child = notice.task.and_then(plain_id);
             let operation = child

@@ -260,7 +260,7 @@ pub fn parse_transcript_as(text: &str, protocol: u8) -> Result<Transcript, Strin
         let Ok(entry) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        if two && waiting_notice(&entry).is_some() {
+        if two && waiting_notices(&entry).next().is_some() {
             transcript.notices += 1;
         }
         match entry.get("type").and_then(Value::as_str) {
@@ -459,9 +459,9 @@ pub(crate) struct WaitingNotice<'a> {
     pub summary: &'a str,
 }
 
-/// The wait notice `entry` brings its agent (rule 8 of #9151): a user line's
+/// The text of the task notifications `entry` brings its agent: a user line's
 /// text, or one Claude Code queues as an attachment.
-pub(crate) fn waiting_notice(entry: &Value) -> Option<WaitingNotice<'_>> {
+fn notifications(entry: &Value) -> Option<&str> {
     let (kind, text) = match entry.get("type").and_then(Value::as_str)? {
         "user" => ("/origin/kind", "/message/content"),
         "attachment" => ("/attachment/origin/kind", "/attachment/prompt"),
@@ -470,17 +470,29 @@ pub(crate) fn waiting_notice(entry: &Value) -> Option<WaitingNotice<'_>> {
     if entry.pointer(kind).and_then(Value::as_str) != Some(NOTICE_KIND) {
         return None;
     }
-    let text = entry.pointer(text).and_then(Value::as_str)?;
-    let summary = text
-        .split("<summary>")
-        .skip(1)
-        .filter_map(|rest| rest.split_once("</summary>"))
-        .find_map(|(summary, _)| summary.strip_suffix(WAITING))?;
-    let task = text
-        .split_once("<task-id>")
-        .and_then(|(_, rest)| rest.split_once("</task-id>"))
-        .map(|(task, _)| task);
-    Some(WaitingNotice { task, summary })
+    entry.pointer(text).and_then(Value::as_str)
+}
+
+/// The wait notices `entry` brings its agent (rule 8 of #9151), one for each
+/// of its notifications that is one.
+pub(crate) fn waiting_notices(entry: &Value) -> impl Iterator<Item = WaitingNotice<'_>> {
+    notifications(entry)
+        .into_iter()
+        .flat_map(|text| text.split("<task-notification>"))
+        .filter_map(|notification| {
+            let (at, summary) = notification
+                .match_indices("<summary>")
+                .find_map(|(at, tag)| {
+                    let (summary, _) = notification[at + tag.len()..].split_once("</summary>")?;
+                    Some((at, summary.strip_suffix(WAITING)?))
+                })?;
+            // A result, after the summary, may quote another's id.
+            let task = notification[..at]
+                .split_once("<task-id>")
+                .and_then(|(_, rest)| rest.split_once("</task-id>"))
+                .map(|(task, _)| task);
+            Some(WaitingNotice { task, summary })
+        })
 }
 
 /// Item and role from an agent description: `<step> <role>[ <n>]`, or
