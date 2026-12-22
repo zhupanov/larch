@@ -1,6 +1,6 @@
-//! Black-box coverage for the `/deps` verbs that read standard input.
+//! Black-box coverage for `deps write-proposals`, which reads standard input.
 //!
-//! These run the binary with a chosen stdin. An in-process test would read
+//! It runs the binary with a chosen stdin. An in-process test would read
 //! whatever stdin `cargo test` inherited, and block for as long as it is open.
 
 use assert_cmd::Command;
