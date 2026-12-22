@@ -148,10 +148,11 @@ fn interval(transcript: &Transcript, row: &Row) -> Option<Part> {
     if last < first || early || late {
         return None;
     }
-    let after = first
-        .checked_sub(1)
-        .map_or(0, |before| requests[before].last + 1);
-    let prompt = (after..requests[first].first).rfind(|at| {
+    let before = first.checked_sub(1).map(|before| &requests[before]);
+    let after = before.map_or(0, |before| before.last + 1);
+    // The request before may run on past the prompt.
+    let earliest = before.map_or(0, |before| before.first + 1);
+    let prompt = (earliest..requests[first].first).rfind(|at| {
         matches!(
             transcript.lines[*at].message(Driver::Loop),
             Some((Sender::Operator, _))
@@ -352,9 +353,12 @@ fn names_epic(prompt: &str, epic: &str, loop_dir: &str) -> bool {
         .split(|character: char| character.is_whitespace() || "\"'`()<>,;/".contains(character))
         .any(|word| Some(word) == loop_name)
         || prompt.match_indices(epic).any(|(at, _)| {
-            let word = |character: char| character.is_ascii_alphanumeric() || character == '/';
-            !prompt[..at].ends_with(word)
-                && !prompt[at + epic.len()..].starts_with(|next: char| next.is_ascii_digit())
+            // An owner's or a project's name may hold any of these.
+            let named =
+                |character: char| character.is_ascii_alphanumeric() || "-_./".contains(character);
+            !prompt[..at].ends_with(named)
+                && !prompt[at + epic.len()..]
+                    .starts_with(|next: char| next.is_ascii_alphanumeric() || next == '_')
         })
 }
 
@@ -433,7 +437,7 @@ fn turns(transcript: &Transcript, agents: &BTreeSet<&str>) -> Vec<Turn> {
                 turn.requests.push(request);
             }
         }
-        for (id, _) in line.results() {
+        for (id, text) in line.results() {
             let Some(call) = transcript.calls.get(id) else {
                 continue;
             };
@@ -442,6 +446,9 @@ fn turns(transcript: &Transcript, agents: &BTreeSet<&str>) -> Vec<Turn> {
             }
             if call.is_agent() && session_number(call.input("description")).is_some() {
                 agents.insert(line.started_agent());
+                if line.is_foreground_handback(id, &text) {
+                    inputs.push((Prompt::Checkpoint, line.time));
+                }
             }
         }
         let prompt = match line.message(Driver::Loop) {

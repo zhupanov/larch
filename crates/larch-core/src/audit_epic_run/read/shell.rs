@@ -3,9 +3,9 @@
 //! backticks and `$(` outside quotes.
 //!
 //! A command inside a quoted argument, a comment or a here-document is not
-//! run, so it is no part.
+//! run, so it is no part. One in a `$(…)` inside double quotes is run.
 
-use std::iter::Peekable;
+use std::str::Chars;
 
 /// The words before a command that leave it run.
 const PREFIXES: [&str; 15] = [
@@ -13,64 +13,180 @@ const PREFIXES: [&str; 15] = [
     "env", "sh", "bash",
 ];
 
-/// The command's parts so far, and the here-documents its line opened.
+/// One part of a command: its words, and the word being read.
 #[derive(Default)]
-struct Parts {
-    ended: Vec<Vec<String>>,
+struct Part {
     words: Vec<String>,
     word: Option<String>,
-    /// Each here-document's delimiter, and whether its tabs are stripped.
-    documents: Vec<(String, bool)>,
 }
 
-impl Parts {
-    fn push(&mut self, character: char) {
-        self.word.get_or_insert_default().push(character);
+impl Part {
+    fn push(&mut self, text: &str) {
+        self.word.get_or_insert_default().push_str(text);
     }
 
     fn end_word(&mut self) {
         self.words.extend(self.word.take());
     }
-
-    fn end_part(&mut self) {
-        self.end_word();
-        if !self.words.is_empty() {
-            self.ended.push(std::mem::take(&mut self.words));
-        }
-    }
 }
 
-/// The rest of a quoted string whose opening `quote` was read.
-fn quoted(quote: char, rest: &mut impl Iterator<Item = char>) -> String {
-    let mut text = String::new();
-    while let Some(character) = rest.next() {
-        match character {
-            _ if character == quote => break,
-            '\\' if quote == '"' => match rest.next() {
-                Some('\n') | None => {}
-                Some(next @ ('"' | '\\' | '$' | '`')) => text.push(next),
-                Some(next) => text.extend(['\\', next]),
-            },
-            _ => text.push(character),
-        }
-    }
-    text
+/// A command being read.
+struct Shell<'a> {
+    rest: Chars<'a>,
+    /// The words of each part read so far.
+    parts: Vec<Vec<String>>,
+    /// The here-documents the line opened: each one's delimiter, and whether
+    /// its tabs are stripped.
+    documents: Vec<(String, bool)>,
 }
 
-/// A here-document's delimiter, whose `<<` was read.
-fn delimiter(rest: &mut Peekable<impl Iterator<Item = char>>) -> (String, bool) {
-    let stripped = rest.next_if_eq(&'-').is_some();
-    while rest.next_if(|next| matches!(next, ' ' | '\t')).is_some() {}
-    let mut text = String::new();
-    while let Some(next) = rest.next_if(|next| !next.is_whitespace() && !";&|()<>".contains(*next))
-    {
-        match next {
-            '\'' | '"' => text.push_str(&quoted(next, rest)),
-            '\\' => text.extend(rest.next()),
-            _ => text.push(next),
+impl Shell<'_> {
+    fn next_if(&mut self, wanted: impl Fn(char) -> bool) -> Option<char> {
+        let next = self.rest.clone().next().filter(|next| wanted(*next))?;
+        self.rest.next();
+        Some(next)
+    }
+
+    fn next_is(&mut self, wanted: char) -> bool {
+        self.next_if(|next| next == wanted).is_some()
+    }
+
+    fn end_part(&mut self, part: &mut Part) {
+        part.end_word();
+        if !part.words.is_empty() {
+            self.parts.push(std::mem::take(&mut part.words));
         }
     }
-    (text, stripped)
+
+    /// The text of the quoted string that `first`, just read, opens; `None`
+    /// when it opens none.
+    fn quoted(&mut self, first: char) -> Option<String> {
+        match first {
+            '\'' => Some(
+                self.rest
+                    .by_ref()
+                    .take_while(|next| *next != '\'')
+                    .collect(),
+            ),
+            '"' => Some(self.double_quoted()),
+            '$' if self.next_is('\'') => Some(self.ansi_quoted()),
+            _ => None,
+        }
+    }
+
+    /// The rest of a `"…"`. The commands of a `$(…)` in it are read as parts,
+    /// and its text stays as written.
+    fn double_quoted(&mut self) -> String {
+        let mut text = String::new();
+        while let Some(character) = self.rest.next() {
+            match character {
+                '"' => break,
+                '\\' => match self.rest.next() {
+                    Some('\n') | None => {}
+                    Some(next @ ('"' | '\\' | '$' | '`')) => text.push(next),
+                    Some(next) => text.extend(['\\', next]),
+                },
+                '$' if self.next_is('(') => {
+                    let inside = self.rest.as_str();
+                    self.read(true);
+                    let read = inside.len() - self.rest.as_str().len();
+                    text.push_str("$(");
+                    text.push_str(&inside[..read]);
+                }
+                _ => text.push(character),
+            }
+        }
+        text
+    }
+
+    /// The rest of a `$'…'`. An escape that gives a character by its number
+    /// stays as written.
+    fn ansi_quoted(&mut self) -> String {
+        let mut text = String::new();
+        while let Some(character) = self.rest.next() {
+            match character {
+                '\'' => break,
+                '\\' => match self.rest.next() {
+                    Some('n') => text.push('\n'),
+                    Some('t') => text.push('\t'),
+                    Some('r') => text.push('\r'),
+                    Some(next @ ('\'' | '"' | '\\' | '?')) => text.push(next),
+                    next => text.extend(std::iter::once('\\').chain(next)),
+                },
+                _ => text.push(character),
+            }
+        }
+        text
+    }
+
+    /// A here-document's delimiter, whose `<<` was read.
+    fn delimiter(&mut self) -> (String, bool) {
+        let stripped = self.next_is('-');
+        while self.next_if(|next| matches!(next, ' ' | '\t')).is_some() {}
+        let mut text = String::new();
+        while let Some(next) =
+            self.next_if(|next| !next.is_whitespace() && !";&|()<>".contains(next))
+        {
+            if let Some(quoted) = self.quoted(next) {
+                text.push_str(&quoted);
+            } else if next == '\\' {
+                text.extend(self.rest.next());
+            } else {
+                text.push(next);
+            }
+        }
+        (text, stripped)
+    }
+
+    /// Read the parts to the end or, when `nested`, past the `)` that closes
+    /// the `$(` just read.
+    fn read(&mut self, nested: bool) {
+        let mut part = Part::default();
+        let mut open = 0_usize;
+        while let Some(character) = self.rest.next() {
+            if let Some(quoted) = self.quoted(character) {
+                part.push(&quoted);
+                continue;
+            }
+            match character {
+                '\\' => {
+                    if let Some(next) = self.rest.next().filter(|next| *next != '\n') {
+                        part.push(next.encode_utf8(&mut [0; 4]));
+                    }
+                }
+                '#' if part.word.is_none() => while self.next_if(|next| next != '\n').is_some() {},
+                '\n' => {
+                    self.end_part(&mut part);
+                    let documents = std::mem::take(&mut self.documents);
+                    self.rest = past_documents(self.rest.as_str(), documents).chars();
+                }
+                ')' if nested && open == 0 => break,
+                ')' => {
+                    open = open.saturating_sub(1);
+                    self.end_part(&mut part);
+                }
+                '(' => {
+                    open += 1;
+                    self.end_part(&mut part);
+                }
+                '$' if self.next_is('(') => {
+                    open += 1;
+                    self.end_part(&mut part);
+                }
+                ';' | '&' | '|' | '`' => self.end_part(&mut part),
+                '<' if self.next_is('<') => {
+                    part.end_word();
+                    if !self.next_is('<') {
+                        let document = self.delimiter();
+                        self.documents.push(document);
+                    }
+                }
+                ' ' | '\t' | '\r' | '<' | '>' => part.end_word(),
+                _ => part.push(character.encode_utf8(&mut [0; 4])),
+            }
+        }
+        self.end_part(&mut part);
+    }
 }
 
 /// `rest` past the bodies of `documents`. One whose delimiter never comes has
@@ -97,54 +213,13 @@ fn past_documents(mut rest: &str, documents: Vec<(String, bool)>) -> &str {
 
 /// The words of each part of `command`.
 fn parts(command: &str) -> Vec<Vec<String>> {
-    let mut read = Parts::default();
-    let mut text = command;
-    loop {
-        // A line at a time, except where a quote or an escape runs on.
-        let mut rest = text.chars().peekable();
-        let mut ended = true;
-        while let Some(character) = rest.next() {
-            match character {
-                '\'' | '"' => {
-                    let quoted = quoted(character, &mut rest);
-                    read.word.get_or_insert_default().push_str(&quoted);
-                }
-                '\\' => {
-                    if let Some(next) = rest.next().filter(|next| *next != '\n') {
-                        read.push(next);
-                    }
-                }
-                '#' if read.word.is_none() => while rest.next_if(|next| *next != '\n').is_some() {},
-                '\n' => {
-                    read.end_part();
-                    if !read.documents.is_empty() {
-                        ended = false;
-                        break;
-                    }
-                }
-                ';' | '&' | '|' | '(' | ')' | '`' => read.end_part(),
-                '$' if rest.next_if_eq(&'(').is_some() => read.end_part(),
-                '<' if rest.next_if_eq(&'<').is_some() => {
-                    read.end_word();
-                    if rest.next_if_eq(&'<').is_none() {
-                        let document = delimiter(&mut rest);
-                        read.documents.push(document);
-                    }
-                }
-                ' ' | '\t' | '\r' | '<' | '>' => read.end_word(),
-                _ => read.push(character),
-            }
-        }
-        if ended {
-            read.end_part();
-            return read.ended;
-        }
-        let left: usize = rest.map(char::len_utf8).sum();
-        text = past_documents(
-            &text[text.len() - left..],
-            std::mem::take(&mut read.documents),
-        );
-    }
+    let mut shell = Shell {
+        rest: command.chars(),
+        parts: Vec::new(),
+        documents: Vec::new(),
+    };
+    shell.read(false);
+    shell.parts
 }
 
 /// Whether `word` opens with a variable's name and an `=`.
@@ -226,6 +301,37 @@ mod tests {
             (
                 "gh x --body \"ran; larch implement-epic loop-answer\"",
                 vec![],
+            ),
+            (
+                "OUT=\"$(larch implement-epic checkpoint --run r)\"",
+                vec!["checkpoint"],
+            ),
+            (
+                "OUT=\"$(\"$L\" implement-epic loop-start --epic 1)\"; echo \"$OUT\"",
+                vec!["loop-start"],
+            ),
+            // The rest of the quoted string is text again.
+            (
+                "echo \"$( (true); larch implement-epic next); larch implement-epic loop-answer\"",
+                vec!["next"],
+            ),
+            ("echo \"\\$(larch implement-epic loop-answer)\"", vec![]),
+            (
+                "gh x --body \"$(cat <<'EOF'\nOption \"don't wait\"\nlarch implement-epic loop-grant\nEOF\n)\"; larch implement-epic loop-answer",
+                vec!["loop-answer"],
+            ),
+            (
+                "echo $'don\\'t; larch implement-epic loop-answer --run r'",
+                vec![],
+            ),
+            (
+                "echo $'a\\\\'; larch implement-epic loop-end",
+                vec!["loop-end"],
+            ),
+            // Double quotes have no `$'…'` in them.
+            (
+                "echo \"$'\"; larch implement-epic loop-end; echo \"'\"",
+                vec!["loop-end"],
             ),
             ("echo é # larch implement-epic loop-answer", vec![]),
             ("echo larch implement-epic loop-answer", vec![]),

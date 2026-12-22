@@ -60,6 +60,13 @@ pub fn find(session: &Session, epic: &str) -> Found {
         return found;
     };
     let refused = |what: &str, why: &str| format!("the {what}'s transcript {why}");
+    // A relative path would be read against whatever directory the audit runs in.
+    if !transcript.is_absolute() {
+        found
+            .faults
+            .push(refused("loop driver", "is not an absolute path"));
+        return found;
+    }
     if !named {
         found.faults.push(refused(
             "loop driver",

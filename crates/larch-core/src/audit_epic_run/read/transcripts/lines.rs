@@ -71,8 +71,6 @@ pub struct Line {
     pub time: Option<i64>,
     /// The request the line belongs to, by its index.
     pub request: Option<usize>,
-    /// A line of an earlier request, written again: it counts for nothing.
-    replayed: bool,
 }
 
 /// One request and the lines it runs over.
@@ -186,10 +184,15 @@ impl Line {
         match text_of(entry, "/type") {
             "user" => {
                 let text = content_text(entry.pointer("/message/content")?);
-                if text.is_empty() {
+                let beside_result = blocks(entry).any(|block| block_type(block) == "tool_result");
+                // An image alone is a message, though it adds no characters.
+                let is_message = !text.is_empty()
+                    || blocks(entry)
+                        .any(|block| !matches!(block_type(block), "text" | "tool_result"))
+                    || (text_of(entry, "/origin/kind") == "human" && !beside_result);
+                if !is_message {
                     return None;
                 }
-                let beside_result = blocks(entry).any(|block| block_type(block) == "tool_result");
                 let sender = if is_set(entry, "isCompactSummary") {
                     Sender::Harness
                 } else {
@@ -243,7 +246,7 @@ impl Line {
 
     /// The ids of the tool calls the line makes.
     pub fn calls(&self) -> impl Iterator<Item = &str> {
-        let made = !self.replayed && text_of(&self.entry, "/type") == "assistant";
+        let made = text_of(&self.entry, "/type") == "assistant";
         blocks(&self.entry)
             .filter(move |block| made && block_type(block) == "tool_use")
             .map(|block| text_of(block, "/id"))
@@ -267,6 +270,16 @@ impl Line {
             || text.starts_with("Async agent launched")
     }
 
+    /// Whether `text`, the line's result of the agent call `id`, is the
+    /// hand-back of an agent that ran in the foreground: it neither only says
+    /// that the agent was launched, nor that the call failed.
+    #[must_use]
+    pub fn is_foreground_handback(&self, id: &str, text: &str) -> bool {
+        let failed = blocks(&self.entry)
+            .any(|block| text_of(block, "/tool_use_id") == id && is_set(block, "is_error"));
+        !failed && !self.is_launch(text)
+    }
+
     /// The characters the line added to the context, by source.
     pub fn add_to(
         &self,
@@ -277,7 +290,7 @@ impl Line {
         let mut add = |source: Source, count: usize| added[source as usize] += count;
         let entry = &self.entry;
         match text_of(entry, "/type") {
-            "assistant" if !self.replayed => {
+            "assistant" => {
                 for block in blocks(entry) {
                     match block_type(block) {
                         "text" => add(Source::Text, characters(text_of(block, "/text"))),
@@ -320,6 +333,17 @@ impl Line {
 }
 
 impl Transcript {
+    /// Whether every block of `entry` was already read on a line of `request`.
+    fn repeats(&self, request: usize, entry: &Value) -> bool {
+        let read = &self.lines[self.requests[request].first..];
+        blocks(entry).all(|block| {
+            read.iter()
+                .filter(|line| line.request == Some(request))
+                .flat_map(|line| blocks(&line.entry))
+                .any(|known| known == block)
+        })
+    }
+
     /// Read a transcript; `None` when no line of it is a JSON object.
     #[must_use]
     pub fn read(text: &str) -> Option<Self> {
@@ -341,7 +365,6 @@ impl Transcript {
             let mut line = Line {
                 time: millis(text_of(&entry, "/timestamp")),
                 request: None,
-                replayed: false,
                 entry,
             };
             if line.is_compaction() {
@@ -349,8 +372,15 @@ impl Transcript {
             } else if text_of(&line.entry, "/type") == "assistant" {
                 if let Some(id) = request_id(&line.entry, true) {
                     if known.contains(id) {
-                        line.request = open.filter(|open| read.requests[*open].usage.id == id);
-                        line.replayed = line.request.is_none();
+                        // A line of an earlier request, or of this one,
+                        // written again counts for nothing.
+                        let Some(request) = open.filter(|open| {
+                            read.requests[*open].usage.id == id && !read.repeats(*open, &line.entry)
+                        }) else {
+                            continue;
+                        };
+                        read.requests[request].last = at;
+                        line.request = Some(request);
                     } else if let Some(usage) = read_request(&line.entry, true) {
                         known.insert(id.to_owned());
                         open = Some(read.requests.len());
@@ -361,9 +391,6 @@ impl Transcript {
                             last: at,
                         });
                     }
-                }
-                if let Some(request) = line.request {
-                    read.requests[request].last = at;
                 }
                 for block in blocks(&line.entry).filter(|block| block_type(block) == "tool_use") {
                     read.calls.insert(

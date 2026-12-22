@@ -403,7 +403,7 @@ mod driver_transcript_tests {
     #[test]
     fn a_transcript_the_path_rules_refuse_is_never_read() {
         type Lay = fn(&World, &mut Binding);
-        let cases: [(Lay, &str); 5] = [
+        let cases: [(Lay, &str); 6] = [
             (
                 |world, _| {
                     let real = world.home().join(".claude/projects/-app/real.jsonl");
@@ -438,6 +438,22 @@ mod driver_transcript_tests {
                     binding.transcript = linked.join("feed.jsonl").display().to_string();
                 },
                 "lies outside the transcript root",
+            ),
+            (
+                // A path that finds the file from the audit's own directory.
+                |world, binding| {
+                    let up: PathBuf = std::env::current_dir()
+                        .expect("a directory")
+                        .components()
+                        .skip(1)
+                        .map(|_| "..")
+                        .collect();
+                    let transcript = world.loop_transcript();
+                    let relative = up.join(transcript.strip_prefix("/").expect("absolute"));
+                    assert!(relative.is_file());
+                    binding.transcript = relative.display().to_string();
+                },
+                "is not an absolute path",
             ),
             (
                 |_, binding| binding.transcript_id = "other".to_owned(),
@@ -567,26 +583,150 @@ mod driver_transcript_tests {
 
     #[test]
     fn a_request_replayed_after_the_launch_prompt_is_not_the_intervals() {
+        // With no compaction, no line closes the earlier request before its replay.
+        for between in [vec![compaction("02:55:00")], vec![]] {
+            let world = World::bound();
+            let mut lines = vec![
+                operator("02:50:00", "before"),
+                sent("02:50:05", "req_l0", 5_000, &text("earlier")),
+            ];
+            lines.extend(between);
+            lines.extend([
+                operator("03:04:00", "launch"),
+                sent("03:04:01", "req_l0", 5_000, &text("earlier")),
+            ]);
+            lines.extend(plain_loop().split_off(1));
+            keep(&world.loop_transcript(), &lines);
+            world.read();
+            assert_eq!(
+                world.cells("contexts.tsv", "loop"),
+                [
+                    "loop 1 2026-01-02T03:04:00Z 2026-01-02T03:04:05Z first checkpoint 6 0 0 3 0 0 0",
+                    "loop 2 2026-01-02T04:00:59Z 2026-01-02T04:00:59Z end 0 0 0 3 0 0 0",
+                ]
+            );
+            assert_eq!(world.cells("compactions.tsv", "loop"), Vec::<String>::new());
+            assert_eq!(world.rows("loop-requests.tsv").len(), 2);
+        }
+    }
+
+    #[test]
+    fn a_request_that_runs_on_past_the_launch_prompt_does_not_hide_it() {
         let world = World::bound();
         let mut lines = vec![
-            operator("02:50:00", "before"),
-            sent("02:50:05", "req_l0", 5_000, &text("earlier")),
-            compaction("02:55:00"),
+            sent("03:03:00", "req_l0", 5_000, &text("earlier")),
             operator("03:04:00", "launch"),
-            sent("03:04:01", "req_l0", 5_000, &text("earlier")),
+            sent("03:04:01", "req_l0", 5_000, &text("more")),
         ];
         lines.extend(plain_loop().split_off(1));
         keep(&world.loop_transcript(), &lines);
         world.read();
         assert_eq!(
+            world.cells("contexts.tsv", "loop 1"),
+            ["loop 1 2026-01-02T03:04:00Z 2026-01-02T03:04:05Z first checkpoint 6 0 0 7 0 0 0"]
+        );
+    }
+
+    #[test]
+    fn a_replay_past_the_first_checkpoint_splits_no_span() {
+        let first = bash("t1", "larch implement-epic loop-start");
+        let second = bash("t2", "larch implement-epic loop-hold");
+        let world = World::bound();
+        keep(
+            &world.loop_transcript(),
+            &[
+                operator("03:04:00", "launch"),
+                sent("03:04:05", "req_l1", 100, &first),
+                sent("03:04:10", "req_m", 100, &second),
+                // The first checkpoint was at 03:20:00.
+                sent("03:25:00", "req_l1", 100, &first),
+                sent("03:25:01", "req_m", 100, &second),
+                compaction("03:30:00"),
+                sent("03:31:00", "req_m", 100, &second),
+                sent("04:00:59", "req_l2", 200, &text("two")),
+            ],
+        );
+        world.read();
+        let calls = 2 * json!({"command": "larch implement-epic loop-hold"})
+            .to_string()
+            .len()
+            + 1;
+        assert_eq!(
             world.cells("contexts.tsv", "loop"),
             [
-                "loop 1 2026-01-02T03:04:00Z 2026-01-02T03:04:05Z first checkpoint 6 0 0 3 0 0 0",
-                "loop 2 2026-01-02T04:00:59Z 2026-01-02T04:00:59Z end 0 0 0 3 0 0 0",
+                format!(
+                    "loop 1 2026-01-02T03:04:00Z 2026-01-02T03:04:10Z compaction 6 0 0 0 {calls} 0 0"
+                ),
+                "loop 2 2026-01-02T03:30:00Z 2026-01-02T04:00:59Z end 0 0 0 3 0 0 0".to_owned(),
             ]
         );
-        assert_eq!(world.cells("compactions.tsv", "loop"), Vec::<String>::new());
-        assert_eq!(world.rows("loop-requests.tsv").len(), 2);
+        assert_eq!(world.rows("loop-requests.tsv").len(), 3);
+    }
+
+    #[test]
+    fn a_human_message_with_no_text_is_an_operator_message() {
+        let image = json!({"type": "image", "source": {"type": "base64", "data": "AAAA"}});
+        let human = json!({"kind": "human"});
+        let message = json!({"role": "user", "content": [image]});
+        let world = World::bound();
+        keep(
+            &world.loop_transcript(),
+            &[
+                operator("03:04:00", "launch"),
+                sent("03:04:05", "req_l1", 100, &bash("t1", "ls")),
+                result("03:04:06", "t1", ""),
+                line(
+                    "03:05:00",
+                    "user",
+                    json!({"origin": human, "message": message}),
+                ),
+                sent("04:00:59", "req_l2", 200, &text("two")),
+            ],
+        );
+        world.read();
+        assert_eq!(
+            world.cells("messages.tsv", ""),
+            [
+                "2026-01-02T03:04:00Z operator -",
+                "2026-01-02T03:05:00Z operator -",
+            ]
+        );
+        assert_eq!(
+            world.cells("loop-turns.tsv", "2"),
+            ["2 2026-01-02T03:05:00Z operator - operator@2026-01-02T03:05:00Z"]
+        );
+    }
+
+    #[test]
+    fn a_session_agent_counts_only_when_its_prompt_names_the_whole_epic() {
+        let world = World::bound();
+        let mut lines = plain_loop();
+        for (number, prompt) in [
+            "Run other-acme/app#1.",
+            "Run my.acme/app#1.",
+            "Run my_acme/app#1.",
+            "Run group/acme/app#1.",
+            "Run acme/app#12.",
+            "Run acme/app#1.",
+            "Run (acme/app#1).",
+        ]
+        .iter()
+        .zip(1..)
+        .map(|(prompt, number)| (number, prompt))
+        {
+            let input = json!({"description": format!("session {number}"), "prompt": prompt});
+            let id = format!("t{number}");
+            lines.push(sent("04:10:00", &id, 100, &call(&id, "Agent", &input)));
+        }
+        keep(&world.loop_transcript(), &lines);
+        world.read();
+        assert_eq!(
+            world.cells("messages.tsv", "2026-01-02T04:10:00Z"),
+            [
+                "2026-01-02T04:10:00Z session 6",
+                "2026-01-02T04:10:00Z session 7",
+            ]
+        );
     }
 
     #[test]
@@ -850,5 +990,46 @@ mod driver_transcript_tests {
             .map(|row| row[..1].to_owned())
             .collect();
         assert_eq!(turns, ["1", "2", "2", "3", "4", "5", "6"]);
+    }
+
+    #[test]
+    fn a_session_agent_that_ran_in_the_foreground_hands_back_with_its_result() {
+        let input = json!({"description": "session 1", "prompt": "Run acme/app#1."});
+        let answer = |status: &str, is_error: bool, text: &str| {
+            let mut entry = result("03:50:00", "t1", text);
+            entry["toolUseResult"] = json!({"status": status, "agentId": "aaaa"});
+            entry["message"]["content"][0]["is_error"] = json!(is_error);
+            entry
+        };
+        let launch = "1 2026-01-02T03:04:00Z operator - operator@2026-01-02T03:04:00Z";
+        let whole = "1 2026-01-02T03:04:00Z operator end operator@2026-01-02T03:04:00Z";
+        let ended = "2 2026-01-02T03:50:00Z checkpoint end -";
+        for (answered, turns) in [
+            (
+                answer("completed", false, "session 1 ended"),
+                &[launch, ended][..],
+            ),
+            // An acknowledgement and a failed call hand nothing back.
+            (answer("async_launched", false, "Launched."), &[whole]),
+            (answer("", true, "The call was rejected."), &[whole]),
+        ] {
+            let world = World::bound();
+            keep(
+                &world.loop_transcript(),
+                &[
+                    operator("03:04:00", "launch"),
+                    sent("03:04:05", "req_l1", 100, &call("t1", "Agent", &input)),
+                    answered,
+                    sent(
+                        "04:00:59",
+                        "req_l2",
+                        200,
+                        &bash("t2", "larch implement-epic loop-end"),
+                    ),
+                ],
+            );
+            world.read();
+            assert_eq!(world.cells("loop-turns.tsv", ""), turns);
+        }
     }
 }
