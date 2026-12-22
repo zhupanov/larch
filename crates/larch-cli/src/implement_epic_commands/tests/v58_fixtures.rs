@@ -596,6 +596,7 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
                     edits: Vec::new(),
                     edits_unreadable: false,
                     resolution: None,
+                    closed_at: None,
                 },
             );
         }

@@ -886,6 +886,31 @@ pub struct Commit {
     pub parents: Vec<String>,
 }
 
+/// A commit of a branch's own history (`first_parent_commits`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BranchCommit {
+    pub sha: String,
+    /// The committer time, in Unix seconds.
+    pub time: i64,
+    /// First parent first.
+    pub parents: Vec<String>,
+    pub message: String,
+}
+
+/// Whether an issue is open, and when and as what it was closed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IssueClosure {
+    pub open: bool,
+    /// In Unix seconds; `None` for an open issue, or where the forge gives
+    /// no time.
+    pub closed_at: Option<i64>,
+    /// What the forge itself records: GitHub's `state_reason`, GitLab's
+    /// status. `None` for an open issue and for any value but completed, not
+    /// planned and duplicate; unlike [`Issue::resolution`], nothing stands in
+    /// for a reason the forge doesn't give.
+    pub closed_as: Option<Resolution>,
+}
+
 /// A branch as read.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Branch {
@@ -1344,6 +1369,26 @@ pub trait RunForge: Send + Sync {
     /// The change's lines added and deleted; `None` when the forge gives no
     /// figure or the read fails.
     fn change_size<'a>(&'a self, change: &'a str) -> RunFuture<'a, Option<ChangeSize>>;
+    /// Whether an issue is open, and how it was closed.
+    fn issue_closure<'a>(&'a self, issue: &'a str) -> RunFuture<'a, IssueClosure>;
+    /// Whether a repository or project is archived; `None` when the forge's
+    /// answer doesn't say.
+    fn repo_archived<'a>(&'a self, project: &'a str) -> RunFuture<'a, Option<bool>>;
+    /// The commits of `branch`'s first-parent history whose committer time is
+    /// from `since` to `until`, inclusive, in Unix seconds: oldest first.
+    /// GitHub has no such listing, so its binding walks first parents from
+    /// the branch's head through at most `page_limit` pages of 100 commits
+    /// ([`FirstParents`](super::first_parents::FirstParents)); a walk that
+    /// needs more fails as [`FailureKind::Rejected`]. GitLab filters itself,
+    /// and `page_limit` doesn't apply.
+    fn first_parent_commits<'a>(
+        &'a self,
+        project: &'a str,
+        branch: &'a str,
+        since: i64,
+        until: i64,
+        page_limit: usize,
+    ) -> RunFuture<'a, Vec<BranchCommit>>;
 }
 
 /// Implement [`RunForge`] by boxing a forge adapter's inherent async methods
@@ -1600,6 +1645,18 @@ macro_rules! impl_run_forge {
 
             fn change_size<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<$crate::implement_epic::forge::ChangeSize>> {
                 Box::pin(self.change_size(change))
+            }
+
+            fn issue_closure<'a>(&'a self, issue: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::IssueClosure> {
+                Box::pin(self.issue_closure(issue))
+            }
+
+            fn repo_archived<'a>(&'a self, project: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<bool>> {
+                Box::pin(self.repo_archived(project))
+            }
+
+            fn first_parent_commits<'a>(&'a self, project: &'a str, branch: &'a str, since: i64, until: i64, page_limit: usize) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::BranchCommit>> {
+                Box::pin(self.first_parent_commits(project, branch, since, until, page_limit))
             }
         }
     };

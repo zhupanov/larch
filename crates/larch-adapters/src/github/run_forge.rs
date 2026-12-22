@@ -9,6 +9,7 @@ use super::{
     BodyError, GitHubEpicForge, IssueMutationOwner, LiveMutationRequest, OctocrabGitHubService,
     collect_capped_response,
 };
+use crate::github_actions::encode_path_segment;
 use larch_core::{
     DONE_PREFIX, GitHubActionsError, GitHubActionsErrorKind, GitHubCloseReason,
     GitHubRepositoryRef, GitHubService, IMPLEMENTING_PREFIX, IssueCreateRequest,
@@ -23,13 +24,14 @@ use larch_core::{
             ChangedFile, Check, CheckState, Conclusion, github_action_build, github_checkout_error,
             github_default_infra, github_infra, landed_change, wall_seconds,
         },
+        first_parents::FirstParents,
         forge::{
             AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch,
-            ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, DefaultCi, EpicView,
-            Failure, FailureKind, ForgeKind, Gate, Issue, LiftReport, LiftRequest, MergeResult,
-            Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Requirement,
-            Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult,
-            cached_account, is_github_login,
+            BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
+            DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure,
+            LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait,
+            RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy,
+            StartResult, UpdateResult, cached_account, is_github_login,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -225,6 +227,49 @@ fn commit_view(value: &Value) -> Result<Commit, Failure> {
         id: id.to_owned(),
         parents,
     })
+}
+
+/// One row of a commits list: a row with no sha, no committer time, or a
+/// parent with no sha fails.
+fn branch_commit(value: &Value) -> Result<BranchCommit, Failure> {
+    let Commit { id, parents } = commit_view(value)?;
+    let time = value
+        .pointer("/commit/committer")
+        .and_then(|committer| time(committer, "date"))
+        .ok_or_else(|| {
+            failure(
+                FailureKind::Other,
+                format!("commit {id} has no committer time"),
+            )
+        })?;
+    Ok(BranchCommit {
+        sha: id,
+        time,
+        parents,
+        message: value
+            .pointer("/commit/message")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+    })
+}
+
+/// Whether a REST issue is open, and how it was closed. A closed issue with
+/// no `state_reason`, or another one, was closed as nothing GitHub names.
+#[must_use]
+pub fn issue_closure(value: &Value) -> IssueClosure {
+    let open = text(value, "state") == "open";
+    IssueClosure {
+        open,
+        closed_at: time(value, "closed_at").filter(|_| !open),
+        closed_as: match text(value, "state_reason").as_str() {
+            _ if open => None,
+            "completed" => Some(Resolution::Completed),
+            "not_planned" => Some(Resolution::NotPlanned),
+            "duplicate" => Some(Resolution::Duplicate),
+            _ => None,
+        },
+    }
 }
 
 /// One page of a comparison's commits, and its `total_commits`: an answer
@@ -3100,6 +3145,83 @@ impl GitHubRunForge<'_> {
             .ok()
             .as_ref()
             .and_then(change_size_of))
+    }
+
+    async fn issue_closure(&self, issue: &str) -> Result<IssueClosure, Failure> {
+        let (repository, number) = parts(issue)?;
+        let value = self
+            .get(&route(&repository, &format!("issues/{number}")))
+            .await?;
+        if !matches!(text(&value, "state").as_str(), "open" | "closed") {
+            return Err(failure(
+                FailureKind::Other,
+                format!("{issue}'s answer has no state"),
+            ));
+        }
+        Ok(issue_closure(&value))
+    }
+
+    async fn repo_archived(&self, project: &str) -> Result<Option<bool>, Failure> {
+        let (_, value) = self.repo(project).await?;
+        Ok(value.get("archived").and_then(Value::as_bool))
+    }
+
+    /// Every page after the first is asked by the head the first one gave, so
+    /// a push during the walk moves nothing. A page past the response cap is
+    /// asked again in smaller pages.
+    async fn first_parent_commits(
+        &self,
+        project: &str,
+        branch: &str,
+        since: i64,
+        until: i64,
+        page_limit: usize,
+    ) -> Result<Vec<BranchCommit>, Failure> {
+        let list = route(&repository(project)?, "commits");
+        let mut from = encode_path_segment(branch);
+        let mut walk = FirstParents::new(since, until);
+        let (mut read, mut size) = (0, LIST_PAGE_SIZES[0]);
+        while read < page_limit.saturating_mul(LIST_PAGE_SIZES[0]) {
+            let page = read / size + 1;
+            let paged = format!("{list}?sha={from}&per_page={size}&page={page}");
+            let Some((status, value)) = self.exchange_capped(Method::Get, &paged, None).await?
+            else {
+                size = smaller_page_size(size).ok_or_else(|| {
+                    failure(
+                        FailureKind::Rejected,
+                        format!("{paged}: one commit alone passes the response cap"),
+                    )
+                })?;
+                continue;
+            };
+            let value = success(status, value, &paged)?;
+            let rows = value
+                .as_array()
+                .ok_or_else(|| failure(FailureKind::Other, format!("{paged} is no list")))?
+                .iter()
+                .map(branch_commit)
+                .collect::<Result<Vec<_>, _>>()?;
+            if read == 0
+                && let Some(head) = rows.first()
+            {
+                from.clone_from(&head.sha);
+            }
+            read += rows.len();
+            let more = rows.len() == size;
+            if walk.page(rows) {
+                return Ok(walk.into_commits());
+            }
+            if !more {
+                return Err(failure(
+                    FailureKind::Other,
+                    format!("{list} ends before {branch}'s first parents do"),
+                ));
+            }
+        }
+        Err(failure(
+            FailureKind::Rejected,
+            format!("{branch} of {project} needs more than {page_limit} pages of commits"),
+        ))
     }
 }
 
