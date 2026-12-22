@@ -184,6 +184,32 @@ impl GitLabClient {
         }
     }
 
+    /// `GET groups/:id/members/all/:user_id`: a group's member, inherited
+    /// membership included. `None` means not a member (404).
+    ///
+    /// # Errors
+    /// Returns a typed error other than not-found.
+    pub async fn group_member(
+        &self,
+        group: &GitLabNamespacePath,
+        user_id: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Option<GitLabMember>, GitLabError> {
+        let user = user_id.to_string();
+        match self
+            .get_json(
+                &["groups", group.as_str(), "members", "all", &user],
+                &[],
+                cancellation,
+            )
+            .await
+        {
+            Ok(member) => Ok(Some(member)),
+            Err(error) if error.kind() == GitLabErrorKind::NotFoundOrNoAccess => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// `GET projects/:id`: merge and CI settings.
     ///
     /// # Errors

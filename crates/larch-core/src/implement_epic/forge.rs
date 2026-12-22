@@ -117,6 +117,28 @@ pub struct Account {
     pub login: String,
 }
 
+/// An item of a filing destination, such as an earlier audit: a repository's
+/// issue on GitHub, a group's epic on GitLab.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AuditItem {
+    pub reference: String,
+    pub title: String,
+    pub open: bool,
+    pub url: String,
+    pub body: String,
+    /// `None` for a deleted account.
+    pub author: Option<Account>,
+}
+
+/// One page of a destination's items.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AuditPage {
+    pub items: Vec<AuditItem>,
+    /// Where the next page starts; `None` after the last page. It is set by
+    /// the forge's page, before any item was dropped from it.
+    pub next: Option<String>,
+}
+
 /// A user's access tier on a project, ordered from none to admin.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum AccessTier {
@@ -1279,10 +1301,36 @@ pub trait RunForge: Send + Sync {
         project: &'a str,
         account: &'a Account,
     ) -> RunFuture<'a, AccessTier>;
-    /// Every distinct account that edited the issue's body, oldest edit
-    /// first, the author not added. An edit by an account the forge does not
+    /// Every distinct account that edited the body of an issue, or on GitLab
+    /// of an epic, oldest edit first, the author not added. An edit by an account the forge does not
     /// name, or a page that cannot be read, is an error.
     fn issue_editors<'a>(&'a self, issue: &'a str) -> RunFuture<'a, Vec<Account>>;
+    /// A page of the items of a filing destination (a repository on GitHub, a
+    /// group on GitLab) whose title starts with `title_prefix`, open or
+    /// closed, newest first: of the next `rows` items after `after`, a page's
+    /// `next`. A pull request is no item.
+    fn list_audit_items<'a>(
+        &'a self,
+        destination: &'a str,
+        title_prefix: &'a str,
+        after: Option<&'a str>,
+        rows: usize,
+    ) -> RunFuture<'a, AuditPage>;
+    /// The author of one comment of `item`, and every account that edited it.
+    /// GitLab keeps only a note's last editor, so an edited note is an error,
+    /// as is an account the forge does not name.
+    fn comment_writers<'a>(
+        &'a self,
+        item: &'a str,
+        comment: &'a str,
+    ) -> RunFuture<'a, (Account, Vec<Account>)>;
+    /// `account`'s tier at a filing destination, inherited membership
+    /// included, as [`RunForge::access_level`] gives it for a project.
+    fn destination_access<'a>(
+        &'a self,
+        destination: &'a str,
+        account: &'a Account,
+    ) -> RunFuture<'a, AccessTier>;
     /// The change's lines added and deleted; `None` when the forge gives no
     /// figure or the read fails.
     fn change_size<'a>(&'a self, change: &'a str) -> RunFuture<'a, Option<ChangeSize>>;
@@ -1526,6 +1574,18 @@ macro_rules! impl_run_forge {
 
             fn issue_editors<'a>(&'a self, issue: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::Account>> {
                 Box::pin(self.issue_editors(issue))
+            }
+
+            fn list_audit_items<'a>(&'a self, destination: &'a str, title_prefix: &'a str, after: Option<&'a str>, rows: usize) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::AuditPage> {
+                Box::pin(self.list_audit_items(destination, title_prefix, after, rows))
+            }
+
+            fn comment_writers<'a>(&'a self, item: &'a str, comment: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ($crate::implement_epic::forge::Account, Vec<$crate::implement_epic::forge::Account>)> {
+                Box::pin(self.comment_writers(item, comment))
+            }
+
+            fn destination_access<'a>(&'a self, destination: &'a str, account: &'a $crate::implement_epic::forge::Account) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::AccessTier> {
+                Box::pin(self.destination_access(destination, account))
             }
 
             fn change_size<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<$crate::implement_epic::forge::ChangeSize>> {
