@@ -486,6 +486,28 @@ fn the_corpus_scan_streams_records_and_honors_the_run_budget() {
 }
 
 #[test]
+fn a_row_with_top_level_usage_keeps_its_model() {
+    let temp = TempDir::new().expect("temp");
+    let mark = r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}"#;
+    let ledger = ledger_in(temp.path(), "larch-tokens-i.jsonl", mark);
+    let old = r#"{"type":"assistant","requestId":"a","model":"claude-opus-4-8","usage":{"input_tokens":1}}"#;
+    let new = r#"{"type":"assistant","requestId":"b","message":{"model":"claude-opus-5-6","usage":{"input_tokens":2}}}"#;
+    for (rows, main, other) in [
+        ([old, new], ("claude-opus-4-8", 1), ("claude-opus-5-6", 2)),
+        ([new, old], ("claude-opus-5-6", 2), ("claude-opus-4-8", 1)),
+    ] {
+        let transcript = ledger_in(temp.path(), "top.jsonl", &rows.join("\n"));
+        let report = full_report(&read_report_inputs(&ledger, &[transcript]).expect("inputs"));
+        assert_eq!(report_claude_model(&report, ""), main.0);
+        assert_eq!(report["BUCKETS_claude"]["input"], main.1);
+        assert_eq!(
+            report["BUCKETS_claude_sub_by_model"][other.0]["input"],
+            other.1
+        );
+    }
+}
+
+#[test]
 fn a_ledger_row_keeps_its_one_hour_cache_writes() {
     let temp = TempDir::new().expect("temp");
     let ledger = ledger_in(
@@ -571,6 +593,10 @@ fn a_total_with_a_ledger_split_is_priced_by_model() {
         ),
         (
             json!({"claude_sub": {"totals": {"total": 2_000_000}}}),
+            vec![detailed, total_only],
+        ),
+        (
+            json!({"claude_sub": {"totals": {"input": 1_000_000, "total": 2_000_000}}}),
             vec![detailed, total_only],
         ),
     ] {

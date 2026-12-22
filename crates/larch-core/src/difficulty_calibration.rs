@@ -1,12 +1,13 @@
 //! Retrospective difficulty calibration over a synchronized run-log corpus.
 
 use crate::{
-    CLAUDE_OPUS_4_8_MODEL, RunLogSlug,
+    RunLogSlug,
     difficulty::{HARD, MODERATE, TIERS, TRIVIAL, normalize_tier, tier_max, tier_rank},
     report::{
         RunLogCorpus, RunLogCorpusEvent, RunLogCorpusWarningKind, RunLogRoundSort, RunLogSelection,
-        TOKEN_VENDORS, TokenObservations, TokenRates, TokenVendor, claude_effective_cache_create,
-        display_rates, effective_vendor_total, enrich_by_model, python_round, report_claude_model,
+        TOKEN_VENDORS, TokenCounts, TokenObservations, TokenRates, TokenVendor,
+        claude_effective_cache_create, claude_sub_token_argv, display_rates,
+        effective_vendor_total, enrich_by_model, price_counts, python_round, report_claude_model,
         round_number_from_path, safe_int, vendor_totals_from_report,
     },
     review::code_review_classification_required_fields,
@@ -588,6 +589,29 @@ fn vendor_cost(
     value / 1_000_000.0
 }
 
+/// Price the spawned Claude lane per model, as the other reports do.
+fn spawned_claude_cost(
+    report: &Map<String, Value>,
+    totals: &crate::report::VendorTotals,
+    rates: &TokenRates,
+) -> f64 {
+    let (five_minute, one_hour) = claude_effective_cache_create(totals);
+    let bucket = Map::from_iter(
+        [
+            ("input", totals.input),
+            ("cache_read", totals.cache_read),
+            ("cache_create_5m", five_minute),
+            ("cache_create_1h", one_hour),
+            ("output", totals.output),
+        ]
+        .map(|(key, count)| (key.to_owned(), Value::from(count))),
+    );
+    TokenCounts::from_cost_argv(&claude_sub_token_argv(report, &bucket))
+        .map_or(0.0, |(counts, _model)| {
+            price_counts(&counts, rates).claude_sub_cost
+        })
+}
+
 #[allow(clippy::cast_precision_loss)]
 fn metrics(
     skill: &str,
@@ -618,31 +642,21 @@ fn metrics(
             "BUCKETS_claude_sub_by_model",
             &mut TokenObservations::default(),
         );
-        let rates_of =
-            |model: &str| display_rates(environment, model, &mut TokenObservations::default());
-        let rates = rates_of(report_claude_model(&report, main_model));
+        let rates = display_rates(
+            environment,
+            report_claude_model(&report, main_model),
+            &mut TokenObservations::default(),
+        );
         let mut tokens = 0_i128;
         let mut cost = 0.0;
         for vendor in TOKEN_VENDORS {
             let totals = vendor_totals_from_report(&report, vendor);
             tokens = tokens.saturating_add(i128::from(effective_vendor_total(&totals, vendor)));
-            let spawned = (vendor == TokenVendor::ClaudeSub)
-                .then(|| report.get("BUCKETS_claude_sub_by_model"))
-                .flatten()
-                .and_then(Value::as_object)
-                .filter(|split| !split.is_empty());
-            if let Some(split) = spawned {
-                for (model, bucket) in split {
-                    let lane = Map::from_iter([("BUCKETS_claude_sub".to_owned(), bucket.clone())]);
-                    let totals = vendor_totals_from_report(&lane, vendor);
-                    cost += vendor_cost(vendor, &totals, &rates_of(model));
-                }
-            } else if vendor == TokenVendor::ClaudeSub {
-                // A total that names no model is past usage.
-                cost += vendor_cost(vendor, &totals, &rates_of(CLAUDE_OPUS_4_8_MODEL));
+            cost += if vendor == TokenVendor::ClaudeSub {
+                spawned_claude_cost(&report, &totals, &rates)
             } else {
-                cost += vendor_cost(vendor, &totals, &rates);
-            }
+                vendor_cost(vendor, &totals, &rates)
+            };
         }
         result.tokens = Some(tokens);
         result.cost = Some(cost);
@@ -1222,6 +1236,12 @@ mod metrics_tests {
             },
         });
         assert_eq!(cost("claude-opus-5-6", &both), "9.00");
+        // The GLM alias is for the main agent only.
+        let glm = json!({
+            "BUCKETS_claude_sub": million,
+            "BUCKETS_claude_sub_by_model": {"glm-5.2[1m]": million},
+        });
+        assert_eq!(cost("claude-opus-5-6", &glm), "4.00");
         let unsplit = json!({"BUCKETS_claude_sub": million});
         assert_eq!(cost("claude-opus-5-6", &unsplit), "5.00");
         // The committed ledger names the model that the report does not.

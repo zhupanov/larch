@@ -711,7 +711,10 @@ fn enclosing_step(marks: &[TokenStepMark], ts: Option<f64>) -> Option<&str> {
 }
 
 fn message_model(row: &Map<String, Value>) -> String {
-    object_field(row, "message").map_or_default(|message| truthy_text(message.get("model")))
+    object_field(row, "message")
+        .and_then(|message| message.get("model"))
+        .or_else(|| row.get("model"))
+        .map_or_default(|model| truthy_text(Some(model)))
 }
 
 /// Report key that names the model of the `claude` lane.
@@ -1513,10 +1516,8 @@ pub fn enrich_by_model(
     if key == "BUCKETS_claude_sub_by_model" {
         // A row that names only a total has nothing to price per bucket. If the
         // rows leave usage out, the report's own counts stay.
-        let known = effective_vendor_total(
-            &vendor_totals_from_report(report, TokenVendor::ClaudeSub),
-            TokenVendor::ClaudeSub,
-        );
+        let totals = vendor_totals_from_report(report, TokenVendor::ClaudeSub);
+        let known = effective_vendor_total(&totals, TokenVendor::ClaudeSub).max(totals.total);
         let priced = priced_claude_sub_tokens(&ledger_report);
         if priced == 0 || priced < known {
             return false;
