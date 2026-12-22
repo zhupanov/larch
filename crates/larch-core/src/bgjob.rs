@@ -1738,33 +1738,18 @@ pub fn claim_recovery(
                     RecoveryLeaseState::Missing => continue,
                     RecoveryLeaseState::Valid(existing) => {
                         let validation = validate_process_identity(host, &existing);
-                        if validation.ok {
-                            return Ok(RecoveryClaim::Busy);
-                        }
-                        if matches!(
-                            validation.reason.as_str(),
-                            "identity-probe-error"
-                                | "identity-probe-timeout"
-                                | "pgid-changed-during-identity-probe"
-                                | "process-birth-identity-probe-error"
-                                | "process-birth-identity-unsupported"
-                                | "process-birth-identity-unstable"
-                        ) {
+                        if !validation.proves_gone(&existing) {
+                            // The claimant still runs, or a row from before
+                            // birth identities cannot tell it from a recycled
+                            // process. Retain that lease rather than letting
+                            // another cleaner overlap its recovery mutation.
+                            if validation.current.is_some() {
+                                return Ok(RecoveryClaim::Busy);
+                            }
                             return Err(BgjobError::Invalid(format!(
                                 "could not validate recovery claimant: {}",
                                 validation.reason
                             )));
-                        }
-                        if matches!(
-                            validation.reason.as_str(),
-                            "missing-process-birth-identity" | "invalid-process-birth-identity"
-                        ) {
-                            // An older claimant row can prove neither that a
-                            // live PID is its original owner nor that it is a
-                            // recycled process. Retain that lease until the
-                            // PID is absent rather than letting another
-                            // cleaner overlap its recovery mutation.
-                            return Ok(RecoveryClaim::Busy);
                         }
                     }
                     RecoveryLeaseState::Malformed(modified) => {
@@ -2923,6 +2908,64 @@ mod tests {
             "a live legacy claimant must not be reclaimed from weak identity fields"
         );
         fs::remove_file(&claim.lease_path).expect("legacy recovery lease cleanup");
+    }
+
+    #[test]
+    fn recovery_claim_replaces_a_mismatched_lease_only_for_another_birth_identity() {
+        let sandbox = tempfile::tempdir().expect("tempdir");
+        let tmpdir = sandbox.path().join("session");
+        fs::create_dir_all(&tmpdir).expect("session");
+        let registry = sandbox.path().join("registry");
+        fs::create_dir_all(&registry).expect("registry");
+        let path = write_entry_at(&entry(&tmpdir, None), Some(&registry)).expect("registry row");
+        let holder = LivenessHost {
+            live: true,
+            current_pid: 77,
+            probe_error_pid: None,
+        };
+        let claim = match claim_recovery(&holder, &path).expect("claim") {
+            RecoveryClaim::Acquired(claim) => claim,
+            other => panic!("unexpected claim: {other:?}"),
+        };
+        let contender = LivenessHost {
+            current_pid: 88,
+            ..holder
+        };
+        let lease = fs::read_to_string(&claim.lease_path).expect("recovery lease");
+        let edit = |key: &str, value: serde_json::Value| {
+            let mut row: serde_json::Value =
+                serde_json::from_str(&lease).expect("recovery lease JSON");
+            row[key] = value;
+            fs::write(&claim.lease_path, row.to_string()).expect("edited recovery lease");
+        };
+
+        for (key, value) in [
+            ("start_time", serde_json::json!("Fri Jul 3 10:01:02 2026")),
+            ("command_signature", serde_json::json!("another command")),
+            ("pgid", serde_json::json!(99)),
+        ] {
+            edit(key, value);
+            assert!(
+                matches!(
+                    claim_recovery(&contender, &path).expect("live lease response"),
+                    RecoveryClaim::Busy
+                ),
+                "{key} changed, but the claimant kept its birth identity"
+            );
+        }
+
+        edit(
+            "birth_identity",
+            serde_json::to_value(ProcessBirthIdentity::Darwin {
+                seconds: 2,
+                microseconds: 77,
+            })
+            .expect("birth identity"),
+        );
+        assert!(matches!(
+            claim_recovery(&contender, &path).expect("recycled lease response"),
+            RecoveryClaim::Acquired(_)
+        ));
     }
 
     #[cfg(unix)]
