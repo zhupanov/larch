@@ -339,7 +339,7 @@ Each table's last column, *Evidence*, holds the ids of `evidence.tsv` that the r
 | Column | What it holds |
 |---|---|
 | `table` | the heading the table stands under, without its `#` marks |
-| `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies). A row whose key an earlier row of its table has, as version-58 agents without an id or [a step's later owner in one session](#work-redone-after-a-drain-or-a-broken-session), has a space and `(2)`, `(3)` and so on after it. [*Quality*](#quality) has one row, `-` |
+| `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies). A row whose key an earlier row of its table has, as version-58 agents without an id or [a step's later owner in one session](#work-redone-after-a-drain-or-a-broken-session) or two lines of one phase in one second, has a space and `(2)`, `(3)` and so on after it. [*Quality*](#quality) has one row, `-` |
 | `column` | the column's name |
 | `value` | the cell's text, without backticks around it or escapes in it |
 | `sessions` | the keys of the sessions the cell rests on, comma-separated, or `-` |
@@ -355,6 +355,8 @@ The tables are computed from a copy of the run directory's tables, cut to the na
 - the `state.tsv` rows of the steps their agents were charged to. A driver's row charges no step;
 - the timeline lines of those steps, whichever session wrote them, and the run's own lines. A step's rounds and phases are the step's, and cutting its lines at a session boundary would make up durations that never happened;
 - the issues found in or against those steps.
+
+[*Pipeline waits*](#pipeline-waits) reads every step's timeline lines instead and keeps those that fell in the named sessions, because a session can land a step none of its agents was charged to.
 
 `--session` always picks this epic's sessions, never those of `--beside`.
 
@@ -480,6 +482,43 @@ One row for each issue of the found list but a skill step's follow-ups. *Worked 
 #### *By risk*
 
 *Steps* and *Quality* again by the level of [*Risk*](#steps): `easy`, `moderate`, `hard`, `risky`, any other level, then `-` for the steps with no risk line. A level with no step has no row.
+
+### *Timelines*
+
+Three tables show where the steps' time went, from the step owners' logs. The run's own lines are left out. With no step's line in the epic, or with `--session` none of the selected steps', one sentence stands instead. Times are `H:MM:SS`, and a row's evidence is the `timeline:<key>` of each session whose lines it read.
+
+**The time after a line** runs to the step's next line, whatever that is. So the time after `start` is an agent at work, and the time after `handback` is the owner deciding what comes next.
+
+- A `wait` line is timed past the context readings logged as the wait begins (notes `context <verdict> <context> <requests>: ...`). They carry the wait's time and get none of their own. A wait with only readings after it has no time.
+- A step's last line has no time.
+- A gap between two sessions counts in the time.
+
+#### By step
+
+A row for each step: the state table's steps in its order, then any other by name.
+
+- ***After*** and a phase: `<lines>, <the time after them>`, `<lines>, -` when none of them has a time, and `-` with no line of the phase. Version 58's `own <n>` line counts as `start`. A phase that isn't one of protocol 2's 17 is in *Each line* alone.
+- ***Agreed to merged***: from the step's last agreement to its last `merged` line after it. An agreement is an `agreed` line, a note that starts with `agreed` and a space, or an `end` that starts `agreed`.
+- ***all***, with more than one step: the sums over the steps, and in *Agreed to merged* `<steps with one>, <sum>`. The steps overlap, so the sums can exceed *Elapsed*.
+
+#### Pipeline waits
+
+A row for each project and session, with the median and the longest of the run's own waits (*Pipelines*, the `wait` lines) beside those of the CI's duration as the forge reported it (*Timed by the forge*, the `pipeline` lines). A long wait beside a short pipeline can be a slow reaction, but also the queue, which GitLab's duration leaves out, or a gap between two sessions.
+
+A wait's project is that of the PR reference at the start of its text or right after `CI on` and a space, and `-` with neither. So a wait on the landing lock, whose text names the epic of the lock's holder, counts for no project. A `pipeline` line counts when a CI URL stands in it with whole seconds right after, and its project is read from the URL:
+
+| Forge | URL | Duration |
+|---|---|---|
+| GitLab | `<scheme>://<host>/<project path>/-/pipelines/<n>` | the pipeline's own, without the queue |
+| GitHub | `<scheme>://<host>/<owner>/<repo>/actions/runs/<n>`, a job's path after it allowed, or `.../<owner>/<repo>/pull/<n>`, which `ci-wait` prints there because a head's checks can come from several runs | from the first check's start to the last one's end |
+
+The two durations measure differently, so compare them within one forge only.
+
+A line falls in the session that started last at or before it, by the time in each session's key, and in `-` before any. `--session` places every step's lines first, those of steps its sessions' agents were not charged to included, and only then leaves out the lines that fell elsewhere. So a session's row is the same in the full figures and in its own. The median of an even count is the whole part of the mean of the two middle values.
+
+#### Each line
+
+Every step line in order, with the time until the next, so that a proposal can cite the line behind a figure.
 
 ## `decisions`
 

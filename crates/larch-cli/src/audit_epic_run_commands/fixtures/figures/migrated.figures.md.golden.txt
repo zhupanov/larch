@@ -251,3 +251,41 @@ Each step once, under its *Risk* (Steps); - holds the steps with no risk line, a
 |---|---|---|---|---|---|---|---|---|
 | moderate | 1 | 9.00 | 9.00 | 1 | 1.00 | 0 | 0 | `state`, `costs:20260112T080000Z-00d1`, `timeline:20260112T080000Z-00d1` |
 | - | 1 | 4.65 | 4.65 | 1 | 2.00 | 0 | 0 | `state`, `costs:20251220T080000Z` |
+
+## Timelines
+
+### By step
+
+The time after a line runs to the step's next line, whatever that is: after `start` an agent is at work, after `handback` the owner is deciding what comes next. A `wait` line is timed past the context readings logged as the wait begins, which carry the wait's time and get none of their own. A step's last line has no time. A gap between two sessions counts in the time. Times are `H:MM:SS`.
+
+| Step | First | Last | Elapsed | After start | After handback | After wait | After pipeline | After risk | After review | After triage | After discuss | After settled | After decided | After escalate | After agreed | After merged | After end | After note | After ask | After answer | Agreed to merged | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| s1 | 2025-12-20T08:04:00Z | 2025-12-20T10:20:00Z | 2:16:00 | 1, 0:46:00 | - | 1, 0:08:00 | 1, 1:17:00 | - | - | - | - | - | - | - | 1, 0:05:00 | 1, - | - | - | - | - | 0:05:00 | `timeline:20251220T080000Z` |
+| s2 | 2026-01-12T08:05:00Z | 2026-01-12T10:48:00Z | 2:43:00 | 1, 0:50:00 | - | - | - | 1, 0:15:00 | 1, 0:55:00 | - | - | - | - | - | 1, 0:03:00 | 1, - | - | 1, 0:40:00 | - | - | 0:03:00 | `timeline:20260112T080000Z-00d1` |
+| all | 2025-12-20T08:04:00Z | 2026-01-12T10:48:00Z | 554:44:00 | 2, 1:36:00 | - | 1, 0:08:00 | 1, 1:17:00 | 1, 0:15:00 | 1, 0:55:00 | - | - | - | - | - | 2, 0:08:00 | 2, - | - | 1, 0:40:00 | - | - | 2, 0:08:00 | `timeline:20251220T080000Z`, `timeline:20260112T080000Z-00d1` |
+
+*After* a phase: its lines and the time after them; `<lines>, -` when none of them has a time, and - with no line of the phase. An `own <n>` line, an owner start in version 58's log, counts as `start`; any other phase is in *Each line* alone. *Agreed to merged*: from the step's last agreement (an `agreed` line, a note starting `agreed `, or an `end` starting `agreed`) to its last `merged` line after it. *all*: the earliest and the latest line of any step and the time between, each phase summed over the steps, and in *Agreed to merged* the steps with one and their sum. The steps overlap, so the sums can exceed *Elapsed*.
+
+### Pipeline waits
+
+| Project | Session | Pipelines | Median | Longest | Timed by the forge | Median, the forge's | Longest, the forge's | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| acme/app | `20251220T080000Z` | 1 | 0:08:00 | 0:08:00 | 0 | - | - | `timeline:20251220T080000Z` |
+
+*Pipelines* are the `wait` lines, with the median and the longest of the run's own waits. *Timed by the forge* are the `pipeline` lines with the CI's URL and its duration, as the forge reported it. GitLab gives the pipeline's duration, which leaves out the queue; on GitHub it is the span from the first check's start to the last one's end. The two measure differently, so compare them within a forge only. Each line falls in the session that started last at or before it, - before any. A pipeline that grew mid-run shows as a jump from one session to the next.
+
+### Each line
+
+| Step | Time | Phase | Until the next | Text | Evidence |
+|---|---|---|---|---|---|
+| s1 | 2025-12-20T08:04:00Z | start | 0:46:00 | s1 own | `timeline:20251220T080000Z` |
+| s1 | 2025-12-20T08:50:00Z | wait | 0:08:00 | acme/app<pr>51 111111111 | `timeline:20251220T080000Z` |
+| s1 | 2025-12-20T08:58:00Z | pipeline | 1:17:00 | green | `timeline:20251220T080000Z` |
+| s1 | 2025-12-20T10:15:00Z | agreed | 0:05:00 | 111111111 | `timeline:20251220T080000Z` |
+| s1 | 2025-12-20T10:20:00Z | merged | - | acme/app<pr>51 888888888 | `timeline:20251220T080000Z` |
+| s2 | 2026-01-12T08:05:00Z | start | 0:50:00 | s2 own | `timeline:20260112T080000Z-00d1` |
+| s2 | 2026-01-12T08:55:00Z | risk | 0:15:00 | moderate two modules | `timeline:20260112T080000Z-00d1` |
+| s2 | 2026-01-12T09:10:00Z | review | 0:55:00 | 1 ran codex,cursor failed - | `timeline:20260112T080000Z-00d1` |
+| s2 | 2026-01-12T10:05:00Z | note | 0:40:00 | ran make rust-check: passed | `timeline:20260112T080000Z-00d1` |
+| s2 | 2026-01-12T10:45:00Z | agreed | 0:03:00 | 1111111111111111111111111111111111111111 rounds 1 blocking 1 other 0 capped 0 decided_alone 0 | `timeline:20260112T080000Z-00d1` |
+| s2 | 2026-01-12T10:48:00Z | merged | - | acme/app<pr>31 9999999999999999999999999999999999999999 | `timeline:20260112T080000Z-00d1` |
