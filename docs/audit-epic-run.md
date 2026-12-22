@@ -133,6 +133,8 @@ A table that can't be read is a fault of its own, and the block's other tables a
 
 A costs row is read only under a key its writer gives it: the session key or `<session>.<n>` in the session table, `<session>.<n>` in the checkpoints and drains tables, and either of them or a whole `cli:` key in the agents table. When the agents table has the session agent's own row, `<n>` must be that row's number everywhere in the comment. Any other row is a bad line.
 
+An agents row under such a key, with an item and a role that can be read but another cell that can't, such as a cost of `-` outside the loop driver's row, is a bad line too. `agents.tsv` still has it, after the session's other rows, with its `agent`, `item` and `role` alone: its cost is unknown, not zero.
+
 A `state` block is read as the protocol it records: 2 with the line `Protocol: 2`, 1 with no such line. A block that declares any other protocol, anywhere outside its tables, is unreadable.
 
 An unreadable `state` block leaves `state.tsv`, `waiting.tsv`, `found.tsv` and `moved.tsv` out, since an empty table would say that the run had no steps. Every other table has its header even with no row.
@@ -405,7 +407,7 @@ Each step with a line in at least 3 sessions' timelines, with its state in the e
 
 #### Cost by step kind
 
-The dollars of the cost rows, a column for each session and a *Total*. `run` is the loop driver, the session agents and any row with no item. Any other row has the kind that the final state table gives its step, or `unknown step`. A session with no readable cost row shows `-`. A row's evidence names the sessions that recorded dollars for its kind.
+The dollars of the cost rows, a column for each session and a *Total*. `run` is the loop driver, the session agents and any row with no item. Any other row has the kind that the final state table gives its step, or `unknown step`. For a kind it has no row of, a session shows `0.00`, or `-` when `agents.tsv` has no row of it that records more than its `agent`, `item` and `role`. A cell adds the rows that recorded their dollars, and is `-` when the kind has rows there and none did: their cost is unknown, by a [fault](#faults) or a table with no such column. A row's evidence names the sessions that recorded dollars for its kind.
 
 ### The cost tables
 
