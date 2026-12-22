@@ -20,7 +20,7 @@ Covers every session of the epic: `20260105T090000Z-1a2b`.
 
 | Session | Ended | Why | Evidence |
 |---|---|---|---|
-| `20260105T090000Z-1a2b` | blocked | the epic is open and no later session ran: blocked, denied, or still running | `costs:20260105T090000Z-1a2b` |
+| `20260105T090000Z-1a2b` | broken | a block is missing or unreadable (see its faults) | `costs:20260105T090000Z-1a2b` |
 
 ### Recurring anomalies
 

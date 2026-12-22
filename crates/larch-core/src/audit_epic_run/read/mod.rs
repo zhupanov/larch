@@ -188,22 +188,13 @@ impl Session {
             None => session.missing(
                 "costs",
                 "no costs comment: the session never finished a priced checkpoint",
-                true,
             ),
         }
         match blocks.get("timeline") {
             Some(joined) => session.read_timeline(&joined.text),
-            // A checkpoint skips an empty timeline comment, so a session whose
-            // costs were read logged nothing, and nothing is lost (#9396).
-            None if session.costs.is_some() => session.missing(
-                "timeline",
-                "no timeline comment beside a readable costs comment: the session logged nothing",
-                false,
-            ),
             None => session.missing(
                 "timeline",
                 "no timeline comment: the session logged nothing or never checkpointed",
-                true,
             ),
         }
         if let Some(joined) = blocks.get("anomalies") {
@@ -231,14 +222,13 @@ impl Session {
 
     /// A block with no comment at all; one `gather` could not join already
     /// has its fault.
-    fn missing(&mut self, block: &str, why: &str, unreadable: bool) {
+    fn missing(&mut self, block: &str, why: &str) {
         if !self
             .faults
             .iter()
             .any(|fault| fault.block == block && fault.unreadable)
         {
-            self.faults
-                .push(Fault::new(&self.key, block, why, unreadable));
+            self.faults.push(Fault::new(&self.key, block, why, true));
         }
     }
 

@@ -159,17 +159,25 @@ mod audit_epic_run_across_tests {
     }
 
     #[test]
-    fn a_session_that_logged_nothing_is_not_broken() {
-        let world = world(
-            &body("", &[]),
-            &[block("costs", K1, costs(K1, &["1 session 1.0000"], ""))],
-        );
-        shows(
-            &printed(&args(&world)),
-            &format!(
-                "| `{K1}` | blocked | the epic is open and no later session ran: blocked, denied, or still running | `costs:{K1}` |"
+    fn a_session_with_costs_and_no_timeline_is_broken_and_its_work_cannot_be_told() {
+        let mut comments = vec![block("costs", K1, costs(K1, &["1 session 1.0000"], ""))];
+        comments.extend(session(
+            K2,
+            costs(K2, &["s1 own 1.0000"], ""),
+            timeline(&[("s1", &["note: own 2: session the last one ended"])]),
+        ));
+        let world = world(&body("", &["s1 issue doing"]), &comments);
+        let text = printed(&args(&world));
+        for line in [
+            format!(
+                "| `{K1}` | broken | a block is missing or unreadable (see its faults) | `costs:{K1}` |"
             ),
-        );
+            format!(
+                "- After `{K1}` (broken): cannot tell, its timeline is missing or unreadable (`timeline:{K1}`)."
+            ),
+        ] {
+            shows(&text, &line);
+        }
     }
 
     #[test]
@@ -302,7 +310,7 @@ mod audit_epic_run_across_tests {
                 "| `{K2}` | limit | the run started its 2 steps and none is under way (--limit 2) | `costs:{K2}`, `timeline:{K2}`, `state` |"
             )
         );
-        for (started, last) in [("s4, s5", "review"), ("s4", "todo")] {
+        for (started, last) in [("s4, s5", "review"), ("s4", "todo"), ("s4, s4", "done")] {
             assert!(ends(started, last).contains("| blocked |"));
         }
     }
@@ -383,6 +391,40 @@ mod audit_epic_run_across_tests {
         .map(str::to_owned);
         assert_eq!(cells(&world)[&key][0], format!("{K1} (drained)"));
         assert!(!printed(&of_sessions(&world, K2)).contains(&row));
+    }
+
+    #[test]
+    fn each_owner_a_redone_step_got_in_one_session_has_its_own_row() {
+        let mut comments =
+            session(K1, costs(K1, &["s1 own 1.0000"], &drain(K1)), worked("s1")).to_vec();
+        let owners = ["own 2: session", "own 3: more", "own 4: more"];
+        let notes = owners.map(|owner| format!("note: {owner}"));
+        comments.extend(session(
+            K2,
+            costs(K2, &["s1 own 1.0000"], ""),
+            timeline(&[("s1", &notes.each_ref().map(String::as_str))]),
+        ));
+        let world = world(&body("", &["s1 issue doing"]), &comments);
+        let text = printed(&args(&world));
+        let cells = cells(&world);
+        for (note, row) in notes.iter().zip([
+            format!("s1 / {K2}"),
+            format!("s1 / {K2} (2)"),
+            format!("s1 / {K2} (3)"),
+        ]) {
+            shows(
+                &text,
+                &format!(
+                    "| s1 | `{K1}` (drained) | `{K2}` | {note} | `timeline:{K1}`, `timeline:{K2}` |"
+                ),
+            );
+            let cell = |column: &str| {
+                let table = "Work redone after a drain or a broken session";
+                cells[&[table, &row, column].map(str::to_owned)][0].clone()
+            };
+            assert_eq!(cell("Owner line"), *note);
+            assert_eq!(cell("Redone in"), K2);
+        }
     }
 
     #[test]
@@ -517,6 +559,41 @@ mod audit_epic_run_across_tests {
         assert_eq!(cell("summary", "Steps under way")[0], "1");
         shows(
             &printed(&of_sessions(&world, K3)),
+            "No session has a readable costs block.",
+        );
+    }
+
+    #[test]
+    fn a_cost_that_was_not_recorded_is_unknown_and_no_total_rests_on_it() {
+        let mut comments = session(
+            K1,
+            costs(K1, &["- loop 0.5000", "s1 own 3.0000"], ""),
+            worked("s1"),
+        )
+        .to_vec();
+        // Its agents table is missing; its drains table is still read.
+        comments.extend(session(K2, drain(K2), worked("s1")));
+        // Its agents table has no cost column.
+        let uncosted = costs(K3, &["- loop 1.0000", "s1 own 1.0000"], "")
+            .replace("\tcost\t", "\t")
+            .replace("\t1.0000\t", "\t");
+        comments.extend(session(K3, uncosted, worked("s1")));
+        let world = world(&body("", &["s1 issue done"]), &comments);
+        let text = printed(&args(&world));
+        for line in [
+            format!(
+                "| `{K2}` | drained | the session agent drained at 2026-01-01T10:00:00Z, at 203456 tokens | `costs:{K2}`, `timeline:{K2}` |"
+            ),
+            format!("| issue | 3.00 | - | - | 3.00 | `costs:{K1}`, `state` |"),
+            format!("| run | 0.50 | - | - | 0.50 | `costs:{K1}` |"),
+        ] {
+            shows(&text, &line);
+        }
+        assert!(text.contains("Sessions: 3, agents: 4, "), "{text}");
+        let total = ["Cost by step kind", "issue", "Total"].map(str::to_owned);
+        assert_eq!(cells(&world)[&total][1], K1);
+        shows(
+            &printed(&of_sessions(&world, K2)),
             "No session has a readable costs block.",
         );
     }

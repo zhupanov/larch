@@ -96,7 +96,7 @@ fn ended(run: &Run, row: &Row, driver_context: u64) -> (Ending, String) {
     let limit = run
         .limit
         .as_ref()
-        .filter(|kept| kept.started.len() == kept.limit.n)
+        .filter(|kept| kept.started.iter().collect::<BTreeSet<_>>().len() == kept.limit.n)
         .filter(|_| !state.is_empty() && !state.iter().any(|row| is_in(row, &UNDER_WAY)))
         .map(|kept| kept.limit.n);
     ending(&Signs {
@@ -292,14 +292,21 @@ impl<'a> Across<'a> {
                     .collect()
             };
             let (seen, landed) = (steps(false), steps(true));
+            let mut starts: BTreeMap<&str, usize> = BTreeMap::new();
             for row in self.lines(second.key).filter(|row| starts_owner(row)) {
                 let step = cell(row, "label");
                 if seen.contains(step) && !landed.contains(step) {
+                    let start = starts.entry(step).or_default();
+                    *start += 1;
+                    let mut redone_in = Cell::code(second.key);
+                    if *start > 1 {
+                        redone_in = redone_in.told_by(format!("{} ({start})", second.key));
+                    }
                     rows.push(TableRow {
                         cells: vec![
                             Cell::text(step),
                             after.clone(),
-                            Cell::code(second.key),
+                            redone_in,
                             Cell::text(format!("{}: {}", cell(row, "phase"), cell(row, "text"))),
                         ],
                         evidence: self.listed(timelines.clone()),
@@ -417,9 +424,13 @@ impl<'a> Across<'a> {
 
     fn costs(&self, page: &mut Page<'_>) {
         page.heading(3, "Cost by step kind");
+        // The loop driver's row is always written, so a session with no row at
+        // all has lost its agents table.
         let is_read = |session: &str| {
-            self.run.costs_lines(session).is_some()
-                && !self.run.is_unreadable(session, Some("costs"))
+            self.run
+                .rows(AGENTS_FILE)
+                .iter()
+                .any(|row| cell(row, "session") == session)
         };
         if !self.sessions.iter().any(|session| is_read(session.key)) {
             page.text(sentences::NO_COSTS);
@@ -450,14 +461,15 @@ impl<'a> Across<'a> {
                         .copied()
                         .filter(|row| cell(row, "session") == session.key)
                         .collect();
+                    let recorded = sum_dollars(own.iter().copied(), "cost");
+                    if recorded.is_some() {
+                        paid.push(session.key);
+                    }
                     let spent = if own.is_empty() && is_read(session.key) {
                         Some(0.0)
                     } else {
-                        sum_dollars(own.iter().copied(), "cost")
+                        recorded
                     };
-                    if !own.is_empty() {
-                        paid.push(session.key);
-                    }
                     cells.push(
                         Cell::text(known(spent, money)).resting_on(evidence(kind, &[session.key])),
                     );

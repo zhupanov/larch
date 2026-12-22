@@ -90,7 +90,7 @@ pub(super) mod audit_epic_run_figures_tests {
     }
 
     pub fn printed(args: &FiguresArgs) -> String {
-        write_figures(args, stage)
+        write_figures(args, |_| None, stage)
             .expect("figures")
             .lines
             .join("\n")
@@ -98,7 +98,7 @@ pub(super) mod audit_epic_run_figures_tests {
     }
 
     fn refused(args: &FiguresArgs) -> String {
-        write_figures(args, stage).expect_err("a refusal")
+        write_figures(args, |_| None, stage).expect_err("a refusal")
     }
 
     /// Neither file is in the run directory.
@@ -384,13 +384,17 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
         let pair = || ["figures.md", "figures.tsv"].map(|name| world.file(name));
         let earlier = pair();
         let mut calls = 0;
-        let refusal = write_figures(&of_sessions(&world, SECOND), |dir, text| {
-            calls += 1;
-            if calls == 2 {
-                return Err("no space left".to_owned());
-            }
-            stage(dir, text)
-        });
+        let refusal = write_figures(
+            &of_sessions(&world, SECOND),
+            |_| None,
+            |dir, text| {
+                calls += 1;
+                if calls == 2 {
+                    return Err("no space left".to_owned());
+                }
+                stage(dir, text)
+            },
+        );
         assert_eq!(refusal.expect_err("a refusal"), "no space left");
         assert_eq!(calls, 2);
         assert_eq!(pair(), earlier);
@@ -528,6 +532,25 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
             assert_eq!(after.replace(line, ""), before);
             assert_eq!(world.file("figures.tsv"), tsv);
         }
+    }
+
+    #[test]
+    fn only_a_malformed_driver_limit_is_refused() {
+        let world = world(ForgeKind::GitHub, PROTOCOL_1);
+        let with = |name: &str, value: &str| {
+            write_figures(
+                &args(&world),
+                |asked| (asked == name).then(|| value.to_owned()),
+                stage,
+            )
+        };
+        assert_eq!(
+            with("LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT", "lots").expect_err("a refusal"),
+            "LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT must be a positive integer"
+        );
+        wrote_nothing(&world);
+        let other = with("LARCH_IMPLEMENT_EPIC_MERGE_METHOD", "fast").expect("figures");
+        assert_eq!(other.lines.join("\n") + "\n", printed(&args(&world)));
     }
 
     #[test]
