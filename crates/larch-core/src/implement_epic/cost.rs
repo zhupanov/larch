@@ -47,7 +47,7 @@ pub struct Price {
 }
 
 /// Protocol 1's price table (USD per million tokens, in micro-dollars).
-pub const PRICES: [(&str, Price); 4] = [
+pub const PRICES: [(&str, Price); 5] = [
     (
         "claude-fable-5-2",
         Price {
@@ -56,6 +56,17 @@ pub const PRICES: [(&str, Price); 4] = [
             cache_read: 200_000,
             write_5m: 10_000_000,
             write_1h: 16_000_000,
+            write_1h_surcharge: None,
+        },
+    ),
+    (
+        "claude-opus-5-6",
+        Price {
+            input: 4_000_000,
+            output: 20_000_000,
+            cache_read: 200_000,
+            write_5m: 5_000_000,
+            write_1h: 8_000_000,
             write_1h_surcharge: None,
         },
     ),
@@ -108,7 +119,7 @@ const REWRITE_TOKENS: u64 = 20_000;
 /// hand-back limit.
 const BANDS: [u64; 3] = [150_000, 200_000, 250_000];
 /// The model Claude Code names on lines no API request made.
-const SYNTHETIC: &str = "<synthetic>";
+pub(crate) const SYNTHETIC: &str = "<synthetic>";
 /// The summary ending of a notice that a started agent waits on its own
 /// background work.
 const WAITING: &str = " is waiting on its own background work";

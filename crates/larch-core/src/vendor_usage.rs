@@ -28,6 +28,7 @@ pub struct ClaudeUsageTotals {
     output_tokens: i64,
     cache_read_tokens: i64,
     cache_create_tokens: i64,
+    cache_create_1h_tokens: i64,
 }
 
 impl ClaudeUsageTotals {
@@ -44,7 +45,19 @@ impl ClaudeUsageTotals {
             output_tokens,
             cache_read_tokens,
             cache_create_tokens,
+            cache_create_1h_tokens: 0,
         }
+    }
+
+    /// Name the part of the cache-creation tokens written at the one-hour tier.
+    #[must_use]
+    pub const fn with_cache_create_1h(mut self, tokens: i64) -> Self {
+        self.cache_create_1h_tokens = if tokens < self.cache_create_tokens {
+            tokens
+        } else {
+            self.cache_create_tokens
+        };
+        self
     }
 
     /// Return input tokens.
@@ -71,6 +84,12 @@ impl ClaudeUsageTotals {
         self.cache_create_tokens
     }
 
+    /// Return the cache-creation input tokens written at the one-hour tier.
+    #[must_use]
+    pub const fn cache_create_1h_tokens(self) -> i64 {
+        self.cache_create_1h_tokens
+    }
+
     /// Return the total across every Claude usage bucket.
     #[must_use]
     pub const fn total_tokens(self) -> i64 {
@@ -83,8 +102,13 @@ impl ClaudeUsageTotals {
     /// Render the token sidecar consumed by CI waterfall helpers.
     #[must_use]
     pub fn token_record(self, model: &str, raw: &str) -> String {
+        let one_hour = if self.cache_create_1h_tokens > 0 {
+            format!("CACHE_CREATE_1H={}\n", self.cache_create_1h_tokens)
+        } else {
+            String::new()
+        };
         format!(
-            "TOOL=claude\nMODEL={model}\nINPUT={}\nOUTPUT={}\nCACHE_READ={}\nCACHE_CREATE={}\nTOTAL={}\nRAW={raw}\n",
+            "TOOL=claude\nMODEL={model}\nINPUT={}\nOUTPUT={}\nCACHE_READ={}\nCACHE_CREATE={}\n{one_hour}TOTAL={}\nRAW={raw}\n",
             self.input_tokens,
             self.output_tokens,
             self.cache_read_tokens,
@@ -364,12 +388,18 @@ pub fn parse_claude_usage(value: &Value) -> Option<ClaudeUsageTotals> {
     let number = |snake: &str, camel: &str| {
         json_usage_number(usage.get(snake).or_else(|| usage.get(camel))).ok()
     };
-    Some(ClaudeUsageTotals::new(
-        number("input_tokens", "inputTokens")?,
-        number("output_tokens", "outputTokens")?,
-        number("cache_read_input_tokens", "cacheReadTokens")?,
-        number("cache_creation_input_tokens", "cacheWriteTokens")?,
-    ))
+    let one_hour = usage
+        .get("cache_creation")
+        .and_then(|creation| creation.get("ephemeral_1h_input_tokens"));
+    Some(
+        ClaudeUsageTotals::new(
+            number("input_tokens", "inputTokens")?,
+            number("output_tokens", "outputTokens")?,
+            number("cache_read_input_tokens", "cacheReadTokens")?,
+            number("cache_creation_input_tokens", "cacheWriteTokens")?,
+        )
+        .with_cache_create_1h(json_usage_number(one_hour).ok()?),
+    )
 }
 
 /// Truncate a JSON float toward zero, mirroring Python's `int(float)`.
@@ -408,6 +438,23 @@ mod tests {
             "TOOL=claude\nMODEL=claude-sonnet-4-6\nINPUT=4\nOUTPUT=3\nCACHE_READ=2\nCACHE_CREATE=1\nTOTAL=10\nRAW=claude_review\n"
         );
         assert!(parse_claude_usage(&json!({"usage": {"input_tokens": "bad"}})).is_none());
+    }
+
+    #[test]
+    fn claude_usage_keeps_the_one_hour_cache_writes() {
+        let usage = parse_claude_usage(&json!({
+            "usage": {
+                "input_tokens": 1,
+                "cache_creation_input_tokens": 9,
+                "cache_creation": {"ephemeral_5m_input_tokens": 2, "ephemeral_1h_input_tokens": 7},
+            }
+        }))
+        .expect("usage");
+        assert_eq!(usage.total_tokens(), 10);
+        assert_eq!(
+            usage.token_record("claude-opus-5-6", "claude_review"),
+            "TOOL=claude\nMODEL=claude-opus-5-6\nINPUT=1\nOUTPUT=0\nCACHE_READ=0\nCACHE_CREATE=9\nCACHE_CREATE_1H=7\nTOTAL=10\nRAW=claude_review\n"
+        );
     }
 
     #[test]

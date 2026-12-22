@@ -1626,37 +1626,17 @@ fn confined_stdin(prompt: &Path) -> Result<ConfinedPath, String> {
 fn record_claude_sub_usage(raw_envelope: &str, label: &str, model: &str) {
     let Some(usage) = serde_json::from_str::<serde_json::Value>(raw_envelope)
         .ok()
-        .and_then(|value| value.get("usage").cloned())
+        .as_ref()
+        .and_then(larch_core::parse_claude_usage)
     else {
         return;
     };
-    let read = |primary: &str, alternate: &str| -> i64 {
-        usage
-            .get(primary)
-            .or_else(|| usage.get(alternate))
-            .and_then(serde_json::Value::as_i64)
-            .unwrap_or(0)
-    };
-    let input = read("input_tokens", "inputTokens");
-    let output = read("output_tokens", "outputTokens");
-    let cache_read = read("cache_read_input_tokens", "cacheReadTokens");
-    let cache_create = read("cache_creation_input_tokens", "cacheWriteTokens");
-    let total = input + output + cache_read + cache_create;
     let ledger_model = if model == CLAUDE_SONNET_1M_ALIAS {
         CLAUDE_SONNET_BASE
     } else {
         model
     };
-    crate::token_commands::record_vendor_best_effort([
-        OsString::from("claude_sub"),
-        OsString::from(format!("input={input}")),
-        OsString::from(format!("output={output}")),
-        OsString::from(format!("cache_read={cache_read}")),
-        OsString::from(format!("cache_create={cache_create}")),
-        OsString::from(format!("total={total}")),
-        OsString::from(format!("raw={label}")),
-        OsString::from(format!("model={ledger_model}")),
-    ]);
+    crate::launcher_support::record_claude_sub_usage(usage, label, ledger_model);
 }
 
 // ---------------------------------------------------------------------------

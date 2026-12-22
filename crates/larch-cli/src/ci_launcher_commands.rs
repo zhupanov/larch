@@ -29,9 +29,9 @@ use crate::{
     agent_commands::AgentRawArguments,
     external_agent::{ExternalAgentRouting, ExternalAgentStallWatch},
     launcher_support::{
-        CLAUDE_OPUS_MODEL, CLAUDE_SONNET_1M_MODEL, ClaudeFixLane, ClaudeFixLaunch,
-        CursorPreflightRequest, FlagScanError, LauncherArtifacts, PreflightRefusal,
-        VendorLaunchExecution, VendorLaunchPlan, append_ci_failure, cursor_configuration_context,
+        CLAUDE_SONNET_1M_MODEL, ClaudeFixLane, ClaudeFixLaunch, CursorPreflightRequest,
+        FlagScanError, LauncherArtifacts, PreflightRefusal, VendorLaunchExecution,
+        VendorLaunchPlan, append_ci_failure, cursor_configuration_context,
         cursor_launch_credential, cursor_usage_buckets, emit_launcher_result, is_control_character,
         is_non_empty_file, is_positive_int, launch_claude_fix, read_text,
         run_vendor_launch_execution, scan_flag_arguments, valid_model_token, vendor_on_path,
@@ -831,7 +831,7 @@ fn launch_claude(args: &CiArguments) -> i32 {
         if args.role == "fix" {
             CLAUDE_SONNET_1M_MODEL
         } else {
-            CLAUDE_OPUS_MODEL
+            larch_core::CLAUDE_OPUS_MODEL
         }
         .to_owned()
     } else {

@@ -2497,7 +2497,7 @@ fn same_record(old: Option<&Value>, next: &Value) -> bool {
 fn model_alias(alias: &str) -> Result<(&'static str, &'static str), String> {
     match alias {
         "sonnet" => Ok(("claude-sonnet-4-6", "claude-sonnet-4-6")),
-        "opus" => Ok(("claude-opus-4-8", "claude-opus-4-8")),
+        "opus" => Ok((larch_core::CLAUDE_OPUS_MODEL, larch_core::CLAUDE_OPUS_MODEL)),
         "fable" => Ok(("claude-fable-5", "claude-fable-5")),
         _ => Err(format!(
             "unsupported --deep-model '{alias}'; expected sonnet|opus|fable"
@@ -4837,16 +4837,16 @@ fn estimate_cost(bundles: &[Value], model: &str) -> String {
         .filter_map(|path| fs::read(path).ok())
         .map(|bytes| String::from_utf8_lossy(&bytes).chars().count())
         .sum::<usize>();
-    let (input_rate, output_rate) = match model {
-        "claude-sonnet-4-6" => (3.0, 15.0),
-        "claude-fable-5" => (10.0, 50.0),
-        _ => (5.0, 25.0),
-    };
+    let rates = larch_core::rate_row(
+        larch_core::TokenVendor::Claude,
+        model,
+        &mut larch_core::TokenObservations::default(),
+    );
     let input_tokens = characters as f64 / 4.0;
     let output_tokens = bundles.len() as f64 * 400.0;
     format!(
         "${:.2} estimated",
-        (input_tokens / 1_000_000.0 * input_rate) + (output_tokens / 1_000_000.0 * output_rate)
+        (input_tokens / 1_000_000.0 * rates.input) + (output_tokens / 1_000_000.0 * rates.output)
     )
 }
 
@@ -5208,11 +5208,11 @@ mod tests {
     use super::{
         SIBLING_SITE, analytics_record_from_ledger, append_records, bundle_for_issue, cap_text,
         changed_symbols, closure_pull_numbers, compute, cross_language_consumer, deep_candidates,
-        excluded_consumer_path, find_fix, has_exact_issue_reference, hydrate_evidence, ingest,
-        is_baseline_path, ledger, load_ledger, load_runtime_results, marker_evidence,
-        metadata_record, model_alias, path_text, prefetch, prefetch_with_evidence, render_report,
-        report, repository_path_text, required_evidence_complete, risk_source, runtime,
-        runtime_verify, sanitize_repo, test_sweep_repository_root, validate_agent_row,
+        estimate_cost, excluded_consumer_path, find_fix, has_exact_issue_reference,
+        hydrate_evidence, ingest, is_baseline_path, ledger, load_ledger, load_runtime_results,
+        marker_evidence, metadata_record, model_alias, path_text, prefetch, prefetch_with_evidence,
+        render_report, report, repository_path_text, required_evidence_complete, risk_source,
+        runtime, runtime_verify, sanitize_repo, test_sweep_repository_root, validate_agent_row,
         validate_evidence_token, zones_for_files,
     };
     use crate::github_service::with_test_github_service;
@@ -5754,9 +5754,34 @@ mod tests {
             Ok(("claude-sonnet-4-6", "claude-sonnet-4-6"))
         );
         assert_eq!(
+            model_alias("opus"),
+            Ok(("claude-opus-5-6", "claude-opus-5-6"))
+        );
+        assert_eq!(
             model_alias("unknown"),
             Err("unsupported --deep-model 'unknown'; expected sonnet|opus|fable".to_owned())
         );
+    }
+
+    #[test]
+    fn deep_estimates_price_each_model_at_its_own_rates() {
+        // 1,000 bundles of 400 output tokens each, and no input.
+        let bundles = vec![json!({}); 1_000];
+        for (model, dollars) in [
+            ("claude-opus-5-6", "$8.00"),
+            ("claude-opus-5-6[1m]", "$8.00"),
+            ("claude-opus-5-5", "$8.00"),
+            ("claude-opus-4-8", "$10.00"),
+            ("claude-opus-4-8[1m]", "$10.00"),
+            ("claude-sonnet-4-6", "$6.00"),
+            ("claude-fable-5", "$20.00"),
+        ] {
+            assert_eq!(
+                estimate_cost(&bundles, model),
+                format!("{dollars} estimated"),
+                "{model}"
+            );
+        }
     }
 
     #[test]

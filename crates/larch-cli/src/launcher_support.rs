@@ -45,8 +45,6 @@ use crate::timing_commands::record_vendor_timing;
 
 /// Default cap on one vendor failure-diagnostic part, in bytes.
 const DEFAULT_VENDOR_FAILURE_DIAG_BYTES: usize = 20_000;
-/// Claude model for the conflict-resolution and lint-fix roles.
-pub const CLAUDE_OPUS_MODEL: &str = "claude-opus-4-8";
 /// Claude model for the CI-recovery and review-fix roles.
 pub const CLAUDE_SONNET_1M_MODEL: &str = "claude-sonnet-4-6[1m]";
 /// Ledger name the 1M Sonnet alias records under.
@@ -218,6 +216,10 @@ pub fn record_claude_sub_usage(usage: ClaudeUsageTotals, raw: &str, ledger_model
         OsString::from(format!("output={}", usage.output_tokens())),
         OsString::from(format!("cache_read={}", usage.cache_read_tokens())),
         OsString::from(format!("cache_create={}", usage.cache_create_tokens())),
+        OsString::from(format!(
+            "cache_create_1h={}",
+            usage.cache_create_1h_tokens()
+        )),
         OsString::from(format!("total={}", usage.total_tokens())),
         OsString::from(format!("raw={raw}")),
         OsString::from(format!("model={ledger_model}")),

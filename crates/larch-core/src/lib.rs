@@ -743,13 +743,14 @@ pub use vendor_failure::{
 };
 pub use vendor_model::{
     CLAUDE_FABLE_5_MODEL, CLAUDE_GLM_5_2_1M_MODEL, CLAUDE_GLM_5_2_MODEL, CLAUDE_HAIKU_4_5_MODEL,
-    CLAUDE_OPUS_4_8_MODEL, CLAUDE_SONNET_4_6_1M_MODEL, CLAUDE_SONNET_4_6_MODEL,
-    CODEX_DEFAULT_MODEL, CODEX_FIX_MODEL_DEFAULT, CODEX_REVIEW_MODEL_DEFAULT,
-    CODEX_VOTE_MODEL_DEFAULT, CURSOR_DEFAULT_MODEL, CURSOR_GROK_4_6_HIGH_MODEL, CodexModelRole,
-    DEBATE_CLAUDE_MODEL, DEBATE_CODEX_MODEL, DEBATE_CURSOR_MODEL, ModelArgError, ModelArgResult,
-    ModelTool, canonicalize_glm_main_model, claude_model_from_transcript, claude_sub_default_model,
-    is_posix_cntrl, normalize_claude_ledger_model, resolve_model_args,
-    transcript_path_from_claude_source, validate_emitted_token,
+    CLAUDE_OPUS_4_8_MODEL, CLAUDE_OPUS_5_5_MODEL, CLAUDE_OPUS_5_6_MODEL, CLAUDE_OPUS_MODEL,
+    CLAUDE_SONNET_4_6_1M_MODEL, CLAUDE_SONNET_4_6_MODEL, CODEX_DEFAULT_MODEL,
+    CODEX_FIX_MODEL_DEFAULT, CODEX_REVIEW_MODEL_DEFAULT, CODEX_VOTE_MODEL_DEFAULT,
+    CURSOR_DEFAULT_MODEL, CURSOR_GROK_4_6_HIGH_MODEL, CodexModelRole, DEBATE_CLAUDE_MODEL,
+    DEBATE_CODEX_MODEL, DEBATE_CURSOR_MODEL, ModelArgError, ModelArgResult, ModelTool,
+    canonicalize_glm_main_model, claude_model_from_transcript, claude_sub_default_model,
+    is_opus_before_5_5, is_posix_cntrl, names_model, normalize_claude_ledger_model,
+    resolve_model_args, transcript_path_from_claude_source, validate_emitted_token,
 };
 pub use vendor_usage::{
     ClaudeUsageTotals, UsageParseError, UsageTotals, json_usage_number, parse_claude_usage,

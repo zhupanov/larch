@@ -213,6 +213,83 @@ Cursor $0.00, Claude (subprocess) $0.00  |  Tokens: 1200k\n\
 }
 
 #[test]
+fn the_summary_names_the_model_that_its_cost_is_for() {
+    let run = shipped_run();
+    let run_dir = format!("larch-logs/implement/{RUN_ID}");
+    run.write(
+        &format!("{run_dir}/manifest.json"),
+        r#"{"schema_version": 2, "model_roster": {"main": "glm-5.2"}}"#,
+    );
+    run.write(
+        &format!("{run_dir}/token-report.json"),
+        r#"{"claude": {"totals": {"total": 1000000}}, "claude_model": "claude-opus-5-6",
+            "BUCKETS_claude": {"input": 1000000}}"#,
+    );
+    let output = run
+        .command("write")
+        .arg("--skip-tracking-upsert")
+        .output()
+        .expect("final-report write");
+    assert!(output.status.success(), "{output:?}");
+    let body = summary(&run.tmpdir.join("summary-final.md"));
+    assert!(
+        body.contains("- **Main agent model**: claude-opus-5-6\n"),
+        "{body}"
+    );
+    assert!(body.contains("TOTAL ~$4.00: Claude $4.00,"), "{body}");
+
+    // The same holds for a report with nothing to price.
+    run.write(
+        &format!("{run_dir}/token-report.json"),
+        r#"{"claude": {"totals": {"total": 0}}, "claude_model": "claude-opus-5-6"}"#,
+    );
+    let output = run
+        .command("write")
+        .arg("--skip-tracking-upsert")
+        .output()
+        .expect("final-report write");
+    assert!(output.status.success(), "{output:?}");
+    let body = summary(&run.tmpdir.join("summary-final.md"));
+    assert!(
+        body.contains("- **Main agent model**: claude-opus-5-6\n"),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_run_with_no_manifest_is_priced_at_the_model_it_names() {
+    let run = shipped_run();
+    fs::remove_file(run.run_dir().join("manifest.json")).expect("remove manifest");
+    run.write(
+        "transcript.jsonl",
+        "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-opus-4-8\"}}\n",
+    );
+    run.write(
+        "claude-source.env",
+        &format!(
+            "TRANSCRIPT_PATH={0}/transcript.jsonl\nSESSION_DIR={0}\nSESSION_UUID=s\n",
+            run.tmpdir.display()
+        ),
+    );
+    let output = run
+        .command("write")
+        .arg("--skip-tracking-upsert")
+        .env(
+            "LARCH_CLAUDE_SOURCE_FILE",
+            run.tmpdir.join("claude-source.env"),
+        )
+        .output()
+        .expect("final-report write");
+    assert!(output.status.success(), "{output:?}");
+    let body = summary(&run.tmpdir.join("summary-final.md"));
+    assert!(
+        body.contains("- **Main agent model**: claude-opus-4-8\n"),
+        "{body}"
+    );
+    assert!(body.contains("Claude $3.14,"), "{body}");
+}
+
+#[test]
 fn write_never_embeds_the_temporary_root_or_a_credential() {
     let run = shipped_run();
     let _output = run

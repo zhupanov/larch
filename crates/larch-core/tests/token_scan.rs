@@ -8,7 +8,8 @@
 use larch_core::{
     RunLogSelection, RunLogSlug, TokenCorpusScan, TokenObservationKind, TokenObservations,
     TokenReportError, TokenScanEvent, TokenScanWarningKind, TokenVendor, VendorTotals,
-    build_report_from_ledgers, effective_vendor_total, full_report, read_report_inputs,
+    build_report_from_ledgers, claude_effective_cache_create, effective_vendor_total, full_report, read_report_inputs,
+    report::{enrich_by_model, report_claude_model, token_argv_from_report},
     report_has_numeric_tokens, resolve_run_report, run_log_ledger_path, safe_int, summary_report,
     token_phase_rows, token_report_basename, transcript_sources, vendor_totals_from_report,
 };
@@ -482,6 +483,218 @@ fn the_corpus_scan_streams_records_and_honors_the_run_budget() {
         TokenScanEvent::Record(record) => assert_eq!(record.url, ""),
         _other => unreachable!("filtered above"),
     }
+}
+
+#[test]
+fn a_row_with_top_level_usage_keeps_its_model() {
+    let temp = TempDir::new().expect("temp");
+    let mark = r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}"#;
+    let ledger = ledger_in(temp.path(), "larch-tokens-i.jsonl", mark);
+    let old = r#"{"type":"assistant","requestId":"a","model":"claude-opus-4-8","usage":{"input_tokens":1}}"#;
+    let new = r#"{"type":"assistant","requestId":"b","message":{"model":"claude-opus-5-6","usage":{"input_tokens":2}}}"#;
+    for (rows, main, other) in [
+        ([old, new], ("claude-opus-4-8", 1), ("claude-opus-5-6", 2)),
+        ([new, old], ("claude-opus-5-6", 2), ("claude-opus-4-8", 1)),
+    ] {
+        let transcript = ledger_in(temp.path(), "top.jsonl", &rows.join("\n"));
+        let report = full_report(&read_report_inputs(&ledger, &[transcript]).expect("inputs"));
+        assert_eq!(report_claude_model(&report, ""), main.0);
+        assert_eq!(report["BUCKETS_claude"]["input"], main.1);
+        assert_eq!(
+            report["BUCKETS_claude_sub_by_model"][other.0]["input"],
+            other.1
+        );
+    }
+}
+
+#[test]
+fn a_repeated_request_keeps_the_model_it_named() {
+    let temp = TempDir::new().expect("temp");
+    let mark = r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}"#;
+    let ledger = ledger_in(temp.path(), "larch-tokens-j.jsonl", mark);
+    let rows = [
+        r#"{"type":"assistant","requestId":"a","message":{"id":"a","model":"claude-opus-5-6","usage":{"input_tokens":1}}}"#,
+        r#"{"type":"assistant","requestId":"b","message":{"id":"b","model":"claude-opus-4-8","usage":{"input_tokens":2}}}"#,
+        r#"{"type":"assistant","requestId":"b","message":{"id":"b","usage":{"input_tokens":3}}}"#,
+        r#"{"type":"assistant","requestId":"c","message":{"id":"c","model":"claude-opus-4-8"}}"#,
+        r#"{"type":"assistant","requestId":"c","message":{"id":"c","usage":{"input_tokens":4}}}"#,
+    ];
+    let transcript = ledger_in(temp.path(), "repeat.jsonl", &rows.join("\n"));
+    let report = full_report(&read_report_inputs(&ledger, &[transcript]).expect("inputs"));
+    assert_eq!(report["BUCKETS_claude"]["input"], 1);
+    assert_eq!(
+        report["BUCKETS_claude_sub_by_model"]["claude-opus-4-8"]["input"],
+        7
+    );
+}
+
+#[test]
+fn a_ledger_row_keeps_its_one_hour_cache_writes() {
+    let temp = TempDir::new().expect("temp");
+    let ledger = ledger_in(
+        temp.path(),
+        "larch-tokens-f.jsonl",
+        concat!(
+            r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}"#,
+            "\n",
+            r#"{"type":"vendor","vendor":"claude_sub","model":"claude-opus-5-6","cache_create":9,"cache_create_1h":7,"ts":"2026-06-25T00:00:10Z"}"#,
+        ),
+    );
+    let report = build_report_from_ledgers(&[ledger], &mut TokenObservations::default())
+        .expect("report");
+    let totals = vendor_totals_from_report(&report, TokenVendor::ClaudeSub);
+    assert_eq!((totals.cache_create_5m, totals.cache_create_1h), (2, 7));
+    let bucket = &report["BUCKETS_claude_sub_by_model"]["claude-opus-5-6"];
+    assert_eq!(bucket["cache_create_5m"], 2);
+    assert_eq!(bucket["cache_create_1h"], 7);
+    assert_eq!(bucket["total"], 9);
+}
+
+#[test]
+fn rows_with_and_without_a_cache_tier_add_up() {
+    let temp = TempDir::new().expect("temp");
+    let row = r#"{"type":"vendor","vendor":"claude_sub","model":"claude-opus-5-6","ts":"2026-06-25T00:00:10Z","cache_create":9"#;
+    let ledger = ledger_in(
+        temp.path(),
+        "larch-tokens-g.jsonl",
+        &format!(
+            "{}\n{row}}}\n{row},\"cache_create_1h\":7}}\n",
+            r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}"#
+        ),
+    );
+    let report = build_report_from_ledgers(&[ledger], &mut TokenObservations::default())
+        .expect("report");
+    let totals = vendor_totals_from_report(&report, TokenVendor::ClaudeSub);
+    assert_eq!(claude_effective_cache_create(&totals), (11, 7));
+    assert_eq!(effective_vendor_total(&totals, TokenVendor::ClaudeSub), 18);
+    assert_eq!(report["BUCKETS_claude_sub"]["cache_create_5m"], 11);
+}
+
+#[test]
+fn a_total_with_a_ledger_split_is_priced_by_model() {
+    let temp = TempDir::new().expect("temp");
+    let _ledger = ledger_in(
+        temp.path(),
+        "larch-tokens-h.jsonl",
+        concat!(
+            r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}"#,
+            "\n",
+            r#"{"type":"vendor","vendor":"claude_sub","model":"claude-opus-4-8","input":1000000,"ts":"2026-06-25T00:00:10Z"}"#,
+        ),
+    );
+    let totals = json!({"totals": {"total": 1_000_000}});
+    for report in [
+        json!({"claude_sub": totals}),
+        json!({"claude_sub": totals, "BUCKETS_claude_sub": {"input": 0}}),
+    ] {
+        let mut report = report.as_object().expect("object").clone();
+        assert!(enrich_by_model(
+            &mut report,
+            temp.path(),
+            "BUCKETS_claude_sub_by_model",
+            &mut TokenObservations::default(),
+        ));
+        let argv = token_argv_from_report(&report);
+        let at = argv
+            .iter()
+            .position(|flag| flag == "--claude-sub-opus-4-8-input-tokens")
+            .expect("priced at the recorded model");
+        assert_eq!(argv[at + 1], "1000000");
+        assert!(!argv.contains(&"--claude-sub-tokens".to_owned()));
+    }
+    // A ledger that counts other usage than the report changes nothing.
+    let total_only = r#"{"type":"vendor","vendor":"claude_sub","model":"claude-opus-4-8","total":1000000,"ts":"2026-06-25T00:00:10Z"}"#;
+    let detailed = r#"{"type":"vendor","vendor":"claude_sub","model":"claude-opus-5-5","input":1000000,"ts":"2026-06-25T00:00:10Z"}"#;
+    let mark = r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}"#;
+    for (report, rows) in [
+        (json!({"claude_sub": totals}), vec![total_only]),
+        (
+            json!({"BUCKETS_claude_sub": {"input": 1_000_000}}),
+            vec![total_only],
+        ),
+        (
+            json!({"claude_sub": {"totals": {"total": 2_000_000}}}),
+            vec![detailed, total_only],
+        ),
+        (
+            json!({"claude_sub": {"totals": {"input": 1_000_000, "total": 2_000_000}}}),
+            vec![detailed, total_only],
+        ),
+        (
+            json!({"BUCKETS_claude_sub": {"input": 1_000_000}}),
+            vec![detailed, detailed],
+        ),
+        (
+            json!({"BUCKETS_claude_sub": {"output": 1_000_000}}),
+            vec![detailed],
+        ),
+        (json!({}), vec![detailed]),
+    ] {
+        let ledger = format!("{mark}\n{}", rows.join("\n"));
+        let _path = ledger_in(temp.path(), "larch-tokens-h.jsonl", &ledger);
+        let before = report.as_object().expect("object").clone();
+        let mut after = before.clone();
+        assert!(!enrich_by_model(
+            &mut after,
+            temp.path(),
+            "BUCKETS_claude_sub_by_model",
+            &mut TokenObservations::default(),
+        ));
+        assert_eq!(after, before);
+    }
+}
+
+#[test]
+fn usage_of_another_model_leaves_the_main_lane() {
+    let temp = TempDir::new().expect("temp");
+    let mark = r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}"#;
+    let ledger = ledger_in(temp.path(), "larch-tokens-e.jsonl", mark);
+    let row = |id: &str, model: &str| {
+        format!(
+            r#"{{"type":"assistant","requestId":"{id}","timestamp":"2026-06-25T00:00:10Z","message":{{"id":"{id}","model":"{model}","usage":{{"input_tokens":1000000,"cache_creation":{{"ephemeral_5m_input_tokens":3,"ephemeral_1h_input_tokens":4}}}}}}}}"#
+        )
+    };
+    let transcripts = [
+        ("main.jsonl", "claude-opus-4-8"),
+        ("same.jsonl", "claude-opus-4-8"),
+        ("other.jsonl", "claude-opus-5-6"),
+        ("synthetic.jsonl", "<synthetic>"),
+    ]
+    .map(|(name, model)| ledger_in(temp.path(), name, &row(name, model)));
+    // The operator switched the main agent's model.
+    let switched = format!(
+        "{}\n{}",
+        row("main.jsonl", "claude-opus-4-8"),
+        row("switched", "claude-opus-5-5")
+    );
+    fs::write(&transcripts[0], switched).expect("main transcript");
+    let inputs = read_report_inputs(&ledger, &transcripts).expect("inputs");
+    let report = full_report(&inputs);
+    assert_eq!(report["BUCKETS_claude"]["input"], 3_000_000);
+    assert_eq!(report_claude_model(&report, "older"), "claude-opus-4-8");
+    assert_eq!(report_claude_model(&Map::new(), "older"), "older");
+    let one_row = json!({
+        "input": 1_000_000, "cache_read": 0, "cache_create_5m": 3, "cache_create_1h": 4,
+        "output": 0, "total": 1_000_007,
+    });
+    assert_eq!(
+        report["BUCKETS_claude_sub_by_model"],
+        json!({"claude-opus-5-5": one_row, "claude-opus-5-6": one_row})
+    );
+    let tiers = |bucket: &Value, five: &str, hour: &str| (bucket[five].clone(), bucket[hour].clone());
+    let two_rows = (json!(6), json!(8));
+    assert_eq!(
+        tiers(&report["BUCKETS_claude_sub"], "cache_create_5m", "cache_create_1h"),
+        two_rows
+    );
+    assert_eq!(
+        tiers(
+            &summary_report(&inputs)["claude_sub"],
+            "cache_write_5m",
+            "cache_write_1h"
+        ),
+        two_rows
+    );
 }
 
 #[test]

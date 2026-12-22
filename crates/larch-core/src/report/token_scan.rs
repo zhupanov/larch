@@ -29,10 +29,11 @@ use crate::report::run_log_corpus::{
 use crate::text::python_str as truthy_text;
 use crate::timestamp;
 use crate::vendor_model::{
-    CLAUDE_FABLE_5_MODEL, CLAUDE_HAIKU_4_5_MODEL, CLAUDE_OPUS_4_8_MODEL, CLAUDE_SONNET_4_6_MODEL,
-    CODEX_DEFAULT_MODEL, CODEX_FIX_MODEL_DEFAULT, CODEX_LEGACY_SOL_MODEL,
+    CLAUDE_FABLE_5_MODEL, CLAUDE_HAIKU_4_5_MODEL, CLAUDE_OPUS_4_8_MODEL, CLAUDE_OPUS_MODEL,
+    CLAUDE_SONNET_4_6_MODEL, CODEX_DEFAULT_MODEL, CODEX_FIX_MODEL_DEFAULT, CODEX_LEGACY_SOL_MODEL,
     CODEX_REVIEW_MODEL_DEFAULT, CODEX_VOTE_MODEL_DEFAULT, CURSOR_DEFAULT_MODEL,
     CURSOR_GROK_4_6_HIGH_MODEL, claude_sub_default_model, normalize_claude_ledger_model,
+    transcript_row_model,
 };
 use crate::vendor_usage::json_usage_number;
 use crate::{OrderedJson, ensure_ascii_json, python_json_dumps};
@@ -79,7 +80,7 @@ const KNOWN_CACHE_CREATION_FIELDS: [&str; 3] = [
     "ephemeral_1h_input_tokens",
     "5m",
 ];
-const PINNED_MODELS: [&str; 11] = [
+const PINNED_MODELS: [&str; 12] = [
     CODEX_DEFAULT_MODEL,
     CODEX_LEGACY_SOL_MODEL,
     CODEX_REVIEW_MODEL_DEFAULT,
@@ -87,6 +88,7 @@ const PINNED_MODELS: [&str; 11] = [
     CODEX_FIX_MODEL_DEFAULT,
     CURSOR_DEFAULT_MODEL,
     CURSOR_GROK_4_6_HIGH_MODEL,
+    CLAUDE_OPUS_MODEL,
     CLAUDE_OPUS_4_8_MODEL,
     CLAUDE_SONNET_4_6_MODEL,
     CLAUDE_HAIKU_4_5_MODEL,
@@ -245,10 +247,11 @@ pub fn vendor_totals_from_report(report: &Map<String, Value>, vendor: TokenVendo
 /// the tier it was priced at.
 #[must_use]
 pub const fn claude_effective_cache_create(totals: &VendorTotals) -> (i64, i64) {
-    if totals.cache_create_5m != 0 || totals.cache_create_1h != 0 {
-        (totals.cache_create_5m, totals.cache_create_1h)
+    let undivided = totals.cache_create - totals.cache_create_5m - totals.cache_create_1h;
+    if undivided > 0 {
+        (totals.cache_create_5m + undivided, totals.cache_create_1h)
     } else {
-        (totals.cache_create, 0)
+        (totals.cache_create_5m, totals.cache_create_1h)
     }
 }
 
@@ -652,9 +655,13 @@ pub fn ledger_vendor_rows(
             output: int_field(row, "output"),
             cache_read: int_field(row, "cache_read"),
             cache_create: int_field(row, "cache_create"),
+            cache_create_1h: int_field(row, "cache_create_1h"),
             total: int_field(row, "total"),
             ..TokenUsageRow::default()
         };
+        if usage.cache_create_1h > 0 {
+            usage.cache_create_5m = usage.cache_create - usage.cache_create_1h;
+        }
         usage.total = usage.effective_total();
         observations.note_model(&usage.vendor, &usage.model);
         usage_rows.push(usage);
@@ -704,6 +711,19 @@ fn enclosing_step(marks: &[TokenStepMark], ts: Option<f64>) -> Option<&str> {
     })
 }
 
+/// Report key that names the model of the `claude` lane.
+const CLAUDE_MODEL_KEY: &str = "claude_model";
+
+/// Return the model a report's `claude` lane ran, or `recorded`, the run
+/// manifest's, for a report that names none.
+#[must_use]
+pub fn report_claude_model<'a>(report: &'a Map<String, Value>, recorded: &'a str) -> &'a str {
+    report
+        .get(CLAUDE_MODEL_KEY)
+        .and_then(Value::as_str)
+        .unwrap_or(recorded)
+}
+
 /// Extract deduplicated main-agent Claude usage rows from transcript rows.
 #[must_use]
 pub fn claude_usage_rows(
@@ -714,7 +734,21 @@ pub fn claude_usage_rows(
     let first_ts = marks.first().map(|mark| mark.ts);
     let mut order: Vec<TokenUsageRow> = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut named: HashMap<String, String> = HashMap::new();
     for row in transcript_rows {
+        let request_id = truthy_text(row.get("requestId"));
+        let message_id =
+            object_field(row, "message").map_or_default(|message| truthy_text(message.get("id")));
+        let request = format!("{request_id}|{message_id}");
+        let mut model = transcript_row_model(row).to_owned();
+        // A repeat that names no model is still the same request.
+        if request != "|" {
+            if crate::names_model(&model) {
+                let _prior = named.insert(request.clone(), model.clone());
+            } else if let Some(earlier) = named.get(&request) {
+                model.clone_from(earlier);
+            }
+        }
         let Some(usage) = usage_object(row) else {
             continue;
         };
@@ -744,17 +778,15 @@ pub fn claude_usage_rows(
             cache_create_5m: cache5,
             cache_create_1h: cache1,
             total: input + cache_read + cache5 + cache1 + output,
+            model,
             ..TokenUsageRow::default()
         };
-        let request_id = truthy_text(row.get("requestId"));
-        let message_id =
-            object_field(row, "message").map_or_default(|message| truthy_text(message.get("id")));
-        let fingerprint = if request_id.is_empty() && message_id.is_empty() {
+        let fingerprint = if request == "|" {
             format!("{input}/{cache_read}/{cache5}/{cache1}/{output}")
         } else {
             String::new()
         };
-        let key = format!("{request_id}|{message_id}|{fingerprint}");
+        let key = format!("{request}|{fingerprint}");
         if let Some(index) = seen.get(&key) {
             order[*index] = usage_row;
         } else {
@@ -803,15 +835,24 @@ pub fn transcript_sources(
 pub struct TokenReportInputs {
     /// Ordered step marks.
     pub marks: Vec<TokenStepMark>,
-    /// Main-agent Claude usage rows.
+    /// Main-agent Claude usage rows, with the subagents that ran its model.
+    /// The main agent's model is the first one its transcript names.
     pub claude: Vec<TokenUsageRow>,
-    /// Vendor usage rows.
+    /// The model of the `claude` rows, empty when the transcript names none.
+    pub claude_model: String,
+    /// Vendor usage rows, with the session's usage of any other Claude model.
     pub vendor: Vec<TokenUsageRow>,
     /// Extraction observations gathered while reading both sources.
     pub observations: TokenObservations,
 }
 
-/// Read one ledger and its transcripts into report inputs.
+/// Read one ledger and its transcripts into report inputs. The first transcript
+/// is the main agent's; the rest are its subagents'.
+///
+/// The `claude` lane is priced at one model, the main agent's: the first one
+/// its transcript names, as the run manifest records it. Usage of any other
+/// model, by a subagent or after a model switch, goes to the `claude_sub` lane,
+/// which is priced per model.
 ///
 /// # Errors
 /// Returns [`TokenReportError::NoStepMarks`] when the ledger carries no mark.
@@ -826,16 +867,33 @@ pub fn read_report_inputs(
     }
     let mut observations = TokenObservations::default();
     let mut transcript_rows = Vec::new();
-    for path in transcript_paths {
+    let mut claude_model = String::new();
+    for (index, path) in transcript_paths.iter().enumerate() {
         if path.is_file() {
-            transcript_rows.extend(read_json_lines(path).unwrap_or_default());
+            let rows = read_json_lines(path).unwrap_or_default();
+            if index == 0 {
+                rows.iter()
+                    .map(transcript_row_model)
+                    .find(|model| crate::names_model(model))
+                    .unwrap_or_default()
+                    .clone_into(&mut claude_model);
+            }
+            transcript_rows.extend(rows);
         }
     }
-    let claude = claude_usage_rows(&transcript_rows, &marks, &mut observations);
-    let vendor = ledger_vendor_rows(&ledger_rows, &mut observations);
+    let (claude, other_models): (Vec<_>, Vec<_>) =
+        claude_usage_rows(&transcript_rows, &marks, &mut observations)
+            .into_iter()
+            .partition(|row| row.model == claude_model || !crate::names_model(&row.model));
+    let mut vendor = ledger_vendor_rows(&ledger_rows, &mut observations);
+    vendor.extend(other_models.into_iter().map(|row| TokenUsageRow {
+        vendor: TokenVendor::ClaudeSub.as_str().to_owned(),
+        ..row
+    }));
     Ok(TokenReportInputs {
         marks,
         claude,
+        claude_model,
         vendor,
         observations,
     })
@@ -997,8 +1055,12 @@ fn lane_bucket_value(vendor: TokenVendor, tally: UsageTally) -> Value {
         TokenVendor::Claude | TokenVendor::ClaudeSub => bucket_value(&[
             ("input", tally.input),
             ("cache_read", tally.cache_read),
-            ("cache_create_5m", tally.cache_create),
-            ("cache_create_1h", 0),
+            // A row with no tier split has all its cache writes at five minutes.
+            (
+                "cache_create_5m",
+                tally.cache_create - tally.cache_create_1h,
+            ),
+            ("cache_create_1h", tally.cache_create_1h),
             ("output", tally.output),
             ("total", tally.total),
         ]),
@@ -1104,6 +1166,12 @@ pub fn full_report_with_observations(
             ("total", claude_field("total")),
         ]),
     );
+    if !inputs.claude_model.is_empty() {
+        let _prior = data.insert(
+            CLAUDE_MODEL_KEY.to_owned(),
+            Value::from(inputs.claude_model.clone()),
+        );
+    }
     let first = inputs.marks.first().map_or(0.0, |mark| mark.ts);
     let in_window = slice_rows(&inputs.vendor, first, None);
     for vendor in [
@@ -1181,8 +1249,11 @@ pub fn summary_report(inputs: &TokenReportInputs) -> Map<String, Value> {
             bucket_value(&[
                 ("input", claude_sub.input),
                 ("cache_read", claude_sub.cache_read),
-                ("cache_write_5m", claude_sub.cache_create),
-                ("cache_write_1h", 0),
+                (
+                    "cache_write_5m",
+                    claude_sub.cache_create - claude_sub.cache_create_1h,
+                ),
+                ("cache_write_1h", claude_sub.cache_create_1h),
                 ("output", claude_sub.output),
             ]),
         ),
@@ -1376,6 +1447,7 @@ pub fn build_report_from_ledgers(
     let inputs = TokenReportInputs {
         vendor: ledger_vendor_rows(&ledger_rows, observations),
         marks,
+        claude_model: String::new(),
         claude: Vec::new(),
         observations: TokenObservations::default(),
     };
@@ -1416,7 +1488,18 @@ pub(super) fn is_ledger_name(path: &Path) -> bool {
         && path.extension().is_some_and(|part| part == "jsonl")
 }
 
-fn enrich_by_model(
+/// The spawned Claude tokens of a report that have a priced kind.
+fn priced_claude_sub_tokens(report: &Map<String, Value>) -> i64 {
+    let totals = VendorTotals {
+        total: 0,
+        ..vendor_totals_from_report(report, TokenVendor::ClaudeSub)
+    };
+    effective_vendor_total(&totals, TokenVendor::ClaudeSub)
+}
+
+/// Fill a report's missing per-model split `key` from the run's ledger.
+/// Returns whether it did.
+pub fn enrich_by_model(
     report: &mut Map<String, Value>,
     run_dir: &Path,
     key: &str,
@@ -1435,6 +1518,32 @@ fn enrich_by_model(
     else {
         return false;
     };
+    if key == "BUCKETS_claude_sub_by_model" {
+        // The ledger only splits what the report counts. If the two disagree,
+        // or a row names only a total, the report's own counts stay.
+        let known = vendor_totals_from_report(report, TokenVendor::ClaudeSub);
+        let split = vendor_totals_from_report(&ledger_report, TokenVendor::ClaudeSub);
+        let priced = priced_claude_sub_tokens(&ledger_report);
+        let same_total =
+            effective_vendor_total(&known, TokenVendor::ClaudeSub).max(known.total) == priced;
+        let same_kinds = priced_claude_sub_tokens(report) == 0
+            || (known.input, known.cache_read, known.output)
+                == (split.input, split.cache_read, split.output);
+        if priced == 0 || !same_total || !same_kinds {
+            return false;
+        }
+        // The lanes read the split only beside its aggregate bucket.
+        let aggregate = "BUCKETS_claude_sub";
+        let usable = object_field(report, aggregate).is_some_and(|bucket| {
+            TokenVendor::ClaudeSub
+                .components()
+                .iter()
+                .any(|key| safe_int(bucket.get(*key), 0) > 0)
+        });
+        if !usable && let Some(bucket) = ledger_report.get(aggregate) {
+            let _prior = report.insert(aggregate.to_owned(), bucket.clone());
+        }
+    }
     let _prior = report.insert(key.to_owned(), Value::Object(by_model.clone()));
     true
 }
@@ -1711,8 +1820,8 @@ pub fn run_record(
         cursor: vendor_totals_from_report(&report, TokenVendor::Cursor),
         claude_sub: vendor_totals_from_report(&report, TokenVendor::ClaudeSub),
         phase_rows: token_phase_rows(&report),
+        main_model: report_claude_model(&report, &main_model).to_owned(),
         raw_report: report,
-        main_model,
     })
 }
 

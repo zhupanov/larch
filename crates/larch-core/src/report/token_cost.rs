@@ -43,9 +43,9 @@ use super::token_scan::{
 use crate::text::unsigned_integer;
 use crate::vendor_model::{
     CLAUDE_FABLE_5_MODEL, CLAUDE_GLM_5_2_MODEL, CLAUDE_HAIKU_4_5_MODEL, CLAUDE_OPUS_4_8_MODEL,
-    CLAUDE_SONNET_4_6_MODEL, CODEX_DEFAULT_MODEL, CODEX_LEGACY_SOL_MODEL,
-    CODEX_REVIEW_MODEL_DEFAULT, CURSOR_DEFAULT_MODEL, CURSOR_GROK_4_6_HIGH_MODEL,
-    canonicalize_glm_main_model,
+    CLAUDE_OPUS_5_5_MODEL, CLAUDE_OPUS_5_6_MODEL, CLAUDE_OPUS_MODEL, CLAUDE_SONNET_4_6_MODEL,
+    CODEX_DEFAULT_MODEL, CODEX_LEGACY_SOL_MODEL, CODEX_REVIEW_MODEL_DEFAULT, CURSOR_DEFAULT_MODEL,
+    CURSOR_GROK_4_6_HIGH_MODEL, canonicalize_glm_main_model, is_opus_before_5_5,
 };
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -138,14 +138,15 @@ impl RateRow {
 }
 
 /// The single pricing source. GPT-6 Astra retains the prior default estimates;
-/// the remaining rates were verified as of 2026-08-13.
+/// the Opus 5.5 and 5.6 rates were read on 2026-12-21, and the remaining rates
+/// were verified as of 2026-08-13.
 ///
 /// Sources: `OpenAI` GPT-5.6 family and historical Codex model pricing; the
 /// Cursor [Models & Pricing](https://cursor.com/docs/models-and-pricing)
 /// `composer-2.5` and Grok 4.6 rows plus the
 /// Teams surcharge; Anthropic Claude Opus, Sonnet, Haiku, and Fable list-price buckets; and the
 /// Z.ai GLM-5.2 main-agent rates, whose cache-creation tiers are unused.
-pub static RATE_TABLE: [(TokenVendor, &str, RateRow); 13] = [
+pub static RATE_TABLE: [(TokenVendor, &str, RateRow); 15] = [
     (
         TokenVendor::Codex,
         CODEX_DEFAULT_MODEL,
@@ -192,6 +193,16 @@ pub static RATE_TABLE: [(TokenVendor, &str, RateRow); 13] = [
     ),
     (
         TokenVendor::Claude,
+        CLAUDE_OPUS_5_6_MODEL,
+        RateRow::claude(4.00, 0.20, 5.00, 8.00, 20.00),
+    ),
+    (
+        TokenVendor::Claude,
+        CLAUDE_OPUS_5_5_MODEL,
+        RateRow::claude(4.00, 0.20, 5.00, 8.00, 20.00),
+    ),
+    (
+        TokenVendor::Claude,
         CLAUDE_OPUS_4_8_MODEL,
         RateRow::claude(5.00, 0.50, 6.25, 10.00, 25.00),
     ),
@@ -227,7 +238,20 @@ const fn default_vendor_model(vendor: TokenVendor) -> &'static str {
     match vendor {
         TokenVendor::Codex => CODEX_DEFAULT_MODEL,
         TokenVendor::Cursor => CURSOR_DEFAULT_MODEL,
-        TokenVendor::Claude | TokenVendor::ClaudeSub => CLAUDE_OPUS_4_8_MODEL,
+        TokenVendor::Claude | TokenVendor::ClaudeSub => CLAUDE_OPUS_MODEL,
+    }
+}
+
+/// Return the model whose row prices `model` when it has no row of its own.
+///
+/// An Opus older than 5.5 keeps the Opus 4.8 row, so a change of the default
+/// Claude basis never reprices past Opus usage; every other id takes the default.
+fn substitute_model(vendor: TokenVendor, model: &str) -> &'static str {
+    match vendor {
+        TokenVendor::Claude | TokenVendor::ClaudeSub if is_opus_before_5_5(model) => {
+            CLAUDE_OPUS_4_8_MODEL
+        }
+        _other => default_vendor_model(vendor),
     }
 }
 
@@ -274,12 +298,14 @@ fn note_priced_as(
 ///
 /// An empty or unknown model falls back to the lane's default row, so a
 /// model-less legacy ledger row prices at the vendor default instead of zero.
+/// An older Opus with no row of its own falls back to the Opus 4.8 row.
 /// An unknown non-empty model is recorded through `observations`.
 #[must_use]
 pub fn rate_row(vendor: TokenVendor, model: &str, observations: &mut TokenObservations) -> RateRow {
     exact_rate_row(vendor, model).unwrap_or_else(|| {
-        note_priced_as(vendor, model, default_vendor_model(vendor), observations);
-        default_rate_row(vendor)
+        let applied = substitute_model(vendor, model);
+        note_priced_as(vendor, model, applied, observations);
+        exact_rate_row(vendor, applied).unwrap_or_else(|| default_rate_row(vendor))
     })
 }
 
@@ -486,8 +512,8 @@ fn cursor_grok_env_row(env: &BTreeMap<String, String>, row: RateRow) -> RateRow 
 ///
 /// Only the GLM main-agent `[1m]` alias is canonicalized before lookup; a
 /// subprocess lane prices through [`exact_rate_row`] directly. An unknown
-/// `claude_model` falls back to the Opus row and is recorded through
-/// `observations`.
+/// `claude_model` falls back to the default Opus row, or an older Opus to the
+/// Opus 4.8 row, and is recorded through `observations`.
 #[must_use]
 pub fn display_rates(
     env: &BTreeMap<String, String>,
@@ -819,8 +845,10 @@ pub struct TokenCounts {
     pub cursor_grok: CursorCounts,
     /// Whether any Cursor per-bucket count was supplied at all.
     pub cursor_detail_present: bool,
-    /// Spawned-Claude counts priced at the Opus row.
+    /// Spawned-Claude counts priced at the default Opus row.
     pub claude_sub: ClaudeCounts,
+    /// Spawned-Claude counts of an Opus older than 5.5, priced at the Opus 4.8 row.
+    pub claude_sub_opus_4_8: ClaudeCounts,
     /// Spawned-Claude counts priced at the Sonnet row.
     pub claude_sub_sonnet: ClaudeCounts,
     /// Spawned-Claude counts priced at the Haiku row.
@@ -873,7 +901,8 @@ fn parse_count(raw: &str) -> Result<i64, TokenCostError> {
 }
 
 /// Spawned-Claude flag prefixes, longest first so a prefix never shadows one.
-const CLAUDE_LANE_PREFIXES: [&str; 5] = [
+const CLAUDE_LANE_PREFIXES: [&str; 6] = [
+    "claude-sub-opus-4-8",
     "claude-sub-sonnet",
     "claude-sub-haiku",
     "claude-sub-fable",
@@ -902,6 +931,7 @@ impl TokenCounts {
                 continue;
             };
             let lane = match prefix {
+                "claude-sub-opus-4-8" => &mut self.claude_sub_opus_4_8,
                 "claude-sub-sonnet" => &mut self.claude_sub_sonnet,
                 "claude-sub-haiku" => &mut self.claude_sub_haiku,
                 "claude-sub-fable" => &mut self.claude_sub_fable,
@@ -1085,10 +1115,12 @@ impl TokenCounts {
         }
     }
 
-    /// Split the spawned-Claude bucket into the three separately priced families.
+    /// Split the spawned-Claude bucket into its separately priced families.
     ///
-    /// Every other model, including Opus and any unrecognized id, folds into
-    /// the aggregate bucket priced at the Opus row.
+    /// Every other model, including the current Opus and any unrecognized id,
+    /// folds into the aggregate bucket priced at the default Opus row. A bucket
+    /// with no split is past usage, so it keeps the Opus 4.8 row it was priced
+    /// at when it was recorded.
     fn read_claude_sub(
         &mut self,
         record: &TokenRunRecord,
@@ -1096,7 +1128,7 @@ impl TokenCounts {
         observations: &mut TokenObservations,
     ) {
         let Some(by_model) = model_split(record, TokenVendor::ClaudeSub) else {
-            self.claude_sub = ClaudeCounts::from_bucket(bucket);
+            self.claude_sub_opus_4_8 = ClaudeCounts::from_bucket(bucket);
             return;
         };
         let empty = Map::new();
@@ -1106,7 +1138,10 @@ impl TokenCounts {
                 CLAUDE_SONNET_4_6_MODEL => (&mut self.claude_sub_sonnet, CLAUDE_SONNET_4_6_MODEL),
                 CLAUDE_HAIKU_4_5_MODEL => (&mut self.claude_sub_haiku, CLAUDE_HAIKU_4_5_MODEL),
                 CLAUDE_FABLE_5_MODEL => (&mut self.claude_sub_fable, CLAUDE_FABLE_5_MODEL),
-                _opus_or_other => (&mut self.claude_sub, CLAUDE_OPUS_4_8_MODEL),
+                older if is_opus_before_5_5(older) => {
+                    (&mut self.claude_sub_opus_4_8, CLAUDE_OPUS_4_8_MODEL)
+                }
+                _opus_or_other => (&mut self.claude_sub, CLAUDE_OPUS_MODEL),
             };
             note_priced_as(TokenVendor::ClaudeSub, model, applied, observations);
             target.add(counts);
@@ -1114,13 +1149,17 @@ impl TokenCounts {
     }
 
     fn reject_negative(&self) -> Result<(), TokenCostError> {
-        let lanes: [(&'static str, bool); 13] = [
+        let lanes: [(&'static str, bool); 14] = [
             ("claude", self.claude.has_negative()),
             ("codex", self.codex.has_negative()),
             ("codex_mini", self.codex_mini.has_negative()),
             ("cursor", self.cursor.has_negative()),
             ("cursor_grok", self.cursor_grok.has_negative()),
             ("claude_sub", self.claude_sub.has_negative()),
+            (
+                "claude_sub_opus_4_8",
+                self.claude_sub_opus_4_8.has_negative(),
+            ),
             ("claude_sub_sonnet", self.claude_sub_sonnet.has_negative()),
             ("claude_sub_haiku", self.claude_sub_haiku.has_negative()),
             ("claude_sub_fable", self.claude_sub_fable.has_negative()),
@@ -1146,6 +1185,7 @@ impl TokenCounts {
             && self.cursor.is_zero()
             && self.cursor_grok.is_zero()
             && self.claude_sub.is_zero()
+            && self.claude_sub_opus_4_8.is_zero()
             && self.claude_sub_sonnet.is_zero()
             && self.claude_sub_haiku.is_zero()
             && self.claude_sub_fable.is_zero()
@@ -1374,6 +1414,7 @@ fn price_cursor(counts: &TokenCounts, rates: &TokenRates) -> (Option<f64>, Optio
 /// Spawned-Claude cost, priced from the rate table rather than display rates.
 fn price_claude_sub(counts: &TokenCounts, rates: &TokenRates) -> LaneCost {
     let families = [
+        (counts.claude_sub_opus_4_8, CLAUDE_OPUS_4_8_MODEL),
         (counts.claude_sub_sonnet, CLAUDE_SONNET_4_6_MODEL),
         (counts.claude_sub_haiku, CLAUDE_HAIKU_4_5_MODEL),
         (counts.claude_sub_fable, CLAUDE_FABLE_5_MODEL),
@@ -1390,7 +1431,7 @@ fn price_claude_sub(counts: &TokenCounts, rates: &TokenRates) -> LaneCost {
         };
     }
     let mut tokens = counts.claude_sub.total();
-    let mut cost = counts.claude_sub.cost(sub_rate_row(CLAUDE_OPUS_4_8_MODEL));
+    let mut cost = counts.claude_sub.cost(sub_rate_row(CLAUDE_OPUS_MODEL));
     for (family, model) in priced {
         tokens += family.total();
         cost = python_round(cost + family.cost(sub_rate_row(model)), 2);

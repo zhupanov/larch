@@ -1,8 +1,9 @@
 # /implement-epic reviewer pins: one row per panel role and CLI (docs/implement-epic.md, "Reviewers").
-# Pins read 2026-12-14. One pin per role and CLI keeps every session of a run on the same models.
+# Codex, Cursor and Fable pins read 2026-12-14, the Opus pin 2026-12-21. One pin per role and CLI keeps every session of a run on the same models.
 # codex gpt-6.3-astra high: the operator's choice on 2026-12-14, the newest astra model `codex debug models` listed.
 # cursor composer-2.5: Cursor's own model, at the standard mode; composer-2.5-fast is a dearer mode of it, and a `-fast` pin is refused.
-# opus claude-opus-5-5 high, fable claude-fable-5-2 high: the Claude reviewers, effort given here so that no caller's setting (CLAUDE_EFFORT) changes it.
+# opus claude-opus-5-6 high: the operator's choice on 2026-12-21, for every use of Opus in larch.
+# fable claude-fable-5-2 high. Both are the Claude reviewers, effort given here so that no caller's setting (CLAUDE_EFFORT) changes it.
 # effort is the reasoning effort passed to the CLI, or - for a model that takes none.
 role	cli	model	effort
 review	codex	gpt-6.3-astra	high
@@ -11,9 +12,9 @@ discuss	codex	gpt-6.3-astra	high
 discuss	cursor	composer-2.5	-
 check	codex	gpt-6.3-astra	high
 check	cursor	composer-2.5	-
-review	opus	claude-opus-5-5	high
+review	opus	claude-opus-5-6	high
 review	fable	claude-fable-5-2	high
-discuss	opus	claude-opus-5-5	high
+discuss	opus	claude-opus-5-6	high
 discuss	fable	claude-fable-5-2	high
-check	opus	claude-opus-5-5	high
+check	opus	claude-opus-5-6	high
 check	fable	claude-fable-5-2	high

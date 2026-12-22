@@ -39,7 +39,8 @@ Run `analyze-bugs prefetch`, then `ledger`, read-only `bug-fix-triage` and
 `bug-fix-verifier` Tasks, `runtime`, and the one `report` command using the
 explicit paths each command prints. Preserve the existing fail-closed evidence
 token and ingest boundaries: pass triage agents only batch paths, and never
-relay evidence tokens or bundle contents in prompts. Runtime verification is
+relay evidence tokens or bundle contents in prompts. Set `model` on every
+`bug-fix-verifier` Task to the `--deep-model` value (default `sonnet`). Runtime verification is
 bounded by `--runtime-max`; it executes targeted tests or mapped harnesses when
 available, so this workflow can run tests.
 

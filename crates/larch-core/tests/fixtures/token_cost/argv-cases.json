@@ -39,9 +39,9 @@
       "33337"
     ],
     "env": {},
-    "kv": "CLAUDE_COST=11.15\nCODEX_COST=0.00\nCODEX_GPT_5_5_COST=0.00\nCODEX_GPT_5_4_MINI_COST=0.00\nCURSOR_COST=0.00\nCLAUDE_SUB_COST=0.00\nTOTAL_COST=11.15\nCLAUDE_TOKENS=6408351\nCODEX_TOKENS=0\nCURSOR_TOKENS=0\nCLAUDE_SUB_TOKENS=0\nTOTAL_TOKENS=6408351\n",
-    "line": "\ud83d\udcb0 Cost: TOTAL ~$11.15: Claude $11.15, Codex-default $0.00, Codex-mini $0.00, Cursor $0.00, Claude (subprocess) $0.00  |  Tokens: 6408k\n",
-    "quiet_line": "\ud83d\udcb0 Cost: TOTAL ~$11.15: Claude $11.15, Codex-default $0.00, Codex-mini $0.00, Cursor $0.00, Claude (subprocess) $0.00  |  Tokens: 6408k\n"
+    "kv": "CLAUDE_COST=7.92\nCODEX_COST=0.00\nCODEX_GPT_5_5_COST=0.00\nCODEX_GPT_5_4_MINI_COST=0.00\nCURSOR_COST=0.00\nCLAUDE_SUB_COST=0.00\nTOTAL_COST=7.92\nCLAUDE_TOKENS=6408351\nCODEX_TOKENS=0\nCURSOR_TOKENS=0\nCLAUDE_SUB_TOKENS=0\nTOTAL_TOKENS=6408351\n",
+    "line": "\ud83d\udcb0 Cost: TOTAL ~$7.92: Claude $7.92, Codex-default $0.00, Codex-mini $0.00, Cursor $0.00, Claude (subprocess) $0.00  |  Tokens: 6408k\n",
+    "quiet_line": "\ud83d\udcb0 Cost: TOTAL ~$7.92: Claude $7.92, Codex-default $0.00, Codex-mini $0.00, Cursor $0.00, Claude (subprocess) $0.00  |  Tokens: 6408k\n"
   },
   {
     "name": "claude-buckets-sonnet-model",
@@ -102,9 +102,9 @@
       "made-up-model-9"
     ],
     "env": {},
-    "kv": "CLAUDE_COST=11.15\nCODEX_COST=0.00\nCODEX_GPT_5_5_COST=0.00\nCODEX_GPT_5_4_MINI_COST=0.00\nCURSOR_COST=0.00\nCLAUDE_SUB_COST=0.00\nTOTAL_COST=11.15\nCLAUDE_TOKENS=6408351\nCODEX_TOKENS=0\nCURSOR_TOKENS=0\nCLAUDE_SUB_TOKENS=0\nTOTAL_TOKENS=6408351\n",
-    "line": "\ud83d\udcb0 Cost: TOTAL ~$11.15: Claude $11.15, Codex-default $0.00, Codex-mini $0.00, Cursor $0.00, Claude (subprocess) $0.00  |  Tokens: 6408k\n",
-    "quiet_line": "\ud83d\udcb0 Cost: TOTAL ~$11.15: Claude $11.15, Codex-default $0.00, Codex-mini $0.00, Cursor $0.00, Claude (subprocess) $0.00  |  Tokens: 6408k\n"
+    "kv": "CLAUDE_COST=7.92\nCODEX_COST=0.00\nCODEX_GPT_5_5_COST=0.00\nCODEX_GPT_5_4_MINI_COST=0.00\nCURSOR_COST=0.00\nCLAUDE_SUB_COST=0.00\nTOTAL_COST=7.92\nCLAUDE_TOKENS=6408351\nCODEX_TOKENS=0\nCURSOR_TOKENS=0\nCLAUDE_SUB_TOKENS=0\nTOTAL_TOKENS=6408351\n",
+    "line": "\ud83d\udcb0 Cost: TOTAL ~$7.92: Claude $7.92, Codex-default $0.00, Codex-mini $0.00, Cursor $0.00, Claude (subprocess) $0.00  |  Tokens: 6408k\n",
+    "quiet_line": "\ud83d\udcb0 Cost: TOTAL ~$7.92: Claude $7.92, Codex-default $0.00, Codex-mini $0.00, Cursor $0.00, Claude (subprocess) $0.00  |  Tokens: 6408k\n"
   },
   {
     "name": "codex-default-and-mini",
@@ -205,9 +205,9 @@
       "12007"
     ],
     "env": {},
-    "kv": "CLAUDE_COST=0.00\nCODEX_COST=0.00\nCODEX_GPT_5_5_COST=0.00\nCODEX_GPT_5_4_MINI_COST=0.00\nCURSOR_COST=0.00\nCLAUDE_SUB_COST=3.96\nTOTAL_COST=3.96\nCLAUDE_TOKENS=0\nCODEX_TOKENS=0\nCURSOR_TOKENS=0\nCLAUDE_SUB_TOKENS=2512027\nTOTAL_TOKENS=2512027\n",
-    "line": "\ud83d\udcb0 Cost: TOTAL ~$3.96: Claude $0.00, Codex-default $0.00, Codex-mini $0.00, Cursor $0.00, Claude (subprocess) $3.96  |  Tokens: 2512k\n",
-    "quiet_line": "\ud83d\udcb0 Cost: TOTAL ~$3.96: Claude $0.00, Codex-default $0.00, Codex-mini $0.00, Cursor $0.00, Claude (subprocess) $3.96  |  Tokens: 2512k\n"
+    "kv": "CLAUDE_COST=0.00\nCODEX_COST=0.00\nCODEX_GPT_5_5_COST=0.00\nCODEX_GPT_5_4_MINI_COST=0.00\nCURSOR_COST=0.00\nCLAUDE_SUB_COST=2.77\nTOTAL_COST=2.77\nCLAUDE_TOKENS=0\nCODEX_TOKENS=0\nCURSOR_TOKENS=0\nCLAUDE_SUB_TOKENS=2512027\nTOTAL_TOKENS=2512027\n",
+    "line": "\ud83d\udcb0 Cost: TOTAL ~$2.77: Claude $0.00, Codex-default $0.00, Codex-mini $0.00, Cursor $0.00, Claude (subprocess) $2.77  |  Tokens: 2512k\n",
+    "quiet_line": "\ud83d\udcb0 Cost: TOTAL ~$2.77: Claude $0.00, Codex-default $0.00, Codex-mini $0.00, Cursor $0.00, Claude (subprocess) $2.77  |  Tokens: 2512k\n"
   },
   {
     "name": "claude-sub-families",
@@ -254,9 +254,9 @@
       "2003"
     ],
     "env": {},
-    "kv": "CLAUDE_COST=0.00\nCODEX_COST=0.00\nCODEX_GPT_5_5_COST=0.00\nCODEX_GPT_5_4_MINI_COST=0.00\nCURSOR_COST=0.00\nCLAUDE_SUB_COST=7.88\nTOTAL_COST=7.88\nCLAUDE_TOKENS=0\nCODEX_TOKENS=0\nCURSOR_TOKENS=0\nCLAUDE_SUB_TOKENS=6067094\nTOTAL_TOKENS=6067094\n",
-    "line": "\ud83d\udcb0 Cost: TOTAL ~$7.88: Claude $0.00, Codex-default $0.00, Codex-mini $0.00, Cursor $0.00, Claude (subprocess) $7.88  |  Tokens: 6067k\n",
-    "quiet_line": "\ud83d\udcb0 Cost: TOTAL ~$7.88: Claude $0.00, Codex-default $0.00, Codex-mini $0.00, Cursor $0.00, Claude (subprocess) $7.88  |  Tokens: 6067k\n"
+    "kv": "CLAUDE_COST=0.00\nCODEX_COST=0.00\nCODEX_GPT_5_5_COST=0.00\nCODEX_GPT_5_4_MINI_COST=0.00\nCURSOR_COST=0.00\nCLAUDE_SUB_COST=6.69\nTOTAL_COST=6.69\nCLAUDE_TOKENS=0\nCODEX_TOKENS=0\nCURSOR_TOKENS=0\nCLAUDE_SUB_TOKENS=6067094\nTOTAL_TOKENS=6067094\n",
+    "line": "\ud83d\udcb0 Cost: TOTAL ~$6.69: Claude $0.00, Codex-default $0.00, Codex-mini $0.00, Cursor $0.00, Claude (subprocess) $6.69  |  Tokens: 6067k\n",
+    "quiet_line": "\ud83d\udcb0 Cost: TOTAL ~$6.69: Claude $0.00, Codex-default $0.00, Codex-mini $0.00, Cursor $0.00, Claude (subprocess) $6.69  |  Tokens: 6067k\n"
   },
   {
     "name": "claude-sub-families-only",
@@ -348,9 +348,9 @@
       "claude-opus-4-8"
     ],
     "env": {},
-    "kv": "CLAUDE_COST=11.15\nCODEX_COST=9.55\nCODEX_GPT_5_5_COST=9.31\nCODEX_GPT_5_4_MINI_COST=0.24\nCURSOR_COMPOSER_COST=0.59\nCURSOR_GROK_COST=0.23\nCURSOR_COST=0.82\nCLAUDE_SUB_COST=5.74\nTOTAL_COST=27.26\nCLAUDE_TOKENS=6408351\nCODEX_TOKENS=5863804\nCURSOR_TOKENS=1394554\nCLAUDE_SUB_TOKENS=4396042\nTOTAL_TOKENS=18062751\n",
-    "line": "\ud83d\udcb0 Cost: TOTAL ~$27.26: Claude $11.15, Codex-default $9.31, Codex-mini $0.24, Cursor $0.82 (Composer $0.59, Grok $0.23), Claude (subprocess) $5.74  |  Tokens: 18063k\n",
-    "quiet_line": "\ud83d\udcb0 Cost: TOTAL ~$27.26: Claude $11.15, Codex-default $9.31, Codex-mini $0.24, Cursor $0.82 (Composer $0.59, Grok $0.23), Claude (subprocess) $5.74  |  Tokens: 18063k\n"
+    "kv": "CLAUDE_COST=11.15\nCODEX_COST=9.55\nCODEX_GPT_5_5_COST=9.31\nCODEX_GPT_5_4_MINI_COST=0.24\nCURSOR_COMPOSER_COST=0.59\nCURSOR_GROK_COST=0.23\nCURSOR_COST=0.82\nCLAUDE_SUB_COST=4.55\nTOTAL_COST=26.07\nCLAUDE_TOKENS=6408351\nCODEX_TOKENS=5863804\nCURSOR_TOKENS=1394554\nCLAUDE_SUB_TOKENS=4396042\nTOTAL_TOKENS=18062751\n",
+    "line": "\ud83d\udcb0 Cost: TOTAL ~$26.07: Claude $11.15, Codex-default $9.31, Codex-mini $0.24, Cursor $0.82 (Composer $0.59, Grok $0.23), Claude (subprocess) $4.55  |  Tokens: 18063k\n",
+    "quiet_line": "\ud83d\udcb0 Cost: TOTAL ~$26.07: Claude $11.15, Codex-default $9.31, Codex-mini $0.24, Cursor $0.82 (Composer $0.59, Grok $0.23), Claude (subprocess) $4.55  |  Tokens: 18063k\n"
   },
   {
     "name": "bucket-and-blended-mixed",
@@ -373,9 +373,9 @@
       "4242"
     ],
     "env": {},
-    "kv": "CLAUDE_COST=11.15\nCODEX_COST=1.10\nCODEX_GPT_5_5_COST=1.10\nCODEX_GPT_5_4_MINI_COST=0.00\nCURSOR_COST=0.02\nCLAUDE_SUB_COST=0.00\nTOTAL_COST=12.27\nCLAUDE_TOKENS=6408351\nCODEX_TOKENS=987654\nCURSOR_TOKENS=31337\nCLAUDE_SUB_TOKENS=4242\nTOTAL_TOKENS=7431584\n",
-    "line": "\ud83d\udcb0 Cost: TOTAL ~$12.27: Claude $11.15, Codex-default $1.10, Codex-mini $0.00, Cursor $0.02, Claude (subprocess) $0.00  |  Tokens: 7432k\n",
-    "quiet_line": "\ud83d\udcb0 Cost: TOTAL ~$12.27: Claude $11.15, Codex-default $1.10, Codex-mini $0.00, Cursor $0.02, Claude (subprocess) $0.00  |  Tokens: 7432k\n"
+    "kv": "CLAUDE_COST=7.92\nCODEX_COST=1.10\nCODEX_GPT_5_5_COST=1.10\nCODEX_GPT_5_4_MINI_COST=0.00\nCURSOR_COST=0.02\nCLAUDE_SUB_COST=0.00\nTOTAL_COST=9.04\nCLAUDE_TOKENS=6408351\nCODEX_TOKENS=987654\nCURSOR_TOKENS=31337\nCLAUDE_SUB_TOKENS=4242\nTOTAL_TOKENS=7431584\n",
+    "line": "\ud83d\udcb0 Cost: TOTAL ~$9.04: Claude $7.92, Codex-default $1.10, Codex-mini $0.00, Cursor $0.02, Claude (subprocess) $0.00  |  Tokens: 7432k\n",
+    "quiet_line": "\ud83d\udcb0 Cost: TOTAL ~$9.04: Claude $7.92, Codex-default $1.10, Codex-mini $0.00, Cursor $0.02, Claude (subprocess) $0.00  |  Tokens: 7432k\n"
   },
   {
     "name": "one-token-each",
@@ -508,9 +508,9 @@
       "LARCH_CLAUDE_OUTPUT_RATE_PER_M": "-4",
       "LARCH_RATE_CLAUDE_OUTPUT": "18.75"
     },
-    "kv": "CLAUDE_COST=9.19\nCODEX_COST=0.00\nCODEX_GPT_5_5_COST=0.00\nCODEX_GPT_5_4_MINI_COST=0.00\nCURSOR_COST=0.00\nCLAUDE_SUB_COST=0.00\nTOTAL_COST=9.19\nCLAUDE_TOKENS=6408351\nCODEX_TOKENS=0\nCURSOR_TOKENS=0\nCLAUDE_SUB_TOKENS=0\nTOTAL_TOKENS=6408351\n",
-    "line": "\ud83d\udcb0 Cost: TOTAL ~$9.19: Claude $9.19, Codex-default $0.00, Codex-mini $0.00, Cursor $0.00, Claude (subprocess) $0.00  |  Tokens: 6408k\n",
-    "quiet_line": "\ud83d\udcb0 Cost: TOTAL ~$9.19: Claude $9.19, Codex-default $0.00, Codex-mini $0.00, Cursor $0.00, Claude (subprocess) $0.00  |  Tokens: 6408k\n"
+    "kv": "CLAUDE_COST=7.13\nCODEX_COST=0.00\nCODEX_GPT_5_5_COST=0.00\nCODEX_GPT_5_4_MINI_COST=0.00\nCURSOR_COST=0.00\nCLAUDE_SUB_COST=0.00\nTOTAL_COST=7.13\nCLAUDE_TOKENS=6408351\nCODEX_TOKENS=0\nCURSOR_TOKENS=0\nCLAUDE_SUB_TOKENS=0\nTOTAL_TOKENS=6408351\n",
+    "line": "\ud83d\udcb0 Cost: TOTAL ~$7.13: Claude $7.13, Codex-default $0.00, Codex-mini $0.00, Cursor $0.00, Claude (subprocess) $0.00  |  Tokens: 6408k\n",
+    "quiet_line": "\ud83d\udcb0 Cost: TOTAL ~$7.13: Claude $7.13, Codex-default $0.00, Codex-mini $0.00, Cursor $0.00, Claude (subprocess) $0.00  |  Tokens: 6408k\n"
   },
   {
     "name": "env-teams-surcharge",

@@ -29,8 +29,7 @@ use larch_core::{
     read_kv_from_text, redact,
     report::{
         self, RunSummaryCost, RunSummaryFields, RunSummaryIdentity, TokenCounts, TokenObservations,
-        build_report_from_ledgers, display_rates, price_counts, render_cost_kv,
-        run_log_ledger_path,
+        display_rates, price_counts, render_cost_kv,
     },
 };
 use serde_json::{Map, Value};
@@ -517,9 +516,13 @@ fn live_main_model() -> String {
 }
 
 /// Resolve the priced cost fields for the run, degrading to `cost_unavailable`.
+///
+/// Sets the identity's model to the one the token report names, so the summary
+/// shows the model that the cost is for.
 fn cost_fields(
     implement_tmpdir: &Path,
     run_dir: &Path,
+    identity: &mut RunSummaryIdentity,
     overrides: &BTreeMap<String, String>,
 ) -> RunSummaryCost {
     let unavailable = RunSummaryCost {
@@ -533,6 +536,8 @@ fn cost_fields(
     if data.is_empty() {
         return unavailable;
     }
+    report::report_claude_model(&data, &identity.main_model.clone())
+        .clone_into(&mut identity.main_model);
     if data
         .get("claude")
         .and_then(Value::as_object)
@@ -547,16 +552,10 @@ fn cost_fields(
     if argv.is_empty() {
         return unavailable;
     }
-    let main_model = report::json_object(&run_dir.join("manifest.json"))
-        .get("model_roster")
-        .and_then(Value::as_object)
-        .and_then(|roster| roster.get("main"))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    if !main_model.is_empty() {
-        argv.splice(0..0, ["--claude-model".to_owned(), main_model]);
-    }
+    argv.splice(
+        0..0,
+        ["--claude-model".to_owned(), identity.main_model.clone()],
+    );
     let Some(cost) = price_run_cost(&argv, overrides) else {
         return unavailable;
     };
@@ -650,32 +649,9 @@ fn resolve_token_report(implement_tmpdir: &Path, run_dir: &Path) -> Option<PathB
 
 /// Merge per-model Codex and spawned-Claude buckets from the committed ledger.
 fn enrich_by_model(data: &mut Map<String, Value>, run_dir: &Path) {
-    let missing: Vec<&str> = ["BUCKETS_codex_by_model", "BUCKETS_claude_sub_by_model"]
-        .into_iter()
-        .filter(|key| {
-            data.get(*key)
-                .and_then(Value::as_object)
-                .is_none_or(Map::is_empty)
-        })
-        .collect();
-    if missing.is_empty() {
-        return;
-    }
-    let Some(ledger) = run_log_ledger_path(run_dir) else {
-        return;
-    };
-    let mut observations = TokenObservations::default();
-    let Ok(recovered) = build_report_from_ledgers(&[ledger], &mut observations) else {
-        return;
-    };
-    for key in missing {
-        if let Some(split) = recovered
-            .get(key)
-            .and_then(Value::as_object)
-            .filter(|split| !split.is_empty())
-        {
-            let _replaced = data.insert(key.to_owned(), Value::Object(split.clone()));
-        }
+    for key in ["BUCKETS_codex_by_model", "BUCKETS_claude_sub_by_model"] {
+        let _recovered =
+            report::enrich_by_model(data, run_dir, key, &mut TokenObservations::default());
     }
 }
 
@@ -949,7 +925,8 @@ fn write_final_report(options: &WriteOptions) -> ReportOutcome {
         }
     };
 
-    let cost = cost_fields(tmpdir, &run_dir, &options.cost_overrides);
+    let mut identity = resolve_run_identity(&run_dir.join("manifest.json"), "", "", "");
+    let cost = cost_fields(tmpdir, &run_dir, &mut identity, &options.cost_overrides);
     let outcome_values: BTreeMap<String, String> = if options.normalized_outcome.is_empty() {
         stall_recovery::normalize_outcome(tmpdir, "")
             .unwrap_or_default()
@@ -1023,7 +1000,7 @@ fn write_final_report(options: &WriteOptions) -> ReportOutcome {
             .unwrap_or_else(|| "false".to_owned()),
         needs_user_reason,
         needs_user_next_action,
-        identity: resolve_run_identity(&run_dir.join("manifest.json"), "", "", ""),
+        identity,
         cost,
     });
     let issue_detail = report::build_issue_detail_section(&load_result, |kind, details| {

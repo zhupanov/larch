@@ -678,9 +678,15 @@ fn read_token_report(design_tmpdir: &Path) -> BTreeMap<String, i64> {
     let Some(text) = read_lossy(&tok_json) else {
         return BTreeMap::new();
     };
-    let Ok(Value::Object(data)) = serde_json::from_str::<Value>(&text) else {
+    let Ok(Value::Object(mut data)) = serde_json::from_str::<Value>(&text) else {
         return BTreeMap::new();
     };
+    let _recovered = larch_core::report::enrich_by_model(
+        &mut data,
+        design_tmpdir,
+        "BUCKETS_claude_sub_by_model",
+        &mut larch_core::report::TokenObservations::default(),
+    );
     let mut buckets: BTreeMap<String, i64> = BTreeMap::new();
     for (vendor, prefix) in [
         ("claude", "C"),
@@ -689,10 +695,13 @@ fn read_token_report(design_tmpdir: &Path) -> BTreeMap<String, i64> {
         ("claude_sub", "CS"),
     ] {
         let bkey = format!("BUCKETS_{vendor}");
-        if let Some(Value::Object(bucket)) = data.get(&bkey) {
+        // The spawned Claude bucket is split by model below.
+        if vendor != "claude_sub"
+            && let Some(Value::Object(bucket)) = data.get(&bkey)
+        {
             buckets.insert(format!("{prefix}_IN"), json_int(bucket.get("input")));
             buckets.insert(format!("{prefix}_CR"), json_int(bucket.get("cache_read")));
-            if vendor == "claude" || vendor == "claude_sub" {
+            if vendor == "claude" {
                 buckets.insert(
                     format!("{prefix}_CW5"),
                     json_int(bucket.get("cache_create_5m")),
@@ -736,12 +745,21 @@ fn read_token_report(design_tmpdir: &Path) -> BTreeMap<String, i64> {
         buckets.insert("D_MINI_CR".to_owned(), mini.1);
         buckets.insert("D_MINI_OUT".to_owned(), mini.2);
     }
+    if let Some(Value::Object(bucket)) = data.get("BUCKETS_claude_sub") {
+        for [flag, count] in larch_core::report::claude_sub_token_argv(&data, bucket)
+            .as_chunks::<2>()
+            .0
+        {
+            buckets.insert(flag.clone(), count.parse().unwrap_or_default());
+        }
+    }
     buckets.extend(cursor_buckets_by_model(&data));
     buckets
 }
 
 /// `(bucket-key, cost flag)` pairs in the exact order `_build_cost_args` emits.
-const COST_ARG_MAPPING: [(&str, &str); 26] = [
+/// The spawned-Claude buckets are keyed by their flag and follow these.
+const COST_ARG_MAPPING: [(&str, &str); 21] = [
     ("CLAUDE_T", "--claude-tokens"),
     ("CODEX_T", "--codex-tokens"),
     ("CURSOR_T", "--cursor-tokens"),
@@ -763,11 +781,6 @@ const COST_ARG_MAPPING: [(&str, &str); 26] = [
     ("U_GROK_IN", "--cursor-grok-input-tokens"),
     ("U_GROK_CR", "--cursor-grok-cache-read-tokens"),
     ("U_GROK_OUT", "--cursor-grok-output-tokens"),
-    ("CS_IN", "--claude-sub-input-tokens"),
-    ("CS_CR", "--claude-sub-cache-read-tokens"),
-    ("CS_CW5", "--claude-sub-cache-write-5m-tokens"),
-    ("CS_CW1", "--claude-sub-cache-write-1h-tokens"),
-    ("CS_OUT", "--claude-sub-output-tokens"),
 ];
 
 /// Port of `_build_cost_args`.
@@ -786,6 +799,10 @@ fn build_cost_args(buckets: &BTreeMap<String, i64>) -> Vec<String> {
             args.push(flag.to_owned());
             args.push(value.to_string());
         }
+    }
+    for (flag, value) in buckets.iter().filter(|(key, _)| key.starts_with("--")) {
+        args.push(flag.clone());
+        args.push(value.to_string());
     }
     args
 }
@@ -1511,6 +1528,13 @@ fn invoke_render(
         "--output-file",
         &out_file.display().to_string(),
     ]);
+    // The lane is priced at the model that ran, even if the manifest is older.
+    let report = larch_core::report::json_object(&design_tmpdir.join("token-report-final.json"));
+    let main_model = larch_core::report::report_claude_model(&report, "");
+    if !main_model.is_empty() {
+        args.push(OsString::from("--main-model"));
+        args.push(OsString::from(main_model));
+    }
     for value in cost_args {
         args.push(OsString::from(value));
     }
@@ -2465,6 +2489,66 @@ mod tests {
         let buckets = read_token_report(dir.path());
         assert_eq!(buckets.get("D_MINI_IN"), Some(&3));
         assert_eq!(buckets.get("D_IN"), Some(&4));
+    }
+
+    #[test]
+    fn spawned_claude_usage_is_priced_by_model() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let spawned = |json: &str| -> Vec<(String, String)> {
+            fs::write(dir.path().join("token-report-final.json"), json).expect("write");
+            build_cost_args(&read_token_report(dir.path()))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .filter(|[_flag, count]| count != "0")
+                .map(|[flag, count]| (flag.clone(), count.clone()))
+                .collect()
+        };
+        let own = |flags: &[(&str, &str)]| -> Vec<(String, String)> {
+            flags
+                .iter()
+                .map(|(flag, count)| ((*flag).to_owned(), (*count).to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            spawned(
+                r#"{
+                    "BUCKETS_claude_sub": {"input": 15, "output": 6},
+                    "BUCKETS_claude_sub_by_model": {
+                        "claude-opus-4-8": {"input": 3, "output": 6},
+                        "claude-opus-5-6": {"input": 7},
+                        "claude-sonnet-4-6": {"input": 5}
+                    }
+                }"#
+            ),
+            own(&[
+                ("--claude-sub-input-tokens", "7"),
+                ("--claude-sub-opus-4-8-input-tokens", "3"),
+                ("--claude-sub-opus-4-8-output-tokens", "6"),
+                ("--claude-sub-sonnet-input-tokens", "5"),
+            ])
+        );
+        // With no split, the whole bucket is past usage.
+        for split in ["", r#", "BUCKETS_claude_sub_by_model": {}"#] {
+            assert_eq!(
+                spawned(&format!(
+                    r#"{{"BUCKETS_claude_sub": {{"input": 10}}{split}}}"#
+                )),
+                own(&[("--claude-sub-opus-4-8-input-tokens", "10")])
+            );
+        }
+        // The run's ledger names the models the report left out.
+        fs::write(
+            dir.path().join("larch-tokens-a.jsonl"),
+            r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}
+{"type":"vendor","vendor":"claude_sub","model":"claude-opus-5-6","input":10,"ts":"2026-06-25T00:00:10Z"}
+"#,
+        )
+        .expect("write");
+        assert_eq!(
+            spawned(r#"{"BUCKETS_claude_sub": {"input": 10}}"#),
+            own(&[("--claude-sub-input-tokens", "10")])
+        );
     }
 
     #[test]

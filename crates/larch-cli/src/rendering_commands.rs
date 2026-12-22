@@ -3014,7 +3014,7 @@ const RUN_SUMMARY_STRING_OPTIONS: &[&str] = &[
 ];
 
 /// Token-count options, mirroring Python `_TOKEN_COST_ARGS` order (base list
-/// plus the spawned-Claude per-model sonnet/haiku/fable flags).
+/// plus the spawned-Claude per-model opus-4-8/sonnet/haiku/fable flags).
 const TOKEN_COST_FLAGS: &[&str] = &[
     "--claude-tokens",
     "--codex-tokens",
@@ -3042,6 +3042,11 @@ const TOKEN_COST_FLAGS: &[&str] = &[
     "--claude-sub-cache-write-5m-tokens",
     "--claude-sub-cache-write-1h-tokens",
     "--claude-sub-output-tokens",
+    "--claude-sub-opus-4-8-input-tokens",
+    "--claude-sub-opus-4-8-cache-read-tokens",
+    "--claude-sub-opus-4-8-cache-write-5m-tokens",
+    "--claude-sub-opus-4-8-cache-write-1h-tokens",
+    "--claude-sub-opus-4-8-output-tokens",
     "--claude-sub-sonnet-input-tokens",
     "--claude-sub-sonnet-cache-read-tokens",
     "--claude-sub-sonnet-cache-write-5m-tokens",

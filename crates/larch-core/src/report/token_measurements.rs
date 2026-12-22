@@ -634,7 +634,8 @@ const fn cache_totals(totals: &VendorTotals) -> CacheTotals {
         create_5m: totals.cache_create_5m as i128,
         create_1h: totals.cache_create_1h as i128,
         read: totals.cache_read as i128,
-        effective: if split > 0 {
+        // Rows with no tier count only in the undivided total.
+        effective: if split > totals.cache_create as i128 {
             split
         } else {
             totals.cache_create as i128
@@ -659,7 +660,7 @@ fn raw_cache_totals(value: &Value) -> CacheTotals {
         create_5m: five_minute_create,
         create_1h: one_hour_create,
         read: i128::from(safe_int(fields.and_then(|map| map.get("cache_read")), 0)),
-        effective: if split > 0 { split } else { create },
+        effective: split.max(create),
     }
 }
 

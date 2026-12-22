@@ -77,6 +77,7 @@
 {"path":"agents/claude-self-reviewer.md","kind":"contains","needle":"SELF_REVIEW_RESULT=complete|bail","id":"ported _structure_implement_specialized.py:98 [8abdc490d6]"}
 {"path":"agents/claude-self-reviewer.md","kind":"contains","needle":"SELF_REVIEW_FIXES=true|false","id":"ported _structure_implement_specialized.py:98 [8f0275355c]"}
 {"path":"agents/debater.md","kind":"contains","needle":"name: debater","id":"ported test_debate_skill_contract.py:151 [dd78e2ba55]"}
+{"path":"agents/debater.md","kind":"contains","needle":"\nmodel: claude-opus-5-6\n","id":"debate Claude seat runs the recorded model (#9450)"}
 {"path":"agents/debater.md","kind":"contains","needle":"  - Read","id":"ported test_debate_skill_contract.py:152 [ac286b9db0]"}
 {"path":"agents/debater.md","kind":"contains","needle":"  - Grep","id":"ported test_debate_skill_contract.py:153 [0da617e16a]"}
 {"path":"agents/debater.md","kind":"contains","needle":"  - Glob","id":"ported test_debate_skill_contract.py:154 [03905b7efd]"}
@@ -1744,3 +1745,4 @@
 {"id":"audit-implement-epic: activates its own Write-hook token","path":"skills/audit-implement-epic/SKILL.md","kind":"contains","needle":"AUDIT_WRITE_SENTINEL=\"$AUDIT_DENY_ACTIVE_DIR/audit-implement-epic-$PPID\""}
 {"id":"audit-implement-epic: checks every proposal's citations before reporting","path":"skills/audit-implement-epic/SKILL.md","kind":"contains","needle":"\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" audit-implement-epic check \\"}
 {"id":"audit-implement-epic: never presents a single-session pattern as a trend","path":"skills/audit-implement-epic/SKILL.md","kind":"contains","needle":"A pattern seen in one session is never presented as a trend."}
+{"path":".claude/skills/analyze-bugs/SKILL.md","kind":"contains","needle":"`bug-fix-verifier` Task to the `--deep-model` value","id":"analyze-bugs verifier runs the chosen model (#9450)"}

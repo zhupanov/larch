@@ -21,10 +21,16 @@ pub const CODEX_FIX_MODEL_DEFAULT: &str = "gpt-5.6-terra";
 pub const DEBATE_CODEX_MODEL: &str = CODEX_DEFAULT_MODEL;
 /// Debate Cursor model pin (inactive until debate live launch owns it).
 pub const DEBATE_CURSOR_MODEL: &str = CURSOR_GROK_4_6_HIGH_MODEL;
-/// Claude Opus model id recorded in token ledgers.
+/// Claude Opus 5.6 model id.
+pub const CLAUDE_OPUS_5_6_MODEL: &str = "claude-opus-5-6";
+/// The Opus every larch launch runs, and the default Claude price basis.
+pub const CLAUDE_OPUS_MODEL: &str = CLAUDE_OPUS_5_6_MODEL;
+/// Historical Opus model recorded in past usage, never a launch default.
+pub const CLAUDE_OPUS_5_5_MODEL: &str = "claude-opus-5-5";
+/// Historical Opus model recorded in past usage, never a launch default.
 pub const CLAUDE_OPUS_4_8_MODEL: &str = "claude-opus-4-8";
 /// Debate Claude slot model pin.
-pub const DEBATE_CLAUDE_MODEL: &str = CLAUDE_OPUS_4_8_MODEL;
+pub const DEBATE_CLAUDE_MODEL: &str = CLAUDE_OPUS_MODEL;
 /// Claude Sonnet model id recorded in token ledgers.
 pub const CLAUDE_SONNET_4_6_MODEL: &str = "claude-sonnet-4-6";
 /// Claude Sonnet long-context alias recorded in token ledgers.
@@ -69,6 +75,8 @@ pub fn normalize_claude_ledger_model(model: &str) -> &str {
 ///
 /// The single Rust owner of the model-less `claude_sub` default. Callers that
 /// have an explicit recorded model must use it instead of this fallback.
+/// Every launcher now records its model, so a model-less row is past usage. A
+/// role that ran Opus keeps Opus 4.8, the Opus larch launched then.
 #[must_use]
 pub fn claude_sub_default_model(raw: &str) -> &'static str {
     match raw {
@@ -76,6 +84,15 @@ pub fn claude_sub_default_model(raw: &str) -> &'static str {
         | "claude_review_fix" => CLAUDE_SONNET_4_6_MODEL,
         _other => CLAUDE_OPUS_4_8_MODEL,
     }
+}
+
+/// Return whether a recorded Claude id is an Opus older than Opus 5.5.
+///
+/// Those models cost more than Opus 5.5 and later, so their past usage keeps
+/// the [`CLAUDE_OPUS_4_8_MODEL`] rates instead of the default Claude basis.
+#[must_use]
+pub fn is_opus_before_5_5(model: &str) -> bool {
+    model.starts_with("claude-opus-4") || matches!(model, "claude-opus-5" | "claude-opus-5[1m]")
 }
 
 /// Vendor tool accepted by `agent model-args --tool`.
@@ -335,7 +352,7 @@ pub fn validate_emitted_token(token: &str) -> Result<(), ModelArgError> {
     Ok(())
 }
 
-/// Scan a Claude transcript JSONL body for the first assistant `message.model`.
+/// Scan a Claude transcript JSONL body for the first assistant model.
 #[must_use]
 pub fn claude_model_from_transcript(text: &str) -> String {
     for raw in text.split_inclusive('\n') {
@@ -347,6 +364,13 @@ pub fn claude_model_from_transcript(text: &str) -> String {
     "unknown".to_owned()
 }
 
+/// Return whether a transcript line's model names one that ran: not blank, and
+/// not Claude Code's placeholder for a failed request.
+#[must_use]
+pub fn names_model(model: &str) -> bool {
+    !model.is_empty() && model != crate::implement_epic::cost::SYNTHETIC
+}
+
 fn assistant_model_from_line(raw: &str) -> Option<String> {
     if !raw.contains("\"assistant\"") {
         return None;
@@ -356,12 +380,22 @@ fn assistant_model_from_line(raw: &str) -> Option<String> {
     if object.get("type")?.as_str()? != "assistant" {
         return None;
     }
-    let model = object.get("message")?.get("model")?.as_str()?;
-    if model.is_empty() {
-        None
-    } else {
-        Some(model.to_owned())
-    }
+    let model = transcript_row_model(object);
+    names_model(model).then(|| model.to_owned())
+}
+
+/// The model a transcript row names, in its message or beside it.
+#[must_use]
+pub fn transcript_row_model(row: &serde_json::Map<String, serde_json::Value>) -> &str {
+    [
+        row.get("message").and_then(|message| message.get("model")),
+        row.get("model"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(serde_json::Value::as_str)
+    .find(|model| !model.is_empty())
+    .unwrap_or_default()
 }
 
 /// Read `TRANSCRIPT_PATH` from a cached Claude source snapshot body.
@@ -381,9 +415,10 @@ pub fn transcript_path_from_claude_source(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CODEX_DEFAULT_MODEL, CODEX_FIX_MODEL_DEFAULT, CODEX_REVIEW_MODEL_DEFAULT,
-        CODEX_VOTE_MODEL_DEFAULT, CURSOR_DEFAULT_MODEL, CodexModelRole, ModelTool,
-        claude_model_from_transcript, resolve_model_args, transcript_path_from_claude_source,
+        CLAUDE_OPUS_4_8_MODEL, CLAUDE_OPUS_MODEL, CODEX_DEFAULT_MODEL, CODEX_FIX_MODEL_DEFAULT,
+        CODEX_REVIEW_MODEL_DEFAULT, CODEX_VOTE_MODEL_DEFAULT, CURSOR_DEFAULT_MODEL, CodexModelRole,
+        DEBATE_CLAUDE_MODEL, ModelTool, claude_model_from_transcript, claude_sub_default_model,
+        is_opus_before_5_5, resolve_model_args, transcript_path_from_claude_source,
     };
     use crate::env;
     use std::collections::BTreeMap;
@@ -537,6 +572,43 @@ mod tests {
     }
 
     #[test]
+    fn every_opus_launch_default_is_opus_5_6() {
+        assert_eq!(CLAUDE_OPUS_MODEL, "claude-opus-5-6");
+        assert_eq!(DEBATE_CLAUDE_MODEL, CLAUDE_OPUS_MODEL);
+        let debater = include_str!("../../../agents/debater.md");
+        assert!(debater.contains(&format!("\nmodel: {DEBATE_CLAUDE_MODEL}\n")));
+        assert_eq!(crate::implement::CLAUDE_CI_FIX_MODEL, CLAUDE_OPUS_MODEL);
+    }
+
+    #[test]
+    fn past_opus_usage_keeps_its_model() {
+        // A row with no model predates the launchers that record one.
+        assert_eq!(
+            claude_sub_default_model("claude_lint_fix"),
+            CLAUDE_OPUS_4_8_MODEL
+        );
+        for older in [
+            "claude-opus-4",
+            "claude-opus-4-7",
+            CLAUDE_OPUS_4_8_MODEL,
+            "claude-opus-4-8[1m]",
+            "claude-opus-5",
+            "claude-opus-5[1m]",
+        ] {
+            assert!(is_opus_before_5_5(older), "{older}");
+        }
+        for other in [
+            "claude-opus-5-5",
+            CLAUDE_OPUS_MODEL,
+            "claude-opus-5-6[1m]",
+            "claude-sonnet-4-6",
+            "",
+        ] {
+            assert!(!is_opus_before_5_5(other), "{other}");
+        }
+    }
+
+    #[test]
     fn transcript_helpers_match_python_contracts() {
         assert_eq!(
             transcript_path_from_claude_source("TRANSCRIPT_PATH=/tmp/a.jsonl\nSESSION_UUID=x\n")
@@ -548,6 +620,13 @@ mod tests {
             "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-opus-4\"}}\n",
         );
         assert_eq!(claude_model_from_transcript(body), "claude-opus-4");
+        let failed_first = format!(
+            "{}{body}",
+            "{\"type\":\"assistant\",\"message\":{\"model\":\"<synthetic>\"}}\n"
+        );
+        assert_eq!(claude_model_from_transcript(&failed_first), "claude-opus-4");
         assert_eq!(claude_model_from_transcript(""), "unknown");
+        let top_level = r#"{"type":"assistant","model":"claude-opus-4-8"}"#;
+        assert_eq!(claude_model_from_transcript(top_level), "claude-opus-4-8");
     }
 }

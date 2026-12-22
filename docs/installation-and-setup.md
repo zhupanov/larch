@@ -160,8 +160,8 @@ To easily choose between API key use and web login use for Claude Code, I recomm
 # claude with sonnet 4.6 API Token
 alias c='git fetch && git rebase && [ -z "$(git stash list)" ] && ENABLE_PROMPT_CACHING_1H=1 claude --model "claude-sonnet-4-6[1m]" --settings='\''{"apiKeyHelper": "echo $ANTHROPIC_API_KEY"}'\'' || echo "Stash is not empty"'
 
-# claude with Opus 4.8 API Token
-alias opus='git fetch && git rebase && [ -z "$(git stash list)" ] && claude --model "claude-opus-4-8" --effort high --settings='\''{"apiKeyHelper": "echo $ANTHROPIC_API_KEY"}'\'' || echo "Stash is not empty"'
+# claude with Opus 5.6 API Token
+alias opus='git fetch && git rebase && [ -z "$(git stash list)" ] && claude --model "claude-opus-5-6" --effort high --settings='\''{"apiKeyHelper": "echo $ANTHROPIC_API_KEY"}'\'' || echo "Stash is not empty"'
 
 # claude with Fable 5 API Token
 alias fable='git fetch && git rebase && [ -z "$(git stash list)" ] && claude --model "claude-fable-5" --effort high --settings='\''{"apiKeyHelper": "echo $ANTHROPIC_API_KEY"}'\'' || echo "Stash is not empty"'
@@ -169,8 +169,8 @@ alias fable='git fetch && git rebase && [ -z "$(git stash list)" ] && claude --m
 # claude with sonnet 5 web login
 alias cm='git fetch && git rebase && [ -z "$(git stash list)" ] && env -u ANTHROPIC_API_KEY claude --model "claude-sonnet-5" || echo "Stash is not empty"'
 
-# claude with Opus 4.8 API web login
-alias opusm='git fetch && git rebase && [ -z "$(git stash list)" ] && env -u ANTHROPIC_API_KEY claude --model "claude-opus-4-8[1m]" --effort high || echo "Stash is not empty"'
+# claude with Opus 5.6 API web login
+alias opusm='git fetch && git rebase && [ -z "$(git stash list)" ] && env -u ANTHROPIC_API_KEY claude --model "claude-opus-5-6[1m]" --effort high || echo "Stash is not empty"'
 
 # claude with Fable 5 API Token
 alias fablem='git fetch && git rebase && [ -z "$(git stash list)" ] && env -u ANTHROPIC_API_KEY claude --model "claude-fable-5" --effort high || echo "Stash is not empty"'
