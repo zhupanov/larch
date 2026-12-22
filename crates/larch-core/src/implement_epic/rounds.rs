@@ -536,8 +536,17 @@ impl From<super::forge::Comment> for IdComment {
 pub struct Selection {
     /// The counting content of each name.
     pub files: BTreeMap<String, String>,
+    /// The id of the comment each of `files` came from.
+    pub chosen: BTreeMap<String, String>,
     /// `skipped <name> comment <id>: <why>` lines, in comment order.
     pub skipped: Vec<String>,
+}
+
+impl Selection {
+    fn choose(&mut self, name: &str, (_, comment, _, content): &Own<'_>) {
+        self.files.insert(name.to_owned(), content.clone());
+        self.chosen.insert(name.to_owned(), comment.id.clone());
+    }
 }
 
 fn order_key(index: usize, id: &str) -> (u64, usize) {
@@ -615,7 +624,7 @@ fn choose_vote(
         }
     }
     if let Some(chosen) = chosen {
-        selection.files.insert(name.to_owned(), chosen.3.clone());
+        selection.choose(name, chosen);
     }
 }
 
@@ -675,7 +684,7 @@ pub fn select_by(step: &str, comments: &[IdComment], accounts: &[&str]) -> Selec
                 for entry in earlier {
                     skip(&mut selection, entry.1, "a later post of the file counts");
                 }
-                selection.files.insert(name.clone(), last.3.clone());
+                selection.choose(name, last);
             }
             continue;
         }
@@ -699,7 +708,7 @@ pub fn select_by(step: &str, comments: &[IdComment], accounts: &[&str]) -> Selec
                     "an earlier comment of the name counts",
                 );
             } else if form(&entry.3) {
-                selection.files.insert(name.clone(), entry.3.clone());
+                selection.choose(name, entry);
                 chosen = true;
             } else {
                 skip(&mut selection, entry.1, "not in its file's form");

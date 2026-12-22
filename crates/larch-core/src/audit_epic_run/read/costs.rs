@@ -7,11 +7,12 @@
 //! `-`, stays `-` (not recorded), where a checkpoint that adds up spending
 //! refuses it.
 
+use super::split_table;
 use crate::implement_epic::{
     audit::{CostPart, Costs, cost_parts, named_rows, tagged_line},
     cost::{
         AGENTS_TABLE, CHECKPOINTS_TABLE, DRAINS_TABLE, LOOP_AGENT, ROWS_HEADER, SESSION_TABLE,
-        cli::KEY_PREFIX, driver::ROLE as LOOP_ROLE, parse_dollars4,
+        cli::is_cli_key, driver::ROLE as LOOP_ROLE, parse_dollars4,
     },
     parse_utc,
     settings::{dollars, parse_dollars},
@@ -68,6 +69,10 @@ const KNOWN_TAGS: [&str; 9] = [
     "driver-interval",
 ];
 
+/// The tables every protocol-2 costs comment holds; it has a drains table
+/// only when the session drained.
+const REQUIRED_TABLES: [&str; 3] = [AGENTS_TABLE, SESSION_TABLE, CHECKPOINTS_TABLE];
+
 /// A costs comment, read.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionCosts {
@@ -83,6 +88,29 @@ pub struct SessionCosts {
     pub drains: Vec<Row>,
     /// The tagged lines.
     pub lines: Costs,
+}
+
+impl SessionCosts {
+    /// Whether it gave any record: a row of any table, or a tagged line.
+    #[must_use]
+    pub fn has_record(&self) -> bool {
+        !self.agents.is_empty()
+            || self.own.is_some()
+            || self.loop_driver.is_some()
+            || !self.checkpoints.is_empty()
+            || !self.drains.is_empty()
+            || self.lines != Costs::default()
+    }
+}
+
+/// What [`read_costs`] made of a costs comment.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CostsRead {
+    pub costs: SessionCosts,
+    /// The lines no writer produces.
+    pub bad: Vec<String>,
+    /// Why each missing or malformed table gave no row.
+    pub broken: Vec<String>,
 }
 
 /// A row's cell; `-` when its table lacks the column.
@@ -128,22 +156,24 @@ fn is_written_at(text: &str) -> bool {
         })
 }
 
-/// Whether the loop driver's row, the session's own agents or a CLI call
-/// writes `key` in the block of `session`.
-fn is_row_key(key: &str, session: &str) -> bool {
-    key == session
-        || key.starts_with(KEY_PREFIX)
-        || key
-            .strip_prefix(session)
-            .and_then(|rest| rest.strip_prefix('.'))
-            .is_some_and(|number| number.parse::<u32>().is_ok())
+/// Whether `key` is `<session>.<n>`, the key of the session's own rows.
+fn is_own_key(key: &str, session: &str) -> bool {
+    key.strip_prefix(session)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .is_some_and(|text| {
+            text.parse::<u32>()
+                .is_ok_and(|number| number > 0 && number.to_string() == text)
+        })
 }
 
 /// Read one agents row; `None` for a line no writer produces.
 fn agent_row(header: &[&str], line: &str, session: &str, old: bool) -> Option<Row> {
     let mut row = named_rows(&[&header.join("\t"), line], &mut Vec::new()).pop()?;
     let key = row.get("key").cloned();
-    if key.as_ref().is_some_and(|key| !is_row_key(key, session)) {
+    if key
+        .as_ref()
+        .is_some_and(|key| key != session && !is_own_key(key, session) && (old || !is_cli_key(key)))
+    {
         return None;
     }
     let is_loop = key.as_deref() == Some(session);
@@ -177,18 +207,20 @@ fn agent_row(header: &[&str], line: &str, session: &str, old: bool) -> Option<Ro
     if is_loop {
         row.insert("agent".to_owned(), LOOP_AGENT.to_owned());
         row.insert("role".to_owned(), LOOP_ROLE.to_owned());
-    } else if let Some(key) = key.filter(|key| key.starts_with(KEY_PREFIX)) {
+    } else if let Some(key) = key.filter(|key| is_cli_key(key)) {
         row.insert("agent".to_owned(), key);
     }
     Some(row)
 }
 
-/// Read a session, checkpoints or drains table: a row with an empty cell, or
-/// a figure that is neither a number nor `-`, is bad.
-fn figure_rows(lines: &[&str], bad: &mut Vec<String>) -> Vec<Row> {
-    let Some((header, rows)) = lines.split_first() else {
-        return Vec::new();
-    };
+/// Read a session, checkpoints or drains table: a row whose `session` cell
+/// is no `good_key`, one with an empty cell, or a figure that is neither a
+/// number nor `-`, is bad.
+fn figure_rows(
+    (header, rows): (&str, &[&str]),
+    good_key: impl Fn(&str) -> bool,
+    bad: &mut Vec<String>,
+) -> Vec<Row> {
     let mut good = Vec::new();
     for line in rows {
         let row = named_rows(&[header, line], &mut Vec::new())
@@ -202,6 +234,7 @@ fn figure_rows(lines: &[&str], bad: &mut Vec<String>) -> Vec<Row> {
                     "driver" | "agents" | "total" | "average_finished" | "average_started"
                     | "average_skills" | "dollars" => cell == "-" || parse_dollars4(cell).is_some(),
                     "first" | "last" | "time" => is_time(cell),
+                    "session" => good_key(cell),
                     _ => !cell.trim().is_empty(),
                 })
             });
@@ -228,11 +261,13 @@ fn is_other_tag(line: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-/// Read the joined costs block of `session`, and the lines no writer produces.
+/// Read the joined costs block of `session`: every table and line that can be
+/// read, beside what can't.
 ///
 /// # Errors
-/// Refuses a block in neither version's form.
-pub fn read_costs(session: &str, text: &str) -> Result<(SessionCosts, Vec<String>), String> {
+/// Refuses a block in neither version's form: no agents table that can be
+/// read, and no other record.
+pub fn read_costs(session: &str, text: &str) -> Result<CostsRead, String> {
     let (old, parts) = cost_parts(text);
     let old_header: Vec<&str> = ROWS_HEADER.split('\t').collect();
     let mut costs = SessionCosts {
@@ -240,7 +275,13 @@ pub fn read_costs(session: &str, text: &str) -> Result<(SessionCosts, Vec<String
         ..SessionCosts::default()
     };
     let mut bad = Vec::new();
+    let mut broken = Vec::new();
     let mut agents = old;
+    let mut absent = if old {
+        Vec::new()
+    } else {
+        REQUIRED_TABLES.to_vec()
+    };
     for part in parts {
         let (name, lines) = match part {
             CostPart::Table { name, lines } => (format!("table {name}"), lines),
@@ -257,14 +298,25 @@ pub fn read_costs(session: &str, text: &str) -> Result<(SessionCosts, Vec<String
                 continue;
             }
         };
+        absent.retain(|table| *table != name);
+        let key = match name.as_str() {
+            AGENTS_TABLE => "key",
+            SESSION_TABLE | CHECKPOINTS_TABLE | DRAINS_TABLE => "session",
+            _ => continue,
+        };
+        let table = match split_table(&name, &lines, key) {
+            Ok(table) => table,
+            Err(why) => {
+                broken.push(why);
+                continue;
+            }
+        };
+        let own = |key: &str| is_own_key(key, session);
         match name.as_str() {
             AGENTS_TABLE => {
                 agents = true;
-                let Some((header, rows)) = lines.split_first() else {
-                    continue;
-                };
-                let header: Vec<&str> = header.split('\t').collect();
-                for line in rows {
+                let header: Vec<&str> = table.0.split('\t').collect();
+                for line in table.1 {
                     match agent_row(&header, line, session, false) {
                         Some(row) => costs.agents.push(row),
                         None => bad.push((*line).to_owned()),
@@ -272,29 +324,30 @@ pub fn read_costs(session: &str, text: &str) -> Result<(SessionCosts, Vec<String
                 }
             }
             SESSION_TABLE => {
-                for row in figure_rows(&lines, &mut bad) {
-                    let key = cell(&row, "session").to_owned();
-                    if key == session {
+                for row in figure_rows(table, |key| key == session || own(key), &mut bad) {
+                    if cell(&row, "session") == session {
                         costs.loop_driver.get_or_insert(row);
-                    } else if is_row_key(&key, session) {
-                        costs.own.get_or_insert(row);
                     } else {
-                        bad.push(format!("the session table's row `{key}`"));
+                        costs.own.get_or_insert(row);
                     }
                 }
             }
-            CHECKPOINTS_TABLE => costs.checkpoints.extend(figure_rows(&lines, &mut bad)),
-            DRAINS_TABLE => costs.drains.extend(figure_rows(&lines, &mut bad)),
-            _ => {}
+            CHECKPOINTS_TABLE => costs.checkpoints.extend(figure_rows(table, own, &mut bad)),
+            _ => costs.drains.extend(figure_rows(table, own, &mut bad)),
         }
     }
-    if !agents {
-        return Err(
-            "the first line is not version 58's agent rows' header, and no `table agents` part is there"
-                .to_owned(),
-        );
+    broken.extend(
+        absent
+            .iter()
+            .map(|table| format!("no `{table}` part is there")),
+    );
+    if !agents && !costs.has_record() {
+        return Err(format!(
+            "the first line is not version 58's agent rows' header, and {}",
+            broken.join("; ")
+        ));
     }
-    Ok((costs, bad))
+    Ok(CostsRead { costs, bad, broken })
 }
 
 /// Ten-thousandths of a dollar, to 4 places.
@@ -477,7 +530,7 @@ pub fn drain_rows(costs: &SessionCosts) -> Vec<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AGENT_COLUMNS, is_encoded_id, is_other_tag, is_written_at};
+    use super::{AGENT_COLUMNS, is_encoded_id, is_other_tag, is_own_key, is_written_at};
     use crate::implement_epic::cost::AGENTS_HEADER;
 
     #[test]
@@ -502,6 +555,14 @@ mod tests {
         }
         for bad in ["", "12", "2026-01-02T03:04:05Z/", "soon/12"] {
             assert!(!is_written_at(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_sessions_own_key_is_the_session_and_its_number() {
+        assert!(is_own_key("k.1", "k") && is_own_key("k.12", "k"));
+        for bad in ["k", "k.", "k.0", "k.01", "k.+1", "k.x", "j.1", "cli:junk"] {
+            assert!(!is_own_key(bad, "k"), "{bad}");
         }
     }
 

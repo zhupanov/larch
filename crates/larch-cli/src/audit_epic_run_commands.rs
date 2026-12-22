@@ -13,7 +13,7 @@
 use crate::implement_epic_commands::{
     Outcome, Verb,
     binding::{EpicRefusal, epic_host, resolve_epic_argument, with_forge},
-    emit, file_names, id_suffix,
+    emit, id_suffix,
     version::Identity,
     write_atomic,
 };
@@ -24,16 +24,23 @@ use larch_core::{
         read::{
             ACCOUNTS_FILE, EVIDENCE_FILE, Records, SESSIONS_DIR, SESSIONS_FILE, STATE_TEXT,
             TIMELINE_FILE,
-            body::read_body,
+            body::{read_body, recorded_protocol},
             evidence::round_id,
             rounds::{choose, step_protocol},
         },
         read_run,
     },
     forge::{EpicRef, Forge},
-    implement_epic::{blocks, is_token, table::one_line},
+    implement_epic::{
+        blocks,
+        forge::{AccessTier, Account, Comment, FailureKind, ForgeKind, RunForge},
+        is_token,
+        lift::create,
+        table::{one_line, project_of},
+    },
 };
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -178,6 +185,89 @@ pub fn start(args: &StartArgs, suffix: impl FnMut() -> u16) -> Verb {
     Ok(Outcome::ok(lines))
 }
 
+/// Run `operation` on the forge the audit started on.
+///
+/// The binding resolves a GitLab host from the checkout it runs in, and
+/// another host may hold an epic of the same reference.
+///
+/// # Errors
+/// Refuses a checkout bound to another forge or host, before any read.
+fn with_recorded_forge<T>(
+    facts: &RunFacts,
+    operation: impl AsyncFnOnce(&dyn RunForge) -> Result<T, String>,
+) -> Result<T, String> {
+    let other = |found: &str| {
+        format!(
+            "the audit started on {}, but this checkout reads {found}: run this from a checkout of {}",
+            facts.host, facts.host
+        )
+    };
+    let host = epic_host(&facts.epic)?;
+    if host != facts.host {
+        return Err(other(&host));
+    }
+    with_forge(&facts.epic, async |forge, _| {
+        if forge.kind() != facts.forge {
+            return Err(other(forge.kind().as_str()));
+        }
+        operation(forge).await
+    })
+}
+
+/// Trust a marked comment on GitHub only when its author can write to the
+/// repository of `target`.
+///
+/// The forge's `trusted` there is the author's association, and an
+/// organization member or a collaborator may have read access alone. An
+/// account the repository doesn't know is no writer. GitLab's `trusted` is
+/// already the run account's or a member's access.
+///
+/// # Errors
+/// Refuses when a permission can't be read: the figures would silently lack
+/// the author's comments.
+async fn check_writers(
+    forge: &dyn RunForge,
+    target: &str,
+    comments: &mut [Comment],
+) -> Result<(), String> {
+    if forge.kind() != ForgeKind::GitHub {
+        return Ok(());
+    }
+    let project = project_of(target).ok_or_else(|| format!("`{target}` names no repository"))?;
+    let mut checked: BTreeMap<String, bool> = BTreeMap::new();
+    for comment in comments
+        .iter_mut()
+        .filter(|comment| comment.trusted && comment.body.starts_with("<!-- implement-epic:"))
+    {
+        let known = checked.get(&comment.author).copied();
+        comment.trusted = if let Some(writes) = known {
+            writes
+        } else {
+            let account = Account {
+                id: String::new(),
+                login: comment.author.clone(),
+            };
+            let writes = match forge.access_level(project, &account).await {
+                Ok(tier) => tier >= AccessTier::Write,
+                Err(error)
+                    if matches!(error.kind, FailureKind::NotFound | FailureKind::Rejected) =>
+                {
+                    false
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "{}'s access to {project} can't be read: {error}",
+                        comment.author
+                    ));
+                }
+            };
+            checked.insert(comment.author.clone(), writes);
+            writes
+        };
+    }
+    Ok(())
+}
+
 /// `read`: the epic's records as the run directory's tables.
 pub fn read(args: &ReadArgs) -> Verb {
     let facts = read_run(&args.run)?;
@@ -192,16 +282,17 @@ pub fn read(args: &ReadArgs) -> Verb {
         return Err(taken());
     }
     let epic = &facts.epic;
-    let (view, body, comments) = with_forge(epic, async |forge, _| {
+    let (view, body, comments) = with_recorded_forge(&facts, async |forge| {
         let view = forge
             .read_epic(epic)
             .await
             .map_err(|error| error.to_string())?;
         let body = read_body(forge, epic, &view.body).await?;
-        let comments = forge
+        let mut comments = forge
             .comments(epic)
             .await
             .map_err(|error| error.to_string())?;
+        check_writers(forge, epic, &mut comments).await?;
         Ok((view, body, comments))
     })?;
     let records = Records::read(body, &comments);
@@ -244,7 +335,8 @@ pub fn rounds(args: &RoundsArgs) -> Verb {
         })
     };
     let state = table(STATE_TEXT)?;
-    let prs = blocks::parse_state_for(&state, 2)?
+    let recorded = recorded_protocol(&state)?;
+    let prs = blocks::parse_state_for(&state, recorded)?
         .table
         .get(step)
         .map(|row| row.mr.clone())
@@ -254,16 +346,21 @@ pub fn rounds(args: &RoundsArgs) -> Verb {
         step,
         &table(SESSIONS_FILE)?,
         &table(TIMELINE_FILE)?,
-        blocks::state_protocol(&state)?,
+        recorded,
     );
     let read = if protocol == 2 { &prs[..] } else { &prs[..1] };
-    let comments = with_forge(&facts.epic, async |forge, _| {
+    let comments = with_recorded_forge(&facts, async |forge| {
         let mut comments = Vec::new();
         for pr in read {
-            let posted = forge
+            let mut posted = forge
                 .comments(pr)
                 .await
                 .map_err(|error| format!("{pr}: {error}"))?;
+            // A protocol-2 step's authors are checked against `accounts.tsv`,
+            // which holds writers alone.
+            if protocol != 2 {
+                check_writers(forge, pr, &mut posted).await?;
+            }
             comments.extend(posted);
         }
         Ok(comments)
@@ -271,12 +368,25 @@ pub fn rounds(args: &RoundsArgs) -> Verb {
     let accounts = table(ACCOUNTS_FILE)?;
     let accounts: Vec<&str> = accounts.lines().skip(1).collect();
     let dir = args.run.join("rounds").join(step);
-    let chosen = choose(step, protocol, comments, &accounts, &file_names(&dir));
+    let mut chosen = choose(step, protocol, comments, &accounts);
+    fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let mut lines = Vec::new();
-    for (file, content) in &chosen.files {
-        let path = dir.join(file);
-        write_atomic(&path, content)?;
-        lines.push(format!("round {} {}", round_id(step, file), path.display()));
+    for file in &chosen.files {
+        let path = dir.join(&file.name);
+        // An exclusive create: a file there, or one another call makes at the
+        // same time, is kept.
+        if create(&path, &file.content)? {
+            lines.push(format!(
+                "round {} {}",
+                round_id(step, &file.name),
+                path.display()
+            ));
+        } else {
+            chosen.ignored.push(format!(
+                "{} comment {}: the run directory has the file already",
+                file.name, file.comment
+            ));
+        }
     }
     lines.extend(
         chosen

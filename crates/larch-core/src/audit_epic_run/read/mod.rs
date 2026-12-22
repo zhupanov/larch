@@ -31,7 +31,7 @@ use crate::implement_epic::{
     utc_seconds,
 };
 use body::{Body, State};
-use costs::{AGENT_COLUMNS, SessionCosts, cell, read_costs};
+use costs::{AGENT_COLUMNS, CostsRead, SessionCosts, cell, read_costs};
 use evidence::{Evidence, anomaly_id, block_id, render_evidence};
 use std::{collections::BTreeSet, fmt::Write as _};
 
@@ -75,6 +75,35 @@ pub const CHECKPOINT_COLUMNS: [&str; 6] = [
 ];
 pub const DRAIN_COLUMNS: [&str; 3] = ["session", "time", "context"];
 
+/// Split `name`'s lines into its header and its rows, once the header names
+/// the column `key`, which every row is told by, and no column twice.
+///
+/// # Errors
+/// Says what the header lacks: rows read under it would lose what they are.
+fn split_table<'a>(
+    name: &str,
+    lines: &'a [&'a str],
+    key: &str,
+) -> Result<(&'a str, &'a [&'a str]), String> {
+    let Some((header, rows)) = lines.split_first() else {
+        return Err(format!("`{name}` has no header"));
+    };
+    let columns: Vec<&str> = header.split('\t').collect();
+    let distinct: BTreeSet<&str> = columns.iter().copied().collect();
+    let why = if !distinct.contains(key) {
+        format!("names no `{key}` column")
+    } else if distinct.len() < columns.len() {
+        "names a column twice".to_owned()
+    } else {
+        return Ok((header, rows));
+    };
+    let shown: String = one_line(header).chars().take(80).collect();
+    Err(format!(
+        "`{name}`'s header `{shown}` {why}, so its {} row(s) can't be read",
+        rows.len()
+    ))
+}
+
 /// One session, read from its joined comments.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Session {
@@ -94,17 +123,22 @@ pub struct Session {
 }
 
 impl Session {
-    /// Whether any of its blocks gave a row, or read whole.
+    /// Whether any of its blocks gave a record, or read whole.
     #[must_use]
     pub fn is_readable(&self) -> bool {
         let bad = |name: &str| self.faults.iter().any(|fault| fault.block == name);
         self.costs
             .as_ref()
-            .is_some_and(|costs| !costs.agents.is_empty() || !bad("costs"))
+            .is_some_and(|costs| costs.has_record() || !bad("costs"))
             || self
                 .timeline
                 .as_ref()
                 .is_some_and(|entries| !entries.is_empty() || !bad("timeline"))
+            || self
+                .skill_steps
+                .iter()
+                .flatten()
+                .any(|rows| !rows.is_empty())
             || self
                 .anomalies
                 .as_ref()
@@ -132,8 +166,9 @@ impl Session {
             .get("costs")
             .map(|joined| read_costs(key, &joined.text))
         {
-            Some(Ok((costs, bad))) => {
+            Some(Ok(CostsRead { costs, bad, broken })) => {
                 session.protocol = if costs.old { 1 } else { 2 };
+                session.broken("costs", broken);
                 session.faults.extend(bad_lines_fault(key, "costs", &bad));
                 session.costs = Some(costs);
             }
@@ -189,18 +224,45 @@ impl Session {
         }
     }
 
+    /// A fault of `block` for each table in it that can't be read.
+    fn broken(&mut self, block: &str, whys: Vec<String>) {
+        let faults = whys
+            .into_iter()
+            .map(|why| Fault::new(&self.key, block, why, false));
+        self.faults.extend(faults);
+    }
+
     fn read_timeline(&mut self, text: &str) {
         let (entries, mut bad) = parse_timeline_for(text, self.protocol);
         self.timeline = Some(entries);
         if let Some(section) = section_tables(text).filter(|_| self.protocol == 2) {
             let mut tables: [Vec<Vec<String>>; 2] = Default::default();
-            for (info, table) in section {
+            let mut broken: Vec<String> = section
+                .unclosed
+                .iter()
+                .map(|info| format!("`{info}` is never closed, so its rows can't be read"))
+                .collect();
+            // Its writer always writes both.
+            broken.extend(
+                [HANDBACK_FENCE, REPORT_FENCE]
+                    .into_iter()
+                    .filter(|fence| {
+                        let closed = section.tables.iter().map(|(info, _)| info);
+                        !closed.chain(&section.unclosed).any(|info| info == fence)
+                    })
+                    .map(|fence| format!("its skill steps have no `{fence}`")),
+            );
+            for (info, table) in section.tables {
                 let (slot, columns): (_, &[&str]) = match info.as_str() {
                     HANDBACK_FENCE => (0, &HANDBACK_COLUMNS),
                     REPORT_FENCE => (1, &REPORT_COLUMNS),
                     _ => continue,
                 };
                 let lines: Vec<&str> = table.lines().collect();
+                if let Err(why) = split_table(&info, &lines, columns[0]) {
+                    broken.push(why);
+                    continue;
+                }
                 tables[slot].extend(named_rows(&lines, &mut bad).iter().map(|row| {
                     columns
                         .iter()
@@ -209,6 +271,7 @@ impl Session {
                 }));
             }
             self.skill_steps = Some(tables);
+            self.broken("timeline", broken);
         }
         self.faults
             .extend(bad_lines_fault(&self.key, "timeline", &bad));

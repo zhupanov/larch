@@ -781,13 +781,17 @@ fn chunk(line: &str, limit: usize) -> Vec<&str> {
 }
 
 /// Read a session comment's part number and content back, if `body` is one
-/// of `name`'s parts.
+/// of `name`'s parts: its marker, then a fence as [`compose_comments`] opens
+/// it, closed by a line of the same backticks.
 #[must_use]
 pub fn parse_comment(name: &str, body: &str) -> Option<(String, usize, String)> {
     let mut lines = body.split_inclusive('\n');
     let (key, part) = parse_marker(name, lines.next()?)?;
     let opening = lines.next()?.trim_end();
     let fence_length = opening.bytes().take_while(|byte| *byte == b'`').count();
+    if fence_length < 3 || &opening[fence_length..] != "text" {
+        return None;
+    }
     let fence = "`".repeat(fence_length);
     let mut content = String::new();
     for line in lines {

@@ -134,6 +134,19 @@ mod reports_tests {
             (1, 0),
             "the timeline reader skips it"
         );
+        // A table that lost its closing line is named, and hides no other.
+        let cut = comment.replacen("```\n", "", 1);
+        let section = section_tables(&cut).expect("a section");
+        assert_eq!(section.unclosed, [HANDBACK_FENCE]);
+        assert_eq!(section.tables.len(), 1);
+        assert_eq!(section.tables[0].0, REPORT_FENCE);
+        assert!(SkillSteps::parse(&cut).is_err());
+        let cut = comment.trim_end().trim_end_matches('`');
+        for text in [cut.to_owned(), format!("{cut}### s1\n```\n")] {
+            let section = section_tables(&text).expect("a section");
+            assert_eq!(section.unclosed, [REPORT_FENCE]);
+            assert_eq!(section.tables.len(), 1);
+        }
         assert_eq!(cell(" a\tb | c\n"), "a b / c");
         assert_eq!(cell(""), "-");
     }

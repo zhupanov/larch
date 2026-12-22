@@ -89,7 +89,8 @@ pub struct Gathered {
     pub sessions: BTreeMap<String, BTreeMap<String, Joined>>,
     pub faults: Vec<Fault>,
     pub ignored: Vec<Ignored>,
-    /// The authors of the trusted marked session comments.
+    /// The authors of the trusted, valid session comments: a marker alone, on a
+    /// comment that can't be read or names no session key, adds none.
     pub accounts: BTreeSet<String>,
 }
 
@@ -133,7 +134,6 @@ pub fn gather(comments: &[Comment]) -> Gathered {
             });
             continue;
         }
-        gathered.accounts.insert(comment.author.clone());
         let marked_key = parse_marker(name, first).map(|(key, _)| key);
         let session = marked_key
             .as_deref()
@@ -161,6 +161,7 @@ pub fn gather(comments: &[Comment]) -> Gathered {
             ));
             continue;
         }
+        gathered.accounts.insert(comment.author.clone());
         let slot = parts.entry((key.clone(), name.to_owned())).or_default();
         if slot.contains_key(&part) {
             gathered.faults.push(Fault::new(

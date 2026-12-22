@@ -94,14 +94,49 @@ async fn read_content(
     Ok(())
 }
 
-/// Read a `state` block of either protocol by column name, and the lines
+/// The protocol a `state` block's records were written under: 2 when a line
+/// outside its fences declares it, 1 when none declares any.
+///
+/// Stricter than [`blocks::state_protocol`], which reads the first line
+/// alone: the audit reads a block only when all its declarations agree.
+///
+/// # Errors
+/// Names a declared protocol that no writer declares; version 58 declared
+/// none, so 1 is among them.
+pub fn recorded_protocol(text: &str) -> Result<u8, String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let fenced = crate::text::balanced_fence_line_indices(&lines);
+    let mut protocol = 1;
+    for (_, line) in lines
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !fenced.contains(index))
+    {
+        let Some(declared) = line.trim().strip_prefix(PROTOCOL_PREFIX).map(str::trim) else {
+            continue;
+        };
+        if declared != "2" {
+            return Err(format!(
+                "it declares protocol {declared}, and only `{}` is ever declared",
+                blocks::PROTOCOL_LINE
+            ));
+        }
+        protocol = 2;
+    }
+    Ok(protocol)
+}
+
+/// What begins a `state` block's declaration of its protocol.
+const PROTOCOL_PREFIX: &str = "Protocol:";
+
+/// Read a `state` block as the protocol it records reads it, and the lines
 /// outside its tables that no writer produces.
 fn parse_state(text: &str) -> Result<(DurableState, Vec<String>), String> {
-    blocks::state_protocol(text)?;
+    let protocol = recorded_protocol(text)?;
     if fenced_blocks(text, "state.tsv").is_empty() {
         return Err("it has no `state.tsv` table".to_owned());
     }
-    let state = blocks::parse_state_for(text, 2)?;
+    let state = blocks::parse_state_for(text, protocol)?;
     let lines: Vec<&str> = text.lines().collect();
     let fenced = crate::text::balanced_fence_line_indices(&lines);
     let bad = lines
@@ -117,7 +152,7 @@ fn parse_state(text: &str) -> Result<(DurableState, Vec<String>), String> {
 fn is_state_line(line: &str) -> bool {
     line.is_empty()
         || line.starts_with("```")
-        || line.starts_with("Protocol:")
+        || line.starts_with(PROTOCOL_PREFIX)
         || line == NO_SKILL_STEPS_LINE
         || line == LIMIT_NOTE
         || line.starts_with(MIGRATED_PREFIX)

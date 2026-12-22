@@ -366,35 +366,53 @@ pub fn add_ledger_row(ledger: &str, columns: &[&str], row: &[String]) -> String 
     text
 }
 
-/// The closed fences of a timeline's `### skill steps` section, each its info
-/// string and its text; `None` when the text has no such section.
+/// The fences of a timeline's `### skill steps` section.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Section {
+    /// Each closed fence's info string and text.
+    pub tables: Vec<(String, String)>,
+    /// The info strings of the fences never closed, whose text is dropped.
+    pub unclosed: Vec<String>,
+}
+
+/// Read a timeline's `### skill steps` section; `None` when the text has none.
+///
+/// No row starts with a fence or a heading, so either one ends a table that
+/// lost its closing line.
 #[must_use]
-pub fn section_tables(timeline: &str) -> Option<Vec<(String, String)>> {
+pub fn section_tables(timeline: &str) -> Option<Section> {
     let mut lines = timeline.lines();
     if !lines.by_ref().any(|line| line.trim_end() == SECTION) {
         return None;
     }
-    let mut tables = Vec::new();
+    let mut section = Section::default();
     let mut fence: Option<(String, String)> = None;
     for line in lines {
-        if fence.is_none() && line.starts_with("### ") {
+        if line.starts_with("### ") {
             break;
         }
-        match fence.take() {
-            None => {
-                fence = line
-                    .strip_prefix("```")
-                    .map(|info| (info.trim().to_owned(), String::new()));
+        let opened = line
+            .strip_prefix("```")
+            .map(|info| (info.trim().to_owned(), String::new()));
+        fence = match (fence.take(), opened) {
+            (None, opened) => opened,
+            (Some(closed), Some((info, _))) if info.is_empty() => {
+                section.tables.push(closed);
+                None
             }
-            Some(open) if line.trim_end() == "```" => tables.push(open),
-            Some((info, mut text)) => {
+            (Some((lost, _)), Some(opened)) => {
+                section.unclosed.push(lost);
+                Some(opened)
+            }
+            (Some((info, mut text)), None) => {
                 text.push_str(line);
                 text.push('\n');
-                fence = Some((info, text));
+                Some((info, text))
             }
-        }
+        };
     }
-    Some(tables)
+    section.unclosed.extend(fence.map(|(info, _)| info));
+    Some(section)
 }
 
 /// The section's two tables, each row led by its step.
@@ -437,8 +455,11 @@ impl SkillSteps {
         let Some(section) = section_tables(timeline) else {
             return Ok(None);
         };
+        if let Some(info) = section.unclosed.first() {
+            return Err(format!("{SECTION} `{info}`: the table is never closed"));
+        }
         let mut tables = Self::default();
-        for (info, text) in section {
+        for (info, text) in section.tables {
             let (columns, slot): (&[&'static str], _) = match info.as_str() {
                 HANDBACK_FENCE => (&HANDBACK_COLUMNS, &mut tables.handbacks),
                 REPORT_FENCE => (&REPORT_COLUMNS, &mut tables.reports),

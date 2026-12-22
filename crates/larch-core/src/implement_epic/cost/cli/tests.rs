@@ -49,6 +49,33 @@ mod cli_cost_tests {
         PriceTable::shipped().expect("the shipped prices")
     }
 
+    #[test]
+    fn a_key_is_read_by_the_form_its_writer_gives_it() {
+        for written in [
+            row(&[]),
+            row(&[("step", "@q6"), ("role", "discuss"), ("round", "2-3")]),
+        ] {
+            let key = parse_usage("u", &file(&[written])).expect("a row")[0].key();
+            assert!(is_cli_key(&key), "{key}");
+        }
+        for bad in [
+            "cli:",
+            "cli:junk",
+            "7:review:1:codex:1:ok",
+            "cli:7:review:1:codex:1",
+            "cli:7:review:1:codex:1:ok:x",
+            "cli:a b:review:1:codex:1:ok",
+            "cli:7:own:1:codex:1:ok",
+            "cli:7:review:1-2-3:codex:1:ok",
+            "cli:7:review:x:codex:1:ok",
+            "cli:7:review:1:gemini:1:ok",
+            "cli:7:review:1:codex:-:ok",
+            "cli:7:review:1:codex:1:fine",
+        ] {
+            assert!(!is_cli_key(bad), "{bad}");
+        }
+    }
+
     /// Acceptance 5: an Opus review priced at its list prices with its
     /// 1-hour writes apart, and a Codex call on its subscription at 0.
     #[test]

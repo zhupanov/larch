@@ -11,7 +11,7 @@ mod audit_epic_run_read_tests {
         audit_epic_run::{Destination, RUN_FILE, RunFacts},
         implement_epic::{
             blocks::parts::split_part,
-            forge::{Comment, ForgeKind, RunForge},
+            forge::{AccessTier, Comment, ForgeKind, RunForge},
         },
     };
     use larch_test_support::FakeRunForge;
@@ -51,9 +51,33 @@ mod audit_epic_run_read_tests {
             world
                 .forge
                 .add_issue(world.epic(), "[EPIC] Ship", &world.own(body));
+            for writer in ["runner", "writer", "ann"] {
+                world.set_tier(writer, AccessTier::Write);
+            }
             set_test_forge(Some(world.forge.clone() as Arc<dyn RunForge>));
             world.fresh_run();
             world
+        }
+
+        /// Give `login` an access tier on the project of the epic and its PRs.
+        fn set_tier(&self, login: &str, tier: AccessTier) {
+            self.forge
+                .state()
+                .tiers
+                .entry("acme/app".to_owned())
+                .or_default()
+                .insert(login.to_owned(), tier);
+        }
+
+        /// Take every comment off the epic.
+        fn clear_comments(&self) {
+            self.forge
+                .state()
+                .issues
+                .get_mut(self.epic())
+                .expect("epic")
+                .comments
+                .clear();
         }
 
         fn epic(&self) -> &'static str {
@@ -74,6 +98,11 @@ mod audit_epic_run_read_tests {
 
         /// Give the audit an unread run directory.
         fn fresh_run(&self) {
+            self.fresh_run_on("forge.test");
+        }
+
+        /// [`Self::fresh_run`] for an audit that started on `host`.
+        fn fresh_run_on(&self, host: &str) {
             for entry in fs::read_dir(self.run.path()).expect("run").flatten() {
                 if entry.path().is_dir() {
                     fs::remove_dir_all(entry.path()).expect("remove");
@@ -85,7 +114,7 @@ mod audit_epic_run_read_tests {
                 audit: "20260201T000000Z-0001".to_owned(),
                 epic: self.epic().to_owned(),
                 forge: self.kind,
-                host: "forge.test".to_owned(),
+                host: host.to_owned(),
                 open: true,
                 url: "https://forge.test/1".to_owned(),
                 title: "Ship".to_owned(),
@@ -187,6 +216,11 @@ mod audit_epic_run_read_tests {
 
     fn marked(mark: &str, text: &str) -> String {
         format!("<!-- implement-epic:{mark} -->\n````text\n{text}````\n")
+    }
+
+    /// A round file's comment, as protocol 2 posts it.
+    fn round_comment(step: &str, file: &str, text: &str) -> String {
+        format!("<!-- implement-epic:{step}:{file} -->\nA round file.\n\n````text\n{text}````\n")
     }
 
     fn on_each_forge(body: &str, test: impl Fn(&World)) {
@@ -353,6 +387,7 @@ driver 2026-01-01T08:40:00Z 9 100000 1.20 0\ndriver 2026-01-01T09:29:00Z 19 2200
 ```state.tsv
 step\tkind\tissue\tblocked_by\tmerge_after\tstate\tmr\thead\treview\trounds\tblocking\tother\tcapped\tred_after\tnote
 s1\tissue\tacme/app#2\t-\t-\tdone\tacme/app<pr>4,acme/app<pr>5\t-\t-\t1\t0\t2\t0\t0\t-
+k1\tskill\t-\t-\t-\tdone\tacme/app<pr>6\t0123456789abcdef0123456789abcdef01234567\t-\t0\t0\t0\t0\t0\t-
 ```
 
 ```found.tsv
@@ -416,7 +451,15 @@ acme/app#7\ts1\ts1
                     .recorded("agents.tsv", 0)
                     .contains(&"role=loop".to_owned())
             );
+            assert!(lines.contains(&"steps 2".to_owned()), "{lines:?}");
             assert_eq!(world.rows("found.tsv"), ["acme/app#7\ts1\ts1\t-\t-"]);
+            assert!(world.rows("waiting.tsv").is_empty() && world.rows("moved.tsv").is_empty());
+            // Version 58 recorded a skill step's commit, not its PR's state.
+            assert!(
+                world
+                    .recorded("state.tsv", 1)
+                    .contains(&"head=0123456789abcdef0123456789abcdef01234567".to_owned())
+            );
             assert!(
                 world
                     .recorded("state.tsv", 0)
@@ -432,6 +475,19 @@ acme/app#7\ts1\ts1
             assert_eq!(
                 world.rows("timeline.tsv")[0],
                 format!("{OLD}\ts1\t2026-01-01T08:02:00Z\town 1\tfresh")
+            );
+            let pr = world.own("acme/app<pr>6");
+            world.forge.add_change(&pr, "skill", "aa");
+            world.comment_on(
+                &pr,
+                "61",
+                "runner",
+                true,
+                &round_comment("k1", "log.md", "x\n"),
+            );
+            assert_eq!(
+                world.rounds("k1").expect("rounds"),
+                ["round round:k1:log.md rounds/k1/log.md"]
             );
         });
     }
@@ -476,6 +532,116 @@ acme/app#7\ts1\ts1
             assert!(lines.contains(&"ignored 1".to_owned()), "{lines:?}");
             assert_eq!(world.rows("ignored.tsv"), ["99\tmallory\tcosts"]);
             assert_eq!(world.file("sessions.tsv"), before);
+        });
+    }
+
+    /// GitHub calls an organization member with read access alone a member.
+    #[test]
+    fn a_member_who_cannot_write_is_ignored_and_an_unread_permission_refuses() {
+        let world = World::new(ForgeKind::GitHub, &body(&state_text()));
+        post_protocol_two(&world);
+        world.read();
+        let before = world.file("sessions.tsv");
+        world.set_tier("reader", AccessTier::Read);
+        for (id, author) in [("98", "reader"), ("99", "gone")] {
+            let forged = marked(&format!("costs:{NEW}:2"), &old_costs(NEW));
+            world.comment_on(world.epic(), id, author, true, &forged);
+        }
+        world.fresh_run();
+        let lines = world.read();
+        assert!(lines.contains(&"ignored 2".to_owned()), "{lines:?}");
+        assert_eq!(
+            world.rows("ignored.tsv"),
+            ["98\treader\tcosts", "99\tgone\tcosts"]
+        );
+        assert_eq!(world.file("sessions.tsv"), before);
+        assert_eq!(world.rows("accounts.tsv"), ["runner"]);
+
+        // Protocol 2's round files, then protocol 1's.
+        let pr = world.own("acme/app<pr>4");
+        world.forge.add_change(&pr, "one", "aa");
+        world
+            .forge
+            .add_change(&world.own("acme/app<pr>5"), "two", "bb");
+        let forged = round_comment("s1", "findings-1.md", "## 1. blocking: forged\n");
+        world.comment_on(&pr, "101", "reader", true, &forged);
+        assert_eq!(
+            world.rounds("s1").expect("rounds"),
+            ["ignored findings-1.md comment 101: by reader, not the run's own account runner"]
+        );
+        fs::write(world.path().join("timeline.tsv"), "session\tlabel\n").expect("write");
+        let old = world.own(OLD_STATE);
+        fs::write(world.path().join("state.md"), old).expect("write");
+        assert_eq!(
+            world.rounds("s1").expect("rounds"),
+            ["ignored round file findings-1.md by reader ignored: no write access"]
+        );
+
+        world
+            .forge
+            .state()
+            .failing
+            .insert("access_level".to_owned());
+        assert!(world.rounds("s1").is_err());
+        world.fresh_run();
+        let refused = read(&ReadArgs { run: world.path() }).expect_err("refused");
+        assert!(
+            refused.contains("access to acme/app can't be read"),
+            "{refused}"
+        );
+        assert!(!world.path().join("sessions").exists());
+    }
+
+    #[test]
+    fn a_checkout_of_another_host_is_refused_before_any_read() {
+        on_each_forge(&body(&state_text()), |world| {
+            world.read();
+            let state = world.file("state.md");
+            world.fresh_run_on("gitlab.elsewhere.test");
+            fs::write(world.path().join("state.md"), state).expect("write");
+            for name in ["sessions.tsv", "timeline.tsv", "accounts.tsv"] {
+                fs::write(world.path().join(name), "x\n").expect("write");
+            }
+            for call in ["read_epic", "comments"] {
+                world.forge.state().failing.insert(call.to_owned());
+            }
+            let refusals = [
+                read(&ReadArgs { run: world.path() }).expect_err("read"),
+                world.rounds("s1").expect_err("rounds"),
+            ];
+            for refused in refusals {
+                assert!(
+                    refused.contains("the audit started on gitlab.elsewhere.test"),
+                    "{refused}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn an_unfenced_comment_is_a_fault_and_gives_no_line() {
+        on_each_forge(&body(&state_text()), |world| {
+            let log = "### s1\n- 2026-01-02T03:06:00Z note: x\n";
+            for (id, key, text) in [
+                ("1", NEW, format!("any line\n{log}\n")),
+                ("2", NEXT, format!("``text\n{log}``\n")),
+            ] {
+                let comment = format!("<!-- implement-epic:timeline:{key} -->\n{text}");
+                world.comment_on(world.epic(), id, "runner", true, &comment);
+            }
+            let lines = world.read();
+            assert_eq!(
+                lines.last().map(String::as_str),
+                Some("verdict nothing-readable")
+            );
+            assert_eq!(world.rows("timeline.tsv"), Vec::<String>::new());
+            let faults = world.file("faults.tsv");
+            for id in ["1", "2"] {
+                assert!(
+                    faults.contains(&format!("comment {id} has no closed fenced block")),
+                    "{faults}"
+                );
+            }
         });
     }
 
@@ -573,6 +739,157 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                     .contains("4 line(s) match no writer's grammar")
             );
             assert!(world.file("faults.tsv").contains("and 1 more"));
+        });
+    }
+
+    #[test]
+    fn a_costs_comment_with_a_broken_table_keeps_its_other_records() {
+        let whole = costs(NEW, 1, LOOP_ROW);
+        let tables = &whole[whole.find("table session").expect("a table")..];
+        on_each_forge(&body(&state_text()), |world| {
+            for (agents, why) in [
+                ("", "no `table agents` part is there"),
+                ("table agents\n\n", "`table agents` has no header"),
+                (
+                    "table agents\nsome\trow\n\n",
+                    "`table agents`'s header `some row` names no `key` column",
+                ),
+                (
+                    "table agents\nkey\titem\titem\nx\ty\tz\n\n",
+                    "names a column twice, so its 1 row(s) can't be read",
+                ),
+                (
+                    "table agents\nkey\titem\nbad line\n\n",
+                    "were not counted: `bad line`",
+                ),
+            ] {
+                world.fresh_run();
+                world.clear_comments();
+                world.post("1", &format!("costs:{NEW}"), &format!("{agents}{tables}"));
+                let lines = world.read();
+                // No timeline and no agent row: the other records alone.
+                assert_eq!(
+                    lines.last().map(String::as_str),
+                    Some("verdict audit"),
+                    "{why}"
+                );
+                assert!(lines.contains(&"agents 0".to_owned()), "{why}: {lines:?}");
+                assert!(
+                    lines.contains(&"checkpoints 2".to_owned()),
+                    "{why}: {lines:?}"
+                );
+                assert_eq!(world.rows("drains.tsv").len(), 1, "{why}");
+                let session = world.recorded("sessions.tsv", 0);
+                for given in ["total=1.8500", "version=58.1.0"] {
+                    assert!(session.contains(&given.to_owned()), "{why}: {session:?}");
+                }
+                let faults = world.file("faults.tsv");
+                assert!(faults.contains(why), "{why}: {faults}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_costs_row_of_another_key_is_a_fault_and_gives_no_figure() {
+        on_each_forge(&body(&state_text()), |world| {
+            let costs = costs(NEW, 1, LOOP_ROW);
+            let own = format!("{NEW}.1\t2026-01-02T03:05:00Z\t2026-01-02T04:00:00Z\t58.1.0");
+            assert_eq!(costs.matches(&own).count(), 1);
+            let point = format!("{NEW}.1\t2026-01-02T03:20:00Z");
+            let drain = format!("{NEW}.1\t2026-01-02T03:55:00Z");
+            let mut text = costs;
+            for (row, key) in [(&own, "cli:junk"), (&point, NEXT), (&drain, NEW)] {
+                let forged = row.replacen(&format!("{NEW}.1"), key, 1);
+                let start = text.find(row.as_str()).expect("a row");
+                let end = start + text[start..].find('\n').expect("a line") + 1;
+                let line = text[start..end].replacen(row.as_str(), &forged, 1);
+                text.insert_str(start, &line);
+            }
+            let text = text.replace("cli:s1:review:1:codex:1:ok", "cli:junk");
+            world.post("1", &format!("costs:{NEW}"), &text);
+            world.read();
+            let session = world.recorded("sessions.tsv", 0);
+            assert!(session.contains(&"total=1.8500".to_owned()), "{session:?}");
+            assert_eq!(world.rows("agents.tsv").len(), 2);
+            assert_eq!(world.rows("checkpoints.tsv").len(), 2);
+            assert_eq!(world.rows("drains.tsv").len(), 1);
+            let faults = world.file("faults.tsv");
+            for quoted in [
+                "4 line(s) match no writer's grammar",
+                "`cli:junk - s1",
+                "`cli:junk 2026-01-02T03:05:00Z",
+                &format!("`{NEXT} 2026-01-02T03:20:00Z"),
+            ] {
+                assert!(faults.contains(quoted), "{quoted}: {faults}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_broken_skill_step_table_is_a_fault_and_keeps_the_other() {
+        let reports = TIMELINE.find("```reports.tsv").expect("reports");
+        let handbacks = TIMELINE.find("```handbacks.tsv").expect("handbacks");
+        on_each_forge(&body(&state_text()), |world| {
+            for (text, steps, gathered, why) in [
+                (
+                    TIMELINE.trim_end().trim_end_matches('`').to_owned(),
+                    1,
+                    0,
+                    "`reports.tsv` is never closed",
+                ),
+                (
+                    TIMELINE.replacen("```\n", "", 1),
+                    0,
+                    1,
+                    "`handbacks.tsv` is never closed",
+                ),
+                (
+                    TIMELINE[..reports].to_owned(),
+                    1,
+                    0,
+                    "its skill steps have no `reports.tsv`",
+                ),
+                (
+                    TIMELINE[..handbacks].to_owned(),
+                    0,
+                    0,
+                    "its skill steps have no `handbacks.tsv`",
+                ),
+                (
+                    TIMELINE.replace("step\ttarget\treport\tfix\tfollow_ups\n", ""),
+                    1,
+                    0,
+                    "names no `step` column, so its 0 row(s) can't be read",
+                ),
+                (
+                    TIMELINE.replace(
+                        "step\ttarget\treport\tfix\tfollow_ups\ns1\ta\tfixed it\tacme/app<pr>4\t-\n",
+                        "",
+                    ),
+                    1,
+                    0,
+                    "`reports.tsv` has no header",
+                ),
+            ] {
+                world.fresh_run();
+                world.clear_comments();
+                world.post("1", &format!("timeline:{NEW}"), &text);
+                let lines = world.read();
+                assert!(lines.contains(&format!("skill-steps {steps}")), "{why}: {lines:?}");
+                assert_eq!(world.rows("skill-reports.tsv").len(), gathered, "{why}");
+                assert_eq!(world.rows("timeline.tsv").len(), 3, "{why}");
+                let faults = world.file("faults.tsv");
+                assert!(faults.contains(why), "{why}: {faults}");
+            }
+            // Beside a bad line alone, the tables still make it readable.
+            let section = TIMELINE.find("### skill steps").expect("a section");
+            world.fresh_run();
+            world.clear_comments();
+            let text = format!("### s1\nnot a line\n{}", &TIMELINE[section..]);
+            world.post("1", &format!("timeline:{NEW}"), &text);
+            let lines = world.read();
+            assert_eq!(world.rows("timeline.tsv"), Vec::<String>::new());
+            assert_eq!(lines.last().map(String::as_str), Some("verdict audit"));
         });
     }
 
@@ -710,6 +1027,35 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
         });
     }
 
+    /// The marker, the id and the listed hash all hold: only the text changed.
+    #[test]
+    fn a_part_whose_text_changed_leaves_no_state_table() {
+        on_each_forge("", |world| {
+            let part = split_part("state", &tables_of(world))
+                .expect("a part")
+                .remove(0);
+            let listed = part.listing("70").render();
+            world.set_body(&body(&format!("Protocol: 2\n\n{listed}\n")));
+            let edited = part.text.replace("needs a release", "needs a rewrite");
+            assert_ne!(edited, part.text);
+            for (text, steps) in [(&part.text, "steps 2"), (&edited, "steps ?")] {
+                world.clear_comments();
+                world.comment_on(world.epic(), "70", "runner", true, text);
+                world.fresh_run();
+                let lines = world.read();
+                assert!(lines.contains(&steps.to_owned()), "{steps}: {lines:?}");
+                let whole = steps == "steps 2";
+                assert_eq!(world.path().join("state.tsv").exists(), whole);
+                assert_eq!(
+                    world
+                        .file("faults.tsv")
+                        .contains("state 1/1 in comment 70, which doesn't match its hash"),
+                    !whole
+                );
+            }
+        });
+    }
+
     fn tables_of(world: &World) -> String {
         world.own(&tables())
     }
@@ -717,10 +1063,18 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
     #[test]
     fn a_broken_state_block_is_a_fault_of_its_own() {
         let ninth = state_text().replace("Protocol: 2", "Protocol: 9");
+        let first = state_text().replace("Protocol: 2", "Protocol: 1");
+        let both = state_text().replace("Protocol: 2\n", "Protocol: 2\nProtocol: 9\n");
+        let late = state_text()
+            .replace("Protocol: 2\n", "")
+            .replace("58.1.0.\n", "58.1.0.\nProtocol: 2\n");
         let odd = state_text().replace("Written by larch 58.1.0.", "Hello there");
         on_each_forge("", |world| {
             for (text, steps, why) in [
                 (body(&ninth), "steps ?", "protocol 9"),
+                (body(&first), "steps ?", "protocol 1"),
+                (body(&both), "steps ?", "protocol 9"),
+                (body(&late), "steps 2", "session\tblock"),
                 (
                     body(&state_text()).replace("<!-- implement-epic:state:end -->\n", ""),
                     "steps ?",
@@ -739,6 +1093,11 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                     world.file("faults.tsv")
                 );
                 assert_eq!(world.file("plan.md"), PLAN);
+                let tables = ["state.tsv", "waiting.tsv", "found.tsv", "moved.tsv"];
+                for name in tables {
+                    let there = world.path().join(name).exists();
+                    assert_eq!(there, steps == "steps 2", "{why}: {name}");
+                }
             }
         });
     }
@@ -747,7 +1106,13 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
     fn rounds_copies_a_protocol_two_steps_files_from_every_pr() {
         on_each_forge(&body(&state_text()), |world| {
             post_protocol_two(world);
+            // A marker that names no session makes nobody a session's author.
+            let nonsense = marked("costs:nonsense", "x\n");
+            world.comment_on(world.epic(), "97", "writer", true, &nonsense);
+            let unfenced = format!("<!-- implement-epic:costs:{NEW}:2 -->\nx\n");
+            world.comment_on(world.epic(), "98", "writer", true, &unfenced);
             world.read();
+            assert_eq!(world.rows("accounts.tsv"), ["runner"]);
             let findings = |why: &str| format!("## 1. blocking: {why}\n");
             let (first, second) = (world.own("acme/app<pr>4"), world.own("acme/app<pr>5"));
             world.forge.add_change(&first, "one", "aa");
@@ -806,9 +1171,16 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
             // A file already there is never overwritten.
             fs::write(world.path().join("rounds/s1/findings-1.md"), "mine\n").expect("write");
             let again = world.rounds("s1").expect("rounds");
-            assert!(
-                again.iter().all(|line| line.starts_with("ignored ")),
-                "{again:?}"
+            assert_eq!(
+                again,
+                [
+                    "ignored answers-1.md comment 103: by writer, not the run's own account runner",
+                    "ignored discuss-1-1.md comment 104: a later post of the file counts",
+                    "ignored findings-1.md comment 102: an earlier comment of the name counts",
+                    "ignored malformed round-file comment by runner",
+                    "ignored discuss-1-1.md comment 105: the run directory has the file already",
+                    "ignored findings-1.md comment 101: the run directory has the file already",
+                ]
             );
             assert_eq!(world.file("rounds/s1/findings-1.md"), "mine\n");
 
@@ -854,16 +1226,82 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                 let body = format!(
                     "<!-- implement-epic:s1:{file} -->\nA round file.\n\n````text\n{text}````\n"
                 );
-                world.comment_on(pr, id, "writer", trusted, &body);
+                let author = if trusted { "writer" } else { "mallory" };
+                world.comment_on(pr, id, author, trusted, &body);
             }
             assert_eq!(
                 world.rounds("s1").expect("rounds"),
                 [
                     "round round:s1:findings-1.md rounds/s1/findings-1.md",
-                    "ignored round file findings-1.md by writer ignored: no write access",
+                    "ignored round file findings-1.md by mallory ignored: no write access",
+                    "ignored findings-1.md comment 101: a later comment of the name counts",
                 ]
             );
             assert_eq!(world.file("rounds/s1/findings-1.md"), "late\n");
+            assert_eq!(
+                world.rounds("s1").expect("rounds"),
+                [
+                    "ignored round file findings-1.md by mallory ignored: no write access",
+                    "ignored findings-1.md comment 101: a later comment of the name counts",
+                    "ignored findings-1.md comment 102: the run directory has the file already",
+                ]
+            );
         });
+    }
+
+    #[test]
+    fn concurrent_calls_of_rounds_publish_a_file_once() {
+        let world = World::new(ForgeKind::GitHub, &body(&state_text()));
+        post_protocol_two(&world);
+        world.read();
+        let pr = world.own("acme/app<pr>4");
+        world.forge.add_change(&pr, "one", "aa");
+        world
+            .forge
+            .add_change(&world.own("acme/app<pr>5"), "two", "bb");
+        let text = "## 1. blocking: x\n".to_owned() + &"text\n".repeat(20_000);
+        world.comment_on(
+            &pr,
+            "101",
+            "runner",
+            true,
+            &round_comment("s1", "findings-1.md", &text),
+        );
+        let calls = 8;
+        let start = std::sync::Barrier::new(calls);
+        let (forge, run) = (&world.forge, world.path());
+        let lines: Vec<String> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..calls)
+                .map(|_| {
+                    scope.spawn(|| {
+                        set_test_forge(Some(forge.clone() as Arc<dyn RunForge>));
+                        start.wait();
+                        let args = RoundsArgs {
+                            run: run.clone(),
+                            step: "s1".to_owned(),
+                        };
+                        rounds(&args).expect("rounds").lines
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|thread| thread.join().expect("a call"))
+                .collect()
+        });
+        let made = lines.iter().filter(|line| line.starts_with("round "));
+        assert_eq!(made.count(), 1, "{lines:?}");
+        let kept = lines
+            .iter()
+            .filter(|line| line.ends_with("comment 101: the run directory has the file already"));
+        assert_eq!(kept.count(), calls - 1, "{lines:?}");
+        assert_eq!(world.file("rounds/s1/findings-1.md"), text);
+        let left = fs::read_dir(run.join("rounds/s1")).expect("the directory");
+        assert_eq!(left.count(), 1, "no file is left beside it");
+
+        // A directory that can't be made is a refusal, never an empty listing.
+        fs::remove_dir_all(run.join("rounds")).expect("remove");
+        fs::write(run.join("rounds"), "a file\n").expect("write");
+        assert!(world.rounds("s1").is_err());
     }
 }
