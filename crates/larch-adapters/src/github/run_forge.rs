@@ -485,16 +485,23 @@ pub fn permission_tier(answer: &Value) -> AccessTier {
 /// first, each once.
 ///
 /// GitHub also keeps the issue's original body as a node, edited at the
-/// issue's `created` time by its author. That node is no edit, so it is skipped.
+/// issue's `created` time by its `author`. That one node is no edit, so it is
+/// skipped; any other node of that time is an edit.
 ///
 /// # Errors
 /// An edit whose editor GitHub does not name: the caller could never show
 /// that editor to be trusted.
-pub fn content_editors(created: &str, nodes: &[Value]) -> Result<Vec<Account>, Failure> {
-    let mut nodes = nodes
-        .iter()
-        .filter(|node| text(node, "editedAt") != created)
-        .collect::<Vec<_>>();
+pub fn content_editors(
+    author: Option<&Account>,
+    created: &str,
+    nodes: &[Value],
+) -> Result<Vec<Account>, Failure> {
+    let mut nodes = nodes.iter().collect::<Vec<_>>();
+    if let Some(original) = nodes.iter().position(|node| {
+        text(node, "editedAt") == created && node.get("editor").and_then(account).as_ref() == author
+    }) {
+        nodes.remove(original);
+    }
     nodes.sort_by_key(|node| text(node, "editedAt"));
     let mut editors: Vec<Account> = Vec::new();
     for node in nodes {
@@ -2911,6 +2918,17 @@ impl GitHubRunForge<'_> {
                 &format!("collaborators/{}/permission", account.login),
             ))
             .await?;
+        // A login can change hands: the answer must be about this account.
+        if answer
+            .get("user")
+            .and_then(self::account)
+            .is_none_or(|user| user.id != account.id)
+        {
+            return Err(failure(
+                FailureKind::Other,
+                format!("GitHub's `{}` is not account {}", account.login, account.id),
+            ));
+        }
         Ok(permission_tier(&answer))
     }
 
@@ -2960,13 +2978,14 @@ impl GitHubRunForge<'_> {
                     .iter()
                     .cloned(),
             );
-            if !edits
+            let more = edits
                 .pointer("/pageInfo/hasNextPage")
                 .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
+                .ok_or_else(|| failure(FailureKind::Other, "an edits page has no page info"))?;
+            if !more {
                 let author = content.get("author").and_then(account);
-                return Ok((author, content_editors(created, &nodes)?));
+                let editors = content_editors(author.as_ref(), created, &nodes)?;
+                return Ok((author, editors));
             }
             variables["c"] = edits
                 .pointer("/pageInfo/endCursor")

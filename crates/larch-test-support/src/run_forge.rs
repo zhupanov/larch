@@ -335,6 +335,9 @@ pub struct FakeState {
     pub audit_pages: Vec<Option<String>>,
     /// PRs GitHub lists among a repository's issues.
     pub listed_pulls: BTreeSet<String>,
+    /// The id of the account that holds a login, for one that changed hands:
+    /// the access of another id under that login is refused.
+    pub login_holders: BTreeMap<String, String>,
     /// Access tiers by project or filing destination, then login; an account not listed is `None`.
     pub tiers: BTreeMap<String, BTreeMap<String, AccessTier>>,
     /// Projects' numeric ids, which a lift's lock and counts are keyed by;
@@ -2111,13 +2114,21 @@ impl RunForge for FakeRunForge {
         project: &'a str,
         account: &'a Account,
     ) -> RunFuture<'a, AccessTier> {
-        boxed(self.check("access_level").map(|()| {
-            self.state()
+        boxed(self.check("access_level").and_then(|()| {
+            let state = self.state();
+            if state
+                .login_holders
+                .get(&account.login)
+                .is_some_and(|id| *id != account.id)
+            {
+                return Err(Failure::new(FailureKind::Other, "another account's login"));
+            }
+            Ok(state
                 .tiers
                 .get(project)
                 .and_then(|tiers| tiers.get(&account.login))
                 .copied()
-                .unwrap_or(AccessTier::None)
+                .unwrap_or(AccessTier::None))
         }))
     }
 

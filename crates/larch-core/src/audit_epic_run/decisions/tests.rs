@@ -107,6 +107,26 @@ mod decisions_tests {
     }
 
     #[test]
+    fn the_operators_words_hold_only_the_three_escapes() {
+        for words in [r"a\nb\tc\\d", r"\\q", "-", "plain  "] {
+            let text = section(ID, &format!("1. taken: x\n   words: {words}\n"), ID);
+            for text in [text.replace('\n', "\r\n"), text] {
+                let found = sections(&text);
+                let [Ok(read)] = found.as_slice() else {
+                    panic!("{words}: {found:?}")
+                };
+                assert_eq!(read.decisions[0].words, words.trim_end());
+            }
+        }
+        for words in [
+            "a\tb", "a\t", "a\rb", "a\r\r", r"a\q", r"a\", r"a\\\", r"a\ ",
+        ] {
+            let text = section(ID, &format!("1. taken: x\n   words: {words}\n"), ID);
+            assert!(bad(&text).starts_with("words: a"), "{words:?}");
+        }
+    }
+
+    #[test]
     fn an_unended_section_does_not_hide_the_next() {
         let whole = section(OTHER, TAKEN, OTHER);
         let cut = section(ID, TAKEN, ID);

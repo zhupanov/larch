@@ -242,6 +242,26 @@ mod decisions_verb_tests {
     }
 
     #[test]
+    fn a_login_that_changed_hands_lends_no_access() {
+        let world = World::new(ForgeKind::GitHub);
+        for (number, id) in [(2, "1"), (1, "2")] {
+            world.add(number, TITLE, "op", &taken(FIRST));
+            let author = Account {
+                id: id.to_owned(),
+                login: "op".to_owned(),
+            };
+            let mut state = world.forge.state();
+            let item = state.issues.get_mut(&world.item(number)).expect("item");
+            item.author = Some(author);
+            state.login_holders.insert("op".to_owned(), "1".to_owned());
+        }
+        let (lines, text) = world.read();
+        assert_eq!(lines[0], format!("audits 1: {}", world.item(2)));
+        let expected = format!("- {}, body: access of op can't be read\n", world.item(1));
+        assert!(text.ends_with(&expected), "{text}");
+    }
+
+    #[test]
     fn the_count_and_the_page_setting_bound_the_read() {
         for kind in FORGES {
             let world = World::new(kind);

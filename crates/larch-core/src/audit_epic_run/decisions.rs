@@ -131,12 +131,17 @@ impl Decision {
             && matches!(self.disposition, Disposition::Changed) == self.to.is_some()
     }
 
-    /// Take one of the lines under the disposition; `words:` is the last.
-    fn take(&mut self, line: &str) -> Option<()> {
-        let line = line
+    /// Take one of the lines under the disposition, its trailing blanks
+    /// included; `words:` is the last.
+    fn take(&mut self, raw: &str) -> Option<()> {
+        let line = raw
+            .trim_end()
             .strip_prefix(INDENT)
             .filter(|_| self.words.is_empty())?;
         if let Some(words) = line.strip_prefix(WORDS) {
+            if !well_escaped(raw) {
+                return None;
+            }
             words.clone_into(&mut self.words);
         } else if let Some(to) = line.strip_prefix(TO) {
             if self.disposition != Disposition::Changed || self.to.is_some() {
@@ -155,6 +160,23 @@ impl Decision {
         }
         Some(())
     }
+}
+
+/// Whether every tab, carriage return and backslash of the text is escaped:
+/// `\n`, `\t` and `\\` are the only escapes.
+fn well_escaped(text: &str) -> bool {
+    let mut characters = text.chars();
+    while let Some(character) = characters.next() {
+        let good = match character {
+            '\t' | '\r' => false,
+            '\\' => matches!(characters.next(), Some('n' | 't' | '\\')),
+            _ => true,
+        };
+        if !good {
+            return false;
+        }
+    }
+    true
 }
 
 /// An item's number: digits, above 0, with no leading zero.
@@ -219,7 +241,8 @@ impl Draft {
         }
     }
 
-    fn line(&mut self, line: &str) {
+    fn line(&mut self, raw: &str) {
+        let line = raw.trim_end();
         if line.is_empty() {
             return;
         }
@@ -245,7 +268,7 @@ impl Draft {
             .section
             .decisions
             .last_mut()
-            .and_then(|item| item.take(line))
+            .and_then(|item| item.take(raw))
             .is_none()
         {
             self.refuse(line);
@@ -283,8 +306,9 @@ pub fn sections(text: &str) -> Vec<Result<Section, String>> {
     let mut found = Vec::new();
     let mut fence: Option<Fence> = None;
     let mut open: Option<Draft> = None;
-    for line in text.split('\n') {
-        let line = line.trim_end();
+    for raw in text.split('\n') {
+        let raw = raw.strip_suffix('\r').unwrap_or(raw);
+        let line = raw.trim_end();
         let fenced = fence.is_some();
         fence = match fence {
             Some(fence) if closes(line, fence) => None,
@@ -306,7 +330,7 @@ pub fn sections(text: &str) -> Vec<Result<Section, String>> {
             if ends {
                 found.push(draft.close(Some(line)));
             } else {
-                draft.line(line);
+                draft.line(raw);
                 open = Some(draft);
             }
         }
@@ -335,6 +359,7 @@ pub struct Decisions {
 struct Access<'a> {
     forge: &'a dyn RunForge,
     destination: &'a str,
+    /// By the account's id: a login can change hands.
     known: BTreeMap<String, Result<AccessTier, Failure>>,
 }
 
@@ -343,14 +368,14 @@ impl Access<'_> {
     /// access.
     async fn check(&mut self, account: &Account, did: &str) -> Result<(), String> {
         let login = &account.login;
-        if !self.known.contains_key(login) {
+        if !self.known.contains_key(&account.id) {
             let read = self
                 .forge
                 .destination_access(self.destination, account)
                 .await;
-            self.known.insert(login.clone(), read);
+            self.known.insert(account.id.clone(), read);
         }
-        match self.known.get(login) {
+        match self.known.get(&account.id) {
             Some(Ok(tier)) if *tier >= AccessTier::Write => Ok(()),
             Some(Ok(_)) => Err(format!(
                 "{did} by {login}, who has no write access in {}",

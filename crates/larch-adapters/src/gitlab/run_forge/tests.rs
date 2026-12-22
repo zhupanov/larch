@@ -823,11 +823,13 @@ pub(super) mod gitlab_run_forge_tests {
                     "nodes": [epic("9", "g&9"), epic("4", "g/sub&4")]}}}})
             } else if query.contains("descriptionVersion") {
                 let note = |text: &str, version: serde_json::Value| {
-                    json!({"body": text, "system": true, "author": user(2, "bob"),
+                    json!({"id": "gid://gitlab/Note/1", "createdAt": "2026-01-01T00:00:00Z",
+                        "body": text, "system": true, "author": user(2, "bob"),
                         "systemNoteMetadata": {"descriptionVersion": version}})
                 };
                 json!({"data": {"workItem": {"widgets": [{"discussions": {
-                    "pageInfo": {"hasNextPage": false}, "nodes": [{"notes": {"nodes": [
+                    "pageInfo": {"hasNextPage": false}, "nodes": [{"notes": {
+                        "pageInfo": {"hasNextPage": false}, "nodes": [
                         note("marked the checklist item **x** as completed", json!({"id": "v"})),
                         note("added a label", json!(null))]}}]}}]}}})
             } else if query.contains("lastEditedBy { id username }") {

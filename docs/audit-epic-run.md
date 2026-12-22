@@ -1,6 +1,6 @@
 # `/audit-epic-run`
 
-`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has its frame: the skill, the first command, and the run directory every later command works in. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
+`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the `start` and `decisions` commands, and the run directory every command works in. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
 
 The deterministic half is `larch audit-epic-run`, called through `scripts/larch.sh`. The skill is [`skills/audit-epic-run/SKILL.md`](../skills/audit-epic-run/SKILL.md).
 
@@ -93,7 +93,7 @@ not-counted <n>
 destination <ref|none>
 ```
 
-`audits` names the items with a counted section, newest first, or prints `audits 0: none`. A refusal prints `refused <why>` on stderr, exits 1, and leaves no `decisions.md`, not even an earlier one. The forge refusing to list the items, or an item's comments, is such a refusal.
+`audits` names the items with a counted section, newest first, or prints `audits 0: none`. A refusal prints `refused <why>` on stderr, exits 1, and writes no `decisions.md`. Once the arguments, the page setting, and `run.tsv` are accepted, a refusal also removes an earlier `decisions.md`; before that, an earlier one stays. The forge refusing to list the items, or an item's comments, is such a refusal.
 
 ### What it reads
 
@@ -126,7 +126,7 @@ The operator's decisions are a marked section in an audit item's body or in one 
 
 - Both marks carry the same audit id. The date is the UTC day the section was written.
 - An item has one disposition line, `taken:`, `not taken:`, or `changed:`, and ends with one `words:` line. `changed:` needs one `to:` line. `changes:` is optional. Item numbers are the voted list's, each used once.
-- `words:` holds a line break as `\n`, a tab as `\t`, and a backslash as `\\`. The reader keeps them so.
+- `words:` holds a line break as `\n`, a tab as `\t`, and a backslash as `\\`. The reader keeps them so. A raw tab or carriage return, or any other escape, makes the section malformed.
 - Blank lines are allowed. Any other line makes the section malformed, as do a missing end mark, an end mark with another id, a second begin mark before the end, and a section with no items.
 - A second begin mark starts a section of its own, so a lost end mark doesn't hide the next section.
 - Marks inside a code fence are text.
