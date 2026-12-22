@@ -2,16 +2,17 @@
 //! evidence ids a proposal may cite.
 
 use super::{Entry, Fault, Session, anomaly_id, block_id, to_cents};
+use crate::audit_epic_run::figures::ending::{self, Drain, Signs};
+pub use crate::audit_epic_run::figures::{
+    across::{STALL_SESSIONS, normalize_anomaly},
+    ending::Ending,
+};
 pub use crate::audit_epic_run::read::evidence::{Evidence, render_evidence};
-use crate::implement_epic::cost::TripLine;
 use crate::implement_epic::parse_utc;
 use crate::implement_epic::settings::dollars;
 use crate::implement_epic::table::{StateTable, StepState, one_line};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-
-/// A step that shows in this many sessions' timelines has stalled.
-pub const STALL_SESSIONS: usize = 3;
 
 /// The cost roles, in report order. A panel CLI call's role
 /// (`review-codex`, `check-opus`, ...) follows them, in name order.
@@ -27,29 +28,6 @@ pub const ROLE_ORDER: [&str; 9] = [
     "other",
 ];
 
-/// How a session ended, as its durable evidence shows.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Ending {
-    Done,
-    Drained,
-    Blocked,
-    Tripwire,
-    Broken,
-}
-
-impl Ending {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Done => "done",
-            Self::Drained => "drained",
-            Self::Blocked => "blocked",
-            Self::Tripwire => "tripwire",
-            Self::Broken => "broken",
-        }
-    }
-}
-
 /// What the audit knows about the epic itself.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct EpicFacts {
@@ -62,32 +40,8 @@ pub struct EpicFacts {
     pub has_plan: bool,
 }
 
-/// A tripped verdict's figure in words: an average per step, or under
-/// protocol 2 a step's or a work's own cost (#9354).
-fn trip_words(which: &str, figure: &str) -> String {
-    if ["finished", "started", "skills"].contains(&which) {
-        format!("{which} average {figure} USD per step")
-    } else if crate::implement_epic::work::is_key(which) {
-        format!("work {which} cost {figure} USD")
-    } else {
-        format!("step {which} cost {figure} USD")
-    }
-}
-
-/// Decide how one session ended. Evidence rules, first match wins:
-///
-/// 1. `broken`: a block is missing or unreadable (every finished session's
-///    last checkpoint writes its costs, and its timeline when it logged
-///    anything).
-/// 2. `done`: the last session of a closed epic.
-/// 3. `tripwire`: the costs block records a tripped tripwire.
-/// 4. `drained`: the costs block records the session agent over its context
-///    limit, or (for a block with no `context` line) its last driver line
-///    shows at least `driver_context` tokens, or its drains table holds the
-///    session's drain.
-/// 5. `blocked`: anything else. A later session started, so this one stopped
-///    on questions; or it is the last one, of an open epic: blocked, denied,
-///    or still running.
+/// How one session ended, by the rules of [`ending::ending`]: the first that
+/// matches. The report knows no run's `--limit`.
 #[must_use]
 pub fn ending(
     session: &Session,
@@ -95,61 +49,27 @@ pub fn ending(
     epic_open: bool,
     driver_context: u64,
 ) -> (Ending, String) {
-    if session.has_unreadable() {
-        return (
-            Ending::Broken,
-            "a block is missing or unreadable (see its faults)".to_owned(),
-        );
-    }
-    if last && !epic_open {
-        return (
-            Ending::Done,
-            "the last session, and the epic is closed".to_owned(),
-        );
-    }
     let costs = session.costs.as_ref();
-    if let Some(TripLine::Tripped { which, figure }) = costs.and_then(|c| c.tripwire.as_ref()) {
-        return (
-            Ending::Tripwire,
-            format!("the tripwire tripped: {}", trip_words(which, figure)),
-        );
-    }
-    let drained = match costs.and_then(|c| c.context) {
-        Some((tokens, over)) => over.then(|| format!("the session agent reached {tokens} tokens")),
-        None => costs
-            .and_then(|c| c.driver.last())
-            .filter(|line| line.tokens >= driver_context)
-            .map(|line| {
-                format!(
-                    "the last driver line shows {} tokens, at least the {driver_context} limit",
-                    line.tokens
-                )
-            }),
+    let drained = |costs: &super::Costs| {
+        let at = |name: &str| {
+            let drain = costs.drains.first()?;
+            Some(drain.get(name).map_or("-", String::as_str).to_owned())
+        };
+        Some(Drain::At {
+            time: at("time")?,
+            tokens: at("context")?,
+        })
     };
-    let drained = drained.or_else(|| {
-        let drain = costs?.drains.first()?;
-        let at = |name: &str| drain.get(name).map_or("-", String::as_str);
-        Some(format!(
-            "the drains table records {} tokens at {}",
-            at("context"),
-            at("time")
-        ))
-    });
-    if let Some(why) = drained {
-        return (Ending::Drained, why);
-    }
-    if last {
-        (
-            Ending::Blocked,
-            "the epic is open and no later session ran: blocked, denied, or still running"
-                .to_owned(),
-        )
-    } else {
-        (
-            Ending::Blocked,
-            "it neither drained nor broke, and a later session ran".to_owned(),
-        )
-    }
+    ending::ending(&Signs {
+        unreadable: session.has_unreadable(),
+        last,
+        open: epic_open,
+        trip: costs.and_then(|costs| costs.tripwire.as_ref()),
+        drain: costs.and_then(|costs| {
+            Drain::of_protocol_1(costs, driver_context).or_else(|| drained(costs))
+        }),
+        limit: None,
+    })
 }
 
 /// The report role of an agent row: a panel CLI call's `review-<cli>`,
@@ -484,25 +404,6 @@ fn render_roles(text: &mut String, key: &str, costs: &super::Costs) {
         "| total | {agents} | {turns} | {} |",
         dollars(to_cents(cost))
     );
-}
-
-/// A normalized anomaly text: lower case, digit runs as `#`, single spaces.
-#[must_use]
-pub fn normalize_anomaly(what: &str) -> String {
-    let mut text = String::new();
-    let mut digits = false;
-    for character in what.to_lowercase().chars() {
-        if character.is_ascii_digit() {
-            if !digits {
-                text.push('#');
-            }
-            digits = true;
-            continue;
-        }
-        digits = false;
-        text.push(character);
-    }
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Everything the report needs.
@@ -926,13 +827,8 @@ impl Audit<'_> {
     fn render_tripwire(&self, text: &mut String) {
         text.push_str("\n### Tripwire\n\n| Session | Tripwire | Evidence |\n|---|---|---|\n");
         for session in self.sessions {
-            let verdict = match session.costs.as_ref().and_then(|c| c.tripwire.as_ref()) {
-                Some(TripLine::Ok) => "ok".to_owned(),
-                Some(TripLine::Tripped { which, figure }) => {
-                    format!("tripped: {}", trip_words(which, figure))
-                }
-                None => "not recorded".to_owned(),
-            };
+            let costs = session.costs.as_ref();
+            let verdict = ending::tripwire(costs.and_then(|costs| costs.tripwire.as_ref()));
             let evidence = if session.costs.is_some() {
                 format!("`{}`", block_id("costs", &session.key))
             } else {

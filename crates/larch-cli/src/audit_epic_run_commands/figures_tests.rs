@@ -7,7 +7,7 @@
 //! `<epic>` for the epic's reference.
 
 #[cfg(test)]
-mod audit_epic_run_figures_tests {
+pub(super) mod audit_epic_run_figures_tests {
     use super::super::{
         FiguresArgs, figures_usage, read_tests::audit_epic_run_read_tests::World, stage,
         write_figures,
@@ -73,7 +73,7 @@ mod audit_epic_run_figures_tests {
         world
     }
 
-    fn args(world: &World) -> FiguresArgs {
+    pub fn args(world: &World) -> FiguresArgs {
         FiguresArgs {
             run: world.path(),
             session: None,
@@ -82,15 +82,15 @@ mod audit_epic_run_figures_tests {
         }
     }
 
-    fn of_sessions(world: &World, keys: &str) -> FiguresArgs {
+    pub fn of_sessions(world: &World, keys: &str) -> FiguresArgs {
         FiguresArgs {
             session: Some(keys.to_owned()),
             ..args(world)
         }
     }
 
-    fn printed(args: &FiguresArgs) -> String {
-        write_figures(args, stage)
+    pub fn printed(args: &FiguresArgs) -> String {
+        write_figures(args, |_| None, stage)
             .expect("figures")
             .lines
             .join("\n")
@@ -98,7 +98,7 @@ mod audit_epic_run_figures_tests {
     }
 
     fn refused(args: &FiguresArgs) -> String {
-        write_figures(args, stage).expect_err("a refusal")
+        write_figures(args, |_| None, stage).expect_err("a refusal")
     }
 
     /// Neither file is in the run directory.
@@ -109,7 +109,7 @@ mod audit_epic_run_figures_tests {
     }
 
     /// `figures.tsv` by table, row and column: value, sessions and evidence.
-    fn cells(world: &World) -> BTreeMap<[String; 3], [String; 3]> {
+    pub fn cells(world: &World) -> BTreeMap<[String; 3], [String; 3]> {
         let text = world.file("figures.tsv");
         let mut lines = text.lines();
         assert_eq!(
@@ -134,6 +134,17 @@ mod audit_epic_run_figures_tests {
             .remove(&key)
             .unwrap_or_else(|| panic!("{key:?}"));
         [value, sessions]
+    }
+
+    /// How many cells each row of *Sessions* has.
+    fn session_rows(world: &World) -> BTreeMap<String, usize> {
+        let mut rows = BTreeMap::new();
+        for [table, row, _] in cells(world).into_keys() {
+            if table == "Sessions" {
+                *rows.entry(row).or_default() += 1;
+            }
+        }
+        rows
     }
 
     fn on_each_forge(fixture: Fixture, test: impl Fn(&World)) {
@@ -268,11 +279,13 @@ mod audit_epic_run_figures_tests {
                 "{shown}"
             );
             assert!(!shown.contains("| all |"), "{shown}");
-            let cells = cells(world);
-            assert_eq!(cells.len(), 17);
-            for ([_, row, _], [_, sessions, _]) in &cells {
-                assert_eq!((row.as_str(), sessions.as_str()), (SECOND, SECOND));
+            for (key, [_, sessions, _]) in cells(world) {
+                assert_eq!(sessions, SECOND, "{key:?}");
             }
+            assert_eq!(
+                session_rows(world),
+                BTreeMap::from([(SECOND.to_owned(), 17)])
+            );
         });
     }
 
@@ -371,13 +384,17 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
         let pair = || ["figures.md", "figures.tsv"].map(|name| world.file(name));
         let earlier = pair();
         let mut calls = 0;
-        let refusal = write_figures(&of_sessions(&world, SECOND), |dir, text| {
-            calls += 1;
-            if calls == 2 {
-                return Err("no space left".to_owned());
-            }
-            stage(dir, text)
-        });
+        let refusal = write_figures(
+            &of_sessions(&world, SECOND),
+            |_| None,
+            |dir, text| {
+                calls += 1;
+                if calls == 2 {
+                    return Err("no space left".to_owned());
+                }
+                stage(dir, text)
+            },
+        );
         assert_eq!(refusal.expect_err("a refusal"), "no space left");
         assert_eq!(calls, 2);
         assert_eq!(pair(), earlier);
@@ -419,7 +436,10 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
                 };
                 assert_eq!(printed(&with_path), format!("{}\n", path.display()));
                 let written = world.file("figures.md");
-                assert_eq!(cells(world).len(), if session.is_none() { 51 } else { 17 });
+                assert_eq!(
+                    session_rows(world).len(),
+                    if session.is_none() { 3 } else { 1 }
+                );
                 if session.is_none() {
                     assert_eq!(written, whole);
                 }
@@ -512,6 +532,25 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
             assert_eq!(after.replace(line, ""), before);
             assert_eq!(world.file("figures.tsv"), tsv);
         }
+    }
+
+    #[test]
+    fn only_a_malformed_driver_limit_is_refused() {
+        let world = world(ForgeKind::GitHub, PROTOCOL_1);
+        let with = |name: &str, value: &str| {
+            write_figures(
+                &args(&world),
+                |asked| (asked == name).then(|| value.to_owned()),
+                stage,
+            )
+        };
+        assert_eq!(
+            with("LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT", "lots").expect_err("a refusal"),
+            "LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT must be a positive integer"
+        );
+        wrote_nothing(&world);
+        let other = with("LARCH_IMPLEMENT_EPIC_MERGE_METHOD", "fast").expect("figures");
+        assert_eq!(other.lines.join("\n") + "\n", printed(&args(&world)));
     }
 
     #[test]

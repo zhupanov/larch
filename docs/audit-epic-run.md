@@ -222,6 +222,7 @@ Every refusal prints one line on stderr, exits 1, and writes nothing:
 - a key in `sessions.tsv` is not in a session key's form;
 - a `--session` key is empty or none of the epic's sessions;
 - a directory is in the place of `figures.md` or `figures.tsv`;
+- `LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT`, read for [how a session ended](#how-each-session-ended), is not a whole number above 0;
 - the command line has an unknown option, or an option without its value.
 
 The first three also hold for the directory of `--beside`. Both files are staged before either is replaced, so a write that fails leaves the earlier pair.
@@ -244,11 +245,11 @@ Each table's last column, *Evidence*, holds the ids of `evidence.tsv` that the r
 | Column | What it holds |
 |---|---|
 | `table` | the heading the table stands under, without its `#` marks |
-| `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives |
+| `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies), and a step's later owner in one session has [a number](#work-redone-after-a-drain-or-a-broken-session) |
 | `column` | the column's name |
 | `value` | the cell's text, without backticks around it or escapes in it |
 | `sessions` | the keys of the sessions the cell rests on, comma-separated, or `-` |
-| `evidence` | the row's evidence ids, comma-separated, or `-` |
+| `evidence` | the row's evidence ids, comma-separated, or `-`; in a session's own column, that session's alone |
 
 A cell rests on the sessions of its row's evidence. In a table with a column for each session, it rests on its column's session alone. A figure that one session supports so never reads as a trend.
 
@@ -270,6 +271,49 @@ One row for each session, and with more than one an `all` row: the earliest star
 - ***Recorded***: `in a run` when a checkpoint wrote the costs comment, `recorded late` when `record-session` did, `protocol 1` for a version-58 record, and `-` with no costs comment.
 - ***Over 200k*** is `-` for a version-58 session, which recorded no such count. The `all` row sets the recorded counts against every session's requests, so with a version-58 session among them the share is a lower bound.
 - **Dollars** are shown to the cent.
+
+### *Across sessions*
+
+Six tables read the run as a sequence of sessions, protocol 1's and protocol 2's alike. With `--session` each is computed from the named sessions alone, but how a session ended never changes with what was named: *the last session* is the last of the epic's. A session's timeline here is every step line it wrote, whichever steps its agents were charged to.
+
+#### How each session ended
+
+One row for each session, with *Ended* and *Why*. The first rule that matches wins:
+
+| Ended | When |
+|---|---|
+| `broken` | one of its comments is missing or unreadable, by its `unreadable` [faults](#faults) |
+| `done` | it is the last session, and the epic is closed |
+| `tripwire` | the last tripwire line of its costs comment is a tripped one |
+| `drained` | the session agent went over its context limit |
+| `limit` | it is the last session of an open epic, a `--limit <n>` run has started `<n>` different steps by the state block's `Limit:` line, and no step is `doing`, `review` or `agreed` |
+| `blocked` | anything else: it stopped on questions, was denied, or is still running |
+
+Protocol 2 records a drain in its drains table. For protocol 1 it is the `context <tokens> over` line or, in a record with no `context` line, a last driver line of at least `LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT` tokens (200,000 by default).
+
+`limit` can be told for the last session alone, since the state block holds only the run's latest line. An earlier session that ended so is `blocked`.
+
+#### Recurring anomalies
+
+Anomalies are the same when their normalized texts are: lower case, each run of digits as one `#`, and single spaces. So the same failure logged with another step or PR number counts as the same.
+
+An anomaly seen in two or more sessions is a row with its first text, the number of sessions, and the first of them. Those of one session alone stand in a second table, *Seen in a single session (not a trend)*, with how many times each was logged.
+
+#### Work redone after a drain or a broken session
+
+A row for each owner started in the session right after a `drained` or `broken` one, for a step that has a line in the first session and neither merged nor ended there. An owner start is protocol 1's `own <n>` line, or protocol 2's note `own <n>: <reason>`. A step can get several owners in one session. In `figures.tsv` the first start's `row` is `<step> / <session>`, and each later one's `<step> / <session> (<k>)`, `<k>` from 2. A line under the table says when the first session's timeline is missing or unreadable, so nothing can be told.
+
+#### Steps seen in 3 or more sessions
+
+Each step with a line in at least 3 sessions' timelines, with its state in the epic's state table; `-` when that table lacks the step.
+
+#### Tripwire
+
+`ok`, `tripped:` with the average (or the step's or work's own cost) that passed the limit, or `not recorded`, from the last tripwire line of each session's costs comment.
+
+#### Cost by step kind
+
+The dollars of the cost rows, a column for each session and a *Total*. `run` is the loop driver, the session agents and any row with no item. Any other row has the kind that the final state table gives its step, or `unknown step`. A session with no readable cost row shows `-`. A row's evidence names the sessions that recorded dollars for its kind.
 
 ## `decisions`
 
