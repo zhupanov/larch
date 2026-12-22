@@ -493,6 +493,7 @@ pub fn write_figures(
 ) -> Verb {
     let dir = std::path::absolute(&args.run)
         .map_err(|error| format!("{}: {error}", args.run.display()))?;
+    let settings = crate::implement_epic_commands::Run::settings()?;
     let mut run = Run::load(&dir)?;
     let beside = args
         .beside
@@ -507,7 +508,7 @@ pub fn write_figures(
     if let Some(file) = files.iter().find(|file| file.is_dir()) {
         return Err(format!("{} is a directory", file.display()));
     }
-    let (text, cells) = figures::render(&run, beside.as_ref());
+    let (text, cells) = figures::render(&run, beside.as_ref(), settings.driver_context);
     // Both are staged before either is replaced, so that a failed write can't
     // leave new figures beside old cells.
     let staged = [stage(&dir, &text)?, stage(&dir, &cells)?];
@@ -593,6 +594,8 @@ fn decision_lines(file: &Path, items: &[&str], not_counted: usize, destination: 
     ])
 }
 
+#[cfg(test)]
+mod across_tests;
 #[cfg(test)]
 mod figures_tests;
 #[cfg(test)]
