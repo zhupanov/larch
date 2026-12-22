@@ -9,6 +9,8 @@
 //! * [`sessions`]: the *Sessions* table.
 //! * [`across`]: the tables that read the run as a sequence of sessions.
 //! * [`ending`]: how a session ended.
+//! * [`cost`]: the dollars by role, model and kind of token, and the dearest.
+//! * [`context`]: how large the contexts grew, and what was written again.
 //!
 //! A table is a module with one function that writes its section to the
 //! [`Page`], called from [`render`]. In every cell `-` is unknown, `0` was
@@ -16,6 +18,8 @@
 //! forge could not answer.
 
 pub mod across;
+pub mod context;
+pub mod cost;
 pub mod ending;
 pub mod helpers;
 pub mod page;
@@ -24,7 +28,7 @@ pub mod sentences;
 pub mod sessions;
 pub mod timeline;
 
-use crate::implement_epic::utc_seconds;
+use crate::implement_epic::{cost::prices::PriceTable, utc_seconds};
 use helpers::code;
 use page::Page;
 use run::Run;
@@ -39,13 +43,21 @@ pub const CELLS_FILE: &str = "figures.tsv";
 /// `beside` is the other epic's run, whose sessions and lock requests some
 /// tables set beside this one's. `driver_context` is the session agent's
 /// context limit, for a record from before protocol 1 said it was over.
+/// `prices` is the table `/implement-epic` prices a run's calls by.
 #[must_use]
-pub fn render(run: &Run, beside: Option<&Run>, driver_context: u64) -> (String, String) {
+pub fn render(
+    run: &Run,
+    beside: Option<&Run>,
+    driver_context: u64,
+    prices: &PriceTable,
+) -> (String, String) {
     let mut page = Page::new(run);
     page.text(&format!("# Figures: {}", run.facts.epic));
     page.text(&preamble(run, beside));
     sessions::write(run, &mut page);
     across::write(run, driver_context, &mut page);
+    cost::write(run, prices, &mut page);
+    context::write(run, prices, &mut page);
     page.finish()
 }
 

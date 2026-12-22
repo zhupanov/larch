@@ -19,13 +19,13 @@ use larch_core::{
     epic_forge::EpicForge,
     forge::{EpicChildRef, EpicRef},
     gitlab::{
-        GitLabAccessLevel, GitLabBridge, GitLabCiStatus, GitLabCompare, GitLabDetailedMergeStatus,
-        GitLabDiff, GitLabError, GitLabErrorKind, GitLabFailureClass, GitLabFailureReason,
-        GitLabJob, GitLabLifecycle, GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest,
-        GitLabNamespacePath, GitLabPipeline, GitLabProjectPath, GitLabReference,
-        GitLabSquashOption, GitLabState, GitLabStateEvent, GitLabStateEventInput, GitLabWorkItem,
-        GitLabWorkItemState, GitLabWorkItemUpdate, branch_pipeline, classify_failure_reason,
-        default_branch_candidates,
+        GitLabAccessLevel, GitLabBridge, GitLabCiStatus, GitLabCommit, GitLabCompare,
+        GitLabDetailedMergeStatus, GitLabDiff, GitLabError, GitLabErrorKind, GitLabFailureClass,
+        GitLabFailureReason, GitLabJob, GitLabLifecycle, GitLabLifecycleConfig, GitLabMergeMethod,
+        GitLabMergeRequest, GitLabNamespacePath, GitLabPipeline, GitLabProjectPath,
+        GitLabReference, GitLabSquashOption, GitLabState, GitLabStateEvent, GitLabStateEventInput,
+        GitLabWorkItem, GitLabWorkItemState, GitLabWorkItemUpdate, branch_pipeline,
+        classify_failure_reason, default_branch_candidates,
     },
     implement_epic::{
         approvals::{
@@ -41,10 +41,10 @@ use larch_core::{
         forge::{
             AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch,
             BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
-            DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, Kept,
-            LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait,
-            RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy,
-            StartResult, UpdateResult, cached_account,
+            CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
+            IssueClosure, Kept, LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline,
+            RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, Review, ReviewKind,
+            SourceClone, SquashPolicy, StartResult, UpdateResult, cached_account,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -606,6 +606,23 @@ pub fn default_job_reason(job: &GitLabJob, trace: Option<&str>) -> Option<String
     job.failure_reason
         .as_ref()
         .map(|reason| gitlab_default_reason(reason.as_wire(), trace).to_owned())
+}
+
+/// A commit as read; one with no id or no committer time fails.
+fn branch_commit(commit: GitLabCommit) -> Result<BranchCommit, Failure> {
+    let time = commit.committed_date.as_deref().and_then(parse_utc);
+    let (Some(time), false) = (time, commit.id.is_empty()) else {
+        return Err(Failure::new(
+            FailureKind::Other,
+            "a GitLab commit has no id or no committer time",
+        ));
+    };
+    Ok(BranchCommit {
+        sha: commit.id,
+        time,
+        parents: commit.parent_ids.unwrap_or_default(),
+        message: commit.message.unwrap_or_default(),
+    })
 }
 
 /// One file diff as a changed file (protocol 2's `post-merge`, rule 6): no
@@ -2825,24 +2842,40 @@ impl GitLabRunForge<'_> {
             .await
             .map_err(|error| failure(&error))?
             .into_iter()
-            .map(|commit| {
-                let time = commit.committed_date.as_deref().and_then(parse_utc);
-                let (Some(time), false) = (time, commit.id.is_empty()) else {
-                    return Err(Failure::new(
-                        FailureKind::Other,
-                        "a GitLab commit has no id or no committer time",
-                    ));
-                };
-                Ok(BranchCommit {
-                    sha: commit.id,
-                    time,
-                    parents: commit.parent_ids.unwrap_or_default(),
-                    message: commit.message.unwrap_or_default(),
-                })
-            })
+            .map(branch_commit)
             .collect::<Result<Vec<_>, _>>()?;
         commits.reverse();
         Ok(commits)
+    }
+
+    /// Every page of the commit's diff is read. A list that GitLab itself cut
+    /// at its own limit on a very large diff is not detected: `whole` is true.
+    async fn read_commit(&self, project_path: &str, sha: &str) -> Result<CommitRead, Failure> {
+        let project = project(project_path)?;
+        let commit = self
+            .client
+            .commit(&project, sha, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))
+            .and_then(branch_commit)?;
+        // By its id: a branch may move between the two reads.
+        let diffs = self
+            .client
+            .commit_diff(&project, &commit.sha, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let mut files = Vec::new();
+        for diff in diffs {
+            if diff.old_path != diff.new_path {
+                files.push(diff.old_path);
+            }
+            files.push(diff.new_path);
+        }
+        Ok(CommitRead {
+            commit,
+            files,
+            whole: true,
+        })
     }
 }
 

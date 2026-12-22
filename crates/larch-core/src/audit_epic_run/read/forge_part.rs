@@ -46,7 +46,7 @@ const SHORT_SHA: usize = 7;
 
 /// The forge as the part asks it: each read counted, and asked again after a
 /// failure that may pass.
-struct Asker<'a, P> {
+pub(super) struct Asker<'a, P> {
     forge: &'a dyn RunForge,
     pause: P,
     /// The pauses left until the forge answers a read again, in seconds.
@@ -54,14 +54,23 @@ struct Asker<'a, P> {
     asked: usize,
 }
 
-impl<P: AsyncFn(u64)> Asker<'_, P> {
+impl<'a, P: AsyncFn(u64)> Asker<'a, P> {
+    pub(super) const fn new(forge: &'a dyn RunForge, pause: P) -> Self {
+        Self {
+            forge,
+            pause,
+            left: PAUSE_SECONDS,
+            asked: 0,
+        }
+    }
+
     /// The answer of `read`, or `None` when the forge can't give it.
     ///
     /// A failed read is asked again as `/implement-epic`'s are, except one no
     /// second try can change: not found, or refused as it stands. Those are
     /// answers too, and each answer gives the pauses back. However often a
     /// read is tried, it counts once.
-    async fn ask<'f, T>(&mut self, read: impl Fn() -> RunFuture<'f, T>) -> Option<T> {
+    pub(super) async fn ask<'f, T>(&mut self, read: impl Fn() -> RunFuture<'f, T>) -> Option<T> {
         self.asked += 1;
         for tries in 1..=CI_READ_TRIES {
             let answer = match read().await {
@@ -278,12 +287,7 @@ impl ForgePart {
         pages: usize,
         pause: impl AsyncFn(u64),
     ) -> Self {
-        let mut asker = Asker {
-            forge,
-            pause,
-            left: PAUSE_SECONDS,
-            asked: 0,
-        };
+        let mut asker = Asker::new(forge, pause);
         let mut part = Self {
             host: host.to_owned(),
             ..Self::default()

@@ -80,12 +80,21 @@ impl Pace {
 thread_local! {
     static TEST_FORGE: std::cell::RefCell<Option<std::sync::Arc<dyn RunForge>>> =
         const { std::cell::RefCell::new(None) };
+    static TEST_GITHUB: std::cell::RefCell<Option<std::sync::Arc<dyn RunForge>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Run every forge call of this thread against `forge` with a fake clock.
 #[cfg(test)]
 pub fn set_test_forge(forge: Option<std::sync::Arc<dyn RunForge>>) {
     TEST_FORGE.with(|slot| *slot.borrow_mut() = forge);
+}
+
+/// What [`with_github_forge`] reads on this thread. While a test forge is set
+/// and this is not, GitHub can't be read.
+#[cfg(test)]
+pub fn set_test_github(forge: Option<std::sync::Arc<dyn RunForge>>) {
+    TEST_GITHUB.with(|slot| *slot.borrow_mut() = forge);
 }
 
 /// Whether a reference names a GitLab epic or change.
@@ -123,10 +132,7 @@ pub fn with_forge<T>(
 ) -> Result<T, String> {
     #[cfg(test)]
     if let Some(forge) = TEST_FORGE.with(|slot| slot.borrow().clone()) {
-        let runtime =
-            larch_adapters::runtime::LarchRuntime::new().map_err(|error| error.to_string())?;
-        let pace = Pace::fake(1_000_000);
-        return runtime.block_on(async { operation(forge.as_ref(), &pace).await });
+        return on_test_forge(forge.as_ref(), operation);
     }
     if is_gitlab(epic) {
         let origin = current_gitlab_origin()
@@ -140,15 +146,49 @@ pub fn with_forge<T>(
         })
         .map_err(crate::github_service::ServiceFailure::into_detail)
     } else {
-        with_github_service_policy(
-            larch_core::GitHubTransportPolicy::epic(),
-            async |service, cancellation| {
-                let forge = GitHubRunForge::new(service, cancellation);
-                operation(&forge, &Pace::real()).await
-            },
-        )
-        .map_err(crate::github_service::ServiceFailure::into_detail)
+        on_github(operation)
     }
+}
+
+#[cfg(test)]
+fn on_test_forge<T>(
+    forge: &dyn RunForge,
+    operation: impl AsyncFnOnce(&dyn RunForge, &Pace) -> Result<T, String>,
+) -> Result<T, String> {
+    let runtime =
+        larch_adapters::runtime::LarchRuntime::new().map_err(|error| error.to_string())?;
+    let pace = Pace::fake(1_000_000);
+    runtime.block_on(async { operation(forge, &pace).await })
+}
+
+fn on_github<T>(
+    operation: impl AsyncFnOnce(&dyn RunForge, &Pace) -> Result<T, String>,
+) -> Result<T, String> {
+    with_github_service_policy(
+        larch_core::GitHubTransportPolicy::epic(),
+        async |service, cancellation| {
+            let forge = GitHubRunForge::new(service, cancellation);
+            operation(&forge, &Pace::real()).await
+        },
+    )
+    .map_err(crate::github_service::ServiceFailure::into_detail)
+}
+
+/// Run one operation against GitHub, whatever forge the checkout or the epic
+/// is on.
+///
+/// # Errors
+/// Returns the setup failure or the operation's own error.
+pub fn with_github_forge<T>(
+    operation: impl AsyncFnOnce(&dyn RunForge, &Pace) -> Result<T, String>,
+) -> Result<T, String> {
+    #[cfg(test)]
+    if let Some(forge) = TEST_GITHUB.with(|slot| slot.borrow().clone()) {
+        return on_test_forge(forge.as_ref(), operation);
+    } else if TEST_FORGE.with(|slot| slot.borrow().is_some()) {
+        return Err("no GitHub in this test".to_owned());
+    }
+    on_github(operation)
 }
 
 /// A reference that picks this checkout's forge for [`with_forge`] when a

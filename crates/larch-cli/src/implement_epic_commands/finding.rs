@@ -284,9 +284,10 @@ fn hold(run: &Run, name: &str, args: &FoundArgs) -> Result<(), String> {
 }
 
 /// Make the issue a child of the epic, clearing an earlier child-limit
-/// mark. A child-limit refusal of an issue that is no child yet marks
-/// `adopt` and the epic once; any other failure leaves `adopt` at `-` for
-/// child sync to try again, and asks nothing.
+/// mark. A child-limit or another-parent refusal of an issue that is already
+/// a child counts as adoption (#9473). A child-limit refusal of one that is
+/// no child yet marks `adopt` and the epic once; any other failure leaves
+/// `adopt` at `-` for child sync to try again, and asks nothing.
 ///
 /// # Errors
 /// Fails when the found rows cannot be read or saved.
@@ -299,16 +300,17 @@ pub(super) async fn adopt(
     let epic = run.epic();
     let why = match forge.add_child(&epic, issue).await {
         Ok(()) => return adopted(run, issue).map(|()| None),
-        Err(why) if why.kind == FailureKind::ChildLimit => {
-            match a_child(forge, &epic, issue).await {
-                Ok(true) => return adopted(run, issue).map(|()| None),
-                Ok(false) => match unadopt(forge, run, &epic, issue, NotChild::ChildLimit).await? {
+        Err(why) if NotChild::of(why.kind).is_some() => match a_child(forge, &epic, issue).await {
+            Ok(true) => return adopted(run, issue).map(|()| None),
+            Ok(false) if why.kind == FailureKind::ChildLimit => {
+                match unadopt(forge, run, &epic, issue, NotChild::ChildLimit).await? {
                     None => return Ok(Some(format!("adopt\t{issue}\t{ADOPT_CHILD_LIMIT}"))),
                     Some(error) => error,
-                },
-                Err(error) => error,
+                }
             }
-        }
+            Ok(false) => why.to_string(),
+            Err(error) => error,
+        },
         Err(why) => why.to_string(),
     };
     Ok(Some(format!(

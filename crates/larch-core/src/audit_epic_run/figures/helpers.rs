@@ -45,15 +45,13 @@ pub fn each(dollars: f64, n: u64) -> String {
     }
 }
 
-/// The mean of `n` counts that add up to `sum`, as a whole number; `-` when
-/// `n` is 0.
+/// The mean of `counts`, however large their sum; `None` with none.
 #[must_use]
-pub fn mean(sum: u64, n: u64) -> String {
-    if n == 0 {
-        UNKNOWN.to_owned()
-    } else {
-        format!("{:.0}", float(sum) / float(n))
-    }
+pub fn mean(counts: &[u64]) -> Option<f64> {
+    let n = u128::try_from(counts.len()).ok()?;
+    let sum: u128 = counts.iter().copied().map(u128::from).sum();
+    let part = |count: u128| u64::try_from(count).ok().map(float);
+    Some(part(sum.checked_div(n)?)? + part(sum % n)? / part(n)?)
 }
 
 /// Seconds as `H:MM:SS`, the hours unpadded.
@@ -68,11 +66,13 @@ pub fn hms(seconds: i64) -> String {
     )
 }
 
+/// A count as a number to divide or multiply by.
+#[must_use]
 #[expect(
     clippy::cast_precision_loss,
     reason = "a run's counts and dollars are far below 2^53"
 )]
-const fn float(count: u64) -> f64 {
+pub const fn float(count: u64) -> f64 {
     count as f64
 }
 
@@ -96,14 +96,19 @@ pub fn sum_count<'a>(rows: impl IntoIterator<Item = &'a Row>, column: &str) -> O
         .reduce(u64::saturating_add)
 }
 
-/// The sum of a column of dollars over the rows that recorded it, added in
+/// The sum of a column of dollars over the rows that recorded it, in
 /// ten-thousandths, so that no sum drifts.
 #[must_use]
-pub fn sum_dollars<'a>(rows: impl IntoIterator<Item = &'a Row>, column: &str) -> Option<f64> {
+pub fn sum_dollars4<'a>(rows: impl IntoIterator<Item = &'a Row>, column: &str) -> Option<u64> {
     rows.into_iter()
         .filter_map(|row| parse_dollars4(cell(row, column)))
         .reduce(u64::saturating_add)
-        .map(|sum| float(sum) / 10_000.0)
+}
+
+/// [`sum_dollars4`], in dollars.
+#[must_use]
+pub fn sum_dollars<'a>(rows: impl IntoIterator<Item = &'a Row>, column: &str) -> Option<f64> {
+    sum_dollars4(rows, column).map(|sum| float(sum) / 10_000.0)
 }
 
 /// A figure's text, `-` when it is unknown.
@@ -150,7 +155,7 @@ pub fn path(recorded: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{code, each, escaped, hms, mean, money, over, path, pct, secs, sum_dollars};
+    use super::{code, each, escaped, float, hms, mean, money, over, path, pct, secs, sum_dollars};
     use crate::audit_epic_run::figures::run::Row;
 
     #[test]
@@ -163,8 +168,15 @@ mod tests {
         assert_eq!(over(0, 0), "-");
         assert_eq!(each(7.0, 4), "1.75");
         assert_eq!(each(7.0, 0), "-");
-        assert_eq!(mean(200_001, 3), "66667");
-        assert_eq!(mean(0, 0), "-");
+        assert_eq!(
+            mean(&[100_000, 1, 2]).map(money).as_deref(),
+            Some("33334.33")
+        );
+        assert_eq!(
+            mean(&[u64::MAX; 3]).map(money),
+            Some(money(float(u64::MAX)))
+        );
+        assert_eq!(mean(&[]), None);
         assert_eq!(hms(3725), "1:02:05");
         assert_eq!(hms(360_000), "100:00:00");
         assert_eq!(secs("1970-01-01T01:02:05Z"), Some(3725));

@@ -11,7 +11,9 @@
 //! * [`anomalies`]: the issue an anomaly was filed as.
 //! * [`evidence`]: the ids a figure or a proposal cites.
 //! * [`forge_part`]: what became of what the run filed and merged.
+//! * [`mentions`]: the issues and epics a GitHub text names and closes.
 //! * [`rounds`]: the round files of one step.
+//! * [`skill_part`]: what changed in the skill since each session.
 //! * [`transcripts`]: the drivers' transcripts on this machine, and [`shell`]
 //!   the larch verbs they ran.
 //!
@@ -23,8 +25,10 @@ pub mod body;
 pub mod costs;
 pub mod evidence;
 pub mod forge_part;
+pub mod mentions;
 pub mod rounds;
 pub mod shell;
+pub mod skill_part;
 pub mod transcripts;
 
 use crate::implement_epic::{
@@ -40,6 +44,7 @@ use body::{Body, State};
 use costs::{AGENT_COLUMNS, CostsRead, SessionCosts, cell, read_costs};
 use evidence::{Evidence, anomaly_id, block_id, render_evidence};
 use forge_part::ForgePart;
+use skill_part::SkillPart;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -307,7 +312,7 @@ pub struct Records {
 #[must_use]
 pub fn table_headers() -> BTreeMap<String, String> {
     Records::default()
-        .files(&ForgePart::default())
+        .files(&ForgePart::default(), &SkillPart::default())
         .into_iter()
         .filter(|(name, _)| {
             Path::new(name)
@@ -485,7 +490,7 @@ impl Records {
     /// An unreadable state block leaves its four tables out: an empty one
     /// would say the run had no steps.
     #[must_use]
-    pub fn files(&self, part: &ForgePart) -> Vec<(String, String)> {
+    pub fn files(&self, part: &ForgePart, skill: &SkillPart) -> Vec<(String, String)> {
         let mut files: Vec<(String, String)> = Vec::new();
         for (name, text) in &self.body.texts {
             files.push((format!("{name}.md"), text.clone()));
@@ -557,6 +562,7 @@ impl Records {
             .into_iter()
             .chain(self.transcript_tables())
             .chain(part.tables())
+            .chain(skill.tables())
         {
             file(name, text);
         }

@@ -26,6 +26,7 @@
 //! * [`panel_answer`]: a reviewer's answer, its grammars and the file it is
 //!   written as (#9180).
 //! * [`rows`]: Markdown table rows merged in a conflict (#9194).
+//! * [`skill_paths`]: the skill's own paths in larch's repository.
 //! * [`skill_step`]: skill-step hand-backs (section 3, Skill steps).
 //! * [`reports`]: a skill step's reports and the timeline's `### skill steps` tables (#9205).
 //! * [`watch`]: foreground waits and deadlines (section 3, Waiting without turns).
@@ -107,6 +108,7 @@ pub mod same;
 pub mod scheduler;
 pub mod settings;
 pub mod settle;
+pub mod skill_paths;
 pub mod skill_step;
 pub mod split;
 pub mod staging;
