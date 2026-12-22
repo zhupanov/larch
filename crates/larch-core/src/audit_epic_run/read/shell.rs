@@ -550,6 +550,20 @@ mod tests {
                 "command",
                 "git",
             ),
+            ("S=/Users/me\nA=1 /usr/bin/git x", "command", "git"),
+            ("echo \"$(date)\"", "command", "echo"),
+            ("bash -c 'larch implement-epic log'", "command", "bash"),
+            ("'a secret' x", "command", "-"),
+            ("S=/Users/me", "command", "-"),
+            ("", "command", "-"),
+        ] {
+            assert_eq!(ran(command), (kind, name.to_owned()), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_name_comes_through_substitutions_and_variables() {
+        for (command, kind, name) in [
             // What follows a substitution is its command's, not a command.
             (
                 "printf '%s\\n' $(date) 'larch.sh' private words",
@@ -607,12 +621,6 @@ mod tests {
                 "larch",
                 "implement-epic log",
             ),
-            ("S=/Users/me\nA=1 /usr/bin/git x", "command", "git"),
-            ("echo \"$(date)\"", "command", "echo"),
-            ("bash -c 'larch implement-epic log'", "command", "bash"),
-            ("'a secret' x", "command", "-"),
-            ("S=/Users/me", "command", "-"),
-            ("", "command", "-"),
         ] {
             assert_eq!(ran(command), (kind, name.to_owned()), "{command}");
         }
