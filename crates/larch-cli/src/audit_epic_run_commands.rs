@@ -400,7 +400,7 @@ pub fn read(args: &ReadArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
         .await;
         Ok((view, records, part, now))
     })?;
-    records.read_drivers(epic, limit, |session| transcripts::find(session, epic));
+    records.read_transcripts(epic, limit, |session| transcripts::find(session, epic));
     // larch ships from GitHub, whatever the audited epic's forge is. Without a
     // login there the part is unknown, and the other tables stand.
     let skill = with_github_forge(async |forge, pace| {

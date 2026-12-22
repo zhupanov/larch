@@ -2,7 +2,7 @@
 //! laid out on disk as Claude Code lays them.
 
 #[cfg(test)]
-mod driver_transcript_tests {
+pub(super) mod driver_transcript_tests {
     use super::super::{
         LOOP_ROW, NEW, NEXT, OLD, ReadArgs, World, body, costs, old_costs, on_each_forge,
         post_protocol_two, read, state_text,
@@ -21,7 +21,7 @@ mod driver_transcript_tests {
     };
 
     /// A word of the operator's that no file of the audit may hold.
-    const PRIVATE: &str = "marmalade";
+    pub const PRIVATE: &str = "marmalade";
     const TABLES: [&str; 6] = [
         "contexts.tsv",
         "compactions.tsv",
@@ -33,7 +33,7 @@ mod driver_transcript_tests {
     const BINDINGS: &str = ".local/state/larch/implement-epic/bindings";
 
     /// A transcript line of `kind` at `time` of the session's day.
-    fn line(time: &str, kind: &str, rest: Value) -> Value {
+    pub fn line(time: &str, kind: &str, rest: Value) -> Value {
         let mut entry = rest;
         entry["type"] = json!(kind);
         entry["timestamp"] = json!(format!("2026-01-02T{time}.000Z"));
@@ -41,7 +41,7 @@ mod driver_transcript_tests {
     }
 
     /// A prompt, from `origin` when it isn't null.
-    fn said(time: &str, origin: &Value, text: &str) -> Value {
+    pub fn said(time: &str, origin: &Value, text: &str) -> Value {
         let message = json!({"role": "user", "content": text});
         line(time, "user", json!({"origin": origin, "message": message}))
     }
@@ -65,7 +65,7 @@ mod driver_transcript_tests {
     }
 
     /// A line of request `id`, whose context is `context` tokens.
-    fn sent(time: &str, id: &str, context: u64, block: &Value) -> Value {
+    pub fn sent(time: &str, id: &str, context: u64, block: &Value) -> Value {
         let usage = json!({
             "input_tokens": 1,
             "output_tokens": 7,
@@ -78,19 +78,19 @@ mod driver_transcript_tests {
         line(time, "assistant", json!({"message": message}))
     }
 
-    fn text(text: &str) -> Value {
+    pub fn text(text: &str) -> Value {
         json!({"type": "text", "text": text})
     }
 
-    fn call(id: &str, name: &str, input: &Value) -> Value {
+    pub fn call(id: &str, name: &str, input: &Value) -> Value {
         json!({"type": "tool_use", "id": id, "name": name, "input": input})
     }
 
-    fn bash(id: &str, command: &str) -> Value {
+    pub fn bash(id: &str, command: &str) -> Value {
         call(id, "Bash", &json!({"command": command}))
     }
 
-    fn result(time: &str, id: &str, text: &str) -> Value {
+    pub fn result(time: &str, id: &str, text: &str) -> Value {
         let block = json!({"type": "tool_result", "tool_use_id": id, "content": text});
         line(
             time,
@@ -99,7 +99,7 @@ mod driver_transcript_tests {
         )
     }
 
-    fn compaction(time: &str) -> Value {
+    pub fn compaction(time: &str) -> Value {
         let said = json!({"trigger": "auto", "preTokens": 206_195, "postTokens": 9_000});
         line(
             time,
@@ -116,7 +116,7 @@ mod driver_transcript_tests {
         }
 
         /// [`Self::bound`] with its costs comment changed.
-        fn bound_with(change: impl Fn(String) -> String) -> Self {
+        pub fn bound_with(change: impl Fn(String) -> String) -> Self {
             let world = Self::new(ForgeKind::GitHub, &body(&state_text()));
             world.post(
                 "11",
@@ -131,7 +131,7 @@ mod driver_transcript_tests {
             self.path().join("home")
         }
 
-        fn loop_transcript(&self) -> PathBuf {
+        pub fn loop_transcript(&self) -> PathBuf {
             self.home().join(".claude/projects/-app/feed.jsonl")
         }
 
@@ -141,7 +141,7 @@ mod driver_transcript_tests {
         }
 
         /// The binding `loop-start` writes for the session `NEW`.
-        fn binding(&self) -> Binding {
+        pub fn binding(&self) -> Binding {
             Binding {
                 epic: self.epic().to_owned(),
                 loop_dir: "/tmp/loops/app-1-9f3a".to_owned(),
@@ -155,7 +155,7 @@ mod driver_transcript_tests {
             }
         }
 
-        fn bind(&self, file: &str, binding: &Binding) {
+        pub fn bind(&self, file: &str, binding: &Binding) {
             put(
                 &self.home().join(BINDINGS).join(file),
                 &render_binding(binding),
@@ -168,7 +168,7 @@ mod driver_transcript_tests {
         }
 
         /// The cells of `name`'s rows that start with `lead`, past the session.
-        fn cells(&self, name: &str, lead: &str) -> Vec<String> {
+        pub fn cells(&self, name: &str, lead: &str) -> Vec<String> {
             self.rows(name)
                 .iter()
                 .filter_map(|row| row.split_once('\t'))
@@ -178,7 +178,7 @@ mod driver_transcript_tests {
         }
 
         /// The transcript faults, without their session.
-        fn refusals(&self) -> Vec<String> {
+        pub fn refusals(&self) -> Vec<String> {
             self.rows("faults.tsv")
                 .iter()
                 .filter_map(|row| row.split_once("\ttranscript\tyes\t"))
@@ -193,7 +193,7 @@ mod driver_transcript_tests {
     }
 
     /// Write a transcript, its last line cut off as a running session leaves it.
-    fn keep(path: &Path, lines: &[Value]) {
+    pub fn keep(path: &Path, lines: &[Value]) {
         let mut text = lines
             .iter()
             .map(Value::to_string)
@@ -204,7 +204,7 @@ mod driver_transcript_tests {
     }
 
     /// The two requests the loop driver's row priced, after its launch prompt.
-    fn plain_loop() -> Vec<Value> {
+    pub fn plain_loop() -> Vec<Value> {
         vec![
             operator("03:04:00", "launch"),
             sent("03:04:05", "req_l1", 100, &text("one")),
@@ -213,7 +213,7 @@ mod driver_transcript_tests {
     }
 
     /// Every file `read` wrote, the machine's own home left out.
-    fn written(directory: &Path) -> Vec<(PathBuf, String)> {
+    pub fn written(directory: &Path) -> Vec<(PathBuf, String)> {
         let mut files = Vec::new();
         for entry in fs::read_dir(directory).expect("directory").flatten() {
             let path = entry.path();
