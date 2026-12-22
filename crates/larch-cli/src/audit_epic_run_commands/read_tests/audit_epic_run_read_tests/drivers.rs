@@ -664,6 +664,34 @@ mod driver_transcript_tests {
     }
 
     #[test]
+    fn equal_text_twice_in_a_response_counts_twice() {
+        let said = |time: &str, uuid: &str, block: &Value| {
+            let mut line = sent(time, "req_l2", 200, block);
+            line["uuid"] = json!(uuid);
+            line
+        };
+        let mut empty = said("04:00:59", "u3", &text(""));
+        empty["message"]["content"] = json!([]);
+        let world = World::bound();
+        keep(
+            &world.loop_transcript(),
+            &[
+                operator("03:04:00", "launch"),
+                sent("03:04:05", "req_l1", 100, &text("one")),
+                said("04:00:50", "u1", &text("two")),
+                said("04:00:55", "u2", &text("two")),
+                empty,
+            ],
+        );
+        world.read();
+        assert_eq!(
+            world.cells("contexts.tsv", "loop 2"),
+            ["loop 2 2026-01-02T04:00:50Z 2026-01-02T04:00:59Z end 0 0 0 6 0 0 0"]
+        );
+        assert_eq!(world.rows("loop-requests.tsv").len(), 2);
+    }
+
+    #[test]
     fn a_human_message_with_no_text_is_an_operator_message() {
         let image = json!({"type": "image", "source": {"type": "base64", "data": "AAAA"}});
         let human = json!({"kind": "human"});

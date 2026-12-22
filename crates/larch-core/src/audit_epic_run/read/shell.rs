@@ -59,8 +59,8 @@ impl Shell<'_> {
     }
 
     /// The text of the quoted string that `first`, just read, opens; `None`
-    /// when it opens none.
-    fn quoted(&mut self, first: char) -> Option<String> {
+    /// when it opens none. A `$(…)` in it is run when `runs`.
+    fn quoted(&mut self, first: char, runs: bool) -> Option<String> {
         match first {
             '\'' => Some(
                 self.rest
@@ -68,15 +68,15 @@ impl Shell<'_> {
                     .take_while(|next| *next != '\'')
                     .collect(),
             ),
-            '"' => Some(self.double_quoted()),
+            '"' => Some(self.double_quoted(runs)),
             '$' if self.next_is('\'') => Some(self.ansi_quoted()),
             _ => None,
         }
     }
 
-    /// The rest of a `"…"`. The commands of a `$(…)` in it are read as parts,
-    /// and its text stays as written.
-    fn double_quoted(&mut self) -> String {
+    /// The rest of a `"…"`. When `runs`, the commands of a `$(…)` in it are
+    /// read as parts, and its text stays as written.
+    fn double_quoted(&mut self, runs: bool) -> String {
         let mut text = String::new();
         while let Some(character) = self.rest.next() {
             match character {
@@ -86,17 +86,19 @@ impl Shell<'_> {
                     Some(next @ ('"' | '\\' | '$' | '`')) => text.push(next),
                     Some(next) => text.extend(['\\', next]),
                 },
-                '$' if self.next_is('(') => {
-                    let inside = self.rest.as_str();
-                    self.read(true);
-                    let read = inside.len() - self.rest.as_str().len();
-                    text.push_str("$(");
-                    text.push_str(&inside[..read]);
-                }
+                '$' if runs && self.next_is('(') => text.push_str(&self.substitution()),
                 _ => text.push(character),
             }
         }
         text
+    }
+
+    /// A `$(…)` as written, whose `$(` was read. Its commands are read as parts.
+    fn substitution(&mut self) -> String {
+        let inside = self.rest.as_str();
+        self.read(true);
+        let read = inside.len() - self.rest.as_str().len();
+        format!("$({}", &inside[..read])
     }
 
     /// The rest of a `$'…'`. An escape that gives a character by its number
@@ -119,7 +121,8 @@ impl Shell<'_> {
         text
     }
 
-    /// A here-document's delimiter, whose `<<` was read.
+    /// A here-document's delimiter, whose `<<` was read. The shell runs
+    /// nothing in it.
     fn delimiter(&mut self) -> (String, bool) {
         let stripped = self.next_is('-');
         while self.next_if(|next| matches!(next, ' ' | '\t')).is_some() {}
@@ -127,8 +130,12 @@ impl Shell<'_> {
         while let Some(next) =
             self.next_if(|next| !next.is_whitespace() && !";&|()<>".contains(next))
         {
-            if let Some(quoted) = self.quoted(next) {
+            if let Some(quoted) = self.quoted(next, false) {
                 text.push_str(&quoted);
+            } else if next == '$' && self.next_is('(') {
+                let ran = self.parts.len();
+                text.push_str(&self.substitution());
+                self.parts.truncate(ran);
             } else if next == '\\' {
                 text.extend(self.rest.next());
             } else {
@@ -144,7 +151,7 @@ impl Shell<'_> {
         let mut part = Part::default();
         let mut open = 0_usize;
         while let Some(character) = self.rest.next() {
-            if let Some(quoted) = self.quoted(character) {
+            if let Some(quoted) = self.quoted(character, true) {
                 part.push(&quoted);
                 continue;
             }
@@ -309,6 +316,15 @@ mod tests {
             (
                 "OUT=\"$(\"$L\" implement-epic loop-start --epic 1)\"; echo \"$OUT\"",
                 vec!["loop-start"],
+            ),
+            // A here-document's delimiter is never run, quoted or not.
+            (
+                "cat <<\"$(larch implement-epic loop-answer)\"\nlarch implement-epic loop-grant\n$(larch implement-epic loop-answer)\nlarch implement-epic loop-end",
+                vec!["loop-end"],
+            ),
+            (
+                "cat <<$(larch implement-epic loop-answer)\nlarch implement-epic loop-grant\n$(larch implement-epic loop-answer)\nlarch implement-epic loop-end",
+                vec!["loop-end"],
             ),
             // The rest of the quoted string is text again.
             (

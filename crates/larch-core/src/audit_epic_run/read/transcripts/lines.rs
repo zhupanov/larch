@@ -333,15 +333,34 @@ impl Line {
 }
 
 impl Transcript {
-    /// Whether every block of `entry` was already read on a line of `request`.
+    /// Whether `entry`, a line of `request`, is one already read, written
+    /// again: each of its blocks was read on a line of the request, and more
+    /// than their text tells it. A response may say the same text twice, but
+    /// it never gives a block's own id or signature twice, nor starts over
+    /// after a message to it.
     fn repeats(&self, request: usize, entry: &Value) -> bool {
-        let read = &self.lines[self.requests[request].first..];
-        blocks(entry).all(|block| {
+        let sent = &self.requests[request];
+        let read = &self.lines[sent.first..];
+        let known = |block: &Value| {
             read.iter()
                 .filter(|line| line.request == Some(request))
                 .flat_map(|line| blocks(&line.entry))
                 .any(|known| known == block)
-        })
+        };
+        let marked = |block: &Value| {
+            ["/id", "/signature"]
+                .iter()
+                .any(|mark| !text_of(block, mark).is_empty())
+        };
+        let prompted = || {
+            self.lines[sent.last..].iter().any(|line| {
+                line.message(Driver::Loop)
+                    .is_some_and(|(sender, _)| sender != Sender::Harness)
+            })
+        };
+        blocks(entry).next().is_some()
+            && blocks(entry).all(known)
+            && (blocks(entry).any(marked) || prompted())
     }
 
     /// Read a transcript; `None` when no line of it is a JSON object.
