@@ -2231,6 +2231,27 @@ fn the_registry_row_records_the_named_clone_path_or_the_launch_directory() {
     }
 }
 
+/// The identity a PID's earlier process would have left behind.
+fn with_another_birth(mut identity: RecordedProcessIdentity) -> RecordedProcessIdentity {
+    identity.birth_identity = Some(match identity.birth_identity.expect("birth identity") {
+        ProcessBirthIdentity::Darwin {
+            seconds,
+            microseconds,
+        } => ProcessBirthIdentity::Darwin {
+            seconds,
+            microseconds: (microseconds + 1) % 1_000_000,
+        },
+        ProcessBirthIdentity::Linux {
+            boot_id,
+            start_ticks,
+        } => ProcessBirthIdentity::Linux {
+            boot_id,
+            start_ticks: start_ticks.saturating_add(1),
+        },
+    });
+    identity
+}
+
 #[test]
 fn reap_retains_an_expired_row_when_its_child_birth_identity_is_stale() {
     let mut sandbox = Sandbox::new();
@@ -2250,25 +2271,8 @@ fn reap_retains_an_expired_row_when_its_child_birth_identity_is_stale() {
             sleep(POLL);
         }
     };
-    let mut stale_child = capture(recycled_pid);
-    stale_child.birth_identity = Some(match stale_child.birth_identity.expect("birth identity") {
-        ProcessBirthIdentity::Darwin {
-            seconds,
-            microseconds,
-        } => ProcessBirthIdentity::Darwin {
-            seconds,
-            microseconds: (microseconds + 1) % 1_000_000,
-        },
-        ProcessBirthIdentity::Linux {
-            boot_id,
-            start_ticks,
-        } => ProcessBirthIdentity::Linux {
-            boot_id,
-            start_ticks: start_ticks.saturating_add(1),
-        },
-    });
-    let mut stale_daemon = capture(daemon_pid);
-    stale_daemon.start_time = format!("stale {}", stale_daemon.start_time);
+    let stale_child = with_another_birth(capture(recycled_pid));
+    let stale_daemon = with_another_birth(capture(daemon_pid));
 
     let entry = RegistryEntry {
         step: "reap-recycled".to_owned(),

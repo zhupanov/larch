@@ -11,6 +11,13 @@ mod design_finalize_commands_tests {
         process::ExitCode,
     };
 
+    use larch_core::write_entry_at;
+    use larch_test_support::{
+        FAKE_CHILD_PID, FAKE_DAEMON_PID,
+        FakeProcess::{self, Live, Recycled, Unanswered},
+        FakeProcessHost, fake_registry_entry,
+    };
+
     use super::super::*;
     use crate::design_step0_commands::ChildOutcome;
 
@@ -807,6 +814,29 @@ mod design_finalize_commands_tests {
             ),
             ExitCode::SUCCESS
         );
+    }
+
+    #[test]
+    fn step6_drops_the_row_only_of_a_job_proven_gone() {
+        let in_flight = |processes: &[(i32, FakeProcess)]| {
+            let (_sandbox, design, _plugin) = fixture();
+            let entry = fake_registry_entry(&design, "run-1", STEP5C_STEP);
+            let row = write_entry_at(&entry, Some(&design.join("registry"))).unwrap();
+            let host = FakeProcessHost::new(processes);
+            (entry_in_flight(&host, &row, &entry), row.exists())
+        };
+        let (daemon, child) = (FAKE_DAEMON_PID, FAKE_CHILD_PID);
+        for processes in [
+            vec![(daemon, Unanswered), (child, Unanswered)],
+            vec![(daemon, Unanswered)],
+            vec![(child, Unanswered)],
+            vec![(daemon, Live), (child, Live)],
+        ] {
+            assert_eq!(in_flight(&processes), (true, true), "{processes:?}");
+        }
+        for processes in [vec![], vec![(daemon, Recycled), (child, Recycled)]] {
+            assert_eq!(in_flight(&processes), (false, false), "{processes:?}");
+        }
     }
 
     #[test]

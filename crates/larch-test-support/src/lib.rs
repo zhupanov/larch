@@ -10,6 +10,7 @@ mod http;
 mod issue;
 mod issue_forge;
 mod process;
+mod process_identity;
 mod run_forge;
 mod run_log;
 mod snapshot_util;
@@ -41,6 +42,9 @@ pub use issue_forge::{
     serve_gitlab,
 };
 pub use process::{FakeProcessRunner, NeverCancelled, ProcessOutputBuilder};
+pub use process_identity::{
+    FAKE_CHILD_PID, FAKE_DAEMON_PID, FakeProcess, FakeProcessHost, fake_registry_entry,
+};
 pub use run_forge::{
     BodyEdit, CallHook, FakeApprovalBranch, FakeApprovalChange, FakeChange, FakeIssue,
     FakeLiftClock, FakeLiftEnv, FakeLiftProject, FakePipeline, FakeRunForge, FakeStart, FakeState,
