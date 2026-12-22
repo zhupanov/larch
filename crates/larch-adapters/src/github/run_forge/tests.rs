@@ -1023,14 +1023,15 @@ mod github_run_forge_tests {
             json!({"editedAt": CREATED, "editor": null}),
             edit(CREATED, 10137, "ghost"),
         ] {
-            let editors = content_editors(
-                None,
-                CREATED,
-                &[edit("2026-01-02T00:00:00Z", 1, "ann"), deleted_author],
-            )
-            .expect("the original body is no edit");
-            assert_eq!(editors.len(), 1);
-            assert_eq!(editors[0].login, "ann");
+            assert!(
+                content_editors(
+                    None,
+                    CREATED,
+                    &[edit("2026-01-02T00:00:00Z", 1, "ann"), deleted_author]
+                )
+                .is_err(),
+                "two unnamed accounts are no match"
+            );
         }
     }
 
@@ -1366,15 +1367,9 @@ mod github_run_forge_tests {
             ["ann", "bob"]
         );
         assert_eq!(forge.issue_editors("o/r#7").await.expect("unedited"), []);
-        assert_eq!(
-            forge
-                .issue_editors("o/r#7")
-                .await
-                .expect("a deleted author's original body is no edit")
-                .iter()
-                .map(|editor| editor.login.as_str())
-                .collect::<Vec<_>>(),
-            ["ann"]
+        assert!(
+            forge.issue_editors("o/r#7").await.is_err(),
+            "an unnamed author and an unnamed editor are no match"
         );
         assert!(forge.issue_editors("o/r#7").await.is_err());
         let source =
@@ -1481,7 +1476,7 @@ mod github_run_forge_tests {
     }
 
     #[tokio::test]
-    async fn a_section_whose_edit_history_is_incomplete_does_not_count() {
+    async fn a_section_whose_edit_history_is_unreadable_does_not_count() {
         use larch_core::audit_epic_run::decisions::collect;
         const ID: &str = "20261101T000000Z-00aa";
         let body = format!(
@@ -1496,8 +1491,13 @@ mod github_run_forge_tests {
             part.as_object_mut().expect("object").remove(key);
             page
         };
+        let unnamed = json!({"editedAt": CREATED, "editor": null});
         for (page, counted) in [
             (whole.clone(), 1),
+            (edits_page(&ann, &[edit(CREATED, 1, "ann")], None), 1),
+            // The issues list still names the author, but the edit history
+            // names neither the author nor the editor at creation.
+            (edits_page(&Value::Null, &[unnamed], None), 0),
             (without("/pageInfo", "hasNextPage"), 0),
             (without("", "pageInfo"), 0),
             (without("", "nodes"), 0),

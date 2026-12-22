@@ -486,7 +486,8 @@ pub fn permission_tier(answer: &Value) -> AccessTier {
 ///
 /// GitHub also keeps the issue's original body as a node, edited at the
 /// issue's `created` time by its `author`. That one node is no edit, so it is
-/// skipped; any other node of that time is an edit.
+/// skipped, but only when GitHub names both accounts and they match; any
+/// other node of that time is an edit.
 ///
 /// # Errors
 /// An edit whose editor GitHub does not name: the caller could never show
@@ -498,7 +499,9 @@ pub fn content_editors(
 ) -> Result<Vec<Account>, Failure> {
     let mut nodes = nodes.iter().collect::<Vec<_>>();
     if let Some(original) = nodes.iter().position(|node| {
-        text(node, "editedAt") == created && node.get("editor").and_then(account).as_ref() == author
+        author.is_some()
+            && text(node, "editedAt") == created
+            && node.get("editor").and_then(account).as_ref() == author
     }) {
         nodes.remove(original);
     }
