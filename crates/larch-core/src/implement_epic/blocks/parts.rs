@@ -512,6 +512,68 @@ fn restore(name: &str, content: &str, payload: &str) -> String {
     text
 }
 
+/// Why a block's overflow parts can't be put back.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UnfoldError {
+    /// The list, or a part it names, is broken: the epic's record is at fault.
+    Broken(String),
+    /// The forge failed while a part was read: another read may succeed.
+    Forge(String),
+}
+
+impl UnfoldError {
+    #[must_use]
+    pub fn into_why(self) -> String {
+        match self {
+            Self::Broken(why) | Self::Forge(why) => why,
+        }
+    }
+}
+
+/// One block's `content` with the overflow parts it lists put back; `None`
+/// when it lists none.
+///
+/// # Errors
+/// As [`parse_list`]; a part that can't be read, is missing, or doesn't match
+/// its first line or hash.
+pub async fn unfold_block(
+    forge: &dyn RunForge,
+    epic: &str,
+    name: &str,
+    content: &str,
+) -> Result<Option<String>, UnfoldError> {
+    let listed = parse_list(name, content).map_err(UnfoldError::Broken)?;
+    if listed.is_empty() {
+        return Ok(None);
+    }
+    let mut payload = String::new();
+    for listing in &listed {
+        let fault = |why: &str| {
+            format!(
+                "the {name} block lists part {} {}/{} in comment {}, which {why}: the state can't be read",
+                listing.name, listing.k, listing.n, listing.id
+            )
+        };
+        let comment = forge
+            .read_comment(epic, &listing.id)
+            .await
+            .map_err(|failure| UnfoldError::Forge(fault(&format!("can't be read ({failure})"))))?
+            .ok_or_else(|| UnfoldError::Broken(fault("is missing")))?;
+        match read_part(&comment.body) {
+            Some((part, k, n, read))
+                if part == listing.name
+                    && k == listing.k
+                    && n == listing.n
+                    && payload_hash(&read) == listing.hash =>
+            {
+                payload.push_str(&read);
+            }
+            _ => return Err(UnfoldError::Broken(fault("doesn't match its hash"))),
+        }
+    }
+    Ok(Some(restore(name, content, &payload)))
+}
+
 /// Put the parts a body lists back (rule 6): the one function every reader
 /// of the `plan` or `state` block calls under protocol 2. Each listed
 /// comment is read by id and its payload checked against its hash.
@@ -526,36 +588,12 @@ pub async fn unfold(forge: &dyn RunForge, epic: &str, body: &str) -> Result<Stri
         let Some(content) = read_block(&text, name) else {
             continue;
         };
-        let listed = parse_list(name, &content)?;
-        if listed.is_empty() {
-            continue;
+        if let Some(restored) = unfold_block(forge, epic, name, &content)
+            .await
+            .map_err(UnfoldError::into_why)?
+        {
+            text = write_block(&text, name, Some(&restored))?;
         }
-        let mut payload = String::new();
-        for listing in &listed {
-            let fault = |why: &str| {
-                format!(
-                    "the {name} block lists part {} {}/{} in comment {}, which {why}: the state can't be read",
-                    listing.name, listing.k, listing.n, listing.id
-                )
-            };
-            let comment = forge
-                .read_comment(epic, &listing.id)
-                .await
-                .map_err(|failure| fault(&format!("can't be read ({failure})")))?
-                .ok_or_else(|| fault("is missing"))?;
-            match read_part(&comment.body) {
-                Some((part, k, n, read))
-                    if part == listing.name
-                        && k == listing.k
-                        && n == listing.n
-                        && payload_hash(&read) == listing.hash =>
-                {
-                    payload.push_str(&read);
-                }
-                _ => return Err(fault("doesn't match its hash")),
-            }
-        }
-        text = write_block(&text, name, Some(&restore(name, &content, &payload)))?;
     }
     Ok(text)
 }

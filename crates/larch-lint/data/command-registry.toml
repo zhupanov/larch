@@ -629,6 +629,24 @@ clean_install_test = "clean-install-architectural-invariants-write-staged-assess
 
 [[commands]]
 domain = "audit-epic-run"
+verb = "read"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9213
+migration_issue = 9216
+clean_install_test = "clean-install-audit-epic-run-read"
+
+[[commands]]
+domain = "audit-epic-run"
+verb = "rounds"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9213
+migration_issue = 9216
+clean_install_test = "clean-install-audit-epic-run-rounds"
+
+[[commands]]
+domain = "audit-epic-run"
 verb = "start"
 machine_stdout = true
 owner = "rust"

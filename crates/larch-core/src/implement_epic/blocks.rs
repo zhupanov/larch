@@ -358,26 +358,35 @@ pub fn state_protocol(content: &str) -> Result<u8, String> {
 /// # Errors
 /// Names the first broken block.
 pub fn check_pairs(body: &str) -> Result<(), String> {
+    BODY_BLOCKS
+        .into_iter()
+        .try_for_each(|name| check_pair(body, name))
+}
+
+/// [`check_pairs`] for the block `name` alone.
+///
+/// # Errors
+/// Names the block when it is broken.
+pub fn check_pair(body: &str, name: &str) -> Result<(), String> {
     let lines = crate::text::split_lines_keep_ends(body);
     let fenced = crate::text::balanced_fence_line_indices(&lines);
-    for name in BODY_BLOCKS {
-        let at = |mark: &str| {
-            (0..lines.len())
-                .filter(|index| !fenced.contains(index) && lines[*index].trim() == mark)
-                .collect::<Vec<_>>()
-        };
-        let paired = match (at(&begin(name)).as_slice(), at(&end(name)).as_slice()) {
-            ([], []) => true,
-            ([start], [stop]) => start < stop,
-            _ => false,
-        };
-        if !paired {
-            return Err(format!(
-                "the epic's {name} block is broken: its begin and end marks don't pair. Mend the description by hand"
-            ));
-        }
+    let at = |mark: &str| {
+        (0..lines.len())
+            .filter(|index| !fenced.contains(index) && lines[*index].trim() == mark)
+            .collect::<Vec<_>>()
+    };
+    let paired = match (at(&begin(name)).as_slice(), at(&end(name)).as_slice()) {
+        ([], []) => true,
+        ([start], [stop]) => start < stop,
+        _ => false,
+    };
+    if paired {
+        Ok(())
+    } else {
+        Err(format!(
+            "the epic's {name} block is broken: its begin and end marks don't pair. Mend the description by hand"
+        ))
     }
-    Ok(())
 }
 
 /// A `state` block read from the epic body, with its records' protocol.

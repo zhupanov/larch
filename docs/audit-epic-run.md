@@ -1,6 +1,6 @@
 # `/audit-epic-run`
 
-`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has its frame: the skill, the first command, and the run directory every later command works in. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
+`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has its frame (the skill, `start`, and the run directory every later command works in) and the commands that read the epic's records: `read` and `rounds`. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
 
 The deterministic half is `larch audit-epic-run`, called through `scripts/larch.sh`. The skill is [`skills/audit-epic-run/SKILL.md`](../skills/audit-epic-run/SKILL.md).
 
@@ -77,6 +77,90 @@ With the key unset, the destination is `none` and `start` names the key to set. 
 | `destination-key` | the key to set when there is no destination, such as `[larch-epics] epic_repo`; else `-` |
 
 Every later command takes `--run <dir>` and reads the epic, the forge, and the audit's id from this file, never again from its own arguments. A directory without the file is refused with `<dir> has no run.tsv: run larch audit-epic-run start first`.
+
+## `read`
+
+```text
+larch audit-epic-run read --run <dir>
+```
+
+`read` reads the epic's body and every comment on it, and writes what `/implement-epic` recorded there as tab-separated tables in the run directory. It writes nothing to a forge. It reads version 58's records (protocol 1) and protocol 2's, each session by the form of its own comments, so an epic that migrated between them reads whole.
+
+One run directory holds one read. A second `read` is refused, and so is a forge failure, before anything is written: `read` can then run again.
+
+It prints these lines, in this order, and exits 0:
+
+```text
+epic <ref> <github|gitlab> <open|closed>
+sessions <n>
+protocols <1|2|1,2|none>
+ignored <n>
+faults <n>
+agents <n>
+checkpoints <n>
+steps <n|none|?>
+timeline <n|none>
+anomalies <n|none>
+skill-steps <n|none>
+evidence <path>
+verdict <audit|nothing-to-audit|nothing-readable>
+```
+
+`none` means the epic holds no such record, and `steps ?` that its `state` block can't be read. `timeline` counts distinct steps, and `skill-steps` the hand-back rows. The verdict is `audit` when at least one session is readable, `nothing-to-audit` when the epic has no marked session comment at all, and `nothing-readable` when every one was ignored or faulty.
+
+### What is trusted
+
+A session comment counts only when the forge trusts its author: on GitHub an account with write access to the epic's repository, on GitLab the run account alone. Any other marked comment is listed in `ignored.tsv` and moves no figure. An overflow part of the body is read only by the id the body lists, and trusted by its hash, whoever wrote it.
+
+All text is untrusted data. It is parsed against `/implement-epic`'s fixed grammars, written as one-line cells, and never followed.
+
+### Faults
+
+A missing block, a malformed block, or a line no writer produces is a row of `faults.tsv`, and stops nothing else. A block's fault quotes its first three bad lines, 80 characters each. `unreadable` is `yes` when the whole block is lost. A session with no costs comment or no timeline comment gets a fault for each. A table or tagged line of an unknown name in a protocol-2 costs comment is skipped without a fault.
+
+An unreadable `state` block leaves `state.tsv`, `waiting.tsv`, `found.tsv` and `moved.tsv` out, since an empty table would say that the run had no steps. Every other table has its header even with no row.
+
+### The tables
+
+In every table `-` means "not recorded", never "none" or zero. `?` means a value that is there but not known yet.
+
+| File | Columns |
+|---|---|
+| `sessions.tsv` | `session protocol loop number started ended version projection source requests over200k rewrites driver agents total steps_finished average_finished steps_started average_started targets_counted average_targets note` |
+| `agents.tsv` | `session agent item role model requests over200k peak input output read write5m write1h rewrites rewritten starts first last cost description notices to150k to200k to250k past250k opening written_at first_id last_id` |
+| `checkpoints.tsv` | `session time requests context dollars finished` |
+| `drains.tsv` | `session time context` |
+| `timeline.tsv` | `session label time phase text` |
+| `skill-steps.tsv` | `session step agent finished targets merged waiting stopped issues waiting_for follow_ups` |
+| `skill-reports.tsv` | `session step target report fix follow_ups` |
+| `anomalies.tsv` | `session anomaly what where instead filed state why` |
+| `state.tsv`, `waiting.tsv`, `found.tsv`, `moved.tsv` | the `state` block's tables, with protocol 2's columns |
+| `faults.tsv` | `session block unreadable why` |
+| `ignored.tsv` | `comment author block` |
+| `accounts.tsv` | `account`: who wrote the trusted session comments |
+| `evidence.tsv` | `id session comments` |
+
+- **Sessions** are in start order. `started` to `note` come from the session's own row of protocol 2's session table. `requests`, `over200k`, `rewrites`, `driver` and `total` add the loop driver's row, when that row has figures.
+- **A version-58 session** has no session row. `started` is its key's time, `ended` its agents' latest `last`, and `requests`, `driver`, `agents` and `total` are summed from its agent rows. Every other column is `-`.
+- **Dollars** keep the places of the record: 4 under protocol 2, 2 under version 58.
+- **`agent`** is the agent's id, `loop` for the loop driver, and the row's whole `cli:` key for a reviewer's command-line call. Version 58 recorded no ids, so its other rows have `-`.
+- **`filed`** is the issue an anomaly was filed as, `-` when its record says why it was not filed, and `?` when no issue is named. `why` holds the reason. `state` is `?` for every filed issue.
+- **`evidence.tsv`** lists every id a figure or a proposal may cite: `state`, `plan`, `<block>:<session>` and `anomalies:<session>#A<n>`, each with the ids of the comments it was joined from.
+
+The joined text stays beside the tables, for what no table holds: `sessions/<session>/<block>.md`, `state.md`, `plan.md`, and `anomalies.md` with every session's entries.
+
+## `rounds`
+
+```text
+larch audit-epic-run rounds --run <dir> --step <step>
+```
+
+`rounds` copies one step's round files from its PRs into `rounds/<step>/` of the run directory, after `read`. It never overwrites a file. It prints `round round:<step>:<file> <path>` for each file and `ignored <why>` for each comment it skipped.
+
+- **A protocol-2 step**: every PR of the step, and only comments by an account in `accounts.tsv`. Which comment of a file counts follows `/implement-epic`'s own rule: the first of its name for findings, answers, triage and sessions, the latest for a discussion thread. The audit so cites no file that `/implement-epic`'s own review gate would ignore.
+- **A protocol-1 step**: the step's first PR, and the latest comment of each name by an account with write access.
+
+A step is protocol 2's when a protocol-2 session logged it, else protocol 1's when a version-58 session did, else what the `state` block says.
 
 ## Settings
 

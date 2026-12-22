@@ -279,7 +279,7 @@ mod audit_tests {
             &compose_comments("costs", K2, "x\n")[0],
         ));
         let gathered = gather(&comments);
-        assert_eq!(gathered.ignored, ["forged", "forged-session"]);
+        assert_eq!(gathered.ignored_ids(), ["forged", "forged-session"]);
         assert!(!gathered.sessions.contains_key(K2));
         let sessions = parse_sessions(&gathered);
         assert_eq!(sessions[0].anomalies, []);
@@ -901,7 +901,7 @@ mod audit_tests {
             epic,
             sessions: &sessions,
             unattributed: &[],
-            ignored: &gathered.ignored,
+            ignored: &gathered.ignored_ids(),
             driver_context: 200_000,
         }
         .render()
@@ -1026,7 +1026,7 @@ mod audit_tests {
             epic: &epic,
             sessions: &sessions,
             unattributed: &gathered.faults,
-            ignored: &gathered.ignored,
+            ignored: &gathered.ignored_ids(),
             driver_context: 200_000,
         }
         .render();

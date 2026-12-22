@@ -366,6 +366,37 @@ pub fn add_ledger_row(ledger: &str, columns: &[&str], row: &[String]) -> String 
     text
 }
 
+/// The closed fences of a timeline's `### skill steps` section, each its info
+/// string and its text; `None` when the text has no such section.
+#[must_use]
+pub fn section_tables(timeline: &str) -> Option<Vec<(String, String)>> {
+    let mut lines = timeline.lines();
+    if !lines.by_ref().any(|line| line.trim_end() == SECTION) {
+        return None;
+    }
+    let mut tables = Vec::new();
+    let mut fence: Option<(String, String)> = None;
+    for line in lines {
+        if fence.is_none() && line.starts_with("### ") {
+            break;
+        }
+        match fence.take() {
+            None => {
+                fence = line
+                    .strip_prefix("```")
+                    .map(|info| (info.trim().to_owned(), String::new()));
+            }
+            Some(open) if line.trim_end() == "```" => tables.push(open),
+            Some((info, mut text)) => {
+                text.push_str(line);
+                text.push('\n');
+                fence = Some((info, text));
+            }
+        }
+    }
+    Some(tables)
+}
+
 /// The section's two tables, each row led by its step.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SkillSteps {
@@ -403,46 +434,18 @@ impl SkillSteps {
     /// # Errors
     /// Names a table that cannot be read.
     pub fn parse(timeline: &str) -> Result<Option<Self>, String> {
-        let mut lines = timeline.lines();
-        if !lines.by_ref().any(|line| line.trim_end() == SECTION) {
+        let Some(section) = section_tables(timeline) else {
             return Ok(None);
-        }
+        };
         let mut tables = Self::default();
-        let mut fence: Option<(&str, String)> = None;
-        for line in lines {
-            if fence.is_none() && line.starts_with("### ") {
-                break;
-            }
-            match fence.as_mut() {
-                None => {
-                    if let Some(info) = line.strip_prefix("```") {
-                        fence = Some((info.trim(), String::new()));
-                    }
-                }
-                Some((info, text)) => {
-                    if line.trim_end() == "```" {
-                        let columns: &[&'static str] = match *info {
-                            HANDBACK_FENCE => &HANDBACK_COLUMNS,
-                            REPORT_FENCE => &REPORT_COLUMNS,
-                            _ => {
-                                fence = None;
-                                continue;
-                            }
-                        };
-                        let rows = super::table::parse_rows_by_name(text, &ledger_columns(columns))
-                            .map_err(|why| format!("{SECTION} `{info}`: {why}"))?;
-                        if *info == HANDBACK_FENCE {
-                            tables.handbacks = rows;
-                        } else {
-                            tables.reports = rows;
-                        }
-                        fence = None;
-                    } else {
-                        text.push_str(line);
-                        text.push('\n');
-                    }
-                }
-            }
+        for (info, text) in section {
+            let (columns, slot): (&[&'static str], _) = match info.as_str() {
+                HANDBACK_FENCE => (&HANDBACK_COLUMNS, &mut tables.handbacks),
+                REPORT_FENCE => (&REPORT_COLUMNS, &mut tables.reports),
+                _ => continue,
+            };
+            *slot = super::table::parse_rows_by_name(&text, &ledger_columns(columns))
+                .map_err(|why| format!("{SECTION} `{info}`: {why}"))?;
         }
         Ok(Some(tables))
     }

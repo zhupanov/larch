@@ -16,6 +16,7 @@ use crate::implement_epic_commands::{
     emit, file_names,
 };
 use clap::{Args, Subcommand};
+use larch_core::audit_epic_run::read::evidence::round_id;
 use larch_core::implement_epic::{
     audit::{
         Fault, Gathered, gather, parse_sessions, proposals,
@@ -229,7 +230,7 @@ pub fn collect(args: &CollectArgs) -> Verb {
         epic: &facts,
         sessions: &sessions,
         unattributed: &unattributed,
-        ignored: &gathered.ignored,
+        ignored: &gathered.ignored_ids(),
         driver_context: settings.driver_context,
     }
     .render();
@@ -266,11 +267,6 @@ const fn verdict(sessions: usize, ignored: usize, faults: usize) -> &'static str
     } else {
         "verdict nothing-readable"
     }
-}
-
-/// The evidence id of a round file copied by `rounds`.
-fn round_id(step: &str, file: &str) -> String {
-    format!("round:{step}:{file}")
 }
 
 pub fn rounds_verb(args: &RoundsArgs) -> Verb {

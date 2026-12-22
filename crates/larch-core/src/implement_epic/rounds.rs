@@ -626,6 +626,13 @@ fn choose_vote(
 /// posted before the round's first counting comment.
 #[must_use]
 pub fn select(step: &str, comments: &[IdComment], account: &str) -> Selection {
+    select_by(step, comments, &[account])
+}
+
+/// [`select`] for a run whose sessions wrote as more than one account: a
+/// comment by any of `accounts` counts.
+#[must_use]
+pub fn select_by(step: &str, comments: &[IdComment], accounts: &[&str]) -> Selection {
     let prefix = format!("<!-- implement-epic:{step}:");
     let mut selection = Selection::default();
     let mut own: Vec<Own<'_>> = Vec::new();
@@ -636,10 +643,12 @@ pub fn select(step: &str, comments: &[IdComment], account: &str) -> Selection {
         let Some((file, content)) = parse_comment(step, &comment.body) else {
             continue;
         };
-        if comment.author != account {
+        if !accounts.contains(&comment.author.as_str()) {
             selection.skipped.push(format!(
-                "skipped {file} comment {}: by {}, not the run's own account {account}",
-                comment.id, comment.author
+                "skipped {file} comment {}: by {}, not the run's own account {}",
+                comment.id,
+                comment.author,
+                accounts.join(" or ")
             ));
             continue;
         }

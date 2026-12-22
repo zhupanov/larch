@@ -71,7 +71,7 @@ pub struct StateLimit {
 /// The line under the state block's limit line.
 pub const LIMIT_NOTE: &str = "(this run, `/implement-epic --limit`, starts at most that many steps: each it has started counts, a blocked or dropped one too, and none that was under way when it began)";
 
-const PREFIX: &str = "Limit: ";
+pub(crate) const PREFIX: &str = "Limit: ";
 
 /// The state block's two limit lines, each ending in a line break.
 #[must_use]

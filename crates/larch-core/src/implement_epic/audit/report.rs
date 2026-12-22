@@ -2,6 +2,7 @@
 //! evidence ids a proposal may cite.
 
 use super::{Entry, Fault, Session, anomaly_id, block_id, to_cents};
+pub use crate::audit_epic_run::read::evidence::{Evidence, render_evidence};
 use crate::implement_epic::cost::TripLine;
 use crate::implement_epic::parse_utc;
 use crate::implement_epic::settings::dollars;
@@ -174,16 +175,6 @@ pub fn role_of<'a>(session_key: &str, key: &str, role: &'a str) -> &'a str {
     }
 }
 
-/// One citable piece of evidence.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Evidence {
-    pub id: String,
-    /// The session key it belongs to, or `-` for the epic body.
-    pub session: String,
-    /// The forge ids of the comments it comes from.
-    pub comments: Vec<String>,
-}
-
 /// Every id a proposal may cite.
 #[must_use]
 pub fn evidence(epic: &EpicFacts, sessions: &[Session]) -> Vec<Evidence> {
@@ -218,21 +209,6 @@ pub fn evidence(epic: &EpicFacts, sessions: &[Session]) -> Vec<Evidence> {
         }
     }
     items
-}
-
-/// Render the evidence file: `id`, `session`, and comma-joined comment ids.
-#[must_use]
-pub fn render_evidence(items: &[Evidence]) -> String {
-    let mut text = "id\tsession\tcomments\n".to_owned();
-    for item in items {
-        let comments = if item.comments.is_empty() {
-            "-".to_owned()
-        } else {
-            item.comments.join(",")
-        };
-        let _ = writeln!(text, "{}\t{}\t{comments}", item.id, item.session);
-    }
-    text
 }
 
 /// A session's short label among `sessions`: `S<n>` when its number is

@@ -1,0 +1,99 @@
+epic <epic> <forge> open
+sessions 2
+protocols 2
+ignored 0
+faults 0
+agents 6
+checkpoints 4
+steps 2
+timeline 2
+anomalies 3
+skill-steps 1
+evidence <run>/evidence.tsv
+verdict audit
+== accounts.tsv
+account
+runner
+== agents.tsv
+session	agent	item	role	model	requests	over200k	peak	input	output	read	write5m	write1h	rewrites	rewritten	starts	first	last	cost	description	notices	to150k	to200k	to250k	past250k	opening	written_at	first_id	last_id
+20260102T030405Z-9f3a	loop	-	loop	claude-opus-5-6	2	0	40000	1	2	3	4	5	0	0	1	2026-01-02T03:04:05Z	2026-01-02T04:01:00Z	0.1000	loop driver	0	2	0	0	0	-	-	req_l1	req_l2
+20260102T030405Z-9f3a	aaaa	1	session	claude-opus-5-6	10	1	210000	5	6	7	8	9	1	900	1	2026-01-02T03:05:00Z	2026-01-02T04:00:00Z	1.5000	the session	3	8	1	1	0	30000	2026-01-02T03:30:00Z/900	req_1	req%2F2
+20260102T030405Z-9f3a	cli:s1:review:1:codex:1:ok	s1	review codex	gpt-5	3	0	0	1	2	3	0	0	0	0	1	2026-01-02T03:10:00Z	2026-01-02T03:12:00Z	0.2500	codex review 1	0	-	-	-	-	-	-	-	-
+20260103T030405Z-00ab	loop	-	loop	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	loop driver	-	2	0	0	0	-	-	req_l1	req_l2
+20260103T030405Z-00ab	aaaa	2	session	claude-opus-5-6	10	1	210000	5	6	7	8	9	1	900	1	2026-01-02T03:05:00Z	2026-01-02T04:00:00Z	1.5000	the session	3	8	1	1	0	30000	2026-01-02T03:30:00Z/900	req_1	req%2F2
+20260103T030405Z-00ab	cli:s1:review:1:codex:1:ok	s1	review codex	gpt-5	3	0	0	1	2	3	0	0	0	0	1	2026-01-02T03:10:00Z	2026-01-02T03:12:00Z	0.2500	codex review 1	0	-	-	-	-	-	-	-	-
+== anomalies.md
+#### Session 20260102T030405Z-9f3a
+
+A1. The wait hung
+Where: s1
+Instead: waited again
+Filed as: https://github.com/acme/larch/issues/12
+A2. Two agents
+Where: run
+Instead: stopped one
+Filed as: - no bug
+A3. No line
+Where: run
+Instead: nothing
+
+== anomalies.tsv
+session	anomaly	what	where	instead	filed	state	why
+20260102T030405Z-9f3a	A1	The wait hung	s1	waited again	acme/larch#12	?	-
+20260102T030405Z-9f3a	A2	Two agents	run	stopped one	-	-	no bug
+20260102T030405Z-9f3a	A3	No line	run	nothing	?	-	no Filed as: line
+== checkpoints.tsv
+session	time	requests	context	dollars	finished
+20260102T030405Z-9f3a	2026-01-02T03:20:00Z	5	90000	0.7000	0
+20260102T030405Z-9f3a	2026-01-02T03:50:00Z	9	210000	1.4000	1
+20260103T030405Z-00ab	2026-01-02T03:20:00Z	5	90000	0.7000	0
+20260103T030405Z-00ab	2026-01-02T03:50:00Z	9	210000	1.4000	1
+== drains.tsv
+session	time	context
+20260102T030405Z-9f3a	2026-01-02T03:55:00Z	210000
+20260103T030405Z-00ab	2026-01-02T03:55:00Z	210000
+== evidence.tsv
+id	session	comments
+state	-	-
+plan	-	-
+anomalies:20260102T030405Z-9f3a	20260102T030405Z-9f3a	13
+anomalies:20260102T030405Z-9f3a#A1	20260102T030405Z-9f3a	13
+anomalies:20260102T030405Z-9f3a#A2	20260102T030405Z-9f3a	13
+anomalies:20260102T030405Z-9f3a#A3	20260102T030405Z-9f3a	13
+costs:20260102T030405Z-9f3a	20260102T030405Z-9f3a	11
+timeline:20260102T030405Z-9f3a	20260102T030405Z-9f3a	12
+costs:20260103T030405Z-00ab	20260103T030405Z-00ab	21
+timeline:20260103T030405Z-00ab	20260103T030405Z-00ab	22
+== faults.tsv
+session	block	unreadable	why
+== found.tsv
+issue	found_in	against	filed	adopt
+acme/app#7	s1	none	2026-01-02	no: child limit
+== ignored.tsv
+comment	author	block
+== moved.tsv
+issue	to
+acme/app#8	-
+== sessions.tsv
+session	protocol	loop	number	started	ended	version	projection	source	requests	over200k	rewrites	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_targets	note
+20260102T030405Z-9f3a	2	20260102T030000Z-aaaa	1	2026-01-02T03:05:00Z	2026-01-02T04:00:00Z	58.1.0	a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1	b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2	15	1	1	1.6000	0.2500	1.8500	1	1.7500	1	1.7500	2	0.8750	a note
+20260103T030405Z-00ab	2	20260102T030000Z-aaaa	2	2026-01-02T03:05:00Z	2026-01-02T04:00:00Z	58.1.0	a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1	b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2	13	1	1	1.5000	0.2500	1.7500	1	1.7500	1	1.7500	2	0.8750	a note
+== skill-reports.tsv
+session	step	target	report	fix	follow_ups
+20260102T030405Z-9f3a	s1	a	fixed it	acme/app<pr>4	-
+== skill-steps.tsv
+session	step	agent	finished	targets	merged	waiting	stopped	issues	waiting_for	follow_ups
+20260102T030405Z-9f3a	s1	s1 skill	2026-01-02T03:59:00Z	a,b	acme/app<pr>4	-	-	-	-	acme/app#7=bug
+== state.tsv
+step	kind	issue	blocked_by	merge_after	state	mr	head	review	rounds	blocking	other	capped	red_after	note	decided_alone
+s1	issue	acme/app#2	-	-	done	acme/app<pr>4,acme/app<pr>5	-	-	1	0	2	0	0	first	1
+s2	issue	acme/app#3	s1	-	todo	-	-	-	0	0	0	0	0	-	0
+== timeline.tsv
+session	label	time	phase	text
+20260102T030405Z-9f3a	run	2026-01-02T03:05:00Z	note	panel 1: codex, cursor
+20260102T030405Z-9f3a	s1	2026-01-02T03:06:00Z	start	s1 own
+20260102T030405Z-9f3a	s1	2026-01-02T03:20:00Z	risk	easy one file
+20260103T030405Z-00ab	s2	2026-01-03T03:06:00Z	start	s2 own
+== waiting.tsv
+kind	ref	holds	since	why
+person	acme/app#9	s2	2026-01-02	needs a release
