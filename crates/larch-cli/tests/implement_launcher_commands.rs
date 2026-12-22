@@ -438,6 +438,46 @@ fn the_codex_launcher_publishes_the_prompt_grants_and_outer_meta_record() {
 }
 
 #[test]
+fn a_codex_launch_is_priced_with_each_cache_write_counted_once() {
+    use larch_core::report::{
+        TokenCounts, TokenObservations, build_report_from_ledgers, display_rates, price_counts,
+        token_argv_from_report,
+    };
+
+    let fixture = ImplementFixture::create();
+    // 1,000,000 input tokens: 600,000 cached, 300,000 written, 100,000 ordinary.
+    vendor_fixture(
+        &fixture.path,
+        "codex",
+        &CODEX_FIXTURE.replace(
+            r#"{"input_tokens":10,"cache_read_input_tokens":4,"output_tokens":6}"#,
+            r#"{"input_tokens":1000000,"cached_input_tokens":600000,"cache_write_input_tokens":300000,"output_tokens":10000}"#,
+        ),
+    );
+    let implement = fixture.path.join("implement");
+    let ledger = implement.join("token.jsonl");
+    write(
+        &ledger,
+        "{\"type\":\"mark\",\"step\":\"Step 2\",\"ts\":\"2026-12-01T00:00:00Z\"}\n",
+    );
+    let mut command = fixture.command("launch-codex-implement");
+    command.env("LARCH_CODEX_MODEL", "gpt-6-astra");
+    command.env("IMPLEMENT_TMPDIR", &implement);
+    command.env("LARCH_TOKEN_LEDGER", &ledger);
+    command.assert().success();
+
+    let mut observations = TokenObservations::default();
+    let report = build_report_from_ledgers(&[ledger], &mut observations).expect("report");
+    let (counts, _model) =
+        TokenCounts::from_cost_argv(&token_argv_from_report(&report, "")).expect("counts");
+    let rates = display_rates(&std::collections::BTreeMap::new(), "", &mut observations);
+    let cost = price_counts(&counts, &rates);
+    assert_eq!(cost.codex_tokens, 1_010_000, "{report:?}");
+    // 0.1 * $10 + 0.6 * $1 + 0.3 * $12.50 + 0.01 * $50
+    assert!((cost.codex_cost - 5.85).abs() < f64::EPSILON, "{report:?}");
+}
+
+#[test]
 fn the_codex_prompt_carries_the_repository_architectural_knowledge() {
     let fixture = ImplementFixture::create();
     vendor_fixture(&fixture.path, "codex", CODEX_FIXTURE);

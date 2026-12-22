@@ -566,7 +566,7 @@ fn report_renders_recorded_json_markdown_and_compact_modes() {
         "--transcript",
         transcript,
     ]);
-    assert_eq!(stdout(&buckets), "INPUT=1007 CACHED_INPUT=501 OUTPUT=13\n");
+    assert_eq!(stdout(&buckets), "INPUT=1007 CACHED_INPUT=501 CACHE_WRITE=0 OUTPUT=13\n");
 }
 
 #[test]

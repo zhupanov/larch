@@ -177,6 +177,51 @@ Each context an owner wrote again, by the operation it waited on: the phase of t
 |---|---|---|---|---|
 | merged | 3 | 90000 | 2 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `timeline:20260106T080000Z-00a1`, `timeline:20260107T080000Z-00b2` |
 
+## Steps
+
+One row a step, in the state's order. *Dollars* and *Agents* are those of the cost rows charged to the step in the sessions covered, a reviewer's CLI call among them, a line each attempt; - with none. *Risk* is the level its timeline's last risk line names, - with none. *Rounds* to *Red after agreed* are the state's: its review rounds; the findings that block and those that don't; those that *Reached the cap* of rounds; those the owner *Decided alone*; and the times CI went red after agreement. They are - for a step not reviewed. A step is reviewed when the state has a review or a round of it, or has it in review, and some session of the epic charged a review agent or a reviewer's CLI review call to it.
+
+| Step | Kind | State | Dollars | Agents | PRs | Risk | Rounds | Blocking | Other | Reached the cap | Decided alone | Red after agreed | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| s1 | issue | done | 12.34 | own 1 | acme/app<pr>11 | - | - | - | - | - | - | - | `state`, `costs:20260106T080000Z-00a1` |
+| s2 | issue | done | 8.50 | own 2 | acme/app<pr>12 | - | - | - | - | - | - | - | `state`, `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2` |
+| s3 | issue | todo | - | - | - | - | - | - | - | - | - | - | `state` |
+
+### By kind
+
+A reformat step runs no agent, so its near-zero dollars stand apart from the reviewed steps'; one that fell back to a full step is an issue step. *Dollars a step* is over every step of the kind.
+
+| Kind | Steps | Dollars | Dollars a step | Evidence |
+|---|---|---|---|---|
+| issue | 3 | 20.84 | 6.95 | `state`, `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2` |
+
+Charged to no step: 8.70, 29.5% of all (the drivers 8.70, the other agents 0.00).
+
+### Quality
+
+| Steps reviewed | Mean rounds a step | Findings that block | Findings that don't | Reached the cap | Decided alone | Red after agreed | Filed during the run | A skill step's issues | Bugs left by a step's own review | Bugs found afterwards | Against no step | Against unknown | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | - | - | - | - | - | - | 2 | 0 | 1 | 0 | 1 | 0 | `state` |
+
+*Steps reviewed* to *Red after agreed* are over the reviewed steps (Steps). The others count the issues the run filed, by the state's found list. *Filed during the run*: those not found in a skill step. *A skill step's issues*: those found in one, kept apart because a skill step files follow-ups of its own work, not bugs of the run's steps. *Bugs left by a step's own review*: filed against the step they were found in, findings its review saw and left for later. *Bugs found afterwards*: filed against a step and found in another step or in none, which its review missed. *Against no step*: filed as no merged step's bug. *Against unknown*: the filing named nothing, as no filing of a protocol-1 list with no bug_of does. Neither of these two counts a skill step's issues.
+
+### Bugs filed during the run
+
+Every issue *Quality* counts but a skill step's follow-ups, those found in a skill step and filed against no step or against nothing named. *Worked by*: the steps of the whole state whose issue it is, with their states. *Issue state*: what the forge said as the audit was read, unknown where it didn't answer, - where the audit was read before larch asked.
+
+| Issue | Found in | Against | Filed | Kind | Worked by | Issue state | Evidence |
+|---|---|---|---|---|---|---|---|
+| acme/app#7 | s1 | s1 | 2026-01-06 | left by its own review | - | unknown | `state` |
+| acme/app#8 | s2 | none | 2026-01-07 | against no step | - | unknown | `state` |
+
+### By risk
+
+Each step once, under its *Risk* (Steps); - holds the steps with no risk line, a step not reviewed among them. *Dollars a step* is over every step of the level, *Mean rounds a step* and *Reached the cap* over its reviewed steps. *Bugs* are the issues filed against its steps, those left by a step's own review and those found afterwards.
+
+| Risk | Steps | Dollars | Dollars a step | Steps reviewed | Mean rounds a step | Reached the cap | Bugs | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| - | 3 | 20.84 | 6.95 | 0 | - | - | 1 | `state`, `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2` |
+
 ## Timelines
 
 ### By step

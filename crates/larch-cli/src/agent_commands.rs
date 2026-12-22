@@ -728,8 +728,12 @@ fn parse_codex_usage(arguments: &ParseCodexUsageArguments) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    emit_kv("INPUT", &totals.uncached_input_tokens().to_string());
+    emit_kv("INPUT", &totals.ordinary_input_tokens().to_string());
     emit_kv("CACHED_INPUT", &totals.cached_input_tokens().to_string());
+    emit_kv(
+        "CACHE_WRITE",
+        &totals.cache_write_input_tokens().to_string(),
+    );
     emit_kv("OUTPUT", &totals.output_tokens().to_string());
     emit_kv("TOTAL", &totals.total_tokens().to_string());
     ExitCode::SUCCESS

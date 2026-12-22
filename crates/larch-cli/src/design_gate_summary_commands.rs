@@ -25,8 +25,8 @@ use serde_json::{Map, Value};
 use larch_core::{
     DESIGN_ASSESSMENT, ReviewProvenance, guideline_active_exception, redact_outbound,
     report::{
-        CODEX_MINI_MODELS, CURSOR_GROK_MODELS, LoadResult, build_issue_detail_section,
-        count_load_result, load_issue_detail_groups, map_outcome_display,
+        CURSOR_GROK_MODELS, LoadResult, build_issue_detail_section, count_load_result,
+        load_issue_detail_groups, map_outcome_display,
     },
     review::{
         PlanReviewRoundArtifacts, dyn_plan_archetype_slug, format_launched_dynamic_archetypes,
@@ -670,7 +670,7 @@ fn cursor_buckets_by_model(data: &Map<String, Value>) -> BTreeMap<String, i64> {
 }
 
 /// Port of `_read_token_report`.
-fn read_token_report(design_tmpdir: &Path) -> BTreeMap<String, i64> {
+fn read_token_report(design_tmpdir: &Path, started_at: &str) -> BTreeMap<String, i64> {
     let tok_json = design_tmpdir.join("token-report-final.json");
     if !is_regular_file(&tok_json) {
         return BTreeMap::new();
@@ -681,22 +681,24 @@ fn read_token_report(design_tmpdir: &Path) -> BTreeMap<String, i64> {
     let Ok(Value::Object(mut data)) = serde_json::from_str::<Value>(&text) else {
         return BTreeMap::new();
     };
-    let _recovered = larch_core::report::enrich_by_model(
-        &mut data,
-        design_tmpdir,
-        "BUCKETS_claude_sub_by_model",
-        &mut larch_core::report::TokenObservations::default(),
-    );
+    for key in ["BUCKETS_codex_by_model", "BUCKETS_claude_sub_by_model"] {
+        let _recovered = larch_core::report::enrich_by_model(
+            &mut data,
+            design_tmpdir,
+            key,
+            &mut larch_core::report::TokenObservations::default(),
+        );
+    }
     let mut buckets: BTreeMap<String, i64> = BTreeMap::new();
     for (vendor, prefix) in [
         ("claude", "C"),
-        ("codex", "D"),
+        ("codex", ""),
         ("cursor", "U"),
-        ("claude_sub", "CS"),
+        ("claude_sub", ""),
     ] {
         let bkey = format!("BUCKETS_{vendor}");
-        // The spawned Claude bucket is split by model below.
-        if vendor != "claude_sub"
+        // The Codex and spawned Claude buckets are split by model below.
+        if !prefix.is_empty()
             && let Some(Value::Object(bucket)) = data.get(&bkey)
         {
             buckets.insert(format!("{prefix}_IN"), json_int(bucket.get("input")));
@@ -722,44 +724,26 @@ fn read_token_report(design_tmpdir: &Path) -> BTreeMap<String, i64> {
             );
         }
     }
-    if let Some(Value::Object(by_model)) = data.get("BUCKETS_codex_by_model") {
-        let mut main = (0i64, 0i64, 0i64);
-        let mut mini = (0i64, 0i64, 0i64);
-        for (model, raw) in by_model {
-            let Value::Object(bucket) = raw else {
-                continue;
-            };
-            let target = if CODEX_MINI_MODELS.contains(&model.as_str()) {
-                &mut mini
-            } else {
-                &mut main
-            };
-            target.0 += json_int(bucket.get("input"));
-            target.1 += json_int(bucket.get("cached_input"));
-            target.2 += json_int(bucket.get("output"));
-        }
-        buckets.insert("D_IN".to_owned(), main.0);
-        buckets.insert("D_CR".to_owned(), main.1);
-        buckets.insert("D_OUT".to_owned(), main.2);
-        buckets.insert("D_MINI_IN".to_owned(), mini.0);
-        buckets.insert("D_MINI_CR".to_owned(), mini.1);
-        buckets.insert("D_MINI_OUT".to_owned(), mini.2);
-    }
+    let no_bucket = Map::new();
+    let codex_bucket = data.get("BUCKETS_codex").and_then(Value::as_object);
+    let mut model_flags = if codex_bucket.is_some() || data.contains_key("BUCKETS_codex_by_model") {
+        larch_core::report::codex_token_argv(&data, codex_bucket.unwrap_or(&no_bucket), started_at)
+    } else {
+        Vec::new()
+    };
     if let Some(Value::Object(bucket)) = data.get("BUCKETS_claude_sub") {
-        for [flag, count] in larch_core::report::claude_sub_token_argv(&data, bucket)
-            .as_chunks::<2>()
-            .0
-        {
-            buckets.insert(flag.clone(), count.parse().unwrap_or_default());
-        }
+        model_flags.extend(larch_core::report::claude_sub_token_argv(&data, bucket));
+    }
+    for [flag, count] in model_flags.as_chunks::<2>().0 {
+        buckets.insert(flag.clone(), count.parse().unwrap_or_default());
     }
     buckets.extend(cursor_buckets_by_model(&data));
     buckets
 }
 
 /// `(bucket-key, cost flag)` pairs in the exact order `_build_cost_args` emits.
-/// The spawned-Claude buckets are keyed by their flag and follow these.
-const COST_ARG_MAPPING: [(&str, &str); 21] = [
+/// The Codex and spawned-Claude buckets are keyed by their flag and follow these.
+const COST_ARG_MAPPING: [(&str, &str); 15] = [
     ("CLAUDE_T", "--claude-tokens"),
     ("CODEX_T", "--codex-tokens"),
     ("CURSOR_T", "--cursor-tokens"),
@@ -769,12 +753,6 @@ const COST_ARG_MAPPING: [(&str, &str); 21] = [
     ("C_CW5", "--claude-cache-write-5m-tokens"),
     ("C_CW1", "--claude-cache-write-1h-tokens"),
     ("C_OUT", "--claude-output-tokens"),
-    ("D_IN", "--codex-input-tokens"),
-    ("D_CR", "--codex-cached-input-tokens"),
-    ("D_OUT", "--codex-output-tokens"),
-    ("D_MINI_IN", "--codex-mini-input-tokens"),
-    ("D_MINI_CR", "--codex-mini-cached-input-tokens"),
-    ("D_MINI_OUT", "--codex-mini-output-tokens"),
     ("U_IN", "--cursor-input-tokens"),
     ("U_CR", "--cursor-cache-read-tokens"),
     ("U_OUT", "--cursor-output-tokens"),
@@ -1449,6 +1427,21 @@ fn run_design_failure_report_gate(
     }
 }
 
+/// Resolve the run's manifest: the live one, else the published copy.
+fn run_manifest_path(design_tmpdir: &Path, run_id: &str) -> PathBuf {
+    let live = design_tmpdir.join("manifest.json");
+    let published = design_tmpdir
+        .join("larch-logs")
+        .join("design")
+        .join(run_id)
+        .join("manifest.json");
+    if !live.is_file() && published.is_file() {
+        published
+    } else {
+        live
+    }
+}
+
 /// Port of `invoke_render`: call the in-process Rust `render run-summary` owner
 /// with an unchanged argument vector so the rendered body stays byte-identical.
 #[allow(clippy::too_many_arguments)]
@@ -1471,18 +1464,7 @@ fn invoke_render(
     cost_args: &[String],
 ) -> i32 {
     let out_file = design_tmpdir.join("final-summary.md");
-    let manifest_candidates = [
-        design_tmpdir.join("manifest.json"),
-        design_tmpdir
-            .join("larch-logs")
-            .join("design")
-            .join(run_id)
-            .join("manifest.json"),
-    ];
-    let manifest_path = manifest_candidates
-        .iter()
-        .find(|candidate| candidate.is_file())
-        .unwrap_or(&manifest_candidates[0])
+    let manifest_path = run_manifest_path(design_tmpdir, run_id)
         .display()
         .to_string();
     let issue_number = if issue.is_empty() { "0" } else { issue };
@@ -1695,7 +1677,10 @@ fn render_final_summary_impl(arguments: &[OsString]) -> ExitCode {
 
     persist_difficulty_record(&design_tmpdir, &run_id);
     refresh_final_reports(&design_tmpdir);
-    let cost_args = build_cost_args(&read_token_report(&design_tmpdir));
+    let started_at = run_manifest_path(&design_tmpdir, &run_id)
+        .parent()
+        .map_or_default(larch_core::report::manifest_only_started_at_text);
+    let cost_args = build_cost_args(&read_token_report(&design_tmpdir, &started_at));
     let duration = duration(&design_tmpdir);
     let (oos_count, oos_urls) = oos_info(&design_tmpdir);
     let run_logs_path = published_run_logs_path(&design_tmpdir, &run_id);
@@ -2119,7 +2104,7 @@ mod tests {
     #[test]
     fn read_token_report_parses_vendor_buckets() {
         let dir = tempfile::tempdir().expect("tmp");
-        assert!(read_token_report(dir.path()).is_empty());
+        assert!(read_token_report(dir.path(), "").is_empty());
         let json = r#"{
             "BUCKETS_claude": {"input": 4, "cache_read": 1, "cache_create_5m": 2, "cache_create_1h": 3, "output": 5},
             "claude": {"totals": {"total": 12}},
@@ -2127,10 +2112,10 @@ mod tests {
             "BUCKETS_cursor_by_model": {"composer": {"input": 1, "cache_read": 0, "output": 1}}
         }"#;
         fs::write(dir.path().join("token-report-final.json"), json).expect("write");
-        let buckets = read_token_report(dir.path());
+        let buckets = read_token_report(dir.path(), "");
         assert_eq!(buckets.get("C_IN"), Some(&4));
         assert_eq!(buckets.get("CLAUDE_T"), Some(&12));
-        assert_eq!(buckets.get("D_IN"), Some(&7));
+        assert_eq!(buckets.get("--codex-input-tokens"), Some(&7));
         assert_eq!(buckets.get("U_IN"), Some(&1));
     }
 
@@ -2476,8 +2461,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tmp");
         // Invalid JSON yields an empty map.
         fs::write(dir.path().join("token-report-final.json"), "not json").expect("write");
-        assert!(read_token_report(dir.path()).is_empty());
-        // A codex mini model routes to the mini triple; a non-object entry is skipped.
+        assert!(read_token_report(dir.path(), "").is_empty());
+        // Each codex model routes to its own flags; a non-object entry is skipped.
         let json = r#"{
             "BUCKETS_codex_by_model": {
                 "gpt-5.4-mini": {"input": 3, "cached_input": 1, "output": 2},
@@ -2486,9 +2471,33 @@ mod tests {
             }
         }"#;
         fs::write(dir.path().join("token-report-final.json"), json).expect("write");
-        let buckets = read_token_report(dir.path());
-        assert_eq!(buckets.get("D_MINI_IN"), Some(&3));
-        assert_eq!(buckets.get("D_IN"), Some(&4));
+        let buckets = read_token_report(dir.path(), "");
+        assert_eq!(buckets.get("--codex-gpt-5-4-mini-input-tokens"), Some(&3));
+        assert_eq!(buckets.get("--codex-gpt-5-5-input-tokens"), Some(&4));
+        // The ledger names the model that the report does not.
+        let ledger = dir.path().join("larch-tokens-a.jsonl");
+        fs::write(
+            &ledger,
+            concat!(
+                r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}"#,
+                "\n",
+                r#"{"type":"vendor","vendor":"codex","model":"gpt-5.4-mini","input":9,"ts":"2026-06-25T00:00:10Z"}"#,
+            ),
+        )
+        .expect("write");
+        let json = r#"{"BUCKETS_codex": {"input": 9}}"#;
+        fs::write(dir.path().join("token-report-final.json"), json).expect("write");
+        let buckets = read_token_report(dir.path(), "");
+        assert_eq!(buckets.get("--codex-gpt-5-4-mini-input-tokens"), Some(&9));
+        fs::remove_file(ledger).expect("remove");
+        // A run from before a price cut names the price it paid.
+        let json = r#"{"BUCKETS_codex_by_model": {"gpt-5.6-luna": {"input": 5}}}"#;
+        fs::write(dir.path().join("token-report-final.json"), json).expect("write");
+        let buckets = read_token_report(dir.path(), "2026-07-10T00:00:00Z");
+        assert_eq!(
+            buckets.get("--codex-mini-before-2026-07-30-input-tokens"),
+            Some(&5)
+        );
     }
 
     #[test]
@@ -2496,7 +2505,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tmp");
         let spawned = |json: &str| -> Vec<(String, String)> {
             fs::write(dir.path().join("token-report-final.json"), json).expect("write");
-            build_cost_args(&read_token_report(dir.path()))
+            build_cost_args(&read_token_report(dir.path(), ""))
                 .as_chunks::<2>()
                 .0
                 .iter()

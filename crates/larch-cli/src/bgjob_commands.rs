@@ -464,6 +464,10 @@ fn read_acknowledgement(
     let Some(stdout) = child.stdout.take() else {
         return Err(AcknowledgementFailure { reader: None });
     };
+    // Lets a test hold the timeout until the daemon reaches a startup phase.
+    if phase_barrier("before-acknowledgement-wait").is_err() {
+        return Err(AcknowledgementFailure { reader: None });
+    }
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     let reader = thread::spawn(move || {
         let mut line = String::new();

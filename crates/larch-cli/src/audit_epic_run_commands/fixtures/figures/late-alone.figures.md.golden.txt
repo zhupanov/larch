@@ -151,6 +151,10 @@ Each context an owner wrote again, by the operation it waited on: the phase of t
 |---|---|---|---|---|
 | unknown | 1 | 30000 | 1 | `costs:20260105T090000Z-1a2b` |
 
+## Steps
+
+No state block in the epic: no run of /implement-epic has written one, so there are no steps to charge, and no review figures.
+
 ## Timelines
 
 No timeline in the epic: no checkpoint has recorded a step owner's log, so the steps' phases and their durations are unknown.

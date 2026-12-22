@@ -178,7 +178,7 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
             let shown = printed(&args(world));
             let text = world.file("figures.md");
             assert_eq!(shown, text);
-            let own = |text: &str| world.own(text).replace("<epic>", world.epic());
+            let own = |golden: &str| world.own(golden).replace("<epic>", world.epic());
             assert_eq!(text, own(figures), "{text}");
             let cells = world.file("figures.tsv");
             assert_eq!(cells, own(tsv), "{cells}");
@@ -307,8 +307,13 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
                 if ["By step", "Each line"].contains(&table.as_str()) {
                     continue;
                 }
-                // The loop driver's spend is unknown here, so it rests on none.
-                assert!(sessions == SECOND || value == "-", "{table}: {row}");
+                // The loop driver's spend is unknown here, so it rests on none,
+                // and what the state block alone gives is no session's.
+                let states = ["Quality", "Bugs filed during the run"].contains(&table.as_str());
+                assert!(
+                    sessions == SECOND || value == "-" || states,
+                    "{table}: {row}"
+                );
             }
             assert_eq!(
                 session_rows(world),

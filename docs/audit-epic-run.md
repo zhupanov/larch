@@ -339,7 +339,7 @@ Each table's last column, *Evidence*, holds the ids of `evidence.tsv` that the r
 | Column | What it holds |
 |---|---|
 | `table` | the heading the table stands under, without its `#` marks |
-| `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies). A row whose key an earlier row of its table has, as version-58 agents without an id or [a step's later owner in one session](#work-redone-after-a-drain-or-a-broken-session) or two lines of one phase in one second, has a space and `(2)`, `(3)` and so on after it |
+| `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies). A row whose key an earlier row of its table has, as version-58 agents without an id or [a step's later owner in one session](#work-redone-after-a-drain-or-a-broken-session) or two lines of one phase in one second, has a space and `(2)`, `(3)` and so on after it. [*Quality*](#quality) has one row, `-` |
 | `column` | the column's name |
 | `value` | the cell's text, without backticks around it or escapes in it |
 | `sessions` | the keys of the sessions the cell rests on, comma-separated, or `-` |
@@ -440,6 +440,48 @@ They stand under *Context* and read the same rows, and the timeline where a tabl
 **What waiting awake would have cost.** *Waits, priced* takes the time after the timeline's `wait` lines and assumes one request every 150 seconds, each reading the owners' mean peak from the cache. An owner waits in the foreground by a command that returns after about 150 seconds, before the harness moves it to the background, and each return is a request. The 150 seconds is the audit's model of that wait, not a recorded figure. Set beside *Their cost, estimated*, it tells whether waiting in the background, whose price is a lapsed cache, would cost more or less.
 
 Version 58 recorded no model, no bands, no tokens written again and no times for them. Its rows show `-` there and are in no row of the last two tables. Its peaks, requests, contexts written again, starts and notices count as recorded, and its loop driver is counted once, as in the cost tables.
+
+### *Steps*
+
+What the run's dollars got for them: the steps, their reviews, and the bugs filed against them. Every figure but the dollars, the agents and the risk is the `state` block's, the run's latest. With no `state` block, or with one that can't be read, *Steps* is one sentence that says so, and the tables below it are left out.
+
+One row for each step, in the state's order:
+
+- ***Dollars*** and ***Agents*** come from the cost rows whose item is the step. A driver's row is never one, since a session agent's item is its number, which a step may have as its name.
+- ***Risk*** is the level that the latest `risk` line of the step's timeline names. Version 58 logged none, so its steps show `-`.
+- ***Rounds*** to ***Red after agreed*** are the state's, and `-` for a step that was not reviewed. *Decided alone* is also `-` in a state from version 58, which had no such column.
+
+**A step counts as reviewed** when both hold:
+
+- its `review` in the state isn't `-`, its `rounds` are above 0, or its state is `review`;
+- some session of the epic, named by `--session` or not, charged a review to it: a review agent (`review`, or `review/sub` for one that it started) or a reviewer's CLI review call (`review-<reviewer>`).
+
+The second rule leaves out a step that a session moved through review with no reviewer: the state has review figures for it, and nobody reviewed it.
+
+#### *By kind*
+
+The dollars of each kind of step. Below the table, *Charged to no step* adds the drivers' rows and the rows with no item. This is narrower than the section [*Charged to no step*](#the-cost-tables), which lists the rows of an item the state has no step for too, and no driver's. Here those items stand in a sentence of their own.
+
+#### *Quality*
+
+One row: the sums of the reviewed steps' figures, then the issues of the `state` block's found list. A bug filed against a step is one of two kinds:
+
+| Kind | Found in | What it says of the step's review |
+|---|---|---|
+| left by its own review | the step it is against | the review saw it, and it was left for later |
+| found afterwards | another step, or none | the review missed it |
+
+*Against no step* counts the issues filed as no merged step's bug (`none`), and *Against unknown* those whose filing named nothing (`unknown` or `-`). A skill step files follow-ups of its own work, so its issues are counted in *A skill step's issues* and in neither of these. A state block with no found list leaves the six figures `-`.
+
+With `--session`, *Quality* counts the issues found in the steps covered, and of the two kinds of bug those against a step covered.
+
+#### *Bugs filed during the run*
+
+One row for each issue of the found list but a skill step's follow-ups. *Worked by* names the steps of the whole state, covered or not, whose issue it is. *Issue state* is what [the forge said](#what-the-forge-knows) when `read` asked: `open`, `closed`, or `unknown` where it couldn't answer. It is `-` in a run directory with neither `bugs.tsv` nor `followups.tsv`, which `read` filled before it asked the forge.
+
+#### *By risk*
+
+*Steps* and *Quality* again by the level of [*Risk*](#steps): `easy`, `moderate`, `hard`, `risky`, any other level, then `-` for the steps with no risk line. A level with no step has no row.
 
 ### *Timelines*
 
