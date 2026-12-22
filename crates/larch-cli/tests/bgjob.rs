@@ -1198,7 +1198,12 @@ fn an_unacknowledged_start_is_bounded_and_recovers_its_durable_worker() {
     let tmpdir = sandbox.session("ack-timeout");
     let phases = sandbox.root.path().join("ack-timeout-phases");
     fs::create_dir_all(&phases).expect("phase directory");
-    fs::write(phases.join("before-acknowledgement.armed"), "").expect("arm barrier");
+    // Hold the launcher's timeout until the daemon is registered and blocked.
+    // Otherwise a slow daemon start loses to the timeout, and the launcher
+    // kills it before the barrier. The timeout is short to keep that visible.
+    for phase in ["before-acknowledgement", "before-acknowledgement-wait"] {
+        fs::write(phases.join(format!("{phase}.armed")), "").expect("arm barrier");
+    }
     let mut launcher = raw_larch(&sandbox);
     launcher
         .args(["bgjob", "start", "--step", "ack-timeout"])
@@ -1215,7 +1220,7 @@ fn an_unacknowledged_start_is_bounded_and_recovers_its_durable_worker() {
             "exec sleep 60",
         ])
         .env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &phases)
-        .env(ENV_TEST_BGJOB_STARTUP_ACK_TIMEOUT_S, "2");
+        .env(ENV_TEST_BGJOB_STARTUP_ACK_TIMEOUT_S, "0.01");
     let launcher = launcher.spawn().expect("start launcher");
     wait_for_file(
         &phases.join("before-acknowledgement.reached"),
@@ -1231,6 +1236,7 @@ fn an_unacknowledged_start_is_bounded_and_recovers_its_durable_worker() {
     );
     assert!(marker.contains("CHILD_BIRTH_IDENTITY="), "{marker:?}");
 
+    fs::write(phases.join("before-acknowledgement-wait.release"), "").expect("release launcher");
     let output = launcher.wait_with_output().expect("bounded launcher exit");
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert_eq!(output.stdout, b"BGJOB_ERROR=daemon-start-failed\n");
