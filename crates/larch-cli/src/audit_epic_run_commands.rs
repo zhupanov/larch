@@ -19,6 +19,7 @@ use crate::implement_epic_commands::{
     binding::{EpicRefusal, Pace, epic_host, resolve_epic_argument, with_forge, with_github_forge},
     bindings, emit, id_suffix,
     version::Identity,
+    watching::price_table,
     write_atomic,
 };
 use clap::{Args, Subcommand};
@@ -43,11 +44,12 @@ use larch_core::{
     implement_epic::{
         audit::marked_name,
         blocks,
+        cost::prices::PriceTable,
         forge::{AccessTier, Account, Comment, FailureKind, ForgeKind, RunForge, is_github_login},
         is_token,
         lift::create,
         rounds::parse_comment,
-        settings::driver_context_setting,
+        settings::{Settings, driver_context_setting, prices_setting},
         table::{one_line, project_of},
     },
 };
@@ -161,7 +163,13 @@ pub fn run(command: AuditEpicRunCommand) -> ExitCode {
         AuditEpicRunCommand::Rounds(args) => rounds(&args),
         AuditEpicRunCommand::Decisions(args) => read_decisions(&args, |name| env::var(name).ok()),
         AuditEpicRunCommand::Figures(args) => {
-            write_figures(&args, |name| env::var(name).ok(), stage)
+            let lookup = |name: &str| env::var(name).ok();
+            // Only the settings the figures use, so no other one refuses them.
+            price_table(&Settings {
+                prices: prices_setting(lookup),
+                ..Settings::default()
+            })
+            .and_then(|prices| write_figures(&args, lookup, &prices, stage))
         }
     })
 }
@@ -510,11 +518,13 @@ pub fn rounds(args: &RoundsArgs) -> Verb {
 }
 
 /// `figures`: the run directory's figures, as `figures.md` and a line a cell
-/// in `figures.tsv`, each staged through `stage`. Its setting is read through
+/// in `figures.tsv`, its lines priced by `prices` and each file staged
+/// through `stage`. The session agent's context limit is read through
 /// `lookup`.
 pub fn write_figures(
     args: &FiguresArgs,
     lookup: impl Fn(&str) -> Option<String>,
+    prices: &PriceTable,
     mut stage: impl FnMut(&Path, &str) -> Result<NamedTempFile, String>,
 ) -> Verb {
     let dir = std::path::absolute(&args.run)
@@ -534,7 +544,7 @@ pub fn write_figures(
     if let Some(file) = files.iter().find(|file| file.is_dir()) {
         return Err(format!("{} is a directory", file.display()));
     }
-    let (text, cells) = figures::render(&run, beside.as_ref(), driver_context);
+    let (text, cells) = figures::render(&run, beside.as_ref(), driver_context, prices);
     // Both are staged before either is replaced, so that a failed write can't
     // leave new figures beside old cells.
     let staged = [stage(&dir, &text)?, stage(&dir, &cells)?];
@@ -622,6 +632,8 @@ fn decision_lines(file: &Path, items: &[&str], not_counted: usize, destination: 
 
 #[cfg(test)]
 mod across_tests;
+#[cfg(test)]
+mod figures_cost_tests;
 #[cfg(test)]
 mod figures_tests;
 #[cfg(test)]

@@ -296,7 +296,7 @@ A step is protocol 2's when a protocol-2 session logged it, else protocol 1's wh
 larch audit-epic-run figures --run <dir> [--session <key>[,<key>...]] [--beside <other run directory>] [--path]
 ```
 
-`figures` turns the tables `read` wrote into the numbers a proposal may quote. It reads only the run directory and calls no forge. It writes `figures.md` and `figures.tsv` there, both anew on every call, then prints `figures.md`.
+`figures` turns the tables `read` wrote into the numbers a proposal may quote. It reads the run directory and the prices file `/implement-epic` prices by, and calls no forge. It writes `figures.md` and `figures.tsv` there, both anew on every call, then prints `figures.md`.
 
 | Option | What it does |
 |---|---|
@@ -313,10 +313,11 @@ Every refusal prints one line on stderr, exits 1, and writes nothing:
 - a key in `sessions.tsv` is not in a session key's form;
 - a `--session` key is empty or none of the epic's sessions;
 - a directory is in the place of `figures.md` or `figures.tsv`;
+- `LARCH_IMPLEMENT_EPIC_PRICES` names a prices file that can't be read or has a fault;
 - `LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT`, read for [how a session ended](#how-each-session-ended), is not a whole number above 0;
 - the command line has an unknown option, or an option without its value.
 
-The first three also hold for the directory of `--beside`. Both files are staged before either is replaced, so a write that fails leaves the earlier pair.
+The first three rules also hold for the directory of `--beside`. Both files are staged before either is replaced, so a write that fails leaves the earlier pair.
 
 ### Unknown is `-`
 
@@ -336,7 +337,7 @@ Each table's last column, *Evidence*, holds the ids of `evidence.tsv` that the r
 | Column | What it holds |
 |---|---|
 | `table` | the heading the table stands under, without its `#` marks |
-| `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies), and a step's later owner in one session has [a number](#work-redone-after-a-drain-or-a-broken-session) |
+| `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies). A row whose key an earlier row of its table has, as version-58 agents without an id or [a step's later owner in one session](#work-redone-after-a-drain-or-a-broken-session), has a space and `(2)`, `(3)` and so on after it |
 | `column` | the column's name |
 | `value` | the cell's text, without backticks around it or escapes in it |
 | `sessions` | the keys of the sessions the cell rests on, comma-separated, or `-` |
@@ -361,7 +362,7 @@ One row for each session, and with more than one an `all` row: the earliest star
 
 - ***Recorded***: `in a run` when a checkpoint wrote the costs comment, `recorded late` when `record-session` did, `protocol 1` for a version-58 record, and `-` with no costs comment.
 - ***Over 200k*** is `-` for a version-58 session, which recorded no such count. The `all` row sets the recorded counts against every session's requests, so with a version-58 session among them the share is a lower bound.
-- **Dollars** are shown to the cent.
+- **Dollars** are shown to the cent. The `all` row, like the *Total* of [*Cost by step kind*](#cost-by-step-kind), adds what each session recorded, so a loop driver that protocol 1 priced whole at every checkpoint is in it once for each session. [The cost tables](#the-cost-tables) count it once.
 
 ### *Across sessions*
 
@@ -405,6 +406,19 @@ Each step with a line in at least 3 sessions' timelines, with its state in the e
 #### Cost by step kind
 
 The dollars of the cost rows, a column for each session and a *Total*. `run` is the loop driver, the session agents and any row with no item. Any other row has the kind that the final state table gives its step, or `unknown step`. A session with no readable cost row shows `-`. A row's evidence names the sessions that recorded dollars for its kind.
+
+### The cost tables
+
+They split the dollars of `agents.tsv`, as recorded. With no row there, each section says so in one sentence instead. The *drivers* are the loop driver and the session agents. A *CLI call* is a reviewer's command-line call.
+
+- ***By role*** and ***By model***: a row for each role or model of a session, and with more than one session a row `all` for each over them all. *Agents* counts the cost rows, CLI calls among them. *Share of the session* is the share of the session's cost rows' sum, so a session's shares add up to 100%. *Dollars an agent* leaves out a row with no dollars recorded.
+- ***By token kind***: each role's dollars priced again from its tokens, beside what was recorded. A large *Difference* means that the prices file and the records disagree, or that a line could not be priced. The table's own text gives the rules. Version 58 recorded no model, so none of its lines can be priced: they are *Not exact*, with all their dollars in *Difference*.
+- ***The dearest agents***: the ten of most dollars, without drivers and CLI calls.
+- ***The dearest paid CLI calls***: the ten of most dollars, then the count and dollars of every call recorded above $0. *Tokens* are the call's input, cache read and cache write tokens together.
+- ***Charged to no step***: the rows with no item, or with one that is no step of the `state` block. *Question* is the operator's question the work answers: its item (`q2`, or `@q2` for a call), or with no item the first word of what it was started as.
+- ***The drivers apart***: each driver's row as recorded, and the loop driver's spend.
+
+**The loop driver is counted once.** Under protocol 2 each session holds the loop driver's requests of its own interval, so its rows add up. Version 58 priced the driver's whole transcript at every checkpoint. Of its loop driver rows with the same first request time, a sum over sessions counts only the one with the latest last request. Each session's own rows still show what that session recorded. A loop driver row with no dollars recorded shows `-` and counts in no sum of dollars.
 
 ## `decisions`
 
