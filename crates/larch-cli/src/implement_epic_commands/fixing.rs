@@ -6,6 +6,7 @@
 use super::{
     AwaitFileArgs, FixerCheckArgs, Outcome, Run, Verb,
     binding::Pace,
+    cleaning::{self, CLONES},
     named_step, read_file,
     steps::settle_files,
     watching::{find_transcripts, first_context_line, fixers_ended},
@@ -106,6 +107,22 @@ fn brief_name(number: u32, k: u32, first: &str) -> String {
     } else {
         format!("brief-fix-{number}-{k}.md")
     }
+}
+
+/// The names of the clones round `round`'s fixer briefs gave its fixers:
+/// each `fix-<k>` of the step's `clones/` a brief names.
+pub(super) fn round_clones(dir: &Path, step: &str, round: u32) -> Vec<String> {
+    let first = format!("brief-fix-{round}.md");
+    let place = format!("/steps/{step}/{CLONES}/fix-");
+    let mut names = Vec::new();
+    for k in 1..=FIXERS_A_ROUND {
+        let brief = fs::read_to_string(dir.join(brief_name(round, k, &first))).unwrap_or_default();
+        for after in brief.split(&place).skip(1) {
+            let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+            names.push(format!("fix-{digits}"));
+        }
+    }
+    names
 }
 
 /// The round of a fixer's hand-back file `--file` names in the step
@@ -265,7 +282,7 @@ pub(super) async fn await_file_paced(
 }
 
 /// `fixer-check`: check `fixer-<n>.md` and the fixer's answers, then name
-/// them the round's answers.
+/// them the round's answers and free the build output of the round's fixers.
 ///
 /// # Errors
 /// Refuses a protocol-1 run and an unknown step; names a file that could not
@@ -366,10 +383,12 @@ pub fn fixer_check(args: &FixerCheckArgs) -> Verb {
             .map_err(|error| format!("{}: {error}", candidate.display()))?;
     }
     log_once(&run, &args.step, &dir, &handback.log_text())?;
-    Ok(Outcome::ok(vec![
+    let mut lines = vec![
         format!("answers {}", answers_path.display()),
         format!("heads {}", handback.heads_text()),
-    ]))
+    ];
+    lines.extend(cleaning::free_known(&run, &args.step, Some(round))?);
+    Ok(Outcome::ok(lines))
 }
 
 /// Append the `handback` line `text` to the step's log unless it is there.

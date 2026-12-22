@@ -1,4 +1,5 @@
-//! Deleting a merged step's clones (#9250) on both forges.
+//! Deleting a merged step's clones (#9250) on both forges, and freeing the
+//! build output of an open step's ended agents (#9467).
 #[cfg(test)]
 mod cleanup_tests {
     use super::super::{FakeWorkspace, World, block_on, check, lines, names};
@@ -50,13 +51,62 @@ mod cleanup_tests {
         (world, pr)
     }
 
+    /// What cargo leaves in `clone`: 4096 bytes, and its mark, empty.
+    fn build(clone: &Path) {
+        fs::create_dir_all(clone.join("target/debug")).expect("target");
+        fs::write(clone.join("target/debug/larch"), vec![0_u8; 4096]).expect("binary");
+        fs::write(clone.join("target/CACHEDIR.TAG"), "").expect("mark");
+    }
+
+    /// Write owner `brief` in a step directory, `age` seconds ago.
+    fn owner_brief(step_dir: &Path, brief: &str, age: u64) {
+        let path = step_dir.join(brief);
+        fs::write(&path, "brief\n").expect("brief");
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| {
+                file.set_modified(
+                    std::time::SystemTime::now() - std::time::Duration::from_secs(age),
+                )
+            })
+            .expect("time");
+    }
+
+    /// The checkpoint's lines on the step's clones.
+    fn checkpoint_cleaning(world: &World) -> Vec<String> {
+        let outcome = block_on(checkpoint(
+            world.dyn_forge(),
+            &world.run,
+            None,
+            false,
+            false,
+        ))
+        .expect("checkpoint");
+        outcome
+            .lines
+            .into_iter()
+            .filter(|line| {
+                ["removed ", "freed ", "busy ", "kept "]
+                    .iter()
+                    .any(|word| line.starts_with(word))
+            })
+            .collect()
+    }
+
+    /// A clone whose build output is gone and whose rest is there.
+    fn assert_only_build_output_gone(clone: &Path) {
+        assert!(!clone.join("target").exists(), "{}", clone.display());
+        assert!(clone.join(".git/HEAD").is_file());
+        assert!(clone.join(".git/scratch").is_dir());
+    }
+
     /// A clone with a build tree under a step directory, beside its records.
     fn clone_in(step_dir: &Path, word: &str) -> std::path::PathBuf {
         let clone = cleaning::new_clone_dir(step_dir, word).expect("clone dir");
         fs::create_dir_all(clone.join(".git/scratch")).expect("git");
         fs::write(clone.join(".git/HEAD"), "ref: refs/heads/feature\n").expect("head");
-        fs::create_dir_all(clone.join("target/debug")).expect("target");
-        fs::write(clone.join("target/debug/larch"), vec![0_u8; 4096]).expect("binary");
+        build(&clone);
         for record in RECORDS {
             let path = step_dir.join(record);
             fs::create_dir_all(path.parent().expect("parent")).expect("record dir");
@@ -284,6 +334,154 @@ mod cleanup_tests {
         );
         assert!(!clone.exists());
         assert_records_kept(&dir);
+    }
+
+    #[test]
+    fn a_checkpoint_frees_an_ended_owners_build_output_alone() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (world, _) = world(kind, StepState::Review);
+            let dir = world.run.step_dir("s1").expect("dir");
+            let clone = clone_in(&dir, "s1");
+            let fix = clone_in(&dir, "fix");
+            let earlier = Run {
+                dir: world.scratch().join("earlier"),
+            };
+            fs::create_dir_all(&earlier.dir).expect("earlier");
+            earlier
+                .write("epic", &world.run.read("epic"))
+                .expect("epic");
+            let earlier_dir = earlier.step_dir("s1").expect("dir");
+            let old = clone_in(&earlier_dir, "s1");
+            // Owner 2 here is newer than its predecessor's hand-back, and
+            // the earlier session's owner handed nothing back.
+            fs::remove_file(earlier_dir.join("handback.md")).expect("handback");
+            owner_brief(&earlier_dir, "brief-own.md", 90);
+            owner_brief(&dir, "brief-own.md", 90);
+            fs::rename(dir.join("handback.md"), dir.join("earlier.md")).expect("move");
+            owner_brief(&dir, "handback.md", 60);
+            owner_brief(&dir, "brief-own-2.md", 30);
+            world.run.write("running", "s1\n").expect("running");
+            let old_kept = format!(
+                "kept {} its owner may be at work",
+                old.join("target").display()
+            );
+            assert_eq!(
+                checkpoint_cleaning(&world),
+                [old_kept.clone(), "freed s1 0".to_owned()]
+            );
+            // Given up, the owner may still be at work: kept, and said.
+            world.run.write("running", "").expect("running");
+            let kept = checkpoint_cleaning(&world);
+            assert_eq!(kept.len(), 4, "{kept:?}");
+            for path in [&clone, &fix] {
+                let line = format!(
+                    "kept {} its owner may be at work",
+                    path.join("target").display()
+                );
+                assert!(kept.contains(&line), "{kept:?}");
+                assert!(path.join("target/debug/larch").is_file());
+            }
+            // Handed back, but a fixer of it may still run.
+            owner_brief(&dir, "handback.md", 10);
+            fs::write(
+                dir.join("log.md"),
+                "- 2026-01-02T00:00:00Z start: s1 fix 2\n",
+            )
+            .expect("log");
+            let kept = checkpoint_cleaning(&world);
+            assert!(
+                kept.contains(&format!(
+                    "kept {} a fixer may be at work",
+                    fix.join("target").display()
+                )),
+                "{kept:?}"
+            );
+            assert!(clone.join("target").is_dir() && fix.join("target").is_dir());
+            fs::write(dir.join("fixer-2.md"), "round: 2\n").expect("fixer");
+            assert_eq!(
+                checkpoint_cleaning(&world),
+                [
+                    old_kept,
+                    format!("removed {} 4096", fix.join("target").display()),
+                    format!("removed {} 4096", clone.join("target").display()),
+                    "freed s1 8192".to_owned(),
+                ]
+            );
+            assert_only_build_output_gone(&clone);
+            assert_only_build_output_gone(&fix);
+            assert!(old.join("target/debug/larch").is_file());
+            assert_records_kept(&dir);
+            // An earlier session's owner that handed back ended too.
+            fs::write(earlier_dir.join("handback.md"), "kept\n").expect("handback");
+            assert_eq!(
+                checkpoint_cleaning(&world).last().map(String::as_str),
+                Some("freed s1 4096")
+            );
+            assert_only_build_output_gone(&old);
+            assert!(checkpoint_cleaning(&world).is_empty());
+        }
+    }
+
+    #[test]
+    fn an_ended_owners_clone_a_process_works_in_keeps_its_build_output() {
+        let (world, _) = world(ForgeKind::GitHub, StepState::Agreed);
+        let dir = world.run.step_dir("s1").expect("dir");
+        let clone = clone_in(&dir, "s1");
+        owner_brief(&dir, "brief-own.md", 30);
+        // The process works beside `target`, not in it.
+        let mut child = std::process::Command::new("sleep") // lint-subprocess-via-runner: ok test-only stand-in for a process working in a clone
+            .arg("60")
+            .current_dir(clone.join(".git"))
+            .spawn()
+            .expect("sleep");
+        let busy = checkpoint_cleaning(&world);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(
+            busy,
+            [
+                format!("busy {} process", clone.join("target").display()),
+                "freed s1 0".to_owned(),
+            ]
+        );
+        assert!(clone.join("target/debug/larch").is_file());
+        assert_eq!(
+            checkpoint_cleaning(&world).last().map(String::as_str),
+            Some("freed s1 4096")
+        );
+        assert_only_build_output_gone(&clone);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_clone_with_no_build_output_of_its_own_is_left_alone() {
+        let (world, _) = world(ForgeKind::GitHub, StepState::Agreed);
+        let dir = world.run.step_dir("s1").expect("dir");
+        let outside = world.scratch().join("outside");
+        build(&outside);
+        // No `target`; a `target` of the repo's own; a `target` linked out of
+        // the clone; and a clone linked out of the run.
+        let plain = cleaning::new_clone_dir(&dir, "s1").expect("clone");
+        let own = cleaning::new_clone_dir(&dir, "s1").expect("clone");
+        fs::create_dir_all(own.join("target")).expect("target");
+        fs::write(own.join("target/list.txt"), "source").expect("source");
+        let linked = cleaning::new_clone_dir(&dir, "s1").expect("clone");
+        std::os::unix::fs::symlink(outside.join("target"), linked.join("target")).expect("link");
+        std::os::unix::fs::symlink(&outside, dir.join("clones/s1-9")).expect("link");
+        owner_brief(&dir, "brief-own.md", 30);
+        fs::write(dir.join("handback.md"), "back\n").expect("handback");
+        assert!(checkpoint_cleaning(&world).is_empty());
+        assert!(plain.is_dir());
+        assert!(own.join("target/list.txt").is_file());
+        assert!(fs::symlink_metadata(linked.join("target")).is_ok());
+        assert!(outside.join("target/debug/larch").is_file());
+        // A symlink inside build output goes; what it names stays.
+        build(&own);
+        std::os::unix::fs::symlink(&outside, own.join("target/link")).expect("link");
+        let freed = checkpoint_cleaning(&world);
+        assert_eq!(freed.len(), 2, "{freed:?}");
+        assert!(!own.join("target").exists());
+        assert!(outside.join("target/debug/larch").is_file());
     }
 
     #[test]

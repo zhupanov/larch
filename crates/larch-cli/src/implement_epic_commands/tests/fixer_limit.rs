@@ -1023,6 +1023,67 @@ mod fixer_limit_tests {
         checking_the_fixer(ForgeKind::GitLab);
     }
 
+    // #9467: a hand-back taken in frees the build output of the round's
+    // fixers, both attempts', and of no other clone.
+    #[test]
+    fn fixer_check_frees_the_build_output_of_the_rounds_fixers_alone() {
+        let world = world(ForgeKind::GitHub, 2);
+        let clones = dir(&world).join("clones");
+        let target = |name: &str| clones.join(name).join("target");
+        for name in ["fix-1", "fix-2", "fix-3", "fix-20", "s4-1"] {
+            fs::create_dir_all(target(name)).expect("target");
+            fs::write(clones.join(name).join("main.rs"), "source").expect("source");
+            fs::write(target(name).join("CACHEDIR.TAG"), "mark").expect("mark");
+        }
+        let brief = |name: &str| format!("a fresh clone at {}.\n", clones.join(name).display());
+        put(&world, "brief-fix-2.md", &brief("fix-1"));
+        put(&world, "brief-fix-3.md", &brief("fix-2"));
+        put(&world, "brief-fix-3-2.md", &brief("fix-3"));
+        put(&world, "brief-fix-4.md", &brief("fix-20"));
+        put(&world, "findings-3.md", FINDINGS);
+        put(&world, "decisions-3.md", "");
+        put(
+            &world,
+            "candidate-answers-3.md",
+            "## 1. fixed in abc1234\n## 2. fixed in abc1234\n## 3. fixed in abc1234\n## 4. fixed in abc1234\n",
+        );
+        put(
+            &world,
+            "fixer-3.md",
+            &fixer_file(&world, "3", &format!("{HEAD},{OTHER}")),
+        );
+        // Refused, the hand-back is not taken in: nothing goes.
+        assert_eq!(check(&world).code, 1);
+        assert!(target("fix-2").is_dir() && target("fix-3").is_dir());
+        put(
+            &world,
+            "fixer-3.md",
+            &fixer_file(&world, "3", &format!("{HEAD},{OTHER}"))
+                .replace("fixed 2 disputed 0 later 2", "fixed 4 disputed 0 later 0"),
+        );
+        let passed = check(&world);
+        assert_eq!(passed.code, 0, "{:?}", passed.lines);
+        assert_eq!(
+            passed.lines[2..],
+            [
+                format!("removed {} 4", target("fix-2").display()),
+                format!("removed {} 4", target("fix-3").display()),
+                "freed s4 8".to_owned(),
+            ]
+        );
+        for (name, kept) in [
+            ("fix-1", true),
+            ("fix-2", false),
+            ("fix-3", false),
+            ("fix-20", true),
+            ("s4-1", true),
+        ] {
+            assert_eq!(target(name).exists(), kept, "{name}");
+            assert!(clones.join(name).join("main.rs").is_file());
+        }
+        assert_eq!(check(&world).lines, passed.lines[..2]);
+    }
+
     // Acceptance 8: protocol 1 on the resumed version-58 fixture: refused.
     fn protocol_one(kind: ForgeKind) {
         use super::super::v58_fixtures::v58_fixture_tests::{fixture_dir, load, start_run_v58};
