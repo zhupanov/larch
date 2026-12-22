@@ -207,3 +207,85 @@ The drivers apart	all / -	Model	-	20260106T080000Z-00a1,20260107T080000Z-00b2	co
 The drivers apart	all / -	Requests	70	20260106T080000Z-00a1,20260107T080000Z-00b2	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
 The drivers apart	all / -	Dollars	8.70	20260106T080000Z-00a1,20260107T080000Z-00b2	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
 The drivers apart	summary	Loop driver	-	-	-
+Steps	s1	Step	s1	20260106T080000Z-00a1	state,costs:20260106T080000Z-00a1
+Steps	s1	Kind	issue	20260106T080000Z-00a1	state,costs:20260106T080000Z-00a1
+Steps	s1	State	done	20260106T080000Z-00a1	state,costs:20260106T080000Z-00a1
+Steps	s1	Dollars	12.34	20260106T080000Z-00a1	state,costs:20260106T080000Z-00a1
+Steps	s1	Agents	own 1	20260106T080000Z-00a1	state,costs:20260106T080000Z-00a1
+Steps	s1	PRs	acme/app<pr>11	20260106T080000Z-00a1	state,costs:20260106T080000Z-00a1
+Steps	s1	Risk	-	20260106T080000Z-00a1	state,costs:20260106T080000Z-00a1
+Steps	s1	Rounds	-	20260106T080000Z-00a1	state,costs:20260106T080000Z-00a1
+Steps	s1	Blocking	-	20260106T080000Z-00a1	state,costs:20260106T080000Z-00a1
+Steps	s1	Other	-	20260106T080000Z-00a1	state,costs:20260106T080000Z-00a1
+Steps	s1	Reached the cap	-	20260106T080000Z-00a1	state,costs:20260106T080000Z-00a1
+Steps	s1	Decided alone	-	20260106T080000Z-00a1	state,costs:20260106T080000Z-00a1
+Steps	s1	Red after agreed	-	20260106T080000Z-00a1	state,costs:20260106T080000Z-00a1
+Steps	s2	Step	s2	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+Steps	s2	Kind	issue	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+Steps	s2	State	done	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+Steps	s2	Dollars	8.50	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+Steps	s2	Agents	own 2	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+Steps	s2	PRs	acme/app<pr>12	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+Steps	s2	Risk	-	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+Steps	s2	Rounds	-	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+Steps	s2	Blocking	-	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+Steps	s2	Other	-	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+Steps	s2	Reached the cap	-	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+Steps	s2	Decided alone	-	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+Steps	s2	Red after agreed	-	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+Steps	s3	Step	s3	-	state
+Steps	s3	Kind	issue	-	state
+Steps	s3	State	todo	-	state
+Steps	s3	Dollars	-	-	state
+Steps	s3	Agents	-	-	state
+Steps	s3	PRs	-	-	state
+Steps	s3	Risk	-	-	state
+Steps	s3	Rounds	-	-	state
+Steps	s3	Blocking	-	-	state
+Steps	s3	Other	-	-	state
+Steps	s3	Reached the cap	-	-	state
+Steps	s3	Decided alone	-	-	state
+Steps	s3	Red after agreed	-	-	state
+By kind	issue	Kind	issue	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+By kind	issue	Steps	3	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+By kind	issue	Dollars	20.84	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+By kind	issue	Dollars a step	6.95	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+By kind	summary	Charged to no step	8.70	20260106T080000Z-00a1,20260107T080000Z-00b2	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+By kind	summary	Charged to no step, of all	29.5%	20260106T080000Z-00a1,20260107T080000Z-00b2	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+By kind	summary	Charged to no step, the drivers	8.70	20260106T080000Z-00a1,20260107T080000Z-00b2	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+By kind	summary	Charged to no step, the other agents	0.00	20260106T080000Z-00a1,20260107T080000Z-00b2	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+Quality	-	Steps reviewed	0	-	state
+Quality	-	Mean rounds a step	-	-	state
+Quality	-	Findings that block	-	-	state
+Quality	-	Findings that don't	-	-	state
+Quality	-	Reached the cap	-	-	state
+Quality	-	Decided alone	-	-	state
+Quality	-	Red after agreed	-	-	state
+Quality	-	Filed during the run	2	-	state
+Quality	-	A skill step's issues	0	-	state
+Quality	-	Bugs left by a step's own review	1	-	state
+Quality	-	Bugs found afterwards	0	-	state
+Quality	-	Against no step	1	-	state
+Quality	-	Against unknown	0	-	state
+Bugs filed during the run	acme/app#7	Issue	acme/app#7	-	state
+Bugs filed during the run	acme/app#7	Found in	s1	-	state
+Bugs filed during the run	acme/app#7	Against	s1	-	state
+Bugs filed during the run	acme/app#7	Filed	2026-01-06	-	state
+Bugs filed during the run	acme/app#7	Kind	left by its own review	-	state
+Bugs filed during the run	acme/app#7	Worked by	-	-	state
+Bugs filed during the run	acme/app#7	Issue state	unknown	-	state
+Bugs filed during the run	acme/app#8	Issue	acme/app#8	-	state
+Bugs filed during the run	acme/app#8	Found in	s2	-	state
+Bugs filed during the run	acme/app#8	Against	none	-	state
+Bugs filed during the run	acme/app#8	Filed	2026-01-07	-	state
+Bugs filed during the run	acme/app#8	Kind	against no step	-	state
+Bugs filed during the run	acme/app#8	Worked by	-	-	state
+Bugs filed during the run	acme/app#8	Issue state	unknown	-	state
+By risk	-	Risk	-	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+By risk	-	Steps	3	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+By risk	-	Dollars	20.84	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+By risk	-	Dollars a step	6.95	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+By risk	-	Steps reviewed	0	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+By risk	-	Mean rounds a step	-	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+By risk	-	Reached the cap	-	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2
+By risk	-	Bugs	1	20260106T080000Z-00a1,20260107T080000Z-00b2	state,costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2

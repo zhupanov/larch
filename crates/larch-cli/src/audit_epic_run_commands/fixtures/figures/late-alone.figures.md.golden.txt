@@ -97,3 +97,7 @@ None.
 | `20260105T090000Z-1a2b` | session | claude-opus-5-6 | 12 | 1.25 | `costs:20260105T090000Z-1a2b` |
 
 The loop driver's spend: - over 0 sessions.
+
+## Steps
+
+No state block in the epic: no run of /implement-epic has written one, so there are no steps to charge, and no review figures.

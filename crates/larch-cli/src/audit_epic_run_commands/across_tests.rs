@@ -2,7 +2,7 @@
 //! in-memory forge (#9222).
 
 #[cfg(test)]
-mod audit_epic_run_across_tests {
+pub(super) mod audit_epic_run_across_tests {
     use super::super::{
         figures_tests::audit_epic_run_figures_tests::{args, cells, of_sessions, printed},
         read_tests::audit_epic_run_read_tests::World,
@@ -43,7 +43,7 @@ mod audit_epic_run_across_tests {
 
     /// A protocol-2 costs comment: `<item> <role> <dollars>` for each agent,
     /// then `tail`'s parts.
-    fn costs(key: &str, agents: &[&str], tail: &str) -> String {
+    pub fn costs(key: &str, agents: &[&str], tail: &str) -> String {
         let mut text = format!("table agents\n{AGENTS_HEADER}");
         for (number, agent) in (1..).zip(agents) {
             let [item, role, dollars] =
@@ -72,7 +72,7 @@ mod audit_epic_run_across_tests {
     }
 
     /// `### <step>` with its lines, `<phase>: <text>`, one a minute.
-    fn timeline(steps: &[(&str, &[&str])]) -> String {
+    pub fn timeline(steps: &[(&str, &[&str])]) -> String {
         let mut text = String::new();
         for (step, lines) in steps {
             let _ = writeln!(text, "### {step}");
@@ -95,7 +95,7 @@ mod audit_epic_run_across_tests {
     }
 
     /// The epic with these `(mark, text)` comments, read on one forge.
-    fn world_on(kind: ForgeKind, body: &str, comments: &[(String, String)]) -> World {
+    pub fn world_on(kind: ForgeKind, body: &str, comments: &[(String, String)]) -> World {
         let world = World::new(kind, body);
         for (id, (mark, text)) in (1..).zip(comments) {
             world.post(&id.to_string(), mark, text);
@@ -113,7 +113,7 @@ mod audit_epic_run_across_tests {
     }
 
     /// A session's costs and timeline comments.
-    fn session(key: &str, costs: String, timeline: String) -> [(String, String); 2] {
+    pub fn session(key: &str, costs: String, timeline: String) -> [(String, String); 2] {
         [block("costs", key, costs), block("timeline", key, timeline)]
     }
 

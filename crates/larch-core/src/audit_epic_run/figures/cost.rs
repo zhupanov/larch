@@ -34,7 +34,6 @@ use std::{
 const ROLES: &str = "A role is what the agent's description named as it was started (own, the owner of a step; implement, review, fix, check, skill; */sub* for an agent another started that names no step); *other* is an agent whose description names none. The drivers: *session*, a session agent, and *loop*, the loop driver.";
 const PANEL_ROLES: &str = "The panel's roles: *review-*, *discuss-* and *check-*, then the reviewer's CLI. A CLI call is a line each attempt, a failed one among them, its tokens summed over the command's own turns and no context of its own: it is no agent in the agents' counts. A call billed by a subscription is counted at $0; a metered call at its model's price.";
 const REVIEWS: &str = "What the reviews found, beside these dollars: Steps and its Quality, and each session's under Session against session.";
-const NONE: &str = "None.";
 /// How many rows a table of the dearest has.
 const DEAREST: usize = 10;
 /// The context a request of the *over 200k* column has more than.
@@ -102,7 +101,7 @@ fn only<'a>(rows: &[&'a Row], keep: impl Fn(&Row) -> bool) -> Vec<&'a Row> {
 /// The rows a sum over sessions adds: all but the loop driver's rows of
 /// protocol 1 that a later one of the same transcript holds. A row recorded
 /// with no dollars holds no other's.
-fn counted<'a>(run: &Run, rows: &[&'a Row]) -> Vec<&'a Row> {
+pub(super) fn counted<'a>(run: &Run, rows: &[&'a Row]) -> Vec<&'a Row> {
     let old: BTreeSet<&str> = run
         .rows(SESSIONS_FILE)
         .iter()
@@ -136,7 +135,7 @@ fn counted<'a>(run: &Run, rows: &[&'a Row]) -> Vec<&'a Row> {
 }
 
 /// The costs comments of the rows' sessions, in the sessions' order.
-fn evidence(run: &Run, rows: &[&Row]) -> Vec<String> {
+pub(super) fn evidence(run: &Run, rows: &[&Row]) -> Vec<String> {
     let of: BTreeSet<&str> = rows.iter().map(|row| cell(row, "session")).collect();
     run.sessions()
         .iter()
@@ -146,7 +145,7 @@ fn evidence(run: &Run, rows: &[&Row]) -> Vec<String> {
         .collect()
 }
 
-fn spent(rows: &[&Row]) -> Option<f64> {
+pub(super) fn spent(rows: &[&Row]) -> Option<f64> {
     sum_dollars(rows.iter().copied(), "cost")
 }
 
@@ -402,7 +401,7 @@ fn dearest_agents(run: &Run, page: &mut Page<'_>, rows: &[&Row]) {
     page.heading(2, "The dearest agents");
     let agents = only(rows, |row| !is_driver(row) && !is_call(row));
     if agents.is_empty() {
-        page.text(NONE);
+        page.text(sentences::NONE);
         return;
     }
     page.text("The ten dearest, the drivers apart (Sessions has theirs).");
@@ -508,7 +507,7 @@ fn no_step(run: &Run, page: &mut Page<'_>, rows: &[&Row]) {
             && (item == UNKNOWN || steps.as_ref().is_some_and(|steps| !steps.contains(item)))
     });
     if charged.is_empty() {
-        page.text(NONE);
+        page.text(sentences::NONE);
         return;
     }
     charged.sort_by_key(|row| cell(row, "agent"));
@@ -574,7 +573,7 @@ fn drivers(run: &Run, page: &mut Page<'_>, rows: &[&Row], once: &[&Row]) {
     page.heading(3, "The drivers apart");
     let driving = only(rows, is_driver);
     if driving.is_empty() {
-        page.text(NONE);
+        page.text(sentences::NONE);
     } else {
         let mut columns = vec![Column::key("Session"), Column::key("Role")];
         columns.extend(["Model", "Requests", "Dollars"].map(Column::new));

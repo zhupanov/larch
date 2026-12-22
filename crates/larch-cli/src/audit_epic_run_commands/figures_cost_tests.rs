@@ -2,7 +2,7 @@
 //! `figures_tests` and over cost rows crafted in their place.
 
 #[cfg(test)]
-mod audit_epic_run_figures_cost_tests {
+pub(super) mod audit_epic_run_figures_cost_tests {
     use super::super::{
         figures_tests::audit_epic_run_figures_tests::{
             Fixture, LATE_ALONE, LOOP_OF_THREE, MIGRATED, PAID_CALLS, PROTOCOL_1,
@@ -22,7 +22,7 @@ mod audit_epic_run_figures_cost_tests {
     const PANEL: &str = "The panel's roles: *review-*";
 
     /// The values of `columns` in one row of the last figures written.
-    fn values<const N: usize>(
+    pub fn values<const N: usize>(
         world: &World,
         table: &str,
         row: &str,
@@ -36,7 +36,7 @@ mod audit_epic_run_figures_cost_tests {
     }
 
     /// The rows of one table.
-    fn rows(world: &World, table: &str) -> BTreeSet<String> {
+    pub fn rows(world: &World, table: &str) -> BTreeSet<String> {
         cells(world)
             .into_keys()
             .filter(|[of, ..]| of == table)
@@ -45,7 +45,7 @@ mod audit_epic_run_figures_cost_tests {
     }
 
     /// The text under one heading.
-    fn section<'a>(shown: &'a str, heading: &str) -> &'a str {
+    pub fn section<'a>(shown: &'a str, heading: &str) -> &'a str {
         let (_, rest) = shown
             .split_once(&format!("# {heading}\n"))
             .unwrap_or_else(|| panic!("{heading}"));
@@ -78,7 +78,7 @@ mod audit_epic_run_figures_cost_tests {
         fs::write(world.path().join("agents.tsv"), text).expect("agents");
     }
 
-    fn replace(world: &World, file: &str, from: &str, to: &str) {
+    pub fn replace(world: &World, file: &str, from: &str, to: &str) {
         let text = world.file(file);
         assert!(text.contains(from), "{file}: {from}");
         fs::write(world.path().join(file), text.replace(from, to)).expect("a table");

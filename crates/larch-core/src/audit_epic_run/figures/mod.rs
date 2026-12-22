@@ -10,6 +10,7 @@
 //! * [`across`]: the tables that read the run as a sequence of sessions.
 //! * [`ending`]: how a session ended.
 //! * [`cost`]: the dollars by role, model and kind of token, and the dearest.
+//! * [`steps`]: the steps, their reviews, and the bugs filed against them.
 //!
 //! A table is a module with one function that writes its section to the
 //! [`Page`], called from [`render`]. In every cell `-` is unknown, `0` was
@@ -24,6 +25,7 @@ pub mod page;
 pub mod run;
 pub mod sentences;
 pub mod sessions;
+pub mod steps;
 pub mod timeline;
 
 use crate::implement_epic::{cost::prices::PriceTable, utc_seconds};
@@ -55,6 +57,7 @@ pub fn render(
     sessions::write(run, &mut page);
     across::write(run, driver_context, &mut page);
     cost::write(run, prices, &mut page);
+    steps::write(run, &mut page);
     page.finish()
 }
 

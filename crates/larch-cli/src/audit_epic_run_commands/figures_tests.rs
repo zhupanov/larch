@@ -4,7 +4,7 @@
 //! its body and its session comments, each after a line `=== <mark>`, with
 //! `<pr>` for the forge's change separator. The expected files are
 //! `<name>.figures.md.golden.txt` and `<name>.figures.tsv.golden.txt`, with
-//! `<epic>` for the epic's reference.
+//! `<epic>` for the epic's reference and `<pr>` as in the input.
 
 #[cfg(test)]
 pub(super) mod audit_epic_run_figures_tests {
@@ -176,10 +176,10 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
             let shown = printed(&args(world));
             let text = world.file("figures.md");
             assert_eq!(shown, text);
-            let own = |text: &str| text.replace(world.epic(), "<epic>");
-            assert_eq!(own(&text), figures, "{}", own(&text));
-            let cells = own(&world.file("figures.tsv"));
-            assert_eq!(cells, tsv, "{cells}");
+            let own = |golden: &str| world.own(golden).replace("<epic>", world.epic());
+            assert_eq!(text, own(figures), "{text}");
+            let cells = world.file("figures.tsv");
+            assert_eq!(cells, own(tsv), "{cells}");
             assert_eq!(
                 world.file("faults.tsv").lines().count(),
                 1 + usize::from(fixture == LATE_ALONE)
@@ -296,8 +296,13 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
                 "{shown}"
             );
             for ([table, row, _], [value, sessions, _]) in cells(world) {
-                // The loop driver's spend is unknown here, so it rests on none.
-                assert!(sessions == SECOND || value == "-", "{table}: {row}");
+                // The loop driver's spend is unknown here, so it rests on none,
+                // and what the state block alone gives is no session's.
+                let states = ["Quality", "Bugs filed during the run"].contains(&table.as_str());
+                assert!(
+                    sessions == SECOND || value == "-" || states,
+                    "{table}: {row}"
+                );
             }
             assert_eq!(
                 session_rows(world),

@@ -178,3 +178,52 @@ The drivers apart	all / -	Model	-	20251220T080000Z	costs:20251220T080000Z
 The drivers apart	all / -	Requests	50	20251220T080000Z	costs:20251220T080000Z
 The drivers apart	all / -	Dollars	5.35	20251220T080000Z	costs:20251220T080000Z
 The drivers apart	summary	Loop driver	0.55	20251220T080000Z	costs:20251220T080000Z
+Steps	s1	Step	s1	20251220T080000Z	state,costs:20251220T080000Z
+Steps	s1	Kind	issue	20251220T080000Z	state,costs:20251220T080000Z
+Steps	s1	State	done	20251220T080000Z	state,costs:20251220T080000Z
+Steps	s1	Dollars	4.65	20251220T080000Z	state,costs:20251220T080000Z
+Steps	s1	Agents	own 1, review 1, review/sub 1	20251220T080000Z	state,costs:20251220T080000Z
+Steps	s1	PRs	acme/app<pr>51	20251220T080000Z	state,costs:20251220T080000Z
+Steps	s1	Risk	-	20251220T080000Z	state,costs:20251220T080000Z
+Steps	s1	Rounds	2	20251220T080000Z	state,costs:20251220T080000Z
+Steps	s1	Blocking	1	20251220T080000Z	state,costs:20251220T080000Z
+Steps	s1	Other	1	20251220T080000Z	state,costs:20251220T080000Z
+Steps	s1	Reached the cap	0	20251220T080000Z	state,costs:20251220T080000Z
+Steps	s1	Decided alone	-	20251220T080000Z	state,costs:20251220T080000Z
+Steps	s1	Red after agreed	0	20251220T080000Z	state,costs:20251220T080000Z
+By kind	issue	Kind	issue	20251220T080000Z	state,costs:20251220T080000Z
+By kind	issue	Steps	1	20251220T080000Z	state,costs:20251220T080000Z
+By kind	issue	Dollars	4.65	20251220T080000Z	state,costs:20251220T080000Z
+By kind	issue	Dollars a step	4.65	20251220T080000Z	state,costs:20251220T080000Z
+By kind	summary	Charged to no step	5.35	20251220T080000Z	costs:20251220T080000Z
+By kind	summary	Charged to no step, of all	53.5%	20251220T080000Z	costs:20251220T080000Z
+By kind	summary	Charged to no step, the drivers	5.35	20251220T080000Z	costs:20251220T080000Z
+By kind	summary	Charged to no step, the other agents	0.00	20251220T080000Z	costs:20251220T080000Z
+Quality	-	Steps reviewed	1	-	state
+Quality	-	Mean rounds a step	2.00	-	state
+Quality	-	Findings that block	1	-	state
+Quality	-	Findings that don't	1	-	state
+Quality	-	Reached the cap	0	-	state
+Quality	-	Decided alone	-	-	state
+Quality	-	Red after agreed	0	-	state
+Quality	-	Filed during the run	1	-	state
+Quality	-	A skill step's issues	0	-	state
+Quality	-	Bugs left by a step's own review	1	-	state
+Quality	-	Bugs found afterwards	0	-	state
+Quality	-	Against no step	0	-	state
+Quality	-	Against unknown	0	-	state
+Bugs filed during the run	acme/app#9	Issue	acme/app#9	-	state
+Bugs filed during the run	acme/app#9	Found in	s1	-	state
+Bugs filed during the run	acme/app#9	Against	s1	-	state
+Bugs filed during the run	acme/app#9	Filed	-	-	state
+Bugs filed during the run	acme/app#9	Kind	left by its own review	-	state
+Bugs filed during the run	acme/app#9	Worked by	-	-	state
+Bugs filed during the run	acme/app#9	Issue state	unknown	-	state
+By risk	-	Risk	-	20251220T080000Z	state,costs:20251220T080000Z
+By risk	-	Steps	1	20251220T080000Z	state,costs:20251220T080000Z
+By risk	-	Dollars	4.65	20251220T080000Z	state,costs:20251220T080000Z
+By risk	-	Dollars a step	4.65	20251220T080000Z	state,costs:20251220T080000Z
+By risk	-	Steps reviewed	1	20251220T080000Z	state,costs:20251220T080000Z
+By risk	-	Mean rounds a step	2.00	20251220T080000Z	state,costs:20251220T080000Z
+By risk	-	Reached the cap	0	20251220T080000Z	state,costs:20251220T080000Z
+By risk	-	Bugs	1	20251220T080000Z	state,costs:20251220T080000Z
