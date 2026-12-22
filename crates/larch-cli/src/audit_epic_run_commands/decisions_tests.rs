@@ -73,6 +73,7 @@ mod decisions_verb_tests {
                 larch: "-".to_owned(),
                 dry_run: false,
                 destination,
+                read: None,
             };
             fs::write(run.path().join(RUN_FILE), facts.render()).expect("facts");
             Self { kind, forge, run }

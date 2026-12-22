@@ -36,12 +36,17 @@ use body::{Body, State};
 use costs::{AGENT_COLUMNS, CostsRead, SessionCosts, cell, read_costs};
 use evidence::{Evidence, anomaly_id, block_id, render_evidence};
 use forge_part::ForgePart;
-use std::{collections::BTreeSet, fmt::Write as _};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    path::Path,
+};
 
 /// The directory that holds each session's joined text. `read` claims a run
 /// directory by making it, so a second `read` is refused.
 pub const SESSIONS_DIR: &str = "sessions";
 pub const SESSIONS_FILE: &str = "sessions.tsv";
+pub const AGENTS_FILE: &str = "agents.tsv";
 pub const TIMELINE_FILE: &str = "timeline.tsv";
 pub const STATE_TEXT: &str = "state.md";
 pub const EVIDENCE_FILE: &str = "evidence.tsv";
@@ -288,6 +293,22 @@ pub struct Records {
     pub gathered: Gathered,
     /// Oldest first.
     pub sessions: Vec<Session>,
+}
+
+/// The first line of every table `read` can write, by file name: a reader of
+/// the run directory refuses a table with another.
+#[must_use]
+pub fn table_headers() -> BTreeMap<String, String> {
+    Records::default()
+        .files(&ForgePart::default())
+        .into_iter()
+        .filter(|(name, _)| {
+            Path::new(name)
+                .extension()
+                .is_some_and(|kind| kind == "tsv")
+        })
+        .map(|(name, text)| (name, text.lines().next().unwrap_or_default().to_owned()))
+        .collect()
 }
 
 /// A table's text: `columns`, then each row with every cell on one line and
@@ -544,7 +565,7 @@ impl Records {
                     vec![row]
                 }),
             ),
-            ("agents.tsv", self.by_session(&agent_columns, agent_rows)),
+            (AGENTS_FILE, self.by_session(&agent_columns, agent_rows)),
             (
                 "checkpoints.tsv",
                 self.by_session(&CHECKPOINT_COLUMNS, |session| {

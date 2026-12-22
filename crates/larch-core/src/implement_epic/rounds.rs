@@ -94,7 +94,8 @@ fn compose(step: &str, file: &str, what: &str, content: &str, gap: &str) -> Resu
     Ok(body)
 }
 
-fn longest_backtick_run(text: &str) -> usize {
+/// The longest run of backticks in `text`: a fence must be longer.
+pub(crate) fn longest_backtick_run(text: &str) -> usize {
     let mut longest = 0;
     let mut current = 0;
     for character in text.chars() {

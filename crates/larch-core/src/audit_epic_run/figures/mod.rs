@@ -1,0 +1,87 @@
+//! `larch audit-epic-run figures` (#9221): the numbers an audit's proposal may
+//! quote, computed from the run directory's tables and nothing else.
+//!
+//! * [`run`]: the run directory's tables, checked, and cut to `--session`'s.
+//! * [`helpers`]: the number and text forms every table shares.
+//! * [`timeline`]: the step lines in order, and what a wait is timed to.
+//! * [`page`]: the renderer, which writes `figures.md` and its cells at once.
+//! * [`sentences`]: what a table that can't be computed says instead.
+//! * [`sessions`]: the *Sessions* table.
+//!
+//! A table is a module with one function that writes its section to the
+//! [`Page`], called from [`render`]. In every cell `-` is unknown, `0` was
+//! counted, `none` was read and holds nothing of the kind, and `?` is what a
+//! forge could not answer.
+
+pub mod helpers;
+pub mod page;
+pub mod run;
+pub mod sentences;
+pub mod sessions;
+pub mod timeline;
+
+use crate::implement_epic::utc_seconds;
+use helpers::code;
+use page::Page;
+use run::Run;
+use std::fmt::Write as _;
+
+pub const FIGURES_FILE: &str = "figures.md";
+/// One line a cell of [`FIGURES_FILE`], for the proposal's check.
+pub const CELLS_FILE: &str = "figures.tsv";
+
+/// The two files' text: [`FIGURES_FILE`]'s and [`CELLS_FILE`]'s.
+///
+/// `beside` is the other epic's run, whose sessions and lock requests some
+/// tables set beside this one's.
+#[must_use]
+pub fn render(run: &Run, beside: Option<&Run>) -> (String, String) {
+    let mut page = Page::new(run);
+    page.text(&format!("# Figures: {}", run.facts.epic));
+    page.text(&preamble(run, beside));
+    sessions::write(run, &mut page);
+    page.finish()
+}
+
+/// `keys` as code spans, each after `prefix`; `none` for none.
+fn listed(keys: &[String], prefix: &str) -> String {
+    if keys.is_empty() {
+        return "none".to_owned();
+    }
+    keys.iter()
+        .map(|key| code(&format!("{prefix}{key}")))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn preamble(run: &Run, beside: Option<&Run>) -> String {
+    let covered = run.sessions();
+    let covers = if run.selected {
+        format!(
+            "Covers {} alone, of the epic's {} (--session): every table counts their agents alone, and Steps and Quality the steps those agents were charged to.",
+            listed(&covered, ""),
+            listed(&run.epic_sessions, "")
+        )
+    } else {
+        format!(
+            "Covers every session of the epic: {}.",
+            listed(&covered, "")
+        )
+    };
+    let mut text = format!(
+        "Read {}. Sessions: {}, agents: {}, steps: {}. Dollars at list prices, as each session recorded them.\n\n{covers}",
+        run.facts.read.map_or_else(|| "-".to_owned(), utc_seconds),
+        covered.len(),
+        run.rows("agents.tsv").len(),
+        run.steps(),
+    );
+    if let Some(other) = beside {
+        let epic = &other.facts.epic;
+        let _ = write!(
+            text,
+            "\nBeside them (--beside): {epic}'s sessions, {}, as columns of Session against session, and its lock requests in the Timelines' Overtakes.",
+            listed(&other.epic_sessions, &format!("{epic}:"))
+        );
+    }
+    text
+}

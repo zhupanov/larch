@@ -1,0 +1,13 @@
+# Figures: <epic>
+
+Read 1970-01-12T13:46:40Z. Sessions: 1, agents: 6, steps: 1. Dollars at list prices, as each session recorded them.
+
+Covers every session of the epic: `20260112T080000Z-00d1`.
+
+## Sessions
+
+| Session | Started | Ended | Skill | Recorded | Requests | Over 200k | Written again | Driver | Agents | Total | Steps finished | Average finished | Steps started | Average started | Targets counted | Average a target | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `20260112T080000Z-00d1` | 2026-01-12T08:01:00Z | 2026-01-12T11:00:00Z | `58.1.2` | in a run | 109 | 0 (0.0%) | 0 | 3.00 | 9.00 | 12.00 | 1 | 12.00 | 1 | 12.00 | - | - | `costs:20260112T080000Z-00d1` |
+
+*Over 200k*: requests sent with more than 200,000 tokens of context, and their share. *Written again*: requests that wrote their context to the cache again after it lapsed. The averages are the tripwire's, dollars a step, as the session recorded them; *Targets counted*, the skill-step targets the tripwire set the skill steps' dollars against; *Average a target*, those dollars over them; both - with no skill step's spend and in a record from before the columns.
