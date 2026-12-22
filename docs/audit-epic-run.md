@@ -363,7 +363,7 @@ Each step with a line in at least 3 sessions' timelines, with its state in the e
 
 #### Cost by step kind
 
-The dollars of the cost rows, a column for each session and a *Total*. `run` is the loop driver, the session agents and any row with no item. Any other row has the kind that the final state table gives its step, or `unknown step`. A session with no row at all in `agents.tsv` shows `-`, and one with other rows but none of the kind `0.00`. A cell adds the rows that recorded their dollars, and is `-` when the kind has rows there and none did: their cost is unknown, by a [fault](#faults) or a table with no such column. A row's evidence names the sessions that recorded dollars for its kind.
+The dollars of the cost rows, a column for each session and a *Total*. `run` is the loop driver, the session agents and any row with no item. Any other row has the kind that the final state table gives its step, or `unknown step`. For a kind it has no row of, a session shows `0.00`, or `-` when `agents.tsv` has no row of it that records more than its `agent`, `item` and `role`. A cell adds the rows that recorded their dollars, and is `-` when the kind has rows there and none did: their cost is unknown, by a [fault](#faults) or a table with no such column. A row's evidence names the sessions that recorded dollars for its kind.
 
 ## `decisions`
 

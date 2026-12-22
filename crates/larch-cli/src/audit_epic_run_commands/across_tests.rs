@@ -664,6 +664,39 @@ mod audit_epic_run_across_tests {
     }
 
     #[test]
+    fn a_session_with_only_malformed_rows_has_no_figure_for_an_absent_kind() {
+        type Costs = fn(&str, &[&str]) -> String;
+        let protocols: [([&str; 2], Costs); 2] = [
+            ([OLD1, OLD2], old_agents),
+            ([K1, K2], |key, agents| costs(key, agents, "")),
+        ];
+        for ([first, second], costs) in protocols {
+            let mut comments = session(
+                first,
+                costs(first, &["- loop 0.50", "s1 own 3.00", "s2 own 4.00"]),
+                worked("s1"),
+            )
+            .to_vec();
+            comments.extend(session(
+                second,
+                costs(second, &["- loop 0.x", "s1 own 1.x"]),
+                worked("s1"),
+            ));
+            let world = world(&body("", &["s1 issue done", "s2 skill done"]), &comments);
+            let text = printed(&args(&world));
+            for line in [
+                format!("| issue | 3.00 | - | 3.00 | `costs:{first}`, `state` |"),
+                format!("| run | 0.50 | - | 0.50 | `costs:{first}` |"),
+                format!("| skill | 4.00 | - | 4.00 | `costs:{first}`, `state` |"),
+            ] {
+                shows(&text, &line);
+            }
+            let agents = world.file("agents.tsv");
+            assert_eq!(agents.matches(second).count(), 2, "{agents}");
+        }
+    }
+
+    #[test]
     fn a_selected_session_ends_as_in_the_full_report() {
         let mut comments = Vec::new();
         for key in [K1, K2, K3] {

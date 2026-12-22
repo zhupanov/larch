@@ -860,6 +860,27 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
         });
     }
 
+    /// Without the role, a session agent's number would read as a step.
+    #[test]
+    fn a_bad_row_of_a_table_with_no_item_or_no_role_column_is_dropped() {
+        on_each_forge(&body(&state_text()), |world| {
+            for (header, bad) in [
+                ("key\titem\tcost", "1\t1.x"),
+                ("key\trole\tcost", "own\t1.x"),
+            ] {
+                world.fresh_run();
+                world.clear_comments();
+                let text = format!("table agents\n{header}\n{NEW}.1\t{bad}\n\nskill x\n");
+                world.post("1", &format!("costs:{NEW}"), &text);
+                world.read();
+                assert_eq!(world.rows("agents.tsv"), Vec::<String>::new(), "{header}");
+                let faults = world.file("faults.tsv");
+                let quoted = format!("`{NEW}.1 {}`", bad.replace('\t', " "));
+                assert!(faults.contains(&quoted), "{header}: {faults}");
+            }
+        });
+    }
+
     #[test]
     fn a_costs_comment_with_a_broken_table_keeps_its_other_records() {
         let whole = costs(NEW, 1, LOOP_ROW);
@@ -1016,6 +1037,47 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
             assert_eq!(world.rows("agents.tsv").len(), 3);
             let faults = world.file("faults.tsv");
             assert!(faults.contains(&format!("`{OLD}.2 s1 own")), "{faults}");
+        });
+    }
+
+    #[test]
+    fn a_session_agents_bad_row_still_keeps_out_rows_of_another_number() {
+        let old_owner = |cost: &str| {
+            format!(
+                "{OLD}.2\ts1\town\t30\t0\t90000\t1\t2\t3\t4\t5\t0\t1\t0\t2026-01-01T08:02:00Z\t2026-01-01T09:10:00Z\t{cost}\ts1 own\n"
+            )
+        };
+        let new_owner = |cost: &str| {
+            let figures = LOOP_ROW.replace("0.1000", cost);
+            format!("{NEW}.2\tbbbb\ts1\town\t{figures}\ts1 own\t2\t0\t0\t0\t-\t-\treq_l1\treq_l2\n")
+        };
+        let old = old_costs(OLD).replace("\t3.10\t", "\t3.x\t");
+        let new =
+            costs(NEW, 1, LOOP_ROW).replacen("\t1.5000\tthe session", "\t1.x\tthe session", 1);
+        on_each_forge(&body(&state_text()), |world| {
+            for (old_cost, new_cost) in [("9.75", "9.7500"), ("9.x", "9.x")] {
+                for (key, mine, header, foreign) in [
+                    (OLD, &old, ROWS, old_owner(old_cost)),
+                    (NEW, &new, AGENTS, new_owner(new_cost)),
+                ] {
+                    let read = |text: &str| {
+                        world.fresh_run();
+                        world.clear_comments();
+                        world.post("1", &format!("costs:{key}"), text);
+                        world.read();
+                        (world.file("agents.tsv"), world.file("faults.tsv"))
+                    };
+                    let (alone, faults) = read(mine);
+                    assert!(alone.contains("\t1\tsession\t-\t"), "{alone}");
+                    assert!(!faults.contains(&format!("`{key}.2 ")), "{faults}");
+                    // Before the session agent's own row.
+                    let header = format!("{header}\n");
+                    let text = mine.replacen(&header, &format!("{header}{foreign}"), 1);
+                    let (agents, faults) = read(&text);
+                    assert_eq!(agents, alone, "{new_cost}");
+                    assert!(faults.contains(&format!("`{key}.2 ")), "{faults}");
+                }
+            }
         });
     }
 

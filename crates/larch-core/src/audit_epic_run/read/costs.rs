@@ -242,7 +242,7 @@ fn agent_row(header: &[&str], line: &str, session: &str, old: bool) -> Result<Ro
         // Without them, no telling what the cost was for.
         if !["item", "role"]
             .iter()
-            .all(|name| is_good(name, cell(&row, name)))
+            .all(|name| row.get(*name).is_some_and(|cell| is_good(name, cell)))
         {
             return Err(None);
         }
@@ -306,20 +306,28 @@ fn is_other_tag(line: &str) -> bool {
 }
 
 /// The number of a block's session agent, by its own row wherever the block
-/// has it: the block's writer gives every numbered row the same one.
+/// has it: the block's writer gives every numbered row the same one. A row
+/// with a malformed figure gives it only when no whole one does.
 fn block_number(parts: &[CostPart<'_>], session: &str, old: bool) -> Option<String> {
-    let number = |header: &str, line: &str| {
+    let number = |header: &str, line: &str, whole: bool| {
         let header: Vec<&str> = header.split('\t').collect();
-        session_number(&agent_row(&header, line, session, old).ok()?, session).map(str::to_owned)
+        let row = match agent_row(&header, line, session, old) {
+            Err(unread) if !whole => unread?,
+            row => row.ok()?,
+        };
+        session_number(&row, session).map(str::to_owned)
     };
-    parts.iter().find_map(|part| match part {
-        CostPart::Table { name, lines } if format!("table {name}") == AGENTS_TABLE => {
-            let (header, rows) = split_table(AGENTS_TABLE, lines, "key").ok()?;
-            rows.iter().find_map(|line| number(header, line))
-        }
-        CostPart::Line { text, .. } if old => number(ROWS_HEADER, text),
-        _ => None,
-    })
+    let first = |whole: bool| {
+        parts.iter().find_map(|part| match part {
+            CostPart::Table { name, lines } if format!("table {name}") == AGENTS_TABLE => {
+                let (header, rows) = split_table(AGENTS_TABLE, lines, "key").ok()?;
+                rows.iter().find_map(|line| number(header, line, whole))
+            }
+            CostPart::Line { text, .. } if old => number(ROWS_HEADER, text, whole),
+            _ => None,
+        })
+    };
+    first(true).or_else(|| first(false))
 }
 
 /// Read the joined costs block of `session`: every table and line that can be
