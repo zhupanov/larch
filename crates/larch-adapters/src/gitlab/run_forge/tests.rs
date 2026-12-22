@@ -796,6 +796,121 @@ pub(super) mod gitlab_run_forge_tests {
         }
     }
 
+    #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one stub answers every read of the audit items"
+    )]
+    async fn a_groups_epics_their_editors_and_members_are_read() {
+        use larch_test_support::IssueServiceStub;
+        use serde_json::json;
+        let user = |id: u64, name: &str| json!({"id": format!("gid://gitlab/User/{id}"), "username": name});
+        let epic = move |iid: &str, reference: &str| {
+            json!({"iid": iid, "title": "/audit: x", "state": "OPEN", "webUrl": "u",
+                "reference": reference, "author": user(1, "ann"),
+                "widgets": [{}, {"description": "B"}]})
+        };
+        let mut last_edits = 0;
+        let stub = IssueServiceStub::start_with_handler(move |request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let query = body["query"].as_str().unwrap_or_default();
+            let data = if request.path.ends_with("/groups/g/members/all/2") {
+                json!({"id": 2, "username": "bob", "access_level": 30})
+            } else if query.contains("CREATED_DESC") {
+                assert_eq!(body["variables"]["first"], 2);
+                json!({"data": {"group": {"workItems": {
+                    "pageInfo": {"hasNextPage": true, "endCursor": "c2"},
+                    "nodes": [epic("9", "g&9"), epic("4", "g/sub&4")]}}}})
+            } else if query.contains("descriptionVersion") {
+                let note = |text: &str, version: serde_json::Value| {
+                    json!({"body": text, "system": true, "author": user(2, "bob"),
+                        "systemNoteMetadata": {"descriptionVersion": version}})
+                };
+                json!({"data": {"workItem": {"widgets": [{"discussions": {
+                    "pageInfo": {"hasNextPage": false}, "nodes": [{"notes": {"nodes": [
+                        note("marked the checklist item **x** as completed", json!({"id": "v"})),
+                        note("added a label", json!(null))]}}]}}]}}})
+            } else if query.contains("lastEditedBy { id username }") {
+                last_edits += 1;
+                let editor = if last_edits == 1 {
+                    user(2, "bob")
+                } else {
+                    user(3, "eve")
+                };
+                json!({"data": {"workItem": {"widgets": [{},
+                    {"lastEditedAt": "2026-01-02T00:00:00Z", "lastEditedBy": editor}]}}})
+            } else if query.contains("NoteID") {
+                let edited = body["variables"]["id"] == "gid://gitlab/Note/2";
+                let at = edited.then_some("2026-01-02T00:00:00Z");
+                json!({"data": {"note": {"author": user(1, "ann"), "lastEditedAt": at}}})
+            } else if query.contains("workItem(iid") {
+                json!({"data": {"namespace": {"workItem": {"id": "gid://gitlab/WorkItem/1",
+                    "iid": "9", "title": "x", "state": "OPEN", "updatedAt": "2026-01-02T00:00:00Z",
+                    "confidential": false, "reference": "g&9",
+                    "workItemType": {"name": "Epic"}, "widgets": []}}}})
+            } else {
+                json!({"message": "404 Not found"})
+            };
+            let status = if data.get("message").is_some() {
+                404
+            } else {
+                200
+            };
+            larch_test_support::HttpResponseBuilder::new(status)
+                .header("content-type", "application/json")
+                .expect("content type")
+                .body(data.to_string())
+                .build()
+                .expect("response")
+        })
+        .expect("stub");
+        let client = stub_client(stub.base_url()).await;
+        let cancellation = crate::runtime::Cancellation::new();
+        let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
+        let page = forge
+            .list_audit_items("g", "/audit: ", None, 2)
+            .await
+            .expect("page");
+        assert_eq!(page.next.as_deref(), Some("c2"));
+        assert_eq!(page.items.len(), 1, "a subgroup's epic is not the group's");
+        assert_eq!(
+            (
+                page.items[0].reference.as_str(),
+                page.items[0].body.as_str()
+            ),
+            ("g&9", "B")
+        );
+        let editors = forge.issue_editors("g&9").await.expect("editors");
+        assert_eq!(editors.len(), 1, "a ticked task edits the description");
+        assert!(
+            forge.issue_editors("g&9").await.is_err(),
+            "a last edit the history misses"
+        );
+        let tier = forge
+            .destination_access("g", &editors[0])
+            .await
+            .expect("tier");
+        assert_eq!(tier, AccessTier::Write);
+        let stranger = page.items[0].author.clone().expect("author");
+        let tier = forge
+            .destination_access("g", &stranger)
+            .await
+            .expect("no member");
+        assert_eq!(tier, AccessTier::None);
+        let (author, none) = forge
+            .comment_writers("g&9", "gid://gitlab/Note/1")
+            .await
+            .expect("note");
+        assert_eq!((author.login.as_str(), none.len()), ("ann", 0));
+        assert!(
+            forge
+                .comment_writers("g&9", "gid://gitlab/Note/2")
+                .await
+                .is_err()
+        );
+        drop(stub.finish());
+    }
+
     /// A client of the GitLab stub at `base`.
     pub(in super::super) async fn stub_client(base: &str) -> GitLabClient {
         use crate::gitlab::GlabCredentialSource;

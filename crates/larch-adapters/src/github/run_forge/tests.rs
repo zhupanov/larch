@@ -1351,6 +1351,84 @@ mod github_run_forge_tests {
         assert!(pages[1].contains(r#""c":"c1""#), "{}", pages[1]);
     }
 
+    #[tokio::test]
+    async fn audit_items_and_comment_writers_are_read() {
+        let row = |number: u64, title: &str| {
+            json!({"number": number, "title": title, "state": "closed", "body": "B",
+                "repository_url": "https://api.github.com/repos/o/r",
+                "html_url": format!("https://github.com/o/r/issues/{number}"),
+                "user": {"id": 1, "login": "ann"}})
+        };
+        let mut pull = row(8, "/audit: x");
+        pull["pull_request"] = json!({});
+        let comment = |author: Value| {
+            json!({"data": {"node": {"author": author, "createdAt": CREATED,
+                "userContentEdits": {"pageInfo": {"hasNextPage": false},
+                    "nodes": [edit("2026-01-02T00:00:00Z", 2, "bob"), edit(CREATED, 1, "ann")]}}}})
+        };
+        let issues_page = |query| {
+            let base = "/repos/o/r/issues?state=all&sort=created&direction=desc";
+            Box::leak(format!("{base}{query}").into_boxed_str()) as &'static str
+        };
+        let note = "/repos/o/r/issues/comments/77";
+        let ann = json!({"login": "ann", "databaseId": 1});
+        let cancellation = crate::runtime::Cancellation::new();
+        let (service, log) = scripted(vec![
+            (
+                "GET",
+                issues_page("&per_page=2&page=1"),
+                200,
+                json!([row(9, "/audit: y"), pull]),
+            ),
+            (
+                "GET",
+                issues_page("&per_page=2&page=2"),
+                200,
+                json!([row(7, "x /audit: ")]),
+            ),
+            (
+                "GET",
+                issues_page("&per_page=2&page=1"),
+                200,
+                json!({"message": "odd"}),
+            ),
+            ("GET", note, 200, json!({"node_id": "IC_77"})),
+            ("POST", "/graphql", 200, comment(ann)),
+            ("GET", note, 200, json!({"node_id": "IC_77"})),
+            ("POST", "/graphql", 200, comment(Value::Null)),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let first = forge
+            .list_audit_items("o/r", "/audit: ", None, 2)
+            .await
+            .expect("page");
+        assert_eq!(first.items.len(), 1);
+        assert_eq!(first.items[0].reference, "o/r#9");
+        assert!(!first.items[0].open);
+        assert_eq!(first.next.as_deref(), Some("2"));
+        let ending = forge
+            .list_audit_items("o/r", "/audit: ", first.next.as_deref(), 2)
+            .await
+            .expect("last page");
+        assert_eq!((ending.items.len(), ending.next), (0, None));
+        assert!(
+            forge
+                .list_audit_items("o/r", "/audit: ", None, 2)
+                .await
+                .is_err()
+        );
+        let (author, editors) = forge.comment_writers("o/r#9", "77").await.expect("writers");
+        assert_eq!(author.login, "ann");
+        assert_eq!(editors.len(), 1);
+        assert_eq!(editors[0].login, "bob");
+        assert!(
+            forge.comment_writers("o/r#9", "77").await.is_err(),
+            "a deleted author"
+        );
+        let log = log.lock().expect("log").join("\n");
+        assert!(log.contains(r#""id":"IC_77""#), "{log}");
+    }
+
     /// The epic issue `o/r#7` with body `B`, as GitHub's issue read answers.
     fn epic_issue() -> Value {
         let mut issue: Value =

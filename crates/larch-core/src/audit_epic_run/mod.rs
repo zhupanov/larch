@@ -7,8 +7,10 @@
 //! [`read_run`] and never resolves them again, so it can't act on another
 //! epic than the one its directory holds.
 //!
+//! * [`decisions`]: what the operator decided on earlier audits.
 //! * [`settings`]: the `LARCH_AUDIT_EPIC_RUN_<NAME>` environment variables.
 
+pub mod decisions;
 pub mod settings;
 
 use crate::{

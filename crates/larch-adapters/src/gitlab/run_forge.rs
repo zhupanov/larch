@@ -38,11 +38,12 @@ use larch_core::{
             landed_change, listed_retries, merge_commit_of,
         },
         forge::{
-            AccessTier, Account, ApprovalTarget, Approvals, Branch, ChangeRequest, ChangeSize,
-            ChangeState, Closer, Comment, Commit, DefaultCi, EpicView, Failure, FailureKind,
-            ForgeKind, Gate, Issue, Kept, LiftReport, LiftRequest, MergeResult, Mergeability,
-            Pipeline, RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, Review,
-            ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult, cached_account,
+            AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch,
+            ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, DefaultCi, EpicView,
+            Failure, FailureKind, ForgeKind, Gate, Issue, Kept, LiftReport, LiftRequest,
+            MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings,
+            Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult,
+            UpdateResult, cached_account,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -222,8 +223,27 @@ pub const fn access_tier(level: GitLabAccessLevel) -> AccessTier {
     }
 }
 
-/// The distinct authors of the system notes that changed an issue's
-/// description, in note order (oldest first), each once.
+/// The account of a raw user, from REST (a numeric id) or GraphQL (a global
+/// id); `None` when GitLab names no one.
+fn raw_account(user: &Value) -> Option<Account> {
+    let id = user.get("id")?;
+    let id = id.as_u64().or_else(|| {
+        id.as_str()?
+            .strip_prefix("gid://gitlab/User/")?
+            .parse()
+            .ok()
+    })?;
+    let login = user.get("username")?.as_str()?;
+    (!login.is_empty()).then(|| Account {
+        id: id.to_string(),
+        login: login.to_owned(),
+    })
+}
+
+/// The distinct authors of the system notes that changed the description of
+/// an issue or an epic, in note order (oldest first), each once. A note that
+/// carries a description version changed it, whatever its text: ticking a
+/// task box writes another text.
 ///
 /// # Errors
 /// A description change whose author GitLab does not name: the caller could
@@ -233,32 +253,45 @@ pub fn description_editors(notes: &[Value]) -> Result<Vec<Account>, Failure> {
     for note in notes {
         let system = note.get("system").and_then(Value::as_bool) == Some(true);
         let body = note.get("body").and_then(Value::as_str).unwrap_or("");
-        if !system || !body.contains("changed the description") {
+        let version = note
+            .pointer("/systemNoteMetadata/descriptionVersion")
+            .is_some_and(|version| !version.is_null());
+        if !system || !(version || body.contains("changed the description")) {
             continue;
         }
-        let author = note.get("author");
-        let id = author
-            .and_then(|author| author.get("id"))
-            .and_then(Value::as_u64);
-        let login = author
-            .and_then(|author| author.get("username"))
-            .and_then(Value::as_str)
-            .filter(|login| !login.is_empty());
-        let (Some(id), Some(login)) = (id, login) else {
-            return Err(Failure::new(
-                FailureKind::Other,
-                "a description change names no author",
-            ));
-        };
-        let editor = Account {
-            id: id.to_string(),
-            login: login.to_owned(),
-        };
+        let editor = note.get("author").and_then(raw_account).ok_or_else(|| {
+            Failure::new(FailureKind::Other, "a description change names no author")
+        })?;
         if !editors.contains(&editor) {
             editors.push(editor);
         }
     }
     Ok(editors)
+}
+
+/// One epic of `group` as an audit item; `None` for a row with no iid or of
+/// another group.
+fn audit_item(group: &GitLabNamespacePath, row: &Value) -> Option<AuditItem> {
+    let text = |key: &str| row.get(key).and_then(Value::as_str).map(str::to_owned);
+    let reference = format!("{}&{}", group.as_str(), text("iid")?);
+    if !text("reference")?.eq_ignore_ascii_case(&reference) {
+        return None;
+    }
+    Some(AuditItem {
+        reference,
+        title: text("title")?,
+        open: text("state")? == "OPEN",
+        url: text("webUrl").unwrap_or_default(),
+        body: row
+            .get("widgets")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find_map(|widget| widget.get("description")?.as_str())
+            .unwrap_or_default()
+            .to_owned(),
+        author: row.get("author").and_then(raw_account),
+    })
 }
 
 /// Map a merge request's detailed status. A blocking status's printed
@@ -2585,7 +2618,105 @@ impl GitLabRunForge<'_> {
         Ok(member.map_or(AccessTier::None, |member| access_tier(member.access_level)))
     }
 
+    async fn list_audit_items(
+        &self,
+        destination: &str,
+        title_prefix: &str,
+        after: Option<&str>,
+        rows: usize,
+    ) -> Result<AuditPage, Failure> {
+        let group = GitLabNamespacePath::parse(destination).map_err(other)?;
+        let (rows, next) = self
+            .client
+            .newest_group_epics(&group, after, rows, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        Ok(AuditPage {
+            items: rows
+                .iter()
+                .filter_map(|row| audit_item(&group, row))
+                .filter(|item| item.title.starts_with(title_prefix))
+                .collect(),
+            next,
+        })
+    }
+
+    async fn comment_writers(
+        &self,
+        _item: &str,
+        comment: &str,
+    ) -> Result<(Account, Vec<Account>), Failure> {
+        let note = self
+            .client
+            .note_edit(comment, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        // Only an explicit null says the note was never edited.
+        if note.get("lastEditedAt") != Some(&Value::Null) {
+            return Err(Failure::new(
+                FailureKind::Other,
+                "GitLab keeps only the last editor of an edited note",
+            ));
+        }
+        let author = note.get("author").and_then(raw_account);
+        Ok((
+            author.ok_or_else(|| Failure::new(FailureKind::Other, "a note names no author"))?,
+            Vec::new(),
+        ))
+    }
+
+    async fn destination_access(
+        &self,
+        destination: &str,
+        account: &Account,
+    ) -> Result<AccessTier, Failure> {
+        let user = account
+            .id
+            .parse::<u64>()
+            .map_err(|_| other(format!("`{}` is no GitLab user id", account.id)))?;
+        let group = GitLabNamespacePath::parse(destination).map_err(other)?;
+        let member = self
+            .client
+            .group_member(&group, user, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        Ok(member.map_or(AccessTier::None, |member| access_tier(member.access_level)))
+    }
+
+    /// The editors of an epic's description. The history is checked against
+    /// the last edit GitLab records: one the history misses is an error.
+    async fn epic_editors(&self, epic: &str) -> Result<Vec<Account>, Failure> {
+        let id = self.epic_id(epic).await?;
+        let notes = self
+            .client
+            .work_item_history(id, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let editors = description_editors(&notes)?;
+        let last = self
+            .client
+            .work_item_last_edit(id, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let known = last.get("lastEditedAt") == Some(&Value::Null)
+            || last
+                .get("lastEditedBy")
+                .and_then(raw_account)
+                .is_some_and(|editor| editors.contains(&editor));
+        if known {
+            Ok(editors)
+        } else {
+            Err(Failure::new(
+                FailureKind::Other,
+                format!("the history of {epic} misses its last edit"),
+            ))
+        }
+    }
+
     async fn issue_editors(&self, issue: &str) -> Result<Vec<Account>, Failure> {
+        if issue.contains('&') {
+            return self.epic_editors(issue).await;
+        }
         let (project, iid) = issue_parts(issue)?;
         let notes = self
             .client

@@ -23,11 +23,11 @@ use larch_core::implement_epic::{
     },
     ci::{self, ChangedFile, Check, HeadPipeline},
     forge::{
-        AccessTier, Account, ApprovalTarget, Approvals, Branch, ChangeRequest, ChangeSize,
-        ChangeState, Closer, Comment, Commit, DefaultCi, EpicView, Failure, FailureKind, ForgeKind,
-        Gate, Issue, Kept, LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline,
-        RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, RunForge, RunFuture,
-        SourceClone, SquashPolicy, StartResult, UpdateResult,
+        AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch,
+        ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, DefaultCi, EpicView,
+        Failure, FailureKind, ForgeKind, Gate, Issue, Kept, LiftReport, LiftRequest, MergeResult,
+        Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution,
+        RunForge, RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
     },
     forge::{ApprovalLift, ApprovalSetting, AutoMerge, Review, ReviewKind},
     identity::{Comparison, REBUILD_ARGUMENTS, REBUILD_ENVIRONMENT, rebuilt_patch},
@@ -328,7 +328,14 @@ pub struct FakeState {
     /// The most children an epic takes; an add past it is refused as the
     /// child limit.
     pub child_limit: Option<usize>,
-    /// Access tiers by project, then login; an account not listed is `None`.
+    /// The editors of a comment by its id, oldest edit first; one not listed
+    /// was never edited.
+    pub comment_edits: BTreeMap<String, Vec<Account>>,
+    /// The `after` of every page of audit items read.
+    pub audit_pages: Vec<Option<String>>,
+    /// PRs GitHub lists among a repository's issues.
+    pub listed_pulls: BTreeSet<String>,
+    /// Access tiers by project or filing destination, then login; an account not listed is `None`.
     pub tiers: BTreeMap<String, BTreeMap<String, AccessTier>>,
     /// Projects' numeric ids, which a lift's lock and counts are keyed by;
     /// a project not listed has one made from its path.
@@ -2136,6 +2143,104 @@ impl RunForge for FakeRunForge {
             drop(state);
             Ok(editors)
         }))
+    }
+
+    /// The items of `destination` are its issues or epics, the highest number
+    /// the newest.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the call holds the state for its whole read"
+    )]
+    fn list_audit_items<'a>(
+        &'a self,
+        destination: &'a str,
+        title_prefix: &'a str,
+        after: Option<&'a str>,
+        rows: usize,
+    ) -> RunFuture<'a, AuditPage> {
+        if let Err(failure) = self.check("list_audit_items") {
+            return boxed(Err(failure));
+        }
+        let mark = match self.kind {
+            ForgeKind::GitHub => '#',
+            ForgeKind::GitLab => '&',
+        };
+        let mut state = self.state();
+        state.audit_pages.push(after.map(str::to_owned));
+        let mut listed = state
+            .issues
+            .iter()
+            .filter_map(|(reference, issue)| {
+                let (place, number) = reference.rsplit_once(mark)?;
+                (place == destination).then(|| (number.parse::<u64>().ok(), reference, issue))
+            })
+            .collect::<Vec<_>>();
+        listed.sort_by_key(|(number, ..)| std::cmp::Reverse(*number));
+        let start = after.map_or(0, |after| after.parse::<usize>().expect("a page"));
+        let items = listed
+            .iter()
+            .skip(start)
+            .take(rows)
+            .filter(|(_, reference, issue)| {
+                !state.listed_pulls.contains(*reference) && issue.title.starts_with(title_prefix)
+            })
+            .map(|(_, reference, issue)| AuditItem {
+                reference: (*reference).clone(),
+                title: issue.title.clone(),
+                open: issue.open,
+                url: format!("https://forge.test/{reference}"),
+                body: issue.body.clone(),
+                author: issue.author.clone(),
+            })
+            .collect();
+        let end = start + rows;
+        boxed(Ok(AuditPage {
+            items,
+            next: (listed.len() > end).then(|| end.to_string()),
+        }))
+    }
+
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the call holds the state for its whole read"
+    )]
+    fn comment_writers<'a>(
+        &'a self,
+        item: &'a str,
+        comment: &'a str,
+    ) -> RunFuture<'a, (Account, Vec<Account>)> {
+        boxed(self.check("comment_writers").and_then(|()| {
+            let mut state = self.state();
+            let editors = state
+                .comment_edits
+                .get(comment)
+                .cloned()
+                .unwrap_or_default();
+            if self.kind == ForgeKind::GitLab && !editors.is_empty() {
+                return Err(Failure::new(FailureKind::Other, "an edited note"));
+            }
+            Self::comments_of(&mut state, item)
+                .and_then(|comments| comments.iter().find(|found| found.id == comment))
+                .map(|found| {
+                    let author = Account {
+                        id: found.author.clone(),
+                        login: found.author.clone(),
+                    };
+                    (author, editors)
+                })
+                .ok_or_else(|| not_found(comment))
+        }))
+    }
+
+    fn destination_access<'a>(
+        &'a self,
+        destination: &'a str,
+        account: &'a Account,
+    ) -> RunFuture<'a, AccessTier> {
+        match self.check("destination_access") {
+            Ok(()) => self.access_level(destination, account),
+            Err(failure) => boxed(Err(failure)),
+        }
     }
 
     fn change_size<'a>(&'a self, change: &'a str) -> RunFuture<'a, Option<ChangeSize>> {

@@ -610,6 +610,119 @@ impl GitLabClient {
         nodes.into_iter().map(convert_work_item).collect()
     }
 
+    /// Up to `rows` of a group's own epics after the cursor `after`, newest
+    /// first, unparsed, and the cursor of the next page if there is one. An
+    /// answer past the body limit is asked again for fewer rows.
+    ///
+    /// # Errors
+    /// Returns not-found-or-no-access for an unknown group.
+    pub async fn newest_group_epics(
+        &self,
+        group: &GitLabNamespacePath,
+        after: Option<&str>,
+        rows: usize,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<(Vec<Value>, Option<String>), GitLabError> {
+        let mut nodes: Vec<Value> = Vec::new();
+        let mut after = after.map(str::to_owned);
+        let mut size = rows;
+        while nodes.len() < rows {
+            let first = size.min(rows - nodes.len());
+            let answer = self
+                .graphql(
+                    NEWEST_EPICS_QUERY,
+                    json!({ "path": group.as_str(), "after": after, "first": first }),
+                    Idempotency::Read,
+                    cancellation,
+                )
+                .await;
+            let data = match answer {
+                Err(error) if error.kind() == GitLabErrorKind::LimitExceeded => {
+                    size = smaller_page_size(first).ok_or(error)?;
+                    continue;
+                }
+                answer => answer?,
+            };
+            let connection = data
+                .pointer("/group/workItems")
+                .filter(|connection| !connection.is_null())
+                .ok_or_else(|| not_found("GitLab returned no such group"))?;
+            let page = connection
+                .get("nodes")
+                .and_then(Value::as_array)
+                .ok_or_else(|| malformed("GitLab connection has no nodes"))?;
+            nodes.extend(page.iter().cloned());
+            if connection
+                .pointer("/pageInfo/hasNextPage")
+                .and_then(Value::as_bool)
+                != Some(true)
+            {
+                return Ok((nodes, None));
+            }
+            let cursor = connection
+                .pointer("/pageInfo/endCursor")
+                .and_then(Value::as_str)
+                .filter(|cursor| !page.is_empty() && after.as_deref() != Some(cursor))
+                .ok_or_else(|| malformed("GitLab connection has a next page but no cursor"))?;
+            after = Some(cursor.to_owned());
+        }
+        Ok((nodes, after))
+    }
+
+    /// When and by whom a work item's description was last edited, unparsed:
+    /// its `DESCRIPTION` widget.
+    ///
+    /// # Errors
+    /// Returns a malformed-response error when there is no such widget.
+    pub async fn work_item_last_edit(
+        &self,
+        id: GitLabWorkItemId,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Value, GitLabError> {
+        let data = self
+            .graphql(
+                LAST_EDIT_QUERY,
+                json!({ "id": id.to_string() }),
+                Idempotency::Read,
+                cancellation,
+            )
+            .await?;
+        data.pointer("/workItem/widgets")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|widget| widget.get("lastEditedAt").is_some())
+            .cloned()
+            .ok_or_else(|| malformed("GitLab returned no description"))
+    }
+
+    /// One note by its global id, unparsed: its author and last edit time.
+    ///
+    /// # Errors
+    /// Refuses a non-global id; returns not-found-or-no-access when GitLab
+    /// answers with no note.
+    pub async fn note_edit(
+        &self,
+        note: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Value, GitLabError> {
+        if !note.starts_with("gid://gitlab/") {
+            return Err(malformed("a note id is a GitLab global id"));
+        }
+        let mut data = self
+            .graphql(
+                NOTE_EDIT_QUERY,
+                json!({ "id": note }),
+                Idempotency::Read,
+                cancellation,
+            )
+            .await?;
+        data.get_mut("note")
+            .map(Value::take)
+            .filter(|note| !note.is_null())
+            .ok_or_else(|| not_found("GitLab returned no such note"))
+    }
+
     /// Return an issue's work item id. Its REST `id` is not a global id.
     ///
     /// # Errors
@@ -1075,6 +1188,36 @@ impl GitLabClient {
         id: GitLabWorkItemId,
         cancellation: &dyn ProcessCancellation,
     ) -> Result<Vec<GitLabWorkItemNote>, GitLabError> {
+        let rows = self
+            .work_item_note_rows(WORK_ITEM_NOTES_QUERY, id, cancellation)
+            .await?;
+        Ok(rows
+            .iter()
+            .filter(|note| note.get("system").and_then(Value::as_bool) != Some(true))
+            .map(work_item_note)
+            .collect())
+    }
+
+    /// The notes of a work item, its system notes and the description
+    /// versions they made included, each row unparsed.
+    ///
+    /// # Errors
+    /// Returns a typed error or a malformed-response error.
+    pub async fn work_item_history(
+        &self,
+        id: GitLabWorkItemId,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<Value>, GitLabError> {
+        self.work_item_note_rows(WORK_ITEM_HISTORY_QUERY, id, cancellation)
+            .await
+    }
+
+    async fn work_item_note_rows(
+        &self,
+        document: &str,
+        id: GitLabWorkItemId,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<Value>, GitLabError> {
         let mut notes = Vec::new();
         let mut after = Value::Null;
         let mut size = LIST_PAGE_SIZES[0];
@@ -1083,7 +1226,7 @@ impl GitLabClient {
         while read < NOTE_PAGES * LIST_PAGE_SIZES[0] {
             let answer = self
                 .graphql(
-                    WORK_ITEM_NOTES_QUERY,
+                    document,
                     json!({ "id": id.to_string(), "after": after, "first": size }),
                     Idempotency::Read,
                     cancellation,
@@ -1117,8 +1260,7 @@ impl GitLabClient {
                         discussion.pointer("/notes/nodes").and_then(Value::as_array)
                     })
                     .flatten()
-                    .filter(|note| note.get("system").and_then(Value::as_bool) != Some(true))
-                    .map(work_item_note),
+                    .cloned(),
             );
             let next = discussions
                 .and_then(|discussions| discussions.get("pageInfo"))
@@ -1249,6 +1391,17 @@ const NOTE_PAGES: usize = 50;
 const WORK_ITEM_NOTES_QUERY: &str = "query($id: WorkItemID!, $after: String, $first: Int!) { workItem(id: $id) { widgets { \
      ... on WorkItemWidgetNotes { discussions(first: $first, after: $after) { pageInfo { hasNextPage endCursor } nodes { notes(first: 100) { nodes { \
      id body system author { id username } } } } } } } } }";
+const WORK_ITEM_HISTORY_QUERY: &str = "query($id: WorkItemID!, $after: String, $first: Int!) { workItem(id: $id) { widgets { \
+     ... on WorkItemWidgetNotes { discussions(first: $first, after: $after) { pageInfo { hasNextPage endCursor } nodes { notes(first: 100) { nodes { \
+     body system author { id username } systemNoteMetadata { descriptionVersion { id } } } } } } } } } }";
+const LAST_EDIT_QUERY: &str = "query($id: WorkItemID!) { workItem(id: $id) { widgets { \
+     ... on WorkItemWidgetDescription { lastEditedAt lastEditedBy { id username } } } } }";
+const NOTE_EDIT_QUERY: &str =
+    "query($id: NoteID!) { note(id: $id) { author { id username } lastEditedAt } }";
+const NEWEST_EPICS_QUERY: &str = "query($path: ID!, $after: String, $first: Int!) { group(fullPath: $path) { \
+     workItems(types: [EPIC], sort: CREATED_DESC, first: $first, after: $after) { \
+     pageInfo { hasNextPage endCursor } nodes { iid title state webUrl reference(full: true) \
+     author { id username } widgets { ... on WorkItemWidgetDescription { description } } } } } }";
 const CREATE_NOTE: &str = "mutation($input: CreateNoteInput!) { createNote(input: $input) { \
      note { id } errors } }";
 const UPDATE_NOTE: &str = "mutation($input: UpdateNoteInput!) { updateNote(input: $input) { \

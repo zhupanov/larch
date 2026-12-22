@@ -4,7 +4,8 @@
 //! `start` resolves the audited epic, checks that its forge can read it,
 //! claims a run directory of the audit's own, and records there what every
 //! later verb needs. It writes nothing to the forge and nothing outside that
-//! directory. The run directory and its `run.tsv` are
+//! directory. `decisions` reads what the operator decided on earlier audits
+//! from where this one would be filed. The run directory and its `run.tsv` are
 //! [`larch_core::audit_epic_run`]'s.
 
 use crate::implement_epic_commands::{
@@ -16,11 +17,16 @@ use crate::implement_epic_commands::{
 };
 use clap::{Args, Subcommand};
 use larch_core::{
-    audit_epic_run::{Claim, RUN_FILE, RunFacts, destination},
+    audit_epic_run::{
+        Claim, RUN_FILE, RunFacts,
+        decisions::{self, DECISIONS_FILE},
+        destination, read_run, settings,
+    },
     forge::{EpicRef, Forge},
     implement_epic::table::one_line,
 };
 use std::{
+    env, fs, io,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -30,6 +36,18 @@ use std::{
 pub enum AuditEpicRunCommand {
     /// Resolve the audited epic and claim this audit's run directory.
     Start(StartArgs),
+    /// Read the operator's decisions on earlier audits into `decisions.md`.
+    Decisions(DecisionsArgs),
+}
+
+#[derive(Args)]
+pub struct DecisionsArgs {
+    /// The run directory `start` claimed.
+    #[arg(long)]
+    pub run: PathBuf,
+    /// How many audit items with a counted section to read, newest first.
+    #[arg(long, default_value_t = decisions::DEFAULT_COUNT.to_string())]
+    pub count: String,
 }
 
 #[derive(Args)]
@@ -51,6 +69,7 @@ pub struct StartArgs {
 pub fn run(command: AuditEpicRunCommand) -> ExitCode {
     emit(match command {
         AuditEpicRunCommand::Start(args) => start(&args, id_suffix),
+        AuditEpicRunCommand::Decisions(args) => read_decisions(&args, |name| env::var(name).ok()),
     })
 }
 
@@ -141,5 +160,70 @@ pub fn start(args: &StartArgs, suffix: impl FnMut() -> u16) -> Verb {
     Ok(Outcome::ok(lines))
 }
 
+/// `decisions`, reading its setting through `lookup`.
+pub fn read_decisions(args: &DecisionsArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
+    let count =
+        decisions::above_zero(&args.count).ok_or("--count must be a whole number above 0")?;
+    let pages = settings::read(
+        lookup,
+        decisions::PAGES_SETTING,
+        decisions::DEFAULT_PAGES,
+        "a whole number above 0",
+        decisions::above_zero,
+    )?;
+    let facts = read_run(&args.run)?;
+    let file = args.run.join(DECISIONS_FILE);
+    // A refused read must not leave an earlier one's file behind.
+    if let Err(error) = fs::remove_file(&file)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(format!("{}: {error}", file.display()));
+    }
+    let Some(place) = facts.destination.place else {
+        let key = facts.destination.key.unwrap_or_default();
+        write_atomic(&file, &decisions::render_none(facts.forge.as_str(), &key))?;
+        return Ok(decision_lines(&file, &[], 0, "none"));
+    };
+    let host = epic_host(&facts.epic)?;
+    if host != facts.host {
+        return Err(format!(
+            "this checkout's forge is {host}, not the audit's {}",
+            facts.host
+        ));
+    }
+    let read = with_forge(&facts.epic, async |forge, _| {
+        decisions::collect(forge, &place, count, pages).await
+    })?;
+    write_atomic(&file, &read.render())?;
+    let items = read
+        .items
+        .iter()
+        .map(|(item, _)| item.reference.as_str())
+        .collect::<Vec<_>>();
+    Ok(decision_lines(
+        &file,
+        &items,
+        read.not_counted.len(),
+        &place,
+    ))
+}
+
+fn decision_lines(file: &Path, items: &[&str], not_counted: usize, destination: &str) -> Outcome {
+    let named = if items.is_empty() {
+        "none".to_owned()
+    } else {
+        items.join(" ")
+    };
+    Outcome::ok(vec![
+        format!("wrote {}", file.display()),
+        format!("audits {}: {named}", items.len()),
+        format!("not-counted {not_counted}"),
+        format!("destination {destination}"),
+    ])
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod decisions_tests;
