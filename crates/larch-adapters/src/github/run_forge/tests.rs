@@ -1198,6 +1198,12 @@ mod github_run_forge_tests {
             (
                 "GET",
                 "/repos/o/r/collaborators/ann/permission",
+                410,
+                json!({"message": "Gone"}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/collaborators/ann/permission",
                 200,
                 json!({"permission": "admin", "role_name": "admin",
                     "user": {"id": 2, "login": "ann"}}),
@@ -1227,11 +1233,12 @@ mod github_run_forge_tests {
             forge.access_level("o/r", &ann).await.expect("tier"),
             AccessTier::Write
         );
-        let outage = forge
-            .access_level("o/r", &ann)
-            .await
-            .expect_err("a failed read is no tier");
-        assert_eq!(outage.kind, FailureKind::Other);
+        // Only a 404 says the account is no collaborator: a 410 is a failed
+        // read, as a 502 is.
+        for why in ["a 502 is no tier", "a 410 is no tier"] {
+            let answer = forge.access_level("o/r", &ann).await;
+            assert_eq!(answer.expect_err(why).kind, FailureKind::Other, "{why}");
+        }
         for why in ["another account's login", "an answer that names no one"] {
             let answer = forge.destination_access("o/r", &ann).await;
             assert_eq!(answer.expect_err(why).kind, FailureKind::Other);
@@ -3386,6 +3393,12 @@ mod github_run_forge_tests {
                 410,
                 json!({"message": "This issue was deleted"}),
             ),
+            (
+                "GET",
+                "/repos/o/r/issues/10",
+                410,
+                json!({"message": "This issue was deleted"}),
+            ),
         ]);
         let forge = GitHubRunForge::new(&service, &cancellation);
         let at = |minute: i64| 1_767_312_000 + minute * 60;
@@ -3421,6 +3434,8 @@ mod github_run_forge_tests {
         );
         assert!(forge.issue_closure("o/r#9").await.is_err(), "no state");
         let deleted = forge.issue_closure("o/r#10").await.expect_err("deleted");
+        assert_eq!(deleted.kind, FailureKind::NotFound);
+        let deleted = forge.read_issue("o/r#10").await.expect_err("deleted");
         assert_eq!(deleted.kind, FailureKind::NotFound);
     }
 

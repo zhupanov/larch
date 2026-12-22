@@ -116,8 +116,7 @@ fn status_failure(status: u16, body: &Value, route: &str) -> Failure {
     let message = body.get("message").and_then(Value::as_str).unwrap_or("");
     let kind = match status {
         401 | 403 => FailureKind::Denied,
-        // GitHub answers 410 for a deleted issue.
-        404 | 410 => FailureKind::NotFound,
+        404 => FailureKind::NotFound,
         409 => FailureKind::Conflict,
         422 | 405 => FailureKind::Rejected,
         _ => FailureKind::Other,
@@ -1281,11 +1280,24 @@ impl<'a> GitHubRunForge<'a> {
         })
     }
 
+    /// An issue's REST answer. GitHub answers 410 for a deleted issue, which is
+    /// not found; a 410 of any other route stays an unnamed failure.
+    async fn issue_answer(
+        &self,
+        repository: &GitHubRepositoryRef,
+        number: u64,
+    ) -> Result<Value, Failure> {
+        let route = route(repository, &format!("issues/{number}"));
+        let (status, value) = self.exchange(Method::Get, &route, None).await?;
+        success(status, value, &route).map_err(|refusal| match status {
+            410 => failure(FailureKind::NotFound, refusal.detail),
+            _ => refusal,
+        })
+    }
+
     async fn read_issue(&self, reference: &str) -> Result<Issue, Failure> {
         let (repository, number) = parts(reference)?;
-        let value = self
-            .get(&route(&repository, &format!("issues/{number}")))
-            .await?;
+        let value = self.issue_answer(&repository, number).await?;
         let mut issue = issue_view(&value);
         let query = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){editor{login}}}}";
         let variables = json!({"o": repository.owner(), "r": repository.name(), "n": number});
@@ -3157,9 +3169,7 @@ impl GitHubRunForge<'_> {
 
     async fn issue_closure(&self, issue: &str) -> Result<IssueClosure, Failure> {
         let (repository, number) = parts(issue)?;
-        let value = self
-            .get(&route(&repository, &format!("issues/{number}")))
-            .await?;
+        let value = self.issue_answer(&repository, number).await?;
         if !matches!(text(&value, "state").as_str(), "open" | "closed") {
             return Err(failure(
                 FailureKind::Other,
