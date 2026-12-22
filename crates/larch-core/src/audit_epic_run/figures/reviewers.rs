@@ -16,7 +16,7 @@ use super::{
     timeline::{Line, Timeline},
 };
 use crate::{
-    audit_epic_run::read::AGENTS_FILE,
+    audit_epic_run::read::{AGENTS_FILE, SESSIONS_FILE},
     implement_epic::{
         cost::cli::{CallKey, is_cli_role},
         panel_pins::{Cli, Role},
@@ -38,7 +38,7 @@ pub fn write(run: &Run, page: &mut Page<'_>) {
     let timeline = Timeline::sorted(run);
     let rows: Vec<&Row> = run.rows(AGENTS_FILE).iter().collect();
     let (calls, unread) = calls(&rows);
-    let records = Records::of(&timeline);
+    let records = Records::of(run, &timeline);
     let panel = Panel {
         run,
         findings: records.findings(),
@@ -142,20 +142,28 @@ impl Finding<'_> {
 
 /// The steps' round records in the timeline's order, the last of each form,
 /// step and round: a round's record is compiled again when its triage changes.
+/// Only a protocol-2 session logs them; a protocol-1 note may say anything.
 struct Records<'a> {
     timeline: &'a Timeline,
     kept: Vec<Record<'a>>,
 }
 
 impl<'a> Records<'a> {
-    fn of(timeline: &'a Timeline) -> Self {
+    fn of(run: &Run, timeline: &'a Timeline) -> Self {
+        // A kept step's line may be of a session `Run::select` left out.
+        let recording: BTreeSet<&str> = run
+            .whole(SESSIONS_FILE)
+            .iter()
+            .filter(|row| cell(row, "protocol") == "2")
+            .map(|row| cell(row, "session"))
+            .collect();
         let mut seen = BTreeSet::new();
         let mut kept: Vec<Record<'a>> = timeline
             .lines
             .iter()
             .enumerate()
             .rev()
-            .filter(|(_, line)| line.phase == "note")
+            .filter(|(_, line)| line.phase == "note" && recording.contains(line.session.as_str()))
             .filter_map(|(at, line)| {
                 let note = parse("note", &line.text).ok()??;
                 let round = round_of(&note)?;
@@ -563,9 +571,7 @@ impl Panel<'_> {
         let reviewers = self.reviewers();
         let mut rows: Vec<TableRow> = reviewers
             .iter()
-            .map(|name| (name.as_str(), self.calls_of(Some(name))))
-            .filter(|(_, calls)| !calls.is_empty())
-            .map(|(name, calls)| self.caller(name, &calls))
+            .map(|name| self.caller(name, &self.calls_of(Some(name))))
             .collect();
         rows.push(self.caller(ALL, &self.calls_of(None)));
         table(
@@ -598,7 +604,8 @@ impl Panel<'_> {
         );
     }
 
-    /// The *Calls by reviewer* row of `calls`.
+    /// The *Calls by reviewer* row of `calls`. That a reviewer made none rests
+    /// on every call read.
     fn caller(&self, name: &str, calls: &[&Call<'_>]) -> TableRow {
         let reviews: BTreeSet<_> = calls.iter().filter_map(|call| call.review()).collect();
         let mut sessions = BTreeSet::new();
@@ -643,7 +650,11 @@ impl Panel<'_> {
                     (sum.saturating_add(timed / 2) / timed).to_string()
                 })),
             ],
-            evidence: self.rests(calls, &sessions),
+            evidence: if calls.is_empty() {
+                self.rests(&self.calls_of(None), &sessions)
+            } else {
+                self.rests(calls, &sessions)
+            },
         }
     }
 }

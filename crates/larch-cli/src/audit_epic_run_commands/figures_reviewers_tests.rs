@@ -462,4 +462,53 @@ mod audit_epic_run_figures_reviewers_tests {
             assert!(!printed(&args(&world)).contains("With --session, the findings"));
         }
     }
+
+    #[test]
+    fn a_protocol_one_note_in_a_records_form_is_no_record() {
+        let old = [
+            "note: findings 1: none zed",
+            "note: findings 2: 1 amp fix blocking accepted",
+        ];
+        let new = ["note: findings 1: 1 codex fix blocking accepted"];
+        for world in worlds(&[("s1", &old)], &[("s1", &new)]) {
+            let table = world.file("sessions.tsv");
+            let crafted = table.replace(&format!("{K1}\t2\t"), &format!("{K1}\t1\t"));
+            assert_ne!(table, crafted, "the first session's protocol");
+            std::fs::write(world.path().join("sessions.tsv"), crafted).expect("sessions");
+            // Each session worked on the step, so its lines are both's: the
+            // one left out keeps its protocol.
+            for args in [
+                args(&world),
+                of_sessions(&world, K1),
+                of_sessions(&world, K2),
+            ] {
+                let shown = printed(&args);
+                assert_eq!(order(&shown, "By reviewer"), ["codex", "all"]);
+                assert_eq!(found(&world, "all"), ["1", "1", "1", "1"]);
+                says(&shown, "Recorded: 1 round(s) of 1 step(s).");
+            }
+        }
+    }
+
+    #[test]
+    fn a_reviewer_only_the_records_name_has_a_row_of_no_call() {
+        let lines = ["note: findings 1: 1 opus fix blocking accepted"];
+        for world in worlds(&[("s1", &lines)], &[("s2", &["start: own"])]) {
+            calls(
+                &world,
+                &[
+                    &format!("{K1} cli:s1:review:1:codex:1:ok 1.0000 10 11"),
+                    &format!("{K2} cli:s2:check:2:codex:1:ok 1.0000 10 11"),
+                ],
+            );
+            let shown = printed(&args(&world));
+            assert_eq!(order(&shown, "Calls by reviewer"), ["codex", "opus", "all"]);
+            assert_eq!(called(&world, "opus", REVIEWS), ["0", "0", "0"]);
+            assert_eq!(called(&world, "opus", CALLS), ["0", "0", "0", "-", "-"]);
+            assert_eq!(
+                evidence(&world, "Calls by reviewer", "opus", "Calls"),
+                format!("costs:{K1},costs:{K2}")
+            );
+        }
+    }
 }

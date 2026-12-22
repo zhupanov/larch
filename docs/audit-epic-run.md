@@ -487,7 +487,7 @@ One row for each issue of the found list but a skill step's follow-ups. *Worked 
 
 What each reviewer of the panel found and what it cost, a row for each and a row `all`. A reviewer is named by its CLI: `codex`, `cursor`, `opus`, `fable`, then any other name a record gives, in the order first seen.
 
-The findings come from the [round records](implement-epic.md#timeline) that `/implement-epic` logs in a step's timeline: the `findings`, `checked` and `panel` notes. They are read by the parser that writes them. Of the records of one form for a step and round, only the last counts, since a round's record is compiled again when its triage changes.
+The findings come from the [round records](implement-epic.md#timeline) that `/implement-epic` logs in a step's timeline: the `findings`, `checked` and `panel` notes. They are read by the parser that writes them, and only from a protocol-2 session's lines: a protocol-1 session logged none, and its notes may say anything. Of the records of one form for a step and round, only the last counts, since a round's record is compiled again when its triage changes.
 
 - ***Findings raised***: the findings that name the reviewer. A finding that three reviewers raised counts once for each of them, and once in `all`.
 - ***Alone***: those that name no other reviewer.
@@ -518,7 +518,7 @@ With `--session`, the findings are those of the records of the steps covered, wh
 
 #### *Calls by reviewer*
 
-How each reviewer's command-line calls went, from their `cli:<step>:<role>:<round>:<reviewer>:<attempt>:<status>` keys, a cost row for each attempt:
+How each reviewer's command-line calls went, a row for each reviewer of the table above and a row `all`. The calls come from their `cli:<step>:<role>:<round>:<reviewer>:<attempt>:<status>` keys, a cost row for each attempt:
 
 | Status | The attempt |
 |---|---|
@@ -530,6 +530,8 @@ How each reviewer's command-line calls went, from their `cli:<step>:<role>:<roun
 - ***With no finding***: those whose round's last `findings` record names the reviewer in no finding. ***No record***: those whose round has no such record.
 - ***Calls***: every attempt of a review, a check or a discussion.
 - ***Seconds***: from a call's start to its end, over the calls that recorded both. ***Seconds a call*** is their mean. A sentence below the table counts the calls that recorded only one or neither.
+
+A row cites the costs comments of the reviewer's calls, then the timelines of the records its reviews are looked up in. A reviewer that only the records name has no call: its counts are 0, its seconds are `-`, and its row cites the costs comment of every call read.
 
 A cost row whose `cli:` key has another form is counted in neither table by reviewer, and a sentence names it. `read` lists such a line as a [fault](#faults) and leaves it out, so only a run directory changed after `read` has one.
 
