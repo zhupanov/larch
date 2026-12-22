@@ -366,6 +366,55 @@ pub fn add_ledger_row(ledger: &str, columns: &[&str], row: &[String]) -> String 
     text
 }
 
+/// The fences of a timeline's `### skill steps` section.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Section {
+    /// Each closed fence's info string and text.
+    pub tables: Vec<(String, String)>,
+    /// The info strings of the fences never closed, whose text is dropped.
+    pub unclosed: Vec<String>,
+}
+
+/// Read a timeline's `### skill steps` section; `None` when the text has none.
+///
+/// No row starts with a fence or a heading, so either one ends a table that
+/// lost its closing line.
+#[must_use]
+pub fn section_tables(timeline: &str) -> Option<Section> {
+    let mut lines = timeline.lines();
+    if !lines.by_ref().any(|line| line.trim_end() == SECTION) {
+        return None;
+    }
+    let mut section = Section::default();
+    let mut fence: Option<(String, String)> = None;
+    for line in lines {
+        if line.starts_with("### ") {
+            break;
+        }
+        let opened = line
+            .strip_prefix("```")
+            .map(|info| (info.trim().to_owned(), String::new()));
+        fence = match (fence.take(), opened) {
+            (None, opened) => opened,
+            (Some(closed), Some((info, _))) if info.is_empty() => {
+                section.tables.push(closed);
+                None
+            }
+            (Some((lost, _)), Some(opened)) => {
+                section.unclosed.push(lost);
+                Some(opened)
+            }
+            (Some((info, mut text)), None) => {
+                text.push_str(line);
+                text.push('\n');
+                Some((info, text))
+            }
+        };
+    }
+    section.unclosed.extend(fence.map(|(info, _)| info));
+    Some(section)
+}
+
 /// The section's two tables, each row led by its step.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SkillSteps {
@@ -403,46 +452,21 @@ impl SkillSteps {
     /// # Errors
     /// Names a table that cannot be read.
     pub fn parse(timeline: &str) -> Result<Option<Self>, String> {
-        let mut lines = timeline.lines();
-        if !lines.by_ref().any(|line| line.trim_end() == SECTION) {
+        let Some(section) = section_tables(timeline) else {
             return Ok(None);
+        };
+        if let Some(info) = section.unclosed.first() {
+            return Err(format!("{SECTION} `{info}`: the table is never closed"));
         }
         let mut tables = Self::default();
-        let mut fence: Option<(&str, String)> = None;
-        for line in lines {
-            if fence.is_none() && line.starts_with("### ") {
-                break;
-            }
-            match fence.as_mut() {
-                None => {
-                    if let Some(info) = line.strip_prefix("```") {
-                        fence = Some((info.trim(), String::new()));
-                    }
-                }
-                Some((info, text)) => {
-                    if line.trim_end() == "```" {
-                        let columns: &[&'static str] = match *info {
-                            HANDBACK_FENCE => &HANDBACK_COLUMNS,
-                            REPORT_FENCE => &REPORT_COLUMNS,
-                            _ => {
-                                fence = None;
-                                continue;
-                            }
-                        };
-                        let rows = super::table::parse_rows_by_name(text, &ledger_columns(columns))
-                            .map_err(|why| format!("{SECTION} `{info}`: {why}"))?;
-                        if *info == HANDBACK_FENCE {
-                            tables.handbacks = rows;
-                        } else {
-                            tables.reports = rows;
-                        }
-                        fence = None;
-                    } else {
-                        text.push_str(line);
-                        text.push('\n');
-                    }
-                }
-            }
+        for (info, text) in section.tables {
+            let (columns, slot): (&[&'static str], _) = match info.as_str() {
+                HANDBACK_FENCE => (&HANDBACK_COLUMNS, &mut tables.handbacks),
+                REPORT_FENCE => (&REPORT_COLUMNS, &mut tables.reports),
+                _ => continue,
+            };
+            *slot = super::table::parse_rows_by_name(&text, &ledger_columns(columns))
+                .map_err(|why| format!("{SECTION} `{info}`: {why}"))?;
         }
         Ok(Some(tables))
     }

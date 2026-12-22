@@ -845,6 +845,7 @@ impl<'a> GitLabRunForge<'a> {
                     trusted: note.author_id == me.id,
                     id: note.id,
                     author: note.author,
+                    author_id: note.author_id.to_string(),
                     body: note.body,
                     created_at: String::new(),
                     system: false,
@@ -868,6 +869,7 @@ impl<'a> GitLabRunForge<'a> {
             comments.push(Comment {
                 id: note.id.to_string(),
                 author: note.author.username,
+                author_id: note.author.id.to_string(),
                 trusted,
                 body: note.body,
                 created_at: note.created_at,

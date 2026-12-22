@@ -1484,6 +1484,7 @@ impl RunForge for FakeRunForge {
             comments.push(Comment {
                 id: id.clone(),
                 author: "run-bot".to_owned(),
+                author_id: run_account().id,
                 trusted: true,
                 body: body.to_owned(),
                 created_at: String::new(),

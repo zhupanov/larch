@@ -98,6 +98,7 @@ mod decisions_verb_tests {
             let comment = Comment {
                 id: id.to_owned(),
                 author: author.to_owned(),
+                author_id: String::new(),
                 trusted: false,
                 body: body.to_owned(),
                 created_at: String::new(),

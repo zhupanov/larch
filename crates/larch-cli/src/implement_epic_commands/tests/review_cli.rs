@@ -130,6 +130,7 @@ mod review_cli_tests {
             let comment = |id: &str, author: &str, at: &str, body: &str, system: bool| Comment {
                 id: id.to_owned(),
                 author: author.to_owned(),
+                author_id: String::new(),
                 trusted: true,
                 body: body.to_owned(),
                 created_at: at.to_owned(),
@@ -1179,6 +1180,7 @@ fi
             .push(Comment {
                 id,
                 author: "run-bot".to_owned(),
+                author_id: String::new(),
                 trusted: true,
                 body,
                 created_at: String::new(),

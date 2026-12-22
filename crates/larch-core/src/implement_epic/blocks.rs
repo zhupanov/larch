@@ -358,26 +358,35 @@ pub fn state_protocol(content: &str) -> Result<u8, String> {
 /// # Errors
 /// Names the first broken block.
 pub fn check_pairs(body: &str) -> Result<(), String> {
+    BODY_BLOCKS
+        .into_iter()
+        .try_for_each(|name| check_pair(body, name))
+}
+
+/// [`check_pairs`] for the block `name` alone.
+///
+/// # Errors
+/// Names the block when it is broken.
+pub fn check_pair(body: &str, name: &str) -> Result<(), String> {
     let lines = crate::text::split_lines_keep_ends(body);
     let fenced = crate::text::balanced_fence_line_indices(&lines);
-    for name in BODY_BLOCKS {
-        let at = |mark: &str| {
-            (0..lines.len())
-                .filter(|index| !fenced.contains(index) && lines[*index].trim() == mark)
-                .collect::<Vec<_>>()
-        };
-        let paired = match (at(&begin(name)).as_slice(), at(&end(name)).as_slice()) {
-            ([], []) => true,
-            ([start], [stop]) => start < stop,
-            _ => false,
-        };
-        if !paired {
-            return Err(format!(
-                "the epic's {name} block is broken: its begin and end marks don't pair. Mend the description by hand"
-            ));
-        }
+    let at = |mark: &str| {
+        (0..lines.len())
+            .filter(|index| !fenced.contains(index) && lines[*index].trim() == mark)
+            .collect::<Vec<_>>()
+    };
+    let paired = match (at(&begin(name)).as_slice(), at(&end(name)).as_slice()) {
+        ([], []) => true,
+        ([start], [stop]) => start < stop,
+        _ => false,
+    };
+    if paired {
+        Ok(())
+    } else {
+        Err(format!(
+            "the epic's {name} block is broken: its begin and end marks don't pair. Mend the description by hand"
+        ))
     }
-    Ok(())
 }
 
 /// A `state` block read from the epic body, with its records' protocol.
@@ -772,13 +781,17 @@ fn chunk(line: &str, limit: usize) -> Vec<&str> {
 }
 
 /// Read a session comment's part number and content back, if `body` is one
-/// of `name`'s parts.
+/// of `name`'s parts: its marker, then a fence as [`compose_comments`] opens
+/// it, closed by a line of the same backticks.
 #[must_use]
 pub fn parse_comment(name: &str, body: &str) -> Option<(String, usize, String)> {
     let mut lines = body.split_inclusive('\n');
     let (key, part) = parse_marker(name, lines.next()?)?;
     let opening = lines.next()?.trim_end();
     let fence_length = opening.bytes().take_while(|byte| *byte == b'`').count();
+    if fence_length < 3 || &opening[fence_length..] != "text" {
+        return None;
+    }
     let fence = "`".repeat(fence_length);
     let mut content = String::new();
     for line in lines {

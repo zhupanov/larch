@@ -281,6 +281,7 @@ mod cost_table_tests {
                 .push(Comment {
                     id: format!("c{}", body.len()),
                     author: "run-bot".to_owned(),
+                    author_id: String::new(),
                     trusted: true,
                     body,
                     created_at: String::new(),

@@ -200,6 +200,18 @@ mod blocks_tests {
             parse_comment("costs", "<!-- implement-epic:costs:k -->\n```text\nopen\n"),
             None
         );
+        // With no fence, or one of two backticks, a blank line or the same two
+        // backticks would close the text.
+        for unfenced in [
+            "text\n### s1\n- 2026-01-01T00:00:00Z note: x\n\n",
+            "### s1\n- 2026-01-01T00:00:00Z note: x\n\n",
+            "``text\nrow\n``\n",
+            "```\nrow\n```\n",
+            "````text\nrow\n```\n",
+        ] {
+            let body = format!("<!-- implement-epic:costs:k -->\n{unfenced}");
+            assert_eq!(parse_comment("costs", &body), None, "{unfenced}");
+        }
         let empty = compose_comments("anomalies", "k", "");
         assert_eq!(
             parse_comment("anomalies", &empty[0]).map(|(_, _, text)| text),

@@ -21,7 +21,7 @@
 pub mod proposals;
 pub mod report;
 
-use super::blocks::{COMMENT_NAMES, parse_comment, parse_marker};
+use super::blocks::{COMMENT_NAMES, comment_marker, parse_comment, parse_marker};
 use super::cost::{
     AGENTS_HEADER, AGENTS_TABLE, CHECKPOINTS_TABLE, DRAINS_TABLE, ROWS_HEADER, SESSION_TABLE,
     TripLine, cli::KEY_PREFIX, parse_context_line, parse_dollars4, parse_prices_read_line,
@@ -30,7 +30,8 @@ use super::cost::{
 use super::forge::Comment;
 use super::table::one_line;
 pub use super::timeline::{Entry, parse_timeline};
-use std::collections::BTreeMap;
+pub use crate::audit_epic_run::read::evidence::{anomaly_id, block_id};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Whether `text` is a session key: the compact UTC time its run started,
 /// `YYYYMMDDTHHMMSSZ`, or a protocol-2 session id, that time with `-` and
@@ -38,18 +39,6 @@ use std::collections::BTreeMap;
 #[must_use]
 pub fn is_session_key(text: &str) -> bool {
     super::ledger::is_start_key(text) || super::ledger::is_session_id(text)
-}
-
-/// The citation id of one session block: `<name>:<key>`, the marker's own words.
-#[must_use]
-pub fn block_id(name: &str, key: &str) -> String {
-    format!("{name}:{key}")
-}
-
-/// The citation id of one anomaly entry: `anomalies:<key>#A<n>`.
-#[must_use]
-pub fn anomaly_id(key: &str, entry: &str) -> String {
-    format!("anomalies:{key}#{entry}")
 }
 
 /// Something wrong with the evidence, reported with the session it belongs to.
@@ -65,7 +54,8 @@ pub struct Fault {
 }
 
 impl Fault {
-    fn new(session: &str, block: &str, why: impl Into<String>, unreadable: bool) -> Self {
+    #[must_use]
+    pub fn new(session: &str, block: &str, why: impl Into<String>, unreadable: bool) -> Self {
         Self {
             session: session.to_owned(),
             block: block.to_owned(),
@@ -83,21 +73,45 @@ pub struct Joined {
     pub comments: Vec<String>,
 }
 
+/// A marked session comment whose author the forge does not trust.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Ignored {
+    pub comment: String,
+    pub author: String,
+    /// `timeline`, `anomalies`, or `costs`.
+    pub block: String,
+}
+
 /// What [`gather`] found among an epic's comments.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Gathered {
     /// Joined blocks by session key, then block name.
     pub sessions: BTreeMap<String, BTreeMap<String, Joined>>,
     pub faults: Vec<Fault>,
-    /// Ids of marked session comments whose author the forge does not trust.
-    pub ignored: Vec<String>,
+    pub ignored: Vec<Ignored>,
+    /// The authors of the trusted, valid session comments: a marker alone, on a
+    /// comment that can't be read, or whose session key or part number no writer
+    /// gives, adds none.
+    pub accounts: BTreeSet<String>,
 }
 
-/// The session-comment name a first line marks, if any.
-fn marked_name(first: &str) -> Option<&'static str> {
+impl Gathered {
+    /// The ids of the ignored comments.
+    #[must_use]
+    pub fn ignored_ids(&self) -> Vec<String> {
+        self.ignored
+            .iter()
+            .map(|ignored| ignored.comment.clone())
+            .collect()
+    }
+}
+
+/// The session-comment name a comment's first line marks, if any.
+#[must_use]
+pub fn marked_name(body: &str) -> Option<&'static str> {
     COMMENT_NAMES
         .into_iter()
-        .find(|name| first.starts_with(&format!("<!-- implement-epic:{name}:")))
+        .find(|name| body.starts_with(&format!("<!-- implement-epic:{name}:")))
 }
 
 /// Gather the per-session blocks from an epic's comments, oldest first.
@@ -115,7 +129,11 @@ pub fn gather(comments: &[Comment]) -> Gathered {
             continue;
         };
         if !comment.trusted {
-            gathered.ignored.push(comment.id.clone());
+            gathered.ignored.push(Ignored {
+                comment: comment.id.clone(),
+                author: comment.author.clone(),
+                block: name.to_owned(),
+            });
             continue;
         }
         let marked_key = parse_marker(name, first).map(|(key, _)| key);
@@ -136,15 +154,20 @@ pub fn gather(comments: &[Comment]) -> Gathered {
             ));
             continue;
         };
-        if !is_session_key(&key) {
-            gathered.faults.push(Fault::new(
-                "-",
-                name,
-                format!("comment {} names no session key", comment.id),
-                true,
-            ));
+        // `parse_marker` also reads part numbers no writer gives, such as 0.
+        let odd = if !is_session_key(&key) {
+            Some("names no session key".to_owned())
+        } else if first != comment_marker(name, &key, part) {
+            Some(format!("gives part {part} in a form no writer uses"))
+        } else {
+            None
+        };
+        if let Some(why) = odd {
+            let why = format!("comment {} {why}", comment.id);
+            gathered.faults.push(Fault::new(&session, name, why, true));
             continue;
         }
+        gathered.accounts.insert(comment.author.clone());
         let slot = parts.entry((key.clone(), name.to_owned())).or_default();
         if slot.contains_key(&part) {
             gathered.faults.push(Fault::new(
@@ -336,7 +359,7 @@ impl Costs {
 
 /// Read a named table part's rows by its header's column names; a row whose
 /// cell count is not the header's is bad.
-fn named_rows(part: &[&str], bad: &mut Vec<String>) -> Vec<BTreeMap<String, String>> {
+pub(crate) fn named_rows(part: &[&str], bad: &mut Vec<String>) -> Vec<BTreeMap<String, String>> {
     let header: Vec<&str> = part
         .first()
         .map_or_default(|line| line.split('\t').collect());
@@ -459,6 +482,50 @@ const PRICE_PREFIXES: [&str; 7] = [
     "steps ",
 ];
 
+/// One part of a costs block, its lines unread.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CostPart<'a> {
+    /// Protocol 2's `table <name>`: the header, then the rows.
+    Table { name: &'a str, lines: Vec<&'a str> },
+    /// A line outside a table; `alone` when blank lines or the block's ends
+    /// enclose it.
+    Line { text: &'a str, alone: bool },
+}
+
+/// Split a costs block into its parts, and whether version 58 wrote it: its
+/// first line is then [`ROWS_HEADER`], which is no part, and every line after
+/// it is a [`CostPart::Line`].
+#[must_use]
+pub fn cost_parts(text: &str) -> (bool, Vec<CostPart<'_>>) {
+    let all: Vec<&str> = text.lines().collect();
+    let blank = |line: Option<&&str>| line.is_none_or(|line| line.trim().is_empty());
+    let old = all
+        .first()
+        .is_some_and(|line| line.trim_end() == ROWS_HEADER);
+    let mut parts = Vec::new();
+    let mut at = usize::from(old);
+    while let Some(line) = all.get(at) {
+        at += 1;
+        if let Some(name) = line.trim_end().strip_prefix("table ").filter(|_| !old) {
+            let start = at;
+            while !blank(all.get(at)) {
+                at += 1;
+            }
+            parts.push(CostPart::Table {
+                name,
+                lines: all[start..at].to_vec(),
+            });
+        } else if !line.trim().is_empty() {
+            let before = at.checked_sub(2).and_then(|index| all.get(index));
+            parts.push(CostPart::Line {
+                text: line,
+                alone: blank(before) && blank(all.get(at)),
+            });
+        }
+    }
+    (old, parts)
+}
+
 /// Parse a joined costs block, version 58's or protocol 2's.
 ///
 /// Version 58's first line is its agent rows' header. Protocol 2's parts are
@@ -470,33 +537,22 @@ const PRICE_PREFIXES: [&str; 7] = [
 /// Refuses a block in neither form, and an agents table lacking a column
 /// the audit reads.
 pub fn parse_costs(text: &str) -> Result<(Costs, Vec<String>), String> {
-    let mut lines = text.lines();
-    let first = lines.next().map(str::trim_end);
-    if first == Some(ROWS_HEADER) {
-        let header: Vec<&str> = ROWS_HEADER.split('\t').collect();
-        let mut costs = Costs::default();
-        let mut bad = Vec::new();
-        for line in lines {
-            match parse_row(&header, line, true) {
-                Some(row) => costs.rows.push(row),
-                None => tagged_line(line, &mut costs, &mut bad),
-            }
-        }
-        return Ok((costs, bad));
-    }
+    let (old, parts) = cost_parts(text);
+    let old_header: Vec<&str> = ROWS_HEADER.split('\t').collect();
     let mut costs = Costs::default();
     let mut bad = Vec::new();
     let mut agents = false;
-    let mut lines = text.lines().peekable();
-    while let Some(line) = lines.next() {
-        let Some(name) = line.trim_end().strip_prefix("table ") else {
-            tagged_line(line, &mut costs, &mut bad);
-            continue;
+    for part in parts {
+        let (name, part) = match part {
+            CostPart::Table { name, lines } => (name, lines),
+            CostPart::Line { text, .. } => {
+                match parse_row(&old_header, text, true).filter(|_| old) {
+                    Some(row) => costs.rows.push(row),
+                    None => tagged_line(text, &mut costs, &mut bad),
+                }
+                continue;
+            }
         };
-        let mut part = Vec::new();
-        while let Some(next) = lines.next_if(|next| !next.trim().is_empty()) {
-            part.push(next);
-        }
         let table = format!("table {name}");
         let slot = match table.as_str() {
             SESSION_TABLE => Some(&mut costs.session),
@@ -525,7 +581,7 @@ pub fn parse_costs(text: &str) -> Result<(Costs, Vec<String>), String> {
             }
         }
     }
-    if !agents {
+    if !old && !agents {
         return Err(
             "the first line is not version 58's agent rows' header, and no `table agents` part is there"
                 .to_owned(),
@@ -537,7 +593,7 @@ pub fn parse_costs(text: &str) -> Result<(Costs, Vec<String>), String> {
 /// Read one line outside the agent rows: a driver, context, tripwire,
 /// transcript, prices, `recorded-late`, `skill`, or `driver-interval` line;
 /// any other is bad.
-fn tagged_line(line: &str, costs: &mut Costs, bad: &mut Vec<String>) {
+pub(crate) fn tagged_line(line: &str, costs: &mut Costs, bad: &mut Vec<String>) {
     if line.trim().is_empty() || PRICE_PREFIXES.iter().any(|p| line.starts_with(p)) {
         return;
     }
@@ -589,7 +645,9 @@ impl Session {
 
 const BAD_LINES_SHOWN: usize = 3;
 
-fn bad_lines_fault(key: &str, name: &str, bad: &[String]) -> Option<Fault> {
+/// The fault quoting the first bad lines of a block, if it has any.
+#[must_use]
+pub fn bad_lines_fault(key: &str, name: &str, bad: &[String]) -> Option<Fault> {
     if bad.is_empty() {
         return None;
     }

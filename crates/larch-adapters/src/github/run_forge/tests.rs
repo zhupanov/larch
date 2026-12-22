@@ -1609,7 +1609,7 @@ mod github_run_forge_tests {
                     json!({
                         "id": id, "body": format!("c{id}"), "author_association": "NONE",
                         "created_at": format!("2026-12-01T10:00:{:02}Z", id % 60),
-                        "user": {"login": "ann"},
+                        "user": {"login": "ann", "id": 7},
                     })
                 })
                 .collect(),
@@ -1647,9 +1647,10 @@ mod github_run_forge_tests {
         assert_eq!(
             (
                 comments[100].author.as_str(),
+                comments[100].author_id.as_str(),
                 comments[100].created_at.as_str()
             ),
-            ("ann", "2026-12-01T10:00:41Z")
+            ("ann", "7", "2026-12-01T10:00:41Z")
         );
     }
 

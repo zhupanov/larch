@@ -731,6 +731,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
             .push(Comment {
                 id: "77".to_owned(),
                 author: "stranger".to_owned(),
+                author_id: String::new(),
                 trusted: false,
                 body: format!(
                     "{}\nnot ours\n```text\nx\n```\n",

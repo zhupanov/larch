@@ -521,6 +521,7 @@ mod tests {
         let comment = |author: &str, at: &str, body: &str, system: bool| Comment {
             id: "1".to_owned(),
             author: author.to_owned(),
+            author_id: String::new(),
             trusted: true,
             body: body.to_owned(),
             created_at: at.to_owned(),

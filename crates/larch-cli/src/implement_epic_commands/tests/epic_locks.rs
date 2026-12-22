@@ -148,6 +148,7 @@ mod epic_locks_tests {
             .push(Comment {
                 id: format!("c-{key}"),
                 author: "someone".to_owned(),
+                author_id: String::new(),
                 trusted,
                 body: format!(
                     "{}\n```text\nrow\n```\n",

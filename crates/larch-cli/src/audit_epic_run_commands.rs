@@ -7,6 +7,9 @@
 //! directory. `decisions` reads what the operator decided on earlier audits
 //! from where this one would be filed. The run directory and its `run.tsv` are
 //! [`larch_core::audit_epic_run`]'s.
+//!
+//! `read` turns the epic's records into the run directory's tables, once, and
+//! `rounds` copies one step's round files there (#9216).
 
 use crate::implement_epic_commands::{
     Outcome, Verb,
@@ -20,12 +23,29 @@ use larch_core::{
     audit_epic_run::{
         Claim, RUN_FILE, RunFacts,
         decisions::{self, DECISIONS_FILE},
-        destination, read_run, settings,
+        destination,
+        read::{
+            ACCOUNTS_FILE, EVIDENCE_FILE, Records, SESSIONS_DIR, SESSIONS_FILE, STATE_TEXT,
+            TIMELINE_FILE,
+            body::{read_body, recorded_protocol},
+            evidence::round_id,
+            rounds::{choose, step_protocol},
+        },
+        read_run, settings,
     },
     forge::{EpicRef, Forge},
-    implement_epic::table::one_line,
+    implement_epic::{
+        audit::marked_name,
+        blocks,
+        forge::{AccessTier, Account, Comment, FailureKind, ForgeKind, RunForge, is_github_login},
+        is_token,
+        lift::create,
+        rounds::parse_comment,
+        table::{one_line, project_of},
+    },
 };
 use std::{
+    collections::BTreeMap,
     env, fs, io,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -36,6 +56,10 @@ use std::{
 pub enum AuditEpicRunCommand {
     /// Resolve the audited epic and claim this audit's run directory.
     Start(StartArgs),
+    /// Read the epic's records into the run directory's tables.
+    Read(ReadArgs),
+    /// Copy one step's round files into the run directory.
+    Rounds(RoundsArgs),
     /// Read the operator's decisions on earlier audits into `decisions.md`.
     Decisions(DecisionsArgs),
 }
@@ -64,11 +88,30 @@ pub struct StartArgs {
     pub dry_run: bool,
 }
 
+#[derive(Args)]
+pub struct ReadArgs {
+    /// The run directory `start` printed.
+    #[arg(long)]
+    pub run: PathBuf,
+}
+
+#[derive(Args)]
+pub struct RoundsArgs {
+    /// The run directory, after `read`.
+    #[arg(long)]
+    pub run: PathBuf,
+    /// The step whose PRs hold the round files.
+    #[arg(long)]
+    pub step: String,
+}
+
 /// Dispatch one verb: lines on stdout; a refusal as `refused <why>` on stderr
 /// with exit 1.
 pub fn run(command: AuditEpicRunCommand) -> ExitCode {
     emit(match command {
         AuditEpicRunCommand::Start(args) => start(&args, id_suffix),
+        AuditEpicRunCommand::Read(args) => read(&args),
+        AuditEpicRunCommand::Rounds(args) => rounds(&args),
         AuditEpicRunCommand::Decisions(args) => read_decisions(&args, |name| env::var(name).ok()),
     })
 }
@@ -160,6 +203,225 @@ pub fn start(args: &StartArgs, suffix: impl FnMut() -> u16) -> Verb {
     Ok(Outcome::ok(lines))
 }
 
+/// Run `operation` on the forge the audit started on.
+///
+/// The binding resolves a GitLab host from the checkout it runs in, and
+/// another host may hold an epic of the same reference.
+///
+/// # Errors
+/// Refuses a checkout bound to another forge or host, before any read.
+fn with_recorded_forge<T>(
+    facts: &RunFacts,
+    operation: impl AsyncFnOnce(&dyn RunForge) -> Result<T, String>,
+) -> Result<T, String> {
+    let other = |found: &str| {
+        format!(
+            "the audit started on {}, but this checkout reads {found}: run this from a checkout of {}",
+            facts.host, facts.host
+        )
+    };
+    let host = epic_host(&facts.epic)?;
+    if host != facts.host {
+        return Err(other(&host));
+    }
+    with_forge(&facts.epic, async |forge, _| {
+        if forge.kind() != facts.forge {
+            return Err(other(forge.kind().as_str()));
+        }
+        operation(forge).await
+    })
+}
+
+/// Trust a comment that `counts` on GitHub only when its author can write to
+/// the repository of `target`.
+///
+/// The forge's `trusted` there is the author's association, and an
+/// organization member or a collaborator may have read access alone. An
+/// author with no login, or one the repository doesn't know, is no writer.
+/// GitLab's `trusted` is already the run account's or a member's access. A
+/// comment that doesn't count keeps the association: nothing here trusts it,
+/// an overflow part included, whose hash alone is its trust.
+///
+/// # Errors
+/// Refuses when a permission can't be read: the figures would silently lack
+/// the author's comments.
+async fn check_writers(
+    forge: &dyn RunForge,
+    target: &str,
+    comments: &mut [Comment],
+    counts: impl Fn(&Comment) -> bool + Send + Sync,
+) -> Result<(), String> {
+    if forge.kind() != ForgeKind::GitHub {
+        return Ok(());
+    }
+    let project = project_of(target).ok_or_else(|| format!("`{target}` names no repository"))?;
+    let mut checked: BTreeMap<String, bool> = BTreeMap::new();
+    for comment in comments
+        .iter_mut()
+        .filter(|comment| comment.trusted && counts(comment))
+    {
+        let known = checked.get(&comment.author).copied();
+        comment.trusted = if let Some(writes) = known {
+            writes
+        } else if !is_github_login(&comment.author) {
+            false
+        } else {
+            let account = Account {
+                id: comment.author_id.clone(),
+                login: comment.author.clone(),
+            };
+            let writes = match forge.access_level(project, &account).await {
+                Ok(tier) => tier >= AccessTier::Write,
+                Err(error) if error.kind == FailureKind::NotFound => false,
+                Err(error) => {
+                    return Err(format!(
+                        "{}'s access to {project} can't be read: {error}",
+                        comment.author
+                    ));
+                }
+            };
+            checked.insert(comment.author.clone(), writes);
+            writes
+        };
+    }
+    Ok(())
+}
+
+/// `read`: the epic's records as the run directory's tables.
+pub fn read(args: &ReadArgs) -> Verb {
+    let facts = read_run(&args.run)?;
+    let sessions = args.run.join(SESSIONS_DIR);
+    let taken = || {
+        format!(
+            "{} was read already: start another audit to read the epic again",
+            args.run.display()
+        )
+    };
+    if sessions.symlink_metadata().is_ok() {
+        return Err(taken());
+    }
+    let epic = &facts.epic;
+    let (view, body, comments) = with_recorded_forge(&facts, async |forge| {
+        let view = forge
+            .read_epic(epic)
+            .await
+            .map_err(|error| error.to_string())?;
+        let body = read_body(forge, epic, &view.body).await?;
+        let mut comments = forge
+            .comments(epic)
+            .await
+            .map_err(|error| error.to_string())?;
+        check_writers(forge, epic, &mut comments, |comment| {
+            marked_name(&comment.body).is_some()
+        })
+        .await?;
+        Ok((view, body, comments))
+    })?;
+    let records = Records::read(body, &comments);
+    // The exclusive create claims the directory for this read alone.
+    fs::create_dir(&sessions).map_err(|error| match error.kind() {
+        io::ErrorKind::AlreadyExists => taken(),
+        _ => format!("{}: {error}", sessions.display()),
+    })?;
+    for (path, text) in records.files() {
+        write_atomic(&args.run.join(path), &text)?;
+    }
+    let mut lines = vec![format!(
+        "epic {epic} {} {}",
+        facts.forge.as_str(),
+        if view.open { "open" } else { "closed" }
+    )];
+    lines.extend(records.counts());
+    lines.push(format!(
+        "evidence {}",
+        args.run.join(EVIDENCE_FILE).display()
+    ));
+    lines.push(records.verdict().to_owned());
+    Ok(Outcome::ok(lines))
+}
+
+/// `rounds`: one step's round files, from its PRs.
+pub fn rounds(args: &RoundsArgs) -> Verb {
+    let step = &args.step;
+    if !is_token(step) {
+        return Err(format!("`{}` is not a step name", one_line(step)));
+    }
+    let facts = read_run(&args.run)?;
+    let table = |name: &str| {
+        let path = args.run.join(name);
+        fs::read_to_string(&path).map_err(|error| {
+            format!(
+                "{}: {error}: run larch audit-epic-run read first, on an epic whose state it can read",
+                path.display()
+            )
+        })
+    };
+    let state = table(STATE_TEXT)?;
+    let recorded = recorded_protocol(&state)?;
+    let prs = blocks::parse_state_for(&state, recorded)?
+        .table
+        .get(step)
+        .map(|row| row.mr.clone())
+        .filter(|prs| !prs.is_empty())
+        .ok_or_else(|| format!("step `{step}` has no PR"))?;
+    let protocol = step_protocol(
+        step,
+        &table(SESSIONS_FILE)?,
+        &table(TIMELINE_FILE)?,
+        recorded,
+    );
+    let read = if protocol == 2 { &prs[..] } else { &prs[..1] };
+    let comments = with_recorded_forge(&facts, async |forge| {
+        let mut comments = Vec::new();
+        for pr in read {
+            let mut posted = forge
+                .comments(pr)
+                .await
+                .map_err(|error| format!("{pr}: {error}"))?;
+            // A protocol-2 step's authors are checked against `accounts.tsv`,
+            // which holds writers alone.
+            if protocol != 2 {
+                check_writers(forge, pr, &mut posted, |comment| {
+                    parse_comment(step, &comment.body).is_some()
+                })
+                .await?;
+            }
+            comments.extend(posted);
+        }
+        Ok(comments)
+    })?;
+    let accounts = table(ACCOUNTS_FILE)?;
+    let accounts: Vec<&str> = accounts.lines().skip(1).collect();
+    let dir = args.run.join("rounds").join(step);
+    let mut chosen = choose(step, protocol, comments, &accounts);
+    fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let mut lines = Vec::new();
+    for file in &chosen.files {
+        let path = dir.join(&file.name);
+        // An exclusive create: a file there, or one another call makes at the
+        // same time, is kept.
+        if create(&path, &file.content)? {
+            lines.push(format!(
+                "round {} {}",
+                round_id(step, &file.name),
+                path.display()
+            ));
+        } else {
+            chosen.ignored.push(format!(
+                "{} comment {}: the run directory has the file already",
+                file.name, file.comment
+            ));
+        }
+    }
+    lines.extend(
+        chosen
+            .ignored
+            .iter()
+            .map(|why| format!("ignored {}", one_line(why))),
+    );
+    Ok(Outcome::ok(lines))
+}
+
 /// `decisions`, reading its setting through `lookup`.
 pub fn read_decisions(args: &DecisionsArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
     let count =
@@ -222,6 +484,8 @@ fn decision_lines(file: &Path, items: &[&str], not_counted: usize, destination: 
     ])
 }
 
+#[cfg(test)]
+mod read_tests;
 #[cfg(test)]
 mod tests;
 

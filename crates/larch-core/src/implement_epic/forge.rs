@@ -117,6 +117,13 @@ pub struct Account {
     pub login: String,
 }
 
+/// Whether `text` can be a GitHub login in a request's path. A comment whose
+/// account is gone has none.
+#[must_use]
+pub fn is_github_login(text: &str) -> bool {
+    !text.is_empty() && !text.contains(['/', '?', '#', '%'])
+}
+
 /// An item of a filing destination, such as an earlier audit: a repository's
 /// issue on GitHub, a group's epic on GitLab.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -196,6 +203,9 @@ pub struct Issue {
 pub struct Comment {
     pub id: String,
     pub author: String,
+    /// The author's stable id ([`Account::id`]), since a login can change
+    /// hands; empty where the forge names no account.
+    pub author_id: String,
     /// The author has write access to the repository.
     pub trusted: bool,
     pub body: String,

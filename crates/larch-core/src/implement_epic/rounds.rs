@@ -536,8 +536,17 @@ impl From<super::forge::Comment> for IdComment {
 pub struct Selection {
     /// The counting content of each name.
     pub files: BTreeMap<String, String>,
+    /// The id of the comment each of `files` came from.
+    pub chosen: BTreeMap<String, String>,
     /// `skipped <name> comment <id>: <why>` lines, in comment order.
     pub skipped: Vec<String>,
+}
+
+impl Selection {
+    fn choose(&mut self, name: &str, (_, comment, _, content): &Own<'_>) {
+        self.files.insert(name.to_owned(), content.clone());
+        self.chosen.insert(name.to_owned(), comment.id.clone());
+    }
 }
 
 fn order_key(index: usize, id: &str) -> (u64, usize) {
@@ -615,7 +624,7 @@ fn choose_vote(
         }
     }
     if let Some(chosen) = chosen {
-        selection.files.insert(name.to_owned(), chosen.3.clone());
+        selection.choose(name, chosen);
     }
 }
 
@@ -626,6 +635,13 @@ fn choose_vote(
 /// posted before the round's first counting comment.
 #[must_use]
 pub fn select(step: &str, comments: &[IdComment], account: &str) -> Selection {
+    select_by(step, comments, &[account])
+}
+
+/// [`select`] for a run whose sessions wrote as more than one account: a
+/// comment by any of `accounts` counts.
+#[must_use]
+pub fn select_by(step: &str, comments: &[IdComment], accounts: &[&str]) -> Selection {
     let prefix = format!("<!-- implement-epic:{step}:");
     let mut selection = Selection::default();
     let mut own: Vec<Own<'_>> = Vec::new();
@@ -636,10 +652,12 @@ pub fn select(step: &str, comments: &[IdComment], account: &str) -> Selection {
         let Some((file, content)) = parse_comment(step, &comment.body) else {
             continue;
         };
-        if comment.author != account {
+        if !accounts.contains(&comment.author.as_str()) {
             selection.skipped.push(format!(
-                "skipped {file} comment {}: by {}, not the run's own account {account}",
-                comment.id, comment.author
+                "skipped {file} comment {}: by {}, not the run's own account {}",
+                comment.id,
+                comment.author,
+                accounts.join(" or ")
             ));
             continue;
         }
@@ -666,7 +684,7 @@ pub fn select(step: &str, comments: &[IdComment], account: &str) -> Selection {
                 for entry in earlier {
                     skip(&mut selection, entry.1, "a later post of the file counts");
                 }
-                selection.files.insert(name.clone(), last.3.clone());
+                selection.choose(name, last);
             }
             continue;
         }
@@ -690,7 +708,7 @@ pub fn select(step: &str, comments: &[IdComment], account: &str) -> Selection {
                     "an earlier comment of the name counts",
                 );
             } else if form(&entry.3) {
-                selection.files.insert(name.clone(), entry.3.clone());
+                selection.choose(name, entry);
                 chosen = true;
             } else {
                 skip(&mut selection, entry.1, "not in its file's form");

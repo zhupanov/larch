@@ -1610,6 +1610,17 @@ impl Entry {
 /// kind (`### skill steps`), whose lines are passed over to the next heading.
 #[must_use]
 pub fn parse_timeline(text: &str) -> (Vec<Entry>, Vec<String>) {
+    parse_timeline_with(text, |_| true)
+}
+
+/// [`parse_timeline`] for a session of `protocol`: a line of a phase outside
+/// protocol 2's fixed set is bad under protocol 2.
+#[must_use]
+pub fn parse_timeline_for(text: &str, protocol: u8) -> (Vec<Entry>, Vec<String>) {
+    parse_timeline_with(text, |phase| protocol != 2 || PHASES_2.contains(&phase))
+}
+
+fn parse_timeline_with(text: &str, known: impl Fn(&str) -> bool) -> (Vec<Entry>, Vec<String>) {
     let mut entries = Vec::new();
     let mut bad = Vec::new();
     let mut label: Option<String> = None;
@@ -1627,7 +1638,7 @@ pub fn parse_timeline(text: &str) -> (Vec<Entry>, Vec<String>) {
         let parsed = label.as_ref().and_then(|label| {
             let rest = line.strip_prefix("- ")?;
             let (time, rest) = rest.split_once(' ')?;
-            let (phase, text) = rest.split_once(": ")?;
+            let (phase, text) = rest.split_once(": ").filter(|(phase, _)| known(phase))?;
             Some(Entry {
                 label: label.clone(),
                 time: super::parse_utc(time)?,

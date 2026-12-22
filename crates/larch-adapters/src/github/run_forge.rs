@@ -29,7 +29,7 @@ use larch_core::{
             Failure, FailureKind, ForgeKind, Gate, Issue, LiftReport, LiftRequest, MergeResult,
             Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Requirement,
             Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult,
-            cached_account,
+            cached_account, is_github_login,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -135,6 +135,10 @@ fn comment_view(comment: &Value) -> Comment {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned(),
+        author_id: comment
+            .pointer("/user/id")
+            .and_then(Value::as_u64)
+            .map_or_else(String::new, |id| id.to_string()),
         trusted: TRUSTED_ASSOCIATIONS.contains(&text(comment, "author_association").as_str()),
         body: text(comment, "body"),
         created_at: text(comment, "created_at"),
@@ -2909,7 +2913,7 @@ impl GitHubRunForge<'_> {
 
     async fn access_level(&self, project: &str, account: &Account) -> Result<AccessTier, Failure> {
         let repository = repository(project)?;
-        if account.login.is_empty() || account.login.contains(['/', '?', '#', '%']) {
+        if !is_github_login(&account.login) {
             return Err(failure(
                 FailureKind::Rejected,
                 format!("`{}` is no GitHub login", account.login),

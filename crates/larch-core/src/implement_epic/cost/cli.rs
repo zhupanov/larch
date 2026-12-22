@@ -93,6 +93,39 @@ impl UsageRow {
     }
 }
 
+/// Whether `text` names a step, or a work outside steps (#9184), whose rows
+/// are kept under its key, `@<qref>`.
+fn is_step(text: &str) -> bool {
+    is_token(text) || crate::implement_epic::work::is_key(text)
+}
+
+fn is_number(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Whether `text` is a round, `<n>` or `<n>-<k>`.
+fn is_round(text: &str) -> bool {
+    text.split('-').count() <= 2 && text.split('-').all(is_number)
+}
+
+/// Whether `text` is a key as [`UsageRow::key`] writes it.
+#[must_use]
+pub fn is_cli_key(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix(KEY_PREFIX) else {
+        return false;
+    };
+    let words: Vec<&str> = rest.split(':').collect();
+    let [step, role, round, reviewer, attempt, status] = words.as_slice() else {
+        return false;
+    };
+    is_step(step)
+        && Role::parse(role).is_some()
+        && is_round(round)
+        && Cli::parse(reviewer).is_some()
+        && is_number(attempt)
+        && STATUSES.contains(status)
+}
+
 /// A CLI call's cost role: `review-codex`, `discuss-cursor`, `check-opus`.
 #[must_use]
 pub fn cli_role(role: Role, cli: Cli) -> String {
@@ -162,8 +195,7 @@ fn parse_row(columns: &[&str], line: &str) -> Result<UsageRow, String> {
             .map_err(|_| format!("{name} `{}` is no whole number", get(name)))
     };
     let step = get("step");
-    // A work outside steps (#9184) keeps its rows under its key, `@<qref>`.
-    if !is_token(step) && !crate::implement_epic::work::is_key(step) {
+    if !is_step(step) {
         return Err(format!("step `{step}` is no step name"));
     }
     let role = Role::parse(get("role"))
@@ -175,16 +207,11 @@ fn parse_row(columns: &[&str], line: &str) -> Result<UsageRow, String> {
         )
     })?;
     let round = get("round");
-    let round_shaped = !round.is_empty()
-        && round.split('-').count() <= 2
-        && round
-            .split('-')
-            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()));
-    if !round_shaped {
+    if !is_round(round) {
         return Err(format!("round `{round}` is no round"));
     }
     let attempt = get("attempt");
-    if attempt.is_empty() || !attempt.bytes().all(|byte| byte.is_ascii_digit()) {
+    if !is_number(attempt) {
         return Err(format!("attempt `{attempt}` is no whole number"));
     }
     let model = get("model");
