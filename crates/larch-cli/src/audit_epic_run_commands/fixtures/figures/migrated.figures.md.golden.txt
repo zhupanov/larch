@@ -147,7 +147,7 @@ How large the agents' contexts grew, a row a role over the sessions covered. *Ov
 
 | Role | Agents | Requests | Over 200k | Largest peak | Mean peak | Past 150,000 | Written again | Tokens written again | Their cost, estimated | Waits, priced | Evidence |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| own | 2 | 115 | 15 (13.0%) | 230000 | 164500 | 1 | 0 | 0 | - | - | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| own | 2 | 115 | 15 (13.0%) | 230000 | 164500 | 1 | 0 | 0 | - | - | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1`, `timeline:20251220T080000Z` |
 | session | 2 | 69 | 3 (4.3%) | 212000 | 161000 | - | 1 | 0 | - | - | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
 | review | 1 | 18 | 0 (0.0%) | 61000 | 61000 | 0 | 0 | - | - | - | `costs:20251220T080000Z` |
 | review/sub | 1 | 9 | 0 (0.0%) | 40000 | 40000 | 0 | 0 | - | - | - | `costs:20251220T080000Z` |

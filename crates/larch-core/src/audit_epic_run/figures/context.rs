@@ -149,24 +149,30 @@ fn estimate(rows: &[&Row], prices: &PriceTable) -> Cell {
                     let (short, long) = (of("write5m"), of("write1h"));
                     let (short_price, long_price) =
                         (u128::from(rate.write_5m), u128::from(rate.write_1h));
-                    let price = if short == 0 {
-                        long_price.saturating_mul(TOKEN_AT_MICRO)
+                    // The price is `weighted / writes`; the division comes last,
+                    // so that it drops no part of a cent.
+                    let (weighted, writes) = if short == 0 {
+                        (long_price, 1)
                     } else {
-                        short_price
-                            .saturating_mul(short)
-                            .saturating_add(long_price.saturating_mul(long))
-                            .saturating_mul(TOKEN_AT_MICRO)
-                            / short.saturating_add(long)
+                        (
+                            short_price
+                                .saturating_mul(short)
+                                .saturating_add(long_price.saturating_mul(long)),
+                            short.saturating_add(long),
+                        )
                     };
-                    price.saturating_mul(of("rewritten"))
+                    weighted
+                        .saturating_mul(TOKEN_AT_MICRO)
+                        .saturating_mul(of("rewritten"))
+                        / writes
                 })
                 .fold(0, u128::saturating_add)
         });
     Cell::text(known(cost, rounded))
 }
 
-/// The seconds after the timeline's `wait` lines, and the sessions whose
-/// lines they were timed by.
+/// The seconds after the timeline's `wait` lines, and the sessions of those
+/// lines, timed or not, and of the lines that ended them.
 #[derive(Default)]
 struct Waited<'a> {
     seconds: Option<i64>,
@@ -177,11 +183,15 @@ impl<'a> Waited<'a> {
     fn of(timeline: &'a Timeline) -> Self {
         let mut waited = Self::default();
         for (index, line) in timeline.lines.iter().enumerate() {
+            if line.phase != "wait" {
+                continue;
+            }
+            waited.sessions.insert(&line.session);
             if let Some(next) = timeline.till(index) {
                 let next = &timeline.lines[next];
                 let seconds = waited.seconds.unwrap_or_default();
                 waited.seconds = Some(seconds.saturating_add(next.time - line.time));
-                waited.sessions.extend([&*line.session, &*next.session]);
+                waited.sessions.insert(&next.session);
             }
         }
         waited
@@ -197,11 +207,8 @@ impl<'a> Waited<'a> {
             .map(|(_, rate)| float(rate.cache_read) / 1_000_000.0)
             .sum::<f64>()
             / float(rates.len() as u64);
-        let peaks: Vec<u64> = owners.iter().filter_map(|row| count(row, "peak")).collect();
-        if peaks.is_empty() {
-            return None;
-        }
-        let peak = float(peaks.iter().sum()) / float(peaks.len() as u64);
+        let peaks = only(owners, |row| count(row, "peak").is_some()).len();
+        let peak = float(sum(owners, "peak")?) / float(peaks as u64);
         let requests = float(u64::try_from(seconds).unwrap_or_default()) / WAIT_SECONDS;
         let dollars = requests * peak * price / 1_000_000.0;
         Some(format!("{} ({})", money(dollars), hms(seconds)))
@@ -234,7 +241,7 @@ fn contexts(
                 })),
                 Cell::text(known(peaks.iter().max(), u64::to_string)),
                 Cell::text(mean(
-                    peaks.iter().fold(0, |sum, peak| sum.saturating_add(*peak)),
+                    sum(&agents, "peak").unwrap_or_default(),
                     peaks.len() as u64,
                 )),
                 Cell::text(known(past, |past| past.to_string())),
@@ -244,11 +251,10 @@ fn contexts(
             ]
             .map(|cell| cell.resting_on(costs.clone()))
             .into();
-            let waits = Some(role)
-                .filter(|role| *role == OWNER)
-                .and_then(|_| waited.priced(&rows, prices));
             let mut evidence = costs;
-            if waits.is_some() {
+            let mut waits = None;
+            if role == OWNER {
+                waits = waited.priced(&rows, prices);
                 evidence.extend(timeline_ids(run, &waited.sessions));
             }
             cells.push(Cell::text(known(waits, |waits| waits)));
@@ -552,11 +558,12 @@ fn by_operation(run: &Run, page: &mut Page<'_>, rows: &[&Row], timeline: &Timeli
             let after = &mut table[index];
             after.times += 1;
             after.tokens = after.tokens.saturating_add(tokens.parse().unwrap_or(0));
-            if !after
-                .owners
-                .last()
-                .is_some_and(|last| std::ptr::eq(*last, owner))
-            {
+            // An agent can have more than one row.
+            if !after.owners.iter().any(|seen| {
+                ["session", "agent"]
+                    .iter()
+                    .all(|column| cell(seen, column) == cell(owner, column))
+            }) {
                 after.owners.push(owner);
             }
             after

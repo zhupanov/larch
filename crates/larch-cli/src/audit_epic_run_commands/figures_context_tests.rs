@@ -222,21 +222,20 @@ mod audit_epic_run_figures_context_tests {
                     ("11:30:00", "note", reading),
                 ],
             );
-            printed(&args(world));
-            let cells = cells(world);
             let at = |column: &str| {
                 let key = ["Context", "own", column].map(str::to_owned);
-                cells.get(&key).expect("a cell").clone()
+                cells(world).get(&key).expect("a cell").clone()
             };
             let costs = format!("costs:{PAID}");
-            assert_eq!(
-                at("Waits, priced"),
+            let waits = |figure: &str| {
                 [
-                    "0.17 (0:25:00)".to_owned(),
+                    figure.to_owned(),
                     PAID.to_owned(),
-                    format!("{costs},timeline:{PAID}")
+                    format!("{costs},timeline:{PAID}"),
                 ]
-            );
+            };
+            printed(&args(world));
+            assert_eq!(at("Waits, priced"), waits("0.17 (0:25:00)"));
             assert_eq!(at("Mean peak")[0], "85000");
             assert_eq!(at("Mean peak")[2], costs);
 
@@ -245,20 +244,51 @@ mod audit_epic_run_figures_context_tests {
                 &[("11:00:00", "wait", &wait), ("11:30:00", "note", reading)],
             );
             printed(&args(world));
-            assert_eq!(values(world, "Context", "own", ["Waits, priced"]), ["-"]);
+            // The wait line tells that there was a wait and no time for it.
+            assert_eq!(at("Waits, priced"), waits("-"));
+            log(world, &[("11:00:00", "pipeline", "green")]);
+            printed(&args(world));
+            assert_eq!(at("Waits, priced")[2], costs);
         });
+    }
+
+    #[test]
+    fn peaks_that_add_up_past_a_u64_have_one_mean() {
+        let world = world(ForgeKind::GitHub, PAID_CALLS);
+        let most = u64::MAX.to_string();
+        craft_rows(
+            &world,
+            &[
+                owner("e2", &[("peak", &most)]),
+                owner("e3", &[("peak", "1")]),
+            ],
+        );
+        let wait = format!("acme/app#1 {HEAD}");
+        log(
+            &world,
+            &[
+                ("09:00:00", "wait", &wait),
+                ("09:05:00", "pipeline", "green"),
+            ],
+        );
+        printed(&args(&world));
+        assert_eq!(
+            values(&world, "Context", "own", ["Mean peak", "Waits, priced"]),
+            // 300 / 150 x the mean x 0.20 / 1,000,000
+            ["9223372036854775808", "3689348814741.91 (0:05:00)"]
+        );
     }
 
     #[test]
     fn a_context_written_again_costs_the_write_prices_in_the_rows_own_mix() {
         let world = world(ForgeKind::GitHub, PAID_CALLS);
-        let row = |agent, role, short, long| {
+        let row = |agent, role, short, long, rewritten| {
             owner(
                 agent,
                 &[
                     ("role", role),
                     ("rewrites", "1"),
-                    ("rewritten", "40000"),
+                    ("rewritten", rewritten),
                     ("write5m", short),
                     ("write1h", long),
                 ],
@@ -267,9 +297,10 @@ mod audit_epic_run_figures_context_tests {
         craft_rows(
             &world,
             &[
-                row("e1", "mixed", "32000", "8000"),
-                row("e2", "hour", "0", "50000"),
-                row("e3", "unwritten", "0", "0"),
+                row("e1", "mixed", "32000", "8000", "40000"),
+                row("e2", "hour", "0", "50000", "40000"),
+                row("e3", "unwritten", "0", "0", "40000"),
+                row("e4", "half-cent", "46000", "5000", "25500"),
             ],
         );
         printed(&args(&world));
@@ -278,6 +309,9 @@ mod audit_epic_run_figures_context_tests {
             ("mixed", "0.22"),
             ("hour", "0.32"),
             ("unwritten", "0.32"),
+            // 25,500 x (5 x 46,000 + 8 x 5,000) / 51,000 / 1,000,000 = 0.135,
+            // the price a token a fraction without end.
+            ("half-cent", "0.14"),
         ] {
             let column = ["Their cost, estimated"];
             assert_eq!(values(&world, "Context", role, column), [cost]);
@@ -498,6 +532,40 @@ mod audit_epic_run_figures_context_tests {
             assert_eq!(rests("unknown"), format!("costs:{PAID}"));
             assert_eq!(rests("wait"), format!("costs:{PAID},timeline:{PAID}"));
         });
+    }
+
+    #[test]
+    fn two_rows_of_one_owner_are_one_owner_of_an_operation() {
+        let world = world(ForgeKind::GitHub, PAID_CALLS);
+        let row = |agent, written| {
+            let mut more = vec![("written_at", written)];
+            more.extend(BANDS);
+            owner(agent, &more)
+        };
+        craft_rows(
+            &world,
+            &[
+                row("e2", "2026-01-13T09:00:00Z/20000"),
+                row("e3", "2026-01-13T10:00:00Z/21000"),
+                row("e2", "2026-01-13T11:00:00Z/22000"),
+            ],
+        );
+        log(&world, &[("08:00:00", "start", "s1 own")]);
+        printed(&args(&world));
+        assert_eq!(
+            values(
+                &world,
+                BY_OPERATION,
+                "start",
+                ["Written again", "Tokens", "Owners"]
+            ),
+            ["3", "63000", "2"]
+        );
+        let key = [BY_OPERATION, "start", "Owners"].map(str::to_owned);
+        assert_eq!(
+            cells(&world)[&key][2],
+            format!("costs:{PAID},timeline:{PAID}")
+        );
     }
 
     #[test]
