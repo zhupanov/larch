@@ -10,6 +10,7 @@
 //! body or one comment, was written and edited only by accounts with write
 //! access at the destination. Whatever can't be read doesn't count.
 
+pub use crate::implement_epic::blocks::parts::above_zero;
 use crate::implement_epic::{
     forge::{AccessTier, Account, AuditItem, Failure, RunForge},
     ledger::is_session_id,
@@ -50,16 +51,6 @@ pub const DEFAULT_COUNT: usize = 5;
 const PAGE_ROWS: usize = 50;
 /// How much of a malformed line is shown, in characters.
 const EXCERPT: usize = 80;
-
-/// A whole number above 0, in plain digits.
-#[must_use]
-pub fn above_zero(text: &str) -> Option<usize> {
-    text.bytes()
-        .all(|byte| byte.is_ascii_digit())
-        .then(|| text.parse().ok())
-        .flatten()
-        .filter(|number| *number > 0)
-}
 
 /// What the operator did with one item of a voted list.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
