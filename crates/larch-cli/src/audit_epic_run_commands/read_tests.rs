@@ -5,13 +5,22 @@
 
 #[cfg(test)]
 mod audit_epic_run_read_tests {
-    use super::super::{ReadArgs, RoundsArgs, read, rounds};
-    use crate::implement_epic_commands::binding::set_test_forge;
+    use super::super::{ReadArgs, RoundsArgs, read as read_with, rounds};
+    use crate::implement_epic_commands::{
+        Verb,
+        binding::{set_test_forge, with_forge},
+    };
     use larch_core::{
-        audit_epic_run::{Destination, RUN_FILE, RunFacts},
+        audit_epic_run::{
+            Destination, RUN_FILE, RunFacts,
+            read::{Records, body::read_body, forge_part::ForgePart},
+        },
         implement_epic::{
             blocks::parts::split_part,
-            forge::{AccessTier, Comment, FailureKind, ForgeKind, RunForge},
+            forge::{
+                AccessTier, BranchCommit, Comment, FailureKind, ForgeKind, Resolution, RunForge,
+            },
+            parse_utc,
         },
     };
     use larch_test_support::FakeRunForge;
@@ -21,6 +30,11 @@ mod audit_epic_run_read_tests {
         path::{Path, PathBuf},
         sync::Arc,
     };
+
+    /// `read` with every setting unset.
+    fn read(args: &ReadArgs) -> Verb {
+        read_with(args, |_| None)
+    }
 
     const OLD: &str = "20260101T080000Z";
     const NEW: &str = "20260102T030405Z-9f3a";
@@ -1506,5 +1520,319 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
         fs::remove_dir_all(run.join("rounds")).expect("remove");
         fs::write(run.join("rounds"), "a file\n").expect("write");
         assert!(world.rounds("s1").is_err());
+    }
+
+    /// The time of a clock reading on 2026-01-02, in Unix seconds.
+    fn at(clock: &str) -> i64 {
+        parse_utc(&format!("2026-01-02T{clock}Z")).expect("time")
+    }
+
+    /// Add `issue`, closed as `resolution` at noon.
+    fn closed_issue(world: &World, issue: &str, resolution: Option<Resolution>) {
+        world.forge.add_issue(issue, "Found", "");
+        if let Some(item) = world.forge.state().issues.get_mut(issue) {
+            item.open = false;
+            item.resolution = resolution;
+            item.closed_at = Some(at("12:00:00"));
+        }
+    }
+
+    fn commit(sha: &str, clock: &str, parents: &[&str]) -> BranchCommit {
+        BranchCommit {
+            sha: sha.to_owned(),
+            time: at(clock),
+            parents: parents.iter().map(|&parent| parent.to_owned()).collect(),
+            message: String::new(),
+        }
+    }
+
+    /// A timeline whose `s1` merged at each clock reading.
+    fn merges(world: &World, lines: &[(&str, &str)]) {
+        let mut text = "### s1\n".to_owned();
+        for (clock, merged) in lines {
+            writeln!(text, "- 2026-01-02T{clock}Z merged: {}", world.own(merged)).expect("write");
+        }
+        world.post("12", &format!("timeline:{NEW}"), &text);
+    }
+
+    #[test]
+    fn an_anomalys_issue_reads_open_closed_or_unknown() {
+        on_each_forge(&body(&state_text()), |world| {
+            world.forge.add_issue("acme/bugs#1", "Found", "");
+            closed_issue(world, "acme/bugs#2", Some(Resolution::Completed));
+            let filed = [
+                "acme/bugs#1",
+                "acme/bugs#2",
+                "https://gitlab.other.com/acme/bugs/-/issues/2",
+                "acme/bugs#3",
+                "- no bug",
+                "later",
+            ];
+            let mut text = String::new();
+            for (n, filed) in filed.iter().enumerate() {
+                write!(
+                    text,
+                    "A{}. x\nWhere: run\nInstead: y\nFiled as: {filed}\n",
+                    n + 1
+                )
+                .expect("write");
+            }
+            world.post("13", &format!("anomalies:{NEW}"), &text);
+            world.read();
+            let states: Vec<String> = world
+                .rows("anomalies.tsv")
+                .iter()
+                .map(|row| row.split('\t').nth(6).expect("state").to_owned())
+                .collect();
+            assert_eq!(states, ["opened", "closed", "unknown", "unknown", "-", "-"]);
+            assert_eq!(world.forge.state().calls, Vec::<String>::new());
+        });
+    }
+
+    #[test]
+    fn found_issues_are_follow_ups_of_skill_steps_or_bugs_with_how_they_closed() {
+        let state = state_text()
+            .replace("s1\tissue\tacme/app#2", "s1\tskill\t-")
+            .replace(
+                "acme/app#7\ts1\tnone\t2026-01-02\tno: child limit\n",
+                "acme/app#7\ts1\tnone\t-\t-\nacme/app#8\ts1\tnone\t-\t-\nacme/old#1\ts2\tnone\t-\t-\nacme/new#1\ts2\tnone\t-\t-\nacme/app#9\ts2\tnone\t-\t-\nacme/app#10\ts1\tnone\t-\t-\n",
+            );
+        on_each_forge(&body(&state), |world| {
+            world.forge.add_issue("acme/app#7", "Found", "");
+            closed_issue(world, "acme/app#8", Some(Resolution::Completed));
+            closed_issue(world, "acme/old#1", Some(Resolution::NotPlanned));
+            closed_issue(world, "acme/new#1", None);
+            for (project, archived) in [("acme/app", false), ("acme/old", true)] {
+                world
+                    .forge
+                    .state()
+                    .archived
+                    .insert(project.to_owned(), archived);
+            }
+            world.post("12", &format!("timeline:{NEW}"), TIMELINE);
+            let lines = world.read();
+            assert_eq!(
+                world.rows("followups.tsv"),
+                [
+                    "acme/app#7\ts1\tbug\topened\t-\t-\tno",
+                    "acme/app#8\ts1\t-\tclosed\tdone\t2026-01-02\tno",
+                    "acme/app#10\ts1\t-\tunknown\t-\t-\t?",
+                ]
+            );
+            assert_eq!(
+                world.rows("bugs.tsv"),
+                [
+                    "acme/old#1\ts2\t-\tclosed\tnot-planned\t2026-01-02\tyes",
+                    "acme/new#1\ts2\t-\tclosed\t-\t2026-01-02\t?",
+                    "acme/app#9\ts2\t-\tunknown\t-\t-\t?",
+                ]
+            );
+            for line in ["merges none", "followups 3", "bugs 3", "asked 9"] {
+                assert!(lines.contains(&line.to_owned()), "{line}: {lines:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn merges_mark_the_runs_own_first_parent_commits() {
+        let full = "abcdef1234567890abcdef1234567890abcdef12";
+        on_each_forge(&body(&state_text()), |world| {
+            merges(
+                world,
+                &[
+                    ("09:00:00", &format!("acme/app<pr>4 {}", &full[..9])),
+                    ("10:00:00", "acme/quiet<pr>1 1111111"),
+                    ("11:00:00", "acme/gone<pr>1 2222222"),
+                    (
+                        "12:00:00",
+                        "acme/app<pr>5 3333333333333333333333333333333333333333",
+                    ),
+                    ("12:30:00", "acme/empty<pr>1 4444444"),
+                ],
+            );
+            for project in ["acme/app", "acme/quiet", "acme/empty"] {
+                world.forge.add_project(project);
+            }
+            let three = "3".repeat(40);
+            // `side` is a merged branch's own commit inside the span.
+            let mut history = vec![
+                commit("late", "13:00:00", &[&three]),
+                commit(&three, "12:00:00", &["other", "side"]),
+                commit("side", "11:30:00", &["old"]),
+                commit("other", "10:00:00", &[full]),
+                commit(full, "09:00:00", &["old"]),
+                commit("old", "08:00:00", &[]),
+            ];
+            let mut state = world.forge.state();
+            state
+                .branch_commits
+                .insert("acme/empty:main".to_owned(), Vec::new());
+            state.branch_commits.insert(
+                "acme/quiet:main".to_owned(),
+                vec![commit("q", "08:00:00", &[])],
+            );
+            state
+                .branch_commits
+                .insert("acme/app:main".to_owned(), std::mem::take(&mut history));
+            drop(state);
+            let lines = world.read();
+            assert_eq!(
+                world.rows("merges.tsv"),
+                [
+                    format!("acme/app\tmain\t{full}\t2026-01-02T09:00:00Z\tyes"),
+                    "acme/app\tmain\tother\t2026-01-02T10:00:00Z\tno".to_owned(),
+                    format!("acme/app\tmain\t{three}\t2026-01-02T12:00:00Z\tyes"),
+                    "acme/quiet\tmain\t-\t-\t-".to_owned(),
+                    "acme/gone\t?\t?\t?\t?".to_owned(),
+                    "acme/empty\tmain\t-\t-\t-".to_owned(),
+                ]
+            );
+            assert!(lines.contains(&"merges 4".to_owned()), "{lines:?}");
+            assert_eq!(
+                world.forge.state().first_parent_reads[0],
+                format!("acme/app main {} {} 20", at("09:00:00"), at("12:00:00"))
+            );
+            assert_eq!(world.forge.state().calls, Vec::<String>::new());
+        });
+    }
+
+    #[test]
+    fn a_walk_past_the_page_limit_loses_that_repository_alone() {
+        let world = World::new(ForgeKind::GitHub, &body(&state_text()));
+        merges(
+            &world,
+            &[
+                ("09:00:00", "acme/busy#1 1111111"),
+                ("09:00:00", "acme/app#4 aaaaaaa"),
+            ],
+        );
+        world.forge.add_project("acme/busy");
+        world.forge.add_project("acme/app");
+        let busy = (0..150)
+            .map(|n| commit(&format!("b{n}"), "10:00:00", &[&format!("b{}", n + 1)]))
+            .collect();
+        world.forge.state().branch_commits.extend([
+            ("acme/busy:main".to_owned(), busy),
+            (
+                "acme/app:main".to_owned(),
+                vec![commit("aaaaaaa1", "09:00:00", &[])],
+            ),
+        ]);
+        let args = ReadArgs { run: world.path() };
+        let pages = |value: &'static str| {
+            move |name: &str| {
+                (name == "LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES").then(|| value.to_owned())
+            }
+        };
+        let refused = read_with(&args, pages("0")).expect_err("a malformed limit");
+        assert!(
+            refused.contains("LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES"),
+            "{refused}"
+        );
+        read_with(&args, pages("1")).expect("read");
+        assert_eq!(
+            world.rows("merges.tsv"),
+            [
+                "acme/busy\t?\t?\t?\t?",
+                "acme/app\tmain\taaaaaaa1\t2026-01-02T09:00:00Z\tyes",
+            ]
+        );
+    }
+
+    #[test]
+    fn no_state_block_and_no_merge_ask_the_forge_nothing() {
+        on_each_forge("The epic.\n", |world| {
+            world.post(
+                "22",
+                &format!("timeline:{NEW}"),
+                "### s2\n- 2026-01-02T03:06:00Z start: s2 own\n",
+            );
+            let lines = world.read();
+            for line in ["merges none", "followups none", "bugs none", "asked 0"] {
+                assert!(lines.contains(&line.to_owned()), "{line}: {lines:?}");
+            }
+            for name in ["merges.tsv", "followups.tsv", "bugs.tsv"] {
+                assert_eq!(world.file(name).lines().count(), 1, "{name}");
+            }
+            assert_eq!(world.forge.state().first_parent_reads, Vec::<String>::new());
+        });
+    }
+
+    #[test]
+    fn a_failed_read_is_asked_again_and_an_outage_ends_as_unknown() {
+        for (failures, cells) in [(4, "-\topened\t-\t-\t?"), (5, "-\tunknown\t-\t-\t?")] {
+            let world = World::new(ForgeKind::GitHub, &body(&state_text()));
+            world.forge.add_issue("acme/app#7", "Found", "");
+            world
+                .forge
+                .state()
+                .fail_times
+                .insert("issue_closure".to_owned(), failures);
+            world.read();
+            assert_eq!(world.rows("bugs.tsv"), [format!("acme/app#7\ts1\t{cells}")]);
+        }
+    }
+
+    #[test]
+    fn an_outage_ends_the_pauses_until_the_forge_answers_again() {
+        // Ask about four found issues whose closure reads fail `failures`
+        // times: each one's state and archive, and the seconds paused.
+        let ask = |failures: u32| {
+            let state = state_text().replace(
+                "acme/app#7\ts1\tnone\t2026-01-02\tno: child limit\n",
+                "acme/a#1\ts1\tnone\t-\t-\nacme/b#1\ts1\tnone\t-\t-\nacme/c#1\ts1\tnone\t-\t-\nacme/d#1\ts1\tnone\t-\t-\n",
+            );
+            let world = World::new(ForgeKind::GitHub, &body(&state));
+            for project in ["acme/a", "acme/b", "acme/c", "acme/d"] {
+                world.forge.add_issue(&format!("{project}#1"), "Found", "");
+                world
+                    .forge
+                    .state()
+                    .archived
+                    .insert(project.to_owned(), false);
+            }
+            let mut fake = world.forge.state();
+            fake.fail_times.insert("issue_closure".to_owned(), failures);
+            fake.fail_times.insert("repo_archived".to_owned(), 1);
+            drop(fake);
+            let paused = with_forge(world.epic(), async |forge, pace| {
+                let view = forge.read_epic(world.epic()).await.expect("epic");
+                let read = read_body(forge, world.epic(), &view.body).await?;
+                let records = Records::read(read, &[]);
+                let start = pace.now();
+                let part = ForgePart::ask(forge, "github.com", &records, 20, async |seconds| {
+                    pace.sleep(seconds).await;
+                })
+                .await;
+                Ok((pace.now() - start, part.tables()[1].1.clone()))
+            })
+            .expect("ask");
+            let cells: Vec<String> = paused
+                .1
+                .lines()
+                .skip(1)
+                .map(|row| {
+                    let cells: Vec<&str> = row.split('\t').collect();
+                    format!("{} {}", cells[3], cells[6])
+                })
+                .collect();
+            (paused.0, cells)
+        };
+        let gone = "unknown ?";
+        assert_eq!(
+            ask(1000),
+            (300, vec![gone.to_owned(); 4]),
+            "an unbroken outage"
+        );
+        // The third issue's reads spend the last pause. The fourth's closure is
+        // answered, so its archive read, which fails once, is asked again.
+        assert_eq!(
+            ask(13),
+            (
+                330,
+                [gone, gone, gone, "opened no"].map(str::to_owned).to_vec()
+            ),
+            "answered after an outage"
+        );
     }
 }

@@ -10,6 +10,7 @@
 //! * [`costs`]: a costs comment of either protocol, by column name.
 //! * [`anomalies`]: the issue an anomaly was filed as.
 //! * [`evidence`]: the ids a figure or a proposal cites.
+//! * [`forge_part`]: what became of what the run filed and merged.
 //! * [`rounds`]: the round files of one step.
 //!
 //! Comment text is untrusted data: it is parsed against fixed grammars and
@@ -19,6 +20,7 @@ pub mod anomalies;
 pub mod body;
 pub mod costs;
 pub mod evidence;
+pub mod forge_part;
 pub mod rounds;
 
 use crate::implement_epic::{
@@ -33,6 +35,7 @@ use crate::implement_epic::{
 use body::{Body, State};
 use costs::{AGENT_COLUMNS, CostsRead, SessionCosts, cell, read_costs};
 use evidence::{Evidence, anomaly_id, block_id, render_evidence};
+use forge_part::ForgePart;
 use std::{collections::BTreeSet, fmt::Write as _};
 
 /// The directory that holds each session's joined text. `read` claims a run
@@ -317,8 +320,8 @@ fn or_none(present: bool, count: usize) -> String {
     }
 }
 
-/// `anomalies.tsv`'s rows of one session.
-fn anomaly_rows(session: &Session) -> Vec<Vec<String>> {
+/// `anomalies.tsv`'s rows of one session, each issue's state from `part`.
+fn anomaly_rows(session: &Session, part: &ForgePart) -> Vec<Vec<String>> {
     session
         .anomalies
         .iter()
@@ -330,7 +333,7 @@ fn anomaly_rows(session: &Session) -> Vec<Vec<String>> {
                 entry.place.clone(),
                 entry.instead.clone(),
             ];
-            row.extend(anomalies::filed_cells(entry));
+            row.extend(anomalies::filed_cells(entry, part.anomaly_state(entry)));
             row
         })
         .collect()
@@ -435,7 +438,7 @@ impl Records {
     /// An unreadable state block leaves its four tables out: an empty one
     /// would say the run had no steps.
     #[must_use]
-    pub fn files(&self) -> Vec<(String, String)> {
+    pub fn files(&self, part: &ForgePart) -> Vec<(String, String)> {
         let mut files: Vec<(String, String)> = Vec::new();
         for (name, text) in &self.body.texts {
             files.push((format!("{name}.md"), text.clone()));
@@ -502,7 +505,7 @@ impl Records {
                 }),
             ),
         );
-        for (name, text) in self.session_tables() {
+        for (name, text) in self.session_tables(part).into_iter().chain(part.tables()) {
             file(name, text);
         }
         file(EVIDENCE_FILE, render_evidence(&self.evidence()));
@@ -510,7 +513,7 @@ impl Records {
     }
 
     /// The tables with a row's session in its first column.
-    fn session_tables(&self) -> [(&'static str, String); 8] {
+    fn session_tables(&self, part: &ForgePart) -> [(&'static str, String); 8] {
         let agent_columns: Vec<&str> = std::iter::once("session")
             .chain(AGENT_COLUMNS.iter().map(|(name, _)| *name))
             .collect();
@@ -589,7 +592,7 @@ impl Records {
                     &[
                         "session", "anomaly", "what", "where", "instead", "filed", "state", "why",
                     ],
-                    anomaly_rows,
+                    |session| anomaly_rows(session, part),
                 ),
             ),
         ]
@@ -614,7 +617,7 @@ impl Records {
         text
     }
 
-    /// The lines between `epic` and `evidence`, in order.
+    /// The lines between `epic` and the forge part's, in order.
     #[must_use]
     pub fn counts(&self) -> Vec<String> {
         let costs = || {
