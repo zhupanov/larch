@@ -137,6 +137,24 @@ fn rates<'a>(rows: &[&'a Row], prices: &PriceTable) -> Option<Vec<(&'a Row, Rate
         .collect()
 }
 
+/// `tokens` at the price of `weighted / writes`, rounded down once, at the
+/// end. The part the price's own division leaves over takes the tokens in two
+/// halves of 32 bits, so that no product on the way passes a u128.
+fn share(weighted: u128, writes: u128, tokens: u128) -> u128 {
+    let (price, rest) = (weighted / writes, weighted % writes);
+    let high = rest * (tokens >> 32);
+    let low = rest * (tokens & u128::from(u32::MAX));
+    price
+        .saturating_mul(tokens)
+        .saturating_add((high / writes) << 32)
+        .saturating_add((((high % writes) << 32) + low) / writes)
+}
+
+/// The peaks of `rows` that recorded one.
+fn peaks(rows: &[&Row]) -> Vec<u64> {
+    rows.iter().filter_map(|row| count(row, "peak")).collect()
+}
+
 /// What the tokens written again cost, to the cent.
 fn estimate(rows: &[&Row], prices: &PriceTable) -> Cell {
     let cost = sum(rows, "rewritten")
@@ -149,8 +167,6 @@ fn estimate(rows: &[&Row], prices: &PriceTable) -> Cell {
                     let (short, long) = (of("write5m"), of("write1h"));
                     let (short_price, long_price) =
                         (u128::from(rate.write_5m), u128::from(rate.write_1h));
-                    // The price is `weighted / writes`; the division comes last,
-                    // so that it drops no part of a cent.
                     let (weighted, writes) = if short == 0 {
                         (long_price, 1)
                     } else {
@@ -161,10 +177,8 @@ fn estimate(rows: &[&Row], prices: &PriceTable) -> Cell {
                             short.saturating_add(long),
                         )
                     };
-                    weighted
-                        .saturating_mul(TOKEN_AT_MICRO)
-                        .saturating_mul(of("rewritten"))
-                        / writes
+                    let weighted = weighted.saturating_mul(TOKEN_AT_MICRO);
+                    share(weighted, writes, of("rewritten"))
                 })
                 .fold(0, u128::saturating_add)
         });
@@ -207,8 +221,7 @@ impl<'a> Waited<'a> {
             .map(|(_, rate)| float(rate.cache_read) / 1_000_000.0)
             .sum::<f64>()
             / float(rates.len() as u64);
-        let peaks = only(owners, |row| count(row, "peak").is_some()).len();
-        let peak = float(sum(owners, "peak")?) / float(peaks as u64);
+        let peak = mean(&peaks(owners))?;
         let requests = float(u64::try_from(seconds).unwrap_or_default()) / WAIT_SECONDS;
         let dollars = requests * peak * price / 1_000_000.0;
         Some(format!("{} ({})", money(dollars), hms(seconds)))
@@ -229,7 +242,7 @@ fn contexts(
             let costs = evidence(run, &rows);
             // A CLI call's peak is all its tokens, which no one request sent.
             let agents = only(&rows, |row| !is_call(row));
-            let peaks: Vec<u64> = agents.iter().filter_map(|row| count(row, "peak")).collect();
+            let peaks = peaks(&agents);
             let past = (!peaks.is_empty() && !agents.iter().any(|row| is_driver(row)))
                 .then(|| peaks.iter().filter(|peak| **peak > FIXER_LIMIT).count());
             let mut cells: Vec<Cell> = [
@@ -240,10 +253,7 @@ fn contexts(
                     over(large, sum(&agents, "requests").unwrap_or_default())
                 })),
                 Cell::text(known(peaks.iter().max(), u64::to_string)),
-                Cell::text(mean(
-                    sum(&agents, "peak").unwrap_or_default(),
-                    peaks.len() as u64,
-                )),
+                Cell::text(known(mean(&peaks), |mean| format!("{mean:.0}"))),
                 Cell::text(known(past, |past| past.to_string())),
                 total(&rows, "rewrites"),
                 total(&rows, "rewritten"),

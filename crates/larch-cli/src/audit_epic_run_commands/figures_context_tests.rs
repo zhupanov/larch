@@ -255,14 +255,8 @@ mod audit_epic_run_figures_context_tests {
     #[test]
     fn peaks_that_add_up_past_a_u64_have_one_mean() {
         let world = world(ForgeKind::GitHub, PAID_CALLS);
-        let most = u64::MAX.to_string();
-        craft_rows(
-            &world,
-            &[
-                owner("e2", &[("peak", &most)]),
-                owner("e3", &[("peak", "1")]),
-            ],
-        );
+        let peak = [("peak", "10000000000000000000")];
+        craft_rows(&world, &[owner("e2", &peak), owner("e3", &peak)]);
         let wait = format!("acme/app#1 {HEAD}");
         log(
             &world,
@@ -275,7 +269,7 @@ mod audit_epic_run_figures_context_tests {
         assert_eq!(
             values(&world, "Context", "own", ["Mean peak", "Waits, priced"]),
             // 300 / 150 x the mean x 0.20 / 1,000,000
-            ["9223372036854775808", "3689348814741.91 (0:05:00)"]
+            ["10000000000000000000", "4000000000000.00 (0:05:00)"]
         );
     }
 
@@ -294,6 +288,7 @@ mod audit_epic_run_figures_context_tests {
                 ],
             )
         };
+        let most = u64::MAX.to_string();
         craft_rows(
             &world,
             &[
@@ -301,6 +296,8 @@ mod audit_epic_run_figures_context_tests {
                 row("e2", "hour", "0", "50000", "40000"),
                 row("e3", "unwritten", "0", "0", "40000"),
                 row("e4", "half-cent", "46000", "5000", "25500"),
+                row("e5", "large", "10000000000000", "0", "9000000000000"),
+                row("e6", "largest", &most, &most, &most),
             ],
         );
         printed(&args(&world));
@@ -312,6 +309,9 @@ mod audit_epic_run_figures_context_tests {
             // 25,500 x (5 x 46,000 + 8 x 5,000) / 51,000 / 1,000,000 = 0.135,
             // the price a token a fraction without end.
             ("half-cent", "0.14"),
+            ("large", "45000000.00"),
+            // The largest count at the mean of $5 and $8.
+            ("largest", "119903836479112.09"),
         ] {
             let column = ["Their cost, estimated"];
             assert_eq!(values(&world, "Context", role, column), [cost]);
