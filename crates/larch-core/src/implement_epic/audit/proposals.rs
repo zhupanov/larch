@@ -105,23 +105,16 @@ pub fn cited_session(id: &str) -> Option<&str> {
 }
 
 /// The path a word of prose holds: the word without the brackets, quote marks
-/// and punctuation around it, and without a `:<line>` or `#<anchor>` tail.
+/// and punctuation around it, a tail from its first `:` or `#` (a line, an
+/// item, an anchor), or a possessive `'s`.
 fn path_of(word: &str) -> &str {
     let quote = |c: char| matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’');
-    let path = word
-        .trim_start_matches(|c| c == '(' || quote(c))
-        .trim_end_matches(|c| matches!(c, ')' | '.' | ';' | ':' | '!' | '?') || quote(c));
-    let path = path.split_once('#').map_or(path, |(path, _)| path);
-    match path.rsplit_once(':') {
-        Some((path, line))
-            if line
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || byte == b'-') =>
-        {
-            path
-        }
-        _ => path,
-    }
+    let path = word.trim_start_matches(|c| c == '(' || quote(c));
+    let path = path.split([':', '#']).next().unwrap_or(path);
+    let path = path.trim_end_matches(|c| matches!(c, ')' | '.' | ';' | '!' | '?') || quote(c));
+    path.strip_suffix("'s")
+        .or_else(|| path.strip_suffix("’s"))
+        .unwrap_or(path)
 }
 
 fn names_change(line: &str) -> bool {

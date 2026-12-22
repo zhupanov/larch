@@ -1079,6 +1079,10 @@ mod audit_tests {
             "the contract (docs/implement-epic.md).",
             "\"docs/implement-epic.md#limits\", and its test",
             "crates/larch-cli/src/implement_epic_commands.rs",
+            "crates/larch-cli/src/implement_epic_commands.rs::read",
+            "docs/implement-epic.md:L12",
+            "docs/implement-epic.md's table",
+            "docs/implement-epic.md’s table",
             "`skills/implement-epic/`",
         ] {
             assert_eq!(check(change), Ok(1), "{change}");
