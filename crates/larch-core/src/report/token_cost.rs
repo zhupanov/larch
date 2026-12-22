@@ -154,8 +154,9 @@ impl RateRow {
     }
 }
 
-/// The single source of current prices. The Codex rates were read on
-/// 2026-12-22, the Opus 5.5 and 5.6 rates on 2026-12-21, and the remaining
+/// The single source of current prices.
+///
+/// The Codex rates were read on 2026-12-22, the Opus 5.5 and 5.6 rates on 2026-12-21, and the remaining
 /// rates were verified as of 2026-08-13. A Codex price that a past run paid
 /// and that has since changed is in `CODEX_LANES`.
 ///
@@ -268,6 +269,17 @@ impl CodexLane {
             past: None,
         }
     }
+
+    /// Return the lane's list rates.
+    fn row(self) -> RateRow {
+        self.past.map_or_else(
+            || {
+                exact_rate_row(TokenVendor::Codex, self.model)
+                    .expect("every Codex lane model has a rate row")
+            },
+            |(_day, row)| row,
+        )
+    }
 }
 
 /// Every separately priced group of Codex tokens.
@@ -322,16 +334,7 @@ fn codex_lane(model: &str, started_at: &str) -> usize {
 /// display bucket.
 #[must_use]
 pub fn codex_lane_rates(env: &BTreeMap<String, String>) -> CodexLaneRates {
-    CODEX_LANES.map(|lane| {
-        let row = lane.past.map_or_else(
-            || {
-                exact_rate_row(TokenVendor::Codex, lane.model)
-                    .expect("every Codex lane model has a rate row")
-            },
-            |(_day, row)| row,
-        );
-        codex_env_row(env, row, CODEX_MINI_MODELS.contains(&lane.model))
-    })
+    CODEX_LANES.map(|lane| codex_env_row(env, lane.row(), CODEX_MINI_MODELS.contains(&lane.model)))
 }
 
 /// Input, cache-read, and output weights that blend a row into one rate.
