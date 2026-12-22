@@ -156,9 +156,9 @@ impl RateRow {
 
 /// The single source of current prices.
 ///
-/// The Codex rates were read on 2026-12-22, the Opus 5.5 and 5.6 rates on 2026-12-21, and the remaining
-/// rates were verified as of 2026-08-13. A Codex price that a past run paid
-/// and that has since changed is in `CODEX_LANES`.
+/// The Codex rates were read on 2026-12-22, the Opus 5.5 and 5.6 rates on
+/// 2026-12-21, and the remaining rates were verified as of 2026-08-13. A Codex
+/// price that a past run paid and that has since changed is in `CODEX_LANES`.
 ///
 /// Sources: `OpenAI` [Pricing](https://developers.openai.com/api/docs/pricing),
 /// standard tier, short context; the

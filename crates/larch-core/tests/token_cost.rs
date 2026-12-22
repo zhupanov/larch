@@ -413,7 +413,7 @@ fn a_run_before_the_price_cut_keeps_the_price_it_paid() {
                 (cost - dollars).abs() < f64::EPSILON,
                 "{model} {started_at}: {cost}"
             );
-            assert!(unpriced.is_empty());
+            assert_eq!(unpriced, Vec::<String>::new());
             // The run's own summary prices it from the flags.
             let report = codex_run(model, started_at).raw_report;
             let argv = larch_core::report::token_argv_from_report(&report, started_at);
