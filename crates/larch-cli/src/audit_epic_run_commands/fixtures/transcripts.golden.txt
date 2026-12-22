@@ -1,0 +1,43 @@
+bindings 1 of 2
+transcripts 2 of 2
+== contexts.tsv
+session	driver	span	from	to	end	operator	agents	handbacks	text	calls	results	harness
+20260102T030405Z-9f3a	loop	1	2026-01-02T03:04:00Z	2026-01-02T03:04:31Z	first checkpoint	17	0	0	9	194	41	33
+20260102T030405Z-9f3a	loop	2	2026-01-02T03:21:00Z	2026-01-02T03:21:00Z	compaction	0	0	0	0	0	34	0
+20260102T030405Z-9f3a	loop	3	2026-01-02T03:30:00Z	2026-01-02T04:00:59Z	end	9	0	15	0	43	0	7
+20260102T030405Z-9f3a	session	1	2026-01-02T03:05:00Z	2026-01-02T03:05:05Z	first checkpoint	0	15	0	0	53	0	0
+20260102T030405Z-9f3a	session	2	2026-01-02T03:20:00Z	2026-01-02T03:59:00Z	end	0	0	9	5	0	18	0
+20260103T030405Z-00ab	loop	-	-	-	-	-	-	-	-	-	-	-
+20260103T030405Z-00ab	session	-	-	-	-	-	-	-	-	-	-	-
+== compactions.tsv
+session	driver	time	trigger	before	after
+20260102T030405Z-9f3a	loop	2026-01-02T03:30:00Z	auto	206195	9000
+20260103T030405Z-00ab	loop	-	-	-	-
+20260103T030405Z-00ab	session	-	-	-	-
+== drivers.tsv
+session	driver	transcript	opening	drained	context	from
+20260102T030405Z-9f3a	loop	yes	40000	-	-	-
+20260102T030405Z-9f3a	session	yes	30000	2026-01-02T03:55:00Z	210000	recorded
+20260103T030405Z-00ab	loop	no	-	-	-	-
+20260103T030405Z-00ab	session	no	30000	2026-01-02T03:55:00Z	210000	recorded
+== messages.tsv
+session	time	what	number
+20260102T030405Z-9f3a	2026-01-02T02:50:00Z	operator	-
+20260102T030405Z-9f3a	2026-01-02T03:04:00Z	operator	-
+20260102T030405Z-9f3a	2026-01-02T03:04:21Z	session	1
+20260102T030405Z-9f3a	2026-01-02T03:32:00Z	operator	-
+20260102T030405Z-9f3a	2026-01-02T04:10:00Z	operator	-
+20260102T030405Z-9f3a	2026-01-02T04:10:05Z	session	2
+20260103T030405Z-00ab	-	-	-
+== loop-turns.tsv
+session	turn	time	prompt	purpose	messages
+20260102T030405Z-9f3a	1	2026-01-02T02:50:00Z	operator	-	operator@2026-01-02T02:50:00Z
+20260102T030405Z-9f3a	2	2026-01-02T03:04:00Z	operator	start	operator@2026-01-02T03:04:00Z
+20260102T030405Z-9f3a	3	2026-01-02T03:32:00Z	operator	end	operator@2026-01-02T03:32:00Z
+20260102T030405Z-9f3a	4	2026-01-02T04:10:00Z	operator	-	operator@2026-01-02T04:10:00Z
+20260103T030405Z-00ab	-	-	-	-	-
+== loop-requests.tsv
+session	turn	time	model	input	output	read	write5m	write1h
+20260102T030405Z-9f3a	2	2026-01-02T03:04:05Z	claude-opus-5-6	1	7	39969	10	20
+20260102T030405Z-9f3a	3	2026-01-02T04:00:59Z	claude-opus-5-6	1	7	49969	10	20
+20260103T030405Z-00ab	-	-	-	-	-	-	-	-

@@ -115,43 +115,79 @@ fn config_dir() -> Result<PathBuf, String> {
     Ok(Path::new(&home).join(".claude"))
 }
 
-/// Accept a transcript path only when it is a regular file, not a symbolic
-/// link, named `<id>.jsonl`, and lies beneath `<config>/projects` once `..`
-/// and links in its directories are resolved. The path, resolved.
+/// Why [`checked_transcript`] accepts no transcript at a path.
+#[derive(Debug)]
+pub enum BadTranscript {
+    Unreadable(std::io::Error),
+    Link,
+    NotAFile,
+    Name,
+    Outside,
+}
+
+impl std::fmt::Display for BadTranscript {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unreadable(error) => write!(formatter, "is unreadable: {error}"),
+            Self::Link => {
+                formatter.write_str("is a symbolic link; a transcript must be a regular file")
+            }
+            Self::NotAFile => formatter.write_str("is not a regular file"),
+            Self::Name => formatter.write_str("is not named <id>.jsonl"),
+            Self::Outside => formatter.write_str("lies outside the transcript root"),
+        }
+    }
+}
+
+/// The transcript root, `<config>/projects`.
 ///
 /// # Errors
-/// Names the path and the rule it broke.
-pub fn check_transcript(path: &Path) -> Result<PathBuf, String> {
-    let root = config_dir()?.join("projects");
-    let refuse = |why: &str| format!("the transcript {} {why}", path.display());
-    let meta =
-        fs::symlink_metadata(path).map_err(|error| refuse(&format!("is unreadable: {error}")))?;
+/// Fails with neither `CLAUDE_CONFIG_DIR` nor `HOME` set.
+pub fn transcript_root() -> Result<PathBuf, String> {
+    Ok(config_dir()?.join("projects"))
+}
+
+/// Accept a transcript path only when it is a regular file, not a symbolic
+/// link, named `<id>.jsonl`, and lies beneath `root` once `..` and links in
+/// its directories are resolved. The path, resolved.
+///
+/// # Errors
+/// Says which rule the path broke, and names no path.
+pub fn checked_transcript(path: &Path, root: &Path) -> Result<PathBuf, BadTranscript> {
+    let meta = fs::symlink_metadata(path).map_err(BadTranscript::Unreadable)?;
     if meta.file_type().is_symlink() {
-        return Err(refuse(
-            "is a symbolic link; a transcript must be a regular file",
-        ));
+        return Err(BadTranscript::Link);
     }
     if !meta.is_file() {
-        return Err(refuse("is not a regular file"));
+        return Err(BadTranscript::NotAFile);
     }
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .filter(|name| transcript_id(name).is_some())
-        .ok_or_else(|| refuse("is not named <id>.jsonl"))?;
-    let outside = || {
-        refuse(&format!(
-            "lies outside the transcript root {}",
-            root.display()
-        ))
-    };
-    let resolved_root = fs::canonicalize(&root).map_err(|_| outside())?;
+        .ok_or(BadTranscript::Name)?;
+    let root = fs::canonicalize(root).map_err(|_| BadTranscript::Outside)?;
     let parent = path
         .parent()
         .and_then(|parent| fs::canonicalize(parent).ok())
-        .filter(|parent| parent.starts_with(&resolved_root) && *parent != resolved_root)
-        .ok_or_else(outside)?;
+        .filter(|parent| parent.starts_with(&root) && *parent != root)
+        .ok_or(BadTranscript::Outside)?;
     Ok(parent.join(name))
+}
+
+/// [`checked_transcript`] under [`transcript_root`].
+///
+/// # Errors
+/// Names the path and the rule it broke.
+pub fn check_transcript(path: &Path) -> Result<PathBuf, String> {
+    let root = transcript_root()?;
+    checked_transcript(path, &root).map_err(|why| {
+        let root = match why {
+            BadTranscript::Outside => format!(" {}", root.display()),
+            _ => String::new(),
+        };
+        format!("the transcript {} {why}{root}", path.display())
+    })
 }
 
 /// The loop driver's transcript: `given`, else the one Claude Code names by
