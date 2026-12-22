@@ -28,6 +28,7 @@ Residual non-Rust Git owners are listed in
 ```json
 "Skill(alias)",
 "Skill(audit-epic)",
+"Skill(audit-epic-run)",
 "Skill(audit-implement-epic)",
 "Skill(audit-umbrella)",
 "Skill(block-issue)",
@@ -44,6 +45,7 @@ Residual non-Rust Git owners are listed in
 "Skill(issue)",
 "Skill(larch:alias)",
 "Skill(larch:audit-epic)",
+"Skill(larch:audit-epic-run)",
 "Skill(larch:audit-implement-epic)",
 "Skill(larch:audit-umbrella)",
 "Skill(larch:block-issue)",
@@ -77,6 +79,8 @@ Strict-permissions consumers invoking `/rejected-analysis` also need `Skill(issu
 Strict-permissions consumers invoking `/debate` need `Skill(issue)` and `Skill(larch:issue)` for free-form source creation and proposal filing. They must also expose the Agent and `SendMessage` tool surfaces for the persistent Claude seat. Missing `SendMessage` is a pre-title hard failure, not a fresh-agent fallback.
 
 `/audit-epic` has no child Skill invocation. It needs its own paired Skill entries plus `Bash`, `Read`, `Write`, `Grep`, and `Glob` permission surfaces. Its Write hook permits scratch artifacts only below the temporary session root while it is active.
+
+`/audit-epic-run` has no child Skill invocation. It needs its own paired Skill entries plus `Bash`, `Read`, and `Write`. Its Write hook permits scratch artifacts only below the temporary session root while it is active. Its `LARCH_AUDIT_EPIC_RUN_<NAME>` settings are listed in [`docs/audit-epic-run.md`](audit-epic-run.md#settings).
 
 `/audit-implement-epic` has no child Skill invocation either. It needs its own paired Skill entries plus `Bash`, `Read`, and `Write`. Its Write hook permits scratch artifacts only below the temporary session root while it is active.
 
@@ -293,8 +297,8 @@ prefixes; old basename-keyed local cache and state remain untouched.
 
 ### Where epics live
 
-By default a bare epic number given to `/implement-epic` or
-`/audit-implement-epic` names an issue of the checkout's own GitHub
+By default a bare epic number given to `/implement-epic`,
+`/audit-implement-epic`, or `/audit-epic-run` names an issue of the checkout's own GitHub
 repository. A repository whose epics live elsewhere names that place in a
 `[larch-epics]` table of the same root `tools-config.toml`:
 

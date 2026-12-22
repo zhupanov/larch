@@ -35,6 +35,7 @@ permissions or hooks only to silence the compatibility warning.
 
 - [`/alias`](#alias)
 - [`/audit-epic`](#audit-epic)
+- [`/audit-epic-run`](#audit-epic-run)
 - [`/audit-implement-epic`](#audit-implement-epic)
 - [`/block-issue`](#block-issue)
 - [`/file-bug`](#file-bug)
@@ -229,6 +230,14 @@ On a GitLab `origin`, `/epic` creates a new group epic with no title prefix, in 
 **Source**: [`skills/implement-epic/SKILL.md`](../skills/implement-epic/SKILL.md)
 
 Drive one epic's plan of steps to done without a person in the loop. The loop driver starts a chain of fresh session agents; each reads the epic's `plan`, `state`, and `continuation` blocks, schedules ready steps as a DAG (up to 12 with an agent at once), and starts a step owner per step. The owner writes the step's code and its fixes. A panel of reviewer CLIs (Codex and Cursor, with Claude on a hard or risky step) reviews every PR, and each finding is settled inside the step: triaged, discussed for at most 2 rounds, and checked for at most 2 rounds. Landings queue per project under a lock, and an approval a PR still owes is lifted only on the operator's recorded word. Reformat and chore steps run by script. Every checkpoint writes the state and the session's timeline, anomalies, and costs into the epic. A cost tripwire stops the run when a child issue's or a work's own cost passes its limit, and `--limit <n>` ends the run after `n` steps. A blocked run asks the operator its open questions through the loop driver. Protocol 1, version 58's behavior, is removed: a session a version-58 loop still runs can only hand back, record and checkpoint, the loop's next start is refused and marks it ended, and the next `/implement-epic` migrates the epic to protocol 2. The interface (configuration, blocks, commands) is in [`docs/implement-epic.md`](implement-epic.md), and the reason for each rule the briefs state is in [`docs/implement-epic-rationale.md`](implement-epic-rationale.md).
+
+### `/audit-epic-run`
+
+**Arguments**: `<owner/repo#N | N | #N | &N | group&N | epic URL> [--dry-run]`
+
+**Source**: [`skills/audit-epic-run/SKILL.md`](../skills/audit-epic-run/SKILL.md)
+
+Under construction: the successor of `/audit-implement-epic`. Today it resolves the epic, checks that the forge can read it, and starts the audit's run directory. It reads no run, proposes nothing, and files nothing. See [`docs/audit-epic-run.md`](audit-epic-run.md).
 
 ### `/audit-implement-epic`
 

@@ -53,6 +53,7 @@ mod waitlist;
 mod watching;
 mod work;
 
+pub use ledger::suffix as id_suffix;
 pub use merge_target::MergeTargetArgs;
 pub use rows::RowsArgs;
 

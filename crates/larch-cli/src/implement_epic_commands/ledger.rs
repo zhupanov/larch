@@ -222,7 +222,7 @@ pub fn issue_start(
 }
 
 /// Four hex digits from the system's random source.
-fn suffix() -> u16 {
+pub fn suffix() -> u16 {
     let bytes = uuid::Uuid::new_v4().into_bytes();
     u16::from_be_bytes([bytes[0], bytes[1]])
 }

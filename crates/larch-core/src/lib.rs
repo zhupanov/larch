@@ -5,6 +5,7 @@ pub mod architectural_assessment;
 mod architectural_guidelines;
 mod attestation;
 mod audit_epic;
+pub mod audit_epic_run;
 mod bgjob;
 mod bgjob_daemon;
 mod ci_failure;

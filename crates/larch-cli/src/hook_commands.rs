@@ -55,6 +55,7 @@ const ACTIVATION_SCAN_LIMIT: usize = 4_096;
 pub const DENY_EDIT_WRITE_TOKENS: &[&str] = &[
     "research",
     "audit-epic",
+    "audit-epic-run",
     "audit-implement-epic",
     "file-bug",
     "debate",
@@ -1878,6 +1879,7 @@ mod tests {
 
         for token in [
             "audit-epic",
+            "audit-epic-run",
             "audit-implement-epic",
             "file-bug",
             "debate",

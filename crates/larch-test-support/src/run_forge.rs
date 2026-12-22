@@ -1225,6 +1225,9 @@ impl RunForge for FakeRunForge {
     }
 
     fn read_epic<'a>(&'a self, epic: &'a str) -> RunFuture<'a, EpicView> {
+        if let Err(failure) = self.check("read_epic") {
+            return boxed(Err(failure));
+        }
         let mut state = self.state();
         if let Some(path) = state.watch.clone() {
             state.watched.push(format!("read {}", path.exists()));

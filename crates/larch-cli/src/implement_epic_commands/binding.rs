@@ -12,7 +12,7 @@ use larch_adapters::{github::GitHubRunForge, gitlab::GitLabRunForge};
 use larch_core::{
     EPIC_GROUP_URL_FIELD, EPICS_TABLE, EpicGroup, EpicHomes, GitHubRepositoryRef,
     STORAGE_CONFIG_RELPATH,
-    forge::{EpicRef, Forge},
+    forge::{EpicRef, Forge, ForgeReferenceError},
     gitlab::{GitLabHost, GitLabLifecycleConfig},
     implement_epic::{
         forge::RunForge,
@@ -235,23 +235,53 @@ pub fn set_test_checkout(checkout: Option<(std::path::PathBuf, Option<String>)>)
 /// # Errors
 /// Refuses an invalid table, and any argument the rules refuse.
 pub fn normalize_epic(text: &str) -> Result<String, String> {
+    resolve_epic_argument(text)
+        .map(|(epic, _)| epic)
+        .map_err(EpicRefusal::into_message)
+}
+
+/// Why an epic argument was refused.
+#[derive(Debug, Eq, PartialEq)]
+pub enum EpicRefusal {
+    /// The text has none of the forms of an epic reference.
+    NotAReference(String),
+    /// The text has one, and the table or the checkout refuses it.
+    Rule(String),
+}
+
+impl EpicRefusal {
+    fn into_message(self) -> String {
+        match self {
+            Self::NotAReference(why) | Self::Rule(why) => why,
+        }
+    }
+}
+
+/// [`normalize_epic`], with the `[larch-epics]` keys it resolved by.
+///
+/// # Errors
+/// Refuses what [`normalize_epic`] refuses, saying whether the text is an
+/// epic reference at all.
+pub fn resolve_epic_argument(text: &str) -> Result<(String, EpicHomes), EpicRefusal> {
     let gitlab_host = || current_gitlab_origin().map(|origin| origin.host);
     #[cfg(test)]
     if let Some((root, origin)) = TEST_CHECKOUT.with(|slot| slot.borrow().clone()) {
-        let homes = read_epic_homes(&root).map_err(|error| error.to_string())?;
-        return resolve_epic(text, &homes, || origin, gitlab_host);
+        let homes = read_epic_homes(&root).map_err(|error| EpicRefusal::Rule(error.to_string()))?;
+        let epic = resolve_epic(text, &homes, || origin, gitlab_host)?;
+        return Ok((epic, homes));
     }
     let homes = crate::implement_commit_route_commands::repo_root_toplevel()
         .map(|root| read_epic_homes(&root))
         .transpose()
-        .map_err(|error| error.to_string())?
+        .map_err(|error| EpicRefusal::Rule(error.to_string()))?
         .unwrap_or_default();
-    resolve_epic(
+    let epic = resolve_epic(
         text,
         &homes,
         crate::github_repository_resolution::ambient_repo,
         gitlab_host,
-    )
+    )?;
+    Ok((epic, homes))
 }
 
 /// Resolve an epic argument against validated `[larch-epics]` keys, the
@@ -261,34 +291,47 @@ fn resolve_epic(
     homes: &EpicHomes,
     origin_repo: impl FnOnce() -> Option<String>,
     gitlab_host: impl Fn() -> Option<GitLabHost>,
-) -> Result<String, String> {
+) -> Result<String, EpicRefusal> {
     let text = text.trim();
     if text.starts_with("https://") || text.starts_with("http://") {
         let forge = if text.contains("/-/") {
-            let host = gitlab_host().ok_or("a GitLab URL needs a GitLab origin")?;
+            let host = gitlab_host().ok_or_else(|| {
+                EpicRefusal::Rule("a GitLab URL needs a GitLab origin".to_owned())
+            })?;
             Forge::GitLab(host)
         } else {
             Forge::GitHub
         };
         return EpicRef::parse_web_url(text, &forge)
             .map(|epic| epic.to_string())
-            .map_err(|error| error.to_string());
+            .map_err(|error| match (&forge, &error) {
+                // An epic's URL on a GitLab the checkout isn't on.
+                (Forge::GitLab(_), ForgeReferenceError::ForeignHost) => {
+                    EpicRefusal::Rule(error.to_string())
+                }
+                _ => EpicRefusal::NotAReference(error.to_string()),
+            });
     }
     let in_origin = |number: &str| {
         origin_repo()
             .map(|repo| format!("{repo}#{number}"))
-            .ok_or_else(|| "cannot resolve the origin repository for a bare epic number".to_owned())
+            .ok_or_else(|| {
+                EpicRefusal::Rule(
+                    "cannot resolve the origin repository for a bare epic number".to_owned(),
+                )
+            })
     };
     let in_repo = |repo: &GitHubRepositoryRef, number: &str| {
         format!("{}/{}#{number}", repo.owner(), repo.name())
     };
-    let in_group = |group: &EpicGroup, number: &str| -> Result<String, String> {
-        let origin = gitlab_host().ok_or("a GitLab epic needs a GitLab origin")?;
+    let in_group = |group: &EpicGroup, number: &str| -> Result<String, EpicRefusal> {
+        let origin = gitlab_host()
+            .ok_or_else(|| EpicRefusal::Rule("a GitLab epic needs a GitLab origin".to_owned()))?;
         if origin != group.host {
-            return Err(format!(
+            return Err(EpicRefusal::Rule(format!(
                 "`{text}` resolves to a GitLab group on {}, but the checkout's GitLab origin is on {origin}",
                 group.host
-            ));
+            )));
         }
         Ok(format!("{}&{number}", group.group))
     };
@@ -301,23 +344,23 @@ fn resolve_epic(
             (Bare::Amp(number), _, Some(group)) | (Bare::Plain(number), None, Some(group)) => {
                 in_group(group, number)
             }
-            (Bare::Amp(number), _, None) => Err(format!(
+            (Bare::Amp(number), _, None) => Err(EpicRefusal::Rule(format!(
                 "`&{number}` needs {EPIC_GROUP_URL_FIELD} under [{EPICS_TABLE}] in {STORAGE_CONFIG_RELPATH}"
-            )),
-            (Bare::Plain(number), Some(repo), Some(group)) => Err(format!(
+            ))),
+            (Bare::Plain(number), Some(repo), Some(group)) => Err(EpicRefusal::Rule(format!(
                 "`{number}` is ambiguous with both keys of [{EPICS_TABLE}] set: write `#{number}` \
                  for {}/{} or `&{number}` for {}",
                 repo.owner(),
                 repo.name(),
                 group.group
-            )),
+            ))),
         };
     }
     if let Some(number) = bare_epic_number(text) {
         if homes.repo.is_some() || homes.group.is_some() {
-            return Err(format!(
+            return Err(EpicRefusal::Rule(format!(
                 "`{text}` is not an epic reference: a bare epic number is positive with no leading zero"
-            ));
+            )));
         }
         return in_origin(number);
     }
@@ -326,13 +369,15 @@ fn resolve_epic(
     if gitlab || github {
         Ok(text.to_owned())
     } else {
-        Err(format!("`{text}` is not an epic reference"))
+        Err(EpicRefusal::NotAReference(format!(
+            "`{text}` is not an epic reference"
+        )))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Bare, bare_epic_number, resolve_epic};
+    use super::{Bare, EpicRefusal, bare_epic_number, resolve_epic};
     use larch_core::{EpicHomes, GitHubRepositoryRef, gitlab::GitLabHost};
 
     const EXAMPLE: &str = "gitlab.example.com";
@@ -354,6 +399,7 @@ mod tests {
             || Some("acme/widgets".to_owned()),
             || gitlab.map(|host| GitLabHost::parse(host).expect("host")),
         )
+        .map_err(EpicRefusal::into_message)
     }
 
     fn resolve(text: &str, homes: &EpicHomes) -> Result<String, String> {
