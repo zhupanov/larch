@@ -45,15 +45,13 @@ pub fn each(dollars: f64, n: u64) -> String {
     }
 }
 
-/// The mean of `n` counts that add up to `sum`, as a whole number; `-` when
-/// `n` is 0.
+/// The mean of `counts`, however large their sum; `None` with none.
 #[must_use]
-pub fn mean(sum: u64, n: u64) -> String {
-    if n == 0 {
-        UNKNOWN.to_owned()
-    } else {
-        format!("{:.0}", float(sum) / float(n))
-    }
+pub fn mean(counts: &[u64]) -> Option<f64> {
+    let n = u128::try_from(counts.len()).ok()?;
+    let sum: u128 = counts.iter().copied().map(u128::from).sum();
+    let part = |count: u128| u64::try_from(count).ok().map(float);
+    Some(part(sum.checked_div(n)?)? + part(sum % n)? / part(n)?)
 }
 
 /// Seconds as `H:MM:SS`, the hours unpadded.
@@ -157,7 +155,7 @@ pub fn path(recorded: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{code, each, escaped, hms, mean, money, over, path, pct, secs, sum_dollars};
+    use super::{code, each, escaped, float, hms, mean, money, over, path, pct, secs, sum_dollars};
     use crate::audit_epic_run::figures::run::Row;
 
     #[test]
@@ -170,8 +168,15 @@ mod tests {
         assert_eq!(over(0, 0), "-");
         assert_eq!(each(7.0, 4), "1.75");
         assert_eq!(each(7.0, 0), "-");
-        assert_eq!(mean(200_001, 3), "66667");
-        assert_eq!(mean(0, 0), "-");
+        assert_eq!(
+            mean(&[100_000, 1, 2]).map(money).as_deref(),
+            Some("33334.33")
+        );
+        assert_eq!(
+            mean(&[u64::MAX; 3]).map(money),
+            Some(money(float(u64::MAX)))
+        );
+        assert_eq!(mean(&[]), None);
         assert_eq!(hms(3725), "1:02:05");
         assert_eq!(hms(360_000), "100:00:00");
         assert_eq!(secs("1970-01-01T01:02:05Z"), Some(3725));
