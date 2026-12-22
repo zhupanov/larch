@@ -78,7 +78,7 @@ pub(super) mod audit_epic_run_figures_cost_tests {
         fs::write(world.path().join("agents.tsv"), text).expect("agents");
     }
 
-    fn replace(world: &World, file: &str, from: &str, to: &str) {
+    pub fn replace(world: &World, file: &str, from: &str, to: &str) {
         let text = world.file(file);
         assert!(text.contains(from), "{file}: {from}");
         fs::write(world.path().join(file), text.replace(from, to)).expect("a table");

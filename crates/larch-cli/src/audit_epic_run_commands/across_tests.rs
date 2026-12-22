@@ -2,7 +2,7 @@
 //! in-memory forge (#9222).
 
 #[cfg(test)]
-mod audit_epic_run_across_tests {
+pub(super) mod audit_epic_run_across_tests {
     use super::super::{
         figures_tests::audit_epic_run_figures_tests::{args, cells, of_sessions, printed},
         read_tests::audit_epic_run_read_tests::World,
@@ -18,6 +18,7 @@ mod audit_epic_run_across_tests {
     const K3: &str = "20260103T080000Z-00c3";
     const OLD1: &str = "20251201T080000Z";
     const OLD2: &str = "20251202T080000Z";
+    const OLD3: &str = "20251203T080000Z";
 
     const STATE_HEADER: &str = "step\tkind\tissue\tblocked_by\tmerge_after\tstate\tmr\thead\treview\trounds\tblocking\tother\tcapped\tred_after\tnote\tdecided_alone\n";
     const AGENTS_HEADER: &str =
@@ -43,7 +44,7 @@ mod audit_epic_run_across_tests {
 
     /// A protocol-2 costs comment: `<item> <role> <dollars>` for each agent,
     /// then `tail`'s parts.
-    fn costs(key: &str, agents: &[&str], tail: &str) -> String {
+    pub fn costs(key: &str, agents: &[&str], tail: &str) -> String {
         let mut text = format!("table agents\n{AGENTS_HEADER}");
         for (number, agent) in (1..).zip(agents) {
             let [item, role, dollars] =
@@ -71,8 +72,27 @@ mod audit_epic_run_across_tests {
         )
     }
 
+    /// [`costs`] as version 58 wrote them.
+    fn old_agents(key: &str, agents: &[&str]) -> String {
+        let mut text = OLD_HEADER.to_owned();
+        for agent in agents {
+            let [item, role, dollars] =
+                <[&str; 3]>::try_from(agent.split(' ').collect::<Vec<_>>()).expect("three words");
+            let (row_key, role) = if role == "loop" {
+                (key.to_owned(), "session")
+            } else {
+                (format!("{key}.1"), role)
+            };
+            let _ = writeln!(
+                text,
+                "{row_key}\t{item}\t{role}\t5\t0\t9\t1\t2\t3\t4\t5\t0\t1\t0\t2025-12-01T08:04:00Z\t2025-12-01T10:20:00Z\t{dollars}\t{item} {role}"
+            );
+        }
+        text
+    }
+
     /// `### <step>` with its lines, `<phase>: <text>`, one a minute.
-    fn timeline(steps: &[(&str, &[&str])]) -> String {
+    pub fn timeline(steps: &[(&str, &[&str])]) -> String {
         let mut text = String::new();
         for (step, lines) in steps {
             let _ = writeln!(text, "### {step}");
@@ -95,7 +115,7 @@ mod audit_epic_run_across_tests {
     }
 
     /// The epic with these `(mark, text)` comments, read on one forge.
-    fn world_on(kind: ForgeKind, body: &str, comments: &[(String, String)]) -> World {
+    pub fn world_on(kind: ForgeKind, body: &str, comments: &[(String, String)]) -> World {
         let world = World::new(kind, body);
         for (id, (mark, text)) in (1..).zip(comments) {
             world.post(&id.to_string(), mark, text);
@@ -113,7 +133,7 @@ mod audit_epic_run_across_tests {
     }
 
     /// A session's costs and timeline comments.
-    fn session(key: &str, costs: String, timeline: String) -> [(String, String); 2] {
+    pub fn session(key: &str, costs: String, timeline: String) -> [(String, String); 2] {
         [block("costs", key, costs), block("timeline", key, timeline)]
     }
 
@@ -596,6 +616,88 @@ mod audit_epic_run_across_tests {
             &printed(&of_sessions(&world, K2)),
             "No session has a readable costs block.",
         );
+    }
+
+    #[test]
+    fn a_kinds_only_row_with_an_unread_cost_makes_its_cell_unknown() {
+        type Costs = fn(&str, &[&str]) -> String;
+        let protocols: [([&str; 3], Costs); 2] = [
+            ([OLD1, OLD2, OLD3], old_agents),
+            ([K1, K2, K3], |key, agents| costs(key, agents, "")),
+        ];
+        for ([first, second, third], costs) in protocols {
+            for unread in ["-", "4.x"] {
+                let agents: [&[&str]; 3] = [
+                    &["- loop 0.50", "s1 own 3.00", "s2 own 4.00"],
+                    &[
+                        "- loop 0.50",
+                        "s1 own 1.00",
+                        &format!("s2 own {unread}"),
+                        &format!("s8 own {unread}"),
+                    ],
+                    &["- loop 0.50", "s1 own 2.00"],
+                ];
+                let mut comments = Vec::new();
+                for (key, agents) in [first, second, third].into_iter().zip(agents) {
+                    comments.extend(session(key, costs(key, agents), worked("s1")));
+                }
+                let world = world(&body("", &["s1 issue done", "s2 skill done"]), &comments);
+                let text = printed(&args(&world));
+                let all = format!("`costs:{first}`, `costs:{second}`, `costs:{third}`");
+                for line in [
+                    format!("| issue | 3.00 | 1.00 | 2.00 | 6.00 | {all}, `state` |"),
+                    format!("| run | 0.50 | 0.50 | 0.50 | 1.50 | {all} |"),
+                    format!("| skill | 4.00 | - | 0.00 | 4.00 | `costs:{first}`, `state` |"),
+                    "| unknown step | 0.00 | - | 0.00 | - | `state` |".to_owned(),
+                ] {
+                    shows(&text, &line);
+                }
+                let faults = world.file("faults.tsv");
+                assert!(
+                    faults.contains(&format!(
+                        "{second}\tcosts\tno\t2 line(s) match no writer's grammar"
+                    )),
+                    "{faults}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_session_with_only_malformed_rows_has_no_figure_for_an_absent_kind() {
+        type Costs = fn(&str, &[&str]) -> String;
+        let protocols: [([&str; 2], Costs); 2] = [
+            ([OLD1, OLD2], old_agents),
+            ([K1, K2], |key, agents| costs(key, agents, "")),
+        ];
+        for ([first, second], costs) in protocols {
+            let mut comments = session(
+                first,
+                costs(first, &["- loop 0.50", "s1 own 3.00", "s2 own 4.00"]),
+                worked("s1"),
+            )
+            .to_vec();
+            comments.extend(session(
+                second,
+                costs(second, &["- loop 0.x", "s1 own 1.x"]),
+                worked("s1"),
+            ));
+            let world = world(&body("", &["s1 issue done", "s2 skill done"]), &comments);
+            let text = printed(&args(&world));
+            for line in [
+                format!("| issue | 3.00 | - | 3.00 | `costs:{first}`, `state` |"),
+                format!("| run | 0.50 | - | 0.50 | `costs:{first}` |"),
+                format!("| skill | 4.00 | - | 4.00 | `costs:{first}`, `state` |"),
+            ] {
+                shows(&text, &line);
+            }
+            let agents = world.file("agents.tsv");
+            assert_eq!(agents.matches(second).count(), 2, "{agents}");
+            let alone = printed(&of_sessions(&world, second));
+            for line in ["| issue | - | - | `state` |", "| run | - | - | - |"] {
+                shows(&alone, line);
+            }
+        }
     }
 
     #[test]

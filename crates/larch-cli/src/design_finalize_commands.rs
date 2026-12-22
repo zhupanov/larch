@@ -16,12 +16,12 @@ use std::{
 
 use larch_adapters::SystemProcessIdentityHost;
 use larch_core::{
-    KvDocument, PUBLISH_RESULT_ENV_ALLOW, ParseOptions, child_liveness, daemon_liveness,
+    KvDocument, PUBLISH_RESULT_ENV_ALLOW, ParseOptions, ProcessIdentityHost, RegistryEntry,
     design::{
         OPTIONAL_SIZE_TRAILER_KEYS, OVERSIZE_OVERRIDE_OPERATOR, match_trailer_line,
         parse_final_trailers, validate_plan_facets,
     },
-    has_live_entry, parse_allowlisted_env_line, private_atomic_write, read_for,
+    has_live_entry, job_is_gone, parse_allowlisted_env_line, private_atomic_write, read_for,
     redact_run_log_payload, result_env_path, unlink_entry, validate_merge_result_env,
 };
 use sha2::{Digest as _, Sha256};
@@ -1557,12 +1557,17 @@ fn step6_in_flight(design_tmpdir: Option<&Path>) -> bool {
     let Some(entry) = entry else {
         return false;
     };
-    let host = SystemProcessIdentityHost::new();
-    if child_liveness(&host, &entry).live || daemon_liveness(&host, &entry).live {
-        return true;
+    entry_in_flight(&SystemProcessIdentityHost::new(), &path, &entry)
+}
+
+/// Whether the job of the row at `path` may still run. The row is dropped
+/// only when both of its processes are proven gone.
+fn entry_in_flight(host: &dyn ProcessIdentityHost, path: &Path, entry: &RegistryEntry) -> bool {
+    if job_is_gone(host, entry) {
+        unlink_entry(path);
+        return false;
     }
-    unlink_entry(&path);
-    false
+    true
 }
 
 fn pause_if_requested(

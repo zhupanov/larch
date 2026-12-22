@@ -353,7 +353,7 @@ fn launcher_exit_and_usage_reads_prefer_the_recorded_sidecars() {
         .write("review.txt.events.jsonl", recorded.stdout.as_bytes())
         .expect("events");
     let totals = parse_codex_usage_file(&events).expect("totals");
-    assert_eq!(totals.uncached_input_tokens(), 7);
+    assert_eq!(totals.ordinary_input_tokens(), 7);
     assert_eq!(totals.cached_input_tokens(), 5);
     assert_eq!(totals.output_tokens(), 7);
     assert_eq!(totals.total_tokens(), 19);

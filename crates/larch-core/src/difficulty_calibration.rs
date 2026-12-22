@@ -4,8 +4,8 @@ use crate::{
     RunLogSlug,
     difficulty::{HARD, MODERATE, TIERS, TRIVIAL, normalize_tier, tier_max, tier_rank},
     report::{
-        RunLogCorpus, RunLogCorpusEvent, RunLogCorpusWarningKind, RunLogRoundSort, RunLogSelection,
-        TOKEN_VENDORS, TokenCounts, TokenObservations, TokenRates, TokenVendor,
+        CodexLaneCounts, RunLogCorpus, RunLogCorpusEvent, RunLogCorpusWarningKind, RunLogRoundSort,
+        RunLogSelection, TOKEN_VENDORS, TokenCounts, TokenObservations, TokenRates, TokenVendor,
         claude_effective_cache_create, claude_sub_token_argv, display_rates,
         effective_vendor_total, enrich_by_model, price_counts, python_round, report_claude_model,
         round_number_from_path, safe_int, vendor_totals_from_report,
@@ -562,16 +562,14 @@ fn realized_tier(
     clippy::suboptimal_flops
 )] // Preserve the retired Python owner's arithmetic order for byte-level report parity.
 fn vendor_cost(
+    report: &Map<String, Value>,
+    started_at: &str,
     vendor: TokenVendor,
     totals: &crate::report::VendorTotals,
     rates: &TokenRates,
 ) -> f64 {
     let value = match vendor {
-        TokenVendor::Codex => {
-            totals.input as f64 * rates.codex_input
-                + totals.cached_input as f64 * rates.codex_cached_input
-                + totals.output as f64 * rates.codex_output
-        }
+        TokenVendor::Codex => return codex_cost(report, started_at, totals, rates),
         TokenVendor::Cursor => {
             totals.input as f64 * rates.cursor_input
                 + totals.cache_read as f64 * rates.cursor_cache_read
@@ -587,6 +585,32 @@ fn vendor_cost(
         }
     };
     value / 1_000_000.0
+}
+
+/// Price the Codex lane per model, as the other reports do.
+fn codex_cost(
+    report: &Map<String, Value>,
+    started_at: &str,
+    totals: &crate::report::VendorTotals,
+    rates: &TokenRates,
+) -> f64 {
+    let bucket = Map::from_iter(
+        [
+            ("input", totals.input),
+            ("cached_input", totals.cached_input),
+            ("cache_create", totals.cache_create),
+            ("output", totals.output),
+        ]
+        .map(|(key, count)| (key.to_owned(), Value::from(count))),
+    );
+    let counts = CodexLaneCounts::from_report(
+        report,
+        &bucket,
+        started_at,
+        &mut TokenObservations::default(),
+    );
+    let (default_cost, mini_cost) = counts.costs(&rates.codex);
+    default_cost + mini_cost
 }
 
 /// Price the spawned Claude lane per model, as the other reports do.
@@ -616,6 +640,7 @@ fn spawned_claude_cost(
 fn metrics(
     skill: &str,
     run_dir: &Path,
+    started_at: &str,
     main_model: &str,
     environment: &BTreeMap<String, String>,
     state: &mut State,
@@ -636,12 +661,10 @@ fn metrics(
         state,
         "missing_or_malformed_token_reports",
     ) {
-        let _recovered = enrich_by_model(
-            &mut report,
-            run_dir,
-            "BUCKETS_claude_sub_by_model",
-            &mut TokenObservations::default(),
-        );
+        for key in ["BUCKETS_codex_by_model", "BUCKETS_claude_sub_by_model"] {
+            let _recovered =
+                enrich_by_model(&mut report, run_dir, key, &mut TokenObservations::default());
+        }
         let rates = display_rates(
             environment,
             report_claude_model(&report, main_model),
@@ -655,7 +678,7 @@ fn metrics(
             cost += if vendor == TokenVendor::ClaudeSub {
                 spawned_claude_cost(&report, &totals, &rates)
             } else {
-                vendor_cost(vendor, &totals, &rates)
+                vendor_cost(&report, started_at, vendor, &totals, &rates)
             };
         }
         result.tokens = Some(tokens);
@@ -798,12 +821,23 @@ fn collect(
                 .file_name()
                 .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
             let manifest = manifest(&run_dir, &mut state);
+            let started_at = manifest
+                .get("started_at")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             let main_model = manifest
                 .get("model_roster")
                 .and_then(|roster| roster.get("main"))
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let metrics = metrics(skill, &run_dir, main_model, environment, &mut state);
+            let metrics = metrics(
+                skill,
+                &run_dir,
+                started_at,
+                main_model,
+                environment,
+                &mut state,
+            );
             let relative = fs::canonicalize(&run_dir)
                 .ok()
                 .zip(fs::canonicalize(log_root).ok())
@@ -1219,6 +1253,7 @@ mod metrics_tests {
             let metrics = metrics(
                 "implement",
                 temp.path(),
+                "",
                 main_model,
                 &BTreeMap::new(),
                 &mut State::default(),
@@ -1244,6 +1279,14 @@ mod metrics_tests {
         assert_eq!(cost("claude-opus-5-6", &glm), "4.00");
         let unsplit = json!({"BUCKETS_claude_sub": million});
         assert_eq!(cost("claude-opus-5-6", &unsplit), "5.00");
+        // Codex usage is priced per model, each cache write once.
+        let codex = json!({
+            "BUCKETS_codex": {"input": 1_000_000, "cache_create": 1_000_000},
+            "BUCKETS_codex_by_model": {"gpt-6-astra": {"cache_create": 1_000_000}, "gpt-5.5": million},
+        });
+        assert_eq!(cost("", &codex), "17.50");
+        let codex_unsplit = json!({"BUCKETS_codex": million});
+        assert_eq!(cost("", &codex_unsplit), "5.00");
         // The committed ledger names the model that the report does not.
         fs::write(
             temp.path().join("larch-tokens-a.jsonl"),
@@ -1251,10 +1294,13 @@ mod metrics_tests {
                 r#"{"type":"mark","step":"Step 0","ts":"2026-01-01T00:00:00Z"}"#,
                 "\n",
                 r#"{"type":"vendor","vendor":"claude_sub","model":"claude-opus-5-6","input":1000000,"ts":"2026-01-01T00:00:01Z"}"#,
+                "\n",
+                r#"{"type":"vendor","vendor":"codex","model":"gpt-5.4-mini","input":1000000,"ts":"2026-01-01T00:00:02Z"}"#,
             ),
         )
         .expect("ledger");
         assert_eq!(cost("claude-opus-5-6", &unsplit), "4.00");
+        assert_eq!(cost("", &codex_unsplit), "0.75");
     }
 }
 

@@ -689,8 +689,8 @@ and `/report-tokens` USD estimates per lane. Rust `token cost` and
 `token render-cost-line` consume the same override names:
 
 - **Claude bucket env vars**: `LARCH_CLAUDE_INPUT_RATE_PER_M`, `LARCH_CLAUDE_CACHE_READ_RATE_PER_M`, `LARCH_CLAUDE_CACHE_WRITE_5M_RATE_PER_M`, `LARCH_CLAUDE_CACHE_WRITE_1H_RATE_PER_M`, and `LARCH_CLAUDE_OUTPUT_RATE_PER_M`.
-- **Codex bucket env vars** (`gpt-6-astra` default-bucket tokens): `LARCH_CODEX_INPUT_RATE_PER_M`, `LARCH_CODEX_CACHED_INPUT_RATE_PER_M`, and `LARCH_CODEX_OUTPUT_RATE_PER_M`.
-- **Codex mini bucket env vars** (`gpt-5.4-mini` and `gpt-5.6-luna` tokens): `LARCH_CODEX_MINI_INPUT_RATE_PER_M`, `LARCH_CODEX_MINI_CACHED_INPUT_RATE_PER_M`, and `LARCH_CODEX_MINI_OUTPUT_RATE_PER_M`. The cost line shows `Codex-default` and `Codex-mini` separately.
+- **Codex bucket env vars** (tokens of every Codex model but the two below): `LARCH_CODEX_INPUT_RATE_PER_M`, `LARCH_CODEX_CACHED_INPUT_RATE_PER_M`, and `LARCH_CODEX_OUTPUT_RATE_PER_M`.
+- **Codex mini bucket env vars** (`gpt-5.4-mini` and `gpt-5.6-luna` tokens): `LARCH_CODEX_MINI_INPUT_RATE_PER_M`, `LARCH_CODEX_MINI_CACHED_INPUT_RATE_PER_M`, and `LARCH_CODEX_MINI_OUTPUT_RATE_PER_M`. The cost line shows `Codex-default` and `Codex-mini` separately. An override applies to every model of its bucket. The cache-write rate has no override: it keeps its ratio to the input rate.
 - **Cursor bucket env vars**: `LARCH_CURSOR_INPUT_RATE_PER_M`, `LARCH_CURSOR_CACHE_READ_RATE_PER_M`, and `LARCH_CURSOR_OUTPUT_RATE_PER_M`.
 - **Blended compatibility env vars**: `LARCH_CLAUDE_RATE_PER_M`, `LARCH_CODEX_RATE_PER_M`, and `LARCH_CURSOR_RATE_PER_M`.
 
@@ -700,13 +700,23 @@ Per-bucket env vars win when bucketed counts are available. Blended env vars are
 
 Default model basis:
 
-- **Codex default role**: `gpt-6-astra`, retaining the prior default estimates of `input=5.00`, `cached input=0.50`, and `output=30.00` per million tokens. These are estimates carried forward from the previous model, not verified Astra prices. Historical `gpt-5.6-sol` ledger rows retain their existing rates.
-- **Codex review role**: `gpt-5.6-luna`, with `input=1.00`, `cached input=0.10`, and `output=6.00` per million tokens. **Codex vote/fix roles**: `gpt-5.6-terra`, with `input=2.50`, `cached input=0.25`, and `output=15.00` per million tokens.
+- **Codex**: each model has its own rates, in dollars per million tokens. They are the standard short-context rates of OpenAI's [pricing page](https://developers.openai.com/api/docs/pricing), read 2026-12-22. A cache write is priced at its own rate in place of the input rate, not on top of it.
+
+  | Model | Used for | Input | Cached input | Cache write (30 minutes) | Output |
+  | --- | --- | ---: | ---: | ---: | ---: |
+  | `gpt-6-astra` | default role | 10.00 | 1.00 | 12.50 | 50.00 |
+  | `gpt-5.6-terra` | vote and fix roles | 2.00 | 0.20 | 2.50 | 12.00 |
+  | `gpt-5.6-luna` | review role | 0.20 | 0.02 | 0.25 | 1.20 |
+  | `gpt-5.6-sol` | past runs | 5.00 | 0.50 | 6.25 | 30.00 |
+  | `gpt-5.5` | past runs | 5.00 | 0.50 | no fee: 5.00 | 30.00 |
+  | `gpt-5.4-mini` | past runs | 0.75 | 0.075 | no fee: 0.75 | 4.50 |
+
+- **Past Codex runs**: a run keeps the rates of the day it started. OpenAI cut two prices on 2026-07-30, and a run started before that day is priced at the older ones: `gpt-5.6-luna` at `input=1.00`, `cached input=0.10`, `cache write=1.25`, and `output=6.00`, and `gpt-5.6-terra` at `input=2.50`, `cached input=0.25`, `cache write=3.125`, and `output=15.00`. Usage that names no model, or a GPT-5 model with no row above, takes the `gpt-5.5` rates. Any other unknown model takes the `gpt-6-astra` rates, with a warning. Runs recorded before larch counted Codex cache writes hold them in their input, and price them at the input rate.
 - **Cursor**: `composer-2.5`, with `input=0.50`, `cache read=0.20`, and `output=2.50` per million tokens. `cursor-grok-4.6-high` has `input=2.00`, `cache read=0.50`, and `output=6.00` per million tokens; pinned `cursor-grok-4.6-high` usage is exempt from the Cursor Token Rate surcharge.
 - **Claude**: Opus 5.6, with `input=4.00`, `cache read=0.20`, `cache write 5m=5.00`, `cache write 1h=8.00`, and `output=20.00` per million tokens. Opus 5.5 has the same rates. Recorded usage of an older Opus keeps the Opus 4.8 rates: `input=5.00`, `cache read=0.50`, `cache write 5m=6.25`, `cache write 1h=10.00`, and `output=25.00`. A past `claude_sub` ledger row that names no model is priced by its role: Sonnet 4.6 for the review, vote, scout, draft, and CI-fix roles, and Opus 4.8 for the rest. `claude_sub` buckets with no per-model split, and no ledger to recover one from, use the Opus 4.8 rates. A `claude_sub` total with no buckets at all uses the blended Claude rate. A main-agent model that larch has no rates for uses the Opus 5.6 rates.
 - **Claude GLM-5.2** (Z.ai main-agent lane): `input=1.40`, `cache read=0.26`, `cache write 5m=0.00`, `cache write 1h=0.00`, and `output=4.40` per million tokens. The recorded alias `glm-5.2[1m]` maps to this row for **main-agent** rate lookup and final-summary identity only. Other `[1m]` model names are not stripped or remapped. Subprocess (`claude_sub`) pricing continues to use the recorded model string without this alias mapping.
 
-Codex and Cursor blended defaults derive from the documented fleet mix of 7% input, 92% cache read, and 1% output. Claude's blended fallback remains the existing aggregate fallback.
+Codex and Cursor blended defaults derive from the documented fleet mix of 7% input, 92% cache read, and 1% output. The Codex one uses the `gpt-5.5` rates, so that a past run that recorded only a total keeps its price. Claude's blended fallback remains the existing aggregate fallback.
 
 Shared pricing outputs (`CLAUDE_COST`, `TOTAL_COST`, `/report-tokens`) stay API-equivalent **token** estimates. When the resolved main-agent model is GLM-5.2 (including `glm-5.2[1m]`), the final-summary cost line additionally shows `Claude/GLM-5.2 token $T (estimated $E)` with `E = T / 15`, substitutes `E` for the main Claude component in the displayed `TOTAL`, and adds a short cost-note bullet. Codex, Cursor, and `Claude (subprocess)` lanes are unchanged and are never divided by 15.
 

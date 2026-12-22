@@ -1,0 +1,88 @@
+=== body
+The epic.
+
+<!-- implement-epic:state:begin -->
+Protocol: 2
+
+Written by larch 58.1.2.
+
+```state.tsv
+step	kind	issue	blocked_by	merge_after	state	mr	head	review	rounds	blocking	other	capped	red_after	note	decided_alone
+p1	issue	acme/app#2	-	-	done	acme/widgets<pr>12,acme/widgets<pr>13	1111111111111111111111111111111111111111,2222222222222222222222222222222222222222	agreed	1	0	0	0	0	-	0
+p2	issue	acme/app#3	-	-	done	acme/widgets<pr>14	3333333333333333333333333333333333333333	agreed	1	0	0	0	0	-	0
+p3	issue	acme/app#4	-	-	done	acme/app<pr>15	4444444444444444444444444444444444444444	agreed	1	0	0	0	0	-	0
+p4	issue	acme/app#5	-	-	done	acme/gadgets<pr>3	5555555555555555555555555555555555555555	agreed	1	0	0	0	0	-	0
+```
+<!-- implement-epic:state:end -->
+=== costs:20260105T080000Z-00a1
+table agents
+key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
+20260105T080000Z-00a1.1	b10	1	session	claude-opus-5-6	5	0	90000	100	2000	500000	0	40000	0	0	1	0	2026-01-05T08:01:00Z	2026-01-05T11:30:00Z	2.0000	1 session	5	0	0	0	21000	-	req_b10a	req_b10b
+20260105T080000Z-00a1.1	b11	p1	own	claude-opus-5-6	5	0	90000	100	2000	500000	0	40000	0	0	1	0	2026-01-05T08:01:00Z	2026-01-05T11:30:00Z	6.0000	p1 own	5	0	0	0	21000	-	req_b11a	req_b11b
+20260105T080000Z-00a1.1	b12	p2	own	claude-opus-5-6	5	0	90000	100	2000	500000	0	40000	0	0	1	0	2026-01-05T08:01:00Z	2026-01-05T11:30:00Z	3.0000	p2 own	5	0	0	0	21000	-	req_b12a	req_b12b
+20260105T080000Z-00a1.1	b13	p3	own	claude-opus-5-6	5	0	90000	100	2000	500000	0	40000	0	0	1	0	2026-01-05T08:01:00Z	2026-01-05T11:30:00Z	1.0000	p3 own	5	0	0	0	21000	-	req_b13a	req_b13b
+
+table session
+session	first	last	skill	requests	over_200k	written_again	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_skills	note
+20260105T080000Z-00a1.1	2026-01-05T08:01:00Z	2026-01-05T11:30:00Z	58.1.2	20	0	0	2.0000	10.0000	12.0000	2	-	3	-	-	-	-
+
+table checkpoints
+session	time	requests	context	dollars	finished
+20260105T080000Z-00a1.1	2026-01-05T11:00:00Z	20	90000	10.0000	1
+
+skill 58.1.2 a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+=== timeline:20260105T080000Z-00a1
+### run
+- 2026-01-05T08:02:00Z note: panel 1: codex, cursor
+### p1
+- 2026-01-05T08:05:00Z start: p1 own
+- 2026-01-05T08:10:00Z wait: acme/widgets<pr>12 1111111111111111111111111111111111111111
+- 2026-01-05T08:10:06Z note: context go-on 98000 41: p1 own
+- 2026-01-05T08:30:00Z pipeline: green success https://forge.test/acme/widgets<pipelines>1 1150 1111111111111111111111111111111111111111
+- 2026-01-05T08:40:00Z note: kept a | b apart
+- 2026-01-05T08:45:00Z wait: acme/widgets<pr>13 2222222222222222222222222222222222222222
+- 2026-01-05T08:52:00Z pipeline: green success https://forge.test/acme/widgets<pipelines>2 1250 2222222222222222222222222222222222222222
+- 2026-01-05T09:00:00Z agreed: 1111111111111111111111111111111111111111,2222222222222222222222222222222222222222 rounds 1 blocking 0 other 0 capped 0 decided_alone 0
+- 2026-01-05T09:01:00Z merged: acme/widgets<pr>12 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+- 2026-01-05T09:05:00Z merged: acme/widgets<pr>13 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+### p2
+- 2026-01-05T10:00:00Z start: p2 own
+- 2026-01-05T10:05:00Z wait: acme/widgets<pr>14 3333333333333333333333333333333333333333
+- 2026-01-05T10:10:00Z pipeline: none - - - 3333333333333333333333333333333333333333
+- 2026-01-05T10:12:00Z note: agreed with the panel
+- 2026-01-05T10:20:00Z merged: acme/widgets<pr>14 cccccccccccccccccccccccccccccccccccccccc
+### p3
+- 2026-01-05T10:30:00Z start: p3 own
+- 2026-01-05T10:40:00Z wait: acme/app<pr>15 4444444444444444444444444444444444444444
+- 2026-01-05T10:43:00Z pipeline: red failed https://forge.test/acme/app<pipelines>3 100 4444444444444444444444444444444444444444
+- 2026-01-05T11:00:00Z end: agreed
+### x9
+- 2026-01-05T11:10:00Z start: x9 own
+=== costs:20260106T080000Z-00b2
+table agents
+key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
+20260106T080000Z-00b2.2	b20	2	session	claude-opus-5-6	5	0	90000	100	2000	500000	0	40000	0	0	1	0	2026-01-06T08:01:00Z	2026-01-06T11:30:00Z	2.0000	2 session	5	0	0	0	21000	-	req_b20a	req_b20b
+20260106T080000Z-00b2.2	b21	p3	own	claude-opus-5-6	5	0	90000	100	2000	500000	0	40000	0	0	1	0	2026-01-06T08:01:00Z	2026-01-06T11:30:00Z	2.0000	p3 own	5	0	0	0	21000	-	req_b21a	req_b21b
+20260106T080000Z-00b2.2	b22	p4	own	claude-opus-5-6	5	0	90000	100	2000	500000	0	40000	0	0	1	0	2026-01-06T08:01:00Z	2026-01-06T11:30:00Z	4.0000	p4 own	5	0	0	0	21000	-	req_b22a	req_b22b
+
+table session
+session	first	last	skill	requests	over_200k	written_again	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_skills	note
+20260106T080000Z-00b2.2	2026-01-06T08:01:00Z	2026-01-06T11:30:00Z	58.1.2	15	0	0	2.0000	6.0000	8.0000	2	-	1	-	-	-	-
+
+table checkpoints
+session	time	requests	context	dollars	finished
+20260106T080000Z-00b2.2	2026-01-06T11:00:00Z	15	90000	6.0000	2
+
+skill 58.1.2 a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+=== timeline:20260106T080000Z-00b2
+### p3
+- 2026-01-06T08:01:00Z wait: acme/app<pr>15 4444444444444444444444444444444444444444
+- 2026-01-06T08:03:00Z pipeline: green success https://forge.test/acme/app<pipelines>4 110 4444444444444444444444444444444444444444
+- 2026-01-06T08:05:00Z merged: acme/app<pr>15 dddddddddddddddddddddddddddddddddddddddd
+- 2026-01-06T08:06:00Z note: told the owner
+- 2026-01-06T08:06:00Z note: closed the issue
+### p4
+- 2026-01-06T08:10:00Z start: p4 own
+- 2026-01-06T08:20:00Z merged: acme/gadgets<pr>3 eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+- 2026-01-06T08:25:00Z wait: acme/gadgets<pr>3 eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+- 2026-01-06T08:25:06Z note: context go-on 70000 9: p4 own

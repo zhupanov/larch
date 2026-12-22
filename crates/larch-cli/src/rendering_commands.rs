@@ -3027,10 +3027,36 @@ const TOKEN_COST_FLAGS: &[&str] = &[
     "--claude-output-tokens",
     "--codex-input-tokens",
     "--codex-cached-input-tokens",
+    "--codex-cache-write-tokens",
     "--codex-output-tokens",
+    "--codex-terra-input-tokens",
+    "--codex-terra-cached-input-tokens",
+    "--codex-terra-cache-write-tokens",
+    "--codex-terra-output-tokens",
     "--codex-mini-input-tokens",
     "--codex-mini-cached-input-tokens",
+    "--codex-mini-cache-write-tokens",
     "--codex-mini-output-tokens",
+    "--codex-terra-before-2026-07-30-input-tokens",
+    "--codex-terra-before-2026-07-30-cached-input-tokens",
+    "--codex-terra-before-2026-07-30-cache-write-tokens",
+    "--codex-terra-before-2026-07-30-output-tokens",
+    "--codex-mini-before-2026-07-30-input-tokens",
+    "--codex-mini-before-2026-07-30-cached-input-tokens",
+    "--codex-mini-before-2026-07-30-cache-write-tokens",
+    "--codex-mini-before-2026-07-30-output-tokens",
+    "--codex-sol-input-tokens",
+    "--codex-sol-cached-input-tokens",
+    "--codex-sol-cache-write-tokens",
+    "--codex-sol-output-tokens",
+    "--codex-gpt-5-5-input-tokens",
+    "--codex-gpt-5-5-cached-input-tokens",
+    "--codex-gpt-5-5-cache-write-tokens",
+    "--codex-gpt-5-5-output-tokens",
+    "--codex-gpt-5-4-mini-input-tokens",
+    "--codex-gpt-5-4-mini-cached-input-tokens",
+    "--codex-gpt-5-4-mini-cache-write-tokens",
+    "--codex-gpt-5-4-mini-output-tokens",
     "--cursor-input-tokens",
     "--cursor-cache-read-tokens",
     "--cursor-output-tokens",
@@ -3239,6 +3265,21 @@ fn summary_cost(parsed: &ParsedCommandLine, identity: &RunSummaryIdentity) -> Ru
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn a_run_summary_accepts_every_token_cost_flag() {
+        let accepted: std::collections::BTreeSet<&str> = TOKEN_COST_FLAGS.iter().copied().collect();
+        let owner: Vec<String> = serde_json::from_str(include_str!(
+            "../../larch-core/tests/fixtures/token_cost/flags.json"
+        ))
+        .expect("the flags of `token cost`");
+        for flag in owner {
+            assert!(
+                flag == "--claude-model" || accepted.contains(flag.as_str()),
+                "{flag}"
+            );
+        }
+    }
 
     #[test]
     fn generate_check_validates_every_registered_artifact_without_a_delta() {

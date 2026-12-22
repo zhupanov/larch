@@ -37,7 +37,7 @@ pub const BGJOB_WAIT_HARD_DEADLINE_GRACE_S: u64 = 30;
 pub const BGJOB_STARTUP_GRACE_S: i64 = 25;
 /// Maximum foreground acknowledgement wait before coordinated startup recovery.
 pub const BGJOB_STARTUP_ACK_TIMEOUT_S: f64 = 25.0;
-/// Seconds an unvalidatable owner keeps its job alive before orphaning.
+/// Seconds an owner proven gone keeps its job alive before orphaning.
 pub const BGJOB_OWNER_GRACE_S: f64 = 120.0;
 /// Seconds a foreground-wait lease stays fresh after its last refresh (#8639).
 ///
@@ -47,7 +47,8 @@ pub const BGJOB_OWNER_GRACE_S: f64 = 120.0;
 /// long wait refreshes the lease on every poll, so the TTL only covers the
 /// gap between chunk returns.
 pub const BGJOB_WAIT_LEASE_TTL_S: f64 = 390.0;
-/// Consecutive owner-validation failures required before the grace clock starts.
+/// Polls that must prove the owner gone, with none finding it live between
+/// them, before the grace clock starts.
 pub const BGJOB_OWNER_VALIDATION_FAILURE_THRESHOLD: u32 = 3;
 /// Seconds between daemon monitor polls.
 pub const BGJOB_DAEMON_POLL_INTERVAL_S: f64 = 1.0;
@@ -113,12 +114,12 @@ pub struct DaemonTermination {
     pub signal: Option<i32>,
 }
 
-/// Consecutive owner-validation failures and when the grace clock started.
+/// Polls that proved the owner gone, and when the grace clock started.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct OwnerValidationState {
-    /// Monotonic instant at which the owner first stayed unvalidatable.
+    /// Monotonic instant at which the owner was first counted as gone.
     pub missing_since: Option<Duration>,
-    /// Consecutive validation failures observed so far.
+    /// Polls that proved the owner gone since it was last validated.
     pub failure_count: u32,
 }
 
@@ -308,7 +309,7 @@ pub fn parse_timing_override(
     Ok(value)
 }
 
-/// Return the seconds an unvalidatable owner keeps its job alive.
+/// Return the seconds a job outlives an owner that is proven gone.
 ///
 /// # Errors
 ///
@@ -375,7 +376,8 @@ pub fn owner_pid_candidate(explicit: &str) -> Option<String> {
 /// Advance the owner-validation state machine by one poll.
 ///
 /// The recorded identity, not the bare pid, decides liveness, so a reused pid
-/// never resurrects a dead owner (#6604).
+/// never resurrects a dead owner (#6604). A poll that could not tell changes
+/// nothing: it neither counts against the owner nor clears earlier failures.
 #[must_use]
 pub fn check_owner_validation(
     host: &dyn ProcessIdentityHost,
@@ -395,6 +397,13 @@ pub fn check_owner_validation(
     if validation.ok {
         return OwnerValidationStep {
             state: OwnerValidationState::default(),
+            orphaned: false,
+            validation: Some(validation),
+        };
+    }
+    if !validation.proves_gone(owner) {
+        return OwnerValidationStep {
+            state,
             orphaned: false,
             validation: Some(validation),
         };
@@ -727,6 +736,7 @@ mod tests {
 
     struct OwnerHost {
         live: bool,
+        unanswered: bool,
         monotonic: Cell<Duration>,
         wall_s: Cell<f64>,
     }
@@ -735,6 +745,7 @@ mod tests {
         fn new(live: bool) -> Self {
             Self {
                 live,
+                unanswered: false,
                 monotonic: Cell::new(Duration::ZERO),
                 wall_s: Cell::new(0.0),
             }
@@ -752,7 +763,9 @@ mod tests {
         }
 
         fn probe_ps_identity(&self, _pid: i32) -> IdentityProbeOutput {
-            if self.live {
+            if self.unanswered {
+                IdentityProbeOutput::Timeout
+            } else if self.live {
                 IdentityProbeOutput::Stdout("Fri Jul 3 17:01:02 2026 owner".to_owned())
             } else {
                 IdentityProbeOutput::Missing
@@ -927,6 +940,33 @@ mod tests {
         let absent = check_owner_validation(&missing, None, state, Duration::from_secs(200), 0.0);
         assert!(!absent.orphaned);
         assert!(absent.validation.is_none());
+    }
+
+    #[test]
+    fn an_owner_whose_probe_times_out_is_never_counted_as_gone() {
+        let unanswered = OwnerHost {
+            unanswered: true,
+            ..OwnerHost::new(true)
+        };
+        let failing = OwnerValidationState {
+            missing_since: Some(Duration::from_secs(1)),
+            failure_count: 3,
+        };
+        for state in [OwnerValidationState::default(), failing] {
+            let step = check_owner_validation(
+                &unanswered,
+                Some(&owner()),
+                state,
+                Duration::from_secs(500),
+                0.0,
+            );
+            assert!(!step.orphaned);
+            assert_eq!(step.state, state);
+            assert_eq!(
+                step.validation.as_ref().map(|value| value.reason.as_str()),
+                Some("identity-probe-timeout")
+            );
+        }
     }
 
     #[test]

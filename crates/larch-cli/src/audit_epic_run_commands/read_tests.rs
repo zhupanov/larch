@@ -115,13 +115,15 @@ pub(super) mod audit_epic_run_read_tests {
             }
         }
 
-        /// `text` with `<pr>` as the forge's change separator.
+        /// `text` with `<pr>` as the forge's change separator, and
+        /// `<pipelines>` as what stands before the id in a CI run's URL.
         pub fn own(&self, text: &str) -> String {
-            let separator = match self.kind {
-                ForgeKind::GitHub => "#",
-                ForgeKind::GitLab => "!",
+            let (separator, pipelines) = match self.kind {
+                ForgeKind::GitHub => ("#", "/actions/runs/"),
+                ForgeKind::GitLab => ("!", "/-/pipelines/"),
             };
             text.replace("<pr>", separator)
+                .replace("<pipelines>", pipelines)
         }
 
         /// Give the audit an unread run directory.
@@ -847,13 +849,39 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                     "requests=4"
                 ]
             );
-            assert_eq!(world.rows("agents.tsv").len(), 1);
+            // The row with a bad figure still says whose cost is unknown.
+            assert_eq!(
+                world.recorded("agents.tsv", 1),
+                [&format!("session={NEW}"), "item=s1", "role=own"]
+            );
+            assert_eq!(world.rows("agents.tsv").len(), 2);
             assert!(
                 world
                     .file("faults.tsv")
                     .contains("4 line(s) match no writer's grammar")
             );
             assert!(world.file("faults.tsv").contains("and 1 more"));
+        });
+    }
+
+    /// Without the role, a session agent's number would read as a step.
+    #[test]
+    fn a_bad_row_of_a_table_with_no_item_or_no_role_column_is_dropped() {
+        on_each_forge(&body(&state_text()), |world| {
+            for (header, bad) in [
+                ("key\titem\tcost", "1\t1.x"),
+                ("key\trole\tcost", "own\t1.x"),
+            ] {
+                world.fresh_run();
+                world.clear_comments();
+                let text = format!("table agents\n{header}\n{NEW}.1\t{bad}\n\nskill x\n");
+                world.post("1", &format!("costs:{NEW}"), &text);
+                world.read();
+                assert_eq!(world.rows("agents.tsv"), Vec::<String>::new(), "{header}");
+                let faults = world.file("faults.tsv");
+                let quoted = format!("`{NEW}.1 {}`", bad.replace('\t', " "));
+                assert!(faults.contains(&quoted), "{header}: {faults}");
+            }
         });
     }
 
@@ -1013,6 +1041,69 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
             assert_eq!(world.rows("agents.tsv").len(), 3);
             let faults = world.file("faults.tsv");
             assert!(faults.contains(&format!("`{OLD}.2 s1 own")), "{faults}");
+        });
+    }
+
+    #[test]
+    fn a_session_agents_bad_row_still_keeps_out_rows_of_another_number() {
+        let old_owner = |cost: &str| {
+            format!(
+                "{OLD}.2\ts1\town\t30\t0\t90000\t1\t2\t3\t4\t5\t0\t1\t0\t2026-01-01T08:02:00Z\t2026-01-01T09:10:00Z\t{cost}\ts1 own\n"
+            )
+        };
+        let new_owner = |cost: &str| {
+            let figures = LOOP_ROW.replace("0.1000", cost);
+            format!("{NEW}.2\tbbbb\ts1\town\t{figures}\ts1 own\t2\t0\t0\t0\t-\t-\treq_l1\treq_l2\n")
+        };
+        let old = old_costs(OLD).replace("\t3.10\t", "\t3.x\t");
+        let new =
+            costs(NEW, 1, LOOP_ROW).replacen("\t1.5000\tthe session", "\t1.x\tthe session", 1);
+        on_each_forge(&body(&state_text()), |world| {
+            for (old_cost, new_cost) in [("9.75", "9.7500"), ("9.x", "9.x")] {
+                for (key, mine, header, foreign) in [
+                    (OLD, &old, ROWS, old_owner(old_cost)),
+                    (NEW, &new, AGENTS, new_owner(new_cost)),
+                ] {
+                    let read = |text: &str| {
+                        world.fresh_run();
+                        world.clear_comments();
+                        world.post("1", &format!("costs:{key}"), text);
+                        world.read();
+                        (world.file("agents.tsv"), world.file("faults.tsv"))
+                    };
+                    let (alone, faults) = read(mine);
+                    assert!(alone.contains("\t1\tsession\t-\t"), "{alone}");
+                    assert!(!faults.contains(&format!("`{key}.2 ")), "{faults}");
+                    // Before the session agent's own row.
+                    let header = format!("{header}\n");
+                    let text = mine.replacen(&header, &format!("{header}{foreign}"), 1);
+                    let (agents, faults) = read(&text);
+                    assert_eq!(agents, alone, "{new_cost}");
+                    assert!(faults.contains(&format!("`{key}.2 ")), "{faults}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_version_58_session_whose_agents_costs_are_unread_has_no_figure_for_them() {
+        on_each_forge(&body(OLD_STATE), |world| {
+            for unread in ["-", "2.x"] {
+                world.fresh_run();
+                world.clear_comments();
+                let text = old_costs(OLD).replace("\t2.25\t", &format!("\t{unread}\t"));
+                world.post("1", &format!("costs:{OLD}"), &text);
+                let lines = world.read();
+                assert!(lines.contains(&"agents 3".to_owned()), "{lines:?}");
+                let session = world.recorded("sessions.tsv", 0);
+                assert!(session.contains(&"driver=3.50".to_owned()), "{session:?}");
+                assert!(
+                    !session.iter().any(|cell| cell.starts_with("agents=")),
+                    "{session:?}"
+                );
+                let faults = world.file("faults.tsv");
+                assert!(faults.contains(&format!("`{OLD}.1 s1 own")), "{faults}");
+            }
         });
     }
 

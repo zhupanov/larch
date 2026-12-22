@@ -135,6 +135,8 @@ A table that can't be read is a fault of its own, and the block's other tables a
 
 A costs row is read only under a key its writer gives it: the session key or `<session>.<n>` in the session table, `<session>.<n>` in the checkpoints and drains tables, and either of them or a whole `cli:` key in the agents table. When the agents table has the session agent's own row, `<n>` must be that row's number everywhere in the comment. Any other row is a bad line.
 
+An agents row under such a key, with an item and a role that can be read but another cell that can't, such as a cost of `-` outside the loop driver's row, is a bad line too. `agents.tsv` still has it, after the session's other rows, with its `agent`, `item` and `role` alone: its cost is unknown, not zero.
+
 A `state` block is read as the protocol it records: 2 with the line `Protocol: 2`, 1 with no such line. A block that declares any other protocol, anywhere outside its tables, is unreadable.
 
 An unreadable `state` block leaves `state.tsv`, `waiting.tsv`, `found.tsv` and `moved.tsv` out, since an empty table would say that the run had no steps. Every other table has its header even with no row.
@@ -368,7 +370,7 @@ Each table's last column, *Evidence*, holds the ids of `evidence.tsv` that the r
 | Column | What it holds |
 |---|---|
 | `table` | the heading the table stands under, without its `#` marks |
-| `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies). A row whose key an earlier row of its table has, as version-58 agents without an id or [a step's later owner in one session](#work-redone-after-a-drain-or-a-broken-session), has a space and `(2)`, `(3)` and so on after it |
+| `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies). A row whose key an earlier row of its table has, as version-58 agents without an id or [a step's later owner in one session](#work-redone-after-a-drain-or-a-broken-session) or two lines of one phase in one second, has a space and `(2)`, `(3)` and so on after it. [*Quality*](#quality) has one row, `-` |
 | `column` | the column's name |
 | `value` | the cell's text, without backticks around it or escapes in it |
 | `sessions` | the keys of the sessions the cell rests on, comma-separated, or `-` |
@@ -384,6 +386,8 @@ The tables are computed from a copy of the run directory's tables, cut to the na
 - the `state.tsv` rows of the steps their agents were charged to. A driver's row charges no step;
 - the timeline lines of those steps, whichever session wrote them, and the run's own lines. A step's rounds and phases are the step's, and cutting its lines at a session boundary would make up durations that never happened;
 - the issues found in or against those steps.
+
+[*Pipeline waits*](#pipeline-waits) reads every step's timeline lines instead and keeps those that fell in the named sessions, because a session can land a step none of its agents was charged to.
 
 `--session` always picks this epic's sessions, never those of `--beside`.
 
@@ -436,7 +440,7 @@ Each step with a line in at least 3 sessions' timelines, with its state in the e
 
 #### Cost by step kind
 
-The dollars of the cost rows, a column for each session and a *Total*. `run` is the loop driver, the session agents and any row with no item. Any other row has the kind that the final state table gives its step, or `unknown step`. A session with no readable cost row shows `-`. A row's evidence names the sessions that recorded dollars for its kind.
+The dollars of the cost rows, a column for each session and a *Total*. `run` is the loop driver, the session agents and any row with no item. Any other row has the kind that the final state table gives its step, or `unknown step`. For a kind it has no row of, a session shows `0.00`, or `-` when `agents.tsv` has no row of it that records more than its `agent`, `item` and `role`. A cell adds the rows that recorded their dollars, and is `-` when the kind has rows there and none did: their cost is unknown, by a [fault](#faults) or a table with no such column. A row's evidence names the sessions that recorded dollars for its kind.
 
 ### The cost tables
 
@@ -467,6 +471,85 @@ They stand under *Context* and read the same rows, and the timeline where a tabl
 **What waiting awake would have cost.** *Waits, priced* takes the time after the timeline's `wait` lines and assumes one request every 150 seconds, each reading the owners' mean peak from the cache. An owner waits in the foreground by a command that returns after about 150 seconds, before the harness moves it to the background, and each return is a request. The 150 seconds is the audit's model of that wait, not a recorded figure. Set beside *Their cost, estimated*, it tells whether waiting in the background, whose price is a lapsed cache, would cost more or less.
 
 Version 58 recorded no model, no bands, no tokens written again and no times for them. Its rows show `-` there and are in no row of the last two tables. Its peaks, requests, contexts written again, starts and notices count as recorded, and its loop driver is counted once, as in the cost tables.
+
+### *Steps*
+
+What the run's dollars got for them: the steps, their reviews, and the bugs filed against them. Every figure but the dollars, the agents and the risk is the `state` block's, the run's latest. With no `state` block, or with one that can't be read, *Steps* is one sentence that says so, and the tables below it are left out.
+
+One row for each step, in the state's order:
+
+- ***Dollars*** and ***Agents*** come from the cost rows whose item is the step. A driver's row is never one, since a session agent's item is its number, which a step may have as its name.
+- ***Risk*** is the level that the latest `risk` line of the step's timeline names. Version 58 logged none, so its steps show `-`.
+- ***Rounds*** to ***Red after agreed*** are the state's, and `-` for a step that was not reviewed. *Decided alone* is also `-` in a state from version 58, which had no such column.
+
+**A step counts as reviewed** when both hold:
+
+- its `review` in the state isn't `-`, its `rounds` are above 0, or its state is `review`;
+- some session of the epic, named by `--session` or not, charged a review to it: a review agent (`review`, or `review/sub` for one that it started) or a reviewer's CLI review call (`review-<reviewer>`).
+
+The second rule leaves out a step that a session moved through review with no reviewer: the state has review figures for it, and nobody reviewed it.
+
+#### *By kind*
+
+The dollars of each kind of step. Below the table, *Charged to no step* adds the drivers' rows and the rows with no item. This is narrower than the section [*Charged to no step*](#the-cost-tables), which lists the rows of an item the state has no step for too, and no driver's. Here those items stand in a sentence of their own.
+
+#### *Quality*
+
+One row: the sums of the reviewed steps' figures, then the issues of the `state` block's found list. A bug filed against a step is one of two kinds:
+
+| Kind | Found in | What it says of the step's review |
+|---|---|---|
+| left by its own review | the step it is against | the review saw it, and it was left for later |
+| found afterwards | another step, or none | the review missed it |
+
+*Against no step* counts the issues filed as no merged step's bug (`none`), and *Against unknown* those whose filing named nothing (`unknown` or `-`). A skill step files follow-ups of its own work, so its issues are counted in *A skill step's issues* and in neither of these. A state block with no found list leaves the six figures `-`.
+
+With `--session`, *Quality* counts the issues found in the steps covered, and of the two kinds of bug those against a step covered.
+
+#### *Bugs filed during the run*
+
+One row for each issue of the found list but a skill step's follow-ups. *Worked by* names the steps of the whole state, covered or not, whose issue it is. *Issue state* is what [the forge said](#what-the-forge-knows) when `read` asked: `open`, `closed`, or `unknown` where it couldn't answer. It is `-` in a run directory with neither `bugs.tsv` nor `followups.tsv`, which `read` filled before it asked the forge.
+
+#### *By risk*
+
+*Steps* and *Quality* again by the level of [*Risk*](#steps): `easy`, `moderate`, `hard`, `risky`, any other level, then `-` for the steps with no risk line. A level with no step has no row.
+
+### *Timelines*
+
+Three tables show where the steps' time went, from the step owners' logs. The run's own lines are left out. With no step's line in the epic, or with `--session` none of the selected steps', one sentence stands instead. Times are `H:MM:SS`, and a row's evidence is the `timeline:<key>` of each session whose lines it read.
+
+**The time after a line** runs to the step's next line, whatever that is. So the time after `start` is an agent at work, and the time after `handback` is the owner deciding what comes next.
+
+- A `wait` line is timed past the context readings logged as the wait begins (notes `context <verdict> <context> <requests>: ...`). They carry the wait's time and get none of their own. A wait with only readings after it has no time.
+- A step's last line has no time.
+- A gap between two sessions counts in the time.
+
+#### By step
+
+A row for each step: the state table's steps in its order, then any other by name.
+
+- ***After*** and a phase: `<lines>, <the time after them>`, `<lines>, -` when none of them has a time, and `-` with no line of the phase. Version 58's `own <n>` line counts as `start`. A phase that isn't one of protocol 2's 17 is in *Each line* alone.
+- ***Agreed to merged***: from the step's last agreement to its last `merged` line after it. An agreement is an `agreed` line, a note that starts with `agreed` and a space, or an `end` that starts `agreed`.
+- ***all***, with more than one step: the sums over the steps, and in *Agreed to merged* `<steps with one>, <sum>`. The steps overlap, so the sums can exceed *Elapsed*.
+
+#### Pipeline waits
+
+A row for each project and session, with the median and the longest of the run's own waits (*Pipelines*, the `wait` lines) beside those of the CI's duration as the forge reported it (*Timed by the forge*, the `pipeline` lines). A long wait beside a short pipeline can be a slow reaction, but also the queue, which GitLab's duration leaves out, or a gap between two sessions.
+
+A wait's project is that of the PR reference at the start of its text or right after `CI on` and a space, and `-` with neither. So a wait on the landing lock, whose text names the epic of the lock's holder, counts for no project. A `pipeline` line counts when a CI URL stands in it with whole seconds right after, and its project is read from the URL:
+
+| Forge | URL | Duration |
+|---|---|---|
+| GitLab | `<scheme>://<host>/<project path>/-/pipelines/<n>` | the pipeline's own, without the queue |
+| GitHub | `<scheme>://<host>/<owner>/<repo>/actions/runs/<n>`, a job's path after it allowed, or `.../<owner>/<repo>/pull/<n>`, which `ci-wait` prints there because a head's checks can come from several runs | from the first check's start to the last one's end |
+
+The two durations measure differently, so compare them within one forge only.
+
+A line falls in the session that started last at or before it, by the time in each session's key, and in `-` before any. `--session` places every step's lines first, those of steps its sessions' agents were not charged to included, and only then leaves out the lines that fell elsewhere. So a session's row is the same in the full figures and in its own. The median of an even count is the whole part of the mean of the two middle values.
+
+#### Each line
+
+Every step line in order, with the time until the next, so that a proposal can cite the line behind a figure.
 
 ## `decisions`
 

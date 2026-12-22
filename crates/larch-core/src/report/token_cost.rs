@@ -44,7 +44,8 @@ use crate::text::unsigned_integer;
 use crate::vendor_model::{
     CLAUDE_FABLE_5_MODEL, CLAUDE_GLM_5_2_MODEL, CLAUDE_HAIKU_4_5_MODEL, CLAUDE_OPUS_4_8_MODEL,
     CLAUDE_OPUS_5_5_MODEL, CLAUDE_OPUS_5_6_MODEL, CLAUDE_OPUS_MODEL, CLAUDE_SONNET_4_6_MODEL,
-    CODEX_DEFAULT_MODEL, CODEX_LEGACY_SOL_MODEL, CODEX_REVIEW_MODEL_DEFAULT, CURSOR_DEFAULT_MODEL,
+    CODEX_DEFAULT_MODEL, CODEX_LEGACY_GPT_5_5_MODEL, CODEX_LEGACY_SOL_MODEL,
+    CODEX_REVIEW_MODEL_DEFAULT, CODEX_VOTE_MODEL_DEFAULT, CURSOR_DEFAULT_MODEL,
     CURSOR_GROK_4_6_HIGH_MODEL, canonicalize_glm_main_model, is_opus_before_5_5,
 };
 use serde_json::{Map, Value};
@@ -69,12 +70,15 @@ pub const CURSOR_TEAMS_TOKEN_RATE_SURCHARGE_PER_M: f64 = 0.25;
 /// environment has to add its own surcharge to these published numbers.
 pub static CURSOR_COMPOSER_BASE_RATES: RateRow = RateRow::external(0.50, 0.20, 2.50);
 
-/// Codex model ids that price at the Codex-mini display rate.
+/// Historical Codex-mini model recorded in past usage.
+const CODEX_LEGACY_MINI_MODEL: &str = "gpt-5.4-mini";
+
+/// Codex model ids whose cost shows in the Codex-mini display bucket.
 ///
 /// `gpt-5.4-mini` is the historical id and `gpt-5.6-luna` is the live pin.
-/// Every other Codex model, including a model-less legacy row, prices at the
-/// default bucket.
-pub const CODEX_MINI_MODELS: [&str; 2] = ["gpt-5.4-mini", CODEX_REVIEW_MODEL_DEFAULT];
+/// Every other Codex model, including a model-less legacy row, shows in the
+/// default bucket. Each model prices at its own [`RATE_TABLE`] row.
+const CODEX_MINI_MODELS: [&str; 2] = [CODEX_LEGACY_MINI_MODEL, CODEX_REVIEW_MODEL_DEFAULT];
 
 /// Cursor model ids that price at the grok rate.
 ///
@@ -91,15 +95,16 @@ pub const CURSOR_GROK_MODELS: [&str; 3] = [
 
 /// One per-1M-token rate row.
 ///
-/// A lane with no cache-creation tiers leaves both at zero; only a
-/// Claude-shaped lane reads them.
+/// A lane with no cache-creation tiers leaves both at zero; only a Claude or
+/// Codex lane reads them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RateRow {
     /// Uncached input rate per 1M tokens.
     pub input: f64,
     /// Cache-read rate per 1M tokens, spelled cached input for Codex.
     pub cache_read: f64,
-    /// Five-minute cache-creation rate per 1M tokens.
+    /// Five-minute cache-creation rate per 1M tokens; for Codex, the rate of a
+    /// 30-minute cache write.
     pub cache_create_5m: f64,
     /// One-hour cache-creation rate per 1M tokens.
     pub cache_create_1h: f64,
@@ -114,6 +119,18 @@ impl RateRow {
             input,
             cache_read,
             cache_create_5m: 0.0,
+            cache_create_1h: 0.0,
+            output,
+        }
+    }
+
+    /// Build a Codex row. A model with no cache-write fee takes its input rate
+    /// as `cache_write`.
+    const fn codex(input: f64, cached_input: f64, cache_write: f64, output: f64) -> Self {
+        Self {
+            input,
+            cache_read: cached_input,
+            cache_create_5m: cache_write,
             cache_create_1h: 0.0,
             output,
         }
@@ -137,11 +154,14 @@ impl RateRow {
     }
 }
 
-/// The single pricing source. GPT-6 Astra retains the prior default estimates;
-/// the Opus 5.5 and 5.6 rates were read on 2026-12-21, and the remaining rates
-/// were verified as of 2026-08-13.
+/// The single source of current prices.
 ///
-/// Sources: `OpenAI` GPT-5.6 family and historical Codex model pricing; the
+/// The Codex rates were read on 2026-12-22, the Opus 5.5 and 5.6 rates on
+/// 2026-12-21, and the remaining rates were verified as of 2026-08-13. A Codex
+/// price that a past run paid and that has since changed is in `CODEX_LANES`.
+///
+/// Sources: `OpenAI` [Pricing](https://developers.openai.com/api/docs/pricing),
+/// standard tier, short context; the
 /// Cursor [Models & Pricing](https://cursor.com/docs/models-and-pricing)
 /// `composer-2.5` and Grok 4.6 rows plus the
 /// Teams surcharge; Anthropic Claude Opus, Sonnet, Haiku, and Fable list-price buckets; and the
@@ -150,32 +170,32 @@ pub static RATE_TABLE: [(TokenVendor, &str, RateRow); 15] = [
     (
         TokenVendor::Codex,
         CODEX_DEFAULT_MODEL,
-        RateRow::external(5.00, 0.50, 30.00),
+        RateRow::codex(10.00, 1.00, 12.50, 50.00),
     ),
     (
         TokenVendor::Codex,
-        "gpt-5.6-terra",
-        RateRow::external(2.50, 0.25, 15.00),
+        CODEX_VOTE_MODEL_DEFAULT,
+        RateRow::codex(2.00, 0.20, 2.50, 12.00),
     ),
     (
         TokenVendor::Codex,
         CODEX_REVIEW_MODEL_DEFAULT,
-        RateRow::external(1.00, 0.10, 6.00),
+        RateRow::codex(0.20, 0.02, 0.25, 1.20),
     ),
     (
         TokenVendor::Codex,
         CODEX_LEGACY_SOL_MODEL,
-        RateRow::external(5.00, 0.50, 30.00),
+        RateRow::codex(5.00, 0.50, 6.25, 30.00),
     ),
     (
         TokenVendor::Codex,
-        "gpt-5.5",
-        RateRow::external(5.00, 0.50, 30.00),
+        CODEX_LEGACY_GPT_5_5_MODEL,
+        RateRow::codex(5.00, 0.50, 5.00, 30.00),
     ),
     (
         TokenVendor::Codex,
-        "gpt-5.4-mini",
-        RateRow::external(0.75, 0.075, 4.50),
+        CODEX_LEGACY_MINI_MODEL,
+        RateRow::codex(0.75, 0.075, 0.75, 4.50),
     ),
     (
         TokenVendor::Cursor,
@@ -228,6 +248,95 @@ pub static RATE_TABLE: [(TokenVendor, &str, RateRow); 15] = [
     ),
 ];
 
+/// One separately priced group of Codex tokens.
+#[derive(Clone, Copy, Debug)]
+struct CodexLane {
+    /// The model that used the tokens.
+    model: &'static str,
+    /// The `token cost` flag prefix, as in `--<prefix>-input-tokens`.
+    flag_prefix: &'static str,
+    /// A price that has since changed: the day `YYYY-MM-DD` it ended, and the
+    /// rates that a run started before that day paid. With none, the lane is
+    /// priced by the model's [`RATE_TABLE`] row.
+    past: Option<(&'static str, RateRow)>,
+}
+
+impl CodexLane {
+    const fn current(model: &'static str, flag_prefix: &'static str) -> Self {
+        Self {
+            model,
+            flag_prefix,
+            past: None,
+        }
+    }
+
+    /// Return the lane's list rates.
+    fn row(self) -> RateRow {
+        self.past.map_or_else(
+            || {
+                exact_rate_row(TokenVendor::Codex, self.model)
+                    .expect("every Codex lane model has a rate row")
+            },
+            |(_day, row)| row,
+        )
+    }
+}
+
+/// Every separately priced group of Codex tokens.
+///
+/// A past price comes before its model's current one, so the first lane that
+/// fits a run is the one it paid. `OpenAI` cut the price of GPT-5.6 Luna by 80%
+/// and of GPT-5.6 Terra by 20% on 2026-07-30
+/// ([changelog](https://developers.openai.com/api/docs/changelog)).
+static CODEX_LANES: [CodexLane; CODEX_LANE_COUNT] = [
+    CodexLane::current(CODEX_DEFAULT_MODEL, "codex"),
+    CodexLane {
+        model: CODEX_VOTE_MODEL_DEFAULT,
+        flag_prefix: "codex-terra-before-2026-07-30",
+        past: Some(("2026-07-30", RateRow::codex(2.50, 0.25, 3.125, 15.00))),
+    },
+    CodexLane::current(CODEX_VOTE_MODEL_DEFAULT, "codex-terra"),
+    CodexLane {
+        model: CODEX_REVIEW_MODEL_DEFAULT,
+        flag_prefix: "codex-mini-before-2026-07-30",
+        past: Some(("2026-07-30", RateRow::codex(1.00, 0.10, 1.25, 6.00))),
+    },
+    CodexLane::current(CODEX_REVIEW_MODEL_DEFAULT, "codex-mini"),
+    CodexLane::current(CODEX_LEGACY_SOL_MODEL, "codex-sol"),
+    CodexLane::current(CODEX_LEGACY_GPT_5_5_MODEL, "codex-gpt-5-5"),
+    CodexLane::current(CODEX_LEGACY_MINI_MODEL, "codex-gpt-5-4-mini"),
+];
+const CODEX_LANE_COUNT: usize = 8;
+
+/// One rate row per separately priced group of Codex tokens.
+pub type CodexLaneRates = [RateRow; CODEX_LANE_COUNT];
+
+/// Return the lane that prices `model` in a run started at `started_at`, an ISO
+/// timestamp. An empty `started_at` is a run of now.
+fn codex_lane(model: &str, started_at: &str) -> usize {
+    let priced = if exact_rate_row(TokenVendor::Codex, model).is_some() {
+        model
+    } else {
+        substitute_model(TokenVendor::Codex, model)
+    };
+    CODEX_LANES
+        .iter()
+        .position(|lane| {
+            lane.model == priced
+                && lane
+                    .past
+                    .is_none_or(|(day, _row)| !started_at.is_empty() && started_at < day)
+        })
+        .expect("every Codex rate row has a current lane")
+}
+
+/// Return every Codex lane's rates, after the environment overrides of its
+/// display bucket.
+#[must_use]
+pub fn codex_lane_rates(env: &BTreeMap<String, String>) -> CodexLaneRates {
+    CODEX_LANES.map(|lane| codex_env_row(env, lane.row(), CODEX_MINI_MODELS.contains(&lane.model)))
+}
+
 /// Input, cache-read, and output weights that blend a row into one rate.
 const BLENDED_FLEET_MIX: (f64, f64, f64) = (0.07, 0.92, 0.01);
 /// Blended Claude rate used when only an aggregate token count is known.
@@ -245,11 +354,16 @@ const fn default_vendor_model(vendor: TokenVendor) -> &'static str {
 /// Return the model whose row prices `model` when it has no row of its own.
 ///
 /// An Opus older than 5.5 keeps the Opus 4.8 row, so a change of the default
-/// Claude basis never reprices past Opus usage; every other id takes the default.
+/// Claude basis never reprices past Opus usage. In the same way a GPT-5 model,
+/// or Codex usage that names no model, keeps the GPT-5.5 row. Every other id
+/// takes the default.
 fn substitute_model(vendor: TokenVendor, model: &str) -> &'static str {
     match vendor {
         TokenVendor::Claude | TokenVendor::ClaudeSub if is_opus_before_5_5(model) => {
             CLAUDE_OPUS_4_8_MODEL
+        }
+        TokenVendor::Codex if model.is_empty() || model.starts_with("gpt-5") => {
+            CODEX_LEGACY_GPT_5_5_MODEL
         }
         _other => default_vendor_model(vendor),
     }
@@ -298,7 +412,8 @@ fn note_priced_as(
 ///
 /// An empty or unknown model falls back to the lane's default row, so a
 /// model-less legacy ledger row prices at the vendor default instead of zero.
-/// An older Opus with no row of its own falls back to the Opus 4.8 row.
+/// An older Opus with no row of its own falls back to the Opus 4.8 row, and an
+/// older or unnamed Codex model to the GPT-5.5 row.
 /// An unknown non-empty model is recorded through `observations`.
 #[must_use]
 pub fn rate_row(vendor: TokenVendor, model: &str, observations: &mut TokenObservations) -> RateRow {
@@ -309,13 +424,14 @@ pub fn rate_row(vendor: TokenVendor, model: &str, observations: &mut TokenObserv
     })
 }
 
-/// Blend a lane's default row into one aggregate rate.
+/// Blend a lane's row for usage that names no model into one aggregate rate.
 #[expect(
     clippy::suboptimal_flops,
     reason = "a fused multiply-add would drop the intermediate rounding Python performed"
 )]
 fn blended_default(vendor: TokenVendor) -> f64 {
-    let row = default_rate_row(vendor);
+    let row = exact_rate_row(vendor, substitute_model(vendor, ""))
+        .expect("every substitute model has a rate row");
     row.input * BLENDED_FLEET_MIX.0
         + row.cache_read * BLENDED_FLEET_MIX.1
         + row.output * BLENDED_FLEET_MIX.2
@@ -336,18 +452,8 @@ pub struct TokenRates {
     pub claude_cache_create_1h: f64,
     /// Main-agent Claude output.
     pub claude_output: f64,
-    /// Codex default-bucket uncached input.
-    pub codex_input: f64,
-    /// Codex default-bucket cached input.
-    pub codex_cached_input: f64,
-    /// Codex default-bucket output.
-    pub codex_output: f64,
-    /// Codex mini-bucket uncached input.
-    pub codex_mini_input: f64,
-    /// Codex mini-bucket cached input.
-    pub codex_mini_cached_input: f64,
-    /// Codex mini-bucket output.
-    pub codex_mini_output: f64,
+    /// Codex rates, one row per separately priced group of tokens.
+    pub codex: CodexLaneRates,
     /// Cursor composer uncached input.
     pub cursor_input: f64,
     /// Cursor composer cache read.
@@ -366,6 +472,14 @@ pub struct TokenRates {
     pub cursor_grok_cache_read: f64,
     /// Cursor grok output.
     pub cursor_grok_output: f64,
+}
+
+impl TokenRates {
+    /// Return the rates of the default Codex model.
+    #[must_use]
+    pub fn codex_default(&self) -> RateRow {
+        self.codex[codex_lane(CODEX_DEFAULT_MODEL, "")]
+    }
 }
 
 /// Read the first positive float among `names`, or `default`.
@@ -431,6 +545,9 @@ fn claude_env_row(env: &BTreeMap<String, String>, row: RateRow) -> RateRow {
 }
 
 /// Apply the Codex default or mini bucket overrides to one table row.
+///
+/// The cache-write rate has no override of its own: it keeps its ratio to the
+/// input rate.
 fn codex_env_row(env: &BTreeMap<String, String>, row: RateRow, mini: bool) -> RateRow {
     let (input, cached_input, output): (&[&str], &[&str], &[&str]) = if mini {
         (
@@ -459,9 +576,11 @@ fn codex_env_row(env: &BTreeMap<String, String>, row: RateRow, mini: bool) -> Ra
             &["LARCH_CODEX_OUTPUT_RATE_PER_M", "LARCH_RATE_CODEX_OUTPUT"],
         )
     };
-    RateRow::external(
-        env_rate(env, input, row.input),
+    let input = env_rate(env, input, row.input);
+    RateRow::codex(
+        input,
         env_rate(env, cached_input, row.cache_read),
+        row.cache_create_5m * (input / row.input),
         env_rate(env, output, row.output),
     )
 }
@@ -528,12 +647,6 @@ pub fn display_rates(
             observations,
         ),
     );
-    let codex = codex_env_row(env, default_rate_row(TokenVendor::Codex), false);
-    let codex_mini = codex_env_row(
-        env,
-        rate_row(TokenVendor::Codex, CODEX_REVIEW_MODEL_DEFAULT, observations),
-        true,
-    );
     let cursor = cursor_env_row(env);
     let cursor_grok = cursor_grok_env_row(
         env,
@@ -549,12 +662,7 @@ pub fn display_rates(
         claude_cache_create_5m: claude.cache_create_5m,
         claude_cache_create_1h: claude.cache_create_1h,
         claude_output: claude.output,
-        codex_input: codex.input,
-        codex_cached_input: codex.cache_read,
-        codex_output: codex.output,
-        codex_mini_input: codex_mini.input,
-        codex_mini_cached_input: codex_mini.cache_read,
-        codex_mini_output: codex_mini.output,
+        codex: codex_lane_rates(env),
         cursor_input: cursor.input,
         cursor_cache_read: cursor.cache_read,
         cursor_output: cursor.output,
@@ -717,68 +825,164 @@ impl ClaudeCounts {
     }
 }
 
-/// Codex-shaped per-bucket counts for one display bucket.
+/// Codex-shaped per-bucket counts for one model.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct CodexCounts {
-    /// Uncached input tokens.
+    /// Input tokens neither read from nor written to the cache.
     pub input: i64,
     /// Cached input tokens.
     pub cached_input: i64,
+    /// Input tokens written to the cache.
+    pub cache_write: i64,
     /// Output tokens.
     pub output: i64,
 }
 
 impl CodexCounts {
     /// Read one Codex-shaped report bucket.
-    pub(super) fn from_bucket(bucket: &Map<String, Value>) -> Self {
+    fn from_bucket(bucket: &Map<String, Value>) -> Self {
         Self {
             input: safe_int(bucket.get("input"), 0),
             cached_input: safe_int(bucket.get("cached_input"), 0),
+            cache_write: safe_int(bucket.get("cache_create"), 0),
             output: safe_int(bucket.get("output"), 0),
         }
     }
 
-    /// Accumulate one per-model bucket into this display bucket.
-    pub(super) const fn add(&mut self, other: Self) {
+    const fn add(&mut self, other: Self) {
         self.input += other.input;
         self.cached_input += other.cached_input;
+        self.cache_write += other.cache_write;
         self.output += other.output;
     }
 
     /// Sum every component.
     #[must_use]
     pub const fn total(&self) -> i64 {
-        self.input + self.cached_input + self.output
-    }
-
-    const fn is_present(&self) -> bool {
-        self.input > 0 || self.cached_input > 0 || self.output > 0
+        self.input + self.cached_input + self.cache_write + self.output
     }
 
     const fn is_zero(&self) -> bool {
-        self.input == 0 && self.cached_input == 0 && self.output == 0
+        self.input == 0 && self.cached_input == 0 && self.cache_write == 0 && self.output == 0
     }
 
     const fn has_negative(&self) -> bool {
-        self.input < 0 || self.cached_input < 0 || self.output < 0
+        self.input < 0 || self.cached_input < 0 || self.cache_write < 0 || self.output < 0
     }
 
-    fn cost(&self, input: f64, cached_input: f64, output: f64) -> f64 {
-        python_round(
-            cost_bucket(self.input, input)
-                + cost_bucket(self.cached_input, cached_input)
-                + cost_bucket(self.output, output),
-            2,
-        )
+    fn cost(&self, row: RateRow) -> f64 {
+        cost_bucket(self.input, row.input)
+            + cost_bucket(self.cached_input, row.cache_read)
+            + cost_bucket(self.cache_write, row.cache_create_5m)
+            + cost_bucket(self.output, row.output)
     }
 
     const fn slot(&mut self, field: &str) -> Option<&mut i64> {
         match field.as_bytes() {
             b"input" => Some(&mut self.input),
             b"cached-input" => Some(&mut self.cached_input),
+            b"cache-write" => Some(&mut self.cache_write),
             b"output" => Some(&mut self.output),
             _unknown => None,
         }
+    }
+}
+
+/// Codex counts, one entry per separately priced group of tokens.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CodexLaneCounts([CodexCounts; CODEX_LANE_COUNT]);
+
+impl CodexLaneCounts {
+    /// Add the tokens `model` used in a run started at `started_at`, an ISO
+    /// timestamp; empty for a run of now.
+    pub fn add(&mut self, model: &str, started_at: &str, counts: CodexCounts) {
+        self.0[codex_lane(model, started_at)].add(counts);
+    }
+
+    /// Read a report's Codex counts: its per-model split, or with no split,
+    /// `bucket` as past usage that names no model.
+    ///
+    /// A model id with no rate row of its own is reported through
+    /// `observations`.
+    #[must_use]
+    pub fn from_report(
+        report: &Map<String, Value>,
+        bucket: &Map<String, Value>,
+        started_at: &str,
+        observations: &mut TokenObservations,
+    ) -> Self {
+        let mut lanes = Self::default();
+        let Some(by_model) = model_split(report, TokenVendor::Codex) else {
+            lanes.add("", started_at, CodexCounts::from_bucket(bucket));
+            return lanes;
+        };
+        for (model, raw) in by_model {
+            // An id with a rate row of its own reports nothing.
+            let _row = rate_row(TokenVendor::Codex, model, observations);
+            if let Some(counts) = raw.as_object().map(CodexCounts::from_bucket) {
+                lanes.add(model, started_at, counts);
+            }
+        }
+        lanes
+    }
+
+    /// Sum every component of every group.
+    #[must_use]
+    pub fn total(&self) -> i64 {
+        self.0.iter().map(CodexCounts::total).sum()
+    }
+
+    /// Render the `token cost` flags of the default model and of every other
+    /// group that holds tokens.
+    #[must_use]
+    pub fn flag_argv(&self) -> Vec<String> {
+        let mut argv = Vec::new();
+        for (lane, counts) in CODEX_LANES.iter().zip(&self.0) {
+            if counts.is_zero() && lane.model != CODEX_DEFAULT_MODEL {
+                continue;
+            }
+            let prefix = lane.flag_prefix;
+            for (field, count) in [
+                ("input", counts.input),
+                ("cached-input", counts.cached_input),
+                ("cache-write", counts.cache_write),
+                ("output", counts.output),
+            ] {
+                argv.extend([format!("--{prefix}-{field}-tokens"), count.to_string()]);
+            }
+        }
+        argv
+    }
+
+    /// Return the cost of the default and of the mini display bucket.
+    #[must_use]
+    pub fn costs(&self, rates: &CodexLaneRates) -> (f64, f64) {
+        let mut default_cost = 0.0;
+        let mut mini_cost = 0.0;
+        for ((lane, counts), row) in CODEX_LANES.iter().zip(&self.0).zip(rates) {
+            if CODEX_MINI_MODELS.contains(&lane.model) {
+                mini_cost += counts.cost(*row);
+            } else {
+                default_cost += counts.cost(*row);
+            }
+        }
+        (python_round(default_cost, 2), python_round(mini_cost, 2))
+    }
+
+    fn is_zero(&self) -> bool {
+        self.0.iter().all(CodexCounts::is_zero)
+    }
+
+    fn has_negative(&self) -> bool {
+        self.0.iter().any(CodexCounts::has_negative)
+    }
+
+    /// Resolve `<prefix>-<field>` to the count it sets.
+    fn slot(&mut self, body: &str) -> Option<&mut i64> {
+        CODEX_LANES
+            .iter()
+            .zip(&mut self.0)
+            .find_map(|(lane, counts)| counts.slot(lane_field(body, lane.flag_prefix)?))
     }
 }
 
@@ -835,10 +1039,8 @@ impl CursorCounts {
 pub struct TokenCounts {
     /// Main-agent Claude per-bucket counts.
     pub claude: ClaudeCounts,
-    /// Codex default-bucket counts.
-    pub codex: CodexCounts,
-    /// Codex mini-bucket counts.
-    pub codex_mini: CodexCounts,
+    /// Codex counts per separately priced group of tokens.
+    pub codex: CodexLaneCounts,
     /// Cursor composer-bucket counts.
     pub cursor: CursorCounts,
     /// Cursor grok-bucket counts.
@@ -940,16 +1142,8 @@ impl TokenCounts {
             };
             return lane.slot(field).map(|slot| (slot, false));
         }
-        for prefix in ["codex-mini", "codex"] {
-            let Some(field) = lane_field(body, prefix) else {
-                continue;
-            };
-            let lane = if prefix == "codex-mini" {
-                &mut self.codex_mini
-            } else {
-                &mut self.codex
-            };
-            return lane.slot(field).map(|slot| (slot, false));
+        if let Some(slot) = self.codex.slot(body) {
+            return Some((slot, false));
         }
         for prefix in ["cursor-grok", "cursor"] {
             let Some(field) = lane_field(body, prefix) else {
@@ -1019,7 +1213,14 @@ impl TokenCounts {
             if let Some(bucket) = bucket_for(record, vendor) {
                 match vendor {
                     TokenVendor::Claude => counts.claude = ClaudeCounts::from_bucket(bucket),
-                    TokenVendor::Codex => counts.read_codex(record, bucket, observations),
+                    TokenVendor::Codex => {
+                        counts.codex = CodexLaneCounts::from_report(
+                            &record.raw_report,
+                            bucket,
+                            &record.started_at,
+                            observations,
+                        );
+                    }
                     TokenVendor::Cursor => counts.read_cursor(record, bucket, observations),
                     TokenVendor::ClaudeSub => counts.read_claude_sub(record, bucket, observations),
                 }
@@ -1035,44 +1236,6 @@ impl TokenCounts {
         }
         counts.reject_negative()?;
         Ok(counts)
-    }
-
-    /// Split the Codex bucket by model, routing mini-class rows to their bucket.
-    fn read_codex(
-        &mut self,
-        record: &TokenRunRecord,
-        bucket: &Map<String, Value>,
-        observations: &mut TokenObservations,
-    ) {
-        let Some(by_model) = model_split(record, TokenVendor::Codex) else {
-            self.codex = CodexCounts {
-                input: safe_int(bucket.get("input"), 0),
-                cached_input: safe_int(bucket.get("cached_input"), 0),
-                output: safe_int(bucket.get("output"), 0),
-            };
-            return;
-        };
-        for (model, raw) in by_model {
-            let fields = raw.as_object();
-            let read = |key: &str| fields.map_or(0, |fields| safe_int(fields.get(key), 0));
-            let mini = CODEX_MINI_MODELS.contains(&model.as_str());
-            let applied = if mini {
-                CODEX_REVIEW_MODEL_DEFAULT
-            } else {
-                CODEX_DEFAULT_MODEL
-            };
-            if model != CODEX_LEGACY_SOL_MODEL {
-                note_priced_as(TokenVendor::Codex, model, applied, observations);
-            }
-            let target = if mini {
-                &mut self.codex_mini
-            } else {
-                &mut self.codex
-            };
-            target.input += read("input");
-            target.cached_input += read("cached_input");
-            target.output += read("output");
-        }
     }
 
     /// Split the Cursor bucket by model when every per-model bucket is exact.
@@ -1127,7 +1290,7 @@ impl TokenCounts {
         bucket: &Map<String, Value>,
         observations: &mut TokenObservations,
     ) {
-        let Some(by_model) = model_split(record, TokenVendor::ClaudeSub) else {
+        let Some(by_model) = model_split(&record.raw_report, TokenVendor::ClaudeSub) else {
             self.claude_sub_opus_4_8 = ClaudeCounts::from_bucket(bucket);
             return;
         };
@@ -1149,10 +1312,9 @@ impl TokenCounts {
     }
 
     fn reject_negative(&self) -> Result<(), TokenCostError> {
-        let lanes: [(&'static str, bool); 14] = [
+        let lanes: [(&'static str, bool); 13] = [
             ("claude", self.claude.has_negative()),
             ("codex", self.codex.has_negative()),
-            ("codex_mini", self.codex_mini.has_negative()),
             ("cursor", self.cursor.has_negative()),
             ("cursor_grok", self.cursor_grok.has_negative()),
             ("claude_sub", self.claude_sub.has_negative()),
@@ -1178,10 +1340,9 @@ impl TokenCounts {
     ///
     /// The Cursor detail marker is not a count and does not affect this.
     #[must_use]
-    pub const fn is_zero(&self) -> bool {
+    pub fn is_zero(&self) -> bool {
         self.claude.is_zero()
             && self.codex.is_zero()
-            && self.codex_mini.is_zero()
             && self.cursor.is_zero()
             && self.cursor_grok.is_zero()
             && self.claude_sub.is_zero()
@@ -1220,9 +1381,8 @@ fn bucket_for(record: &TokenRunRecord, vendor: TokenVendor) -> Option<&Map<Strin
 }
 
 /// Return the per-model split for one lane, or `None` when absent or empty.
-fn model_split(record: &TokenRunRecord, vendor: TokenVendor) -> Option<&Map<String, Value>> {
-    record
-        .raw_report
+fn model_split(report: &Map<String, Value>, vendor: TokenVendor) -> Option<&Map<String, Value>> {
+    report
         .get(&format!("BUCKETS_{}_by_model", vendor.as_str()))
         .and_then(Value::as_object)
         .filter(|split| !split.is_empty())
@@ -1341,24 +1501,15 @@ fn price_claude(counts: &TokenCounts, rates: &TokenRates) -> LaneCost {
 
 /// Codex default-bucket cost, mini-bucket cost, and the lane total.
 fn price_codex(counts: &TokenCounts, rates: &TokenRates) -> (f64, f64, LaneCost) {
-    if counts.codex.is_present() || counts.codex_mini.is_present() {
-        // Both display buckets price at their own model rates and sum, because
-        // one round can mix a default-class and a mini-class Codex model.
-        let default_cost = counts.codex.cost(
-            rates.codex_input,
-            rates.codex_cached_input,
-            rates.codex_output,
-        );
-        let mini_cost = counts.codex_mini.cost(
-            rates.codex_mini_input,
-            rates.codex_mini_cached_input,
-            rates.codex_mini_output,
-        );
+    if counts.codex.total() > 0 {
+        // Both display buckets price every model at its own rates and sum,
+        // because one round can mix default-class and mini-class Codex models.
+        let (default_cost, mini_cost) = counts.codex.costs(&rates.codex);
         return (
             default_cost,
             mini_cost,
             LaneCost {
-                tokens: counts.codex.total() + counts.codex_mini.total(),
+                tokens: counts.codex.total(),
                 cost: python_round(default_cost + mini_cost, 2),
                 blended: false,
             },

@@ -1198,7 +1198,12 @@ fn an_unacknowledged_start_is_bounded_and_recovers_its_durable_worker() {
     let tmpdir = sandbox.session("ack-timeout");
     let phases = sandbox.root.path().join("ack-timeout-phases");
     fs::create_dir_all(&phases).expect("phase directory");
-    fs::write(phases.join("before-acknowledgement.armed"), "").expect("arm barrier");
+    // Hold the launcher's timeout until the daemon is registered and blocked.
+    // Otherwise a slow daemon start loses to the timeout, and the launcher
+    // kills it before the barrier. The timeout is short to keep that visible.
+    for phase in ["before-acknowledgement", "before-acknowledgement-wait"] {
+        fs::write(phases.join(format!("{phase}.armed")), "").expect("arm barrier");
+    }
     let mut launcher = raw_larch(&sandbox);
     launcher
         .args(["bgjob", "start", "--step", "ack-timeout"])
@@ -1215,7 +1220,7 @@ fn an_unacknowledged_start_is_bounded_and_recovers_its_durable_worker() {
             "exec sleep 60",
         ])
         .env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &phases)
-        .env(ENV_TEST_BGJOB_STARTUP_ACK_TIMEOUT_S, "2");
+        .env(ENV_TEST_BGJOB_STARTUP_ACK_TIMEOUT_S, "0.01");
     let launcher = launcher.spawn().expect("start launcher");
     wait_for_file(
         &phases.join("before-acknowledgement.reached"),
@@ -1231,6 +1236,7 @@ fn an_unacknowledged_start_is_bounded_and_recovers_its_durable_worker() {
     );
     assert!(marker.contains("CHILD_BIRTH_IDENTITY="), "{marker:?}");
 
+    fs::write(phases.join("before-acknowledgement-wait.release"), "").expect("release launcher");
     let output = launcher.wait_with_output().expect("bounded launcher exit");
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert_eq!(output.stdout, b"BGJOB_ERROR=daemon-start-failed\n");
@@ -2225,6 +2231,27 @@ fn the_registry_row_records_the_named_clone_path_or_the_launch_directory() {
     }
 }
 
+/// The identity a PID's earlier process would have left behind.
+fn with_another_birth(mut identity: RecordedProcessIdentity) -> RecordedProcessIdentity {
+    identity.birth_identity = Some(match identity.birth_identity.expect("birth identity") {
+        ProcessBirthIdentity::Darwin {
+            seconds,
+            microseconds,
+        } => ProcessBirthIdentity::Darwin {
+            seconds,
+            microseconds: (microseconds + 1) % 1_000_000,
+        },
+        ProcessBirthIdentity::Linux {
+            boot_id,
+            start_ticks,
+        } => ProcessBirthIdentity::Linux {
+            boot_id,
+            start_ticks: start_ticks.saturating_add(1),
+        },
+    });
+    identity
+}
+
 #[test]
 fn reap_retains_an_expired_row_when_its_child_birth_identity_is_stale() {
     let mut sandbox = Sandbox::new();
@@ -2244,25 +2271,8 @@ fn reap_retains_an_expired_row_when_its_child_birth_identity_is_stale() {
             sleep(POLL);
         }
     };
-    let mut stale_child = capture(recycled_pid);
-    stale_child.birth_identity = Some(match stale_child.birth_identity.expect("birth identity") {
-        ProcessBirthIdentity::Darwin {
-            seconds,
-            microseconds,
-        } => ProcessBirthIdentity::Darwin {
-            seconds,
-            microseconds: (microseconds + 1) % 1_000_000,
-        },
-        ProcessBirthIdentity::Linux {
-            boot_id,
-            start_ticks,
-        } => ProcessBirthIdentity::Linux {
-            boot_id,
-            start_ticks: start_ticks.saturating_add(1),
-        },
-    });
-    let mut stale_daemon = capture(daemon_pid);
-    stale_daemon.start_time = format!("stale {}", stale_daemon.start_time);
+    let stale_child = with_another_birth(capture(recycled_pid));
+    let stale_daemon = with_another_birth(capture(daemon_pid));
 
     let entry = RegistryEntry {
         step: "reap-recycled".to_owned(),
