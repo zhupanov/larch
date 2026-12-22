@@ -12,7 +12,7 @@ mod audit_epic_run_figures_tests {
         FiguresArgs, figures_usage, read_tests::audit_epic_run_read_tests::World, write_figures,
     };
     use clap::{Parser, Subcommand};
-    use larch_core::implement_epic::forge::ForgeKind;
+    use larch_core::{audit_epic_run::figures::run::Run, implement_epic::forge::ForgeKind};
     use std::{collections::BTreeMap, ffi::OsString, fs};
 
     /// A fixture's input and expected files.
@@ -42,6 +42,7 @@ mod audit_epic_run_figures_tests {
     const SUBSCRIPTION_REVIEW: Fixture = fixture!("subscription-review");
     const PAID_CALLS: Fixture = fixture!("paid-calls");
     const PROTOCOL_1: Fixture = fixture!("protocol-1");
+    const MIGRATED: Fixture = fixture!("migrated");
 
     /// `TWO_SESSIONS`' keys.
     const FIRST: &str = "20260106T080000Z-00a1";
@@ -181,6 +182,11 @@ mod audit_epic_run_figures_tests {
     }
 
     #[test]
+    fn an_epic_migrated_from_protocol_one_matches_its_golden_files() {
+        matches_golden(MIGRATED);
+    }
+
+    #[test]
     fn a_late_session_shows_what_its_last_checkpoint_recorded() {
         let columns = [
             "Average finished",
@@ -260,6 +266,77 @@ mod audit_epic_run_figures_tests {
                 assert_eq!((row.as_str(), sessions.as_str()), (SECOND, SECOND));
             }
         });
+    }
+
+    #[test]
+    fn the_forges_answers_and_the_skills_history_survive_a_cut() {
+        let world = world(ForgeKind::GitHub, TWO_SESSIONS);
+        for (name, text) in [
+            ("bugs.tsv", "issue\tstep\nacme/app#7\ts1\nacme/app#8\ts2\n"),
+            ("merges.tsv", "project\tsince\nacme/app\t-\n"),
+            (
+                "skill-marks.tsv",
+                "commit\tsession\n1234567\t20260106T080000Z-00a1\n",
+            ),
+        ] {
+            fs::write(world.path().join(name), text).expect("a table");
+        }
+        let run = Run::load(&world.path()).expect("a run directory");
+        assert_eq!(run.rows("bugs.tsv").len(), 2);
+        assert_eq!(run.table("run.tsv"), None);
+        let cut = run.select(SECOND).expect("a session");
+        let kept = ["bugs.tsv", "merges.tsv", "skill-marks.tsv"].map(|name| cut.rows(name).len());
+        assert_eq!(kept, [1, 1, 1]);
+    }
+
+    #[test]
+    fn only_a_tagged_line_records_a_session_late() {
+        let world = world(ForgeKind::GitHub, SUBSCRIPTION_REVIEW);
+        let key = "20260112T080000Z-00d1";
+        let costs = world.path().join("sessions").join(key).join("costs.md");
+        let text = fs::read_to_string(&costs).expect("costs");
+        let table = "\ntable others\nnote\nrecorded-late 2026-01-12T12:00:00Z\n";
+        fs::write(&costs, format!("{text}{table}")).expect("costs");
+        printed(&args(&world));
+        assert_eq!(session_cell(&world, key, "Recorded")[0], "in a run");
+    }
+
+    #[test]
+    fn a_key_that_would_name_a_path_is_refused() {
+        let world = world(ForgeKind::GitHub, SUBSCRIPTION_REVIEW);
+        let table = world.path().join("sessions.tsv");
+        let text = world.file("sessions.tsv");
+        for key in ["../../outside", "/outside"] {
+            fs::write(&table, text.replace("20260112T080000Z-00d1", key)).expect("sessions");
+            assert_eq!(
+                refused(&args(&world)),
+                format!("{} names '{key}', which is no session key", table.display())
+            );
+        }
+        wrote_nothing(&world);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_leaves_the_earlier_pair() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let world = world(ForgeKind::GitHub, TWO_SESSIONS);
+        printed(&args(&world));
+        let pair = || ["figures.md", "figures.tsv"].map(|name| world.file(name));
+        let earlier = pair();
+        let mode = |mode| {
+            fs::set_permissions(world.path(), fs::Permissions::from_mode(mode)).expect("mode");
+        };
+        mode(0o500);
+        let why = refused(&of_sessions(&world, SECOND));
+        mode(0o700);
+        assert!(why.starts_with("cannot write in "), "{why}");
+        assert_eq!(pair(), earlier);
+        // Nothing in the place of a fixed temporary name stands in the way.
+        fs::create_dir(world.path().join("figures.tsv.tmp")).expect("directory");
+        printed(&of_sessions(&world, SECOND));
+        assert_ne!(pair(), earlier);
     }
 
     #[test]

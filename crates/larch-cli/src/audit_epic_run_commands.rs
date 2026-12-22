@@ -50,10 +50,12 @@ use std::{
     collections::BTreeMap,
     env,
     ffi::OsString,
-    fs, io,
+    fs,
+    io::{self, Write as _},
     path::{Path, PathBuf},
     process::ExitCode,
 };
+use tempfile::NamedTempFile;
 
 /// The `audit-epic-run` verbs.
 #[derive(Subcommand)]
@@ -487,13 +489,27 @@ pub fn write_figures(args: &FiguresArgs) -> Verb {
         return Err(format!("{} is a directory", file.display()));
     }
     let (text, cells) = figures::render(&run, beside.as_ref());
-    write_atomic(&files[0], &text)?;
-    write_atomic(&files[1], &cells)?;
+    // Both are staged before either is replaced, so that a failed write can't
+    // leave new figures beside old cells.
+    let staged = [stage(&dir, &text)?, stage(&dir, &cells)?];
+    for (temporary, file) in staged.into_iter().zip(&files) {
+        temporary
+            .persist(file)
+            .map_err(|error| format!("cannot publish {}: {error}", file.display()))?;
+    }
     Ok(Outcome::ok(vec![if args.path {
         files[0].display().to_string()
     } else {
         text.trim_end().to_owned()
     }]))
+}
+
+/// `text` in a new temporary file of `dir`, to be renamed into place.
+fn stage(dir: &Path, text: &str) -> Result<NamedTempFile, String> {
+    let failed = |error: io::Error| format!("cannot write in {}: {error}", dir.display());
+    let mut file = NamedTempFile::new_in(dir).map_err(failed)?;
+    file.write_all(text.as_bytes()).map_err(failed)?;
+    Ok(file)
 }
 
 /// `decisions`, reading its setting through `lookup`.

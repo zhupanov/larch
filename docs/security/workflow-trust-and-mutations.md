@@ -1406,7 +1406,7 @@ All of this text is untrusted data, whoever wrote it. It is parsed only against 
 
 On disk both commands write only under the run directory. `read` claims it with an exclusive create, so one directory holds one read. A session's directory is named by its validated key. `rounds` refuses a step name that is not a safe token, takes only safe file names, and publishes each file whole with an exclusive hard link: a file that is there, or that a concurrent call makes first, is never replaced.
 
-`audit-epic-run figures` (#9221) calls no forge. It reads only the run directory and, with `--beside`, another audit's, and writes only `figures.md` and `figures.tsv` in the first. It refuses a table whose first line is not `read`'s header. The cells hold untrusted text: each is one line with its `|` escaped, and a path or a key is a code span longer than any run of backticks in it, so no recorded text can add a row or a column, and `figures.tsv`'s fields hold no tab.
+`audit-epic-run figures` (#9221) calls no forge. It reads only the run directory and, with `--beside`, another audit's, and writes only `figures.md` and `figures.tsv` in the first. It refuses a table whose first line is not `read`'s header, and a session key out of its form before the key names a path. It stages both files in exclusively created temporary files, then renames them. The cells hold untrusted text: each is one line with its `|` escaped, and a path or a key is a code span longer than any run of backticks in it, so no recorded text can add a row or a column, and `figures.tsv`'s fields hold no tab.
 
 ## Audit implement-epic
 

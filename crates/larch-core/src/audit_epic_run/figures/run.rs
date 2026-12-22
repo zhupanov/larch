@@ -1,6 +1,6 @@
 //! A run directory `read` filled: its tables, each row by column name.
 
-use super::helpers::UNKNOWN;
+use super::{CELLS_FILE, helpers::UNKNOWN};
 pub use crate::audit_epic_run::read::costs::{Row, cell};
 use crate::{
     audit_epic_run::{
@@ -12,14 +12,15 @@ use crate::{
         read_run,
     },
     implement_epic::{
-        audit::named_rows,
-        cost::{LOOP_AGENT, driver::ROLE as LOOP_ROLE, parse_recorded_late_line},
+        audit::{CostPart, cost_parts, is_session_key, named_rows},
+        cost::{LOOP_AGENT, driver::ROLE as LOOP_ROLE, may_count, parse_recorded_late_line},
         read_optional,
         table::one_line,
     },
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs, io,
     path::Path,
 };
 
@@ -77,12 +78,16 @@ impl Run {
         }
         let facts = read_run(dir)?;
         let mut tables = BTreeMap::new();
-        for (name, header) in table_headers() {
+        let headers = table_headers();
+        for name in table_names(dir, &headers)? {
             let Some(text) = read_optional(&dir.join(&name))? else {
                 continue;
             };
             let lines: Vec<&str> = text.lines().collect();
-            if lines.first() != Some(&header.as_str()) {
+            if headers
+                .get(&name)
+                .is_some_and(|header| lines.first() != Some(&header.as_str()))
+            {
                 return Err(format!(
                     "{}'s first line is not read's header",
                     dir.join(&name).display()
@@ -105,11 +110,20 @@ impl Run {
             .collect();
         let mut writers = BTreeMap::new();
         for key in &epic_sessions {
+            if !is_session_key(key) {
+                return Err(format!(
+                    "{} names '{}', which is no session key",
+                    dir.join(SESSIONS_FILE).display(),
+                    one_line(key)
+                ));
+            }
             let costs = dir.join(SESSIONS_DIR).join(key).join("costs.md");
             if let Some(text) = read_optional(&costs)? {
-                let late = text
-                    .lines()
-                    .any(|line| parse_recorded_late_line(line).is_some());
+                // A table's cell may say anything, so only a tagged line counts.
+                let late = cost_parts(&text).1.iter().any(|part| {
+                    matches!(part, CostPart::Line { text, .. }
+                        if parse_recorded_late_line(text).is_some())
+                });
                 let writer = if late {
                     Writer::Late
                 } else {
@@ -208,11 +222,16 @@ impl Run {
             }
         }
         let of_session = |row: &Row| kept.contains(cell(row, "session"));
-        // A session agent's item is its number, which may be a step's name.
+        // A session agent's item is its number, which may be a step's name, and
+        // an agent of no step has `-`, as an issue found against none has.
         let steps: BTreeSet<String> = self
             .rows(AGENTS_FILE)
             .iter()
-            .filter(|row| of_session(row) && !is_driver(row))
+            .filter(|row| {
+                of_session(row)
+                    && !is_driver(row)
+                    && may_count(cell(row, "item"), cell(row, "role"))
+            })
             .map(|row| cell(row, "item").to_owned())
             .collect();
         let of_step = |row: &Row, column: &str| steps.contains(cell(row, column));
@@ -238,6 +257,25 @@ impl Run {
         self.selected = true;
         Ok(self)
     }
+}
+
+/// The tables of `dir` to load: those `read` has a header for, and any other
+/// table there, whose own first line names its columns.
+fn table_names(dir: &Path, headers: &BTreeMap<String, String>) -> Result<BTreeSet<String>, String> {
+    let unread = |error: io::Error| format!("{}: {error}", dir.display());
+    let mut names: BTreeSet<String> = headers.keys().cloned().collect();
+    for entry in fs::read_dir(dir).map_err(unread)? {
+        let name = entry.map_err(unread)?.file_name();
+        let other = Path::new(&name)
+            .extension()
+            .is_some_and(|kind| kind == "tsv")
+            && name != RUN_FILE
+            && name != CELLS_FILE;
+        if let Some(name) = name.to_str().filter(|_| other) {
+            names.insert(name.to_owned());
+        }
+    }
+    Ok(names)
 }
 
 /// Whether an `agents.tsv` row is a driver's: the loop driver's or the
@@ -271,7 +309,8 @@ mod tests {
     }
 
     /// Sessions `a` and `b`: both worked on s1, `b` alone on s2, and session
-    /// agent `a` has the number 3, the name of a step.
+    /// agent `a` has the number 3, the name of a step. Its agent `v` worked on
+    /// no step.
     fn run() -> Run {
         let tables = [
             ("sessions.tsv", rows("session", &["a", "b"])),
@@ -279,7 +318,13 @@ mod tests {
                 "agents.tsv",
                 rows(
                     "session agent item role",
-                    &["a x 3 session", "a y s1 own", "b z s1 own", "b w s2 own"],
+                    &[
+                        "a x 3 session",
+                        "a y s1 own",
+                        "a v - other",
+                        "b z s1 own",
+                        "b w s2 own",
+                    ],
                 ),
             ),
             ("state.tsv", rows("step", &["s2", "s1", "3"])),
@@ -352,7 +397,7 @@ mod tests {
                 .collect()
         };
         assert_eq!(cut.sessions(), ["a"]);
-        assert_eq!(column("agents.tsv", "agent"), ["x", "y"]);
+        assert_eq!(column("agents.tsv", "agent"), ["x", "y", "v"]);
         assert_eq!(column("state.tsv", "step"), ["s1"], "no step by a number");
         assert_eq!(
             column("timeline.tsv", "text"),

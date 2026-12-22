@@ -1,9 +1,7 @@
 //! *Sessions*: one row a session, and with more than one a row for them all.
 
 use super::{
-    helpers::{
-        UNKNOWN, code, count, dollars, fold, known, money, over, secs, sum_count, sum_dollars,
-    },
+    helpers::{UNKNOWN, code, dollars, fold, known, money, over, secs, sum_count, sum_dollars},
     page::{Cell, Column, Page, TableRow},
     run::{Row, Run, Writer, cell},
     sentences,
@@ -122,16 +120,11 @@ fn session_row(run: &Run, row: &Row) -> TableRow {
     }
 }
 
-/// The requests over 200,000 tokens, of the sessions that recorded them:
-/// another's requests would make the share too small.
+/// The requests over 200,000 tokens and their share of all the sessions'
+/// requests; `-` when no session recorded them.
 fn over_200k(sessions: &[Row]) -> Cell {
-    let recorded = || {
-        sessions
-            .iter()
-            .filter(|row| count(row, "over200k").is_some() && count(row, "requests").is_some())
-    };
-    Cell::text(known(sum_count(recorded(), "over200k"), |large| {
-        over(large, sum_count(recorded(), "requests").unwrap_or(0))
+    Cell::text(known(sum_count(sessions, "over200k"), |large| {
+        over(large, sum_count(sessions, "requests").unwrap_or(0))
     }))
 }
 

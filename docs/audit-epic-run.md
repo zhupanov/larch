@@ -196,11 +196,12 @@ Every refusal prints one line on stderr, exits 1, and writes nothing:
 
 - `run.tsv`, `sessions.tsv` or `agents.tsv` is missing;
 - the first line of a table is not `read`'s header for it, or a row has more or fewer cells than the header;
+- a key in `sessions.tsv` is not in a session key's form;
 - a `--session` key is empty or none of the epic's sessions;
 - a directory is in the place of `figures.md` or `figures.tsv`;
 - the command line has an unknown option, or an option without its value.
 
-The first two also hold for the directory of `--beside`.
+The first three also hold for the directory of `--beside`. Both files are staged before either is replaced, so a write that fails leaves the earlier pair.
 
 ### Unknown is `-`
 
@@ -244,7 +245,7 @@ The tables are computed from a copy of the run directory's tables, cut to the na
 One row for each session, and with more than one an `all` row: the earliest start, the latest end, and the sums. Its Skill, Recorded, average and target cells are `-`.
 
 - ***Recorded***: `in a run` when a checkpoint wrote the costs comment, `recorded late` when `record-session` did, `protocol 1` for a version-58 record, and `-` with no costs comment.
-- ***Over 200k*** is a share of the requests of the sessions that recorded both counts. Version-58 sessions have none.
+- ***Over 200k*** is `-` for a version-58 session, which recorded no such count. The `all` row sets the recorded counts against every session's requests, so with a version-58 session among them the share is a lower bound.
 - **Dollars** are shown to the cent.
 
 ## `decisions`
