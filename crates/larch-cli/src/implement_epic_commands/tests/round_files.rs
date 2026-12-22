@@ -198,16 +198,12 @@ mod round_files_tests {
             let refused = round_post(&args).expect_err("the read-back failed");
             assert!(refused.contains("comment-read-back-failed"), "{refused}");
             assert_eq!(bodies(&world, &pr).len(), 3, "the refused post landed");
-            let written = bodies(&world, &pr)[2].clone();
-            let redacted = redact_issue_text_outbound(&written).expect("redacted");
-            assert!(!redacted.contains(&token), "{redacted}");
-            let keep = |body: &str| {
-                let mut state = world.forge.state();
-                body.clone_into(&mut state.changes.get_mut(&pr).expect("pr").comments[2].body);
-            };
-            if kind == ForgeKind::GitHub {
-                keep(&redacted);
-            }
+            let landed = bodies(&world, &pr)[2].clone();
+            assert_eq!(
+                landed.contains(&token),
+                kind == ForgeKind::GitLab,
+                "{landed}"
+            );
             assert_eq!(post(&world, &pr, file), [format!("there {pr} {file}")]);
             assert_eq!(bodies(&world, &pr).len(), 3);
 
@@ -219,7 +215,16 @@ mod round_files_tests {
 
             // On GitLab a comment with the redacted text is another text.
             if kind == ForgeKind::GitLab {
-                keep(&redacted);
+                let redacted = redact_issue_text_outbound(&landed).expect("redacted");
+                assert!(!redacted.contains(&token), "{redacted}");
+                world
+                    .forge
+                    .state()
+                    .changes
+                    .get_mut(&pr)
+                    .expect("pr")
+                    .comments[2]
+                    .body = redacted;
                 assert_eq!(post(&world, &pr, file), [format!("posted {pr} {file}")]);
                 assert_eq!(bodies(&world, &pr).len(), 4);
             }

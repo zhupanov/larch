@@ -42,7 +42,7 @@ use larch_core::implement_epic::{
     settings::MergeMethod,
     table::project_of,
 };
-use larch_core::{DONE_PREFIX, IMPLEMENTING_PREFIX};
+use larch_core::{DONE_PREFIX, IMPLEMENTING_PREFIX, redact_issue_text_outbound};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{
     Arc, Mutex, MutexGuard,
@@ -1491,6 +1491,13 @@ impl RunForge for FakeRunForge {
 
     fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> RunFuture<'a, String> {
         boxed(self.check("post_comment").and_then(|()| {
+            // As the adapters do: GitHub's posts the text redacted, GitLab's
+            // as written.
+            let kept = match self.kind {
+                ForgeKind::GitHub => redact_issue_text_outbound(body)
+                    .map_err(|error| Failure::new(FailureKind::Rejected, error.to_string()))?,
+                ForgeKind::GitLab => body.to_owned(),
+            };
             let id = self.new_number().to_string();
             let mut state = self.state();
             let comments =
@@ -1500,7 +1507,7 @@ impl RunForge for FakeRunForge {
                 author: "run-bot".to_owned(),
                 author_id: run_account().id,
                 trusted: true,
-                body: body.to_owned(),
+                body: kept,
                 created_at: String::new(),
                 system: false,
             });
