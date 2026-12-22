@@ -56,7 +56,7 @@ Its lines are tab-separated, `<key><TAB><value…>`, `protocol<TAB>2` first. Bin
 
 Report nothing else from it: not `loop`, `description` or `prompt`.
 
-A new loop's first `loop-start` refuses when neither Codex nor Cursor can review (`refused neither Codex nor Cursor can review: codex <why>; cursor <why>`, exit 1, nothing written). Report it as it stands, with what to install or log in to for each, and the loop does not start. Any `loop-start` refuses when a reviewer that can review has no price (`refused no price for <cli> <model> (<mode>): <fix>`, exit 1, nothing written). Report it as it stands, with the command to run once the price is there: when your first pass was refused, the operator's same command with all its arguments; on a later pass, `/implement-epic <epic>` alone, since `--limit` again would start a new limited run.
+A new loop's first `loop-start` refuses when neither Codex nor Cursor can review (`refused neither Codex nor Cursor can review: codex <why>; cursor <why>`, exit 1, no loop or run file written). Report it as it stands, with what to install or log in to for each, and the loop does not start. Any `loop-start` refuses when a reviewer that can review has no price (`refused no price for <cli> <model> (<mode>): <fix>`, exit 1, no loop or run file written). Report it as it stands, with the command to run once the price is there: when your first pass was refused, the operator's same command with all its arguments; on a later pass, `/implement-epic <epic>` alone, since `--limit` again would start a new limited run.
 
 ## Step 2: One session
 
