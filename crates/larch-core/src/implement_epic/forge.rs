@@ -1390,7 +1390,8 @@ pub trait RunForge: Send + Sync {
     /// the branch's head through at most `page_limit` pages of 100 commits
     /// ([`FirstParents`](super::first_parents::FirstParents)); a walk that
     /// needs more fails as [`FailureKind::Rejected`]. GitLab filters itself,
-    /// and `page_limit` doesn't apply.
+    /// and `page_limit` doesn't apply. `branch` may be a commit's SHA instead,
+    /// whose own first-parent history is then read.
     fn first_parent_commits<'a>(
         &'a self,
         project: &'a str,

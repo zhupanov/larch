@@ -63,6 +63,8 @@ const TRUSTED_ASSOCIATIONS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
 const PAGES: usize = 10;
 /// The most files GitHub lists of one commit.
 const COMMIT_FILES: usize = 3000;
+/// The id of git's empty tree.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// The most changed files GitHub lists in a comparison.
 const COMPARE_FILES: usize = 300;
 /// The host lifts name GitHub by in their lock and count files.
@@ -3255,7 +3257,8 @@ impl GitHubRunForge<'_> {
 
     /// The files come in pages of the commit itself, and GitHub lists only
     /// the first [`COMMIT_FILES`]. Of a change past its limits it lists none,
-    /// as of an empty one: the two are told apart by their trees.
+    /// as of an empty one: the two are told apart by their trees, a root's
+    /// against the empty tree.
     async fn read_commit(&self, project: &str, sha: &str) -> Result<CommitRead, Failure> {
         let repository = repository(project)?;
         let of = |sha: &str| {
@@ -3309,6 +3312,7 @@ impl GitHubRunForge<'_> {
                 let parent = self.get(&format!("{}?per_page=1", of(parent))).await?;
                 !own.is_empty() && tree(&parent) == own
             }
+            None if listed == 0 => own == EMPTY_TREE,
             _ => listed < COMMIT_FILES,
         };
         Ok(CommitRead {

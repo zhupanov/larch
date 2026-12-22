@@ -137,9 +137,10 @@ struct Filed {
     anomalies: Vec<(String, String)>,
 }
 
-/// One piece of evidence behind a mark: its key, and the anomalies it
+/// One piece of evidence: the mark it gives, its key, and the anomalies it
 /// matches, none where it is the epic that is named.
 struct Piece<'a> {
+    mark: &'static str,
     key: String,
     anomalies: &'a [(String, String)],
 }
@@ -223,8 +224,10 @@ impl<'a> Judge<'a> {
             .any(|mention| mention.names(self.epic_host, self.epic))
     }
 
-    /// The mark of a commit and the evidence behind it, given what its
-    /// message names, and the issues it closes and names besides.
+    /// The mark of a commit and every piece of evidence, the explicit fixes
+    /// first, given what its message names, and the issues it closes and names
+    /// besides. The first piece gives the commit its mark; the others stay,
+    /// since a figure over some of the sessions may have to do without it.
     fn mark(
         &self,
         named: &[Mention],
@@ -241,7 +244,9 @@ impl<'a> Judge<'a> {
                 .collect()
         };
         let mut pieces = Vec::new();
+        let mut unfixed = Vec::new();
         for filed in &self.filed {
+            let before = pieces.len();
             let settled_by = |named: &[Mention]| {
                 named
                     .iter()
@@ -249,6 +254,7 @@ impl<'a> Judge<'a> {
             };
             if settled_by(named) {
                 pieces.push(Piece {
+                    mark: EXPLICIT_FIX,
                     key: filed.reference.clone(),
                     anomalies: &filed.anomalies,
                 });
@@ -257,19 +263,21 @@ impl<'a> Judge<'a> {
                 // An issue that says it closes itself adds nothing.
                 if settled_by(text) && !issue.eq_ignore_ascii_case(&filed.reference) {
                     pieces.push(Piece {
+                        mark: EXPLICIT_FIX,
                         key: format!("{} by {}", filed.reference, self.shown(&issue)),
                         anomalies: &filed.anomalies,
                     });
                 }
             }
-        }
-        if !pieces.is_empty() {
-            return (EXPLICIT_FIX, pieces);
+            if pieces.len() == before {
+                unfixed.push(filed);
+            }
         }
         let texts: Vec<(String, &[Mention])> =
             texts(closes).into_iter().chain(texts(refers)).collect();
         if self.names_epic(named) {
             pieces.push(Piece {
+                mark: WORTH_A_LOOK,
                 key: format!("the commit names {}", self.epic),
                 anomalies: &[],
             });
@@ -279,24 +287,26 @@ impl<'a> Judge<'a> {
             let is_epic = self.epic_host == GITHUB_HOST && issue.eq_ignore_ascii_case(self.epic);
             if !is_epic && self.names_epic(text) {
                 pieces.push(Piece {
+                    mark: WORTH_A_LOOK,
                     key: format!("{} names {}", self.shown(issue), self.epic),
                     anomalies: &[],
                 });
             }
         }
-        for filed in &self.filed {
+        for filed in unfixed {
             let named = std::iter::once(named)
                 .chain(texts.iter().map(|(_, text)| *text))
                 .flatten()
                 .any(|mention| mention.names(&filed.host, &filed.reference));
             if named {
                 pieces.push(Piece {
+                    mark: WORTH_A_LOOK,
                     key: format!("names {}", filed.reference),
                     anomalies: &filed.anomalies,
                 });
             }
         }
-        let mark = if pieces.is_empty() { "-" } else { WORTH_A_LOOK };
+        let mark = pieces.first().map_or("-", |piece| piece.mark);
         (mark, pieces)
     }
 }
@@ -373,7 +383,8 @@ impl<P: AsyncFn(u64)> Upstream<'_, P> {
 
     /// The commits of `branch`'s first-parent history from `since`, oldest
     /// first, led by the one before them, where upstream can say it, when a
-    /// session started before them all.
+    /// session started before them all. The branch is read once and walked
+    /// from the commit it named, since it may move between two reads.
     async fn history(
         &mut self,
         branch: &str,
@@ -382,16 +393,21 @@ impl<P: AsyncFn(u64)> Upstream<'_, P> {
         pages: usize,
     ) -> Option<Vec<BranchCommit>> {
         let (forge, project) = (self.forge, self.project);
+        let head = self
+            .asker
+            .ask(|| forge.read_commit(project, branch))
+            .await?
+            .commit;
         let mut commits = self
             .asker
-            .ask(|| forge.first_parent_commits(project, branch, since, FOREVER, pages))
+            .ask(|| forge.first_parent_commits(project, &head.sha, since, FOREVER, pages))
             .await?;
-        let before = match commits.first() {
-            Some(first) if first.time <= earliest => None,
-            Some(first) => first.parents.first().cloned(),
-            None => Some(branch.to_owned()),
+        let Some(first) = commits.first() else {
+            return Some(vec![head]);
         };
-        if let Some(before) = before {
+        if first.time > earliest
+            && let Some(before) = first.parents.first().cloned()
+        {
             let read = self.asker.ask(|| forge.read_commit(project, &before)).await;
             commits.splice(0..0, read.map(|read| read.commit));
         }
@@ -553,7 +569,7 @@ impl SkillPart {
             ]);
             for piece in &pieces {
                 let row = |session: &str, anomaly: &str| {
-                    [&commit.sha, mark, &piece.key, session, anomaly]
+                    [&commit.sha, piece.mark, &piece.key, session, anomaly]
                         .map(str::to_owned)
                         .to_vec()
                 };

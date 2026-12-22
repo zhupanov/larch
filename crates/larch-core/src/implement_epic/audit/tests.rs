@@ -1065,6 +1065,35 @@ mod audit_tests {
     }
 
     #[test]
+    fn a_change_names_a_path_of_the_skill_whole() {
+        let known = known();
+        let check = |change: &str| {
+            let text = format!(
+                "## P1. One\n\nProblem: x\nSources: `anomalies:{K1}#A1`\nChange: {change}\nEffect: y\nScope: single session\n"
+            );
+            proposals::check(&text, &known)
+        };
+        for change in [
+            "docs/implement-epic.md:12",
+            "`docs/implement-epic.md:12-20`.",
+            "the contract (docs/implement-epic.md).",
+            "\"docs/implement-epic.md#limits\", and its test",
+            "crates/larch-cli/src/implement_epic_commands.rs",
+            "`skills/implement-epic/`",
+        ] {
+            assert_eq!(check(change), Ok(1), "{change}");
+        }
+        for change in [
+            "crates/larch-cli/src/implement_epic_commands_old.rs",
+            "docs/implement-epic.md.bak",
+            "`docs/implement-epic.md.bak:12`",
+        ] {
+            let faults = check(change).expect_err(change);
+            assert!(faults[0].contains("names no path"), "{faults:?}");
+        }
+    }
+
+    #[test]
     fn proposals_without_citations_or_with_a_wrong_scope_are_refused() {
         let known = known();
         let bad = format!(

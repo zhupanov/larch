@@ -2303,7 +2303,8 @@ impl RunForge for FakeRunForge {
     }
 
     /// GitHub's walk is the binding's own, through pages of 100; GitLab
-    /// filters whatever the page limit.
+    /// filters whatever the page limit. A SHA starts the walk at that commit
+    /// of a listed branch.
     fn first_parent_commits<'a>(
         &'a self,
         project: &'a str,
@@ -2317,12 +2318,23 @@ impl RunForge for FakeRunForge {
             .push(format!("{project} {branch} {since} {until} {page_limit}"));
         boxed(self.check("first_parent_commits").and_then(|()| {
             let key = format!("{project}:{branch}");
-            let commits = self
-                .state()
+            let state = self.state();
+            let commits = state
                 .branch_commits
                 .get(&key)
                 .cloned()
+                .or_else(|| {
+                    state
+                        .branch_commits
+                        .iter()
+                        .filter(|(listed, _)| listed.split(':').next() == Some(project))
+                        .find_map(|(_, commits)| {
+                            let at = commits.iter().position(|commit| commit.sha == branch)?;
+                            Some(commits[at..].to_vec())
+                        })
+                })
                 .ok_or_else(|| not_found(&key))?;
+            drop(state);
             if commits.is_empty() {
                 return Ok(commits);
             }

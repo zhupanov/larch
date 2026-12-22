@@ -3498,6 +3498,18 @@ mod github_run_forge_tests {
             ),
             (
                 "GET",
+                "/repos/o/r/commits/root?per_page=100&page=1",
+                200,
+                answer("root", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", &[], &[]),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/hugeroot?per_page=100&page=1",
+                200,
+                answer("hugeroot", "t4", &[], &[]),
+            ),
+            (
+                "GET",
                 "/repos/o/r/commits/0000000",
                 422,
                 json!({"message": "No commit found for SHA: 0000000"}),
@@ -3523,6 +3535,8 @@ mod github_run_forge_tests {
         for (sha, files, whole) in [
             ("empty", 0, true),
             ("huge", 0, false),
+            ("root", 0, true),
+            ("hugeroot", 0, false),
             ("full", 3000, false),
         ] {
             let commit = read(sha).await.expect(sha);

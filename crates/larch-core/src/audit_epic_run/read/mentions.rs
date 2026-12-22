@@ -16,9 +16,10 @@ use std::sync::LazyLock;
 /// The host of every GitHub reference.
 pub const GITHUB_HOST: &str = "github.com";
 
-/// A URL, or a reference's path, sigil and number.
+/// A URL, or a reference's path, sigil and number. A comma ends a URL, since
+/// one may separate it from the next reference with no space.
 static NAMED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)([a-z][a-z0-9+.-]*://[^\s<>"'`()\[\]{}|]+)|([a-z0-9._/-]*)([#&])([0-9]+)"#)
+    Regex::new(r#"(?i)([a-z][a-z0-9+.-]*://[^\s<>"'`()\[\]{}|,]+)|([a-z0-9._/-]*)([#&])([0-9]+)"#)
         .expect("a constant pattern")
 });
 /// The end of the text before a reference that a keyword closes.
@@ -56,13 +57,17 @@ impl Mention {
     }
 }
 
-/// What a URL names, as its host and reference.
+/// What a URL names, as its host and reference. A path of GitLab's form names
+/// nothing on github.com.
 fn url_named(url: &str) -> Option<(String, String)> {
     if let Ok(issue) = EpicRef::parse_web_url(url, &Forge::GitHub) {
         return Some((GITHUB_HOST.to_owned(), issue.to_string()));
     }
     let host = url.strip_prefix("https://")?.split('/').next()?;
     let host = GitLabHost::parse(host).ok()?;
+    if host.name() == GITHUB_HOST {
+        return None;
+    }
     let reference = match GitLabReference::parse_web_url(url, &host).ok()? {
         GitLabReference::Issue { project, iid } => format!("{project}#{iid}"),
         GitLabReference::WorkItem { namespace, iid } => format!("{namespace}#{iid}"),
@@ -112,7 +117,7 @@ pub fn mentions(text: &str, home: &str) -> Vec<Mention> {
         let (start, end, named) = if let Some(url) = captures.get(1) {
             let shown = url
                 .as_str()
-                .trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '_', '~']);
+                .trim_end_matches(['.', ';', ':', '!', '?', '*', '_', '~']);
             let named = url_named(shown).map(|(host, reference)| (Some(host), reference));
             (url.start(), url.start() + shown.len(), named)
         } else {
@@ -187,6 +192,23 @@ mod tests {
             (
                 "closed: https://github.com/acme/x/issues/6, #8.",
                 &["acme/x#6", "acme/larch#8"],
+                &[],
+            ),
+            (
+                "Fixes https://github.com/acme/x/issues/6,#8",
+                &["acme/x#6", "acme/larch#8"],
+                &[],
+            ),
+            (
+                "Fixes https://github.com/acme/x/issues/6,https://github.com/acme/x/issues/7",
+                &["acme/x#6", "acme/x#7"],
+                &[],
+            ),
+            // GitLab's paths are no issue's on github.com.
+            ("Fixes https://github.com/acme/app/-/issues/40", &[], &[]),
+            (
+                "Fixes https://GitHub.com/acme/app/-/work_items/40, https://github.com/groups/acme/-/work_items/4",
+                &[],
                 &[],
             ),
             ("RESOLVES:#1 #2", &["acme/larch#1", "acme/larch#2"], &[]),

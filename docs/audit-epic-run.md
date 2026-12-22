@@ -217,7 +217,7 @@ The reads are made one after another: one for each later commit, and two or thre
 - `worth a look`, short of that: the message, or the title or body of an issue it closes or names, names the audited epic or an anomaly's issue. The epic is named by its reference or by its URL on its own host. In GitHub's text a GitLab issue is named only by its URL, or by a path of more than two names, since `a/b#1` is GitHub's; a bare `&<n>` names no epic.
 - `-`: neither.
 
-`why` gives the evidence, its pieces separated by a semicolon and a space, each as `<key>: <session> A<n>, <session> A<n>` with the anomalies it matches, or the key alone where the epic is named:
+`why` gives all the evidence, that of an explicit fix first, its pieces separated by a semicolon and a space, each as `<key>: <session> A<n>, <session> A<n>` with the anomalies it matches, or the key alone where the epic is named:
 
 | Key | The evidence |
 |---|---|
@@ -225,9 +225,9 @@ The reads are made one after another: one for each later commit, and two or thre
 | `<anomaly's issue> by <closed issue>` | the commit closes an issue whose text closes it |
 | `the commit names <epic>` | the message names the epic |
 | `<issue> names <epic>` | the text of an issue it closes or names does |
-| `names <anomaly's issue>` | the message, or such a text, names it |
+| `names <anomaly's issue>` | the message, or such a text, names it, and the commit is no explicit fix of it |
 
-`skill-marks.tsv` has the same evidence, one row for each key and anomaly, with `- -` where the epic is named, so that a figure over some of the sessions needn't parse `why`.
+`skill-marks.tsv` has the same evidence, one row for each key and anomaly, with `- -` where the epic is named, so that a figure over some of the sessions needn't parse `why`. Its `mark` is the mark that piece alone gives: `explicit fix` for the first two keys, `worth a look` for the others. A commit that fixes one session's anomaly and names another's therefore has rows of both marks, and `explicit fix` in `skill-commits.tsv`.
 
 ## `rounds`
 

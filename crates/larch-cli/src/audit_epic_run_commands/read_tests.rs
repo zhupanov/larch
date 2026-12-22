@@ -1945,6 +1945,10 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
             assert_eq!(lines[last.expect("asked") + 1], "skills 3", "{lines:?}");
             assert_eq!(world.forge.state().calls, Vec::<String>::new());
             assert_eq!(github.state().calls, Vec::<String>::new());
+            // The walk starts at the head that was read, not at the branch.
+            let walks = github.state().first_parent_reads.clone();
+            assert_eq!(walks.len(), 1, "{walks:?}");
+            assert!(walks[0].starts_with("zhupanov/larch late "), "{walks:?}");
         });
     }
 
@@ -1979,7 +1983,7 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
     #[test]
     fn a_session_after_every_commit_ran_the_branchs_head() {
         let world = World::new(ForgeKind::GitHub, &body(&state_text()));
-        upstream(LARCH, &[("head", "07:00:00", "Head", &[SKILL])]);
+        let github = upstream(LARCH, &[("head", "07:00:00", "Head", &[SKILL])]);
         // Upstream doesn't have the source commit of a local build.
         world.post(
             "11",
@@ -1994,6 +1998,8 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
         );
         assert_eq!(world.file("skill-commits.tsv").lines().count(), 1);
         assert!(lines.contains(&"skills 0".to_owned()), "{lines:?}");
+        let walks = github.state().first_parent_reads.clone();
+        assert!(walks[0].starts_with("zhupanov/larch head "), "{walks:?}");
     }
 
     /// The epic's reference, its URL, and the URL of another host's epic.
@@ -2105,6 +2111,38 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
             assert_eq!(world.forge.state().calls, Vec::<String>::new());
             assert_eq!(github.state().calls, Vec::<String>::new());
         });
+    }
+
+    #[test]
+    fn an_explicit_fix_keeps_the_evidence_for_the_other_sessions() {
+        let world = World::new(ForgeKind::GitHub, &body(&state_text()));
+        let (epic, _, _) = epic_names(ForgeKind::GitHub);
+        let message = format!("Fixes acme/widgets#40, for {epic}; see acme/widgets#44");
+        upstream(
+            LARCH,
+            &[
+                ("c1", "09:01:00", &message, &[SKILL]),
+                ("c0", "07:00:00", "Before", &[SKILL]),
+            ],
+        );
+        // The issue filed first is the one only named.
+        anomalies(&world, "13", EARLY, &[(1, "acme/widgets#44")]);
+        anomalies(&world, "23", LATE, &[(2, "acme/widgets#40")]);
+        world.read();
+        let rows = world.rows("skill-commits.tsv");
+        let cells: Vec<&str> = rows[0].split('\t').skip(5).collect();
+        let why = format!(
+            "acme/widgets#40: {LATE} A2; the commit names {epic}; names acme/widgets#44: {EARLY} A1"
+        );
+        assert_eq!(cells, ["explicit fix", &why]);
+        assert_eq!(
+            world.rows("skill-marks.tsv"),
+            [
+                format!("c1\texplicit fix\tacme/widgets#40\t{LATE}\tA2"),
+                format!("c1\tworth a look\tthe commit names {epic}\t-\t-"),
+                format!("c1\tworth a look\tnames acme/widgets#44\t{EARLY}\tA1"),
+            ]
+        );
     }
 
     #[test]

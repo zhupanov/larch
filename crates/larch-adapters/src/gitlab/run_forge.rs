@@ -2848,6 +2848,8 @@ impl GitLabRunForge<'_> {
         Ok(commits)
     }
 
+    /// Every page of the commit's diff is read. A list that GitLab itself cut
+    /// at its own limit on a very large diff is not detected: `whole` is true.
     async fn read_commit(&self, project_path: &str, sha: &str) -> Result<CommitRead, Failure> {
         let project = project(project_path)?;
         let commit = self
