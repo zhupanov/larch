@@ -122,7 +122,7 @@ mod prices_tests {
         let (written, code) = run_checkpoint(&world, &dir);
         assert_eq!(code, 0, "{written:?}");
         let costs = costs_comment(&world, n.epic).expect("costs comment");
-        assert!(costs.contains("\n\nprices read 2026-11-14\n"), "{costs}");
+        assert!(costs.contains("\n\nprices read 2026-12-21\n"), "{costs}");
         assert!(
             costs.contains(&format!("\ntable agents\n{AGENTS_HEADER}\n")),
             "{costs}"
@@ -419,7 +419,7 @@ mod prices_tests {
             transcripts: None,
             date: true,
         });
-        assert_eq!(lines(printed), ["2026-11-14"]);
+        assert_eq!(lines(printed), ["2026-12-21"]);
     }
 
     #[test]

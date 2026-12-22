@@ -1,11 +1,13 @@
 # /implement-epic prices: one row per model and billing mode (docs/implement-epic.md, "Prices").
-# List prices, in dollars per million tokens, read 2026-11-14.
+# List prices, in dollars per million tokens, read 2026-12-21.
 # A request sent with more than `over` tokens of context costs `factor` times its whole price.
 # A `subscription` row is 0 in every price: its tokens are paid for apart from the run.
 # The subscription rows are the Codex and Cursor models skills/implement-epic/reviewers.tsv pins.
 model	mode	input	output	cache_read	cache_write_5m	cache_write_1h	over	factor
 claude-fable-5-2	metered	8	40	0.20	10	16	-	-
+claude-opus-5-6	metered	4	20	0.20	5	8	-	-
 claude-opus-5-5	metered	4	20	0.20	5	8	-	-
+claude-sonnet-5-6	metered	2	10	0.10	2.50	4	-	-
 claude-sonnet-5-5	metered	2	10	0.10	2.50	4	-	-
 claude-haiku-5-5	metered	0.10	0.50	0.01	0.125	0.20	100000	5
 gpt-6.3-astra	subscription	0	0	0	0	0	-	-
