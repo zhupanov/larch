@@ -1,6 +1,7 @@
 //! The loop driver's cost row under protocol 2 (#9158): its transcript by
 //! the session's binding, its loop by `run.tsv` or the binding, the loop's
-//! beginning by `sessions.tsv`, and the cuts in the loop's `driver.tsv`.
+//! beginning by `sessions.tsv`, the cuts in the loop's `driver.tsv`, and
+//! the transcript's other loops by their sessions' bindings (#9463).
 //! The pricing itself is `larch_core::implement_epic::cost::driver`.
 
 use super::{
@@ -129,18 +130,81 @@ fn read_transcript(transcript: &Path) -> Result<String, String> {
     fs::read_to_string(transcript).map_err(|error| format!("{}: {error}", transcript.display()))
 }
 
+/// When the first session of `place` launched, Unix milliseconds.
+fn first_launch(place: &Loop) -> Result<Option<i64>, String> {
+    Ok(ledger(&place.dir)?
+        .iter()
+        .find(|row| row.loop_id == place.loop_id)
+        .and_then(|row| millis(&row.launched)))
+}
+
+/// A session of another loop in the same transcript.
+struct OtherSession {
+    id: String,
+    place: Loop,
+    /// When it launched, Unix milliseconds.
+    launched: i64,
+}
+
+/// The sessions of every loop but `loop_id` whose binding names the
+/// transcript at `transcript`. A binding with no loop id or launch is of no
+/// loop that records cuts.
+fn other_sessions(transcript: &Path, loop_id: &str) -> Vec<OtherSession> {
+    let Some(entries) = bindings_dir().ok().and_then(|dir| fs::read_dir(dir).ok()) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| fs::read_to_string(entry.ok()?.path()).ok())
+        .filter_map(|text| parse_binding(&text).ok())
+        .filter(|binding| same_file(Path::new(&binding.transcript), transcript))
+        .filter_map(|binding| {
+            Some(OtherSession {
+                launched: millis(binding.launched.as_deref()?)?,
+                place: Loop {
+                    dir: PathBuf::from(&binding.loop_dir),
+                    loop_id: binding.loop_id.filter(|id| id != loop_id)?,
+                },
+                id: binding.session,
+            })
+        })
+        .collect()
+}
+
+/// The cuts recorded for `sessions`, each in its own loop's `driver.tsv`.
+fn cuts_of<'a>(sessions: impl Iterator<Item = &'a OtherSession>) -> Result<Vec<Cut>, String> {
+    let mut found = Vec::new();
+    for session in sessions {
+        found.extend(
+            read_cuts(&session.place.dir)?
+                .into_iter()
+                .filter(|cut| cut.loop_id == session.place.loop_id && cut.id == session.id),
+        );
+    }
+    Ok(found)
+}
+
+/// The cuts of the transcript's loops that launched before `place` did:
+/// what its rows must not count again.
+fn earlier_cuts(place: &Loop, others: &[OtherSession]) -> Result<Vec<Cut>, String> {
+    let Some(first) = first_launch(place)? else {
+        return Ok(Vec::new());
+    };
+    cuts_of(others.iter().filter(|other| other.launched < first))
+}
+
 /// Price session `number` (id `key`) of `place` from its transcript's
-/// `text` up to `to`, Unix milliseconds.
+/// `text` up to `to`, Unix milliseconds, past the cuts of `earlier` loops.
 fn price(
     text: &str,
     place: &Loop,
+    earlier: &[Cut],
     number: u32,
     key: &str,
     to: i64,
     pricing: &Pricing,
 ) -> Result<LoopRow, String> {
     let cuts = read_cuts(&place.dir)?;
-    let span = driver::span(&cuts, &place.loop_id, key, to);
+    let span = driver::span(&cuts, &place.loop_id, key, to).past(earlier);
     price_span(text, place, &span, pricing, |from, untimed| {
         Some(Cut {
             session: number,
@@ -162,11 +226,7 @@ fn price_span(
     pricing: &Pricing,
     cut: impl FnOnce(Option<i64>, Vec<String>) -> Option<Cut>,
 ) -> Result<LoopRow, String> {
-    let launched = ledger(&place.dir)?
-        .iter()
-        .find(|row| row.loop_id == place.loop_id)
-        .and_then(|row| millis(&row.launched));
-    let read = driver::interval(text, launched, span, pricing)?;
+    let read = driver::interval(text, first_launch(place)?, span, pricing)?;
     Ok(LoopRow::Priced {
         line: interval_line(&place.loop_id, read.from, span.to),
         cut: cut(read.from, read.untimed),
@@ -194,7 +254,8 @@ pub fn at_checkpoint(run: &Run, pricing: &Pricing, now: i64) -> Result<LoopRow, 
         return Ok(LoopRow::Unpriced(NO_LOOP.to_owned()));
     };
     let text = read_transcript(&transcript)?;
-    price(&text, &place, number, &key, now, pricing)
+    let earlier = earlier_cuts(&place, &other_sessions(&transcript, &place.loop_id))?;
+    price(&text, &place, &earlier, number, &key, now, pricing)
 }
 
 /// Whether two paths name one file.
@@ -205,41 +266,38 @@ fn same_file(one: &Path, other: &Path) -> bool {
     }
 }
 
-/// Just before the beginning of the first other loop in the transcript at
-/// `transcript` (its `text`) that launched after `after`, Unix
-/// milliseconds, and the index of that beginning's line when found: another
-/// loop's session whose binding names the same transcript. None when there
-/// is none.
+/// Where a session launched at `after`, Unix milliseconds, stops for the
+/// first of the `others` sessions that launched later: just before the
+/// operator's prompt that loop began at, and the index of the prompt's line,
+/// or with no prompt between the two launches just before the later one.
+/// None when none launched later.
 fn next_loop_start(
-    transcript: &Path,
+    others: &[OtherSession],
     text: &str,
-    loop_id: &str,
     after: i64,
 ) -> Option<(i64, Option<usize>)> {
-    let launched = fs::read_dir(bindings_dir().ok()?)
-        .ok()?
-        .filter_map(|entry| fs::read_to_string(entry.ok()?.path()).ok())
-        .filter_map(|text| parse_binding(&text).ok())
-        .filter(|binding| {
-            binding.loop_id.as_deref().is_some_and(|id| id != loop_id)
-                && same_file(Path::new(&binding.transcript), transcript)
-        })
-        .filter_map(|binding| millis(binding.launched.as_deref()?))
+    let launched = others
+        .iter()
+        .map(|other| other.launched)
         .filter(|&launched| launched > after)
         .min()?;
     Some(
-        driver::beginning(text, launched).map_or((launched - 1, None), |(index, time)| {
-            (time - 1, Some(index))
-        }),
+        driver::beginning(text, launched)
+            .filter(|&(_, time)| time > after)
+            .map_or((launched - 1, None), |(index, time)| {
+                (time - 1, Some(index))
+            }),
     )
 }
 
 /// A late record's loop driver row: from the last cut to the last request
 /// before the next session's launch (when none launched, `now`, or just
 /// before a later loop's beginning in the same transcript), only while
-/// no later session of the loop has a cut. Once one has, a session with its
-/// own cut is priced again over that cut, which stays as it is; one with
-/// none is unpriced, naming the session whose row counts it.
+/// no later session has a cut that holds those requests: any cut of a later
+/// session of the loop, or a later loop's cut that starts where this
+/// session's requests do. Once one has, a session with its own cut is priced
+/// again over that cut, which stays as it is; one with none is unpriced,
+/// naming the session whose row counts it.
 ///
 /// # Errors
 /// As [`at_checkpoint`].
@@ -270,26 +328,49 @@ pub fn recorded_late(
         cuts.iter()
             .find(|cut| cut.loop_id == place.loop_id && cut.id == id)
     };
-    if let Some(row) = later.iter().find(|row| cut_of(&row.id).is_some()) {
-        return cut_of(key).map_or_else(
-            || Ok(LoopRow::Unpriced(counted_in(&row.id))),
+    let text = read_transcript(transcript)?;
+    let launched = millis(&ours[at].launched);
+    let others = other_sessions(transcript, &place.loop_id);
+    let earlier = earlier_cuts(&place, &others)?;
+    let own = cut_of(key);
+    // Where the requests this session could still count start.
+    let reached = own.map_or_else(
+        || {
+            let prompt = first_launch(&place)?.and_then(|first| driver::beginning(&text, first));
+            let span = driver::span(&cuts, &place.loop_id, key, now).past(&earlier);
+            Ok::<_, String>(span.after.max(prompt.map(|(_, time)| time)))
+        },
+        |own| Ok(Some(own.to)),
+    )?;
+    let next = cuts_of(
+        others
+            .iter()
+            .filter(|other| launched.is_some_and(|launched| other.launched > launched)),
+    )?
+    .into_iter()
+    .min_by_key(|cut| cut.from);
+    let holder = later
+        .iter()
+        .find(|row| cut_of(&row.id).is_some())
+        .map(|row| row.id.as_str())
+        .or_else(|| {
+            next.as_ref()
+                .filter(|cut| cut.from <= reached)
+                .map(|cut| cut.id.as_str())
+        });
+    if let Some(holder) = holder {
+        return own.map_or_else(
+            || Ok(LoopRow::Unpriced(counted_in(holder))),
             |own| {
-                let span = recorded_span(&cuts, own);
-                price_span(
-                    &read_transcript(transcript)?,
-                    &place,
-                    &span,
-                    pricing,
-                    |_, _| None,
-                )
+                let span = recorded_span(&cuts, own).past(&earlier);
+                price_span(&text, &place, &span, pricing, |_, _| None)
             },
         );
     }
-    let text = read_transcript(transcript)?;
     let (to, end) = later.first().map_or_else(
         || {
-            millis(&ours[at].launched)
-                .and_then(|launched| next_loop_start(transcript, &text, &place.loop_id, launched))
+            launched
+                .and_then(|launched| next_loop_start(&others, &text, launched))
                 .map_or((now, None), |(start, end)| (start.min(now), end))
         },
         |row| {
@@ -299,11 +380,14 @@ pub fn recorded_late(
             )
         },
     );
+    let to = next
+        .and_then(|cut| cut.from)
+        .map_or(to, |from| to.min(from - 1));
     // A request with no time is bounded by its place: only the lines before
     // the later loop's beginning, whose own rows count the rest.
     let text = match end {
         Some(end) => text.lines().take(end).collect::<Vec<_>>().join("\n"),
         None => text,
     };
-    price(&text, &place, number, key, to, pricing)
+    price(&text, &place, &earlier, number, key, to, pricing)
 }

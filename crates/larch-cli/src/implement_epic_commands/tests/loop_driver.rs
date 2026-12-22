@@ -615,6 +615,159 @@ mod loop_driver_tests {
         }
     }
 
+    /// The key of session `n` of a loop added one hour later.
+    fn later_key(n: usize) -> String {
+        IDS[n].replacen("T00", "T01", 1)
+    }
+
+    /// A loop of one session, then a loop of another epic of two an hour
+    /// later, in one transcript with no prompt between their launches:
+    /// the later loop's runs follow the earlier's in `runs`.
+    fn chained_loops(kind: ForgeKind) -> (Fixture, &'static str) {
+        let mut fixture = Fixture::new(kind, 1, &[0]);
+        let other = match kind {
+            ForgeKind::GitHub => "a/app#9",
+            ForgeKind::GitLab => "g&9",
+        };
+        fixture
+            .world
+            .forge
+            .add_issue(other, "[EPIC] Ship more", "Plan.\n");
+        let dir = fixture.world.scratch().join("implement-epic/loop-b");
+        fixture.add_loop(other, &dir, 2, &[0, 1], 1);
+        let mut driver = driver_lines(&[2, 7]);
+        driver.push(request("e2", HAIKU, "2026-01-01T01:02:30Z"));
+        driver.push(request("e12", HAIKU, "2026-01-01T01:12:30Z"));
+        fixture.write_driver(&driver);
+        (fixture, other)
+    }
+
+    /// The `from` and `to` of a costs comment's interval.
+    fn ends(costs: &str) -> (String, String) {
+        let line = interval(costs).expect("interval");
+        let cells: Vec<&str> = line.split(' ').collect();
+        (cells[2].to_owned(), cells[3].to_owned())
+    }
+
+    /// #9463: two loops in one transcript with no prompt between their
+    /// launches: the later loop begins at the earlier one's last cut, at
+    /// every checkpoint, so the rows hold each request once and touch.
+    #[test]
+    fn a_second_loop_begins_at_the_firsts_last_cut_on_both_forges() {
+        for kind in KINDS {
+            let (fixture, other) = chained_loops(kind);
+            fixture.checkpointed(0, "2026-01-01T00:05:00Z");
+            fixture.checkpointed(1, "2026-01-01T01:02:00Z");
+            fixture.checkpointed(1, "2026-01-01T01:05:00Z");
+            fixture.checkpointed(2, "2026-01-01T01:15:00Z");
+            let costs = [
+                fixture.costs(&fixture.epic, IDS[0]),
+                fixture.costs(other, &later_key(0)),
+                fixture.costs(other, &later_key(1)),
+            ];
+            let keys = [IDS[0].to_owned(), later_key(0), later_key(1)];
+            let cells = |name: &str| {
+                costs
+                    .iter()
+                    .zip(&keys)
+                    .map(|(costs, key)| loop_cell(costs, key, name).expect("a cell"))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(cells("requests"), ["1", "2", "1"]);
+            assert_eq!(cells("first_id"), ["d2", "d7", "e12"]);
+            assert_eq!(cells("last_id"), ["d2", "e2", "e12"]);
+            assert_eq!(ends(&costs[0]).0, "2026-01-01T00:00:59.900Z");
+            assert_eq!(ends(&costs[1]).0, ends(&costs[0]).1);
+            assert_eq!(ends(&costs[2]).0, ends(&costs[1]).1);
+        }
+    }
+
+    /// #9463: an earlier loop's session recorded late, with no prompt before
+    /// the later loop: once that loop has a cut, the session's own cut
+    /// stands, or with none its requests are the later loop's; before, it
+    /// counts up to the later loop's launch, where that loop then begins.
+    #[test]
+    fn a_late_record_before_a_chained_loop_counts_once_on_both_forges() {
+        for kind in KINDS {
+            // It has a cut, and so does the later loop.
+            let (fixture, _) = chained_loops(kind);
+            fixture.session_agent(0, "2026-01-01T00:03:00Z");
+            fixture.checkpointed(0, "2026-01-01T00:05:00Z");
+            let before = ends(&fixture.costs(&fixture.epic, IDS[0]));
+            fixture.checkpointed(1, "2026-01-01T01:05:00Z");
+            let cuts = fixture.cuts();
+            record_late(&fixture, 0);
+            let costs = fixture.costs(&fixture.epic, IDS[0]);
+            assert_eq!(requests(&costs, IDS[0]), 1, "{costs}");
+            assert_eq!(ends(&costs), before);
+            assert_eq!(fixture.cuts(), cuts);
+
+            // It has none, and the later loop's row counts its requests.
+            let (fixture, other) = chained_loops(kind);
+            fixture.session_agent(0, "2026-01-01T00:03:00Z");
+            fixture.checkpointed(1, "2026-01-01T01:05:00Z");
+            record_late(&fixture, 0);
+            let costs = fixture.costs(&fixture.epic, IDS[0]);
+            assert!(
+                session_row(&costs, IDS[0]).ends_with(&format!(
+                    "\tloop driver: counted in session {}",
+                    later_key(0)
+                )),
+                "{costs}"
+            );
+            assert_eq!(fixture.cuts(), "");
+            let costs = fixture.costs(other, &later_key(0));
+            assert_eq!(requests(&costs, &later_key(0)), 3, "{costs}");
+
+            // Neither has one.
+            let (fixture, other) = chained_loops(kind);
+            fixture.session_agent(0, "2026-01-01T00:03:00Z");
+            record_late(&fixture, 0);
+            let costs = fixture.costs(&fixture.epic, IDS[0]);
+            assert_eq!(requests(&costs, IDS[0]), 2, "{costs}");
+            let (_, to) = ends(&costs);
+            assert_eq!(to, "2026-01-01T01:00:59.999Z");
+            fixture.checkpointed(1, "2026-01-01T01:05:00Z");
+            let costs = fixture.costs(other, &later_key(0));
+            assert_eq!(requests(&costs, &later_key(0)), 1, "{costs}");
+            assert_eq!(ends(&costs).0, to);
+        }
+    }
+
+    /// #9463: an operator's prompt inside an earlier loop's last session,
+    /// then no prompt before the later loop: the later loop begins at the
+    /// earlier's last cut, past that prompt, and a session with no cut
+    /// recorded late counts only up to where the later loop began.
+    #[test]
+    fn a_prompt_inside_the_first_loop_splits_no_request_on_both_forges() {
+        for kind in KINDS {
+            for cut in [true, false] {
+                let (fixture, other) = chained_loops(kind);
+                fixture.session_agent(0, "2026-01-01T00:03:00Z");
+                let mut driver = driver_lines(&[2]);
+                driver.push(prompt("how is it going?", "2026-01-01T00:04:00Z"));
+                driver.push(request("d7", HAIKU, "2026-01-01T00:07:30Z"));
+                driver.push(request("e2", HAIKU, "2026-01-01T01:02:30Z"));
+                fixture.write_driver(&driver);
+                if cut {
+                    fixture.checkpointed(0, "2026-01-01T00:08:00Z");
+                }
+                fixture.checkpointed(1, "2026-01-01T01:05:00Z");
+                record_late(&fixture, 0);
+                let first = fixture.costs(&fixture.epic, IDS[0]);
+                let second = fixture.costs(other, &later_key(0));
+                let counts = (requests(&first, IDS[0]), requests(&second, &later_key(0)));
+                assert_eq!(counts, if cut { (2, 1) } else { (1, 2) }, "{first}{second}");
+                let from = if cut {
+                    "2026-01-01T00:08:00.000Z"
+                } else {
+                    "2026-01-01T00:04:00.000Z"
+                };
+                assert_eq!(ends(&second).0, from);
+            }
+        }
+    }
+
     /// Acceptance 9: protocol 1 prices the whole main transcript as the
     /// loop driver, writes no interval line and no `driver.tsv`.
     #[test]
