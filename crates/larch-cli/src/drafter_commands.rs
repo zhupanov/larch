@@ -609,18 +609,7 @@ fn record_codex_usage(
     };
     match sink {
         CodexUsageSink::TokenRecord(token_record) => {
-            let model_line = if model.is_empty() {
-                String::new()
-            } else {
-                format!("MODEL={model}\n")
-            };
-            let record = format!(
-                "TOOL=codex\n{model_line}INPUT={}\nOUTPUT={}\nCACHE_READ={}\nTOTAL={}\nRAW={label}\n",
-                totals.uncached_input_tokens(),
-                totals.output_tokens(),
-                totals.cached_input_tokens(),
-                totals.total_tokens(),
-            );
+            let record = totals.token_record(model, label);
             let _written = atomic_write_utf8_in(root, token_record, &record, true, 0o600);
         }
         CodexUsageSink::Ledger => {

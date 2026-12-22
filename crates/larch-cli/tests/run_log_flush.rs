@@ -398,7 +398,7 @@ fn terminal_flush_is_complete_atomic_and_idempotent() {
     }
     assert_eq!(
         larch_core::hex_lower(&golden.finalize()),
-        "63ed4f3c6290c510fe37e72b5b6b8c8c353d566f1127a816558c3599b2201294",
+        "dc99f0dabd89c1ee107bf14f1b157bf7525e866552f9056a7b20f587ffb2062c",
         // Fixture-controlled timing and version inputs keep this snapshot
         // independent of release metadata.
         "terminal snapshot bytes drifted from the Rust final-report owner",

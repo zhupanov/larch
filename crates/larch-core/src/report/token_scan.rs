@@ -30,10 +30,10 @@ use crate::text::python_str as truthy_text;
 use crate::timestamp;
 use crate::vendor_model::{
     CLAUDE_FABLE_5_MODEL, CLAUDE_HAIKU_4_5_MODEL, CLAUDE_OPUS_4_8_MODEL, CLAUDE_OPUS_MODEL,
-    CLAUDE_SONNET_4_6_MODEL, CODEX_DEFAULT_MODEL, CODEX_FIX_MODEL_DEFAULT, CODEX_LEGACY_SOL_MODEL,
-    CODEX_REVIEW_MODEL_DEFAULT, CODEX_VOTE_MODEL_DEFAULT, CURSOR_DEFAULT_MODEL,
-    CURSOR_GROK_4_6_HIGH_MODEL, claude_sub_default_model, normalize_claude_ledger_model,
-    transcript_row_model,
+    CLAUDE_SONNET_4_6_MODEL, CODEX_DEFAULT_MODEL, CODEX_FIX_MODEL_DEFAULT,
+    CODEX_LEGACY_GPT_5_5_MODEL, CODEX_LEGACY_SOL_MODEL, CODEX_REVIEW_MODEL_DEFAULT,
+    CODEX_VOTE_MODEL_DEFAULT, CURSOR_DEFAULT_MODEL, CURSOR_GROK_4_6_HIGH_MODEL,
+    claude_sub_default_model, normalize_claude_ledger_model, transcript_row_model,
 };
 use crate::vendor_usage::json_usage_number;
 use crate::{OrderedJson, ensure_ascii_json, python_json_dumps};
@@ -65,7 +65,7 @@ const CLAUDE_COMPONENTS: [&str; 6] = [
     "cache_create_1h",
     "output",
 ];
-const CODEX_COMPONENTS: [&str; 3] = ["input", "cached_input", "output"];
+const CODEX_COMPONENTS: [&str; 4] = ["input", "cached_input", "cache_create", "output"];
 const CURSOR_COMPONENTS: [&str; 3] = ["input", "cache_read", "output"];
 const KNOWN_USAGE_FIELDS: [&str; 6] = [
     "input_tokens",
@@ -229,13 +229,19 @@ pub fn vendor_totals_from_report(report: &Map<String, Value>, vendor: TokenVendo
             Some(value) => safe_int(Some(value), 0),
         }
     };
+    // A report's Codex totals carry the cached input as `cache_read`, beside a
+    // `cached_input` of zero.
+    let cached_input = match (vendor, field("cached_input")) {
+        (TokenVendor::Codex, 0) => field("cache_read"),
+        (_vendor, cached_input) => cached_input,
+    };
     VendorTotals {
         input: field("input"),
         cache_read: field("cache_read"),
         cache_create: field("cache_create"),
         cache_create_5m: field("cache_create_5m"),
         cache_create_1h: field("cache_create_1h"),
-        cached_input: field("cached_input"),
+        cached_input,
         output: field("output"),
         total: field("total"),
     }
@@ -266,7 +272,9 @@ pub const fn effective_vendor_total(totals: &VendorTotals, vendor: TokenVendor) 
             let (five_minute, one_hour) = claude_effective_cache_create(totals);
             totals.input + totals.cache_read + five_minute + one_hour + totals.output
         }
-        TokenVendor::Codex => totals.input + totals.cached_input + totals.output,
+        TokenVendor::Codex => {
+            totals.input + totals.cached_input + totals.cache_create + totals.output
+        }
         TokenVendor::Cursor => totals.input + totals.cache_read + totals.output,
     };
     if component > 0 {
@@ -1043,6 +1051,7 @@ fn lane_bucket_value(vendor: TokenVendor, tally: UsageTally) -> Value {
         TokenVendor::Codex => bucket_value(&[
             ("input", tally.input),
             ("cached_input", tally.cache_read),
+            ("cache_create", tally.cache_create),
             ("output", tally.output),
             ("total", tally.total),
         ]),
@@ -1110,7 +1119,8 @@ fn resolve_row_model(
     }
     if row.model.is_empty() {
         let default = if vendor == TokenVendor::Codex {
-            CODEX_DEFAULT_MODEL
+            // Every live launch names its model, so this is past usage.
+            CODEX_LEGACY_GPT_5_5_MODEL
         } else {
             CURSOR_DEFAULT_MODEL
         };
@@ -1233,6 +1243,7 @@ pub fn summary_report(inputs: &TokenReportInputs) -> Map<String, Value> {
             bucket_value(&[
                 ("input", codex.input),
                 ("cached_input", codex.cache_read),
+                ("cache_write", codex.cache_create),
                 ("output", codex.output),
             ]),
         ),
@@ -1324,9 +1335,10 @@ pub fn render_token_report_buckets(inputs: &TokenReportInputs, vendor: TokenVend
             field("output"),
         ),
         TokenVendor::Codex => format!(
-            "INPUT={} CACHED_INPUT={} OUTPUT={}",
+            "INPUT={} CACHED_INPUT={} CACHE_WRITE={} OUTPUT={}",
             field("input"),
             field("cached_input"),
+            field("cache_create"),
             field("output"),
         ),
         TokenVendor::Cursor => format!(
@@ -1488,13 +1500,13 @@ pub(super) fn is_ledger_name(path: &Path) -> bool {
         && path.extension().is_some_and(|part| part == "jsonl")
 }
 
-/// The spawned Claude tokens of a report that have a priced kind.
-fn priced_claude_sub_tokens(report: &Map<String, Value>) -> i64 {
+/// The tokens of one lane of a report that have a priced kind.
+fn priced_tokens(report: &Map<String, Value>, vendor: TokenVendor) -> i64 {
     let totals = VendorTotals {
         total: 0,
-        ..vendor_totals_from_report(report, TokenVendor::ClaudeSub)
+        ..vendor_totals_from_report(report, vendor)
     };
-    effective_vendor_total(&totals, TokenVendor::ClaudeSub)
+    effective_vendor_total(&totals, vendor)
 }
 
 /// Fill a report's missing per-model split `key` from the run's ledger.
@@ -1518,30 +1530,36 @@ pub fn enrich_by_model(
     else {
         return false;
     };
-    if key == "BUCKETS_claude_sub_by_model" {
+    let split_vendor = match key {
+        "BUCKETS_codex_by_model" => Some(TokenVendor::Codex),
+        "BUCKETS_claude_sub_by_model" => Some(TokenVendor::ClaudeSub),
+        _other => None,
+    };
+    if let Some(vendor) = split_vendor {
         // The ledger only splits what the report counts. If the two disagree,
         // or a row names only a total, the report's own counts stay.
-        let known = vendor_totals_from_report(report, TokenVendor::ClaudeSub);
-        let split = vendor_totals_from_report(&ledger_report, TokenVendor::ClaudeSub);
-        let priced = priced_claude_sub_tokens(&ledger_report);
-        let same_total =
-            effective_vendor_total(&known, TokenVendor::ClaudeSub).max(known.total) == priced;
-        let same_kinds = priced_claude_sub_tokens(report) == 0
-            || (known.input, known.cache_read, known.output)
-                == (split.input, split.cache_read, split.output);
+        let known = vendor_totals_from_report(report, vendor);
+        let split = vendor_totals_from_report(&ledger_report, vendor);
+        let priced = priced_tokens(&ledger_report, vendor);
+        let same_total = effective_vendor_total(&known, vendor).max(known.total) == priced;
+        let kinds = |totals: &VendorTotals| {
+            let cached = totals.cache_read.max(totals.cached_input);
+            (totals.input, cached, totals.output)
+        };
+        let same_kinds = priced_tokens(report, vendor) == 0 || kinds(&known) == kinds(&split);
         if priced == 0 || !same_total || !same_kinds {
             return false;
         }
         // The lanes read the split only beside its aggregate bucket.
-        let aggregate = "BUCKETS_claude_sub";
-        let usable = object_field(report, aggregate).is_some_and(|bucket| {
-            TokenVendor::ClaudeSub
+        let aggregate = format!("BUCKETS_{}", vendor.as_str());
+        let usable = object_field(report, &aggregate).is_some_and(|bucket| {
+            vendor
                 .components()
                 .iter()
                 .any(|key| safe_int(bucket.get(*key), 0) > 0)
         });
-        if !usable && let Some(bucket) = ledger_report.get(aggregate) {
-            let _prior = report.insert(aggregate.to_owned(), bucket.clone());
+        if !usable && let Some(bucket) = ledger_report.get(&aggregate) {
+            let _prior = report.insert(aggregate, bucket.clone());
         }
     }
     let _prior = report.insert(key.to_owned(), Value::Object(by_model.clone()));

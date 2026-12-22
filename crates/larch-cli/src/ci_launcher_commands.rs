@@ -571,21 +571,7 @@ fn record_codex_token_record(
             return;
         }
     };
-    let model_line = if model.is_empty() {
-        String::new()
-    } else {
-        format!("MODEL={model}\n")
-    };
-    artifacts.write(
-        token_record,
-        &format!(
-            "TOOL=codex\n{model_line}INPUT={}\nOUTPUT={}\nCACHE_READ={}\nTOTAL={}\nRAW=codex_ci_fix\n",
-            totals.uncached_input_tokens(),
-            totals.output_tokens(),
-            totals.cached_input_tokens(),
-            totals.total_tokens(),
-        ),
-    );
+    artifacts.write(token_record, &totals.token_record(model, "codex_ci_fix"));
 }
 
 // ---------------------------------------------------------------------------

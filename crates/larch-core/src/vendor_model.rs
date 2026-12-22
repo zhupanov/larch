@@ -11,6 +11,9 @@ pub const CURSOR_GROK_4_6_HIGH_MODEL: &str = "cursor-grok-4.6-high";
 pub const CODEX_DEFAULT_MODEL: &str = "gpt-6-astra";
 /// Historical default model recognized in archived ledgers, never a launch default.
 pub const CODEX_LEGACY_SOL_MODEL: &str = "gpt-5.6-sol";
+/// Historical Codex model: the one that ran usage recorded with no model name.
+/// Never a launch default.
+pub const CODEX_LEGACY_GPT_5_5_MODEL: &str = "gpt-5.5";
 /// Default Codex model for the review role.
 pub const CODEX_REVIEW_MODEL_DEFAULT: &str = "gpt-5.6-luna";
 /// Default Codex model for the vote role.

@@ -548,7 +548,8 @@ fn cost_fields(
         return unavailable;
     }
     enrich_by_model(&mut data, run_dir);
-    let mut argv = report::token_argv_from_report(&data);
+    let mut argv =
+        report::token_argv_from_report(&data, &report::manifest_only_started_at_text(run_dir));
     if argv.is_empty() {
         return unavailable;
     }
