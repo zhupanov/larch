@@ -114,13 +114,15 @@ pub(super) mod audit_epic_run_read_tests {
             }
         }
 
-        /// `text` with `<pr>` as the forge's change separator.
+        /// `text` with `<pr>` as the forge's change separator, and
+        /// `<pipelines>` as what stands before the id in a CI run's URL.
         pub fn own(&self, text: &str) -> String {
-            let separator = match self.kind {
-                ForgeKind::GitHub => "#",
-                ForgeKind::GitLab => "!",
+            let (separator, pipelines) = match self.kind {
+                ForgeKind::GitHub => ("#", "/actions/runs/"),
+                ForgeKind::GitLab => ("!", "/-/pipelines/"),
             };
             text.replace("<pr>", separator)
+                .replace("<pipelines>", pipelines)
         }
 
         /// Give the audit an unread run directory.

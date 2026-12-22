@@ -10,3 +10,21 @@ pub const NO_REDONE: &str =
 pub const NO_STALLED: &str = "None: no step shows in 3 or more sessions.";
 pub const STEP_KINDS: &str =
     "Step kinds come from the final state table; `run` is the loop driver and session agents.";
+pub const NO_TIMELINE: &str = "No timeline in the epic: no checkpoint has recorded a step owner's log, so the steps' phases and their durations are unknown.";
+pub const NO_WAITS: &str = "No wait line in the timeline: the pipelines' times are unknown.";
+
+/// No step the agents of `keys` were charged to is in the timeline.
+#[must_use]
+pub fn no_selected_step(keys: &str) -> String {
+    format!(
+        "None of the steps the agents of {keys} were charged to has a line in the epic's timeline, so their phases and their durations are unknown."
+    )
+}
+
+/// `--session` left out all `lines` wait lines and forge-timed pipeline lines.
+#[must_use]
+pub fn no_covered_wait(lines: usize) -> String {
+    format!(
+        "None of the timeline's {lines} wait lines and pipeline lines timed by the forge fell in the sessions covered: each fell in another session, or before any."
+    )
+}

@@ -9,6 +9,14 @@ use crate::{
     },
 };
 
+/// Whether `phase` is `own <n>`, an owner start in larch version 58's log.
+#[must_use]
+pub fn is_own_phase(phase: &str) -> bool {
+    phase
+        .strip_prefix("own ")
+        .is_some_and(|number| number.parse::<u32>().is_ok())
+}
+
 /// One line of a step's log.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Line {
@@ -86,6 +94,29 @@ impl Timeline {
         self.past(i)
             .filter(|&next| line.phase == "wait" && self.lines[next].step == line.step)
     }
+
+    /// For each line, the line its time runs to: the next of its step, and for
+    /// a wait [`Self::till`]'s. `None` for a step's last line, and for the
+    /// readings logged as a wait begins.
+    #[must_use]
+    pub fn until(&self) -> Vec<Option<usize>> {
+        let mut until = vec![None; self.lines.len()];
+        let mut i = 0;
+        while i < self.lines.len() {
+            if self.lines[i].phase == "wait" {
+                until[i] = self.till(i);
+                i = self.past(i).unwrap_or(self.lines.len());
+            } else {
+                until[i] = self
+                    .lines
+                    .get(i + 1)
+                    .filter(|next| next.step == self.lines[i].step)
+                    .map(|_| i + 1);
+                i += 1;
+            }
+        }
+        until
+    }
 }
 
 #[cfg(test)]
@@ -136,5 +167,22 @@ mod tests {
         ]);
         assert_eq!(another.past(0), Some(2), "another step's reading");
         assert_eq!(another.till(0), None);
+        assert_eq!(another.until(), [None, None, None]);
+    }
+
+    #[test]
+    fn a_line_runs_to_the_next_of_its_step_and_a_waits_reading_has_no_time() {
+        let lines = timeline(&[
+            ("s1", "start", "s1 own"),
+            ("s1", "note", READING),
+            ("s1", "wait", "acme/app#4 0123"),
+            ("s1", "note", READING),
+            ("s1", "note", READING),
+            ("s1", "wait", "acme/app#4 4567"),
+            ("s1", "pipeline", "green"),
+            ("s2", "wait", "acme/app#5 0123"),
+        ]);
+        let ends = [Some(1), Some(2), Some(5), None, None, Some(6), None, None];
+        assert_eq!(lines.until(), ends);
     }
 }

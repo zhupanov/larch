@@ -113,3 +113,30 @@ None.
 | `20260113T080000Z-00e1` | session | claude-opus-5-6 | 25 | 3.00 | `costs:20260113T080000Z-00e1` |
 
 The loop driver's spend: - over 0 sessions.
+
+## Timelines
+
+### By step
+
+The time after a line runs to the step's next line, whatever that is: after `start` an agent is at work, after `handback` the owner is deciding what comes next. A `wait` line is timed past the context readings logged as the wait begins, which carry the wait's time and get none of their own. A step's last line has no time. A gap between two sessions counts in the time. Times are `H:MM:SS`.
+
+| Step | First | Last | Elapsed | After start | After handback | After wait | After pipeline | After risk | After review | After triage | After discuss | After settled | After decided | After escalate | After agreed | After merged | After end | After note | After ask | After answer | Agreed to merged | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| s1 | 2026-01-13T08:05:00Z | 2026-01-13T10:48:00Z | 2:43:00 | 1, 0:50:00 | - | - | - | 1, 0:15:00 | 1, 0:55:00 | - | - | - | - | - | 1, 0:03:00 | 1, - | - | 1, 0:40:00 | - | - | 0:03:00 | `timeline:20260113T080000Z-00e1` |
+
+*After* a phase: its lines and the time after them; `<lines>, -` when none of them has a time, and - with no line of the phase. An `own <n>` line, an owner start in version 58's log, counts as `start`; any other phase is in *Each line* alone. *Agreed to merged*: from the step's last agreement (an `agreed` line, a note starting `agreed `, or an `end` starting `agreed`) to its last `merged` line after it.
+
+### Pipeline waits
+
+No wait line in the timeline: the pipelines' times are unknown.
+
+### Each line
+
+| Step | Time | Phase | Until the next | Text | Evidence |
+|---|---|---|---|---|---|
+| s1 | 2026-01-13T08:05:00Z | start | 0:50:00 | s1 own | `timeline:20260113T080000Z-00e1` |
+| s1 | 2026-01-13T08:55:00Z | risk | 0:15:00 | moderate two modules | `timeline:20260113T080000Z-00e1` |
+| s1 | 2026-01-13T09:10:00Z | review | 0:55:00 | 1 ran codex,cursor failed - | `timeline:20260113T080000Z-00e1` |
+| s1 | 2026-01-13T10:05:00Z | note | 0:40:00 | ran make rust-check: passed | `timeline:20260113T080000Z-00e1` |
+| s1 | 2026-01-13T10:45:00Z | agreed | 0:03:00 | 1111111111111111111111111111111111111111 rounds 1 blocking 1 other 0 capped 0 decided_alone 0 | `timeline:20260113T080000Z-00e1` |
+| s1 | 2026-01-13T10:48:00Z | merged | - | acme/app<pr>41 9999999999999999999999999999999999999999 | `timeline:20260113T080000Z-00e1` |

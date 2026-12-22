@@ -97,3 +97,7 @@ None.
 | `20260105T090000Z-1a2b` | session | claude-opus-5-6 | 12 | 1.25 | `costs:20260105T090000Z-1a2b` |
 
 The loop driver's spend: - over 0 sessions.
+
+## Timelines
+
+No timeline in the epic: no checkpoint has recorded a step owner's log, so the steps' phases and their durations are unknown.

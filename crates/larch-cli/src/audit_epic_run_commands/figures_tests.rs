@@ -2,9 +2,10 @@
 //!
 //! Each fixture under `fixtures/figures` is one epic: `<name>.epic.txt` holds
 //! its body and its session comments, each after a line `=== <mark>`, with
-//! `<pr>` for the forge's change separator. The expected files are
+//! `<pr>` for the forge's change separator and `<pipelines>` for what stands
+//! before the id in a CI run's URL. The expected files are
 //! `<name>.figures.md.golden.txt` and `<name>.figures.tsv.golden.txt`, with
-//! `<epic>` for the epic's reference.
+//! the same marks and `<epic>` for the epic's reference.
 
 #[cfg(test)]
 pub(super) mod audit_epic_run_figures_tests {
@@ -47,6 +48,7 @@ pub(super) mod audit_epic_run_figures_tests {
     pub const PAID_CALLS: Fixture = fixture!("paid-calls");
     pub const PROTOCOL_1: Fixture = fixture!("protocol-1");
     pub const MIGRATED: Fixture = fixture!("migrated");
+    pub const TIMELINES: Fixture = fixture!("timelines");
 
     /// `TWO_SESSIONS`' keys.
     const FIRST: &str = "20260106T080000Z-00a1";
@@ -176,10 +178,10 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
             let shown = printed(&args(world));
             let text = world.file("figures.md");
             assert_eq!(shown, text);
-            let own = |text: &str| text.replace(world.epic(), "<epic>");
-            assert_eq!(own(&text), figures, "{}", own(&text));
-            let cells = own(&world.file("figures.tsv"));
-            assert_eq!(cells, tsv, "{cells}");
+            let own = |text: &str| world.own(text).replace("<epic>", world.epic());
+            assert_eq!(text, own(figures), "{text}");
+            let cells = world.file("figures.tsv");
+            assert_eq!(cells, own(tsv), "{cells}");
             assert_eq!(
                 world.file("faults.tsv").lines().count(),
                 1 + usize::from(fixture == LATE_ALONE)
@@ -220,6 +222,11 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
     #[test]
     fn an_epic_migrated_from_protocol_one_matches_its_golden_files() {
         matches_golden(MIGRATED);
+    }
+
+    #[test]
+    fn steps_that_wait_and_land_match_their_golden_files() {
+        matches_golden(TIMELINES);
     }
 
     #[test]
@@ -296,6 +303,10 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
                 "{shown}"
             );
             for ([table, row, _], [value, sessions, _]) in cells(world) {
+                // A step's lines are kept whole, whichever session wrote them.
+                if ["By step", "Each line"].contains(&table.as_str()) {
+                    continue;
+                }
                 // The loop driver's spend is unknown here, so it rests on none.
                 assert!(sessions == SECOND || value == "-", "{table}: {row}");
             }
