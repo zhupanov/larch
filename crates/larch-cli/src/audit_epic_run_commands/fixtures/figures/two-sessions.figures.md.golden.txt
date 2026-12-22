@@ -19,3 +19,40 @@ Covers every session of the epic: `20260106T080000Z-00a1`, `20260107T080000Z-00b
 Each session's note:
 
 - `20260106T080000Z-00a1`: drained once the operator had answered q1
+
+## Across sessions
+
+### How each session ended
+
+| Session | Ended | Why | Evidence |
+|---|---|---|---|
+| `20260106T080000Z-00a1` | drained | the session agent drained at 2026-01-06T10:55:00Z, at 221000 tokens | `costs:20260106T080000Z-00a1`, `timeline:20260106T080000Z-00a1` |
+| `20260107T080000Z-00b2` | blocked | the epic is open and no later session ran: blocked, denied, or still running | `costs:20260107T080000Z-00b2`, `timeline:20260107T080000Z-00b2` |
+
+### Recurring anomalies
+
+None: no anomaly shows in two or more sessions.
+
+### Work redone after a drain or a broken session
+
+None: no step got a new owner right after a drained or broken session it was under way in.
+
+### Steps seen in 3 or more sessions
+
+None: no step shows in 3 or more sessions.
+
+### Tripwire
+
+| Session | Tripwire | Evidence |
+|---|---|---|
+| `20260106T080000Z-00a1` | not recorded | `costs:20260106T080000Z-00a1` |
+| `20260107T080000Z-00b2` | not recorded | `costs:20260107T080000Z-00b2` |
+
+### Cost by step kind
+
+| Kind | `20260106T080000Z-00a1` | `20260107T080000Z-00b2` | Total | Evidence |
+|---|---|---|---|---|
+| issue | 14.44 | 6.40 | 20.84 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `state` |
+| run | 5.10 | 3.60 | 8.70 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2` |
+
+Step kinds come from the final state table; `run` is the loop driver and session agents.

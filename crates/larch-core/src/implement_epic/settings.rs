@@ -179,14 +179,7 @@ impl Settings {
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty())
         };
-        let number = |name: &str, default: u64| -> Result<u64, String> {
-            value(name).map_or(Ok(default), |text| {
-                text.parse::<u64>()
-                    .ok()
-                    .filter(|number| *number > 0)
-                    .ok_or_else(|| format!("{ENV_PREFIX}{name} must be a positive integer"))
-            })
-        };
+        let number = |name: &str, default: u64| positive_integer(&lookup, name, default);
         let defaults = Self::default();
         let tripwire_cents = match value("TRIPWIRE") {
             None => defaults.tripwire_cents,
@@ -204,7 +197,7 @@ impl Settings {
             agents: usize::try_from(number("AGENTS", 12)?).unwrap_or(usize::MAX),
             tripwire_cents,
             tripwire_steps: number("TRIPWIRE_STEPS", 3)?,
-            driver_context: number("DRIVER_CONTEXT", 200_000)?,
+            driver_context: driver_context_setting(&lookup)?,
             context: number("CONTEXT", 150_000)?,
             await_seconds: number("AWAIT_SECONDS", 150)?,
             await_poll: number("AWAIT_POLL", 5)?,
@@ -216,6 +209,35 @@ impl Settings {
             prices: value("PRICES"),
         })
     }
+}
+
+/// A whole number above 0, unset or blank meaning `default`.
+fn positive_integer(
+    lookup: impl Fn(&str) -> Option<String>,
+    name: &str,
+    default: u64,
+) -> Result<u64, String> {
+    lookup(&format!("{ENV_PREFIX}{name}"))
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .map_or(Ok(default), |text| {
+            text.parse::<u64>()
+                .ok()
+                .filter(|number| *number > 0)
+                .ok_or_else(|| format!("{ENV_PREFIX}{name} must be a positive integer"))
+        })
+}
+
+/// The session agent's context limit, in tokens: `DRIVER_CONTEXT`, unset or
+/// blank meaning 200000.
+///
+/// [`Settings`] holds it too; a reader that needs it alone takes it from
+/// here, so that no other malformed setting refuses it.
+///
+/// # Errors
+/// Refuses a value that is not a whole number above 0.
+pub fn driver_context_setting(lookup: impl Fn(&str) -> Option<String>) -> Result<u64, String> {
+    positive_integer(lookup, "DRIVER_CONTEXT", 200_000)
 }
 
 /// Parse a run protocol number: `1` or `2`.
@@ -288,31 +310,6 @@ pub struct ContextTiers {
     pub hand_back: u64,
 }
 
-/// A setting that is a whole number of tokens above 0.
-fn tokens(
-    lookup: impl Fn(&str) -> Option<String>,
-    name: &str,
-    default: u64,
-) -> Result<u64, String> {
-    lookup(&format!("{ENV_PREFIX}{name}"))
-        .map(|text| text.trim().to_owned())
-        .filter(|text| !text.is_empty())
-        .map_or(Ok(default), |text| {
-            text.parse::<u64>()
-                .ok()
-                .filter(|number| *number > 0)
-                .ok_or_else(|| format!("{ENV_PREFIX}{name} must be a positive integer"))
-        })
-}
-
-/// Read `DRIVER_CONTEXT` (default 200000) alone, as [`Settings`] reads it.
-///
-/// # Errors
-/// Refuses a value that is not a whole number of tokens above 0.
-pub fn driver_context(lookup: impl Fn(&str) -> Option<String>) -> Result<u64, String> {
-    tokens(lookup, "DRIVER_CONTEXT", 200_000)
-}
-
 /// Read `FIXER_CONTEXT` (default 150000) and `HANDBACK_CONTEXT` (default
 /// 250000).
 ///
@@ -324,7 +321,7 @@ pub fn driver_context(lookup: impl Fn(&str) -> Option<String>) -> Result<u64, St
 /// Refuses a value that is not a whole number of tokens above 0, and a fixer
 /// limit not below the hand-back limit.
 pub fn context_tiers(lookup: impl Fn(&str) -> Option<String>) -> Result<ContextTiers, String> {
-    let read = |name: &str, default: u64| tokens(&lookup, name, default);
+    let read = |name: &str, default: u64| positive_integer(&lookup, name, default);
     let tiers = ContextTiers {
         fixer: read("FIXER_CONTEXT", 150_000)?,
         hand_back: read("HANDBACK_CONTEXT", 250_000)?,
@@ -538,6 +535,21 @@ mod tests {
                 Settings::from_lookup(lookup(&[(name, value)])).is_err(),
                 "{name}={value}"
             );
+        }
+    }
+
+    #[test]
+    fn the_driver_context_reads_apart_from_the_others() {
+        let read = |set: &[(&str, &str)]| driver_context_setting(lookup(set));
+        assert_eq!(read(&[]), Ok(Settings::default().driver_context));
+        assert_eq!(read(&[("DRIVER_CONTEXT", " ")]), Ok(200_000));
+        assert_eq!(read(&[("DRIVER_CONTEXT", " 9000 ")]), Ok(9_000));
+        assert_eq!(read(&[("MERGE_METHOD", "fast")]), Ok(200_000));
+        for value in ["0", "lots", "-1"] {
+            let refused = Err(format!(
+                "{ENV_PREFIX}DRIVER_CONTEXT must be a positive integer"
+            ));
+            assert_eq!(read(&[("DRIVER_CONTEXT", value)]), refused, "{value}");
         }
     }
 

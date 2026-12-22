@@ -13,3 +13,38 @@ Covers every session of the epic: `20251220T080000Z`.
 *Over 200k*: requests sent with more than 200,000 tokens of context, and their share. *Written again*: requests that wrote their context to the cache again after it lapsed. The averages are the tripwire's, dollars a step, as the session recorded them; *Targets counted*, the skill-step targets the tripwire set the skill steps' dollars against; *Average a target*, those dollars over them; both - with no skill step's spend and in a record from before the columns.
 
 *Protocol 1*: a record from before larch recorded a session row: its requests and dollars are its cost rows' sums, and what it never recorded is -.
+
+## Across sessions
+
+### How each session ended
+
+| Session | Ended | Why | Evidence |
+|---|---|---|---|
+| `20251220T080000Z` | drained | the session agent reached 212000 tokens | `costs:20251220T080000Z`, `timeline:20251220T080000Z` |
+
+### Recurring anomalies
+
+None: no anomaly shows in two or more sessions.
+
+### Work redone after a drain or a broken session
+
+None: no step got a new owner right after a drained or broken session it was under way in.
+
+### Steps seen in 3 or more sessions
+
+None: no step shows in 3 or more sessions.
+
+### Tripwire
+
+| Session | Tripwire | Evidence |
+|---|---|---|
+| `20251220T080000Z` | not recorded | `costs:20251220T080000Z` |
+
+### Cost by step kind
+
+| Kind | `20251220T080000Z` | Total | Evidence |
+|---|---|---|---|
+| issue | 4.65 | 4.65 | `costs:20251220T080000Z`, `state` |
+| run | 5.35 | 5.35 | `costs:20251220T080000Z` |
+
+Step kinds come from the final state table; `run` is the loop driver and session agents.

@@ -4,9 +4,11 @@
 //! that session's interval, so the loop rows of a loop's sessions sum to
 //! the driver's spend once. The loop begins at the operator's last prompt
 //! at or before its first session's launch: lines before it are skipped
-//! before any request is counted or priced. A session's interval is
-//! `(from, to]` of request times, `from` the last cut `driver.tsv` records
-//! for the loop (the loop's beginning, inclusive, for its first interval).
+//! before any request is counted or priced. When an earlier loop of the
+//! same transcript counted past that prompt, it begins at that loop's last
+//! cut instead (#9463). A session's interval is `(from, to]` of request
+//! times, `from` the last cut `driver.tsv` records for the loop (the loop's
+//! beginning for its first interval, inclusive when it is a prompt).
 //! A request with no time counts in the first interval that sees it, and
 //! its id is recorded so no later interval counts it again.
 //!
@@ -71,8 +73,8 @@ pub struct Cut {
     pub id: String,
     /// The loop's id.
     pub loop_id: String,
-    /// The interval's start; none when the loop's first interval had no
-    /// prompt to begin at.
+    /// The interval's start; none when the loop had neither a prompt nor an
+    /// earlier loop's cut to begin at.
     pub from: Option<i64>,
     /// The interval's end: the last confirmed checkpoint's time.
     pub to: i64,
@@ -183,16 +185,32 @@ pub fn record(cuts: &mut Vec<Cut>, cut: Cut) {
 /// Where a session's interval runs.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Span {
-    /// The last cut of another session of the loop; none: the interval
-    /// starts at the loop's beginning, inclusive.
+    /// The last cut of another session of the loop, or of an earlier session
+    /// of the transcript's other loops; none: the interval starts at the loop's prompt,
+    /// inclusive.
     pub after: Option<i64>,
     /// The interval's end, inclusive.
     pub to: i64,
-    /// Untimed request ids other sessions of the loop already counted.
+    /// Untimed request ids other sessions, of the loop or of the
+    /// transcript's other loops, already counted.
     pub counted: BTreeSet<String>,
     /// When set, the only untimed request ids it counts: a recorded cut
     /// priced again.
     pub only: Option<BTreeSet<String>>,
+}
+
+impl Span {
+    /// The span without what `earlier`, the cuts of the earlier sessions of
+    /// the transcript's other loops, already counted: it starts at their last `to` when that is
+    /// later than its own start.
+    #[must_use]
+    pub fn past(mut self, earlier: &[Cut]) -> Self {
+        let last = earlier.iter().map(|cut| cut.to.min(self.to)).max();
+        self.after = self.after.max(last);
+        self.counted
+            .extend(earlier.iter().flat_map(|cut| cut.untimed.iter().cloned()));
+        self
+    }
 }
 
 /// The span of session `id` of loop `loop_id` up to `to`: from the latest
@@ -254,7 +272,7 @@ pub fn beginning(text: &str, launched: i64) -> Option<(usize, i64)> {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Interval {
     pub row: AgentRow,
-    /// The interval's start: the span's, else the loop's beginning.
+    /// The interval's start: the later of the span's and the loop's prompt.
     pub from: Option<i64>,
     /// The ids of its requests with no time.
     pub untimed: Vec<String>,
@@ -329,14 +347,15 @@ pub fn interval(
     ROLE.clone_into(&mut row.role);
     Ok(Interval {
         row,
-        from: span.after.or_else(|| begun.map(|(_, time)| time)),
+        from: span.after.max(begun.map(|(_, time)| time)),
         untimed,
     })
 }
 
 /// The costs comment's line after the loop driver's row:
 /// `driver-interval <loop id> <from> <to>`, UTC to the millisecond, `from`
-/// `-` when the loop had no prompt to begin at.
+/// `-` when the loop had neither a prompt nor an earlier loop's cut to
+/// begin at.
 #[must_use]
 pub fn interval_line(loop_id: &str, from: Option<i64>, to: i64) -> String {
     format!(

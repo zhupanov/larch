@@ -289,6 +289,52 @@ mod driver_tests {
         assert_eq!(second.from, Some(at("2026-01-01T01:00:00Z")));
     }
 
+    /// #9463: with no prompt between two loops' launches, the later loop
+    /// begins at the earlier one's last cut, and counts none of the untimed
+    /// requests it recorded; with a prompt after that cut, at the prompt.
+    #[test]
+    fn a_later_loop_begins_past_what_an_earlier_one_counted() {
+        let mut lines = vec![
+            prompt("/implement-epic a#1", "2026-01-01T00:00:00Z"),
+            request("a1", HAIKU, Some("2026-01-01T00:01:00Z")),
+            request("u1", HAIKU, None),
+            request("b1", HAIKU, Some("2026-01-01T01:01:00Z")),
+            request("u2", HAIKU, None),
+        ];
+        let earlier = [Cut {
+            session: 1,
+            id: "A1".to_owned(),
+            loop_id: "A".to_owned(),
+            from: Some(at("2026-01-01T00:00:00Z")),
+            to: at("2026-01-01T00:30:00Z"),
+            untimed: vec!["u1".to_owned()],
+        }];
+        let launched = Some(at("2026-01-01T01:00:00.400Z"));
+        let to = at("2026-01-01T01:30:00Z");
+        let price = |lines: &[String]| {
+            interval(
+                &lines.join("\n"),
+                launched,
+                &span(&[], "B", "B1", to).past(&earlier),
+                &table(),
+            )
+            .expect("priced")
+        };
+        let chained = price(&lines);
+        assert_eq!(ids(&chained), (2, "b1".to_owned(), "u2".to_owned()));
+        assert_eq!(chained.from, Some(earlier[0].to));
+        assert_eq!(chained.untimed, ["u2"]);
+
+        lines.insert(3, prompt("/implement-epic b#2", "2026-01-01T01:00:00Z"));
+        let prompted = price(&lines);
+        assert_eq!(ids(&prompted), (2, "b1".to_owned(), "u2".to_owned()));
+        assert_eq!(prompted.from, Some(at("2026-01-01T01:00:00Z")));
+
+        // An interval the earlier loop counted whole is empty, not reversed.
+        let inside = span(&[], "B", "B1", at("2026-01-01T00:10:00Z")).past(&earlier);
+        assert_eq!(inside.after, Some(inside.to));
+    }
+
     /// Protocol 2's agent pricing reads only the main transcript's Agent
     /// calls; protocol 1 still prices it whole.
     #[test]

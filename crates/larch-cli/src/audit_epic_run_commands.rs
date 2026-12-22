@@ -46,7 +46,7 @@ use larch_core::{
         is_token,
         lift::create,
         rounds::parse_comment,
-        settings::driver_context,
+        settings::driver_context_setting,
         table::{one_line, project_of},
     },
 };
@@ -159,7 +159,9 @@ pub fn run(command: AuditEpicRunCommand) -> ExitCode {
         AuditEpicRunCommand::Read(args) => read(&args, |name| env::var(name).ok()),
         AuditEpicRunCommand::Rounds(args) => rounds(&args),
         AuditEpicRunCommand::Decisions(args) => read_decisions(&args, |name| env::var(name).ok()),
-        AuditEpicRunCommand::Figures(args) => write_figures(&args, stage),
+        AuditEpicRunCommand::Figures(args) => {
+            write_figures(&args, |name| env::var(name).ok(), stage)
+        }
     })
 }
 
@@ -356,7 +358,7 @@ pub fn read(args: &ReadArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
     if sessions.symlink_metadata().is_ok() {
         return Err(taken());
     }
-    let limit = driver_context(bindings::env)?;
+    let limit = driver_context_setting(bindings::env)?;
     let epic = &facts.epic;
     let (view, mut records, part, now) = with_recorded_forge(&facts, async |forge, pace| {
         let view = forge
@@ -491,13 +493,16 @@ pub fn rounds(args: &RoundsArgs) -> Verb {
 }
 
 /// `figures`: the run directory's figures, as `figures.md` and a line a cell
-/// in `figures.tsv`, each staged through `stage`.
+/// in `figures.tsv`, each staged through `stage`. Its setting is read through
+/// `lookup`.
 pub fn write_figures(
     args: &FiguresArgs,
+    lookup: impl Fn(&str) -> Option<String>,
     mut stage: impl FnMut(&Path, &str) -> Result<NamedTempFile, String>,
 ) -> Verb {
     let dir = std::path::absolute(&args.run)
         .map_err(|error| format!("{}: {error}", args.run.display()))?;
+    let driver_context = driver_context_setting(lookup)?;
     let mut run = Run::load(&dir)?;
     let beside = args
         .beside
@@ -512,7 +517,7 @@ pub fn write_figures(
     if let Some(file) = files.iter().find(|file| file.is_dir()) {
         return Err(format!("{} is a directory", file.display()));
     }
-    let (text, cells) = figures::render(&run, beside.as_ref());
+    let (text, cells) = figures::render(&run, beside.as_ref(), driver_context);
     // Both are staged before either is replaced, so that a failed write can't
     // leave new figures beside old cells.
     let staged = [stage(&dir, &text)?, stage(&dir, &cells)?];
@@ -598,6 +603,8 @@ fn decision_lines(file: &Path, items: &[&str], not_counted: usize, destination: 
     ])
 }
 
+#[cfg(test)]
+mod across_tests;
 #[cfg(test)]
 mod figures_tests;
 #[cfg(test)]
