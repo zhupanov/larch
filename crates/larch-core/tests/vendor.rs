@@ -6,7 +6,7 @@ use larch_core::{
     build_codex_resume_argv, build_codex_session_argv, build_cursor_argv,
     build_cursor_create_chat_argv, build_cursor_resume_argv, build_vendor_registry,
     codex_auth_args, codex_env_auth_from_key, extract_model_from_argv,
-    is_transient_claude_api_error, parse_claude_envelope, trust_config_arg,
+    is_transient_claude_api_error, parse_claude_envelope,
 };
 use std::collections::BTreeSet;
 
@@ -44,8 +44,6 @@ fn codex_read_only_zero_add_dirs_argv_prompt() {
             "read-only",
             "-C",
             "/repo",
-            "-c",
-            &trust_config_arg("/repo"),
             "--output-last-message",
             "/tmp/out.txt",
             "--json",
@@ -83,8 +81,6 @@ fn codex_workspace_write_one_add_dir_with_model() {
             "gpt-test",
             "-c",
             "model_reasoning_effort=\"high\"",
-            "-c",
-            &trust_config_arg("/repo"),
             "--output-last-message",
             "/tmp/out.txt",
             "--json",
@@ -123,6 +119,27 @@ fn codex_multiple_add_dirs_preserve_order_and_stdin_prompt() {
     assert_eq!(&stdin[stdin.len() - 2..], ["--", "-"]);
 }
 
+/// Codex splits a `-c` key on every dot, even inside quotes, so a path there
+/// stops the launch (#9474).
+#[test]
+fn codex_config_overrides_never_carry_the_workdir() {
+    let workdir = "/repo/.claude/worktrees/agent-1";
+    let request = VendorLaunchRequest::new(workdir, "/tmp/out.txt", "p");
+    let handle = VendorSessionHandle::create("codex", "019fc6b3-e6c4-7892-a97a-c80b30a7f5b0")
+        .expect("codex");
+    let launches = [
+        build_codex_argv("read-only", &request, CodexEnvAuth::Include).expect("read-only"),
+        build_codex_argv("workspace-write", &request, CodexEnvAuth::Include).expect("write"),
+        build_codex_resume_argv(&handle, &request).expect("resume"),
+    ];
+    for launch in launches {
+        let argv = launch.full_argv();
+        for pair in argv.windows(2).filter(|pair| pair[0] == "-c") {
+            assert!(!pair[1].contains(workdir), "{}", pair[1]);
+        }
+    }
+}
+
 #[test]
 fn codex_auth_args_are_explicit_and_byte_exact() {
     let auth = codex_auth_args(CodexEnvAuth::Include);
@@ -130,8 +147,8 @@ fn codex_auth_args_are_explicit_and_byte_exact() {
     let argv = build_codex_argv("read-only", &codex_request(), CodexEnvAuth::Include)
         .expect("argv")
         .full_argv();
-    let trust_idx = argv.iter().position(|token| token == "-c").expect("trust");
-    assert_eq!(&argv[trust_idx + 2..trust_idx + 2 + auth.len()], auth);
+    let auth_idx = argv.iter().position(|token| token == "-c").expect("auth");
+    assert_eq!(&argv[auth_idx..auth_idx + auth.len()], auth);
     let omitted = build_codex_argv("read-only", &codex_request(), CodexEnvAuth::Omit)
         .expect("argv")
         .full_argv();
@@ -471,11 +488,6 @@ fn session_create_and_resume_argv_are_byte_exact() {
         resume
             .iter()
             .any(|token| token == "sandbox_mode=\"read-only\"")
-    );
-    assert!(
-        resume
-            .iter()
-            .any(|token| token == &trust_config_arg("/repo"))
     );
     assert_eq!(resume.last().map(String::as_str), Some("resume please"));
 }

@@ -445,6 +445,15 @@ fn codex_live_probe_success_writes_identity_stamp() {
             .iter()
             .any(|(key, _)| *key == ChildEnvironment::CodexHome)
     );
+    // Codex splits a `-c` key on every dot, so the workdir may only be the `-C`
+    // value (#9474).
+    let workdir = temp.path().to_str().expect("utf8");
+    let request = &runner.requests()[0];
+    let naming_workdir = request
+        .arguments()
+        .iter()
+        .filter(|argument| argument.to_string_lossy().contains(workdir));
+    assert_eq!(naming_workdir.collect::<Vec<_>>(), [workdir]);
 
     let stamp = temporary_root(temp.path())
         .path()

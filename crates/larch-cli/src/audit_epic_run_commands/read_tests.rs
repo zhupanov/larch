@@ -11,7 +11,7 @@ pub(super) mod audit_epic_run_read_tests {
     use super::super::{ReadArgs, RoundsArgs, read as read_with, rounds};
     use crate::implement_epic_commands::{
         Verb,
-        binding::{set_test_forge, with_forge},
+        binding::{set_test_forge, set_test_github, with_forge},
         bindings::set_test_env,
     };
     use larch_core::{
@@ -58,6 +58,7 @@ pub(super) mod audit_epic_run_read_tests {
     impl Drop for World {
         fn drop(&mut self) {
             set_test_forge(None);
+            set_test_github(None);
             set_test_env(None);
         }
     }
@@ -1843,5 +1844,438 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
             ),
             "answered after an outage"
         );
+    }
+
+    const LARCH: &str = "zhupanov/larch";
+    const SKILL: &str = "skills/implement-epic/SKILL.md";
+
+    /// A GitHub of larch's own, beside the epic's forge, whose default branch
+    /// has `commits`, newest first: each its SHA, clock, message and files.
+    /// Each one's parent is the next.
+    fn upstream(project: &str, commits: &[(&str, &str, &str, &[&str])]) -> Arc<FakeRunForge> {
+        let forge = Arc::new(FakeRunForge::new(ForgeKind::GitHub));
+        forge.add_project(project);
+        let history = commits
+            .iter()
+            .enumerate()
+            .map(|(n, (sha, clock, message, _))| {
+                let parents: Vec<&str> = commits.get(n + 1).iter().map(|next| next.0).collect();
+                BranchCommit {
+                    message: (*message).to_owned(),
+                    ..commit(sha, clock, &parents)
+                }
+            })
+            .collect();
+        let mut state = forge.state();
+        state
+            .branch_commits
+            .insert(format!("{project}:main"), history);
+        for (sha, _, _, files) in commits {
+            let files = files.iter().map(|&file| file.to_owned()).collect();
+            state.commit_files.insert(format!("{project}@{sha}"), files);
+        }
+        drop(state);
+        set_test_github(Some(forge.clone() as Arc<dyn RunForge>));
+        forge
+    }
+
+    /// The costs comment of `key` for a session that ran `source`.
+    fn costs_of(key: &str, source: &str) -> String {
+        costs(key, 1, LOOP_ROW).replace(&"b2".repeat(20), source)
+    }
+
+    /// `text` as the anomalies comment of `key`, one entry per issue.
+    fn anomalies(world: &World, id: &str, key: &str, filed: &[(u32, &str)]) {
+        let mut text = String::new();
+        for (n, filed) in filed {
+            writeln!(text, "A{n}. x\nWhere: run\nInstead: y\nFiled as: {filed}").expect("write");
+        }
+        world.post(id, &format!("anomalies:{key}"), &text);
+    }
+
+    /// Two sessions of 2026-01-02, whose clock `commit` reads too.
+    const EARLY: &str = "20260102T080000Z-4c2e";
+    const LATE: &str = "20260102T120000Z-00ab";
+
+    #[test]
+    fn each_session_is_set_beside_the_skills_history() {
+        on_each_forge(&body(&state_text()), |world| {
+            let (one, two) = ("1".repeat(40), "2".repeat(40));
+            let github = upstream(
+                LARCH,
+                &[
+                    ("late", "12:30:00", "Late (#9)", &[SKILL]),
+                    ("noon", "12:00:00", "Noon", &["README.md"]),
+                    (
+                        "merge",
+                        "09:00:00",
+                        "Merge pull request #7 from acme/x\n\nThe PR's\ttitle",
+                        &[
+                            "README.md",
+                            "crates/larch-cli/src/implement_epic_commands.rs",
+                        ],
+                    ),
+                    (&two, "07:30:00", "Two", &["docs/implement-epic.md"]),
+                    (&one, "07:00:00", "One", &[SKILL]),
+                ],
+            );
+            world.post("11", &format!("costs:{EARLY}"), &costs_of(EARLY, &one));
+            world.post("21", &format!("costs:{LATE}"), &costs_of(LATE, &two));
+            let lines = world.read();
+            let a1 = "a1".repeat(20);
+            assert_eq!(
+                world.rows("skills.tsv"),
+                [
+                    format!(
+                        "{EARLY}\t58.1.0\t{a1}\t{one}\t2026-01-02T07:00:00Z\t{two}\t2026-01-02T07:30:00Z"
+                    ),
+                    format!(
+                        "{LATE}\t58.1.0\t{a1}\t{two}\t2026-01-02T07:30:00Z\tnoon\t2026-01-02T12:00:00Z"
+                    ),
+                ]
+            );
+            // The baseline is the first session's source commit, which is not
+            // after itself; `noon` touches no path of the skill.
+            assert_eq!(
+                world.rows("skill-commits.tsv"),
+                [
+                    format!("{two}\t2026-01-02T07:30:00Z\tTwo\t-\t-\t-\t-"),
+                    "merge\t2026-01-02T09:00:00Z\tThe PR's title\t-\t#7\t-\t-".to_owned(),
+                    "late\t2026-01-02T12:30:00Z\tLate (#9)\t-\t#9\t-\t-".to_owned(),
+                ]
+            );
+            assert_eq!(
+                world.rows("skill-issues.tsv"),
+                ["#7\tunknown", "#9\tunknown"]
+            );
+            assert_eq!(world.file("skill-marks.tsv").lines().count(), 1);
+            let last = lines.iter().position(|line| line.starts_with("asked "));
+            assert_eq!(lines[last.expect("asked") + 1], "skills 3", "{lines:?}");
+            assert_eq!(world.forge.state().calls, Vec::<String>::new());
+            assert_eq!(github.state().calls, Vec::<String>::new());
+            // The walk starts at the head that was read, not at the branch.
+            let walks = github.state().first_parent_reads.clone();
+            assert_eq!(walks.len(), 1, "{walks:?}");
+            assert!(walks[0].starts_with("zhupanov/larch late "), "{walks:?}");
+        });
+    }
+
+    #[test]
+    fn a_version_58_session_is_baselined_by_its_start() {
+        let world = World::new(ForgeKind::GitHub, &body(&state_text()));
+        let source = "2".repeat(40);
+        upstream(
+            LARCH,
+            &[
+                (&source, "10:00:00", "Two", &[SKILL]),
+                ("mid", "08:30:00", "Mid", &[SKILL]),
+                ("old", "07:00:00", "Old", &[SKILL]),
+                ("older", "06:00:00", "Older", &[SKILL]),
+            ],
+        );
+        let old = &EARLY[..16];
+        world.post("11", &format!("timeline:{old}"), "### s1\n");
+        world.post("21", &format!("costs:{LATE}"), &costs_of(LATE, &source));
+        world.read();
+        let rows = world.rows("skills.tsv");
+        assert_eq!(
+            rows[0],
+            format!("{old}\t-\t-\t-\t-\told\t2026-01-02T07:00:00Z")
+        );
+        assert!(rows[1].ends_with(&format!("\t{source}\t2026-01-02T10:00:00Z")));
+        let commits = world.rows("skill-commits.tsv");
+        assert_eq!(commits.len(), 2, "{commits:?}");
+        assert!(commits[0].starts_with("mid\t"), "{commits:?}");
+    }
+
+    #[test]
+    fn a_session_after_every_commit_ran_the_branchs_head() {
+        let world = World::new(ForgeKind::GitHub, &body(&state_text()));
+        let github = upstream(LARCH, &[("head", "07:00:00", "Head", &[SKILL])]);
+        // Upstream doesn't have the source commit of a local build.
+        world.post(
+            "11",
+            &format!("costs:{EARLY}"),
+            &costs_of(EARLY, &"9".repeat(40)),
+        );
+        let lines = world.read();
+        assert!(
+            world.rows("skills.tsv")[0].ends_with("\t?\thead\t2026-01-02T07:00:00Z"),
+            "{:?}",
+            world.rows("skills.tsv")
+        );
+        assert_eq!(world.file("skill-commits.tsv").lines().count(), 1);
+        assert!(lines.contains(&"skills 0".to_owned()), "{lines:?}");
+        let walks = github.state().first_parent_reads.clone();
+        assert!(walks[0].starts_with("zhupanov/larch head "), "{walks:?}");
+    }
+
+    /// The epic's reference, its URL, and the URL of another host's epic.
+    const fn epic_names(kind: ForgeKind) -> (&'static str, &'static str, &'static str) {
+        match kind {
+            ForgeKind::GitHub => (
+                "acme/app#1",
+                "https://github.com/acme/app/issues/1",
+                "https://github.example.com/acme/app/issues/1",
+            ),
+            ForgeKind::GitLab => (
+                "acme&1",
+                "https://forge.test/groups/acme/-/epics/1",
+                "https://other.test/groups/acme/-/epics/1",
+            ),
+        }
+    }
+
+    #[test]
+    fn commits_are_marked_by_the_anomalies_and_the_epic_they_name() {
+        on_each_forge(&body(&state_text()), |world| {
+            let (epic, url, other) = epic_names(world.kind);
+            let named = format!("For {url}");
+            let foreign = format!("For {other}");
+            let github = upstream(
+                LARCH,
+                &[
+                    ("c7", "09:07:00", "Closes #43", &[SKILL]),
+                    ("c6", "09:06:00", "About #42 and acme/widgets#40", &[SKILL]),
+                    ("c5", "09:05:00", &foreign, &[SKILL]),
+                    ("c4", "09:04:00", &named, &[SKILL]),
+                    ("c3", "09:03:00", "Fix #41", &[SKILL]),
+                    ("c2", "09:02:00", "Fixes ACME/widgets#40, #41", &[SKILL]),
+                    ("c1", "07:00:00", "Before", &[SKILL]),
+                ],
+            );
+            github.add_issue("zhupanov/larch#41", "Bug", "Fixes acme/widgets#40");
+            github.add_issue("zhupanov/larch#42", "Found by a run", &format!("In {url}."));
+            github.add_issue("zhupanov/larch#43", "Other", "Unrelated");
+            github.add_issue("acme/widgets#40", "The wait", "Hung");
+            let widget = "https://github.com/acme/widgets/issues/40";
+            anomalies(world, "13", EARLY, &[(1, "- no bug"), (31, widget)]);
+            anomalies(world, "23", LATE, &[(2, widget)]);
+            world.read();
+            let both = format!("{EARLY} A31, {LATE} A2");
+            let row = |sha: &str, minute: u32, rest: &str| {
+                format!("{sha}\t2026-01-02T09:0{minute}:00Z\t{rest}")
+            };
+            assert_eq!(
+                world.rows("skill-commits.tsv"),
+                [
+                    row(
+                        "c2",
+                        2,
+                        &format!(
+                            "Fixes ACME/widgets#40, #41\tACME/widgets#40,#41\t-\texplicit fix\tacme/widgets#40: {both}; acme/widgets#40 by #41: {both}"
+                        )
+                    ),
+                    row(
+                        "c3",
+                        3,
+                        &format!("Fix #41\t#41\t-\texplicit fix\tacme/widgets#40 by #41: {both}")
+                    ),
+                    row(
+                        "c4",
+                        4,
+                        &format!(
+                            "{named}\t-\t{}\tworth a look\tthe commit names {epic}",
+                            if world.kind == ForgeKind::GitHub {
+                                epic
+                            } else {
+                                "-"
+                            }
+                        )
+                    ),
+                    row("c5", 5, &format!("{foreign}\t-\t-\t-\t-")),
+                    row(
+                        "c6",
+                        6,
+                        &format!(
+                            "About #42 and acme/widgets#40\t-\t#42,acme/widgets#40\tworth a look\t#42 names {epic}; names acme/widgets#40: {both}"
+                        )
+                    ),
+                    row("c7", 7, "Closes #43\t#43\t-\t-\t-"),
+                ]
+            );
+            let marks = world.rows("skill-marks.tsv");
+            assert_eq!(
+                marks[..5],
+                [
+                    format!("c2\texplicit fix\tacme/widgets#40\t{EARLY}\tA31"),
+                    format!("c2\texplicit fix\tacme/widgets#40\t{LATE}\tA2"),
+                    format!("c2\texplicit fix\tacme/widgets#40 by #41\t{EARLY}\tA31"),
+                    format!("c2\texplicit fix\tacme/widgets#40 by #41\t{LATE}\tA2"),
+                    format!("c3\texplicit fix\tacme/widgets#40 by #41\t{EARLY}\tA31"),
+                ]
+            );
+            assert_eq!(
+                marks[6..],
+                [
+                    format!("c4\tworth a look\tthe commit names {epic}\t-\t-"),
+                    format!("c6\tworth a look\t#42 names {epic}\t-\t-"),
+                    format!("c6\tworth a look\tnames acme/widgets#40\t{EARLY}\tA31"),
+                    format!("c6\tworth a look\tnames acme/widgets#40\t{LATE}\tA2"),
+                ]
+            );
+            let issues = world.rows("skill-issues.tsv");
+            assert_eq!(issues[..2], ["ACME/widgets#40\tunknown", "#41\topened"]);
+            assert_eq!(world.forge.state().calls, Vec::<String>::new());
+            assert_eq!(github.state().calls, Vec::<String>::new());
+        });
+    }
+
+    #[test]
+    fn an_explicit_fix_keeps_the_evidence_for_the_other_sessions() {
+        let world = World::new(ForgeKind::GitHub, &body(&state_text()));
+        let (epic, _, _) = epic_names(ForgeKind::GitHub);
+        let message = format!("Fixes acme/widgets#40, for {epic}; see acme/widgets#44");
+        upstream(
+            LARCH,
+            &[
+                ("c1", "09:01:00", &message, &[SKILL]),
+                ("c0", "07:00:00", "Before", &[SKILL]),
+            ],
+        );
+        // The issue filed first is the one only named.
+        anomalies(&world, "13", EARLY, &[(1, "acme/widgets#44")]);
+        anomalies(&world, "23", LATE, &[(2, "acme/widgets#40")]);
+        world.read();
+        let rows = world.rows("skill-commits.tsv");
+        let cells: Vec<&str> = rows[0].split('\t').skip(5).collect();
+        let why = format!(
+            "acme/widgets#40: {LATE} A2; the commit names {epic}; names acme/widgets#44: {EARLY} A1"
+        );
+        assert_eq!(cells, ["explicit fix", &why]);
+        assert_eq!(
+            world.rows("skill-marks.tsv"),
+            [
+                format!("c1\texplicit fix\tacme/widgets#40\t{LATE}\tA2"),
+                format!("c1\tworth a look\tthe commit names {epic}\t-\t-"),
+                format!("c1\tworth a look\tnames acme/widgets#44\t{EARLY}\tA1"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_gitlab_issue_is_not_the_github_issue_of_its_reference() {
+        let world = World::new(ForgeKind::GitLab, &body(&state_text()));
+        let url = "See https://forge.test/acme/bugs/-/issues/5";
+        upstream(
+            LARCH,
+            &[
+                ("c2", "09:02:00", url, &[SKILL]),
+                ("c1", "09:01:00", "Fixes acme/bugs#5", &[SKILL]),
+                ("c0", "07:00:00", "Before", &[SKILL]),
+            ],
+        );
+        anomalies(&world, "13", EARLY, &[(1, "acme/bugs#5")]);
+        world.read();
+        let marks: Vec<String> = world
+            .rows("skill-commits.tsv")
+            .iter()
+            .map(|row| row.split('\t').skip(5).collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                "- -".to_owned(),
+                format!("worth a look names acme/bugs#5: {EARLY} A1")
+            ]
+        );
+    }
+
+    #[test]
+    fn what_upstream_cant_say_is_unknown_and_stops_nothing() {
+        let unread = "?\t?\t?\t?\t?\t?\t?";
+        let ask = |set: &dyn Fn(&FakeRunForge), pages: &'static str| {
+            let world = World::new(ForgeKind::GitHub, &body(&state_text()));
+            let source = "1".repeat(40);
+            let github = upstream(
+                LARCH,
+                &[
+                    ("c1", "09:00:00", "Fixes #41", &["larch-logs/a"]),
+                    (&source, "07:00:00", "One", &[SKILL]),
+                ],
+            );
+            set(&github);
+            world.post("11", &format!("costs:{EARLY}"), &costs_of(EARLY, &source));
+            let args = ReadArgs { run: world.path() };
+            let lines = read_with(&args, |name| {
+                (name == "LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES").then(|| pages.to_owned())
+            })
+            .expect("read")
+            .lines;
+            assert!(lines.contains(&"skills ?".to_owned()), "{lines:?}");
+            assert!(lines.contains(&"verdict audit".to_owned()), "{lines:?}");
+            assert_eq!(world.rows("skill-commits.tsv"), [unread]);
+            for name in ["skill-issues.tsv", "skill-marks.tsv"] {
+                assert_eq!(world.file(name).lines().count(), 1, "{name}");
+            }
+            assert_eq!(world.rows("sessions.tsv").len(), 1);
+            let row = world.rows("skills.tsv").remove(0);
+            row.split('\t').skip(4).collect::<Vec<_>>().join(" ")
+        };
+        let fail = |operation: &'static str| {
+            move |github: &FakeRunForge| {
+                let mut state = github.state();
+                state.fail_times.insert(operation.to_owned(), 1000);
+            }
+        };
+        let one = "1".repeat(40);
+        let main = format!("{one} 2026-01-02T07:00:00Z");
+        assert_eq!(ask(&|github| github.state().settings.clear(), "1"), "? ? ?");
+        assert_eq!(ask(&|_| set_test_github(None), "1"), "? ? ?");
+        assert_eq!(
+            ask(&fail("first_parent_commits"), "1"),
+            "2026-01-02T07:00:00Z ? ?"
+        );
+        assert_eq!(ask(&fail("read_commit"), "1"), "? ? ?");
+        // One commit whose files aren't all listed may touch the skill.
+        let cut = |github: &FakeRunForge| {
+            let commit = format!("{LARCH}@c1");
+            github.state().cut_files.insert(commit);
+        };
+        assert_eq!(ask(&cut, "1"), format!("2026-01-02T07:00:00Z {main}"));
+        let long = |github: &FakeRunForge| {
+            let commits = (0..150)
+                .map(|n| commit(&format!("b{n}"), "10:00:00", &[&format!("b{}", n + 1)]))
+                .collect();
+            let main = format!("{LARCH}:main");
+            github.state().branch_commits.insert(main, commits);
+        };
+        assert_eq!(ask(&long, "1"), "? ? ?", "past the page limit");
+    }
+
+    #[test]
+    fn no_session_asks_upstream_nothing() {
+        let world = World::new(ForgeKind::GitHub, &body(&state_text()));
+        let github = upstream(LARCH, &[("head", "07:00:00", "Head", &[SKILL])]);
+        let lines = world.read();
+        assert!(lines.contains(&"skills none".to_owned()), "{lines:?}");
+        for name in ["skills", "skill-commits", "skill-issues", "skill-marks"] {
+            let file = world.file(&format!("{name}.tsv"));
+            assert_eq!(file.lines().count(), 1, "{name}");
+        }
+        assert_eq!(github.state().first_parent_reads, Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_upstream_setting_names_the_repository_read() {
+        let world = World::new(ForgeKind::GitHub, &body(&state_text()));
+        upstream(
+            "acme/larch-fork",
+            &[
+                ("fork", "09:00:00", "In a fork (#5)", &[SKILL]),
+                ("base", "07:00:00", "Base", &[SKILL]),
+            ],
+        );
+        world.post("11", &format!("costs:{EARLY}"), &costs_of(EARLY, "-"));
+        let args = ReadArgs { run: world.path() };
+        let set = |value: &'static str| {
+            move |name: &str| (name == "LARCH_AUDIT_EPIC_RUN_UPSTREAM").then(|| value.to_owned())
+        };
+        let refused = read_with(&args, set("nope")).expect_err("a malformed repository");
+        assert_eq!(refused, "LARCH_AUDIT_EPIC_RUN_UPSTREAM must be owner/repo");
+        read_with(&args, set("acme/larch-fork")).expect("read");
+        let rows = world.rows("skill-commits.tsv");
+        assert!(rows[0].starts_with("fork\t2026-01-02T09:00:00Z\tIn a fork (#5)\t-\t#5\t"));
+        assert!(world.rows("skills.tsv")[0].contains("\t-\t-\tbase\t"));
     }
 }

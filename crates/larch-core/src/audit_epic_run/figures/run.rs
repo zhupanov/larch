@@ -210,6 +210,12 @@ impl Run {
         })
     }
 
+    /// The state's steps; `None` with no state block that could be read.
+    #[must_use]
+    pub fn state(&self) -> Option<&[Row]> {
+        self.table(STATE_FILE).filter(|_| self.has_state)
+    }
+
     /// How many steps the state has, `none` with no state, `-` for a state
     /// block that could not be read.
     #[must_use]

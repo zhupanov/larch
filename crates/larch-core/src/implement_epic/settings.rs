@@ -206,7 +206,7 @@ impl Settings {
             merge_method,
             land_locks: value("LAND_LOCKS"),
             skill_bugs_repo: value("SKILL_BUGS_REPO"),
-            prices: value("PRICES"),
+            prices: prices_setting(&lookup),
         })
     }
 }
@@ -238,6 +238,18 @@ fn positive_integer(
 /// Refuses a value that is not a whole number above 0.
 pub fn driver_context_setting(lookup: impl Fn(&str) -> Option<String>) -> Result<u64, String> {
     positive_integer(lookup, "DRIVER_CONTEXT", 200_000)
+}
+
+/// The prices file in place of the shipped one: `PRICES`, unset or blank
+/// meaning none.
+///
+/// [`Settings`] holds it too; a reader that needs it alone takes it from
+/// here, so that no other malformed setting refuses it.
+#[must_use]
+pub fn prices_setting(lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
+    lookup(&format!("{ENV_PREFIX}PRICES"))
+        .map(|path| path.trim().to_owned())
+        .filter(|path| !path.is_empty())
 }
 
 /// Parse a run protocol number: `1` or `2`.
@@ -551,6 +563,17 @@ mod tests {
             ));
             assert_eq!(read(&[("DRIVER_CONTEXT", value)]), refused, "{value}");
         }
+    }
+
+    #[test]
+    fn the_prices_file_reads_apart_from_the_others() {
+        let read = |set: &[(&str, &str)]| prices_setting(lookup(set));
+        assert_eq!(read(&[]), None);
+        assert_eq!(read(&[("PRICES", " ")]), None);
+        assert_eq!(
+            read(&[("PRICES", " /x/prices.tsv "), ("MERGE_METHOD", "fast")]).as_deref(),
+            Some("/x/prices.tsv")
+        );
     }
 
     #[test]

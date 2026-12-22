@@ -16,9 +16,10 @@ mod transcripts;
 
 use crate::implement_epic_commands::{
     Outcome, Verb,
-    binding::{EpicRefusal, Pace, epic_host, resolve_epic_argument, with_forge},
+    binding::{EpicRefusal, Pace, epic_host, resolve_epic_argument, with_forge, with_github_forge},
     bindings, emit, id_suffix,
     version::Identity,
+    watching::price_table,
     write_atomic,
 };
 use clap::{Args, Subcommand};
@@ -35,6 +36,7 @@ use larch_core::{
             evidence::round_id,
             forge_part::{self, ForgePart},
             rounds::{choose, step_protocol},
+            skill_part::{self, SkillPart},
         },
         read_run, settings,
     },
@@ -42,11 +44,12 @@ use larch_core::{
     implement_epic::{
         audit::marked_name,
         blocks,
+        cost::prices::PriceTable,
         forge::{AccessTier, Account, Comment, FailureKind, ForgeKind, RunForge, is_github_login},
         is_token,
         lift::create,
         rounds::parse_comment,
-        settings::driver_context_setting,
+        settings::{Settings, driver_context_setting, prices_setting},
         table::{one_line, project_of},
     },
 };
@@ -160,7 +163,13 @@ pub fn run(command: AuditEpicRunCommand) -> ExitCode {
         AuditEpicRunCommand::Rounds(args) => rounds(&args),
         AuditEpicRunCommand::Decisions(args) => read_decisions(&args, |name| env::var(name).ok()),
         AuditEpicRunCommand::Figures(args) => {
-            write_figures(&args, |name| env::var(name).ok(), stage)
+            let lookup = |name: &str| env::var(name).ok();
+            // Only the settings the figures use, so no other one refuses them.
+            price_table(&Settings {
+                prices: prices_setting(lookup),
+                ..Settings::default()
+            })
+            .and_then(|prices| write_figures(&args, lookup, &prices, stage))
         }
     })
 }
@@ -338,10 +347,18 @@ async fn check_writers(
 }
 
 /// `read`: the epic's records as the run directory's tables, with what the
-/// forge says became of them, reading its setting through `lookup`.
+/// forge says became of them and how the skill changed since, reading its
+/// settings through `lookup`.
 pub fn read(args: &ReadArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
+    let upstream = settings::read(
+        &lookup,
+        skill_part::UPSTREAM_SETTING,
+        skill_part::DEFAULT_UPSTREAM.to_owned(),
+        "owner/repo",
+        skill_part::upstream,
+    )?;
     let pages = settings::read(
-        lookup,
+        &lookup,
         forge_part::PAGES_SETTING,
         forge_part::DEFAULT_PAGES,
         "a whole number above 0",
@@ -384,12 +401,19 @@ pub fn read(args: &ReadArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
         Ok((view, records, part, now))
     })?;
     records.read_transcripts(epic, limit, |session| transcripts::find(session, epic));
+    // larch ships from GitHub, whatever the audited epic's forge is. Without a
+    // login there the part is unknown, and the other tables stand.
+    let skill = with_github_forge(async |forge, pace| {
+        let pause = async |seconds| pace.sleep(seconds).await;
+        Ok(SkillPart::ask(forge, &facts, &upstream, &records, pages, pause).await)
+    })
+    .unwrap_or_else(|_| SkillPart::unread(&records));
     // The exclusive create claims the directory for this read alone.
     fs::create_dir(&sessions).map_err(|error| match error.kind() {
         io::ErrorKind::AlreadyExists => taken(),
         _ => format!("{}: {error}", sessions.display()),
     })?;
-    for (path, text) in records.files(&part) {
+    for (path, text) in records.files(&part, &skill) {
         write_atomic(&args.run.join(path), &text)?;
     }
     facts.read = Some(now);
@@ -402,6 +426,7 @@ pub fn read(args: &ReadArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
     )];
     lines.extend(records.counts());
     lines.extend(part.counts());
+    lines.push(skill.count());
     lines.push(format!(
         "evidence {}",
         args.run.join(EVIDENCE_FILE).display()
@@ -493,11 +518,13 @@ pub fn rounds(args: &RoundsArgs) -> Verb {
 }
 
 /// `figures`: the run directory's figures, as `figures.md` and a line a cell
-/// in `figures.tsv`, each staged through `stage`. Its setting is read through
+/// in `figures.tsv`, its lines priced by `prices` and each file staged
+/// through `stage`. The session agent's context limit is read through
 /// `lookup`.
 pub fn write_figures(
     args: &FiguresArgs,
     lookup: impl Fn(&str) -> Option<String>,
+    prices: &PriceTable,
     mut stage: impl FnMut(&Path, &str) -> Result<NamedTempFile, String>,
 ) -> Verb {
     let dir = std::path::absolute(&args.run)
@@ -517,7 +544,7 @@ pub fn write_figures(
     if let Some(file) = files.iter().find(|file| file.is_dir()) {
         return Err(format!("{} is a directory", file.display()));
     }
-    let (text, cells) = figures::render(&run, beside.as_ref(), driver_context);
+    let (text, cells) = figures::render(&run, beside.as_ref(), driver_context, prices);
     // Both are staged before either is replaced, so that a failed write can't
     // leave new figures beside old cells.
     let staged = [stage(&dir, &text)?, stage(&dir, &cells)?];
@@ -605,6 +632,8 @@ fn decision_lines(file: &Path, items: &[&str], not_counted: usize, destination: 
 
 #[cfg(test)]
 mod across_tests;
+#[cfg(test)]
+mod figures_cost_tests;
 #[cfg(test)]
 mod figures_tests;
 #[cfg(test)]

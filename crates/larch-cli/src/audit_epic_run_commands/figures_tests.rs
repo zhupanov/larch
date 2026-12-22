@@ -15,12 +15,12 @@ pub(super) mod audit_epic_run_figures_tests {
     use clap::{Parser, Subcommand};
     use larch_core::{
         audit_epic_run::figures::run::{Run, cell},
-        implement_epic::forge::ForgeKind,
+        implement_epic::{cost::prices::PriceTable, forge::ForgeKind},
     };
     use std::{collections::BTreeMap, ffi::OsString, fs};
 
     /// A fixture's input and expected files.
-    type Fixture = [&'static str; 3];
+    pub type Fixture = [&'static str; 3];
 
     macro_rules! fixture {
         ($name:literal) => {
@@ -40,20 +40,37 @@ pub(super) mod audit_epic_run_figures_tests {
         };
     }
 
-    const LATE_ALONE: Fixture = fixture!("late-alone");
-    const TWO_SESSIONS: Fixture = fixture!("two-sessions");
-    const LOOP_OF_THREE: Fixture = fixture!("loop-of-three");
-    const SUBSCRIPTION_REVIEW: Fixture = fixture!("subscription-review");
-    const PAID_CALLS: Fixture = fixture!("paid-calls");
-    const PROTOCOL_1: Fixture = fixture!("protocol-1");
-    const MIGRATED: Fixture = fixture!("migrated");
+    pub const LATE_ALONE: Fixture = fixture!("late-alone");
+    pub const TWO_SESSIONS: Fixture = fixture!("two-sessions");
+    pub const LOOP_OF_THREE: Fixture = fixture!("loop-of-three");
+    pub const SUBSCRIPTION_REVIEW: Fixture = fixture!("subscription-review");
+    pub const PAID_CALLS: Fixture = fixture!("paid-calls");
+    pub const PROTOCOL_1: Fixture = fixture!("protocol-1");
+    pub const MIGRATED: Fixture = fixture!("migrated");
 
     /// `TWO_SESSIONS`' keys.
     const FIRST: &str = "20260106T080000Z-00a1";
     const SECOND: &str = "20260107T080000Z-00b2";
 
+    /// The tests' own prices, so that a change of the shipped ones moves no
+    /// golden file. The two `long` models cost twice as much past their size.
+    const PRICES: &str = "\
+# read 2026-01-01
+model\tmode\tinput\toutput\tcache_read\tcache_write_5m\tcache_write_1h\tover\tfactor
+claude-opus-5-6\tmetered\t4\t20\t0.20\t5\t8\t-\t-
+claude-sonnet-5-6\tmetered\t2\t10\t0.10\t2.50\t4\t-\t-
+long-100\tmetered\t4\t20\t0.20\t5\t8\t100000\t2
+long-300\tmetered\t4\t20\t0.20\t5\t8\t300000\t2
+gpt-6.3-astra\tsubscription\t0\t0\t0\t0\t0\t-\t-
+composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
+";
+
+    fn prices() -> PriceTable {
+        PriceTable::parse(PRICES).expect("prices")
+    }
+
     /// The fixture's epic on one fake forge, read into a run directory.
-    fn world(kind: ForgeKind, [input, ..]: Fixture) -> World {
+    pub fn world(kind: ForgeKind, [input, ..]: Fixture) -> World {
         let mut parts = input
             .strip_prefix("=== ")
             .expect("a first mark")
@@ -90,7 +107,7 @@ pub(super) mod audit_epic_run_figures_tests {
     }
 
     pub fn printed(args: &FiguresArgs) -> String {
-        write_figures(args, |_| None, stage)
+        write_figures(args, |_| None, &prices(), stage)
             .expect("figures")
             .lines
             .join("\n")
@@ -98,7 +115,7 @@ pub(super) mod audit_epic_run_figures_tests {
     }
 
     fn refused(args: &FiguresArgs) -> String {
-        write_figures(args, |_| None, stage).expect_err("a refusal")
+        write_figures(args, |_| None, &prices(), stage).expect_err("a refusal")
     }
 
     /// Neither file is in the run directory.
@@ -147,7 +164,7 @@ pub(super) mod audit_epic_run_figures_tests {
         rows
     }
 
-    fn on_each_forge(fixture: Fixture, test: impl Fn(&World)) {
+    pub fn on_each_forge(fixture: Fixture, test: impl Fn(&World)) {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             test(&world(kind, fixture));
         }
@@ -278,9 +295,9 @@ pub(super) mod audit_epic_run_figures_tests {
                 shown.contains("Sessions: 1, agents: 2, steps: 1."),
                 "{shown}"
             );
-            assert!(!shown.contains("| all |"), "{shown}");
-            for (key, [_, sessions, _]) in cells(world) {
-                assert_eq!(sessions, SECOND, "{key:?}");
+            for ([table, row, _], [value, sessions, _]) in cells(world) {
+                // The loop driver's spend is unknown here, so it rests on none.
+                assert!(sessions == SECOND || value == "-", "{table}: {row}");
             }
             assert_eq!(
                 session_rows(world),
@@ -303,7 +320,7 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
             ),
             (
                 "skill-marks.tsv",
-                "commit\tsession\n1234567\t20260106T080000Z-00a1\n",
+                "commit\tmark\tkey\tsession\tanomaly\n1234567\tworth a look\tnames acme/app#8\t20260106T080000Z-00a1\tA1\n",
             ),
         ] {
             fs::write(world.path().join(name), text).expect("a table");
@@ -387,6 +404,7 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
         let refusal = write_figures(
             &of_sessions(&world, SECOND),
             |_| None,
+            &prices(),
             |dir, text| {
                 calls += 1;
                 if calls == 2 {
@@ -541,6 +559,7 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
             write_figures(
                 &args(&world),
                 |asked| (asked == name).then(|| value.to_owned()),
+                &prices(),
                 stage,
             )
         };

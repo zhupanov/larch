@@ -111,13 +111,6 @@ impl fmt::Display for VendorArgvError {
 
 impl Error for VendorArgvError {}
 
-/// Codex `projects."<workdir>".trust_level="trusted"` config override.
-#[must_use]
-pub fn trust_config_arg(workdir: &str) -> String {
-    let key = workdir.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("projects.\"{key}\".trust_level=\"trusted\"")
-}
-
 /// Fixed Codex env-key auth `-c` pairs when auth is included.
 #[must_use]
 pub fn codex_auth_args(auth: CodexEnvAuth) -> Vec<String> {
@@ -155,6 +148,9 @@ pub fn extract_model_from_argv(argv: &[String]) -> String {
 
 /// Build Codex `codex exec` argv for `read-only` or `workspace-write`.
 ///
+/// Passes no project trust: a trusted workdir would load its own
+/// `.codex/config.toml`, including MCP servers that run outside the sandbox.
+///
 /// # Errors
 /// Rejects unknown profiles.
 pub fn build_codex_argv(
@@ -184,8 +180,6 @@ pub fn build_codex_argv(
         arguments.push(directory.clone());
     }
     arguments.extend(request.model_args.iter().cloned());
-    arguments.push("-c".to_owned());
-    arguments.push(trust_config_arg(&request.workdir));
     arguments.extend(codex_auth_args(auth));
     arguments.push("--output-last-message".to_owned());
     arguments.push(request.output.clone());
@@ -236,8 +230,6 @@ pub fn build_codex_resume_argv(
         validated.session_id().to_owned(),
     ];
     arguments.extend(request.model_args.iter().cloned());
-    arguments.push("-c".to_owned());
-    arguments.push(trust_config_arg(&request.workdir));
     arguments.extend(codex_auth_args(request.codex_env_auth));
     arguments.push("-c".to_owned());
     arguments.push("sandbox_mode=\"read-only\"".to_owned());

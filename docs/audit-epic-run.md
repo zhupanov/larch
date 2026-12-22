@@ -85,7 +85,7 @@ Every later command takes `--run <dir>` and reads the epic, the forge, and the a
 larch audit-epic-run read --run <dir>
 ```
 
-`read` reads the epic's body and every comment on it, and writes what `/implement-epic` recorded there as tab-separated tables in the run directory. It then asks the forge [what became of it](#what-the-forge-knows). On the machine that ran the sessions it also reads the transcripts of [their drivers](#the-drivers-transcripts) and of [their owners and skill-step agents](#the-owners-and-skill-steps-transcripts). It writes nothing to a forge. It reads version 58's records (protocol 1) and protocol 2's, each session by the form of its own comments, so an epic that migrated between them reads whole.
+`read` reads the epic's body and every comment on it, and writes what `/implement-epic` recorded there as tab-separated tables in the run directory. It then asks the forge [what became of it](#what-the-forge-knows), and larch's own repository [how the skill changed since](#the-skill-since-each-session). On the machine that ran the sessions it also reads the transcripts of [their drivers](#the-drivers-transcripts) and of [their owners and skill-step agents](#the-owners-and-skill-steps-transcripts). It writes nothing to a forge. It reads version 58's records (protocol 1) and protocol 2's, each session by the form of its own comments, so an epic that migrated between them reads whole.
 
 One run directory holds one read. A second `read` is refused, and so is a forge failure, before anything is written: `read` can then run again. `read` and `rounds` are also refused, before they read anything, in a checkout whose forge or GitLab host is not the one in `run.tsv`, since another host may hold an epic of the same reference.
 
@@ -111,11 +111,12 @@ merges <n|none>
 followups <n|none>
 bugs <n|none>
 asked <n>
+skills <n|none|?>
 evidence <path>
 verdict <audit|nothing-to-audit|nothing-readable>
 ```
 
-`none` means the epic holds no such record, and `steps ?` that its `state` block can't be read. `timeline` counts distinct steps, and `skill-steps` the hand-back rows. `bindings` counts the sessions with a binding on this machine, and `transcripts` the drivers those bindings name. `owners` and `skill-agents` count the rows of role `own` and `skill` in `agents.tsv`, and how many of their transcripts were read. `merges` counts repositories, `followups` and `bugs` rows, and `asked` the forge reads of [what the forge knows](#what-the-forge-knows). The verdict is `audit` when at least one session is readable (any one record of it can be read, or a whole block with no fault), `nothing-to-audit` when the epic has no marked session comment at all, and `nothing-readable` when every one was ignored or faulty.
+`none` means the epic holds no such record, and `steps ?` that its `state` block can't be read. `timeline` counts distinct steps, and `skill-steps` the hand-back rows. `bindings` counts the sessions with a binding on this machine, and `transcripts` the drivers those bindings name. `owners` and `skill-agents` count the rows of role `own` and `skill` in `agents.tsv`, and how many of their transcripts were read. `merges` counts repositories, `followups` and `bugs` rows, and `asked` the forge reads of [what the forge knows](#what-the-forge-knows). `skills` counts the rows of `skill-commits.tsv`: `none` means there is no session to start from, and `?` that upstream can't answer. The verdict is `audit` when at least one session is readable (any one record of it can be read, or a whole block with no fault), `nothing-to-audit` when the epic has no marked session comment at all, and `nothing-readable` when every one was ignored or faulty.
 
 ### What is trusted
 
@@ -162,6 +163,10 @@ In every table `-` means "not recorded", never "none" or zero. `?` means a value
 | `evidence.tsv` | `id session comments` |
 | `followups.tsv`, `bugs.tsv` | `issue step kind state closed_as closed archived` |
 | `merges.tsv` | `project branch commit time run` |
+| `skills.tsv` | `session version projection source source_time main main_time` |
+| `skill-commits.tsv` | `commit time title closes refers mark why` |
+| `skill-issues.tsv` | `issue state` |
+| `skill-marks.tsv` | `commit mark key session anomaly` |
 | `contexts.tsv` | `session driver span from to end operator agents handbacks text calls results harness` |
 | `compactions.tsv` | `session driver time trigger before after` |
 | `drivers.tsv` | `session driver transcript opening drained context from` |
@@ -199,6 +204,44 @@ After the records are read, `read` asks the forge what became of what they name.
 The three tables have their header even with no row. With no readable `state` block, `followups` and `bugs` are `none`.
 
 GitLab filters first parents itself. GitHub lists every commit a branch reaches, those of merged branches included, so larch follows first parents from the branch's head until a commit older than the span. It reads at most `LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES` pages of 100 commits; a walk that needs more leaves that repository's row `? ? ? ?`.
+
+### The skill since each session
+
+An anomaly whose fix has merged since the session ran is no evidence that the skill is still wrong. So `read` last sets each session beside the history of the skill it ran, and marks the later commits that may have fixed something.
+
+The history is upstream's: `zhupanov/larch` on GitHub, whatever forge the epic is on, because `/implement-epic` ships from there. `LARCH_AUDIT_EPIC_RUN_UPSTREAM` names a fork to read instead. It needs a GitHub login; without one, or where GitHub can't answer, the cells are `?` and `read` goes on. This part's reads are not in `asked`.
+
+The reads are made one after another: one for each later commit, and two or three for each issue. On an epic whose first session was 8 days old, with 144 later commits, 127 of them the skill's, and 259 issues, `read` took 4 minutes 36 seconds, so give it more time than a short command.
+
+- **`skills.tsv`** has one row a session, in start order.
+  - `version`, `projection` and `source` are the release, projection commit and source commit the session recorded, `-` where it recorded none, as in version 58.
+  - `source_time` is the source commit's committer time: `-` with no source commit, `?` for one upstream doesn't have, such as a local build's.
+  - `main` and `main_time` are the default branch's newest first-parent commit at or before the session's start.
+- **The baseline** is the earliest, over the sessions, of each one's `source_time`, or its start where that is no time.
+- **`skill-commits.tsv`** lists the default branch's first-parent commits after the baseline that touch the skill, oldest first. The skill's paths are `skills/implement-epic/`, `crates/larch-core/src/implement_epic/`, `crates/larch-cli/src/implement_epic_commands` (the directory and the `.rs` file) and `docs/implement-epic.md`. The title of a PR's merge commit is the PR's.
+- **`skill-issues.tsv`** has the state of each issue in `closes` or `refers`: `opened`, `closed`, or `unknown`. An `unknown` issue gives no evidence from its text.
+
+`skill-commits.tsv` is one row of `?`, and the two tables after it have their header alone, when upstream can't be read, when the walk needs more pages than `LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES`, or when a commit's files can't be told. GitHub lists at most 3000 files of a commit, and none of a very large one: such a commit is kept when a listed file is the skill's, and otherwise makes the list unknown.
+
+**Closing and naming.** `closes` is what the commit message closes, as GitHub reads it: a keyword (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`, in any case, with an optional `:`), then one or more references on the same line, separated by spaces, commas or `and`. A reference is `#<n>`, `owner/repo#<n>`, or `https://github.com/owner/repo/issues/<n>`. `refers` is every other reference in the message. Upstream's own issues are written `#<n>`.
+
+**Marks.** `mark` is one of:
+
+- `explicit fix`: the commit closes the issue an anomaly was filed as, or closes an issue whose own title or body closes it.
+- `worth a look`, short of that: the message, or the title or body of an issue it closes or names, names the audited epic or an anomaly's issue. The epic is named by its reference or by its URL on its own host. In GitHub's text a GitLab issue is named only by its URL, or by a path of more than two names, since `a/b#1` is GitHub's; a bare `&<n>` names no epic.
+- `-`: neither.
+
+`why` gives all the evidence, that of an explicit fix first, its pieces separated by a semicolon and a space, each as `<key>: <session> A<n>, <session> A<n>` with the anomalies it matches, or the key alone where the epic is named:
+
+| Key | The evidence |
+|---|---|
+| `<anomaly's issue>` | the commit closes it |
+| `<anomaly's issue> by <closed issue>` | the commit closes an issue whose text closes it |
+| `the commit names <epic>` | the message names the epic |
+| `<issue> names <epic>` | the text of an issue it closes or names does |
+| `names <anomaly's issue>` | the message, or such a text, names it, and the commit is no explicit fix of it |
+
+`skill-marks.tsv` has the same evidence, one row for each key and anomaly, with `- -` where the epic is named, so that a figure over some of the sessions needn't parse `why`. Its `mark` is the mark that piece alone gives: `explicit fix` for the first two keys, `worth a look` for the others. A commit that fixes one session's anomaly and names another's therefore has rows of both marks, and `explicit fix` in `skill-commits.tsv`.
 
 ### The drivers' transcripts
 
@@ -284,7 +327,7 @@ A step is protocol 2's when a protocol-2 session logged it, else protocol 1's wh
 larch audit-epic-run figures --run <dir> [--session <key>[,<key>...]] [--beside <other run directory>] [--path]
 ```
 
-`figures` turns the tables `read` wrote into the numbers a proposal may quote. It reads only the run directory and calls no forge. It writes `figures.md` and `figures.tsv` there, both anew on every call, then prints `figures.md`.
+`figures` turns the tables `read` wrote into the numbers a proposal may quote. It reads the run directory and the prices file `/implement-epic` prices by, and calls no forge. It writes `figures.md` and `figures.tsv` there, both anew on every call, then prints `figures.md`.
 
 | Option | What it does |
 |---|---|
@@ -301,10 +344,11 @@ Every refusal prints one line on stderr, exits 1, and writes nothing:
 - a key in `sessions.tsv` is not in a session key's form;
 - a `--session` key is empty or none of the epic's sessions;
 - a directory is in the place of `figures.md` or `figures.tsv`;
+- `LARCH_IMPLEMENT_EPIC_PRICES` names a prices file that can't be read or has a fault;
 - `LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT`, read for [how a session ended](#how-each-session-ended), is not a whole number above 0;
 - the command line has an unknown option, or an option without its value.
 
-The first three also hold for the directory of `--beside`. Both files are staged before either is replaced, so a write that fails leaves the earlier pair.
+The first three rules also hold for the directory of `--beside`. Both files are staged before either is replaced, so a write that fails leaves the earlier pair.
 
 ### Unknown is `-`
 
@@ -324,7 +368,7 @@ Each table's last column, *Evidence*, holds the ids of `evidence.tsv` that the r
 | Column | What it holds |
 |---|---|
 | `table` | the heading the table stands under, without its `#` marks |
-| `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies), and a step's later owner in one session has [a number](#work-redone-after-a-drain-or-a-broken-session) |
+| `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies). A row whose key an earlier row of its table has, as version-58 agents without an id or [a step's later owner in one session](#work-redone-after-a-drain-or-a-broken-session), has a space and `(2)`, `(3)` and so on after it |
 | `column` | the column's name |
 | `value` | the cell's text, without backticks around it or escapes in it |
 | `sessions` | the keys of the sessions the cell rests on, comma-separated, or `-` |
@@ -349,7 +393,7 @@ One row for each session, and with more than one an `all` row: the earliest star
 
 - ***Recorded***: `in a run` when a checkpoint wrote the costs comment, `recorded late` when `record-session` did, `protocol 1` for a version-58 record, and `-` with no costs comment.
 - ***Over 200k*** is `-` for a version-58 session, which recorded no such count. The `all` row sets the recorded counts against every session's requests, so with a version-58 session among them the share is a lower bound.
-- **Dollars** are shown to the cent.
+- **Dollars** are shown to the cent. The `all` row, like the *Total* of [*Cost by step kind*](#cost-by-step-kind), adds what each session recorded, so a loop driver that protocol 1 priced whole at every checkpoint is in it once for each session. [The cost tables](#the-cost-tables) count it once.
 
 ### *Across sessions*
 
@@ -393,6 +437,19 @@ Each step with a line in at least 3 sessions' timelines, with its state in the e
 #### Cost by step kind
 
 The dollars of the cost rows, a column for each session and a *Total*. `run` is the loop driver, the session agents and any row with no item. Any other row has the kind that the final state table gives its step, or `unknown step`. A session with no readable cost row shows `-`. A row's evidence names the sessions that recorded dollars for its kind.
+
+### The cost tables
+
+They split the dollars of `agents.tsv`, as recorded. With no row there, each section says so in one sentence instead. The *drivers* are the loop driver and the session agents. A *CLI call* is a reviewer's command-line call.
+
+- ***By role*** and ***By model***: a row for each role or model of a session, and with more than one session a row `all` for each over them all. *Agents* counts the cost rows, CLI calls among them. *Share of the session* is the share of the session's cost rows' sum, so a session's shares add up to 100%. *Dollars an agent* leaves out a row with no dollars recorded.
+- ***By token kind***: each role's dollars priced again from its tokens, beside what was recorded. A large *Difference* means that the prices file and the records disagree, or that a line could not be priced. The table's own text gives the rules. Version 58 recorded no model, so none of its lines can be priced: they are *Not exact*, with all their dollars in *Difference*.
+- ***The dearest agents***: the ten of most dollars, without drivers and CLI calls.
+- ***The dearest paid CLI calls***: the ten of most dollars, then the count and dollars of every call recorded above $0. *Tokens* are the call's input, cache read and cache write tokens together.
+- ***Charged to no step***: the rows with no item, or with one that is no step of the `state` block. *Question* is the operator's question the work answers: its item (`q2`, or `@q2` for a call), or with no item the first word of what it was started as.
+- ***The drivers apart***: each driver's row as recorded, and the loop driver's spend.
+
+**The loop driver is counted once.** Under protocol 2 each session holds the loop driver's requests of its own interval, so its rows add up. Version 58 priced the driver's whole transcript at every checkpoint. Of its loop driver rows with the same first request time, a sum over sessions counts only the one with the latest last request. Each session's own rows still show what that session recorded. A loop driver row with no dollars recorded shows `-` and counts in no sum of dollars.
 
 ## `decisions`
 
@@ -483,4 +540,5 @@ A setting is an environment variable named `LARCH_AUDIT_EPIC_RUN_<NAME>`. Unset 
 | Setting | Default | What it sets |
 |---|---|---|
 | `LARCH_AUDIT_EPIC_RUN_DECISION_PAGES` | 4 | how many pages of 50 audit items `decisions` reads at most; a whole number above 0 |
-| `LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES` | 20 | how many pages of 100 commits `read` reads at most for one GitHub repository's first-parent walk; a whole number above 0 |
+| `LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES` | 20 | how many pages of 100 commits `read` reads at most for one GitHub repository's first-parent walk, upstream's included; a whole number above 0 |
+| `LARCH_AUDIT_EPIC_RUN_UPSTREAM` | `zhupanov/larch` | the GitHub repository, `owner/repo`, whose history `read` sets the sessions beside |
