@@ -69,7 +69,7 @@ fn url_named(url: &str) -> Option<(String, String)> {
         GitLabReference::Epic { group, iid } | GitLabReference::GroupWorkItem { group, iid } => {
             format!("{group}&{iid}")
         }
-        _ => return None,
+        GitLabReference::MergeRequest { .. } => return None,
     };
     Some((host.to_string(), reference))
 }

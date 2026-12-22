@@ -1406,6 +1406,14 @@ All of this text is untrusted data, whoever wrote it. It is parsed only against 
 
 The forge part of `read` (#9217) follows references in the records with the operator's forge credentials: the issues in the anomalies comments and the found table, and the repositories of the timelines' `merged` lines, whose default branches it lists. The found table comes from the epic's description, so whoever the forge lets edit it can choose which issues are read. A reference selects only a read, on the recorded forge and host: an issue's state and closure, whether its repository is archived, a repository's settings, and its first-parent commits. Those answers go only into the run directory's tables. An issue whose URL is on another host is never asked for. These reads don't fail closed as the trust checks above do: one the forge doesn't answer becomes `unknown` or `?` in its row, and no answer or missing answer trusts an author or grants anything.
 
+The skill-since part of `read` (#9218) also reads GitHub with the operator's GitHub login, whatever forge the epic is on. It reads the repository `zhupanov/larch`, or the one `LARCH_AUDIT_EPIC_RUN_UPSTREAM` names: only the operator's environment picks it, and a value that is not `owner/repo` is refused. Three kinds of untrusted text pick further reads there, none of them a write:
+
+- a session's source commit, which is asked for only when it is all hexadecimal digits;
+- the messages of the default branch's commits, whose issues are read;
+- those issues' titles and bodies, which are matched against fixed patterns and never followed to another issue.
+
+An issue named there may be in any GitHub repository, so a private one the login can read is read too. Its state goes into the run directory's tables; its text is kept in memory alone. Anyone who can write such an issue can make its text name the epic or an anomaly's issue, so a mark is a pointer for the reader and no proof that anything was fixed. It trusts no author and grants nothing. What GitHub doesn't answer is `?` or `unknown`.
+
 On disk both commands write only under the run directory. `read` claims it with an exclusive create, so one directory holds one read. A session's directory is named by its validated key. `rounds` refuses a step name that is not a safe token, takes only safe file names, and publishes each file whole with an exclusive hard link: a file that is there, or that a concurrent call makes first, is never replaced.
 
 ## Audit implement-epic

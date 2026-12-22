@@ -242,12 +242,12 @@ impl<'a> Judge<'a> {
         };
         let mut pieces = Vec::new();
         for filed in &self.filed {
-            let closed = |named: &[Mention]| {
+            let settled_by = |named: &[Mention]| {
                 named
                     .iter()
                     .any(|mention| mention.closes && mention.names(&filed.host, &filed.reference))
             };
-            if closed(named) {
+            if settled_by(named) {
                 pieces.push(Piece {
                     key: filed.reference.clone(),
                     anomalies: &filed.anomalies,
@@ -255,7 +255,7 @@ impl<'a> Judge<'a> {
             }
             for (issue, text) in texts(closes) {
                 // An issue that says it closes itself adds nothing.
-                if closed(text) && !issue.eq_ignore_ascii_case(&filed.reference) {
+                if settled_by(text) && !issue.eq_ignore_ascii_case(&filed.reference) {
                     pieces.push(Piece {
                         key: format!("{} by {}", filed.reference, self.shown(&issue)),
                         anomalies: &filed.anomalies,

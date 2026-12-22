@@ -13,6 +13,7 @@ merges none
 followups 0
 bugs 1
 asked 1
+skills ?
 evidence <run>/evidence.tsv
 verdict audit
 == accounts.tsv
@@ -89,12 +90,23 @@ acme/app#8	-
 session	protocol	loop	number	started	ended	version	projection	source	requests	over200k	rewrites	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_targets	note
 20260102T030405Z-9f3a	2	20260102T030000Z-aaaa	1	2026-01-02T03:05:00Z	2026-01-02T04:00:00Z	58.1.0	a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1	b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2	15	1	1	1.6000	0.2500	1.8500	1	1.7500	1	1.7500	2	0.8750	a note
 20260103T030405Z-00ab	2	20260102T030000Z-aaaa	2	2026-01-02T03:05:00Z	2026-01-02T04:00:00Z	58.1.0	a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1	b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2	13	1	1	1.5000	0.2500	1.7500	1	1.7500	1	1.7500	2	0.8750	a note
+== skill-commits.tsv
+commit	time	title	closes	refers	mark	why
+?	?	?	?	?	?	?
+== skill-issues.tsv
+issue	state
+== skill-marks.tsv
+commit	mark	key	session	anomaly
 == skill-reports.tsv
 session	step	target	report	fix	follow_ups
 20260102T030405Z-9f3a	s1	a	fixed it	acme/app<pr>4	-
 == skill-steps.tsv
 session	step	agent	finished	targets	merged	waiting	stopped	issues	waiting_for	follow_ups
 20260102T030405Z-9f3a	s1	s1 skill	2026-01-02T03:59:00Z	a,b	acme/app<pr>4	-	-	-	-	acme/app#7=bug
+== skills.tsv
+session	version	projection	source	source_time	main	main_time
+20260102T030405Z-9f3a	58.1.0	a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1	b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2	?	?	?
+20260103T030405Z-00ab	58.1.0	a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1	b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2	?	?	?
 == state.tsv
 step	kind	issue	blocked_by	merge_after	state	mr	head	review	rounds	blocking	other	capped	red_after	note	decided_alone
 s1	issue	acme/app#2	-	-	done	acme/app<pr>4,acme/app<pr>5	-	-	1	0	2	0	0	first	1

@@ -3440,6 +3440,99 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_commit_is_read_with_every_path_it_changed() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(reads_of_a_commit());
+    }
+
+    async fn reads_of_a_commit() {
+        let answer = |sha: &str, tree: &str, parents: &[&str], files: &[Value]| {
+            json!({"sha": sha, "files": files,
+                "parents": parents.iter().map(|sha| json!({"sha": sha})).collect::<Vec<_>>(),
+                "commit": {"message": "m", "tree": {"sha": tree},
+                    "committer": {"date": "2026-01-02T00:00:00Z"}}})
+        };
+        let hundred: Vec<Value> = (0..100)
+            .map(|n| json!({"filename": format!("f{n}")}))
+            .collect();
+        let renamed = json!({"filename": "new", "previous_filename": "old"});
+        let cancellation = crate::runtime::Cancellation::new();
+        let mut answers = vec![
+            (
+                "GET",
+                "/repos/o/r/commits/release%2F1?per_page=100&page=1",
+                200,
+                answer("c1", "t1", &["c0"], &hundred),
+            ),
+            // The second page is the commit's, wherever the branch is by then.
+            (
+                "GET",
+                "/repos/o/r/commits/c1?per_page=100&page=2",
+                200,
+                answer("c1", "t1", &["c0"], &[renamed]),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/empty?per_page=100&page=1",
+                200,
+                answer("empty", "t1", &["c1"], &[]),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/c1?per_page=1",
+                200,
+                answer("c1", "t1", &["c0"], &[]),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/huge?per_page=100&page=1",
+                200,
+                answer("huge", "t2", &["c1"], &[]),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/c1?per_page=1",
+                200,
+                answer("c1", "t1", &["c0"], &[]),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/0000000",
+                422,
+                json!({"message": "No commit found for SHA: 0000000"}),
+            ),
+        ];
+        // GitHub lists no file past its limit.
+        for page in 1..=30 {
+            let path: &'static str =
+                Box::leak(format!("/repos/o/r/commits/full?per_page=100&page={page}").into());
+            answers.push(("GET", path, 200, answer("full", "t3", &["c1"], &hundred)));
+        }
+        let (service, _log) = scripted(answers);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let read = async |sha| forge.read_commit("o/r", sha).await;
+        let paged = read("release/1").await.expect("two pages");
+        assert_eq!(
+            (paged.commit.sha.as_str(), paged.commit.parents.as_slice()),
+            ("c1", &["c0".to_owned()][..])
+        );
+        assert_eq!(paged.files.len(), 102);
+        assert_eq!(paged.files[100..], ["new", "old"]);
+        assert!(paged.whole);
+        for (sha, files, whole) in [
+            ("empty", 0, true),
+            ("huge", 0, false),
+            ("full", 3000, false),
+        ] {
+            let commit = read(sha).await.expect(sha);
+            assert_eq!((commit.files.len(), commit.whole), (files, whole), "{sha}");
+        }
+        let missing = read("0000000").await.expect_err("no such commit");
+        assert_eq!(missing.kind, FailureKind::Rejected);
+    }
+
+    #[test]
     fn a_listed_commit_without_its_parents_is_no_root() {
         let row = |parents: Option<Value>| {
             let mut row =
