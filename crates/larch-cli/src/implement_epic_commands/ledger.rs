@@ -20,7 +20,10 @@ use larch_core::implement_epic::{
     audit::{gather, parse_costs, to_cents},
     bindings::{Binding, next_session, transcript_id},
     blocks, continuation,
-    cost::{parse_dollars4, prices::PriceTable},
+    cost::{
+        parse_dollars4,
+        prices::{PriceTable, row_model},
+    },
     forge::Comment,
     ledger::{
         BROKEN, LedgerRow, broke_before, ledger_running, loop_key, loop_name, next_start,
@@ -440,8 +443,9 @@ pub fn check_priced(
         .filter(|(probe, model)| table.lookup(model, probe.billing).is_err())
         .map(|(probe, model)| {
             format!(
-                "{} {model} ({})",
+                "{} {} ({})",
                 probe.cli.as_str(),
+                row_model(model),
                 probe.billing.as_str()
             )
         })

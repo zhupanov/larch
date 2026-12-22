@@ -104,6 +104,12 @@ const PLACES: usize = 6;
 /// One in micro-units.
 const MICRO: u64 = 1_000_000;
 
+/// The name a model's row has: `model` without its `[...]` suffix.
+#[must_use]
+pub fn row_model(model: &str) -> &str {
+    model.split('[').next().unwrap_or(model).trim()
+}
+
 impl PriceTable {
     /// The shipped table.
     ///
@@ -162,7 +168,7 @@ impl PriceTable {
     /// # Errors
     /// `model <model> (<mode>): add its row to prices.tsv` when there is none.
     pub fn lookup(&self, model: &str, billing: Billing) -> Result<Rate, String> {
-        let model = model.split('[').next().unwrap_or(model).trim();
+        let model = row_model(model);
         self.rows
             .get(&(model.to_owned(), billing))
             .copied()

@@ -817,8 +817,10 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 )
             };
             fs::write(&file, rows("")).expect("prices");
-            let probes = metered_codex("gpt-0.1-unpriced", &["fable"]);
-            let opus = &probes[2].models[0];
+            let mut probes = metered_codex("gpt-0.1-unpriced", &["fable"]);
+            // A row has the model's name without its `[...]` suffix.
+            let opus = probes[2].models[0].clone();
+            probes[2].models = vec![format!("{opus}[1m]")];
             assert_eq!(
                 start(&probes, Some(&named)),
                 Err(format!(
