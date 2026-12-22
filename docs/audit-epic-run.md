@@ -389,7 +389,7 @@ One row for each step, in the state's order:
 
 **A step counts as reviewed** when both hold:
 
-- its `review` in the state isn't `-`, or its `rounds` are above 0;
+- its `review` in the state isn't `-`, its `rounds` are above 0, or its state is `review`;
 - some session of the epic, named by `--session` or not, charged a review to it: a review agent (`review`, or `review/sub` for one that it started) or a reviewer's CLI review call (`review-<reviewer>`).
 
 The second rule leaves out a step that a session moved through review with no reviewer: the state has review figures for it, and nobody reviewed it.

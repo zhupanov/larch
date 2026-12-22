@@ -17,7 +17,12 @@ use super::{
 };
 use crate::{
     audit_epic_run::read::{AGENTS_FILE, evidence::block_id},
-    implement_epic::{cost::cli::is_cli_role, panel_pins::Role, table::StepKind, timeline::Level},
+    implement_epic::{
+        cost::cli::is_cli_role,
+        panel_pins::Role,
+        table::{StepKind, StepState},
+        timeline::Level,
+    },
 };
 use std::{collections::BTreeSet, fmt::Write as _};
 
@@ -30,7 +35,7 @@ const NOT_NAMED: &str = "unknown";
 /// The forge reader's answers about the found issues.
 const ANSWERS: [&str; 2] = ["bugs.tsv", "followups.tsv"];
 
-const STEPS: &str = "One row a step, in the state's order. *Dollars* and *Agents* are those of the cost rows charged to the step in the sessions covered, a reviewer's CLI call among them, a line each attempt; - with none. *Risk* is the level its timeline's last risk line names, - with none. *Rounds* to *Red after agreed* are the state's: its review rounds; the findings that block and those that don't; those that *Reached the cap* of rounds; those the owner *Decided alone*; and the times CI went red after agreement. They are - for a step not reviewed. A step is reviewed when the state has a review or a round of it, and some session of the epic charged a review agent or a reviewer's CLI review call to it.";
+const STEPS: &str = "One row a step, in the state's order. *Dollars* and *Agents* are those of the cost rows charged to the step in the sessions covered, a reviewer's CLI call among them, a line each attempt; - with none. *Risk* is the level its timeline's last risk line names, - with none. *Rounds* to *Red after agreed* are the state's: its review rounds; the findings that block and those that don't; those that *Reached the cap* of rounds; those the owner *Decided alone*; and the times CI went red after agreement. They are - for a step not reviewed. A step is reviewed when the state has a review or a round of it, or has it in review, and some session of the epic charged a review agent or a reviewer's CLI review call to it.";
 const KINDS: &str = "A reformat step runs no agent, so its near-zero dollars stand apart from the reviewed steps'; one that fell back to a full step is an issue step. *Dollars a step* is over every step of the kind.";
 const QUALITY: &str = "*Steps reviewed* to *Red after agreed* are over the reviewed steps (Steps). The others count the issues the run filed, by the state's found list. *Filed during the run*: those not found in a skill step. *A skill step's issues*: those found in one, kept apart because a skill step files follow-ups of its own work, not bugs of the run's steps. *Bugs left by a step's own review*: filed against the step they were found in, findings its review saw and left for later. *Bugs found afterwards*: filed against a step and found in another step or in none, which its review missed. *Against no step*: filed as no merged step's bug. *Against unknown*: the filing named nothing, as no filing of a protocol-1 list with no bug_of does. Neither of these two counts a skill step's issues.";
 const BUGS: &str = "Every issue *Quality* counts but a skill step's follow-ups, those found in a skill step and filed against no step or against nothing named. *Worked by*: the steps of the whole state whose issue it is, with their states. *Issue state*: what the forge said as the audit was read, unknown where it didn't answer, - where the audit was read before larch asked.";
@@ -96,7 +101,8 @@ impl<'a> Step<'a> {
             row,
             // A step the session moved through review with no reviewer has
             // review figures too, whichever sessions are selected.
-            reviewed: (cell(row, "review") != UNKNOWN
+            reviewed: (cell(row, "state") == StepState::Review.as_str()
+                || cell(row, "review") != UNKNOWN
                 || count(row, "rounds").is_some_and(|rounds| rounds > 0))
                 && run
                     .whole(AGENTS_FILE)
@@ -468,6 +474,17 @@ impl<'a> Steps<'a> {
                 .any(|step| step.name() == cell(row, column))
     }
 
+    /// Whether an issue was found in what the figures cover, in a skill step
+    /// or in no such step as `skill` says.
+    fn is_found(&self, row: &Row, skill: bool) -> bool {
+        self.covers(row, "found_in") && self.is_skill(cell(row, "found_in")) == skill
+    }
+
+    /// Whether an issue is a bug of `kind` against what the figures cover.
+    fn is_bug(&self, row: &Row, kind: Against) -> bool {
+        self.covers(row, "against") && Against::of(row) == kind
+    }
+
     fn quality(&self, page: &mut Page<'_>) {
         page.heading(3, "Quality");
         if self.run.selected {
@@ -489,18 +506,13 @@ impl<'a> Steps<'a> {
                     .map(|found| found.iter().filter(|row| keep(row)).count() as u64),
             )
         };
-        let found = |row: &Row, skill: bool| {
-            self.covers(row, "found_in") && self.is_skill(cell(row, "found_in")) == skill
-        };
-        let bug =
-            |row: &Row, kind: Against| self.covers(row, "against") && Against::of(row) == kind;
         cells.extend([
-            issues(&|row| found(row, false)),
-            issues(&|row| found(row, true)),
-            issues(&|row| bug(row, Against::Own)),
-            issues(&|row| bug(row, Against::Another)),
-            issues(&|row| found(row, false) && Against::of(row) == Against::Nothing),
-            issues(&|row| found(row, false) && Against::of(row) == Against::Unknown),
+            issues(&|row| self.is_found(row, false)),
+            issues(&|row| self.is_found(row, true)),
+            issues(&|row| self.is_bug(row, Against::Own)),
+            issues(&|row| self.is_bug(row, Against::Another)),
+            issues(&|row| self.is_found(row, false) && Against::of(row) == Against::Nothing),
+            issues(&|row| self.is_found(row, false) && Against::of(row) == Against::Unknown),
         ]);
         page.table(
             &[
@@ -535,7 +547,12 @@ impl<'a> Steps<'a> {
         };
         let rows: Vec<TableRow> = found
             .iter()
-            .filter(|row| Against::of(row).is_bug() || !self.is_skill(cell(row, "found_in")))
+            .filter(|row| {
+                self.is_found(row, false)
+                    || [Against::Own, Against::Another]
+                        .into_iter()
+                        .any(|kind| self.is_bug(row, kind))
+            })
             .map(|row| {
                 let against = match cell(row, "against") {
                     UNKNOWN => NOT_NAMED,

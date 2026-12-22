@@ -198,6 +198,27 @@ mod audit_epic_run_figures_steps_tests {
     }
 
     #[test]
+    fn a_step_in_review_with_no_figure_yet_counts_once_a_review_is_charged_to_it() {
+        for world in worlds(None) {
+            let s3 = "\tdone\t-\t-\tagreed\t1\t5\t5\t5\t5\t-\t5";
+            replace(
+                &world,
+                "state.tsv",
+                s3,
+                "\treview\t-\t-\t-\t0\t0\t0\t0\t0\t-\t0",
+            );
+            printed(&args(&world));
+            assert_eq!(step(&world, "s3", REVIEW), ["-"; 6]);
+            let reviews = ["Steps reviewed", "Mean rounds a step"];
+            assert_eq!(quality(&world, reviews), ["1", "2.00"]);
+            replace(&world, "agents.tsv", "\tcheck-codex\t", "\treview-codex\t");
+            printed(&args(&world));
+            assert_eq!(step(&world, "s3", REVIEW), ["0"; 6]);
+            assert_eq!(quality(&world, reviews), ["2", "1.00"]);
+        }
+    }
+
+    #[test]
     fn a_steps_dollars_and_agents_are_its_rows_and_no_drivers() {
         for world in worlds(Some(&ISSUES)) {
             let shown = printed(&args(&world));
@@ -445,6 +466,20 @@ acme/app#21\ts1\t-\topened\t-\t-\tno\nacme/app#22\ts3\t-\tclosed\tdone\t2026-01-
             assert_eq!(rows(&world, bugs).len(), 3);
             let worked = values(&world, bugs, "acme/app#21", ["Worked by"]);
             assert_eq!(worked, ["s7 merged"]);
+        }
+    }
+
+    #[test]
+    fn a_selected_sessions_bugs_leave_out_a_step_the_state_no_longer_has() {
+        // The second session's agents were charged to zz, no step of the state.
+        for world in worlds(Some(&["21 zz none", "22 zz s1", "23 s1 zz", "24 s2 zz"])) {
+            printed(&of_sessions(&world, K2));
+            assert_eq!(quality(&world, FOUND), ["1", "0", "0", "1", "0", "0"]);
+            let listed = rows(&world, "Bugs filed during the run");
+            assert_eq!(
+                listed.into_iter().collect::<Vec<_>>(),
+                ["acme/app#22", "acme/app#23"]
+            );
         }
     }
 }
