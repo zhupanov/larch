@@ -223,7 +223,7 @@ pub fn wait_output_at(arguments: &[OsString], registry_root: Option<&Path>) -> (
     if parsed.max_wait_s > BGJOB_WAIT_MAX_CHUNK_S {
         return failed(&format!("max-wait-too-large MAX={BGJOB_WAIT_MAX_CHUNK_S}"));
     }
-    match wait_once(&parsed, registry_root) {
+    match wait_once(&SystemProcessIdentityHost::new(), &parsed, registry_root) {
         Ok(output) => (output, 0),
         Err(message) => failed(&message),
     }
@@ -330,52 +330,7 @@ pub fn reap(arguments: &[OsString]) -> ExitCode {
     if requests_help(arguments) {
         return help("usage: bgjob reap");
     }
-    let host = SystemProcessIdentityHost::new();
-    let mut count = 0_u64;
-    let mut failures = Vec::new();
-    for (path, entry) in iter_entries() {
-        let Some(entry) = entry else {
-            // A malformed row may be the last durable record for work whose
-            // identity cannot be decoded. Never discard it merely because
-            // this consumer cannot parse it.
-            failures.push("registry-invalid".to_owned());
-            continue;
-        };
-        let daemon = daemon_liveness(&host, &entry);
-        let completed =
-            read_completed_result(&entry.tmpdir, &entry.result_env, &entry.step).is_some();
-        if completed {
-            // A current daemon unlinks its own completed row. When it has
-            // already died, recovery verifies the group before either keeping
-            // the terminal envelope or removing it for safe teardown.
-            if daemon.live {
-                continue;
-            }
-            match recover_abandoned_entry(
-                &host,
-                &path,
-                &entry,
-                REAP_CALLER,
-                "reap-completed-result",
-            ) {
-                BgjobRecoveryOutcome::Recovered | BgjobRecoveryOutcome::Gone => count += 1,
-                BgjobRecoveryOutcome::Failed(reason) => failures.push(recovery_diag(&reason)),
-                BgjobRecoveryOutcome::Busy => {}
-            }
-            continue;
-        }
-        // A live daemon is the sole normal owner of its child and timeout
-        // path. Reap recovers only after the daemon has died, which avoids
-        // racing a healthy daemon's result publication and unlink.
-        if daemon.live {
-            continue;
-        }
-        match recover_abandoned_entry(&host, &path, &entry, REAP_CALLER, "reap-daemon-dead") {
-            BgjobRecoveryOutcome::Recovered | BgjobRecoveryOutcome::Gone => count += 1,
-            BgjobRecoveryOutcome::Failed(reason) => failures.push(recovery_diag(&reason)),
-            BgjobRecoveryOutcome::Busy => {}
-        }
-    }
+    let (count, mut failures) = reap_entries(&SystemProcessIdentityHost::new(), iter_entries());
     if failures.is_empty() {
         println!("BGJOB_REAPED={count}");
         return ExitCode::SUCCESS;
@@ -392,6 +347,56 @@ pub fn reap(arguments: &[OsString]) -> ExitCode {
         ])
     );
     ExitCode::from(2)
+}
+
+/// Reap `entries`: the count of rows removed, and why each other row whose
+/// daemon is not live was kept.
+fn reap_entries(
+    host: &dyn ProcessIdentityHost,
+    entries: Vec<(PathBuf, Option<RegistryEntry>)>,
+) -> (u64, Vec<String>) {
+    let mut count = 0_u64;
+    let mut failures = Vec::new();
+    for (path, entry) in entries {
+        let Some(entry) = entry else {
+            // A malformed row may be the last durable record for work whose
+            // identity cannot be decoded. Never discard it merely because
+            // this consumer cannot parse it.
+            failures.push("registry-invalid".to_owned());
+            continue;
+        };
+        let daemon = daemon_liveness(host, &entry);
+        // A live daemon is the sole normal owner of its child and timeout
+        // path, and unlinks its own completed row. Reap recovers only after
+        // the daemon has died, which avoids racing a healthy daemon's result
+        // publication and unlink.
+        if daemon.live {
+            continue;
+        }
+        // A daemon that could not be checked may be healthy. Keep its row and
+        // say so.
+        if !daemon.gone {
+            failures.push(recovery_diag(&daemon.reason));
+            continue;
+        }
+        let completed =
+            read_completed_result(&entry.tmpdir, &entry.result_env, &entry.step).is_some();
+        // Recovery verifies the group before either keeping a terminal
+        // envelope or removing the row for safe teardown.
+        let context = if completed {
+            "reap-completed-result"
+        } else {
+            "reap-daemon-dead"
+        };
+        match recover_abandoned_entry(host, &path, &entry, REAP_CALLER, context) {
+            BgjobRecoveryOutcome::Recovered | BgjobRecoveryOutcome::Gone => count += 1,
+            BgjobRecoveryOutcome::Failed(reason) | BgjobRecoveryOutcome::Unverified(reason) => {
+                failures.push(recovery_diag(&reason));
+            }
+            BgjobRecoveryOutcome::Busy => {}
+        }
+    }
+    (count, failures)
 }
 
 /// Launch the detached daemon for `spec` and return its `STARTED` stdout line.
@@ -1739,7 +1744,11 @@ fn append_teardown_diagnostic(spec: &JobSpec, context: &str, reason: &str) {
 // Foreground wait
 // ---------------------------------------------------------------------------
 
-fn wait_once(parsed: &WaitArguments, registry_root: Option<&Path>) -> Result<String, String> {
+fn wait_once(
+    host: &dyn ProcessIdentityHost,
+    parsed: &WaitArguments,
+    registry_root: Option<&Path>,
+) -> Result<String, String> {
     let step = validate_slug(&parsed.step, "step").map_err(|error| one_line(&error))?;
     let run_id = match parsed.run_id.as_str() {
         "" => None,
@@ -1751,7 +1760,6 @@ fn wait_once(parsed: &WaitArguments, registry_root: Option<&Path>) -> Result<Str
     let chunk = Duration::from_secs(u64::try_from(parsed.max_wait_s.max(0)).unwrap_or_default());
     let deadline = now + chunk;
     let hard_deadline = deadline + Duration::from_secs(BGJOB_WAIT_HARD_DEADLINE_GRACE_S);
-    let host = SystemProcessIdentityHost::new();
     loop {
         if Instant::now() >= hard_deadline {
             return Err("hard-deadline".to_owned());
@@ -1776,15 +1784,15 @@ fn wait_once(parsed: &WaitArguments, registry_root: Option<&Path>) -> Result<Str
             thread::sleep(poll_sleep(parsed.poll_interval_s, deadline));
             continue;
         };
-        let daemon = daemon_liveness(&host, &entry);
-        if !daemon.live {
+        // A daemon that could not be checked is waited for like a live one.
+        if daemon_liveness(host, &entry).gone {
             // The daemon writes its result before exiting; re-read once so a
             // completion observed between the two reads is not reported dead.
             if let Some(rows) = read_completed_result(&tmpdir, &result_path, &step) {
                 return Ok(done_rows(&rows));
             }
             match recover_abandoned_entry(
-                &host,
+                host,
                 &registry,
                 &entry,
                 RECOVERY_CALLER,
@@ -1808,14 +1816,15 @@ fn wait_once(parsed: &WaitArguments, registry_root: Option<&Path>) -> Result<Str
                         &evidence,
                     ));
                 }
-                BgjobRecoveryOutcome::Busy | BgjobRecoveryOutcome::Gone => {
+                BgjobRecoveryOutcome::Gone => {
                     // Another cleaner may have finished or a normal result
                     // may have appeared. Re-enter through the result read
-                    // rather than publishing a terminal state while recovery
-                    // remains unresolved.
+                    // rather than publishing a terminal state.
                     thread::sleep(poll_sleep(parsed.poll_interval_s, deadline));
                     continue;
                 }
+                // Recovery remains unresolved, which only the deadline ends.
+                BgjobRecoveryOutcome::Busy | BgjobRecoveryOutcome::Unverified(_) => {}
             }
         }
         if Instant::now() >= deadline {
@@ -1985,14 +1994,15 @@ fn recovery_diag(reason: &str) -> String {
 pub enum JobStop {
     /// Its process group is gone: it ended on the TERM, or on the KILL.
     Stopped,
-    /// Its process group outlived the KILL: the child's PID, for the operator.
+    /// Its process group outlived the KILL, or could not be checked: the
+    /// child's PID, for the operator.
     Unanswered(i32),
 }
 
-/// Stop every registered job whose tmpdir is `tmpdir` and whose child still
-/// runs, by its registry entry alone, never by a name or a pattern: TERM to
-/// the job's process group, KILL to what is left of it `grace` later. The
-/// entries are read under `registry_root`.
+/// Stop every registered job whose tmpdir is `tmpdir` and whose child is not
+/// proven gone, by its registry entry alone, never by a name or a pattern:
+/// TERM to the job's process group, KILL to what is left of it `grace` later.
+/// The entries are read under `registry_root`.
 ///
 /// The jobs are stopped side by side, so the whole stop waits at most
 /// `grace` plus the group-absence check, however many jobs there are. A
@@ -2014,7 +2024,7 @@ pub fn stop_jobs_under(
         .filter(|entry| {
             fs::canonicalize(&entry.tmpdir).unwrap_or_else(|_| entry.tmpdir.clone()) == target
         })
-        .filter(|entry| child_liveness(&host, entry).live)
+        .filter(|entry| !child_liveness(&host, entry).gone)
         .collect();
     thread::scope(|scope| {
         let stops: Vec<_> = running
@@ -2061,13 +2071,18 @@ mod tests {
         daemon_arguments, dead_rows, done_rows, finish_start, inherited_owner, one_line,
         open_verified_log, owner_from_rows, owner_rows, parse_start, parse_wait,
         parse_write_merge_result_env, poll_sleep, read_completed_result, read_merge_text,
-        read_result, remove_result_residue, validate_worker_program_with_path, wait_rows,
-        wall_epoch, worker_command_for, write_result,
+        read_result, reap_entries, remove_result_residue, validate_worker_program_with_path,
+        wait_once, wait_rows, wall_epoch, worker_command_for, write_result,
     };
     use larch_core::{
         BGJOB_ELAPSED_KEY, BGJOB_RC_KEY, BGJOB_WAIT_DEFAULT_CHUNK_S, BGJOB_WAIT_MAX_CHUNK_S,
         BgjobError, JobSpec, OwnerIdentity, ProcessBirthIdentity, RecordedProcessIdentity,
-        ordered_rows, render_rows, validate_merge_result_env,
+        iter_entries_at, ordered_rows, render_rows, validate_merge_result_env, write_entry_at,
+    };
+    use larch_test_support::{
+        FAKE_CHILD_PID, FAKE_DAEMON_PID,
+        FakeProcess::{self, Live, Recycled, RecycledOnce, Unanswered},
+        FakeProcessHost, fake_registry_entry,
     };
     use std::{
         env,
@@ -2112,6 +2127,69 @@ mod tests {
 
     fn arguments(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
+    }
+
+    /// A registry holding one job with a live child, its daemon in `daemon`'s
+    /// state (`None` for no process).
+    fn job_with_daemon(
+        root: &Path,
+        daemon: Option<FakeProcess>,
+    ) -> (FakeProcessHost, PathBuf, PathBuf) {
+        let registry = root.join("registry");
+        let entry = fake_registry_entry(root, "run-1", "demo-step");
+        let row = write_entry_at(&entry, Some(&registry)).expect("registry row");
+        let mut processes = vec![(FAKE_CHILD_PID, Live)];
+        processes.extend(daemon.map(|state| (FAKE_DAEMON_PID, state)));
+        (FakeProcessHost::new(&processes), registry, row)
+    }
+
+    #[test]
+    fn wait_recovers_only_a_daemon_proven_gone() {
+        let wait = |daemon| {
+            let root = tempfile::tempdir().expect("job root");
+            let (host, registry, row) = job_with_daemon(root.path(), daemon);
+            let parsed = WaitArguments {
+                step: "demo-step".to_owned(),
+                tmpdir: root.path().display().to_string(),
+                run_id: "run-1".to_owned(),
+                max_wait_s: 0,
+                ..WaitArguments::default()
+            };
+            let output = wait_once(&host, &parsed, Some(&registry)).expect("wait");
+            (output, row.exists(), host.signals().len())
+        };
+        for daemon in [Unanswered, RecycledOnce] {
+            assert_eq!(wait(Some(daemon)), (wait_rows(0), true, 0), "{daemon:?}");
+        }
+        for daemon in [None, Some(Recycled)] {
+            let (output, kept, signals) = wait(daemon);
+            assert!(
+                output.starts_with("BGJOB_STATUS=DEAD\nBGJOB_DIAG=daemon-dead-recovered\n"),
+                "{daemon:?}: {output}"
+            );
+            assert_eq!((kept, signals), (false, 1), "{daemon:?}");
+        }
+    }
+
+    #[test]
+    fn reap_keeps_and_reports_a_daemon_it_could_not_check() {
+        let reap = |daemon| {
+            let root = tempfile::tempdir().expect("job root");
+            let (host, registry, row) = job_with_daemon(root.path(), daemon);
+            let reaped = reap_entries(&host, iter_entries_at(&registry));
+            (reaped, row.exists(), host.signals().len())
+        };
+        for daemon in [Unanswered, RecycledOnce] {
+            assert_eq!(
+                reap(Some(daemon)),
+                ((0, vec!["identity-probe-timeout".to_owned()]), true, 0),
+                "{daemon:?}"
+            );
+        }
+        assert_eq!(reap(Some(Live)), ((0, Vec::new()), true, 0));
+        for daemon in [None, Some(Recycled)] {
+            assert_eq!(reap(daemon), ((1, Vec::new()), false, 1), "{daemon:?}");
+        }
     }
 
     #[test]

@@ -157,6 +157,30 @@ pub struct ValidationResult {
     pub current: Option<RecordedProcessIdentity>,
 }
 
+impl ValidationResult {
+    /// Whether this validation of `recorded` proves that its process is gone:
+    /// no process has the PID, or the PID now has another birth identity.
+    ///
+    /// `!ok` alone is not that proof. A probe that timed out or failed says
+    /// nothing about the process, and a process that kept its birth identity
+    /// is the recorded one whatever else about it changed. Without a recorded
+    /// birth identity, only a missing PID is proof.
+    #[must_use]
+    pub fn proves_gone(&self, recorded: &RecordedProcessIdentity) -> bool {
+        if self.ok {
+            return false;
+        }
+        let Some(current) = self.current.as_ref() else {
+            return self.reason == "missing-pid";
+        };
+        recorded
+            .birth_identity
+            .as_ref()
+            .filter(|identity| identity.is_valid())
+            .is_some_and(|identity| current.birth_identity.as_ref() != Some(identity))
+    }
+}
+
 /// Outcome of terminating a persisted process group and proving it is absent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TerminationResult {
@@ -1817,6 +1841,60 @@ mod tests {
     fn normalize_collapses_whitespace_and_newlines() {
         assert_eq!(normalize_command_signature("a\nb\r  c"), "a b c");
         assert_eq!(bounded_command("abcdef", 4), "abc…");
+    }
+
+    #[test]
+    fn only_a_missing_process_or_another_birth_identity_proves_a_process_gone() {
+        let command = "/usr/bin/python3 /repo/python/cli.py plan-review run";
+        let check = |ps: Option<IdentityProbeOutput>, recorded: &RecordedProcessIdentity| {
+            let mut host = FakeHost::default();
+            if let Some(ps) = ps {
+                host.pgid.insert(123, 123);
+                host.ps.borrow_mut().insert(123, vec![ps]);
+            }
+            let validation = validate_process_identity(&host, recorded);
+            (validation.proves_gone(recorded), validation.reason)
+        };
+        let expect = |gone: bool, reason: &str| (gone, reason.to_owned());
+        assert_eq!(check(None, &recorded()), expect(true, "missing-pid"));
+        assert_eq!(
+            check(Some(ps_stdout(command)), &recorded()),
+            expect(false, "ok")
+        );
+        for (ps, reason) in [
+            (IdentityProbeOutput::Timeout, "identity-probe-timeout"),
+            (IdentityProbeOutput::Error, "identity-probe-error"),
+            (ps_stdout("(python3)"), "command-mismatch"),
+        ] {
+            assert_eq!(check(Some(ps), &recorded()), expect(false, reason));
+        }
+
+        let mut other = recorded();
+        other.birth_identity = Some(fake_birth_identity(124));
+        assert_eq!(
+            check(Some(ps_stdout(command)), &other),
+            expect(true, "process-birth-identity-mismatch")
+        );
+        other.start_time = "Fri Jul 3 18:01:02 2026".to_owned();
+        assert_eq!(
+            check(Some(ps_stdout(command)), &other),
+            expect(true, "start-time-mismatch")
+        );
+
+        // The same process, read under another time zone.
+        let mut shifted = recorded();
+        shifted.start_time.clone_from(&other.start_time);
+        assert_eq!(
+            check(Some(ps_stdout(command)), &shifted),
+            expect(false, "start-time-mismatch")
+        );
+        // A record from before birth identities cannot tell the two apart.
+        shifted.birth_identity = None;
+        assert_eq!(
+            check(Some(ps_stdout(command)), &shifted),
+            expect(false, "start-time-mismatch")
+        );
+        assert_eq!(check(None, &shifted), expect(true, "missing-pid"));
     }
 
     #[test]

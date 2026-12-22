@@ -11,6 +11,8 @@ anomalies 3
 skill-steps 1
 bindings 0 of 2
 transcripts 0 of 0
+owners 0 of 0
+skill-agents 0 of 0
 merges none
 followups 0
 bugs 1
@@ -118,6 +120,12 @@ session	time	what	number
 == moved.tsv
 issue	to
 acme/app#8	-
+== notices.tsv
+session	agent	item	time	child	child_description	operation
+== owner-contexts.tsv
+session	agent	item	description	transcript	kind	name	times	characters	reread
+== owner-gaps.tsv
+session	agent	item	description	time	gap	written	kind	name
 == sessions.tsv
 session	protocol	loop	number	started	ended	version	projection	source	requests	over200k	rewrites	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_targets	note
 20260102T030405Z-9f3a	2	20260102T030000Z-aaaa	1	2026-01-02T03:05:00Z	2026-01-02T04:00:00Z	58.1.0	a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1	b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2	15	1	1	1.6000	0.2500	1.8500	1	1.7500	1	1.7500	2	0.8750	a note
@@ -125,6 +133,8 @@ session	protocol	loop	number	started	ended	version	projection	source	requests	ov
 == skill-commits.tsv
 commit	time	title	closes	refers	mark	why
 ?	?	?	?	?	?	?
+== skill-handoffs.tsv
+session	agent	item	description	transcript	finished	outstanding
 == skill-issues.tsv
 issue	state
 == skill-marks.tsv

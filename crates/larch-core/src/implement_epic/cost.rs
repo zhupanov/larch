@@ -180,6 +180,19 @@ impl Request {
         self.input + self.cache_read + self.write_5m + self.write_1h
     }
 
+    /// The tokens the request wrote to the cache.
+    #[must_use]
+    pub const fn written(&self) -> u64 {
+        self.write_5m + self.write_1h
+    }
+
+    /// Whether the request wrote its context again, after one whose context
+    /// was `previous` tokens.
+    #[must_use]
+    pub const fn is_rewrite(&self, previous: u64) -> bool {
+        self.written() >= REWRITE_TOKENS && self.cache_read.saturating_mul(2) < previous
+    }
+
     /// The request's cost in picodollars.
     ///
     /// # Errors
@@ -247,12 +260,14 @@ pub fn parse_transcript_as(text: &str, protocol: u8) -> Result<Transcript, Strin
         let Ok(entry) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        if two && waiting_notices(&entry).next().is_some() {
+            transcript.notices += 1;
+        }
         match entry.get("type").and_then(Value::as_str) {
             Some("assistant") => read_assistant(&entry, &mut transcript, &mut seen, two)?,
             Some("user") if two => read_user_v2(&entry, &mut transcript),
             Some("user") => read_user(&entry, &mut transcript),
-            Some("attachment") if two => read_attachment_v2(&entry, &mut transcript),
-            Some("attachment") => read_attachment(&entry, &mut transcript),
+            Some("attachment") if !two => read_attachment(&entry, &mut transcript),
             _ => {}
         }
     }
@@ -403,16 +418,16 @@ fn read_attachment(entry: &Value, transcript: &mut Transcript) {
 /// `coordinator`), or when it is a prompt of a person or of the starter (not
 /// `isMeta`, not a compact summary, origin absent or `human`).
 fn read_user_v2(entry: &Value, transcript: &mut Transcript) {
-    let Some(text) = entry.pointer("/message/content").and_then(Value::as_str) else {
+    if entry
+        .pointer("/message/content")
+        .is_none_or(|content| !content.is_string())
+    {
         return;
-    };
+    }
     let kind = entry.pointer("/origin/kind").and_then(Value::as_str);
     let resumed = flag(entry, "isMeta") && kind == Some("coordinator");
     if resumed || is_prompt(entry) {
         transcript.starts += 1;
-    }
-    if is_waiting_notice(kind, text) {
-        transcript.notices += 1;
     }
 }
 
@@ -434,27 +449,49 @@ fn is_prompt(entry: &Value) -> bool {
         && matches!(kind, None | Some("human"))
 }
 
-/// Rule 8 of #9151 for a notice Claude Code queues as an attachment.
-fn read_attachment_v2(entry: &Value, transcript: &mut Transcript) {
-    let kind = entry
-        .pointer("/attachment/origin/kind")
-        .and_then(Value::as_str);
-    let text = entry
-        .pointer("/attachment/prompt")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if is_waiting_notice(kind, text) {
-        transcript.notices += 1;
-    }
+/// A task notification whose summary says that an agent waits on its own
+/// background work.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct WaitingNotice<'a> {
+    /// The waiting agent's id, when the notification has one.
+    pub task: Option<&'a str>,
+    /// The summary up to the words every wait notice ends in.
+    pub summary: &'a str,
 }
 
-/// A task notification whose summary says an agent waits on its own
-/// background work, whatever line carries it.
-fn is_waiting_notice(kind: Option<&str>, text: &str) -> bool {
-    kind == Some(NOTICE_KIND)
-        && text.split("<summary>").skip(1).any(|rest| {
-            rest.split_once("</summary>")
-                .is_some_and(|(summary, _)| summary.ends_with(WAITING))
+/// The text of the task notifications `entry` brings its agent: a user line's
+/// text, or one Claude Code queues as an attachment.
+fn notifications(entry: &Value) -> Option<&str> {
+    let (kind, text) = match entry.get("type").and_then(Value::as_str)? {
+        "user" => ("/origin/kind", "/message/content"),
+        "attachment" => ("/attachment/origin/kind", "/attachment/prompt"),
+        _ => return None,
+    };
+    if entry.pointer(kind).and_then(Value::as_str) != Some(NOTICE_KIND) {
+        return None;
+    }
+    entry.pointer(text).and_then(Value::as_str)
+}
+
+/// The wait notices `entry` brings its agent (rule 8 of #9151), one for each
+/// of its notifications that is one.
+pub(crate) fn waiting_notices(entry: &Value) -> impl Iterator<Item = WaitingNotice<'_>> {
+    notifications(entry)
+        .into_iter()
+        .flat_map(|text| text.split(concat!("<task", "-notification>")))
+        .filter_map(|notification| {
+            let (at, summary) = notification
+                .match_indices("<summary>")
+                .find_map(|(at, tag)| {
+                    let (summary, _) = notification[at + tag.len()..].split_once("</summary>")?;
+                    Some((at, summary.strip_suffix(WAITING)?))
+                })?;
+            // A result, after the summary, may quote another's id.
+            let task = notification[..at]
+                .split_once("<task-id>")
+                .and_then(|(_, rest)| rest.split_once("</task-id>"))
+                .map(|(task, _)| task);
+            Some(WaitingNotice { task, summary })
         })
 }
 
@@ -632,11 +669,8 @@ fn row(
         row.write_1h += request.write_1h;
         let band = BANDS.iter().take_while(|bound| context >= **bound).count();
         row.bands[band] += 1;
-        let written = request.write_5m + request.write_1h;
-        if let Some(previous) = previous
-            && written >= REWRITE_TOKENS
-            && request.cache_read.saturating_mul(2) < previous
-        {
+        if previous.is_some_and(|previous| request.is_rewrite(previous)) {
+            let written = request.written();
             row.rewrites += 1;
             row.rewritten += written;
             row.written_at.push((request.time.clone(), written));

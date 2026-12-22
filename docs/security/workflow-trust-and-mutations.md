@@ -667,7 +667,8 @@ atomic writer with mode `0600`. The Step 3 copy path preserves first-key order
 and the last value for duplicates, matching the retired Python reader.
 
 The daemon monitor binds the owner's recorded process identity, never a bare
-pid, so a reused pid never keeps an orphaned job alive (#6604). It terminates a
+pid, so a reused pid never keeps an orphaned job alive (#6604). A poll that
+could not check the owner does not count toward orphaning. It terminates a
 timed-out or orphaned child only through validated process-group termination.
 Before it reports `STARTED`, the monitor creates a private-gated persistent
 worker as the process-group leader, captures its and the monitor's identities,
@@ -709,6 +710,15 @@ escalation, larch captures and revalidates a live non-leader group member before
 using it as a one-call escalation anchor. If neither the leader nor such a
 validated anchor remains, larch retains the record instead of signaling a bare,
 possibly recycled numeric group.
+
+A recorded process is proven gone only when no process has its PID, or when the
+PID now has another kernel birth identity. For a record without a birth
+identity, only a missing PID is proof. A probe that timed out or failed proves
+nothing, and neither does any other field that differs while the birth identity
+matches. An empty `ps` answer counts as a missing PID only when the kernel
+confirms it. Recovery and row removal require that proof (#9487). Without it, `wait`
+keeps waiting within its deadline, and `reap` keeps the row and reports it
+through `BGJOB_RECOVERY_FAILED`.
 
 When a daemon dies, `wait` and `reap` share an exclusive, process-identity-bound
 recovery lease for its durable registry row. The lease holder validates the
@@ -1430,6 +1440,8 @@ An issue named there may be in any GitHub repository, so a private one the login
 
 - **The epic never names a file.** A path taken from forge text could point the audit at any file on the machine. A transcript is found only through the binding `loop-start` wrote in the user's state directory, looked up by the session's validated key, and counted only when it names that session and the audited epic. The epic gives one part of a path: the session agent's id. It must be a plain name (`[A-Za-z0-9_-]+`) that the binding also lists. The binding itself isn't trusted for a path either. A `transcript` that is no absolute path is refused, so none is read against the audit's working directory. Each file is checked by the rules in [Implement-epic transcripts](#implement-epic-transcripts) and read only beneath `<config>/projects`. A refusal is a fault that names the rule and not the path.
 - **No words leave the transcript.** The tables get counts, times, model names, ids and fixed words. The text of a message, a tool call or a result is measured and never copied. Operator messages are counted and timed only.
+
+It reads the transcripts of the session's step owners and skill-step agents too (#9220), under the same rules: each id comes from the epic, must be a plain name the binding also lists, and names a file beside the loop driver's transcript. One more id comes from a transcript: that of an agent a wait notice names. It must be a plain name, and its file is found in the same directory and checked by the same rules. From these transcripts the tables also take names and no other words: the larch verb, script, first command word, tool or base file name of a call, never a path or another argument; the agent a wait notice names; and the values of a hand-off's `finished:`, `waiting:` and `waiting for:` lines.
 
 On disk both commands write only under the run directory. `read` claims it with an exclusive create, so one directory holds one read. A session's directory is named by its validated key. `rounds` refuses a step name that is not a safe token, takes only safe file names, and publishes each file whole with an exclusive hard link: a file that is there, or that a concurrent call makes first, is never replaced.
 
