@@ -19,7 +19,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         blocks,
         cost::{
             AGENTS_HEADER, SESSION_HEADER,
-            prices::{Billing, HEADER},
+            prices::{Billing, HEADER, SHIPPED},
         },
         forge::{Comment, ForgeKind},
         ledger::{LEDGER_HEADER, parse_ledger},
@@ -783,15 +783,30 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             let pin = panel(&[])[0].models[0].clone();
             start(&metered_codex(&pin, &[]), None).expect("a priced panel");
 
-            // Billing changed between sessions: the later start refuses, and
-            // the loop is as it was.
+            // Billing alone changes between sessions, with Codex priced on
+            // its subscription only: the later start refuses, and the loop
+            // is as it was.
+            let file = looped.root.path().join("subscription.tsv");
+            let named = file.display().to_string();
+            let metered_row = format!("{pin}\tmetered\t");
+            let rows: Vec<&str> = SHIPPED
+                .lines()
+                .filter(|line| !line.starts_with(&metered_row))
+                .collect();
+            fs::write(&file, rows.join("\n")).expect("prices");
+            start(&panel(&[]), Some(&named)).expect("on its subscription");
             let ledger = fs::read_to_string(looped.dir().join("sessions.tsv")).expect("ledger");
-            assert_eq!(start(&unpriced, None), Err(refused.to_owned()));
+            assert_eq!(
+                start(&metered_codex(&pin, &[]), Some(&named)),
+                Err(format!(
+                    "no price for codex {pin} (metered): add each row to {named}"
+                ))
+            );
             assert_eq!(
                 fs::read_to_string(looped.dir().join("sessions.tsv")).expect("ledger"),
                 ledger
             );
-            assert!(!looped.dir().join("session-2-brief.md").exists());
+            assert!(!looped.dir().join("session-3-brief.md").exists());
 
             // The operator's own file is the one read, and named.
             let file = looped.root.path().join("prices.tsv");
