@@ -110,6 +110,54 @@ None.
 
 The loop driver's spend: 0.55 over 1 sessions.
 
+## Context
+
+How large the agents' contexts grew, a row a role over the sessions covered. *Over 200k*: requests sent with more than 200,000 tokens of context, and their share. A peak is the largest context an agent sent. *Past 150,000*: the agents whose peak passed the fixer limit, past which an owner calls in a fixer; - for the drivers, which it does not bind. A CLI call has no context of its own, so *Over 200k*, the peaks and *Past 150,000* are - for its role. *Written again*: requests that wrote their context to the cache again after it lapsed. A protocol-1 record has no tokens for them, so those are -, and a sum leaves them out. *Their cost, estimated*: those tokens at the write price of the first model the agent names, in the agent's own mix of 5-minute and 1-hour writes, or at the 1-hour price when it wrote nothing at 5 minutes (as a driver does), with no size factor; - for a role with an agent whose model has no price row. *Waits, priced*, for the owners alone: what waiting awake would have cost, to set beside *Their cost, estimated*, what waking from a lapsed cache cost. It is the seconds after the timeline's wait lines (each to its step's next line past the context readings after it, a wait with only readings after it not counted), divided by 150, times the owners' mean peak, times the mean cache-read price of their first models, over a million; then the time in parentheses. The 150 seconds is the audit's model of an owner waiting in the foreground: one request each 150 seconds, re-reading its context from the cache. It is - with no wait timed, for any other role, and when an owner's model has no price row. A loop driver row of a protocol-1 record that a later one of the same transcript holds is left out, as in the cost tables.
+
+| Role | Agents | Requests | Over 200k | Largest peak | Mean peak | Past 150,000 | Written again | Tokens written again | Their cost, estimated | Waits, priced | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| session | 1 | 44 | 3 (6.8%) | 212000 | 212000 | - | 1 | - | - | - | `costs:20251220T080000Z` |
+| own | 1 | 35 | 0 (0.0%) | 99000 | 99000 | 0 | 0 | - | - | - | `costs:20251220T080000Z`, `timeline:20251220T080000Z` |
+| review | 1 | 18 | 0 (0.0%) | 61000 | 61000 | 0 | 0 | - | - | - | `costs:20251220T080000Z` |
+| review/sub | 1 | 9 | 0 (0.0%) | 40000 | 40000 | 0 | 0 | - | - | - | `costs:20251220T080000Z` |
+| loop | 1 | 6 | 0 (0.0%) | 52000 | 52000 | - | 0 | - | - | - | `costs:20251220T080000Z` |
+
+### Written again, by session
+
+| Session | Role | Agents that wrote again | Written again | Tokens written again | Their cost, estimated | Evidence |
+|---|---|---|---|---|---|---|
+| `20251220T080000Z` | session | 1 | 1 | - | - | `costs:20251220T080000Z` |
+
+### Agents past the fixer limit (150,000)
+
+None.
+
+### Agents started more than once
+
+An agent given more than one prompt was resumed, which /implement-epic forbids. The drivers apart: their prompts are the operator's, or a session agent's the loop driver's, an operator's message forwarded among them.
+
+None.
+
+### Notice turns
+
+The notices each role was sent that an agent it started is waiting on its own background work, each a turn on a message that carries no decision. Other messages that carry no decision look like those that do in a transcript, and are not counted. An agent recorded before the notices column is not counted either: a session with none counted has no row, which is no evidence that it had no notices.
+
+| Session | Role | Agents counted | Notices | Of their requests | Notices an agent | Evidence |
+|---|---|---|---|---|---|---|
+| `20251220T080000Z` | loop | 1 | 0 | 0.0% | 0.00 | `costs:20251220T080000Z` |
+| `20251220T080000Z` | own | 1 | 0 | 0.0% | 0.00 | `costs:20251220T080000Z` |
+| `20251220T080000Z` | review | 1 | 0 | 0.0% | 0.00 | `costs:20251220T080000Z` |
+| `20251220T080000Z` | review/sub | 1 | 0 | 0.0% | 0.00 | `costs:20251220T080000Z` |
+| `20251220T080000Z` | session | 1 | 0 | 0.0% | 0.00 | `costs:20251220T080000Z` |
+
+### Requests by context
+
+None counted: every agent was recorded before its bands.
+
+### Contexts written again, by the operation before
+
+None counted: every owner was recorded before its rewrite times.
+
 ## Timelines
 
 ### By step

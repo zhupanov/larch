@@ -133,6 +133,8 @@ A table that can't be read is a fault of its own, and the block's other tables a
 
 A costs row is read only under a key its writer gives it: the session key or `<session>.<n>` in the session table, `<session>.<n>` in the checkpoints and drains tables, and either of them or a whole `cli:` key in the agents table. When the agents table has the session agent's own row, `<n>` must be that row's number everywhere in the comment. Any other row is a bad line.
 
+An agents row under such a key, with an item and a role that can be read but another cell that can't, such as a cost of `-` outside the loop driver's row, is a bad line too. `agents.tsv` still has it, after the session's other rows, with its `agent`, `item` and `role` alone: its cost is unknown, not zero.
+
 A `state` block is read as the protocol it records: 2 with the line `Protocol: 2`, 1 with no such line. A block that declares any other protocol, anywhere outside its tables, is unreadable.
 
 An unreadable `state` block leaves `state.tsv`, `waiting.tsv`, `found.tsv` and `moved.tsv` out, since an empty table would say that the run had no steps. Every other table has its header even with no row.
@@ -407,7 +409,7 @@ Each step with a line in at least 3 sessions' timelines, with its state in the e
 
 #### Cost by step kind
 
-The dollars of the cost rows, a column for each session and a *Total*. `run` is the loop driver, the session agents and any row with no item. Any other row has the kind that the final state table gives its step, or `unknown step`. A session with no readable cost row shows `-`. A row's evidence names the sessions that recorded dollars for its kind.
+The dollars of the cost rows, a column for each session and a *Total*. `run` is the loop driver, the session agents and any row with no item. Any other row has the kind that the final state table gives its step, or `unknown step`. For a kind it has no row of, a session shows `0.00`, or `-` when `agents.tsv` has no row of it that records more than its `agent`, `item` and `role`. A cell adds the rows that recorded their dollars, and is `-` when the kind has rows there and none did: their cost is unknown, by a [fault](#faults) or a table with no such column. A row's evidence names the sessions that recorded dollars for its kind.
 
 ### The cost tables
 
@@ -421,6 +423,23 @@ They split the dollars of `agents.tsv`, as recorded. With no row there, each sec
 - ***The drivers apart***: each driver's row as recorded, and the loop driver's spend.
 
 **The loop driver is counted once.** Under protocol 2 each session holds the loop driver's requests of its own interval, so its rows add up. Version 58 priced the driver's whole transcript at every checkpoint. Of its loop driver rows with the same first request time, a sum over sessions counts only the one with the latest last request. Each session's own rows still show what that session recorded. A loop driver row with no dollars recorded shows `-` and counts in no sum of dollars.
+
+### The context tables
+
+They stand under *Context* and read the same rows, and the timeline where a table needs it. With no row in `agents.tsv`, each section says so in one sentence instead. Their limits are `/implement-epic`'s defaults: 150,000 tokens, past which an owner calls in a fixer, and 250,000, past which it hands back. No record holds a run's own limits, so the tables are cut there whatever a run set.
+
+- ***Context***: a row for each role over the sessions covered. *Over 200k*, the peaks and *Past 150,000* are `-` for a CLI call, which has no context of its own; its recorded peak is the tokens of a whole command. *Past 150,000* is `-` for the drivers too, which the fixer limit does not bind.
+- ***Written again, by session***: the contexts written to the cache again after they lapsed, for each session and role that had one.
+- ***Agents past the fixer limit (150,000)*** and ***Agents started more than once***: the agents themselves, without drivers. An agent started more than once was resumed, which `/implement-epic` forbids.
+- ***Notice turns***: the notices that an agent's own background work still runs, each a turn that carries no decision. A session whose rows have no notices column has no row.
+- ***Requests by context***: each role's requests by the size of the context they were sent with.
+- ***Contexts written again, by the operation before***: what an owner waited on as its context lapsed: the phase of its own last timeline line, or `review` when its next line is a review's. `unknown` when no line or no time tells it.
+
+**What a context written again costs.** *Their cost, estimated* prices the tokens written again at the write prices of the first model the agent names, in the agent's own mix of 5-minute and 1-hour writes. It is `-` for a role with an agent whose model has no price row. An agent that sent no request needs none.
+
+**What waiting awake would have cost.** *Waits, priced* takes the time after the timeline's `wait` lines and assumes one request every 150 seconds, each reading the owners' mean peak from the cache. An owner waits in the foreground by a command that returns after about 150 seconds, before the harness moves it to the background, and each return is a request. The 150 seconds is the audit's model of that wait, not a recorded figure. Set beside *Their cost, estimated*, it tells whether waiting in the background, whose price is a lapsed cache, would cost more or less.
+
+Version 58 recorded no model, no bands, no tokens written again and no times for them. Its rows show `-` there and are in no row of the last two tables. Its peaks, requests, contexts written again, starts and notices count as recorded, and its loop driver is counted once, as in the cost tables.
 
 ### *Timelines*
 
