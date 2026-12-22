@@ -678,9 +678,15 @@ fn read_token_report(design_tmpdir: &Path) -> BTreeMap<String, i64> {
     let Some(text) = read_lossy(&tok_json) else {
         return BTreeMap::new();
     };
-    let Ok(Value::Object(data)) = serde_json::from_str::<Value>(&text) else {
+    let Ok(Value::Object(mut data)) = serde_json::from_str::<Value>(&text) else {
         return BTreeMap::new();
     };
+    let _recovered = larch_core::report::enrich_by_model(
+        &mut data,
+        design_tmpdir,
+        "BUCKETS_claude_sub_by_model",
+        &mut larch_core::report::TokenObservations::default(),
+    );
     let mut buckets: BTreeMap<String, i64> = BTreeMap::new();
     for (vendor, prefix) in [
         ("claude", "C"),
@@ -2531,6 +2537,18 @@ mod tests {
                 own(&[("--claude-sub-opus-4-8-input-tokens", "10")])
             );
         }
+        // The run's ledger names the models the report left out.
+        fs::write(
+            dir.path().join("larch-tokens-a.jsonl"),
+            r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}
+{"type":"vendor","vendor":"claude_sub","model":"claude-opus-5-6","input":10,"ts":"2026-06-25T00:00:10Z"}
+"#,
+        )
+        .expect("write");
+        assert_eq!(
+            spawned(r#"{"BUCKETS_claude_sub": {"input": 10}}"#),
+            own(&[("--claude-sub-input-tokens", "10")])
+        );
     }
 
     #[test]

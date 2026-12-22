@@ -508,6 +508,25 @@ fn a_row_with_top_level_usage_keeps_its_model() {
 }
 
 #[test]
+fn a_repeated_request_keeps_the_model_it_named() {
+    let temp = TempDir::new().expect("temp");
+    let mark = r#"{"type":"mark","step":"Step 0","ts":"2026-06-25T00:00:00Z"}"#;
+    let ledger = ledger_in(temp.path(), "larch-tokens-j.jsonl", mark);
+    let rows = [
+        r#"{"type":"assistant","requestId":"a","message":{"id":"a","model":"claude-opus-5-6","usage":{"input_tokens":1}}}"#,
+        r#"{"type":"assistant","requestId":"b","message":{"id":"b","model":"claude-opus-4-8","usage":{"input_tokens":2}}}"#,
+        r#"{"type":"assistant","requestId":"b","message":{"id":"b","usage":{"input_tokens":3}}}"#,
+    ];
+    let transcript = ledger_in(temp.path(), "repeat.jsonl", &rows.join("\n"));
+    let report = full_report(&read_report_inputs(&ledger, &[transcript]).expect("inputs"));
+    assert_eq!(report["BUCKETS_claude"]["input"], 1);
+    assert_eq!(
+        report["BUCKETS_claude_sub_by_model"]["claude-opus-4-8"]["input"],
+        3
+    );
+}
+
+#[test]
 fn a_ledger_row_keeps_its_one_hour_cache_writes() {
     let temp = TempDir::new().expect("temp");
     let ledger = ledger_in(

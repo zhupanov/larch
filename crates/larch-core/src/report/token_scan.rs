@@ -33,6 +33,7 @@ use crate::vendor_model::{
     CLAUDE_SONNET_4_6_MODEL, CODEX_DEFAULT_MODEL, CODEX_FIX_MODEL_DEFAULT, CODEX_LEGACY_SOL_MODEL,
     CODEX_REVIEW_MODEL_DEFAULT, CODEX_VOTE_MODEL_DEFAULT, CURSOR_DEFAULT_MODEL,
     CURSOR_GROK_4_6_HIGH_MODEL, claude_sub_default_model, normalize_claude_ledger_model,
+    transcript_row_model,
 };
 use crate::vendor_usage::json_usage_number;
 use crate::{OrderedJson, ensure_ascii_json, python_json_dumps};
@@ -710,13 +711,6 @@ fn enclosing_step(marks: &[TokenStepMark], ts: Option<f64>) -> Option<&str> {
     })
 }
 
-fn message_model(row: &Map<String, Value>) -> String {
-    object_field(row, "message")
-        .and_then(|message| message.get("model"))
-        .or_else(|| row.get("model"))
-        .map_or_default(|model| truthy_text(Some(model)))
-}
-
 /// Report key that names the model of the `claude` lane.
 const CLAUDE_MODEL_KEY: &str = "claude_model";
 
@@ -760,7 +754,7 @@ pub fn claude_usage_rows(
         } else {
             attribution
         };
-        let usage_row = TokenUsageRow {
+        let mut usage_row = TokenUsageRow {
             ts,
             skill,
             input,
@@ -770,7 +764,7 @@ pub fn claude_usage_rows(
             cache_create_5m: cache5,
             cache_create_1h: cache1,
             total: input + cache_read + cache5 + cache1 + output,
-            model: message_model(row),
+            model: transcript_row_model(row).to_owned(),
             ..TokenUsageRow::default()
         };
         let request_id = truthy_text(row.get("requestId"));
@@ -783,6 +777,10 @@ pub fn claude_usage_rows(
         };
         let key = format!("{request_id}|{message_id}|{fingerprint}");
         if let Some(index) = seen.get(&key) {
+            // A repeat that names no model is still the same request.
+            if !crate::names_model(&usage_row.model) {
+                usage_row.model = std::mem::take(&mut order[*index].model);
+            }
             order[*index] = usage_row;
         } else {
             let _prior = seen.insert(key, order.len());
@@ -867,11 +865,11 @@ pub fn read_report_inputs(
         if path.is_file() {
             let rows = read_json_lines(path).unwrap_or_default();
             if index == 0 {
-                claude_model = rows
-                    .iter()
-                    .map(message_model)
+                rows.iter()
+                    .map(transcript_row_model)
                     .find(|model| crate::names_model(model))
-                    .unwrap_or_default();
+                    .unwrap_or_default()
+                    .clone_into(&mut claude_model);
             }
             transcript_rows.extend(rows);
         }

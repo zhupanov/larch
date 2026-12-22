@@ -352,7 +352,7 @@ pub fn validate_emitted_token(token: &str) -> Result<(), ModelArgError> {
     Ok(())
 }
 
-/// Scan a Claude transcript JSONL body for the first assistant `message.model`.
+/// Scan a Claude transcript JSONL body for the first assistant model.
 #[must_use]
 pub fn claude_model_from_transcript(text: &str) -> String {
     for raw in text.split_inclusive('\n') {
@@ -380,8 +380,22 @@ fn assistant_model_from_line(raw: &str) -> Option<String> {
     if object.get("type")?.as_str()? != "assistant" {
         return None;
     }
-    let model = object.get("message")?.get("model")?.as_str()?;
+    let model = transcript_row_model(object);
     names_model(model).then(|| model.to_owned())
+}
+
+/// The model a transcript row names, in its message or beside it.
+#[must_use]
+pub fn transcript_row_model(row: &serde_json::Map<String, serde_json::Value>) -> &str {
+    [
+        row.get("message").and_then(|message| message.get("model")),
+        row.get("model"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(serde_json::Value::as_str)
+    .find(|model| !model.is_empty())
+    .unwrap_or_default()
 }
 
 /// Read `TRANSCRIPT_PATH` from a cached Claude source snapshot body.
@@ -612,5 +626,7 @@ mod tests {
         );
         assert_eq!(claude_model_from_transcript(&failed_first), "claude-opus-4");
         assert_eq!(claude_model_from_transcript(""), "unknown");
+        let top_level = r#"{"type":"assistant","model":"claude-opus-4-8"}"#;
+        assert_eq!(claude_model_from_transcript(top_level), "claude-opus-4-8");
     }
 }

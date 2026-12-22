@@ -1048,26 +1048,8 @@ fn transcript_main_model(
             .map(|(_, path)| path)
     }?;
     let bytes = fs::read(transcript).ok()?;
-    for line in String::from_utf8_lossy(&bytes).lines() {
-        if !line.contains("\"assistant\"") {
-            continue;
-        }
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        if value.get("type") != Some(&json!("assistant")) {
-            continue;
-        }
-        if let Some(model) = value
-            .get("message")
-            .and_then(|message| message.get("model"))
-            .and_then(Value::as_str)
-            .filter(|model| larch_core::names_model(model))
-        {
-            return Some(model.to_owned());
-        }
-    }
-    None
+    let model = larch_core::claude_model_from_transcript(&String::from_utf8_lossy(&bytes));
+    (model != "unknown").then_some(model)
 }
 
 fn valid_claude_session_id(value: &str) -> bool {
