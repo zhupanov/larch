@@ -726,14 +726,11 @@ fn read_token_report(design_tmpdir: &Path, started_at: &str) -> BTreeMap<String,
     }
     let no_bucket = Map::new();
     let codex_bucket = data.get("BUCKETS_codex").and_then(Value::as_object);
-    let mut model_flags = Vec::new();
-    if codex_bucket.is_some() || data.contains_key("BUCKETS_codex_by_model") {
-        model_flags = larch_core::report::codex_token_argv(
-            &data,
-            codex_bucket.unwrap_or(&no_bucket),
-            started_at,
-        );
-    }
+    let mut model_flags = if codex_bucket.is_some() || data.contains_key("BUCKETS_codex_by_model") {
+        larch_core::report::codex_token_argv(&data, codex_bucket.unwrap_or(&no_bucket), started_at)
+    } else {
+        Vec::new()
+    };
     if let Some(Value::Object(bucket)) = data.get("BUCKETS_claude_sub") {
         model_flags.extend(larch_core::report::claude_sub_token_argv(&data, bucket));
     }
@@ -1682,8 +1679,7 @@ fn render_final_summary_impl(arguments: &[OsString]) -> ExitCode {
     refresh_final_reports(&design_tmpdir);
     let started_at = run_manifest_path(&design_tmpdir, &run_id)
         .parent()
-        .map(larch_core::report::manifest_only_started_at_text)
-        .unwrap_or_default();
+        .map_or_default(larch_core::report::manifest_only_started_at_text);
     let cost_args = build_cost_args(&read_token_report(&design_tmpdir, &started_at));
     let duration = duration(&design_tmpdir);
     let (oos_count, oos_urls) = oos_info(&design_tmpdir);
