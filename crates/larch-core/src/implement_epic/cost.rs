@@ -478,7 +478,7 @@ fn notifications(entry: &Value) -> Option<&str> {
 pub(crate) fn waiting_notices(entry: &Value) -> impl Iterator<Item = WaitingNotice<'_>> {
     notifications(entry)
         .into_iter()
-        .flat_map(|text| text.split("<task-notification>"))
+        .flat_map(|text| text.split(concat!("<task", "-notification>")))
         .filter_map(|notification| {
             let (at, summary) = notification
                 .match_indices("<summary>")
