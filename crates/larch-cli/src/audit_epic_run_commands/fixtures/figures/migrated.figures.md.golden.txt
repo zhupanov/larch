@@ -16,6 +16,43 @@ Covers every session of the epic: `20251220T080000Z`, `20260112T080000Z-00d1`.
 
 *Protocol 1*: a record from before larch recorded a session row: its requests and dollars are its cost rows' sums, and what it never recorded is -.
 
+## Across sessions
+
+### How each session ended
+
+| Session | Ended | Why | Evidence |
+|---|---|---|---|
+| `20251220T080000Z` | drained | the session agent reached 212000 tokens | `costs:20251220T080000Z`, `timeline:20251220T080000Z` |
+| `20260112T080000Z-00d1` | blocked | the epic is open and no later session ran: blocked, denied, or still running | `costs:20260112T080000Z-00d1`, `timeline:20260112T080000Z-00d1` |
+
+### Recurring anomalies
+
+None: no anomaly shows in two or more sessions.
+
+### Work redone after a drain or a broken session
+
+None: no step got a new owner right after a drained or broken session it was under way in.
+
+### Steps seen in 3 or more sessions
+
+None: no step shows in 3 or more sessions.
+
+### Tripwire
+
+| Session | Tripwire | Evidence |
+|---|---|---|
+| `20251220T080000Z` | not recorded | `costs:20251220T080000Z` |
+| `20260112T080000Z-00d1` | not recorded | `costs:20260112T080000Z-00d1` |
+
+### Cost by step kind
+
+| Kind | `20251220T080000Z` | `20260112T080000Z-00d1` | Total | Evidence |
+|---|---|---|---|---|
+| issue | 4.65 | 9.00 | 13.65 | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1`, `state` |
+| run | 5.35 | 3.00 | 8.35 | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+
+Step kinds come from the final state table; `run` is the loop driver and session agents.
+
 ## By role
 
 | Session | Role | Agents | Requests | Dollars | Share of the session | Dollars an agent | Evidence |

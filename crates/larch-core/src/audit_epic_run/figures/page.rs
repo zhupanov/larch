@@ -44,7 +44,8 @@ impl Column {
         }
     }
 
-    /// A column that is one session's: its cells rest on that session alone.
+    /// A column that is one session's, its name in backticks: its cells rest on
+    /// that session alone.
     #[must_use]
     pub fn session(name: &str, session: &str) -> Self {
         Self {
@@ -54,38 +55,77 @@ impl Column {
     }
 }
 
-/// A cell: its plain value, which `figures.tsv` holds, and whether the table
-/// shows it as code.
+/// A cell: its plain value, which `figures.tsv` holds, and the Markdown the
+/// table shows for it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Cell {
     value: String,
-    code: bool,
+    shown: String,
+    key: Option<String>,
+    evidence: Option<Vec<String>>,
 }
 
 impl Cell {
     #[must_use]
     pub fn text(value: impl Into<String>) -> Self {
+        let value = value.into();
         Self {
-            value: value.into(),
-            code: false,
+            shown: value.clone(),
+            value,
+            key: None,
+            evidence: None,
         }
     }
 
     /// A value in backticks; `-` stays bare, since it is no value.
     #[must_use]
     pub fn code(value: &str) -> Self {
-        Self {
-            value: value.to_owned(),
-            code: value != UNKNOWN,
+        if value == UNKNOWN {
+            Self::text(value)
+        } else {
+            Self {
+                shown: code(value),
+                ..Self::text(value)
+            }
         }
     }
 
-    fn shown(&self) -> String {
-        if self.code {
-            escaped(&code(&self.value))
-        } else {
-            escaped(&self.value)
+    /// Several values, each in backticks.
+    #[must_use]
+    pub fn codes(values: &[&str]) -> Self {
+        let shown: Vec<String> = values.iter().map(|value| code(value)).collect();
+        Self {
+            shown: shown.join(", "),
+            ..Self::text(values.join(", "))
         }
+    }
+
+    /// The Markdown a table shows for it, before the table's escapes.
+    #[must_use]
+    pub fn shown(&self) -> &str {
+        &self.shown
+    }
+
+    /// `text` after the cell, outside its backticks.
+    #[must_use]
+    pub fn then(mut self, text: &str) -> Self {
+        self.value.push_str(text);
+        self.shown.push_str(text);
+        self
+    }
+
+    /// The text that tells its row apart, where that isn't the cell's own.
+    #[must_use]
+    pub fn told_by(mut self, key: String) -> Self {
+        self.key = Some(key);
+        self
+    }
+
+    /// The evidence of this cell alone, where that isn't its row's.
+    #[must_use]
+    pub fn resting_on(mut self, evidence: Vec<String>) -> Self {
+        self.evidence = Some(evidence);
+        self
     }
 }
 
@@ -137,7 +177,13 @@ impl<'a> Page<'a> {
     /// without an id, can, has its number after the key, so that every cell
     /// can be told.
     pub fn table(&mut self, columns: &[Column], rows: &[TableRow]) {
-        let names = columns.iter().map(|column| escaped(&column.name));
+        let names = columns.iter().map(|column| {
+            escaped(&if column.session.is_some() {
+                code(&column.name)
+            } else {
+                column.name.clone()
+            })
+        });
         let mut lines = vec![
             table_line(names.chain(["Evidence".to_owned()])),
             format!("|{}", "---|".repeat(columns.len() + 1)),
@@ -151,13 +197,16 @@ impl<'a> Page<'a> {
                 escaped(&ids.join(", "))
             };
             lines.push(table_line(
-                row.cells.iter().map(Cell::shown).chain([evidence]),
+                row.cells
+                    .iter()
+                    .map(|cell| escaped(&cell.shown))
+                    .chain([evidence]),
             ));
             let mut key = columns
                 .iter()
                 .zip(&row.cells)
                 .filter(|(column, _)| column.key)
-                .map(|(_, cell)| cell.value.as_str())
+                .map(|(_, cell)| cell.key.as_ref().unwrap_or(&cell.value).as_str())
                 .collect::<Vec<_>>()
                 .join(" / ");
             let same = keys.entry(key.clone()).or_default();
@@ -171,7 +220,7 @@ impl<'a> Page<'a> {
                     &column.name,
                     &cell.value,
                     column.session.as_deref(),
-                    &row.evidence,
+                    cell.evidence.as_ref().unwrap_or(&row.evidence),
                 );
             }
         }

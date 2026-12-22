@@ -12,8 +12,9 @@ use crate::{
         read_run,
     },
     implement_epic::{
-        audit::{CostPart, cost_parts, is_session_key, named_rows},
-        cost::{LOOP_AGENT, driver::ROLE as LOOP_ROLE, may_count, parse_recorded_late_line},
+        audit::{CostPart, Costs, cost_parts, is_session_key, named_rows, tagged_line},
+        cost::{LOOP_AGENT, driver::ROLE as LOOP_ROLE, may_count},
+        limit::{StateLimit, read_state_line},
         read_optional,
         table::one_line,
     },
@@ -24,7 +25,8 @@ use std::{
     path::Path,
 };
 
-const STATE_FILE: &str = "state.tsv";
+pub const STATE_FILE: &str = "state.tsv";
+const FAULTS_FILE: &str = "faults.tsv";
 const FOUND_FILE: &str = "found.tsv";
 /// The forge's answers about the found issues, told by their `issue`.
 const FOUND_ANSWERS: [&str; 2] = ["bugs.tsv", "followups.tsv"];
@@ -55,10 +57,14 @@ pub struct Run {
     /// Whether [`Self::select`] cut it.
     pub selected: bool,
     tables: BTreeMap<String, Vec<Row>>,
-    /// The sessions with a costs comment.
-    writers: BTreeMap<String, Writer>,
+    /// The tables [`Self::select`] cut by step, as they were before it.
+    uncut: BTreeMap<String, Vec<Row>>,
+    /// The tagged lines of each costs comment, by session.
+    costs: BTreeMap<String, Costs>,
     /// Whether the epic's body has a state block that could be read.
     has_state: bool,
+    /// The state block's `--limit` line.
+    pub limit: Option<StateLimit>,
 }
 
 impl Run {
@@ -108,7 +114,7 @@ impl Run {
             .iter()
             .map(|row| cell(row, "session").to_owned())
             .collect();
-        let mut writers = BTreeMap::new();
+        let mut costs = BTreeMap::new();
         for key in &epic_sessions {
             if !is_session_key(key) {
                 return Err(format!(
@@ -117,28 +123,29 @@ impl Run {
                     one_line(key)
                 ));
             }
-            let costs = dir.join(SESSIONS_DIR).join(key).join("costs.md");
-            if let Some(text) = read_optional(&costs)? {
-                // A table's cell may say anything, so only a tagged line counts.
-                let late = cost_parts(&text).1.iter().any(|part| {
-                    matches!(part, CostPart::Line { text, .. }
-                        if parse_recorded_late_line(text).is_some())
-                });
-                let writer = if late {
-                    Writer::Late
-                } else {
-                    Writer::Checkpoint
-                };
-                writers.insert(key.clone(), writer);
+            let file = dir.join(SESSIONS_DIR).join(key).join("costs.md");
+            if let Some(text) = read_optional(&file)? {
+                let mut lines = Costs::default();
+                for part in cost_parts(&text).1 {
+                    // A table's cell may say anything, so only a tagged line
+                    // counts. A line of no known tag is already a fault.
+                    if let CostPart::Line { text, .. } = part {
+                        tagged_line(text, &mut lines, &mut Vec::new());
+                    }
+                }
+                costs.insert(key.clone(), lines);
             }
         }
+        let state = read_optional(&dir.join(STATE_TEXT))?;
         Ok(Self {
             facts,
             epic_sessions,
             selected: false,
             tables,
-            writers,
-            has_state: dir.join(STATE_TEXT).exists(),
+            uncut: BTreeMap::new(),
+            costs,
+            has_state: state.is_some(),
+            limit: state.as_deref().and_then(read_state_line),
         })
     }
 
@@ -154,6 +161,16 @@ impl Run {
         self.table(name).unwrap_or_default()
     }
 
+    /// [`Self::rows`] before [`Self::select`] cut them by step: the state
+    /// table, and the timeline, whose rows a table of sessions tells apart by
+    /// their session.
+    #[must_use]
+    pub fn whole(&self, name: &str) -> &[Row] {
+        self.uncut
+            .get(name)
+            .map_or_else(|| self.rows(name), Vec::as_slice)
+    }
+
     /// The keys of the sessions it holds, in the sessions table's order.
     #[must_use]
     pub fn sessions(&self) -> Vec<String> {
@@ -166,7 +183,31 @@ impl Run {
     /// Who wrote the costs comment of `session`; `None` without one.
     #[must_use]
     pub fn writer(&self, session: &str) -> Option<Writer> {
-        self.writers.get(session).copied()
+        self.costs_lines(session).map(|costs| {
+            if costs.recorded_late.is_some() {
+                Writer::Late
+            } else {
+                Writer::Checkpoint
+            }
+        })
+    }
+
+    /// The tagged lines of the costs comment of `session`, its tables left
+    /// out; `None` without a costs comment.
+    #[must_use]
+    pub fn costs_lines(&self, session: &str) -> Option<&Costs> {
+        self.costs.get(session)
+    }
+
+    /// Whether a block of `session` is missing or unreadable: `block`, or any
+    /// of them.
+    #[must_use]
+    pub fn is_unreadable(&self, session: &str, block: Option<&str>) -> bool {
+        self.rows(FAULTS_FILE).iter().any(|row| {
+            cell(row, "session") == session
+                && cell(row, "unreadable") == "yes"
+                && block.is_none_or(|block| cell(row, "block") == block)
+        })
     }
 
     /// The state's steps; `None` with no state block that could be read.
@@ -250,6 +291,11 @@ impl Run {
             .collect();
         self.tables
             .retain(|name, _| !UNCUT.contains(&name.as_str()));
+        for name in [TIMELINE_FILE, STATE_FILE] {
+            if let Some(rows) = self.tables.get(name) {
+                self.uncut.insert(name.to_owned(), rows.clone());
+            }
+        }
         for (name, rows) in &mut self.tables {
             rows.retain(|row| match name.as_str() {
                 TIMELINE_FILE => cell(row, "label") == RUN_LABEL || of_step(row, "label"),
@@ -388,7 +434,9 @@ mod tests {
                 .into_iter()
                 .map(|(name, rows)| (name.to_owned(), rows))
                 .collect(),
-            writers: BTreeMap::new(),
+            uncut: BTreeMap::new(),
+            costs: BTreeMap::new(),
+            limit: None,
             has_state: true,
         }
     }

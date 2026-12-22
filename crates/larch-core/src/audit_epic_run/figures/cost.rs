@@ -63,7 +63,7 @@ pub fn write(run: &Run, prices: &PriceTable, page: &mut Page<'_>) {
             (3, "The drivers apart"),
         ] {
             page.heading(level, name);
-            page.text(sentences::NO_COSTS);
+            page.text(sentences::NO_COST_ROWS);
         }
         return;
     }

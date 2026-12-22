@@ -14,6 +14,41 @@ Covers every session of the epic: `20260105T090000Z-1a2b`.
 
 *Recorded late*: written by record-session after the session ended without its last checkpoint, from its transcripts: its tripwire figures are those of its last checkpoint, - for a session no checkpoint recorded.
 
+## Across sessions
+
+### How each session ended
+
+| Session | Ended | Why | Evidence |
+|---|---|---|---|
+| `20260105T090000Z-1a2b` | broken | a block is missing or unreadable (see its faults) | `costs:20260105T090000Z-1a2b` |
+
+### Recurring anomalies
+
+None: no anomaly shows in two or more sessions.
+
+### Work redone after a drain or a broken session
+
+None: no step got a new owner right after a drained or broken session it was under way in.
+
+### Steps seen in 3 or more sessions
+
+None: no step shows in 3 or more sessions.
+
+### Tripwire
+
+| Session | Tripwire | Evidence |
+|---|---|---|
+| `20260105T090000Z-1a2b` | not recorded | `costs:20260105T090000Z-1a2b` |
+
+### Cost by step kind
+
+| Kind | `20260105T090000Z-1a2b` | Total | Evidence |
+|---|---|---|---|
+| run | 1.25 | 1.25 | `costs:20260105T090000Z-1a2b` |
+| unknown step | 4.30 | 4.30 | `costs:20260105T090000Z-1a2b` |
+
+Step kinds come from the final state table; `run` is the loop driver and session agents.
+
 ## By role
 
 | Session | Role | Agents | Requests | Dollars | Share of the session | Dollars an agent | Evidence |

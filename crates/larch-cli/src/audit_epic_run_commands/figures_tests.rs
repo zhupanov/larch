@@ -7,7 +7,7 @@
 //! `<epic>` for the epic's reference.
 
 #[cfg(test)]
-pub mod audit_epic_run_figures_tests {
+pub(super) mod audit_epic_run_figures_tests {
     use super::super::{
         FiguresArgs, figures_usage, read_tests::audit_epic_run_read_tests::World, stage,
         write_figures,
@@ -107,7 +107,7 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
     }
 
     pub fn printed(args: &FiguresArgs) -> String {
-        write_figures(args, &prices(), stage)
+        write_figures(args, |_| None, &prices(), stage)
             .expect("figures")
             .lines
             .join("\n")
@@ -115,7 +115,7 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
     }
 
     fn refused(args: &FiguresArgs) -> String {
-        write_figures(args, &prices(), stage).expect_err("a refusal")
+        write_figures(args, |_| None, &prices(), stage).expect_err("a refusal")
     }
 
     /// Neither file is in the run directory.
@@ -144,14 +144,6 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
         cells
     }
 
-    /// How many cells *Sessions* has.
-    fn session_cells(cells: &BTreeMap<[String; 3], [String; 3]>) -> usize {
-        cells
-            .keys()
-            .filter(|[table, ..]| table == "Sessions")
-            .count()
-    }
-
     /// A *Sessions* cell: its value and the sessions it rests on.
     fn session_cell(world: &World, row: &str, column: &str) -> [String; 2] {
         let key = ["Sessions", row, column].map(str::to_owned);
@@ -159,6 +151,17 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
             .remove(&key)
             .unwrap_or_else(|| panic!("{key:?}"));
         [value, sessions]
+    }
+
+    /// How many cells each row of *Sessions* has.
+    fn session_rows(world: &World) -> BTreeMap<String, usize> {
+        let mut rows = BTreeMap::new();
+        for [table, row, _] in cells(world).into_keys() {
+            if table == "Sessions" {
+                *rows.entry(row).or_default() += 1;
+            }
+        }
+        rows
     }
 
     pub fn on_each_forge(fixture: Fixture, test: impl Fn(&World)) {
@@ -292,13 +295,14 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
                 shown.contains("Sessions: 1, agents: 2, steps: 1."),
                 "{shown}"
             );
-            let cells = cells(world);
-            assert_eq!(session_cells(&cells), 17);
-            for ([table, row, _], [value, sessions, _]) in &cells {
+            for ([table, row, _], [value, sessions, _]) in cells(world) {
                 // The loop driver's spend is unknown here, so it rests on none.
                 assert!(sessions == SECOND || value == "-", "{table}: {row}");
-                assert!(table != "Sessions" || row == SECOND, "{row}");
             }
+            assert_eq!(
+                session_rows(world),
+                BTreeMap::from([(SECOND.to_owned(), 17)])
+            );
         });
     }
 
@@ -397,13 +401,18 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
         let pair = || ["figures.md", "figures.tsv"].map(|name| world.file(name));
         let earlier = pair();
         let mut calls = 0;
-        let refusal = write_figures(&of_sessions(&world, SECOND), &prices(), |dir, text| {
-            calls += 1;
-            if calls == 2 {
-                return Err("no space left".to_owned());
-            }
-            stage(dir, text)
-        });
+        let refusal = write_figures(
+            &of_sessions(&world, SECOND),
+            |_| None,
+            &prices(),
+            |dir, text| {
+                calls += 1;
+                if calls == 2 {
+                    return Err("no space left".to_owned());
+                }
+                stage(dir, text)
+            },
+        );
         assert_eq!(refusal.expect_err("a refusal"), "no space left");
         assert_eq!(calls, 2);
         assert_eq!(pair(), earlier);
@@ -446,8 +455,8 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
                 assert_eq!(printed(&with_path), format!("{}\n", path.display()));
                 let written = world.file("figures.md");
                 assert_eq!(
-                    session_cells(&cells(world)),
-                    if session.is_none() { 51 } else { 17 }
+                    session_rows(world).len(),
+                    if session.is_none() { 3 } else { 1 }
                 );
                 if session.is_none() {
                     assert_eq!(written, whole);
@@ -541,6 +550,26 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
             assert_eq!(after.replace(line, ""), before);
             assert_eq!(world.file("figures.tsv"), tsv);
         }
+    }
+
+    #[test]
+    fn only_a_malformed_driver_limit_is_refused() {
+        let world = world(ForgeKind::GitHub, PROTOCOL_1);
+        let with = |name: &str, value: &str| {
+            write_figures(
+                &args(&world),
+                |asked| (asked == name).then(|| value.to_owned()),
+                &prices(),
+                stage,
+            )
+        };
+        assert_eq!(
+            with("LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT", "lots").expect_err("a refusal"),
+            "LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT must be a positive integer"
+        );
+        wrote_nothing(&world);
+        let other = with("LARCH_IMPLEMENT_EPIC_MERGE_METHOD", "fast").expect("figures");
+        assert_eq!(other.lines.join("\n") + "\n", printed(&args(&world)));
     }
 
     #[test]
