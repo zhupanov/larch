@@ -148,7 +148,6 @@ pub fn package(arguments: &PackageArguments) -> Result<(String, String), String>
     package_asset_inner(arguments).map_err(|error| error.to_string())
 }
 
-/// Prove that `root` is a checkout of `source_commit` whose versions match `tag`.
 /// Read back what [`package`] produced, and check it again against the release
 /// identity. Returns the archive's name and bytes, and the metadata fragment.
 pub fn read_packaged(
@@ -188,6 +187,7 @@ pub fn write_packaged(
         .map_err(|error| error.to_string())
 }
 
+/// Prove that `root` is a checkout of `source_commit` whose versions match `tag`.
 pub fn verify_candidate_checkout(
     root: &Path,
     tag: &str,

@@ -418,8 +418,8 @@ until the next one replaces it. If
 PR, tag, and mutable draft for repair, and never cut a second version. For
 recovery, repeat the stage verb, the `release-assets` bgjob and its wait, and
 validate-draft. A repeated `release build-assets` replaces the earlier upload.
-It uploads the same archive again if the build had finished, and otherwise
-rebuilds from the tag. The finished archive is kept in
+It uploads the archive kept for this tagged commit again if that still passes
+validation, and otherwise rebuilds from the tag. The finished archive is kept in
 `${XDG_CACHE_HOME:-$HOME/.cache}/larch/release-build/archive-$RELEASE_COMMIT`
 until it is signed; delete that directory to force a new build. Asset replacement is
 allowed only while the Release remains a draft. To discard a bad draft and
