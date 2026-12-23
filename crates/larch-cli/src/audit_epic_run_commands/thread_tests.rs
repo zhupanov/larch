@@ -35,7 +35,16 @@ mod thread_verb_tests {
 ### 8. A heading the change quotes
 ```
 
+<!-- An example starts with
+```
+-->
+
 ### 2. Drain at 180k
+
+```text
+<!-- A comment the example opens
+### 6. Another the change quotes
+```
 
 ## The anomalies
 
@@ -59,7 +68,7 @@ prior: REF: not taken: Drain early; new since: two sessions
 form a: Drain at 180k
 
 ## 3. Name the setting
-from: codex-2
+from: cursor-1
 prior: none
 form a: Name it in the refusal
 ";
@@ -120,9 +129,12 @@ form a: Name it in the refusal
             world.write("proposal.md", PROPOSAL);
             world.write(
                 "review-codex.md",
-                "head: 0123456\n## 1. cost: it polls\nwhere: a.rs:1\n## 2. bug: it stalls\nwhere: b.rs:2\n",
+                "head: 0123456\n## 1. cost: it polls\nwhere: a.rs:1\n",
             );
-            world.write("review-cursor.md", NO_REVIEW);
+            world.write(
+                "review-cursor.md",
+                "head: 0123456\n## 1. bug: it stalls\nwhere: b.rs:2\n",
+            );
             world.write(
                 "review-opus.md",
                 "head: 0123456\n## 1. cost: it drains late\n",
@@ -300,30 +312,31 @@ form a: Name it in the refusal
                 ),
                 ("codex-1\n", "\n", &["codex-1 is in no item's from: line"]),
                 (
-                    "from: codex-2",
-                    "from: codex-2, codex-1",
+                    "from: cursor-1",
+                    "from: cursor-1, codex-1",
                     &["codex-1 is in item 1 and item 3"],
                 ),
                 (
-                    "from: codex-2",
-                    "from: codex-2, cursor-1",
+                    "from: cursor-1",
+                    "from: cursor-1, codex-2",
                     &[
-                        "item 3: from: cursor-1, which is no change of the proposal and no finding of a review",
+                        "item 3: from: codex-2, which is no change of the proposal and no finding of a review",
                     ],
                 ),
                 (
-                    "from: codex-2",
-                    "from: codex-2, proposal-9",
+                    "from: cursor-1",
+                    "from: cursor-1, proposal-9",
                     &[
                         "item 3: from: proposal-9, which is no change of the proposal and no finding of a review",
                     ],
                 ),
                 (
-                    "from: codex-2",
-                    "from: codex-2, proposal-8, proposal-7",
+                    "from: cursor-1",
+                    "from: cursor-1, proposal-8, proposal-7, proposal-6",
                     &[
                         "item 3: from: proposal-8, which is no change of the proposal and no finding of a review",
                         "item 3: from: proposal-7, which is no change of the proposal and no finding of a review",
+                        "item 3: from: proposal-6, which is no change of the proposal and no finding of a review",
                     ],
                 ),
             ];
@@ -343,24 +356,24 @@ form a: Name it in the refusal
                 format!("item 2: prior: {other}, which decisions.md lists no decision of");
             let cases: &[Case] = &[
                 (
-                    "from: codex-2",
-                    "from: codex-2\nfrom: codex-2",
+                    "from: cursor-1",
+                    "from: cursor-1\nfrom: cursor-1",
                     &["item 3: 2 from: lines, want one"],
                 ),
                 (
-                    "from: codex-2\n",
+                    "from: cursor-1\n",
                     "",
                     &[
                         "item 3: 0 from: lines, want one",
-                        "codex-2 is in no item's from: line",
+                        "cursor-1 is in no item's from: line",
                     ],
                 ),
                 (
-                    "from: codex-2",
+                    "from: cursor-1",
                     "from: ,",
                     &[
                         "item 3: from: names nothing",
-                        "codex-2 is in no item's from: line",
+                        "cursor-1 is in no item's from: line",
                     ],
                 ),
                 (
@@ -422,6 +435,66 @@ form a: Name it in the refusal
                 world.thread("1").1,
                 ["no item: each is a heading ## <m>. <the item>"]
             );
+        }
+    }
+
+    #[test]
+    fn a_later_form_without_its_attribution_or_text_is_named() {
+        let world = World::new(ForgeKind::GitHub);
+        let after = "in the refusal\n";
+        for form in [
+            "form b",
+            "form b:",
+            "form b Replacement",
+            "form b: Replacement",
+            "form b(codex, round 1): Replacement",
+            "form b (unknown): Replacement",
+            "form b (codex): Replacement",
+            "form b (unknown, round 1): Replacement",
+            "form b (codex, unknown, round 1): Replacement",
+            "form b (, round 1): Replacement",
+            "form b (codex, round 0): Replacement",
+            "form b (codex, round x): Replacement",
+            "form b (codex, round 1) Replacement",
+            "form b (codex, round 1):",
+            "form b (session, combining, round 1): Replacement",
+            "form b (session, combining a, round 1): Replacement",
+            "form b (session, combining a and 2, round 1): Replacement",
+            "form b (codex, combining a and b, round 1): Replacement",
+        ] {
+            world.faulty(&[(
+                after,
+                &format!("{after}{form}\n"),
+                &[&format!(
+                    "item 3: a form that is not form <letter> (<who>, round <k>): <text>: {form}"
+                )],
+            )]);
+        }
+        // The forms the tally and the session add, and a note.
+        world.list(&LIST.replace(
+            after,
+            &format!(
+                "{after}form b (codex, cursor, round 1): 180k (at most): no more\nform c (session, round 1): 160k\nform d (session, combining b and c, round 1): 170k\nform e (session, combining b, c and d, round 2): 175k\nform is a word a note may begin with\n"
+            ),
+        ));
+        assert_eq!(world.lines("1"), ["wrote thread-1.md", "items 3"]);
+    }
+
+    #[test]
+    fn a_file_beside_the_output_stays_as_it_was() {
+        let world = World::new(ForgeKind::GitHub);
+        for name in ["thread-1.md.tmp", "voted.md.tmp"] {
+            world.write(name, "mine\n");
+        }
+        world.lines("1");
+        world.write("proposal.md", NO_CHANGE);
+        for reviewer in ["codex", "cursor", "opus"] {
+            world.write(&format!("review-{reviewer}.md"), NO_REVIEW);
+        }
+        world.write("list.md", "");
+        assert_eq!(world.lines("1")[0], "wrote voted.md");
+        for name in ["thread-1.md.tmp", "voted.md.tmp"] {
+            assert_eq!(world.text(name).as_deref(), Some("mine\n"));
         }
     }
 
@@ -493,6 +566,7 @@ form a: Name it in the refusal
             let world = World::new(kind);
             world.write("proposal.md", NO_CHANGE);
             world.write("review-codex.md", NO_REVIEW);
+            world.write("review-cursor.md", NO_REVIEW);
             world.fail("opus", 2);
             for list in [None, Some(""), Some("# The list\n\nNone.\n")] {
                 world.remove("list.md");
@@ -629,12 +703,22 @@ ballots in round 1:
             world.list("## 1. Another list\n");
             assert_eq!(world.lines("1"), ["kept thread-1.md", "items 3"]);
             assert_eq!(world.text("thread-1.md"), first);
+            let no_list = "no list.md, or it is empty: the session writes it";
             world.remove("list.md");
-            assert_eq!(
-                world.refused("1"),
-                "no list.md, or it is empty: the session writes it"
-            );
+            assert_eq!(world.refused("1"), no_list);
+
+            // Nor does a vote that has begun turn into nothing to vote on.
+            world.write("proposal.md", NO_CHANGE);
+            for reviewer in ["codex", "cursor", "opus"] {
+                world.write(&format!("review-{reviewer}.md"), NO_REVIEW);
+            }
+            assert_eq!(world.refused("1"), no_list);
+            world.write("list.md", "\n");
+            assert_eq!(world.refused("1"), no_list);
+            world.write("list.md", "Only a note.\n");
+            assert_eq!(world.lines("1"), ["kept thread-1.md", "items 3"]);
             assert_eq!(world.text("thread-1.md"), first);
+            assert_eq!(world.text("voted.md"), None);
         }
     }
 }

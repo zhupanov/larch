@@ -938,7 +938,7 @@ form b (<who>, round <k>): <an amended form>
 ```
 
 - Items are numbered 1, 2, and so on, in turn. Each `from:`, `prior:`, and form is one line.
-- `from:` names every source of the item. `proposal-<n>` is the `### <n>.` section under the proposal's `## Proposed changes`; one in a code fence or an HTML comment is no change. `<reviewer>-<i>` is the `## <i>.` finding of `review-<reviewer>.md`, for `codex`, `cursor`, `opus`, and `fable`.
+- `from:` names every source of the item. `proposal-<n>` is the `### <n>.` section under the proposal's `## Proposed changes`; one in a code fence or an HTML comment is no change, and a fence or comment marker inside either opens nothing. `<reviewer>-<i>` is the `## <i>.` finding of `review-<reviewer>.md`, for `codex`, `cursor`, `opus`, and `fable`.
 - `prior:` is `none`, or starts with the reference of an audit item that [`decisions.md`](#decisionsmd) lists with a counted section, `owner/repo#<n>` or `group&<iid>`.
 - The session writes `form a`. Later forms are lettered in turn and come from the tally, `form <letter> (<voter>[, <voter>...], round <k>): <text>`, or from the session when it combines some, `form <letter> (session, combining b and c, round <k>): <text>`. So nobody rewrites an item outside the vote.
 - Any other line is ignored, except a level-2 heading that is no item, which is a fault.
@@ -971,6 +971,7 @@ A refusal prints `refused <why>` on stderr, exits 1, and writes nothing.
 Every new thread is preceded by this check. Each fault is a line on stderr, before the refusal that counts them:
 
 - an item, or a form, numbered or lettered out of turn;
+- a form after `a` that is not `form <letter> (<who>, round <k>): <text>`, where `<who>` is voters, or `session, combining <letters>`;
 - a level-2 heading that is no item, or no item at all;
 - an item without exactly one `from:` and one `prior:` line, with an empty one, or with no `form a:`;
 - a `from:` id that is no change and no finding;

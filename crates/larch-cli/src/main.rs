@@ -5122,7 +5122,7 @@ fn main() -> ExitCode {
         Ok(matches) => matches,
         Err(error) => {
             let args: Vec<_> = env::args_os().collect();
-            if let Some(refusal) = audit_epic_run_commands::figures_usage(&args, &error) {
+            if let Some(refusal) = audit_epic_run_commands::usage_refusal(&args, &error) {
                 eprintln!("{refusal}");
                 return ExitCode::FAILURE;
             }

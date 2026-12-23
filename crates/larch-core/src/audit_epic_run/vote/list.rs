@@ -12,8 +12,10 @@
 //! Merging is where work gets lost, so [`List::faults`] wants every change and
 //! every finding in exactly one item. Every other line is ignored.
 
-use super::numbered;
-use crate::{implement_epic::panel_pins::Cli, text::balanced_fence_line_indices};
+use super::{numbered, voters};
+use crate::{
+    audit_epic_run::decisions::above_zero, implement_epic::panel_pins::Cli, text::fence_marker,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The heading of the proposal whose level-3 sections are its changes.
@@ -21,23 +23,36 @@ const CHANGES_HEADING: &str = "## Proposed changes";
 /// What a `prior:` line says when no recorded decision meets the item.
 const NO_PRIOR: &str = "none";
 
-/// The line of each part of `text`'s HTML comments: a comment is one that
-/// starts its line and ends.
-fn commented(lines: &[&str], fenced: &BTreeSet<usize>) -> BTreeSet<usize> {
-    let mut inside = BTreeSet::new();
+/// The lines of `lines`' code fences and HTML comments, each with the lines
+/// that open and close it. A marker inside either opens nothing. One that
+/// never closes hides nothing, and after such a fence no other opens. A
+/// comment is one that starts its line.
+fn hidden(lines: &[&str]) -> BTreeSet<usize> {
+    let mut hidden = BTreeSet::new();
+    let mut fences = true;
     let mut at = 0;
     while at < lines.len() {
-        let opens = !fenced.contains(&at) && lines[at].trim_start().starts_with("<!--");
-        let end = opens
-            .then(|| (at..lines.len()).find(|line| lines[*line].contains("-->")))
-            .flatten();
+        let line = lines[at].trim();
+        let end = if line.starts_with("<!--") {
+            (at..lines.len()).find(|end| lines[*end].contains("-->"))
+        } else if let Some((marker, length, _)) = fence_marker(line).filter(|_| fences) {
+            let end = (at + 1..lines.len()).find(|end| {
+                fence_marker(lines[*end].trim()).is_some_and(|(closing, long, rest)| {
+                    closing == marker && long >= length && rest.is_empty()
+                })
+            });
+            fences = end.is_some();
+            end
+        } else {
+            None
+        };
         if let Some(end) = end {
-            inside.extend(at..=end);
+            hidden.extend(at..=end);
             at = end;
         }
         at += 1;
     }
-    inside
+    hidden
 }
 
 /// The id of each change of a proposal, `proposal-<n>`: the `### <n>.`
@@ -48,13 +63,12 @@ fn commented(lines: &[&str], fenced: &BTreeSet<usize>) -> BTreeSet<usize> {
 /// two changes of one number, whose ids would be one.
 pub fn change_ids(proposal: &str) -> Result<Vec<String>, String> {
     let lines: Vec<&str> = proposal.lines().map(str::trim_end).collect();
-    let fenced = balanced_fence_line_indices(&lines);
-    let hidden = commented(&lines, &fenced);
+    let hidden = hidden(&lines);
     let mut found = false;
     let mut within = false;
     let mut numbers = Vec::new();
     for (at, line) in lines.iter().enumerate() {
-        if fenced.contains(&at) || hidden.contains(&at) {
+        if hidden.contains(&at) {
             continue;
         }
         if line.starts_with("# ") || line.starts_with("## ") {
@@ -109,17 +123,40 @@ struct Form {
 }
 
 impl Form {
-    /// Read `form <letter>: <text>` or `form <letter> (<who>, round <k>): <text>`.
+    /// Read a line that begins `form <letter>`, or `form <word>:`, or
+    /// `form <word> (…):`. Whether it is whole is for the check to say.
     fn parse(line: &str) -> Option<Self> {
         let rest = line.strip_prefix("form ")?;
-        let end = rest.find([':', ' '])?;
-        let (letter, after) = rest.split_at(end);
-        (after.starts_with(':') || (after.starts_with(" (") && after.contains("):"))).then(|| {
-            Self {
-                letter: letter.to_owned(),
-                line: line.to_owned(),
-            }
+        let (letter, after) = rest.split_at(rest.find([':', ' ', '(']).unwrap_or(rest.len()));
+        let lettered = letter.len() == 1 && letter.bytes().all(|byte| byte.is_ascii_lowercase());
+        let formed = after.starts_with(':') || (after.starts_with(" (") && after.contains("):"));
+        (lettered || formed).then(|| Self {
+            letter: letter.to_owned(),
+            line: line.to_owned(),
         })
+    }
+
+    /// Whether it is `form <letter> (<who>, round <k>): <text>`, as the tally
+    /// adds an amendment and the session a combination of forms.
+    fn is_later(&self) -> bool {
+        let Some((record, text)) = self
+            .line
+            .strip_prefix(&format!("form {} (", self.letter))
+            .and_then(|rest| rest.split_once("):"))
+        else {
+            return false;
+        };
+        let Some((who, round)) = record.rsplit_once(", round ") else {
+            return false;
+        };
+        let attributed = who.strip_prefix("session, combining ").map_or_else(
+            || {
+                who.split(", ")
+                    .all(|name| voters().any(|voter| voter == name))
+            },
+            is_combination,
+        );
+        attributed && above_zero(round).is_some() && !text.trim().is_empty()
     }
 
     /// Whether it is the item as the session wrote it, with a text.
@@ -128,6 +165,14 @@ impl Form {
             .strip_prefix("form a:")
             .is_some_and(|text| !text.trim().is_empty())
     }
+}
+
+/// Whether `letters` names two forms or more: `b and c`, `b, c and d`.
+fn is_combination(letters: &str) -> bool {
+    let letters = letters.replace(", and ", ", ").replace(" and ", ", ");
+    let mut names = letters.split(", ");
+    names.clone().count() > 1
+        && names.all(|name| name.len() == 1 && name.bytes().all(|byte| byte.is_ascii_lowercase()))
 }
 
 /// One item of the list.
@@ -198,6 +243,12 @@ impl Item {
                 faults.push(format!(
                     "{name}: form {} out of turn: want {want}",
                     form.letter
+                ));
+            }
+            if form.letter != "a" && !form.is_later() {
+                faults.push(format!(
+                    "{name}: a form that is not form <letter> (<who>, round <k>): <text>: {}",
+                    form.line
                 ));
             }
         }

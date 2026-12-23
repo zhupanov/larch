@@ -3,7 +3,8 @@
 //!
 //! It reads only the run directory and calls no forge.
 
-use crate::implement_epic_commands::{Outcome, Verb, write_atomic};
+use super::stage;
+use crate::implement_epic_commands::{Outcome, Verb};
 use clap::Args;
 use larch_core::{
     audit_epic_run::{
@@ -121,6 +122,16 @@ fn earlier_votes(run: &Path, round: usize) -> Result<Vec<Votes>, String> {
         .collect()
 }
 
+/// Write `text` whole to `name` of the run directory, through a temporary file
+/// no other can stand in for, and return its path.
+fn publish(run: &Path, name: &str, text: &str) -> Result<PathBuf, String> {
+    let file = run.join(name);
+    stage(run, text)?
+        .persist(&file)
+        .map_err(|error| format!("cannot publish {}: {error}", file.display()))?;
+    Ok(file)
+}
+
 /// `thread`, writing the list's faults to `errors`, one a line.
 pub fn thread(args: &ThreadArgs, errors: &mut impl Write) -> Verb {
     let round = above_zero(&args.round).ok_or("--round must be a whole number above 0")?;
@@ -137,12 +148,18 @@ pub fn thread(args: &ThreadArgs, errors: &mut impl Write) -> Verb {
         );
     }
 
+    // The voters read this thread, and the tally checks their ballots by it.
+    let file = run.join(thread_file(round));
+    let frozen = if vote_begun(run, round)? {
+        read(&file)?
+    } else {
+        None
+    };
     let list_file = run.join(LIST_FILE);
     let text = read(&list_file)?.unwrap_or_default();
     let list = List::parse(&text);
-    if round == 1 && ids.is_empty() && list.items.is_empty() {
-        let voted = run.join(VOTED_FILE);
-        write_atomic(&voted, NOTHING_VOTED)?;
+    if frozen.is_none() && round == 1 && ids.is_empty() && list.items.is_empty() {
+        let voted = publish(run, VOTED_FILE, NOTHING_VOTED)?;
         return Ok(Outcome::ok(vec![
             format!("wrote {}", voted.display()),
             "items 0".to_owned(),
@@ -156,11 +173,7 @@ pub fn thread(args: &ThreadArgs, errors: &mut impl Write) -> Verb {
         ));
     }
 
-    // The voters read this thread, and the tally checks their ballots by it.
-    let file = run.join(thread_file(round));
-    if vote_begun(run, round)?
-        && let Some(kept) = read(&file)?
-    {
+    if let Some(kept) = frozen {
         return Ok(Outcome::ok(vec![
             format!("kept {}", file.display()),
             format!("items {}", item_count(&kept)),
@@ -209,7 +222,8 @@ pub fn thread(args: &ThreadArgs, errors: &mut impl Write) -> Verb {
         .iter()
         .filter(|item| open.as_ref().is_none_or(|open| open.contains(&item.number)))
         .collect();
-    write_atomic(&file, &render(round, &items, &earlier_votes(run, round)?))?;
+    let thread = render(round, &items, &earlier_votes(run, round)?);
+    let file = publish(run, &thread_file(round), &thread)?;
     Ok(Outcome::ok(vec![
         format!("wrote {}", file.display()),
         format!("items {}", items.len()),
