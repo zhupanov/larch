@@ -310,3 +310,45 @@ From the first to the last of the run's `merged` lines in each project. *Others'
 | s2 | 2026-01-05T09:33:10Z | wait | 0:06:50 | acme/widgets<pr>2 7777777777777777777777777777777777777777 | `timeline:20260105T080000Z-00a1` |
 | s2 | 2026-01-05T09:40:00Z | pipeline | 0:01:00 | green success https://forge.test/acme/widgets<pipelines>6 290 7777777777777777777777777777777777777777 | `timeline:20260105T080000Z-00a1` |
 | s2 | 2026-01-05T09:41:00Z | merged | - | acme/widgets<pr>2 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb | `timeline:20260105T080000Z-00a1` |
+
+## The driver
+
+### By interval
+
+| Session | From | To | Length | Requests | Context at the end | Dollars | Dollars a request | Steps finished | Evidence |
+|---|---|---|---|---|---|---|---|---|---|
+| `20260105T080000Z-00a1` | 2026-01-05T08:00:00Z | 2026-01-05T09:30:00Z | 1:30:00 | 20 | 90000 | 15.50 | 0.78 | 2 | `costs:20260105T080000Z-00a1` |
+
+Each row runs from the session agent's previous checkpoint line, or the session's start, to this one. *Requests* and *Dollars* are what it added in between, *Context at the end* and *Steps finished* what the line records. A session keeps at most one line per 10 minutes, plus its last.
+
+### Pauses over an hour
+
+| Session | From | To | Length | Requests | Evidence |
+|---|---|---|---|---|---|
+| `20260105T080000Z-00a1` | 2026-01-05T08:00:00Z | 2026-01-05T09:30:00Z | 1:30:00 | 20 | `costs:20260105T080000Z-00a1` |
+
+In an interval over an hour nothing was handed back, landed or put on the waiting list, since each of those writes a checkpoint, and the session agent's one-hour cache lapsed unless it sent a request (*Requests*).
+
+### Questions
+
+None asked.
+
+### Between sessions
+
+None: fewer than two sessions ran the steps.
+
+### Session numbers with no costs row
+
+None.
+
+### By question
+
+None asked, and no agent's work names a question.
+
+### Both, a step
+
+| Session | Driver | Own | Steps finished | Both, a step | Evidence |
+|---|---|---|---|---|---|
+| `20260105T080000Z-00a1` | 2.00 | 10.00 | 2 | 6.00 | `costs:20260105T080000Z-00a1` |
+
+*Both, a step*: the driver's dollars and the owners', over the steps the session finished; - where either is unknown.

@@ -56,7 +56,9 @@ pub(super) mod audit_epic_run_timelines_tests {
 
     /// The text of the section `## Timelines`.
     pub fn section(text: &str) -> &str {
-        text.split_once("## Timelines\n\n").expect("the section").1
+        let after = text.split_once("## Timelines\n\n").expect("the section").1;
+        let section = after.split_once("\n## The driver\n");
+        section.expect("the next section").0
     }
 
     /// An epic of the comments `<mark>`, `<text>`, read on `kind`'s forge.

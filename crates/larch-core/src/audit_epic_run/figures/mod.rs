@@ -17,6 +17,8 @@
 //! * [`landings`]: the waits inside each landing, and the run's merges.
 //! * [`conflicts`]: the conflicts landings ended in, and who resolved them.
 //! * [`overtakes`]: the requests that took a landing lock before earlier ones.
+//! * [`questions`]: what was put to the operator, and which steps were held.
+//! * [`driver`]: the session agent, its questions, and the time between sessions.
 //!
 //! A table is a module with one function that writes its section to the
 //! [`Page`], called from [`render`]. In every cell `-` is unknown, `0` was
@@ -27,11 +29,13 @@ pub mod across;
 pub mod conflicts;
 pub mod context;
 pub mod cost;
+pub mod driver;
 pub mod ending;
 pub mod helpers;
 pub mod landings;
 pub mod overtakes;
 pub mod page;
+pub mod questions;
 pub mod reviewers;
 pub mod run;
 pub mod sentences;
@@ -73,6 +77,7 @@ pub fn render(
     steps::write(run, &mut page);
     reviewers::write(run, &mut page);
     timelines::write(run, beside, prices, &mut page);
+    driver::write(run, &mut page);
     page.finish()
 }
 

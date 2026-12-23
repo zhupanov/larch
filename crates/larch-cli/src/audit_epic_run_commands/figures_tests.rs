@@ -49,6 +49,7 @@ pub(super) mod audit_epic_run_figures_tests {
     pub const PROTOCOL_1: Fixture = fixture!("protocol-1");
     pub const MIGRATED: Fixture = fixture!("migrated");
     pub const TIMELINES: Fixture = fixture!("timelines");
+    pub const DRIVER: Fixture = fixture!("driver");
     pub const LANDINGS: Fixture = fixture!("landings");
 
     /// `TWO_SESSIONS`' keys.
@@ -185,7 +186,7 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
             assert_eq!(cells, own(tsv), "{cells}");
             assert_eq!(
                 world.file("faults.tsv").lines().count(),
-                1 + usize::from(fixture == LATE_ALONE)
+                1 + usize::from(fixture == LATE_ALONE) + 2 * usize::from(fixture == DRIVER)
             );
         });
     }
@@ -228,6 +229,11 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
     #[test]
     fn steps_that_wait_and_land_match_their_golden_files() {
         matches_golden(TIMELINES);
+    }
+
+    #[test]
+    fn a_loop_that_asked_and_lost_sessions_matches_its_golden_files() {
+        matches_golden(DRIVER);
     }
 
     #[test]
@@ -310,7 +316,8 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
             );
             for ([table, row, _], [value, sessions, _]) in cells(world) {
                 // A step's lines are kept whole, whichever session wrote them.
-                if ["By step", "Each line"].contains(&table.as_str()) {
+                // The gap before a session rests on both it lies between.
+                if ["By step", "Each line", "Between sessions"].contains(&table.as_str()) {
                     continue;
                 }
                 // The loop driver's spend is unknown here, so it rests on none,

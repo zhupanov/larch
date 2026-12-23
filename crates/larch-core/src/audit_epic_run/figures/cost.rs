@@ -491,7 +491,7 @@ fn dearest_calls(run: &Run, page: &mut Page<'_>, rows: &[&Row]) {
 
 /// The operator's question a row's work answers: its item's, or with no item
 /// the first word's of what it was started as.
-fn question(row: &Row) -> &str {
+pub(super) fn question(row: &Row) -> &str {
     let named = match cell(row, "item") {
         UNKNOWN => cell(row, "description")
             .split_whitespace()
