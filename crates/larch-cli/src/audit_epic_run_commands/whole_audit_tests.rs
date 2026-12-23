@@ -356,6 +356,7 @@ mod whole_audit {
                 let change = state.changes.get_mut(target).expect("a target");
                 change.comments.push(comment);
             }
+            drop(state);
         }
 
         const fn epic(&self) -> &'static str {
@@ -545,7 +546,7 @@ mod whole_audit {
             lines.pop();
             let after = self.logged();
             let new: Vec<&String> = after.iter().filter(|call| !before.contains(call)).collect();
-            assert_eq!(new.len(), 1, "one call of {reviewer}: {new:?}");
+            assert_eq!(new.len(), 1, "calls of {reviewer}: {new:?}, {lines:?}");
             assert!(new[0].starts_with(&format!("{reviewer}-{role}-{round}-")));
             self.read_only(reviewer, new[0]);
             (lines.pop().expect("a last line"), code)
@@ -723,7 +724,7 @@ mod whole_audit {
 
         /// `file` on the person's word: the lines of the first call, which a
         /// second one prints again, sending nothing.
-        fn files(&mut self) -> Vec<String> {
+        fn files(&self) -> Vec<String> {
             self.write("dispositions.tsv", fixture!("dispositions.tsv.txt"));
             assert_eq!(self.writes(), Vec::<String>::new());
             let first = self.file().expect("filed");
@@ -743,7 +744,7 @@ mod whole_audit {
         }
 
         /// `file`, called where the skill never calls it.
-        fn refuses_to_file(&mut self) -> String {
+        fn refuses_to_file(&self) -> String {
             self.write("dispositions.tsv", fixture!("dispositions.tsv.txt"));
             let why = self.file().expect_err("refused");
             assert_eq!(self.writes(), Vec::<String>::new());
@@ -762,14 +763,9 @@ mod whole_audit {
         assert_eq!(text, golden, "{text}");
     }
 
-    /// The audit of `EPIC` from `start` to the voted list, what each command
-    /// left for the next one checked as it goes.
-    fn audit(kind: ForgeKind, filing: Filing) -> World {
-        let mut world = World::new(kind, EPIC, filing);
-        world.post_rounds();
-        world.forge_comments();
+    /// `start`'s lines, and what it keeps of them in `run.tsv`.
+    fn starts(world: &mut World, filing: Filing) {
         let started = world.start(0x9f3a, filing == Filing::DryRun);
-        let outside = world.outside();
         let destination: &[&str] = if filing == Filing::NoDestination {
             &["destination none", "set <key>"]
         } else {
@@ -789,7 +785,10 @@ mod whole_audit {
             let key = world.own("\ndestination\tnone\ndestination-key\t<key>\n");
             assert!(facts.contains(&key), "{facts}");
         }
+    }
 
+    /// `read`: the sessions, the untrusted comment and the broken record's faults.
+    fn reads(world: &mut World) {
         let read = world.read_epic();
         for line in ["sessions 3", "ignored 1", "faults 3", "verdict audit"] {
             assert!(read.iter().any(|said| said == line), "{line}: {read:?}");
@@ -810,15 +809,18 @@ mod whole_audit {
             faults.lines().skip(1).all(|fault| fault.starts_with(THIRD)),
             "{faults}"
         );
+    }
 
+    /// `figures` and `rounds`, with no figure from what is untrusted or unread.
+    fn counts(world: &mut World) {
         world.figures();
         matches(
-            &world,
+            world,
             &world.read("figures.md"),
             fixture!("figures.md.golden.txt"),
         );
         let cells = world.read("figures.tsv");
-        matches(&world, &cells, fixture!("figures.tsv.golden.txt"));
+        matches(world, &cells, fixture!("figures.tsv.golden.txt"));
         let total = |value: &str, key: &str| {
             cells.contains(&format!(
                 "Session against session\tTotal, dollars\t{key}\t{value}\t"
@@ -834,7 +836,10 @@ mod whole_audit {
         assert_eq!(copied.len(), 3, "{copied:?}");
         assert!(copied[2].starts_with("ignored findings-1.md comment 903: by mallory"));
         assert!(world.read("rounds/s1/findings-1.md").contains("no wait"));
+    }
 
+    /// `check` of the proposal, and of one that calls a one-session cell a trend.
+    fn checks_the_proposal(world: &mut World) {
         let proposal = THREE_SESSIONS.proposal;
         let trend = proposal.replace("**Scope**: single session", "**Scope**: trend");
         let (faults, code) = world.check(&trend);
@@ -851,7 +856,10 @@ mod whole_audit {
         );
         let checked = ["changes 2", "check ok"].map(str::to_owned).to_vec();
         assert_eq!(world.check(proposal), (checked, 0));
+    }
 
+    /// `decisions`, and the list the model writes after them.
+    fn decides(world: &mut World, filing: Filing) -> String {
         let decided = world.decisions();
         let mut list = THREE_SESSIONS.list.to_owned();
         if filing == Filing::NoDestination {
@@ -871,7 +879,21 @@ mod whole_audit {
                 format!("### Audit {EARLIER}, body, 2025-12-01\n\n1. not taken: Drain at 180k");
             assert!(world.read("decisions.md").contains(&held));
         }
+        list
+    }
 
+    /// The audit of `EPIC` from `start` to the voted list, what each command
+    /// left for the next one checked as it goes.
+    fn audit(kind: ForgeKind, filing: Filing) -> World {
+        let mut world = World::new(kind, EPIC, filing);
+        world.post_rounds();
+        world.forge_comments();
+        starts(&mut world, filing);
+        let outside = world.outside();
+        reads(&mut world);
+        counts(&mut world);
+        checks_the_proposal(&mut world);
+        let list = decides(&mut world, filing);
         world.panel_and_vote(&list);
         if filing != Filing::NoDestination {
             matches(
@@ -953,7 +975,7 @@ mod whole_audit {
     #[test]
     fn a_dry_run_ends_with_the_voted_list_and_writes_nothing_to_the_forge() {
         for kind in FORGES {
-            let mut world = audit(kind, Filing::DryRun);
+            let world = audit(kind, Filing::DryRun);
             assert_eq!(
                 world.refuses_to_file(),
                 "the audit is a dry run, which files nothing"
@@ -965,7 +987,7 @@ mod whole_audit {
     #[test]
     fn an_audit_with_no_destination_files_nothing_and_names_the_key() {
         for kind in FORGES {
-            let mut world = audit(kind, Filing::NoDestination);
+            let world = audit(kind, Filing::NoDestination);
             assert_eq!(
                 world.refuses_to_file(),
                 "no destination for <forge>: set <key>"

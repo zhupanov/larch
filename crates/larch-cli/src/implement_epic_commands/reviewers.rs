@@ -56,8 +56,8 @@ pub fn read_pins(path: Option<String>) -> Result<PanelPins, String> {
     }
 }
 
-/// Probe the panel with this process's environment, read as
-/// `agent check-reviewers` reads it.
+/// Probe the panel with this process's environment, or a test thread's own,
+/// read as `agent check-reviewers` reads it.
 ///
 /// # Errors
 /// Names a probe that could not start: no runtime, working directory,
@@ -68,6 +68,7 @@ pub fn probe(pins: &PanelPins, limits: &ProbeLimits) -> Result<Vec<ReviewerProbe
         false,
         false,
         &BTreeMap::new(),
+        super::bindings::env_os,
         |runtime, config, reviewers| {
             let context = PanelProbeContext {
                 reviewers,
