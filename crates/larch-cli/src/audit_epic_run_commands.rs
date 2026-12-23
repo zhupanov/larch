@@ -11,11 +11,13 @@
 //! `read` turns the epic's records into the run directory's tables, once, and
 //! `rounds` copies one step's round files there (#9216). `figures` computes
 //! what a proposal may quote from those tables, and calls no forge (#9221).
+//! `check` checks a proposal against those figures and the evidence (#9235).
 //! `thread` checks the merged list and writes a round's thread (#9238).
 
 mod thread;
 mod transcripts;
 
+use crate::audit_implement_epic_commands::{EXIT_INVALID_PROPOSALS, round_ids};
 use crate::implement_epic_commands::{
     Outcome, Verb,
     binding::{EpicRefusal, Pace, epic_host, resolve_epic_argument, with_forge, with_github_forge},
@@ -31,6 +33,7 @@ use larch_core::{
         decisions::{self, DECISIONS_FILE},
         destination,
         figures::{self, CELLS_FILE, FIGURES_FILE, run::Run},
+        proposal::{self, Known},
         read::{
             ACCOUNTS_FILE, EVIDENCE_FILE, Records, SESSIONS_DIR, SESSIONS_FILE, STATE_TEXT,
             TIMELINE_FILE,
@@ -79,8 +82,20 @@ pub enum AuditEpicRunCommand {
     Decisions(DecisionsArgs),
     /// Compute the figures a proposal may quote from the tables `read` wrote.
     Figures(FiguresArgs),
+    /// Check a proposal against the run directory's figures and evidence.
+    Check(CheckArgs),
     /// Check the merged list and write the thread of one round of the vote.
     Thread(thread::ThreadArgs),
+}
+
+#[derive(Args)]
+pub struct CheckArgs {
+    /// The run directory, after `figures`.
+    #[arg(long)]
+    pub run: PathBuf,
+    /// The proposal, written from the skill's `proposal-template.md`.
+    #[arg(long)]
+    pub proposal: PathBuf,
 }
 
 #[derive(Args)]
@@ -183,6 +198,7 @@ pub fn run(command: AuditEpicRunCommand) -> ExitCode {
             })
             .and_then(|prices| write_figures(&args, lookup, &prices, stage))
         }
+        AuditEpicRunCommand::Check(args) => check(&args),
     })
 }
 
@@ -580,6 +596,45 @@ fn stage(dir: &Path, text: &str) -> Result<NamedTempFile, String> {
     Ok(file)
 }
 
+/// `check`: every fault of the proposal, from the run directory's files alone.
+pub fn check(args: &CheckArgs) -> Verb {
+    let read = |path: &Path, verb: &str| {
+        fs::read_to_string(path).map_err(|error| {
+            let first = if verb.is_empty() || error.kind() != io::ErrorKind::NotFound {
+                String::new()
+            } else {
+                format!(": run larch audit-epic-run {verb} first")
+            };
+            format!("{}: {error}{first}", path.display())
+        })
+    };
+    let facts = read_run(&args.run)?;
+    let evidence = read(&args.run.join(EVIDENCE_FILE), "read")?;
+    let cells = read(&args.run.join(CELLS_FILE), "figures")?;
+    let page = args.run.join(FIGURES_FILE);
+    let page = if page.exists() {
+        read(&page, "")?
+    } else {
+        String::new()
+    };
+    let known = Known::read(&facts.epic, &evidence, &cells, &page, round_ids(&args.run))?;
+    let text = read(&args.proposal, "")?;
+    Ok(match proposal::check(&text, &known) {
+        Ok(count) => Outcome::ok(vec![format!("changes {count}"), "check ok".to_owned()]),
+        Err(faults) => {
+            let faults = faults
+                .iter()
+                .map(|fault| format!("fault {}", one_line(fault)));
+            Outcome::with_code(
+                std::iter::once("check invalid".to_owned())
+                    .chain(faults)
+                    .collect(),
+                EXIT_INVALID_PROPOSALS,
+            )
+        }
+    })
+}
+
 /// `decisions`, reading its setting through `lookup`.
 pub fn read_decisions(args: &DecisionsArgs, lookup: impl Fn(&str) -> Option<String>) -> Verb {
     let count =
@@ -644,6 +699,8 @@ fn decision_lines(file: &Path, items: &[&str], not_counted: usize, destination: 
 
 #[cfg(test)]
 mod across_tests;
+#[cfg(test)]
+mod check_tests;
 #[cfg(test)]
 mod figures_against_tests;
 #[cfg(test)]

@@ -3,6 +3,9 @@
 
 use std::fmt::Write as _;
 
+/// `evidence.tsv`'s header.
+pub const EVIDENCE_HEADER: &str = "id\tsession\tcomments\n";
+
 /// The citation id of one session block: `<name>:<key>`, the marker's own words.
 #[must_use]
 pub fn block_id(name: &str, key: &str) -> String {
@@ -34,7 +37,7 @@ pub struct Evidence {
 /// Render the evidence file: `id`, `session`, and comma-joined comment ids.
 #[must_use]
 pub fn render_evidence(items: &[Evidence]) -> String {
-    let mut text = "id\tsession\tcomments\n".to_owned();
+    let mut text = EVIDENCE_HEADER.to_owned();
     for item in items {
         let comments = if item.comments.is_empty() {
             "-".to_owned()
