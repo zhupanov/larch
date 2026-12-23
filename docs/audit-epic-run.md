@@ -797,6 +797,31 @@ With `--session`, it shows the askings in the named sessions and those with work
 
 What a finished step cost each session with the session agent counted in: *Driver* is the driver's dollars of `sessions.tsv`, *Own* the sum of its `own` cost rows (`-` with none), and *Both, a step* the two over the steps finished. It is `-` where either sum is unknown, as with no `own` row, or where the steps finished are no whole number above 0.
 
+### *Session against session*
+
+The last table: a row for each figure and a column for each session covered, so that two sessions can be compared cell by cell. With `--beside`, the other run's sessions follow this epic's, each named `<epic>:<session>`. The other epic may be on another forge. With only one column there is one sentence in place of the table.
+
+**A cell rests on its column's session alone**: on that session's costs comment and, for a figure of the steps, on its epic's `state` block, which holds the found list too. The row's *Evidence* names every column's. So a proposal that quotes one cell can cite only that session, and calling a pattern a trend takes cells of two or more columns.
+
+| Row | What it holds |
+|---|---|
+| `Skill`, `Recorded`, `Started`, `Requests`, `Over 200k`, `Written again` | the session's own, as in [*Sessions*](#sessions) |
+| `Driver, dollars`, `Agents, dollars`, `Total, dollars` | the session row's; the agents' include the CLI calls |
+| `Driver's share` | the driver's dollars of the total |
+| `Agents, the driver apart` | its cost rows but the drivers' and the CLI calls' |
+| `Dollars an agent`, `Mean peak of an agent` | the means of those agents that recorded one |
+| `Agents past 150,000` | those whose peak passed the fixer limit |
+| `Agents started more than once` | those with more than one start |
+| `Paid CLI calls`, `Paid CLI calls, dollars` | the CLI calls that cost more than $0, and their sum |
+| `Items its agents were charged to` | the distinct items of its agents and CLI calls. A session agent's number is no item. `-` for a session recorded late that charged none |
+| `Steps finished`, `Average finished`, `Steps started`, `Average started` | the tripwire's, as the session recorded them |
+| `Steps its agents worked` | the state's steps among those items. A step that spans sessions counts in each |
+| `Of them reviewed` | those that [count as reviewed](#steps), whichever session of the epic was charged the review |
+| `Mean rounds a step`, `Findings that block`, `Findings that don't`, `Reached the cap`, `Decided alone`, `Red after agreed` | over the reviewed steps, `-` with none. `Decided alone` is also `-` in a state from version 58 |
+| `Bugs its own review left against them`, `Bugs found against them afterwards` | the two kinds of bug of [*Quality*](#quality) against the steps worked, `-` with no such step or no found list. An issue against no step, or against nothing named, is in neither |
+
+The rows from `Steps its agents worked` down are the state's latest, the run's, for the steps the session's agents worked, not what they were during that session. They are `-` where the epic has no state table, or where the items are unknown.
+
 ## `decisions`
 
 ```text

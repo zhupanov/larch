@@ -129,7 +129,7 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
             + "\n"
     }
 
-    fn refused(args: &FiguresArgs) -> String {
+    pub fn refused(args: &FiguresArgs) -> String {
         write_figures(args, |_| None, &prices(), stage).expect_err("a refusal")
     }
 
@@ -581,7 +581,7 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
     }
 
     #[test]
-    fn a_run_beside_is_named_and_changes_no_figure() {
+    fn a_run_beside_is_named_and_changes_no_earlier_figure() {
         let other = world(ForgeKind::GitLab, LATE_ALONE);
         let world = world(ForgeKind::GitHub, TWO_SESSIONS);
         for session in [None, Some(SECOND.to_owned())] {
@@ -597,8 +597,20 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
             });
             let line = "\nBeside them (--beside): acme&1's sessions, `acme&1:20260105T090000Z-1a2b`, as columns of Session against session, and its lock requests in the Timelines' Overtakes.";
             assert!(after.contains(line), "{after}");
-            assert_eq!(after.replace(line, ""), before);
-            assert_eq!(world.file("figures.tsv"), tsv);
+            // Its sessions are columns of the last table alone.
+            let earlier = |text: &str| {
+                let table = "Session against session";
+                let (figures, _) = text.split_once(&format!("\n## {table}\n")).expect(table);
+                figures.to_owned()
+            };
+            assert_eq!(earlier(&after.replace(line, "")), earlier(&before));
+            let cells = |text: &str| -> Vec<String> {
+                text.lines()
+                    .filter(|line| !line.starts_with("Session against session\t"))
+                    .map(str::to_owned)
+                    .collect()
+            };
+            assert_eq!(cells(&world.file("figures.tsv")), cells(&tsv));
         }
     }
 

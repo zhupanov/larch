@@ -393,3 +393,42 @@ None asked, and no agent's work names a question.
 | `20260211T080000Z-00f2` | 1.00 | - | 0 | - | `costs:20260211T080000Z-00f2` |
 
 *Both, a step*: the driver's dollars and the owners', over the steps the session finished; - where either is unknown.
+
+## Session against session
+
+A column a session, a row a figure; each cell rests on its column's session alone, so a trend takes the cells of two or more columns. *Skill* to *Total, dollars*, and *Steps finished* to *Average started*, are the session's row (Sessions). *Agents, the driver apart* are its cost rows but the drivers' and the CLI calls'; the four rows below it are theirs, *Agents past 150,000* those whose peak passed the fixer limit. *Agents, dollars* includes the CLI calls. *Items its agents were charged to* leaves out a session agent's number, which is no item. *Steps its agents worked* are the state's steps they were charged to, so a step that spans sessions counts in each. The rows from *Of them reviewed* down are quality figures of those steps: the state's latest, the run's, not what they were during that session. *Bugs its own review left against them* were found in the step they are against, *Bugs found against them afterwards* in another step or in none.
+
+| Figure | `20260210T080000Z-00e1` | `20260211T080000Z-00f2` | Evidence |
+|---|---|---|---|
+| Skill | - | - | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Recorded | in a run | in a run | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Started | 2026-02-10T08:01:00Z | 2026-02-11T08:01:00Z | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Requests | 50 | 50 | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Over 200k | 0 (0.0%) | 0 (0.0%) | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Written again | 0 | 0 | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Driver, dollars | 2.00 | 1.00 | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Agents, dollars | 3.00 | 1.00 | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Total, dollars | 5.00 | 2.00 | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Driver's share | 40.0% | 50.0% | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Agents, the driver apart | 4 | 2 | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Dollars an agent | 0.75 | 0.50 | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Mean peak of an agent | 60000 | 60000 | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Agents past 150,000 | 0 | 0 | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Agents started more than once | 1 | 0 | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Paid CLI calls | 0 | 0 | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Paid CLI calls, dollars | 0.00 | 0.00 | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Items its agents were charged to | 2 | 1 | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Steps finished | 0 | 0 | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Average finished | - | - | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Steps started | 0 | 0 | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Average started | - | - | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+| Steps its agents worked | 2 | 1 | `costs:20260210T080000Z-00e1`, `state`, `costs:20260211T080000Z-00f2` |
+| Of them reviewed | 0 | 0 | `costs:20260210T080000Z-00e1`, `state`, `costs:20260211T080000Z-00f2` |
+| Mean rounds a step | - | - | `costs:20260210T080000Z-00e1`, `state`, `costs:20260211T080000Z-00f2` |
+| Findings that block | - | - | `costs:20260210T080000Z-00e1`, `state`, `costs:20260211T080000Z-00f2` |
+| Findings that don't | - | - | `costs:20260210T080000Z-00e1`, `state`, `costs:20260211T080000Z-00f2` |
+| Reached the cap | - | - | `costs:20260210T080000Z-00e1`, `state`, `costs:20260211T080000Z-00f2` |
+| Decided alone | - | - | `costs:20260210T080000Z-00e1`, `state`, `costs:20260211T080000Z-00f2` |
+| Red after agreed | - | - | `costs:20260210T080000Z-00e1`, `state`, `costs:20260211T080000Z-00f2` |
+| Bugs its own review left against them | 0 | 0 | `costs:20260210T080000Z-00e1`, `state`, `costs:20260211T080000Z-00f2` |
+| Bugs found against them afterwards | 0 | 0 | `costs:20260210T080000Z-00e1`, `state`, `costs:20260211T080000Z-00f2` |

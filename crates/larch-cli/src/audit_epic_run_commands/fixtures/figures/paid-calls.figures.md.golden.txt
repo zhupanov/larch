@@ -351,3 +351,7 @@ None asked, and no agent's work names a question.
 | `20260113T080000Z-00e1` | 3.00 | 9.00 | 1 | 12.00 | `costs:20260113T080000Z-00e1` |
 
 *Both, a step*: the driver's dollars and the owners', over the steps the session finished; - where either is unknown.
+
+## Session against session
+
+One session covered: nothing to compare it with.
