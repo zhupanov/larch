@@ -213,8 +213,13 @@ pub fn repo_root_toplevel() -> Option<PathBuf> {
 
 /// Discover the git top-level of `dir`.
 pub fn repo_root_of(dir: &Path) -> Option<PathBuf> {
+    work_dir_of(&GixRepository::discover(dir).ok()?)
+}
+
+/// The top-level of `repository`'s worktree, if it has one.
+pub fn work_dir_of(repository: &GixRepository) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt as _;
-    let work_dir = GixRepository::discover(dir).ok()?.location().work_dir?;
+    let work_dir = repository.location().work_dir?;
     let bytes = work_dir.as_bytes().to_vec();
     (!bytes.contains(&0)).then(|| PathBuf::from(OsString::from_vec(bytes)))
 }

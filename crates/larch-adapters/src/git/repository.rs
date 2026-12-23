@@ -28,6 +28,15 @@ use larch_core::{
 pub struct GixRepository {
     git_dir: PathBuf,
     location: RepositoryLocation,
+    environment: GitEnvironment,
+}
+
+/// Whether the caller's `GIT_*` variables, such as the `GIT_WORK_TREE` and
+/// `GIT_INDEX_FILE` a git hook runs with, change what a repository reads.
+#[derive(Clone, Copy, Debug)]
+enum GitEnvironment {
+    Read,
+    Ignored,
 }
 
 /// One initialized submodule checkout owned by a superproject.
@@ -163,9 +172,22 @@ impl GixRepository {
     /// # Errors
     /// Returns a stable, redacted repository error class.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, RepositoryError> {
-        let repository = gix::ThreadSafeRepository::open_opts(path.as_ref(), read_options())
+        Self::open_in(path.as_ref(), GitEnvironment::Read)
+    }
+
+    /// [`Self::open`], reading the repository at `path` whatever repository
+    /// the caller's `GIT_*` variables name.
+    ///
+    /// # Errors
+    /// Returns a stable, redacted repository error class.
+    pub fn open_ignoring_environment(path: impl AsRef<Path>) -> Result<Self, RepositoryError> {
+        Self::open_in(path.as_ref(), GitEnvironment::Ignored)
+    }
+
+    fn open_in(path: &Path, environment: GitEnvironment) -> Result<Self, RepositoryError> {
+        let repository = gix::ThreadSafeRepository::open_opts(path, read_options(environment))
             .map_err(|error| map_open_error(&error))?;
-        Ok(Self::from_repository(&repository))
+        Ok(Self::from_repository(&repository, environment))
     }
 
     /// Discover a repository from `path` or its ancestors with ownership checks enabled.
@@ -173,16 +195,32 @@ impl GixRepository {
     /// # Errors
     /// Returns a stable, redacted repository error class.
     pub fn discover(path: impl AsRef<Path>) -> Result<Self, RepositoryError> {
-        let repository = gix::ThreadSafeRepository::discover_opts(
-            path.as_ref(),
-            gix::discover::upwards::Options::default(),
-            |_, _| read_options(),
-        )
-        .map_err(|error| map_open_error(&error))?;
-        Ok(Self::from_repository(&repository))
+        Self::discover_in(path.as_ref(), GitEnvironment::Read)
     }
 
-    fn from_repository(repository: &gix::ThreadSafeRepository) -> Self {
+    /// [`Self::discover`], reading the repository that holds `path` whatever
+    /// repository the caller's `GIT_*` variables name.
+    ///
+    /// # Errors
+    /// Returns a stable, redacted repository error class.
+    pub fn discover_ignoring_environment(path: impl AsRef<Path>) -> Result<Self, RepositoryError> {
+        Self::discover_in(path.as_ref(), GitEnvironment::Ignored)
+    }
+
+    fn discover_in(path: &Path, environment: GitEnvironment) -> Result<Self, RepositoryError> {
+        let repository = gix::ThreadSafeRepository::discover_opts(
+            path,
+            gix::discover::upwards::Options::default(),
+            |_, _| read_options(environment),
+        )
+        .map_err(|error| map_open_error(&error))?;
+        Ok(Self::from_repository(&repository, environment))
+    }
+
+    fn from_repository(
+        repository: &gix::ThreadSafeRepository,
+        environment: GitEnvironment,
+    ) -> Self {
         let local = repository.to_thread_local();
         let location = RepositoryLocation {
             git_dir: path(local.path()),
@@ -193,6 +231,7 @@ impl GixRepository {
         Self {
             git_dir: repository.path().to_owned(),
             location,
+            environment,
         }
     }
 
@@ -202,8 +241,11 @@ impl GixRepository {
     }
 
     fn trusted(&self) -> Result<gix::ThreadSafeRepository, RepositoryError> {
-        gix::ThreadSafeRepository::open_opts(&self.git_dir, read_options().open_path_as_is(true))
-            .map_err(|error| map_open_error(&error))
+        gix::ThreadSafeRepository::open_opts(
+            &self.git_dir,
+            read_options(self.environment).open_path_as_is(true),
+        )
+        .map_err(|error| map_open_error(&error))
     }
 
     /// Return initialized submodule worktree and repository locations.
@@ -1629,10 +1671,21 @@ fn lookup_prefix(
     }
 }
 
-fn read_options() -> gix::open::Options {
-    gix::open::Options::default()
+fn read_options(environment: GitEnvironment) -> gix::open::Options {
+    let options = gix::open::Options::default()
         .bail_if_untrusted(true)
-        .strict_config(true)
+        .strict_config(true);
+    match environment {
+        GitEnvironment::Read => options,
+        GitEnvironment::Ignored => {
+            // `open_opts` never reads `GIT_DIR`. These two hold the rest that
+            // name a worktree, an index, objects or configuration.
+            let mut permissions = gix::open::Permissions::all();
+            permissions.env.git_prefix = gix::sec::Permission::Deny;
+            permissions.env.objects = gix::sec::Permission::Deny;
+            options.permissions(permissions)
+        }
+    }
 }
 
 /// Report whether a gix failure comes from repository configuration: a syntax
