@@ -1,12 +1,9 @@
 //! Fail when the tracked tree contains any Python source file.
 //!
 //! Umbrella #8926 finished retiring the Python runtime: `python/` is deleted
-//! and `git ls-files '*.py'` is empty. The six `*-python-free` rules and
-//! `python_boundary.rs` remain as domain tripwires, but the per-rule `.py`
-//! scanners that classified `python/larch/` paths were removed once no Python
-//! source remained (leaf #9034). This rule is the single replacement tripwire:
-//! it fails when any tracked path ends in `.py`, so a reintroduced Python
-//! source is caught even where a former domain scanner no longer looks.
+//! and `git ls-files '*.py'` is empty. This rule owns that outcome for the whole
+//! tree: it fails when any tracked path ends in `.py`, in any letter case, so no
+//! domain rule lists the sources it retired.
 
 use crate::{Finding, LintError, Repository, Rule, RuleMetadata, RuleOutput};
 
@@ -58,7 +55,7 @@ fn is_python_source(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{MESSAGE, NoTrackedPythonSourceRule};
-    use crate::{Git, LintError, Repository, Rule};
+    use crate::{Finding, Git, LintError, Repository, Rule};
     use std::path::{Path, PathBuf};
 
     struct FakeGit {
@@ -107,6 +104,23 @@ mod tests {
         let rendered = output.findings()[0].to_string();
         assert!(rendered.starts_with("scripts/x.py:1:"), "{rendered}");
         assert!(rendered.contains(MESSAGE), "{rendered}");
+    }
+
+    #[test]
+    fn fails_on_every_former_source_and_extension_case() {
+        let former = [
+            "python/larch/agents/agents.py",
+            "python/larch/bgjob/daemon.PY",
+            "python/larch/core/cleanup_skill.py",
+            "python/larch/core/external_defaults.Py",
+            "python/larch/core/upgrade_larch.py",
+            "python/larch/release/assets.pY",
+            "python/larch/state/stall_recovery.py",
+        ];
+        let (_temporary, repository) = repository_with(&former.map(|path| (path, "pass\n")));
+        let output = NoTrackedPythonSourceRule.check(&repository).expect("check");
+        let expected = former.map(|path| Finding::new(path, 1, MESSAGE));
+        assert_eq!(output.findings(), expected);
     }
 
     #[test]

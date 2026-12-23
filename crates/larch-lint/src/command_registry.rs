@@ -33,6 +33,26 @@ const LAUNCHER_MARKERS: &[&str] = &[
     "target/$TARGET/release/larch",
 ];
 const SCHEMA_VERSION: u32 = 3;
+/// Domains whose every Rust command needs an installed case, called or not.
+/// Agents, state, background jobs, releases, and upgrades reach these commands
+/// from Rust, which caller discovery does not read.
+const INSTALLED_CASE_DOMAINS: [&str; 15] = [
+    "admission",
+    "agent",
+    "bgjob",
+    "blocker",
+    "cleanup",
+    "dirty-tree",
+    "external-defaults",
+    "kv",
+    "plugin",
+    "release",
+    "session",
+    "slack",
+    "stall-recovery",
+    "status",
+    "upgrade-larch",
+];
 const CHIEF_MIGRATION_ISSUE: u64 = 7687;
 const MIGRATION_UMBRELLA_ISSUES: std::ops::RangeInclusive<u64> = 7673..=7687;
 
@@ -562,7 +582,9 @@ fn validate_clean_install_coverage(
     cases: &BTreeMap<String, CommandKey>,
     findings: &mut Vec<Finding>,
 ) {
-    if record.owner != Owner::Rust || matching_callers(key, callers).is_empty() {
+    let required = INSTALLED_CASE_DOMAINS.contains(&key.domain.as_str())
+        || !matching_callers(key, callers).is_empty();
+    if record.owner != Owner::Rust || !required {
         return;
     }
     let covered = record

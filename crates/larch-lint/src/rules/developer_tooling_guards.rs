@@ -21,13 +21,32 @@ use crate::{
 
 use super::{
     git_ownership, issue_python_free,
+    larch_runtime_entrypoint::RETIRED_PACKAGE_TOKENS,
     production_cargo_run::executable_index,
     service_ownership,
 };
 
 const RUST_OWNED_NAME: &str = "developer-tooling-rust-owned-python";
 const RUST_OWNED_DESCRIPTION: &str =
-    "Reject python/cli.py callers of Rust-owned commands on developer tooling surfaces";
+    "Reject retired runtime paths and callers on developer tooling surfaces";
+/// Retired directories and helpers. Any file there fails, whatever its type;
+/// `no-tracked-python-source` covers Python sources everywhere.
+const RETIRED_PATH_PREFIXES: [&str; 7] = [
+    "python/larch/agents/",
+    "python/larch/core/external_defaults",
+    "python/tests/agents/",
+    "python/tests/bgjob/",
+    "python/tests/core/test_external_role_defaults",
+    "python/tests/state/",
+    "python/tests/test_conftest_session_isolation",
+];
+/// Dispatcher calls whose former domains must stay out of development tooling
+/// even when the command registry has no row for the selector.
+const RETIRED_DISPATCHER_CALLS: [&str; 3] = [
+    "python/cli.py agent ",
+    "python/cli.py external-defaults ",
+    "python/cli.py slack issue-announce",
+];
 const PROCESS_NAME: &str = "developer-tooling-crate-process";
 const PROCESS_DESCRIPTION: &str =
     "Reject developer-tooling child processes for crate-owned capabilities";
@@ -99,16 +118,13 @@ impl Rule for DeveloperToolingRustOwnedPythonRule {
     }
 
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
+        let mut findings = retired_surface_findings(repository)?;
         let rust_owned = command_registry::rust_owned_selectors(repository)?;
-        if rust_owned.is_empty() {
-            return Ok(RuleOutput::default());
-        }
         let residual = residual_bash_paths(repository)?;
         let rust_domains: BTreeSet<&str> = rust_owned
             .iter()
             .filter_map(|selector| selector.split_whitespace().next())
             .collect();
-        let mut findings = Vec::new();
         for path in developer_tooling_paths(repository, &residual) {
             let source = repository.read_utf8(path)?;
             for selector in command_registry::python_cli_selectors(&source) {
@@ -214,6 +230,46 @@ impl Rule for DeveloperTooling7685ClosureRule {
         findings.dedup();
         Ok(RuleOutput::from_findings(findings))
     }
+}
+
+fn retired_surface_findings(repository: &Repository) -> Result<Vec<Finding>, LintError> {
+    let mut findings = Vec::new();
+    for path in repository.paths() {
+        let path_text = path.as_str();
+        if RETIRED_PATH_PREFIXES
+            .iter()
+            .any(|prefix| path_text.starts_with(prefix))
+        {
+            findings.push(Finding::new(path_text, 1, "retired runtime or test path returned"));
+        }
+        if !is_retired_reference_surface(path_text) {
+            continue;
+        }
+        let source = repository.read_utf8(path)?;
+        for (index, line) in source.lines().enumerate() {
+            if RETIRED_DISPATCHER_CALLS
+                .iter()
+                .chain(&RETIRED_PACKAGE_TOKENS)
+                .any(|token| line.contains(token))
+            {
+                findings.push(Finding::new(
+                    path_text,
+                    line_u32(path_text, index + 1)?,
+                    "developer tooling references the retired agent dispatcher or package",
+                ));
+            }
+        }
+    }
+    Ok(findings)
+}
+
+/// Development sources outside the installed plugin. `larch-runtime-entrypoint`
+/// covers the packaged ones.
+fn is_retired_reference_surface(path: &str) -> bool {
+    matches!(path, MAKEFILE_PATH | PRE_COMMIT_PATH | "agent-lint.toml")
+        || path.starts_with(".claude/skills/")
+        || path.starts_with(".github/workflows/")
+        || path.starts_with(".github/actions/")
 }
 
 fn retained_module_closure_findings(

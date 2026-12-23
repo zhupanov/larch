@@ -1,10 +1,15 @@
 //! Require production Rust-backed commands to enter through `scripts/larch.sh`.
 
-use std::{path::Path, sync::LazyLock};
+use std::{collections::BTreeSet, path::Path, sync::LazyLock};
 
 use regex::Regex;
 
-use crate::{Finding, LintError, Repository, Rule, RuleMetadata, RuleOutput};
+use crate::{
+    Finding, LintError, Repository, Rule, RuleMetadata, RuleOutput, command_registry,
+    syntax::{markdown_shell_commands, shell_commands},
+};
+
+use super::production_cargo_run::executable_index;
 
 const NAME: &str = "larch-runtime-entrypoint";
 const DESCRIPTION: &str = "Reject bypassed or retired production runtime entrypoints";
@@ -19,7 +24,24 @@ const RETIRED_PYTHON_TOKENS: [&str; 5] = [
     "join(\"python/cli.py\")",
     "join(\"python\").join(\"cli.py\")",
 ];
-const ALLOWED_PATHS: [&str; 1] = ["scripts/larch.sh"];
+const LAUNCHER_PATH: &str = "scripts/larch.sh";
+const RELEASE_WORKFLOW_PATH: &str = ".github/workflows/rust-release-assets.yaml";
+const RETIRED_DISPATCHER: &str = "python/cli.py";
+const RETIRED_PACKAGE_MESSAGE: &str =
+    "packaged source references the retired Python dispatcher or agent package";
+/// Names of the retired agent package, its helpers, and their tests.
+pub(super) const RETIRED_PACKAGE_TOKENS: [&str; 7] = [
+    "larch.agents",
+    "python/larch/agents",
+    "python/tests/agents",
+    "larch.core.external_defaults",
+    "python/larch/core/external_defaults",
+    "test_external_role_defaults",
+    "test_conftest_session_isolation",
+];
+/// Domains whose registered commands must enter through the verified launcher
+/// wherever a production shell command names them.
+const RELEASE_DOMAINS: [&str; 3] = ["plugin", "release", "upgrade-larch"];
 
 static DIRECT_BINARY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:^|[^A-Za-z0-9_.-])bin/larch(?:$|[^A-Za-z0-9_.-])")
@@ -52,6 +74,7 @@ impl Rule for LarchRuntimeEntrypointRule {
 
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let mut findings = Vec::new();
+        let release_selectors = release_selectors(repository)?;
         for path in repository.paths() {
             let path_text = path.as_str();
             if is_production_rust(path_text) {
@@ -69,10 +92,21 @@ impl Rule for LarchRuntimeEntrypointRule {
                     }
                 }
             }
-            if !is_production_surface(path_text) || ALLOWED_PATHS.contains(&path_text) {
+            let is_workflow = path_text == RELEASE_WORKFLOW_PATH;
+            if !is_packaged_source(path_text) && !is_production_surface(path_text) && !is_workflow {
                 continue;
             }
             let source = repository.read_utf8(path)?;
+            if is_packaged_source(path_text) {
+                check_retired_packages(path_text, &source, &mut findings);
+            }
+            if path_text == LAUNCHER_PATH || is_workflow {
+                check_python_fallback(path_text, &source, &mut findings);
+            }
+            if path_text == LAUNCHER_PATH || !(is_production_surface(path_text) || is_workflow) {
+                continue;
+            }
+            check_release_callers(path_text, &source, &release_selectors, &mut findings)?;
             for (index, line) in source.lines().enumerate() {
                 if DIRECT_BINARY.is_match(line) || SEGMENTED_PATH.is_match(line) {
                     findings.push(Finding::new(
@@ -85,6 +119,91 @@ impl Rule for LarchRuntimeEntrypointRule {
         }
         Ok(RuleOutput::from_findings(findings))
     }
+}
+
+fn release_selectors(repository: &Repository) -> Result<BTreeSet<String>, LintError> {
+    Ok(command_registry::rust_owned_selectors(repository)?
+        .into_iter()
+        .filter(|selector| {
+            selector
+                .split_once(' ')
+                .is_some_and(|(domain, _)| RELEASE_DOMAINS.contains(&domain))
+        })
+        .collect())
+}
+
+/// Sources the installed plugin carries. Development tooling is covered by
+/// `developer-tooling-rust-owned-python`.
+fn is_packaged_source(path: &str) -> bool {
+    [".claude-plugin/", "agents/", "hooks/", "scripts/", "skills/"]
+        .iter()
+        .any(|root| path.starts_with(root))
+}
+
+fn check_retired_packages(path: &str, source: &str, findings: &mut Vec<Finding>) {
+    for (index, line) in source.lines().enumerate() {
+        if line.contains(RETIRED_DISPATCHER)
+            || RETIRED_PACKAGE_TOKENS.iter().any(|token| line.contains(token))
+        {
+            findings.push(Finding::new(path, line_number(index + 1), RETIRED_PACKAGE_MESSAGE));
+        }
+    }
+}
+
+/// The launcher and the release workflow run no Python at all. Reading each
+/// physical line also reads every part of a continued command.
+fn check_python_fallback(path: &str, source: &str, findings: &mut Vec<Finding>) {
+    for (index, line) in source.lines().enumerate() {
+        let code = line.trim_start();
+        let is_comment = code.starts_with('#') && !code.starts_with("#!");
+        if !is_comment && code.contains("python") {
+            findings.push(Finding::new(
+                path,
+                line_number(index + 1),
+                format!("{path} contains a Python selector or fallback"),
+            ));
+        }
+    }
+}
+
+fn check_release_callers(
+    path: &str,
+    source: &str,
+    selectors: &BTreeSet<String>,
+    findings: &mut Vec<Finding>,
+) -> Result<(), LintError> {
+    let commands = if has_extension(path, "md") {
+        markdown_shell_commands(source)?
+    } else if has_extension(path, "sh") {
+        shell_commands(source, 0)?
+    } else {
+        return Ok(());
+    };
+    for command in commands {
+        let words = command.words();
+        let Some(selector) = words
+            .windows(2)
+            .map(|pair| pair.join(" "))
+            .find(|selector| selectors.contains(selector))
+        else {
+            continue;
+        };
+        let through_launcher = executable_index(words)
+            .and_then(|index| words.get(index))
+            .is_some_and(|program| program.ends_with(LAUNCHER_PATH));
+        if !through_launcher {
+            findings.push(Finding::new(
+                path,
+                line_number(command.line()),
+                format!("command caller bypasses {LAUNCHER_PATH}: {selector}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn line_number(line: usize) -> u32 {
+    u32::try_from(line).unwrap_or(u32::MAX)
 }
 
 fn is_production_rust(path: &str) -> bool {

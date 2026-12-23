@@ -123,6 +123,8 @@ const CHILD_CREDENTIALS: [&str; 15] = [
 const GCLOUD_MESSAGE: &str =
     "production runtime must not invoke the gcloud CLI; use the Rust Google adapter";
 const GLAB_MESSAGE: &str = "production runtime must not invoke the glab CLI; use the Rust GitLab adapter";
+const RELEASE_GH_MESSAGE: &str =
+    "release implementation invokes gh directly; use the typed GitHub service";
 const DUPLICATE_GITLAB: &str =
     "duplicate concrete GitLab client owner; the GitLab HTTP client must be built by one adapter module";
 const GENERIC_GITLAB_CREDENTIAL: &str = "GitLab service must not read GITLAB_TOKEN, GITLAB_ACCESS_TOKEN, or OAUTH_TOKEN; its only credential is the glab login";
@@ -165,6 +167,7 @@ impl Rule for ServiceOwnershipRule {
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let mut findings = Vec::new();
         check_non_adapter_rust(repository, &mut findings)?;
+        check_release_gh_processes(repository, &mut findings)?;
         let owners = check_client_owners(repository, &mut findings)?;
         check_inventory(repository, GITHUB_INVENTORY, &owners.github, &mut findings)?;
         check_inventory(repository, GOOGLE_INVENTORY, &owners.google, &mut findings)?;
@@ -682,6 +685,72 @@ fn check_non_adapter_rust(
         }
     }
     Ok(())
+}
+
+/// Reject a `gh` program name in the release and upgrade code, commands and
+/// adapters alike. The literal is the evidence, so naming the program through a
+/// constant or a wrapper does not hide it.
+fn check_release_gh_processes(
+    repository: &Repository,
+    findings: &mut Vec<Finding>,
+) -> Result<(), LintError> {
+    let selector = PathSelector::new(
+        &[
+            "crates/larch-cli/src/release*.rs",
+            "crates/larch-cli/src/release*/**",
+            "crates/larch-cli/src/upgrade*.rs",
+            "crates/larch-cli/src/upgrade*/**",
+            "crates/larch-adapters/src/upgrade*.rs",
+            "crates/larch-adapters/src/upgrade*/**",
+            "crates/larch-adapters/src/github/release*.rs",
+            "crates/larch-adapters/src/github/release*/**",
+        ],
+        &[],
+    )?;
+    for path in selector.select(repository) {
+        if extension(path.as_str()) != Some("rs") {
+            continue;
+        }
+        let source = repository.read_utf8(path)?;
+        let syntax = RustSyntax::parse(path.as_str(), &source)?;
+        let mut visitor = GhProgramVisitor::default();
+        visit::Visit::visit_file(&mut visitor, syntax.file());
+        for line in visitor.lines {
+            findings.push(Finding::new(path.as_str(), to_u32(line), RELEASE_GH_MESSAGE));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct GhProgramVisitor {
+    lines: BTreeSet<usize>,
+}
+
+impl GhProgramVisitor {
+    fn check(&mut self, line: usize, value: &str) {
+        // A shell string (`gh release view`) starts with the program too.
+        let program = value.split_whitespace().next().unwrap_or_default();
+        if program_basename(program) == "gh" {
+            let _ = self.lines.insert(line);
+        }
+    }
+}
+
+impl<'ast> visit::Visit<'ast> for GhProgramVisitor {
+    fn visit_attribute(&mut self, _attribute: &'ast Attribute) {}
+
+    fn visit_lit_str(&mut self, literal: &'ast LitStr) {
+        self.check(literal.span().start().line, &literal.value());
+    }
+
+    fn visit_macro(&mut self, macro_call: &'ast Macro) {
+        let mut strings = Vec::new();
+        scan_macro_tokens(&macro_call.tokens, &mut strings, &mut Vec::new());
+        for (line, value) in strings {
+            self.check(line, &value);
+        }
+    }
 }
 
 #[derive(Default)]

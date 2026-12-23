@@ -1,5 +1,7 @@
 use crate::support;
 
+use std::fmt::Write as _;
+
 use predicates::prelude::*;
 use support::TempRepo;
 
@@ -85,4 +87,103 @@ fn larch_runtime_entrypoint_rejects_retired_python_bridge_in_rust() {
         .stdout(predicate::str::contains(
             "crates/example/src/bridge.rs:5: retired Python runtime bridge",
         ));
+}
+
+fn write_release_registry(repository: &TempRepo) {
+    let mut registry = String::from("schema_version = 3\n");
+    for (domain, verb) in [
+        ("plugin", "read-version"),
+        ("release", "finish"),
+        ("upgrade-larch", "run"),
+    ] {
+        write!(
+            registry,
+            "\n[[commands]]\ndomain = \"{domain}\"\nverb = \"{verb}\"\nmachine_stdout = false\nowner = \"rust\"\nplanning_issue = 7674\nmigration_issue = 7749\n"
+        )
+        .expect("write registry row");
+    }
+    repository.write(
+        "crates/larch-lint/data/command-registry.toml",
+        registry.as_bytes(),
+    );
+}
+
+fn entrypoint_findings(repository: &TempRepo) -> String {
+    repository.commit_all();
+    let output = TempRepo::command_from(repository.path())
+        .args(["rule", "larch-runtime-entrypoint"])
+        .assert()
+        .code(1)
+        .stderr("")
+        .get_output()
+        .stdout
+        .clone();
+    String::from_utf8(output).expect("UTF-8 findings")
+}
+
+#[test]
+fn larch_runtime_entrypoint_requires_the_launcher_for_release_commands() {
+    let repository = TempRepo::new();
+    write_release_registry(&repository);
+    repository.write(
+        ".claude/skills/release/SKILL.md",
+        b"```bash\n\"$PWD/scripts/larch.sh\" release finish --repo o/r\nlarch \\\n  release finish\n```\n",
+    );
+    repository.write(
+        "scripts/version.sh",
+        b"#!/usr/bin/env bash\n\"$root/scripts/larch.sh\" plugin read-version\n\"$driver\" plugin read-version\n",
+    );
+    repository.write(
+        "skills/upgrade-larch/SKILL.md",
+        b"```bash\n\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" upgrade-larch run\n\"$driver\" upgrade-larch run\ngh release view v1\n```\n",
+    );
+
+    assert_eq!(
+        entrypoint_findings(&repository),
+        ".claude/skills/release/SKILL.md:3: command caller bypasses scripts/larch.sh: release finish\n\
+         scripts/version.sh:3: command caller bypasses scripts/larch.sh: plugin read-version\n\
+         skills/upgrade-larch/SKILL.md:3: command caller bypasses scripts/larch.sh: upgrade-larch run\n"
+    );
+}
+
+#[test]
+fn larch_runtime_entrypoint_rejects_python_fallbacks_and_segmented_binaries() {
+    let repository = TempRepo::new();
+    repository.write(
+        "scripts/larch.sh",
+        b"#!/usr/bin/env bash\n# No python fallback.\nexec \"$plugin_root/bin/larch\" \"$@\" || python3 fallback\n",
+    );
+    repository.write(
+        ".github/workflows/rust-release-assets.yaml",
+        b"jobs:\n  build:\n    steps:\n      # python is gone\n      - run: ./target/release/larch release asset-candidate\n      - run: |\n          scripts/larch.sh release finish || \\\n            python3 \\\n            -m retired release finish\n      - run: ./bin/larch release finish\n",
+    );
+    repository.write(
+        "skills/example/SKILL.md",
+        b"Join `\"bin\" / \"larch\"` to the root.\n",
+    );
+
+    assert_eq!(
+        entrypoint_findings(&repository),
+        ".github/workflows/rust-release-assets.yaml:8: .github/workflows/rust-release-assets.yaml contains a Python selector or fallback\n\
+         .github/workflows/rust-release-assets.yaml:10: direct bin/larch production entrypoint; invoke ${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\n\
+         scripts/larch.sh:3: scripts/larch.sh contains a Python selector or fallback\n\
+         skills/example/SKILL.md:1: direct bin/larch production entrypoint; invoke ${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\n"
+    );
+}
+
+#[test]
+fn larch_runtime_entrypoint_rejects_the_retired_dispatcher_and_packages() {
+    let repository = TempRepo::new();
+    repository.write(
+        "scripts/legacy.sh",
+        b"#!/usr/bin/env bash\npython3 python/cli.py agent check-reviewers\n",
+    );
+    repository.write("hooks/notes.txt", b"larch.core.external_defaults\n");
+    repository.write("docs/history.md", b"`python/cli.py` was the dispatcher.\n");
+
+    assert_eq!(
+        entrypoint_findings(&repository),
+        "hooks/notes.txt:1: packaged source references the retired Python dispatcher or agent package\n\
+         scripts/legacy.sh:2: packaged source references the retired Python dispatcher or agent package\n"
+    );
 }
