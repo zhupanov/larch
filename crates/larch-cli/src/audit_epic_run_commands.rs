@@ -12,8 +12,10 @@
 //! `rounds` copies one step's round files there (#9216). `figures` computes
 //! what a proposal may quote from those tables, and calls no forge (#9221).
 //! `check` checks a proposal against those figures and the evidence (#9235).
+//! `panel` makes one reviewer's call (#9237).
 //! `thread` checks the merged list and writes a round's thread (#9238).
 
+mod panel;
 mod thread;
 mod transcripts;
 
@@ -84,6 +86,8 @@ pub enum AuditEpicRunCommand {
     Figures(FiguresArgs),
     /// Check a proposal against the run directory's figures and evidence.
     Check(CheckArgs),
+    /// Call one reviewer of the audit's panel.
+    Panel(panel::PanelArgs),
     /// Check the merged list and write the thread of one round of the vote.
     Thread(thread::ThreadArgs),
 }
@@ -188,6 +192,7 @@ pub fn run(command: AuditEpicRunCommand) -> ExitCode {
         AuditEpicRunCommand::Read(args) => read(&args, |name| env::var(name).ok()),
         AuditEpicRunCommand::Rounds(args) => rounds(&args),
         AuditEpicRunCommand::Decisions(args) => read_decisions(&args, |name| env::var(name).ok()),
+        AuditEpicRunCommand::Panel(args) => panel::panel(&args),
         AuditEpicRunCommand::Thread(args) => thread::thread(&args, &mut io::stderr()),
         AuditEpicRunCommand::Figures(args) => {
             let lookup = |name: &str| env::var(name).ok();

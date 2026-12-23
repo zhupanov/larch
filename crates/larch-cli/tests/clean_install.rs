@@ -1891,6 +1891,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "figures",
     ),
     CleanInstallCase::new(
+        "clean-install-audit-epic-run-panel",
+        "audit-epic-run",
+        "panel",
+    ),
+    CleanInstallCase::new(
         "clean-install-audit-epic-run-start",
         "audit-epic-run",
         "start",
