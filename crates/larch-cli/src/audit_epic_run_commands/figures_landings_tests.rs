@@ -509,7 +509,12 @@ mod audit_epic_run_landings_tests {
             }
         });
         each_forge(&[costs(FIRST, "s1"), (mark, none)], |world| {
-            assert_eq!(section(&printed(&args(world))), NO_TIMELINE);
+            let text = printed(&args(world));
+            assert_eq!(section(&text), NO_TIMELINE);
+            assert_has(
+                &text,
+                "Unknown: the run has no timeline, so no successor's reason can be read.\n",
+            );
         });
     }
 

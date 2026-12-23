@@ -15,9 +15,24 @@ use crate::{
 /// Whether `phase` is `own <n>`, an owner start in larch version 58's log.
 #[must_use]
 pub fn is_own_phase(phase: &str) -> bool {
-    phase
-        .strip_prefix("own ")
-        .is_some_and(|number| number.parse::<u32>().is_ok())
+    owner_number(phase).is_some()
+}
+
+/// The number and the reason of the owner's start that a line logs: a note
+/// `own <n>: <reason>`, whatever its reason starts with, or larch version 58's
+/// line of phase `own <n>`.
+#[must_use]
+pub fn owner_start<'a>(phase: &str, text: &'a str) -> Option<(u32, &'a str)> {
+    if phase == "note" {
+        let (owner, reason) = text.split_once(": ")?;
+        return Some((owner_number(owner)?, reason));
+    }
+    Some((owner_number(phase)?, text))
+}
+
+/// The `<n>` of `own <n>`.
+fn owner_number(owner: &str) -> Option<u32> {
+    owner.strip_prefix("own ")?.parse().ok()
 }
 
 /// One line of a step's log.

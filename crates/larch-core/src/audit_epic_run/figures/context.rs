@@ -11,7 +11,7 @@ use super::{
     page::{Cell, Column, Page, TableRow},
     run::{Row, Run, cell, is_driver},
     sentences,
-    timeline::{Line, Timeline},
+    timeline::{Line, Timeline, owner_start},
 };
 use crate::{
     audit_epic_run::read::{AGENTS_FILE, evidence::block_id},
@@ -437,7 +437,7 @@ fn notice_turns(run: &Run, page: &mut Page<'_>, rows: &[&Row], once: &[&Row]) {
 }
 
 /// Whether the row's requests were recorded by context.
-fn has_bands(row: &Row) -> bool {
+pub(super) fn has_bands(row: &Row) -> bool {
     BANDS.iter().all(|band| count(row, band).is_some())
 }
 
@@ -485,7 +485,7 @@ fn by_context(run: &Run, page: &mut Page<'_>, once: &[&Row]) {
 
 /// Whether a step's line is its owner's own: no reading, and none that the
 /// operator, a session agent or a fixer's work wrote.
-fn is_owners(line: &Line) -> bool {
+pub(super) fn is_owners(line: &Line) -> bool {
     if line.is_reading() {
         return false;
     }
@@ -497,15 +497,13 @@ fn is_owners(line: &Line) -> bool {
             .strip_prefix("fix ")
             .and_then(|rest| rest.split([' ', ':']).next())
             .is_none_or(|round| round.parse::<u32>().is_err()),
+        "note" if owner_start("note", &line.text).is_some() => false,
         phase => !matches!(
             parse(phase, &line.text),
-            Ok(Some(
-                Text::Own(_)
-                    | Text::Start(Start {
-                        role: Role::Fixer,
-                        ..
-                    })
-            ))
+            Ok(Some(Text::Start(Start {
+                role: Role::Fixer,
+                ..
+            })))
         ),
     }
 }

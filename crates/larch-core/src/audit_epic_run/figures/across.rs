@@ -6,17 +6,14 @@ use super::{
     page::{Cell, Column, Page, TableRow},
     run::{RUN_LABEL, Row, Run, STATE_FILE, cell, is_driver},
     sentences,
-    timeline::is_own_phase,
+    timeline::owner_start,
 };
 use crate::{
     audit_epic_run::read::{
         AGENTS_FILE, SESSIONS_FILE, TIMELINE_FILE,
         evidence::{anomaly_id, block_id},
     },
-    implement_epic::{
-        table::StepState,
-        timeline::{Text, parse},
-    },
+    implement_epic::table::StepState,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -124,8 +121,7 @@ fn is_in(row: &Row, states: &[StepState]) -> bool {
 /// Whether a timeline row starts an owner: protocol 1's `own <n>` phase, or
 /// protocol 2's note `own <n>: <reason>`.
 fn starts_owner(row: &Row) -> bool {
-    let (phase, text) = (cell(row, "phase"), cell(row, "text"));
-    is_own_phase(phase) || (phase == "note" && matches!(parse(phase, text), Ok(Some(Text::Own(_)))))
+    owner_start(cell(row, "phase"), cell(row, "text")).is_some()
 }
 
 /// A session, and how it ended.
