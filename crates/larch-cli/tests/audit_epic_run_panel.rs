@@ -1,7 +1,7 @@
 //! `larch audit-epic-run panel` (#9237) against fake `codex`, `cursor` and
 //! `claude` programs first on `PATH`, no real one reachable, on a GitHub and
 //! a GitLab run directory. `gh` and `glab` are stubs there too, and a call of
-//! either fails the test that made it.
+//! either fails the test that made it. A round's votes (#9239) are at the end.
 #![cfg(unix)]
 
 use larch_core::audit_epic_run::RunFacts;
@@ -32,7 +32,7 @@ const RECORD: &str = r#"
 printf '%s\n' "$@" > "$HOME/argv"
 [ "$name" = cursor ] || cat > "$HOME/stdin"
 pwd -P > "$HOME/cwd"
-answer() { sed "s|@HEAD@|$(cat .git/scratch/review-1/head)|" "$HOME/answer"; }
+answer() { sed "s|@HEAD@|$(cat .git/scratch/${stage:-review-1}/head)|" "$HOME/answer"; }
 json() { printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","usage":{"input_tokens":5,"inputTokens":9,"output_tokens":2,"outputTokens":2},"result":"%s"}\n' "$1" "$(answer | awk '{printf "%s\\n", $0}')"; }
 thread() {
   while [ $# -gt 1 ]; do [ "$1" = --output-last-message ] && out="$2"; last="$2"; shift; done
@@ -772,7 +772,7 @@ fn every_refusal_is_said_with_no_cli_called() {
         let world = World::on(forge);
         for (args, why) in [
             (["gemini", "review", "1"], "`gemini` is no reviewer"),
-            (["codex", "vote", "1"], "`vote` is no role"),
+            (["codex", "check", "1"], "`check` is no role"),
             (["codex", "review", "2"], "a review's round is always 1"),
             (["codex", "review", "-1"], "`-1`: a review's round is always 1"),
         ] {
@@ -830,5 +830,170 @@ fn every_refusal_is_said_with_no_cli_called() {
             &[],
             "has no run.tsv: run larch audit-epic-run start first",
         );
+    }
+}
+
+const LIST: &str = "## 1. Cut the poll\nfrom: codex-1\nprior: none\nform a: wait\n\n## 2. Drain\nfrom: opus-1\nprior: none\nform a: drain\nform b (codex, round 1): 180k\n";
+const VOTE_THREAD: &str = "# Round 2 of the vote\n\n## 2. Drain\nprior: none\nform a: drain\nform b (codex, round 1): 180k\nballots in round 1:\n- codex: amend: late\n  fix: 180k\n";
+const BALLOT: &str = "head: @HEAD@\n## 2. for b: it holds\nfor: 1   against: 0   amend: 0";
+
+impl World {
+    /// A run whose vote is in round 2, every CLI answering with `BALLOT`.
+    fn voting(forge: &str) -> Self {
+        let world = Self::on(forge);
+        world.write("run/list.md", LIST);
+        world.write("run/thread-2.md", VOTE_THREAD);
+        for (name, script) in [
+            ("codex", codex_answers(THREAD)),
+            ("cursor", format!("json {CHAT}")),
+            ("claude", format!("json {CLAUDE_SESSION}")),
+        ] {
+            world.call(name, &format!("stage=vote-2\n{script}"));
+        }
+        world.answer(BALLOT);
+        world
+    }
+
+    fn vote(&self, reviewer: &str, settings: &[(&str, &str)]) -> (i32, String, String) {
+        self.run(
+            &["--reviewer", reviewer, "--role", "vote", "--round", "2"],
+            settings,
+        )
+    }
+
+    /// `reviewer`'s vote must be written, with the whole head and no counts.
+    fn voted(&self, reviewer: &str) {
+        let file = self.path("run").join(format!("vote-2-{reviewer}.md"));
+        assert_eq!(
+            self.vote(reviewer, &[]),
+            (0, format!("wrote {}\n", file.display()), String::new())
+        );
+        assert_eq!(
+            self.read(&format!("run/vote-2-{reviewer}.md")),
+            format!("head: {}\n## 2. for b: it holds\n", self.head)
+        );
+    }
+
+    /// `reviewer`'s vote must fail for `why`, the last of `lines` lines of its
+    /// `vote-2.failed`.
+    fn vote_failed(&self, ended: &(i32, String, String), why: &str, lines: usize) {
+        assert_eq!(
+            *ended,
+            (2, format!("failed {why}\n"), String::new()),
+            "{why}"
+        );
+        let failed = self.read("run/panel/codex/vote-2.failed");
+        assert_eq!(failed.lines().count(), lines, "{failed}");
+        assert_eq!(failed.lines().last(), Some(why));
+        assert!(!self.has("run/vote-2-codex.md"));
+    }
+}
+
+#[test]
+fn a_vote_resumes_the_session_its_review_kept() {
+    for forge in ["github", "gitlab"] {
+        let world = World::voting(forge);
+        for (reviewer, session, resumes) in [
+            ("codex", THREAD, ["resume", THREAD]),
+            ("cursor", CHAT, ["--resume", CHAT]),
+            ("opus", CLAUDE_SESSION, ["--resume", CLAUDE_SESSION]),
+            ("fable", CLAUDE_SESSION, ["--resume", CLAUDE_SESSION]),
+        ] {
+            let kept = format!("run/panel/session-{reviewer}");
+            world.write(&kept, &format!("{session}\n"));
+            world.voted(reviewer);
+            assert_eq!(world.read(&kept), format!("{session}\n"));
+            let argv = world.argv();
+            for word in resumes {
+                assert!(argv.iter().any(|given| given == word), "{word}: {argv:?}");
+            }
+            if reviewer == "cursor" {
+                assert!(
+                    argv.windows(2).any(|two| two == ["--mode", "ask"]),
+                    "{argv:?}"
+                );
+            }
+            let stage = format!("run/panel/{reviewer}/clone/.git/scratch/vote-2");
+            let staged = |name: &str| world.read(&format!("{stage}/{name}"));
+            assert!(staged("brief.md").contains("## How you vote"));
+            assert_eq!(staged("head"), format!("{}\n", world.head));
+            assert_eq!(staged("list.md"), LIST);
+            assert_eq!(staged("thread.md"), VOTE_THREAD);
+            let usage = world.read(&format!("run/panel/{reviewer}/usage.tsv"));
+            let row: Vec<&str> = usage.lines().nth(1).expect("row").split('\t').collect();
+            assert_eq!(row[..2], ["vote", "2"]);
+        }
+        // Each session had been probed at its review, and the first answer wins.
+        let calls = world.calls();
+        assert_eq!(calls.lines().count(), 4, "{calls}");
+        let kept = format!("kept {}\n", world.path("run/vote-2-codex.md").display());
+        assert_eq!(world.vote("codex", &[]), (0, kept, String::new()));
+        assert_eq!(world.calls(), calls);
+    }
+}
+
+#[test]
+fn a_vote_uses_the_discuss_pins_and_starts_a_session_where_none_was_kept() {
+    for forge in ["github", "gitlab"] {
+        let world = World::voting(forge);
+        // The review's model is one no CLI lists.
+        let pins = include_str!("../../../skills/implement-epic/reviewers.tsv")
+            .replace("review\tcodex\tgpt-6.3-astra", "review\tcodex\tgpt-0");
+        world.write("pins.tsv", &pins);
+        let file = world.path("pins.tsv").display().to_string();
+        let ended = world.vote("codex", &[("LARCH_IMPLEMENT_EPIC_REVIEWERS", &file)]);
+        assert_eq!(ended.0, 0, "{ended:?}");
+        let argv = world.argv();
+        assert!(argv.iter().any(|word| word == "gpt-6.3-astra"), "{argv:?}");
+        assert!(!argv.iter().any(|word| word == "resume"), "{argv:?}");
+        assert_eq!(world.read("run/panel/session-codex"), format!("{THREAD}\n"));
+    }
+}
+
+#[test]
+fn a_votes_failures_are_said_and_its_own_setting_named() {
+    for forge in ["github", "gitlab"] {
+        let world = World::voting(forge);
+        world.write("run/panel/session-codex", &format!("{THREAD}\n"));
+        world.answer("head: @HEAD@\n## 2. for b: it holds\nfor: 2   against: 0   amend: 0");
+        world.vote_failed(
+            &world.vote("codex", &[]),
+            "malformed answer: the counts say 2 for, 0 against and 0 amend, the ballots 1, 0 and 0",
+            1,
+        );
+        world.answer("head: @HEAD@\n## 1. against: no\nfor: 0   against: 1   amend: 0");
+        world.vote_failed(
+            &world.vote("codex", &[]),
+            "malformed answer: a ballot for item 1, which the thread has not; no ballot for item 2",
+            2,
+        );
+        world.call("codex", "sleep 60");
+        world.vote_failed(
+            &world.vote("codex", &[("LARCH_AUDIT_EPIC_RUN_VOTE_SECONDS", "2")]),
+            "timed out after 2s (LARCH_AUDIT_EPIC_RUN_VOTE_SECONDS)",
+            3,
+        );
+    }
+}
+
+#[test]
+fn a_vote_is_refused_with_no_thread_or_no_list() {
+    for forge in ["github", "gitlab"] {
+        let world = World::voting(forge);
+        let refused = |round: &str, why: &str| {
+            let (code, stdout, stderr) = world.run(
+                &["--reviewer", "codex", "--role", "vote", "--round", round],
+                &[],
+            );
+            assert_eq!((code, stdout.as_str()), (1, ""), "{stderr}");
+            assert!(stderr.starts_with("refused "), "{stderr}");
+            assert!(stderr.contains(why), "{stderr:?} lacks {why:?}");
+        };
+        refused("0", "--round `0` is no whole number above 0");
+        refused("-1", "--round `-1` is no whole number above 0");
+        refused("3", "run/thread-3.md, or it is empty");
+        fs::remove_file(world.path("run/list.md")).expect("list");
+        refused("2", "run/list.md, or it is empty");
+        assert_eq!(world.calls(), "");
     }
 }

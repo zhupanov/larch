@@ -136,6 +136,17 @@ impl Form {
         })
     }
 
+    /// What it takes the item as: what follows `form <letter>:` or
+    /// `form <letter> (…):`.
+    fn text(&self) -> &str {
+        let after = &self.line["form ".len() + self.letter.len()..];
+        after
+            .strip_prefix(':')
+            .or_else(|| after.split_once("):").map(|(_, text)| text))
+            .unwrap_or_default()
+            .trim()
+    }
+
     /// Whether it is `form <letter> (<who>, round <k>): <text>`, as the tally
     /// adds an amendment and the session a combination of forms.
     fn is_later(&self) -> bool {
@@ -185,6 +196,15 @@ pub struct Item {
     /// What each `prior:` line holds.
     prior: Vec<String>,
     forms: Vec<Form>,
+    /// The index of its last line that isn't ignored, which a new form follows.
+    last: usize,
+}
+
+/// A form the voters named proposed, in a line.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Amendment {
+    pub voters: Vec<&'static str>,
+    pub text: String,
 }
 
 impl Item {
@@ -195,6 +215,48 @@ impl Item {
         lines.extend(self.prior.iter().map(|prior| format!("prior: {prior}")));
         lines.extend(self.forms.iter().map(|form| form.line.clone()));
         lines
+    }
+
+    /// Its `from:` lines, as a voted list shows them.
+    pub fn from_lines(&self) -> impl Iterator<Item = String> {
+        self.from.iter().map(|from| format!("from: {from}"))
+    }
+
+    /// The line of its form `letter`.
+    #[must_use]
+    pub fn form(&self, letter: &str) -> Option<&str> {
+        self.forms
+            .iter()
+            .find(|form| form.letter == letter)
+            .map(|form| form.line.as_str())
+    }
+
+    /// The lines that add the texts of `amendments` it has no form of, each as
+    /// its next form.
+    ///
+    /// # Errors
+    /// Refuses a form after `z`.
+    fn next_forms(&self, amendments: &[Amendment], round: usize) -> Result<Vec<String>, String> {
+        let last = self.forms.iter().map(|form| form.letter.as_str()).max();
+        let mut letters = ('a'..='z')
+            .skip_while(|letter| last.is_some_and(|last| letter.to_string().as_str() <= last));
+        amendments
+            .iter()
+            .filter(|new| self.forms.iter().all(|form| form.text() != new.text))
+            .map(|new| {
+                let letter = letters.next().ok_or_else(|| {
+                    format!(
+                        "item {} has no letter left after z for a new form: {}",
+                        self.number, new.text
+                    )
+                })?;
+                let voters = new.voters.join(", ");
+                Ok(format!(
+                    "form {letter} ({voters}, round {round}): {}",
+                    new.text
+                ))
+            })
+            .collect()
     }
 
     /// The ids its `from:` lines name, each once.
@@ -268,12 +330,13 @@ impl List {
     #[must_use]
     pub fn parse(text: &str) -> Self {
         let mut list = Self::default();
-        for line in text.lines().map(str::trim_end) {
+        for (at, line) in text.lines().map(str::trim_end).enumerate() {
             if line == "##" || line.starts_with("## ") {
                 match numbered(line, "## ") {
                     Some((number, text)) => list.items.push(Item {
                         number,
                         text: text.to_owned(),
+                        last: at,
                         ..Item::default()
                     }),
                     None => list.stray.push(line.to_owned()),
@@ -283,12 +346,21 @@ impl List {
                     item.from.push(from.trim().to_owned());
                 } else if let Some(prior) = line.strip_prefix("prior:") {
                     item.prior.push(prior.trim().to_owned());
+                } else if let Some(form) = Form::parse(line) {
+                    item.forms.push(form);
                 } else {
-                    item.forms.extend(Form::parse(line));
+                    continue;
                 }
+                item.last = at;
             }
         }
         list
+    }
+
+    /// The item numbered `number`.
+    #[must_use]
+    pub fn item(&self, number: u32) -> Option<&Item> {
+        self.items.iter().find(|item| item.number == number)
     }
 
     /// Every fault, one a line. `ids` are the changes and findings there are,
@@ -334,4 +406,35 @@ impl List {
         );
         faults
     }
+}
+
+/// `text`, a `list.md`, with each item's new `amendments` of `round` added
+/// under it as its next forms. No other line changes.
+///
+/// # Errors
+/// Refuses an item that would need a form after `z`.
+pub fn amended(
+    text: &str,
+    amendments: &BTreeMap<u32, Vec<Amendment>>,
+    round: usize,
+) -> Result<String, String> {
+    let mut new: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for item in &List::parse(text).items {
+        if let Some(amendments) = amendments.get(&item.number) {
+            new.insert(item.last, item.next_forms(amendments, round)?);
+        }
+    }
+    let mut whole = String::new();
+    for (at, line) in text.split_inclusive('\n').enumerate() {
+        whole.push_str(line);
+        let end = if line.ends_with("\r\n") { "\r\n" } else { "\n" };
+        for form in new.get(&at).into_iter().flatten() {
+            if !whole.ends_with('\n') {
+                whole.push('\n');
+            }
+            whole.push_str(form);
+            whole.push_str(end);
+        }
+    }
+    Ok(whole)
 }

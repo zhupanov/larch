@@ -68,11 +68,15 @@ pub fn review_text(answer: &str, head: &str, shipped: bool) -> Result<String, St
 }
 
 /// A level-2 heading, which in an answer is always a finding's.
-fn is_heading(line: &str) -> bool {
+pub(in crate::audit_epic_run) fn is_heading(line: &str) -> bool {
     line == "##" || line.starts_with("## ")
 }
 
-fn check_head(line: &str, head: &str, shipped: bool) -> Result<(), String> {
+pub(in crate::audit_epic_run) fn check_head(
+    line: &str,
+    head: &str,
+    shipped: bool,
+) -> Result<(), String> {
     let Some(given) = line.strip_prefix("head:").map(str::trim) else {
         return Err(format!(
             "no head line: the answer's first line is `{}`",

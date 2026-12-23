@@ -1,7 +1,7 @@
 //! `larch audit-epic-run thread` over run directories made from both fake
 //! forges (#9238).
 #[cfg(test)]
-mod thread_verb_tests {
+pub mod thread_verb_tests {
     use super::super::{
         DecisionsArgs, read_decisions,
         thread::{ThreadArgs, thread},
@@ -15,7 +15,7 @@ mod thread_verb_tests {
     use std::{fs, sync::Arc};
 
     const PLACE: &str = "acme/audits";
-    const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+    pub const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     const PROPOSAL: &str = "\
 # What the runs of `acme/widgets#12` say to change in the skills
 
@@ -92,15 +92,15 @@ form a: Name it in the refusal
     /// A text of `LIST`, what stands there instead, and the faults of that.
     type Case<'a> = (&'a str, &'a str, &'a [&'a str]);
 
-    struct World {
-        reference: &'static str,
-        run: tempfile::TempDir,
+    pub struct World {
+        pub reference: &'static str,
+        pub run: tempfile::TempDir,
     }
 
     impl World {
         /// A run directory after the reviews: two proposed changes, three
         /// findings, and fable out after two failures.
-        fn new(kind: ForgeKind) -> Self {
+        pub fn new(kind: ForgeKind) -> Self {
             let reference = match kind {
                 ForgeKind::GitHub => "acme/audits#3",
                 ForgeKind::GitLab => "acme/audits&3",
@@ -187,15 +187,15 @@ form a: Name it in the refusal
             );
         }
 
-        fn write(&self, name: &str, text: &str) {
+        pub fn write(&self, name: &str, text: &str) {
             fs::write(self.run.path().join(name), text).expect(name);
         }
 
-        fn remove(&self, name: &str) {
+        pub fn remove(&self, name: &str) {
             fs::remove_file(self.run.path().join(name)).expect(name);
         }
 
-        fn list(&self, text: &str) {
+        pub fn list(&self, text: &str) {
             self.write("list.md", &text.replace("REF", self.reference));
         }
 
@@ -207,7 +207,7 @@ form a: Name it in the refusal
             fs::write(dir.join("review-1.failed"), "timed out\n".repeat(times)).expect("failed");
         }
 
-        fn text(&self, name: &str) -> Option<String> {
+        pub fn text(&self, name: &str) -> Option<String> {
             fs::read_to_string(self.run.path().join(name)).ok()
         }
 
@@ -232,7 +232,7 @@ form a: Name it in the refusal
             (verb, errors.lines().map(str::to_owned).collect())
         }
 
-        fn lines(&self, round: &str) -> Vec<String> {
+        pub fn lines(&self, round: &str) -> Vec<String> {
             let (verb, faults) = self.thread(round);
             assert!(faults.is_empty(), "{faults:?}");
             let outcome = verb.expect("thread");
@@ -263,7 +263,7 @@ form a: Name it in the refusal
             }
         }
 
-        fn names(&self) -> Vec<String> {
+        pub fn names(&self) -> Vec<String> {
             let mut names: Vec<String> = fs::read_dir(self.run.path())
                 .expect("run")
                 .map(|entry| entry.expect("entry").file_name().display().to_string())

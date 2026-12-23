@@ -61,7 +61,7 @@ pub struct Votes {
 }
 
 /// Why a voter is out: its file's only line that isn't blank is `none: <why>`.
-fn out(vote: &str) -> Option<&str> {
+pub(super) fn out(vote: &str) -> Option<&str> {
     let mut lines = vote.lines().map(str::trim).filter(|line| !line.is_empty());
     let why = lines.next()?.strip_prefix("none:")?.trim();
     lines.next().is_none().then_some(why)
@@ -83,7 +83,10 @@ fn ballot(voter: &str, vote: &str, item: u32) -> Vec<String> {
         shown.extend(
             lines
                 .take_while(|line| !line.starts_with("## "))
-                .find(|line| line.starts_with("fix:"))
+                .find(|line| {
+                    line.strip_prefix("fix:")
+                        .is_some_and(|fix| !fix.trim().is_empty())
+                })
                 .map(|fix| format!("  {fix}")),
         );
     }
