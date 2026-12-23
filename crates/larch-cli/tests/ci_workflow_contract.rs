@@ -449,7 +449,7 @@ fn failed_rust_dependency_restores_only_cost_time() {
 }
 
 /// Runs the key script of the action against a small workspace.
-fn cache_keys(event: &str, version: &str, serde: &str) -> (Vec<String>, Vec<String>) {
+fn cache_keys(event: &str, version_line: &str, serde: &str) -> (Vec<String>, Vec<String>) {
     let action = read(".github/actions/main-cache-keys/action.yaml");
     let (_, script) = action.split_once("      run: |\n").expect("key script");
     let script = script
@@ -463,6 +463,7 @@ fn cache_keys(event: &str, version: &str, serde: &str) -> (Vec<String>, Vec<Stri
         .replace("${{ inputs.", "")
         .replace(" }}", "");
     let workspace = tempfile::tempdir().expect("workspace");
+    let version = version_line.split('"').nth(1).unwrap_or_default();
     let write = |path: &str, contents: &str| {
         let path = workspace.path().join(path);
         fs::create_dir_all(path.parent().expect("parent")).expect("create directory");
@@ -471,7 +472,7 @@ fn cache_keys(event: &str, version: &str, serde: &str) -> (Vec<String>, Vec<Stri
     write(
         "Cargo.toml",
         &format!(
-            "[workspace.package]\nversion = \"{version}\"\n[workspace.dependencies]\nlarch-core = {{ version = \"={version}\" }}\n"
+            "[workspace.package]\n{version_line}\n[workspace.dependencies]\nlarch-core = {{ version = \"={version}\" }}\n"
         ),
     );
     write(
@@ -481,7 +482,6 @@ fn cache_keys(event: &str, version: &str, serde: &str) -> (Vec<String>, Vec<Stri
         ),
     );
     write("rust-toolchain.toml", "channel\n");
-    write(".cargo/config.toml", "[alias]\n");
     write("crates/larch-core/Cargo.toml", "version.workspace = true\n");
     let output = workspace.path().join("output");
     let mut command = std::process::Command::new("bash");
@@ -531,10 +531,14 @@ fn cache_keys(event: &str, version: &str, serde: &str) -> (Vec<String>, Vec<Stri
 
 #[test]
 fn dependency_cache_keys_ignore_releases_and_fall_back_only_for_pull_requests() {
-    let (keys, fallbacks) = cache_keys("pull_request", "59.0.0", "1.0.229");
-    let (released, _) = cache_keys("pull_request", "59.1.0", "1.0.229");
-    let (updated, _) = cache_keys("pull_request", "59.0.0", "1.0.230");
+    let (keys, fallbacks) = cache_keys("pull_request", "version = \"59.0.0\"", "1.0.229");
+    let (released, _) = cache_keys("pull_request", "version = \"59.1.0\"", "1.0.229");
+    let (updated, _) = cache_keys("pull_request", "version = \"59.0.0\"", "1.0.230");
     assert_eq!(keys, released);
+    // Valid manifests that the script cannot normalize still produce keys.
+    let (commented, _) = cache_keys("pull_request", "version = \"59.0.0\" # release", "1.0.229");
+    let (spaced, _) = cache_keys("pull_request", "version  =  \"59.0.0\"", "1.0.229");
+    assert!(!commented.contains(&keys[0]) && !spaced.contains(&keys[0]));
     for ((key, fallback), updated) in keys.iter().zip(&fallbacks).zip(&updated) {
         assert_ne!(key, updated);
         assert!(!fallback.is_empty());
@@ -542,7 +546,7 @@ fn dependency_cache_keys_ignore_releases_and_fall_back_only_for_pull_requests() 
         assert!(updated.starts_with(fallback.as_str()));
     }
     for event in ["push", "merge_group", "workflow_dispatch"] {
-        let (exact, fallbacks) = cache_keys(event, "59.0.0", "1.0.229");
+        let (exact, fallbacks) = cache_keys(event, "version = \"59.0.0\"", "1.0.229");
         assert_eq!(exact, keys);
         assert!(fallbacks.iter().all(String::is_empty));
     }

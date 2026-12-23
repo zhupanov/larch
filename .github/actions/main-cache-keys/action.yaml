@@ -143,15 +143,19 @@ runs:
           *) printf 'invalid coverage profile cache identity\n' >&2; exit 1 ;;
         esac
         # A release changes only the workspace version, which no cached
-        # dependency uses. Leave it out so that a release publishes no new cache.
-        workspace_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+        # dependency uses. Leave it out so that a release publishes no new
+        # cache. If it cannot be read, hash the files as they are: this action
+        # also serves jobs that need no Rust cache, and it must not fail them.
+        workspace_version="$(sed -n 's/^version = "\([^"]*\)".*$/\1/p' Cargo.toml)"
         case "$workspace_version" in
-          ''|*[!0-9A-Za-z.+-]*) printf 'invalid workspace version: %s\n' "$workspace_version" >&2; exit 1 ;;
+          ''|*[!0-9A-Za-z.+-]*) normalize='' ;;
+          *) normalize="s/${workspace_version//./\\.}/workspace/g" ;;
         esac
         dependency_digest="$(
           {
-            sed "s/${workspace_version//./\\.}/workspace/g" Cargo.toml Cargo.lock
-            cat rust-toolchain.toml .cargo/config.toml crates/*/Cargo.toml
+            sed -e "$normalize" Cargo.toml Cargo.lock
+            cat rust-toolchain.toml crates/*/Cargo.toml
+            if [ -f .cargo/config.toml ]; then cat .cargo/config.toml; fi
           } | shasum -a 256
         )"
         dependency_digest="${dependency_digest%% *}"
