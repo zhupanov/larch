@@ -13,7 +13,14 @@ pub const SKILL_PATHS: [&str; 4] = [
 /// Whether the file at `path` is one of the skill's.
 #[must_use]
 pub fn is_skill_path(path: &str) -> bool {
-    SKILL_PATHS.iter().any(|own| {
+    is_under(&SKILL_PATHS, path)
+}
+
+/// Whether the file at `path` is one of `paths`, each in [`SKILL_PATHS`]'
+/// form.
+#[must_use]
+pub fn is_under(paths: &[&str], path: &str) -> bool {
+    paths.iter().any(|own| {
         path.strip_prefix(own).is_some_and(|rest| {
             own.ends_with('/') || rest.is_empty() || rest == ".rs" || rest.starts_with('/')
         })

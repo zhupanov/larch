@@ -316,6 +316,13 @@ fn known_ids(dir: &Path) -> Result<BTreeSet<String>, String> {
         .filter_map(|line| line.split('\t').next())
         .map(str::to_owned)
         .collect();
+    known.extend(round_ids(dir));
+    Ok(known)
+}
+
+/// The id of every round file `rounds` copied into the run directory `dir`.
+pub fn round_ids(dir: &Path) -> BTreeSet<String> {
+    let mut known = BTreeSet::new();
     if let Ok(steps) = fs::read_dir(dir.join("rounds")) {
         for step in steps.filter_map(Result::ok) {
             let step_name = step.file_name().to_string_lossy().into_owned();
@@ -324,7 +331,7 @@ fn known_ids(dir: &Path) -> Result<BTreeSet<String>, String> {
             }
         }
     }
-    Ok(known)
+    known
 }
 
 pub fn check(args: &CheckArgs) -> Verb {

@@ -12,7 +12,7 @@ use std::{
 };
 
 /// `figures.tsv`'s header.
-const CELLS_HEADER: &str = "table\trow\tcolumn\tvalue\tsessions\tevidence\n";
+pub const CELLS_HEADER: &str = "table\trow\tcolumn\tvalue\tsessions\tevidence\n";
 /// The row of a figure that a sentence gives.
 const SUMMARY: &str = "summary";
 
