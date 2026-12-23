@@ -1070,6 +1070,13 @@ ownership or config changes cannot reuse an earlier trusted handle. The
 location method returns the immutable repository identity captured by the
 trusted constructor.
 
+The ordinary constructors read the caller's `GIT_WORK_TREE`, `GIT_INDEX_FILE`
+and other `GIT_*` variables, as a git hook needs. The
+`open_ignoring_environment` and `discover_ignoring_environment` constructors
+ignore them, for a caller that names the repository itself. The
+`/audit-epic-run` panel snapshot uses these, so its record describes the
+repository it was given.
+
 `larch gh remote-repo` and `larch gh resolve-repo` parse remote names and URLs
 through this typed gix port and optional `GitHubService` metadata. Malformed or
 hostile remote strings never become subprocess argv. They fail closed with the
