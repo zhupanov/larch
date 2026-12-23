@@ -1,6 +1,6 @@
 # `/audit-epic-run`
 
-`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the run directory every command works in, and seven commands: `start`, `read` and `rounds`, which read the epic's records, `figures`, `check`, `decisions`, and `thread`. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
+`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the run directory every command works in, and nine commands: `start`, `read` and `rounds`, which read the epic's records, `figures`, `check`, `decisions`, `panel`, which calls the reviewers, `thread`, and `file`, the only one that writes to a forge. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
 
 The deterministic half is `larch audit-epic-run`, called through `scripts/larch.sh`. The skill is [`skills/audit-epic-run/SKILL.md`](../skills/audit-epic-run/SKILL.md).
 
@@ -1076,6 +1076,63 @@ GitLab keeps only the last editor of a comment, so an edited GitLab comment neve
 
 It says `None.` when nothing counts. `## Not counted` is there only when a section didn't count: the operator should be asked for that decision again. A `changes:` line adds `(changed by <audit id>, item <m>)` to the item it names, or, when no counted item has that id and number, `(names no counted decision)` to itself.
 
+## `panel`
+
+```text
+larch audit-epic-run panel --run <dir> --reviewer <codex|cursor|opus|fable> --role review --round 1
+```
+
+`panel` makes one reviewer's call. Four models, Codex, Cursor, Claude Opus and Claude Fable, each review `/implement-epic` and `/audit-epic-run` for bugs, quality and cost, beside the audit's proposal, figures and earlier decisions. The figures show what the runs cost and how their quality held; the reviews look for what no run has hit yet. A review's round is always 1. All four calls may run at once.
+
+The command makes no forge call, and tells the reviewers to make none, so it is the same on GitHub and GitLab. It prints one of these lines last:
+
+| Line | Exit | Meaning |
+|---|---|---|
+| `wrote <file>` | 0 | the review, `<run>/review-<reviewer>.md` |
+| `kept <file>` | 0 | the review was there already, and no CLI was called: the first answer wins |
+| `failed <why>` | 2 | the call failed, and `<why>` is a new line of `<run>/panel/<reviewer>/review-1.failed` |
+
+`unrecorded <why>` before it says that the call's usage could not be kept. The review stands.
+
+A refusal prints `refused <why>` on stderr and exits 1. These come before any CLI is called: a reviewer, role or round that is none of the above; a run directory with no `run.tsv`; a `proposal.md` or `decisions.md` that is missing or empty; a broken pins table, or one with no row for the reviewer; an effort given for Cursor, whose models take none; a malformed time limit; and a `<run>/panel` or `<run>/panel/<reviewer>` that is a symlink, which could lead a write or a removal out of the run directory.
+
+### The reviewers
+
+The models and efforts are the `review` rows of `/implement-epic`'s [pins](implement-epic.md#reviewers), `skills/implement-epic/reviewers.tsv` or the file `LARCH_IMPLEMENT_EPIC_REVIEWERS` names, so the audit reviews with the models a step's review uses. The calls go through `/implement-epic`'s [reviewer transport](implement-epic.md#reviewer-calls-staging-a-step), which gives each CLI read-only tools.
+
+Before a reviewer's first call, `/implement-epic`'s probe checks that its CLI is installed and logged in and lists the review's pinned model. One that is down is not called: the line is `failed unavailable <why>`.
+
+A reviewer keeps one session for the whole audit, in `<run>/panel/session-<reviewer>`, so that a retry doesn't read both skills again. The session is kept as soon as the CLI answers, before the answer is checked. When the CLI says the session is gone, the file is removed and the next call starts a new one.
+
+What the CLI printed, and `usage.tsv` with a row for each call's tokens, times, outcome and billing mode, are in `<run>/panel/<reviewer>/`. The next call first moves what the last one printed to `attempt-<n>/` there, so every attempt can be read. The audit runs outside `/implement-epic`, so its spend is in no epic's costs comment.
+
+### The snapshot
+
+All four review one snapshot of larch's source: the commit the installed release was cut from. The audit's first call takes it and records it in `<run>/panel/snapshot`; every other call waits for that record and reads it.
+
+```text
+snapshot commit <sha> <checkout|upstream>[ dirty]
+snapshot shipped <version> <why>
+```
+
+- `checkout`: the commit came from a larch checkout, the one the audit runs in or the installed plugin itself. When the installed plugin is a development checkout, the commit is its `HEAD`. Uncommitted edits are never reviewed, and `dirty` says there were some. An installed development checkout is known by its commit, and when that can't be read or cloned the call is refused with the reason: its files are never read as `shipped`.
+- `upstream`: the commit was fetched by its full id from the repository `LARCH_AUDIT_EPIC_RUN_UPSTREAM` names.
+- `shipped`: no commit was to be had, for the reason given. The reviewers read a copy of the installed plugin's `skills/` and `docs/` instead. Each review then has the line `read: the shipped skill text; the Rust was not read` after its first.
+
+Each reviewer has a clone of its own at `<run>/panel/<reviewer>/clone`, and every call checks that it is still at the snapshot. The snapshot is what is reviewed, not what the audited sessions ran: [*Skill since*](#skill-since) reports those.
+
+What a call reads is staged in the clone's `.git/scratch/review-1/`, inside the CLI's workspace and outside the work tree: `brief.md` ([`skills/audit-epic-run/references/review.md`](../skills/audit-epic-run/references/review.md)), `head`, `proposal.md`, `decisions.md`, and `figures.md` when the run has one. `head` is the commit, or `shipped:<version>:<sha256 of the tree>`.
+
+### The answer
+
+The brief gives the form: a block between two marker lines, with the staged head first, findings numbered 1, 2 and so on, each of one kind (`bug`, `quality` or `cost`), and the line `findings: <n>` last. With no finding it has the line `result: none`. The last such block counts. The review file holds the head line with the head whole, the `read:` line in the shipped case, and the findings.
+
+An answer that breaks the form is `failed malformed answer: <each fault>`.
+
+### Retry
+
+Each invocation is one attempt, and the command never retries by itself. A failed call is run once more. A reviewer whose `review-1.failed` has two lines is out of the review. One review is enough to go on; with none, the audit stops and reports each reviewer's reasons.
+
 ## The list
 
 `list.md` in the run directory is what the vote decides on. The session writes it: it merges the proposal's changes and the reviews' findings, as a step's owner merges a step's findings, and removes duplicates.
@@ -1162,9 +1219,85 @@ items 0
 done included 0 discarded 0 undecided 0
 ```
 
+## `file`
+
+```text
+larch audit-epic-run file --run <dir> --proposal <dir>/proposal.md --dispositions <dir>/dispositions.tsv
+```
+
+`file` files the proposal, the voted list, and the operator's decisions, then links them from the audited epic. The skill runs it only after the person said to file, never on a dry run and never with no person to ask. On success it exits 0 and prints two lines, the same ones when it runs again. A tab separates the columns, shown here as spaces:
+
+```text
+filed    acme/tools#40    https://github.com/acme/tools/issues/40
+linked    acme/widgets#12    https://github.com/acme/widgets/issues/12#issuecomment-1
+```
+
+`commented` replaces `filed` when the item was already open, with the comment's URL.
+
+### Where and what it files
+
+The destination is the one in `run.tsv`. `file` never reads `[larch-epics]`, so it files where `decisions` read. There is no fallback: with no destination it is refused, naming the key to set.
+
+The item is an issue of the repository on GitHub, or an epic of the group on GitLab. Its title has no date, so a second audit of the epic finds the first one's item while it is open:
+
+```text
+/audit-epic-run: <epic>: what its runs say to change in the skills
+```
+
+When open items at the destination have exactly that title, the body goes on the one with the lowest number, as a comment. Otherwise a new item is made. To find them, `file` lists every item of the destination, 100 at a time, so it takes longer in a large repository.
+
+The body is the proposal, `voted.md`, and [the decisions section](#the-decisions-section), dated the UTC day of the filing. With nothing voted there is no section. Secrets and local paths are redacted. On GitLab, a line that starts with `/` gets a backslash before it, which Markdown doesn't show, since GitLab would run it as a quick action.
+
+The link is a comment on the audited epic, `/audit-epic-run filed what this epic's runs say to change in the skills: <ref> <url>`. It is never a child, because `/implement-epic` reads a child issue with no step as a plan fault.
+
+### The dispositions file
+
+The session writes `dispositions.tsv` from the person's answer, one row for each item of `voted.md`, in any of its sections. A tab separates its columns, shown here as spaces:
+
+```text
+item    disposition    to    changes    words
+2    not taken    -    -    too dear for what it saves\nkeep the panel as it is
+3    changed    cap the review at two rounds    -    two is enough here
+4    taken    -    20261201T101500Z-4c2e 3    this time it is worth it
+```
+
+| Column | Value |
+|---|---|
+| `item` | the voted list's number |
+| `disposition` | `taken`, `not taken`, or `changed` |
+| `to` | the item as the operator changed it, for `changed` alone; else `-` |
+| `changes` | `<earlier audit id> <item number>` when this changes an earlier audit's decision; else `-` |
+| `words` | the person's own words, their leading spaces kept, a line break as `\n`, a tab as `\t`, a backslash as `\\`; `-` when they gave none |
+
+A missing item, two rows for one, an unknown item or disposition, a missing or misplaced `to`, a malformed `changes`, and empty words are faults. All of them are named in the refusal. With no item in `voted.md`, the file is the header alone.
+
+### Refusals
+
+A refusal prints `refused <why>` on stderr, exits 1, and sends nothing. Besides the faults above, `file` refuses:
+
+- a run directory with no `run.tsv`, or with no epic in it;
+- a dry run, whoever calls it;
+- a missing or empty proposal, and a missing `voted.md`;
+- a proposal or a `voted.md` that holds a decisions mark, or leaves a code fence open, because a later audit could not read the decisions back;
+- a body over the forge's limit, 65,536 characters on GitHub and 1,048,576 bytes on GitLab. It is not split: shorten the proposal;
+- an account without [write access](#which-sections-count) at the destination, because no later audit would count its decisions. It is checked on every call that may still write, a retry of the link alone included;
+- an intent in `<dir>/filing/` that isn't this run's: another write, title or marker, an item target other than the destination, a comment target outside it, or a link target other than the audited epic;
+- a call while another `file` works in the same run directory. The lock is the system's, on the directory itself, so it ends with its process.
+
+### A lost reply
+
+There are at most two writes, in order: `item` or `comment`, then `link`. Each posts a hidden first line, `<!-- larch:audit-epic-run-filing <audit id> <item|comment|link> -->`. Before a write is sent, `<dir>/filing/<write>.intent` records its name, target, title, and marker. After the forge confirms it, `<dir>/filing/<write>.done` records the reference and the URL.
+
+A write that fails, or whose reply is lost, prints `failed <write> <why>` on stdout and exits 1. Run the same command again:
+
+- a write with `.done` is not sent again;
+- a write with only an intent looks for its marker first: among the destination's items of that title, open or closed, for `item`, and in the target's comments for the others. It is sent only when the marker isn't there.
+
+The choice between an item and a comment is the intent's, so a rerun never comments on the item it made.
+
 ## Settings
 
-`read` also takes `/implement-epic`'s `LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT`, for a [drain](#the-drivers-transcripts) nothing recorded.
+`read` also takes `/implement-epic`'s `LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT`, for a [drain](#the-drivers-transcripts) nothing recorded. `panel` also takes its `LARCH_IMPLEMENT_EPIC_REVIEWERS`, `LARCH_IMPLEMENT_EPIC_PROBE_SECONDS` and `LARCH_IMPLEMENT_EPIC_GRACE_SECONDS`.
 
 A setting is an environment variable named `LARCH_AUDIT_EPIC_RUN_<NAME>`. Unset or blank keeps the default. A malformed value is refused with the variable's name.
 
@@ -1172,4 +1305,5 @@ A setting is an environment variable named `LARCH_AUDIT_EPIC_RUN_<NAME>`. Unset 
 |---|---|---|
 | `LARCH_AUDIT_EPIC_RUN_DECISION_PAGES` | 4 | how many pages of 50 audit items `decisions` reads at most; a whole number above 0 |
 | `LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES` | 20 | how many pages of 100 commits `read` reads at most for one GitHub repository's first-parent walk, upstream's included; a whole number above 0 |
-| `LARCH_AUDIT_EPIC_RUN_UPSTREAM` | `zhupanov/larch` | the GitHub repository, `owner/repo`, whose history `read` sets the sessions beside |
+| `LARCH_AUDIT_EPIC_RUN_UPSTREAM` | `zhupanov/larch` | the GitHub repository, `owner/repo`, whose history `read` sets the sessions beside, and which `panel` fetches the [snapshot](#the-snapshot) from |
+| `LARCH_AUDIT_EPIC_RUN_REVIEW_SECONDS` | 3600 | how long one reviewer's call may take, in seconds; a number above 0. It is four times a step's, because a review reads two skills whole and one that times out keeps no session |

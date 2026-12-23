@@ -9,6 +9,8 @@
 //!
 //! * [`decisions`]: what the operator decided on earlier audits.
 //! * [`figures`]: the numbers an audit's proposal may quote, from those tables.
+//! * [`filing`]: what an audit files, and how a rerun finds a lost write.
+//! * [`panel`]: the reviewers' snapshot, stage and answers.
 //! * [`proposal`]: the check of a proposal against those numbers.
 //! * [`read`]: the tables `read` makes of the epic's records.
 //! * [`settings`]: the `LARCH_AUDIT_EPIC_RUN_<NAME>` environment variables.
@@ -16,6 +18,8 @@
 
 pub mod decisions;
 pub mod figures;
+pub mod filing;
+pub mod panel;
 pub mod proposal;
 pub mod read;
 pub mod settings;
@@ -243,12 +247,7 @@ impl RunFacts {
     /// # Errors
     /// Names the first key that is missing or holds no value `start` writes.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let value = |key: &str| {
-            text.lines()
-                .filter_map(|line| line.split_once('\t'))
-                .find_map(|(name, value)| (name == key).then(|| value.to_owned()))
-                .ok_or_else(|| format!("has no {key}"))
-        };
+        let value = |key: &str| value_of(text, key);
         let malformed = |key: &str| format!("has a malformed {key}");
         let flag = |key: &str, yes: &str, no: &str| match value(key)? {
             text if text == yes => Ok(true),
@@ -296,6 +295,14 @@ impl RunFacts {
             },
         })
     }
+}
+
+/// The value of `key` in a file of a key, a tab and a value a line.
+fn value_of(text: &str, key: &str) -> Result<String, String> {
+    text.lines()
+        .filter_map(|line| line.split_once('\t'))
+        .find_map(|(name, value)| (name == key).then(|| value.to_owned()))
+        .ok_or_else(|| format!("has no {key}"))
 }
 
 /// Read the facts of the run directory a later verb was given.

@@ -656,12 +656,30 @@ clean_install_test = "clean-install-audit-epic-run-decisions"
 
 [[commands]]
 domain = "audit-epic-run"
+verb = "file"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9213
+migration_issue = 9240
+clean_install_test = "clean-install-audit-epic-run-file"
+
+[[commands]]
+domain = "audit-epic-run"
 verb = "figures"
 machine_stdout = true
 owner = "rust"
 planning_issue = 9213
 migration_issue = 9221
 clean_install_test = "clean-install-audit-epic-run-figures"
+
+[[commands]]
+domain = "audit-epic-run"
+verb = "panel"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9213
+migration_issue = 9237
+clean_install_test = "clean-install-audit-epic-run-panel"
 
 [[commands]]
 domain = "audit-epic-run"
@@ -4305,7 +4323,7 @@ clean_install_test = "clean-install-release-asset-candidate"
 
 [[commands]]
 domain = "release"
-verb = "asset-run"
+verb = "build-assets"
 machine_stdout = false
 owner = "rust"
 planning_issue = 7674
@@ -6991,7 +7009,7 @@ rust = ["issue migration-audit", "tracking-issue upsert-summary"]
 [[callers]]
 path = ".github/workflows/rust-release-assets.yaml"
 kind = "ci"
-rust = ["release asset-candidate", "release collect-assets", "release package-asset", "release validate-assets"]
+rust = ["release asset-candidate", "release collect-assets", "release validate-assets"]
 
 [[callers]]
 path = ".pre-commit-config.yaml"

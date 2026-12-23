@@ -23,7 +23,7 @@ pub const PART_NAMES: [&str; 2] = ["state", "plan"];
 const PLACEHOLDER_ID: &str = "99999999999999999999";
 
 /// The sentence after a part comment's first line.
-pub const PART_SENTENCE: &str = "/implement-epic keeps part of this epic's state here, to keep the description under the forge's limit, and the epic lists this comment, so keep it.";
+pub const PART_SENTENCE: &str = "Here /implement-epic keeps part of this epic's state, to keep the description under the forge's limit, and the epic lists this comment, so keep it.";
 
 const LIST_PREFIX: &str = "- part ";
 const FINISHED_PREFIX: &str = "Finished steps: ";

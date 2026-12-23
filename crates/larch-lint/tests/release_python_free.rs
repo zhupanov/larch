@@ -18,7 +18,7 @@ const COMMANDS: [(&str, &str, u64, Option<&str>); 20] = [
         7747,
         Some("clean-install-release-asset-candidate"),
     ),
-    ("release", "asset-run", 7751, None),
+    ("release", "build-assets", 7751, None),
     (
         "release",
         "classify-bump",

@@ -1426,11 +1426,7 @@ fn source_env_export(root: &TemporaryRoot, path: &Path, key: &str) -> String {
 }
 
 fn read_larch_version() -> String {
-    let source_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .map(Path::to_path_buf);
-    for root in plugin_root().into_iter().chain(source_root) {
+    if let Some(root) = plugin_root() {
         for path in [
             root.join("VERSION"),
             root.join("package.json"),
@@ -1452,7 +1448,7 @@ fn read_larch_version() -> String {
             }
         }
     }
-    "unknown".to_owned()
+    env!("CARGO_PKG_VERSION").to_owned()
 }
 
 fn json_version(text: &str) -> String {

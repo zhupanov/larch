@@ -66,7 +66,7 @@ pub(super) fn alive(pid: u32) -> bool {
 /// Make `path` hold `line`, whole: the line is written beside it first, then
 /// hard-linked into place, so the file is never seen half-written. Returns
 /// the link's result; an error writing the line beside it fails.
-pub(super) fn link_whole(path: &Path, line: &str) -> Result<std::io::Result<()>, String> {
+pub fn link_whole(path: &Path, line: &str) -> Result<std::io::Result<()>, String> {
     let temporary = path.with_extension(format!(
         "new-{}-{}",
         std::process::id(),

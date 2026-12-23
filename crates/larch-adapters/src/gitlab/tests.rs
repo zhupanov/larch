@@ -3023,6 +3023,36 @@ mod gitlab_tests {
     const EPIC_TYPE: &str = r#"{"id":"gid://gitlab/WorkItems::Type/8","name":"Epic"}"#;
 
     #[test]
+    fn an_audit_item_is_an_epic_of_the_group_with_its_page() {
+        use larch_core::implement_epic::forge::RunForge as _;
+        let created = format!(
+            r#"{{"data":{{"workItemCreate":{{"workItem":{},"errors":[]}}}}}}"#,
+            epic_node(5, "Epic")
+        );
+        let harness = Harness::new(
+            vec![
+                Exchange::new("POST", GQL, 200, &types_page(None, EPIC_TYPE)),
+                Exchange::new("POST", GQL, 200, &created),
+            ],
+            &["glpat-one"],
+        );
+        let forge = GitLabRunForge::new(
+            &harness.client,
+            larch_core::gitlab::GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let (reference, url) = harness
+            .run(forge.create_audit_item("group/sub", "Ship it", "Plan"))
+            .expect("filed");
+        assert_eq!(reference, "group/sub&5");
+        assert!(url.ends_with("/groups/group/sub/-/epics/5"), "{url}");
+        let sent: Value = serde_json::from_str(&harness.finish()[1].body).expect("graphql body");
+        let input = &sent["variables"]["input"];
+        assert_eq!(input["namespacePath"], json!("group/sub"));
+        assert_eq!(input["descriptionWidget"]["description"], json!("Plan"));
+    }
+
+    #[test]
     // One scripted conversation keeps the request order readable end to end.
     #[allow(clippy::too_many_lines)]
     fn epic_creation_capabilities_and_project_groups_follow_the_documented_shapes() {

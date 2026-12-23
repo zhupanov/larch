@@ -1361,6 +1361,14 @@ pub trait RunForge: Send + Sync {
         after: Option<&'a str>,
         rows: usize,
     ) -> RunFuture<'a, AuditPage>;
+    /// File a new item at a filing destination: an issue of the repository on
+    /// GitHub, an epic of the group on GitLab. Its reference and its URL.
+    fn create_audit_item<'a>(
+        &'a self,
+        destination: &'a str,
+        title: &'a str,
+        body: &'a str,
+    ) -> RunFuture<'a, (String, String)>;
     /// The author of one comment of `item`, and every account that edited it.
     /// GitLab keeps only a note's last editor, so an edited note is an error,
     /// as is an account the forge does not name.
@@ -1647,6 +1655,10 @@ macro_rules! impl_run_forge {
 
             fn list_audit_items<'a>(&'a self, destination: &'a str, title_prefix: &'a str, after: Option<&'a str>, rows: usize) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::AuditPage> {
                 Box::pin(self.list_audit_items(destination, title_prefix, after, rows))
+            }
+
+            fn create_audit_item<'a>(&'a self, destination: &'a str, title: &'a str, body: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, (String, String)> {
+                Box::pin(self.create_audit_item(destination, title, body))
             }
 
             fn comment_writers<'a>(&'a self, item: &'a str, comment: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ($crate::implement_epic::forge::Account, Vec<$crate::implement_epic::forge::Account>)> {

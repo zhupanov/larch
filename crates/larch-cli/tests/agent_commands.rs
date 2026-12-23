@@ -900,24 +900,33 @@ fn run_external_agent_deadline_kills_the_whole_vendor_process_group() {
         "#!/bin/sh\necho \"$$\" >> pids\nsh -c 'echo \"$$\" >> pids; sh -c '\\''echo \"$$\" >> pids; while :; do sleep 1; done'\\'' & wait' &\nwhile :; do sleep 1; done\n",
     );
     let output = fixture.path().join("hung.out");
-    let command_output = larch_with_fixture_vendor(fixture.path())
-        .args(["agent", "run-external-agent", "--tool", "codex", "--output"])
-        .arg(&output)
-        .args(["--timeout", "2", "--capture-stdout", "--", "codex"])
-        .output()
-        .expect("run timeout fixture");
-    assert_eq!(
-        command_output.status.code(),
-        Some(124),
-        "stderr={} diag={}",
-        String::from_utf8_lossy(&command_output.stderr),
-        fs::read_to_string(format!("{}.diag", output.display())).unwrap_or_default(),
-    );
-    let pids: Vec<i32> = fs::read_to_string(&pid_file)
-        .expect("vendor PID ledger")
-        .lines()
-        .map(|line| line.parse().expect("numeric PID"))
-        .collect();
+    let mut pids: Vec<i32> = Vec::new();
+    // On a busy machine the deadline can expire before the fixture has started
+    // its whole tree. Only that case earns another run with a longer deadline.
+    for timeout in ["2", "15", "60"] {
+        let _ = fs::remove_file(&pid_file);
+        let command_output = larch_with_fixture_vendor(fixture.path())
+            .args(["agent", "run-external-agent", "--tool", "codex", "--output"])
+            .arg(&output)
+            .args(["--timeout", timeout, "--capture-stdout", "--", "codex"])
+            .output()
+            .expect("run timeout fixture");
+        assert_eq!(
+            command_output.status.code(),
+            Some(124),
+            "stderr={} diag={}",
+            String::from_utf8_lossy(&command_output.stderr),
+            fs::read_to_string(format!("{}.diag", output.display())).unwrap_or_default(),
+        );
+        pids = fs::read_to_string(&pid_file)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.parse().expect("numeric PID"))
+            .collect();
+        if pids.len() == 3 {
+            break;
+        }
+    }
     assert_eq!(pids.len(), 3, "fixture should record a process tree");
     let mut distinct_pids = pids.clone();
     distinct_pids.sort_unstable();

@@ -1,7 +1,10 @@
 //! Narrow GitHub service port and shared hostile-transport policy.
 
 use crate::{ProcessCancellation, RetryClass, SafeText, StopReason};
-use std::{error::Error, fmt, future::Future, pin::Pin, sync::LazyLock, time::Duration};
+use std::{
+    collections::BTreeMap, error::Error, fmt, future::Future, pin::Pin, sync::LazyLock,
+    time::Duration,
+};
 
 use regex::Regex;
 
@@ -727,6 +730,8 @@ pub struct WorkflowDispatchRequest {
     pub repository: GitHubRepositoryRef,
     pub workflow: String,
     pub git_reference: String,
+    /// Declared `workflow_dispatch` inputs, by name.
+    pub inputs: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
