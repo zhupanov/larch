@@ -574,7 +574,7 @@ missing executable there (#9097).
 
 Bootstrap cleanup removes only its current staging directory and lock under
 `${CLAUDE_PLUGIN_DATA}`, or its current same-filesystem binary stage. The
-dev-only `/release` flow builds the released working-tree binary and routes it
+dev-only `/release` flow builds its driver from the release's source and routes it
 through `scripts/larch.sh` with the validated `LARCH_BINARY` override. Its
 internal `--plugin-root` argument keeps upgrade state bound to the separately
 validated installed cache root. The `release-python-free` rule pins the final
@@ -1093,12 +1093,45 @@ not enable merge commits or immutable releases, and it never writes repository
 settings, rulesets, or bypass configuration. A disabled or unreadable required
 setting fails closed with a fixed, secret-free diagnostic.
 
-The dev-only release skill builds the current checkout before its first
-Rust-backed release command and rebuilds immediately after the candidate
-version write. Every working-tree release command still enters through
-`scripts/larch.sh` with the checkout root and release binary supplied
-explicitly. This prevents an installed or same-version stale binary from
-owning either side of the candidate-version boundary.
+The dev-only release skill runs every release command with a driver built from
+the checkout, never with an installed or stale binary. From the candidate cut
+on, that driver must come from the source of the release. The skill keeps this
+guarantee without a build after the version write:
+
+- It builds the current checkout before its first Rust-backed command. That
+  driver only prepares the release, because local `main` may lag it.
+- Before the cut, one fence requires a source commit that is on `origin/main`
+  and checks it out. It then requires a checkout without uncommitted or
+  untracked files, without ignored files in `crates/`, and without files that
+  the index hides from `git status`. Only then does it run the same locked Cargo
+  build, `make release-driver`. The source is the pinned `RELEASE_SHA`.
+- That target deletes the driver first and names the target directory. A driver
+  exists afterwards only if this build succeeded there.
+- Cargo compiles again when a source file changed, and
+  `crates/larch-lint/build.rs` covers a rule file that was added. Otherwise it
+  only puts the matching executable back.
+- The candidate version is written only in the release branch's own worktree.
+  The checkout keeps its commit and the driver, so the two always agree.
+- Every resumed step runs the fence again. The run that creates the candidate
+  records the pin in the user's cache. That record is used only while the
+  candidate's local branch exists. Without a usable record, the source of a
+  merged release is the PR's merge commit, under the same `origin/main` check.
+  If the driver itself is broken, the source is a `main` commit with the merged
+  fix.
+
+The first candidate commit differs from `RELEASE_SHA` only in version strings.
+An updated branch, or a PR that merges after the pin, can add changes that are
+in the release but not in the driver.
+
+Every such command still enters through `scripts/larch.sh` with the checkout
+root and driver supplied explicitly. The bootstrap refuses a driver whose
+version is not the checkout's. A version alone cannot expose a stale driver, so
+the guarantee rests on the fence. The driver is never shipped, so its build does
+not optimize larch's own crates. It keeps the release profile, because `dev`
+enables debug-only test hooks. `release build-assets` compiles the shipped binary
+separately, fully optimized. One command may
+use the installed plugin: recording a failed run in the run log when no driver
+can be built.
 
 Issue-dependency list, add, and remove use the shared live-mutation gate:
 operator mode, or a regular non-symlink session file directly under a canonical
