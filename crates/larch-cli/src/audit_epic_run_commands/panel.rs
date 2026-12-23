@@ -58,6 +58,15 @@ const FAILED_EXIT: u8 = 2;
 /// One row a call that ran a CLI, in the reviewer's directory.
 const USAGE_FILE: &str = "usage.tsv";
 const USAGE_HEADER: &str = "role\tround\tmodel\tinput\tcache_read\tcache_write\tcache_write_1h\toutput\treasoning\tseconds\tstart\tend\toutcome\tbilling";
+/// What the transport writes in the reviewer's directory at every call.
+const TRANSPORT_FILES: [&str; 6] = [
+    "create-chat.stdout",
+    "create-chat.stderr",
+    "call.stdout",
+    "call.stderr",
+    "last-message.txt",
+    "answer.md",
+];
 /// The running totals a Codex thread reported, a resumed call's baseline.
 const TOTALS_FILE: &str = "codex-totals.tsv";
 
@@ -73,7 +82,8 @@ pub struct PanelArgs {
     #[arg(long)]
     pub role: Option<String>,
     /// The round: 1 for a review.
-    #[arg(long)]
+    // A negative round is refused by the check, as every wrong one is.
+    #[arg(long, allow_negative_numbers = true)]
     pub round: Option<String>,
 }
 
@@ -175,6 +185,33 @@ impl Request {
         self.run.join(PANEL_DIR).join(self.cli.as_str())
     }
 
+    /// Make the reviewer's directory. The panel's and it must be directories
+    /// of the run's own: a symlink could lead every write and removal out of
+    /// the run directory.
+    ///
+    /// # Errors
+    /// Refuses either one that is no directory, or can't be made.
+    fn make_dir(&self) -> Result<PathBuf, String> {
+        let dir = self.dir();
+        for path in [&self.run.join(PANEL_DIR), &dir] {
+            let named = |error: io::Error| format!("{}: {error}", path.display());
+            match fs::create_dir(path) {
+                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                    return Err(named(error));
+                }
+                _ => {}
+            }
+            let kind = fs::symlink_metadata(path).map_err(named)?;
+            if kind.is_symlink() {
+                return Err(format!("{} is a symlink", path.display()));
+            }
+            if !kind.is_dir() {
+                return Err(format!("{} is no directory", path.display()));
+            }
+        }
+        Ok(dir)
+    }
+
     fn output(&self) -> PathBuf {
         self.run.join(format!("review-{}.md", self.cli.as_str()))
     }
@@ -220,8 +257,7 @@ pub fn panel(args: &PanelArgs) -> Verb {
         Ok(_) => return Err(format!("{} is no regular file", output.display())),
         Err(_) => {}
     }
-    let dir = request.dir();
-    fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let dir = request.make_dir()?;
     if request.session.is_none()
         && let Some(why) = unavailable(&request)?
     {
@@ -235,9 +271,12 @@ pub fn panel(args: &PanelArgs) -> Verb {
 }
 
 /// Why the reviewer can't be called, by `/implement-epic`'s probe of its CLI
-/// alone; `None` when it can.
+/// and this call's pin alone; `None` when it can.
 fn unavailable(request: &Request) -> Result<Option<String>, String> {
-    let probes = probe(&request.pins.only(request.cli), &request.probe_limits)?;
+    let probes = probe(
+        &request.pins.only(request.pin.role, request.cli),
+        &request.probe_limits,
+    )?;
     Ok(probes
         .into_iter()
         .find(|probe| probe.cli == request.cli)
@@ -270,6 +309,32 @@ fn stage(request: &Request, tree: &Tree, clone: &Path) -> Result<PathBuf, String
     Ok(stage)
 }
 
+/// Move what an earlier attempt's call left in `dir` to a new `attempt-<n>`
+/// there, before this call uses the names again.
+fn set_aside(dir: &Path) -> Result<(), String> {
+    let left: Vec<&str> = TRANSPORT_FILES
+        .into_iter()
+        .filter(|name| dir.join(name).symlink_metadata().is_ok())
+        .collect();
+    if left.is_empty() {
+        return Ok(());
+    }
+    let mut attempt = 1;
+    let to = loop {
+        let to = dir.join(format!("attempt-{attempt}"));
+        match fs::create_dir(&to) {
+            Ok(()) => break to,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => attempt += 1,
+            Err(error) => return Err(format!("{}: {error}", to.display())),
+        }
+    };
+    for name in left {
+        let from = dir.join(name);
+        fs::rename(&from, to.join(name)).map_err(|error| format!("{}: {error}", from.display()))?;
+    }
+    Ok(())
+}
+
 /// Call the reviewer in its clone and write its review.
 async fn review(request: &Request, tree: &Tree) -> Verb {
     let clone = real_dir(&tree.clone)?;
@@ -278,6 +343,7 @@ async fn review(request: &Request, tree: &Tree) -> Verb {
     let (environment, codex_env_key) = call_environment();
     let session = request.session.as_ref();
     let totals = read_optional(&dir.join(TOTALS_FILE))?.unwrap_or_default();
+    set_aside(&dir)?;
     let mut stop = Stop::new(stop_signal());
     // The first look catches the signals: from here on one ends the call as
     // `stopped`, and its CLI with it.

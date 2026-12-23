@@ -1,12 +1,13 @@
 //! `larch audit-epic-run panel` (#9237) against fake `codex`, `cursor` and
 //! `claude` programs first on `PATH`, no real one reachable, on a GitHub and
-//! a GitLab run directory.
+//! a GitLab run directory. `gh` and `glab` are stubs there too, and a call of
+//! either fails the test that made it.
 #![cfg(unix)]
 
 use larch_core::audit_epic_run::RunFacts;
 use std::{
     fs,
-    os::unix::fs::PermissionsExt as _,
+    os::unix::fs::{PermissionsExt as _, symlink},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     time::{Duration, Instant},
@@ -105,15 +106,21 @@ impl World {
             "claude",
             r#""auth status") echo '{"loggedIn": true, "authMethod": "claude.ai"}';;"#,
         );
+        for forge_cli in ["gh", "glab"] {
+            let calls = world.path("forge-calls");
+            world.program(
+                forge_cli,
+                &format!(
+                    "#!/bin/sh\necho \"{forge_cli} $*\" >> '{}'\nexit 1\n",
+                    calls.display()
+                ),
+            );
+        }
         world.call("codex", &codex_answers(THREAD));
         world.call("cursor", &format!("json {CHAT}"));
         world.call("claude", &format!("json {CLAUDE_SESSION}"));
         world.answer(ONE_FINDING);
         world
-    }
-
-    fn new() -> Self {
-        Self::on("github")
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -152,7 +159,12 @@ impl World {
         let body = format!(
             "#!/bin/sh\nname={name}\necho \"{name} $1 $2\" >> \"$HOME/calls\"\ncase \"$1 $2\" in\n{probes}\n*) . \"$HOME/{name}.sh\";;\nesac\n"
         );
-        self.write(&format!("bin/{name}"), &body);
+        self.program(name, &body);
+    }
+
+    /// An executable of `bin`, which is first on `PATH`.
+    fn program(&self, name: &str, body: &str) {
+        self.write(&format!("bin/{name}"), body);
         fs::set_permissions(
             self.path("bin").join(name),
             fs::Permissions::from_mode(0o755),
@@ -278,6 +290,16 @@ impl World {
     }
 }
 
+impl Drop for World {
+    /// No command of the panel's may call a forge.
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let calls = fs::read_to_string(self.path("forge-calls")).unwrap_or_default();
+            assert_eq!(calls, "", "a forge CLI was called");
+        }
+    }
+}
+
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -374,9 +396,6 @@ fn a_codex_review_is_staged_called_kept_and_written_once() {
         let kept = format!("kept {}\n", world.path("run/review-codex.md").display());
         assert_eq!(world.review("codex"), (0, kept, String::new()));
         assert_eq!(world.calls(), calls);
-        for forge_cli in ["gh", "glab"] {
-            assert!(!calls.contains(forge_cli), "{calls}");
-        }
     }
 }
 
@@ -539,35 +558,37 @@ fn every_failure_of_the_call_is_said_and_leaves_no_review() {
 
 #[test]
 fn every_break_of_the_answers_form_is_a_failure() {
-    let world = World::new();
-    let bodies = [
-        ("", "an empty answer"),
-        ("## 1. bug: x\nfindings: 1", "no head line"),
-        (
-            "head: 7654321\nresult: none\nfindings: 0",
-            "is not the staged one",
-        ),
-        ("head: @HEAD@\n## 1. bug: x", "no counts line"),
-        (
-            "head: @HEAD@\n## 1. bug: x\nfindings: 2",
-            "says 2 findings, the headings 1",
-        ),
-        ("head: @HEAD@\n## 2. bug: x\nfindings: 1", "out of turn"),
-        (
-            "head: @HEAD@\n## 1. bug | cost: x\nfindings: 1",
-            "of no one kind",
-        ),
-        (
-            "head: @HEAD@\n## 1. bug: x\nresult: none\nfindings: 1",
-            "beside a finding",
-        ),
-    ];
-    for (index, (body, why)) in bodies.into_iter().enumerate() {
-        world.answer(body);
-        world.fails("codex", why, index + 1);
+    for forge in ["github", "gitlab"] {
+        let world = World::on(forge);
+        let bodies = [
+            ("", "an empty answer"),
+            ("## 1. bug: x\nfindings: 1", "no head line"),
+            (
+                "head: 7654321\nresult: none\nfindings: 0",
+                "is not the staged one",
+            ),
+            ("head: @HEAD@\n## 1. bug: x", "no counts line"),
+            (
+                "head: @HEAD@\n## 1. bug: x\nfindings: 2",
+                "says 2 findings, the headings 1",
+            ),
+            ("head: @HEAD@\n## 2. bug: x\nfindings: 1", "out of turn"),
+            (
+                "head: @HEAD@\n## 1. bug | cost: x\nfindings: 1",
+                "of no one kind",
+            ),
+            (
+                "head: @HEAD@\n## 1. bug: x\nresult: none\nfindings: 1",
+                "beside a finding",
+            ),
+        ];
+        for (index, (body, why)) in bodies.into_iter().enumerate() {
+            world.answer(body);
+            world.fails("codex", why, index + 1);
+        }
+        world.write("home/answer", "I have no findings.\n");
+        world.fails("codex", "no markers", bodies.len() + 1);
     }
-    world.write("home/answer", "I have no findings.\n");
-    world.fails("codex", "no markers", bodies.len() + 1);
 }
 
 #[test]
@@ -585,6 +606,21 @@ fn a_malformed_answers_retry_resumes_the_session() {
         assert!(argv.iter().any(|word| word == THREAD), "{argv:?}");
         // One call more, and no second probe.
         assert_eq!(world.calls().lines().count(), calls.lines().count() + 1);
+        // What both attempts' calls printed is there to read.
+        for (file, says, lacks) in [
+            ("attempt-1/answer.md", "it stalls", "findings: 1"),
+            ("answer.md", "findings: 1", "no such text"),
+        ] {
+            let text = world.read(&format!("run/panel/codex/{file}"));
+            assert!(text.contains(says) && !text.contains(lacks), "{file}: {text}");
+        }
+        for file in ["call.stdout", "call.stderr", "last-message.txt"] {
+            for attempt in ["", "attempt-1/"] {
+                let file = format!("run/panel/codex/{attempt}{file}");
+                assert!(world.has(&file), "{file}");
+            }
+        }
+        assert!(!world.has("run/panel/codex/attempt-2"));
     }
 }
 
@@ -635,23 +671,25 @@ fn a_timeout_kills_the_cli_and_its_child_and_names_the_setting() {
 
 #[test]
 fn a_stopped_call_is_a_failure_and_kills_its_cli() {
-    let world = World::new();
-    world.call("codex", "echo $$ > \"$HOME/parent\"\nsleep 60");
-    let call = world.command(&CODEX, &[]).spawn().expect("start a review");
-    let started = Instant::now();
-    let parent = world.path("home/parent");
-    while fs::read_to_string(&parent).map_or(true, |pid| pid.trim().is_empty()) {
-        assert!(started.elapsed() < Duration::from_secs(60), "never called");
-        std::thread::sleep(Duration::from_millis(20));
+    for forge in ["github", "gitlab"] {
+        let world = World::on(forge);
+        world.call("codex", "echo $$ > \"$HOME/parent\"\nsleep 60");
+        let call = world.command(&CODEX, &[]).spawn().expect("start a review");
+        let started = Instant::now();
+        let parent = world.path("home/parent");
+        while fs::read_to_string(&parent).map_or(true, |pid| pid.trim().is_empty()) {
+            assert!(started.elapsed() < Duration::from_secs(60), "never called");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let status = Command::new("/bin/kill")
+            .args(["-TERM", &call.id().to_string()])
+            .status()
+            .expect("kill");
+        assert!(status.success());
+        let ended = ended(&call.wait_with_output().expect("review"));
+        world.failed(&ended, "codex", "stopped (codex)", 1);
+        assert!(!lives(&parent), "the CLI lives");
     }
-    let status = Command::new("/bin/kill")
-        .args(["-TERM", &call.id().to_string()])
-        .status()
-        .expect("kill");
-    assert!(status.success());
-    let ended = ended(&call.wait_with_output().expect("review"));
-    world.failed(&ended, "codex", "stopped (codex)", 1);
-    assert!(!lives(&parent), "the CLI lives");
 }
 
 #[test]
@@ -674,6 +712,49 @@ fn a_reviewer_the_probe_finds_down_is_out_after_two_calls() {
     }
 }
 
+#[test]
+fn the_probe_asks_for_the_reviews_model_alone() {
+    for forge in ["github", "gitlab"] {
+        let world = World::on(forge);
+        world.write(
+            "pins.tsv",
+            "role\tcli\tmodel\teffort\nreview\tcodex\tgpt-6.3-astra\thigh\ndiscuss\tcodex\tgpt-0-unlisted\thigh\ncheck\tcodex\tgpt-0-unlisted\thigh\n",
+        );
+        let pins = world.path("pins.tsv").display().to_string();
+        let ended = world.run(&CODEX, &[("LARCH_IMPLEMENT_EPIC_REVIEWERS", &pins)]);
+        assert_eq!(ended.0, 0, "{ended:?}");
+        assert_eq!(world.read("run/review-codex.md"), world.whole_finding());
+    }
+}
+
+#[test]
+fn a_symlinked_directory_of_the_panel_is_refused_and_not_followed() {
+    for forge in ["github", "gitlab"] {
+        for link in ["run/panel", "run/panel/codex"] {
+            let world = World::on(forge);
+            let kept = ["source/kept", "shipped/kept", "clone/kept", "kept"];
+            for name in kept {
+                world.write(&format!("outside/{name}"), "kept\n");
+            }
+            let path = world.path(link);
+            fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+            symlink(world.path("outside"), &path).expect("symlink");
+            let (code, stdout, stderr) = world.run(&CODEX, &[]);
+            assert_eq!((code, stdout.as_str()), (1, ""), "{link}: {stderr}");
+            assert!(
+                stderr.starts_with("refused ") && stderr.contains("is a symlink"),
+                "{link}: {stderr}"
+            );
+            for name in kept {
+                assert_eq!(world.read(&format!("outside/{name}")), "kept\n", "{link}");
+            }
+            let outside = fs::read_dir(world.path("outside")).expect("outside");
+            assert_eq!(outside.count(), kept.len(), "{link}");
+            assert_eq!(world.calls(), "", "{link}");
+        }
+    }
+}
+
 /// Every refusal comes before any CLI is called.
 #[test]
 fn every_refusal_is_said_with_no_cli_called() {
@@ -693,6 +774,7 @@ fn every_refusal_is_said_with_no_cli_called() {
             (["gemini", "review", "1"], "`gemini` is no reviewer"),
             (["codex", "vote", "1"], "`vote` is no role"),
             (["codex", "review", "2"], "a review's round is always 1"),
+            (["codex", "review", "-1"], "`-1`: a review's round is always 1"),
         ] {
             let [reviewer, role, round] = args;
             refused(

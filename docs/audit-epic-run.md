@@ -943,17 +943,17 @@ The command makes no forge call, and tells the reviewers to make none, so it is 
 
 `unrecorded <why>` before it says that the call's usage could not be kept. The review stands.
 
-A refusal prints `refused <why>` on stderr and exits 1. These come before any CLI is called: a reviewer, role or round that is none of the above; a run directory with no `run.tsv`; a `proposal.md` or `decisions.md` that is missing or empty; a broken pins table, or one with no row for the reviewer; an effort given for Cursor, whose models take none; and a malformed time limit.
+A refusal prints `refused <why>` on stderr and exits 1. These come before any CLI is called: a reviewer, role or round that is none of the above; a run directory with no `run.tsv`; a `proposal.md` or `decisions.md` that is missing or empty; a broken pins table, or one with no row for the reviewer; an effort given for Cursor, whose models take none; a malformed time limit; and a `<run>/panel` or `<run>/panel/<reviewer>` that is a symlink, which could lead a write or a removal out of the run directory.
 
 ### The reviewers
 
 The models and efforts are the `review` rows of `/implement-epic`'s [pins](implement-epic.md#reviewers), `skills/implement-epic/reviewers.tsv` or the file `LARCH_IMPLEMENT_EPIC_REVIEWERS` names, so the audit reviews with the models a step's review uses. The calls go through `/implement-epic`'s [reviewer transport](implement-epic.md#reviewer-calls-staging-a-step), which gives each CLI read-only tools.
 
-Before a reviewer's first call, `/implement-epic`'s probe checks that its CLI is installed and logged in and lists the pinned model. One that is down is not called: the line is `failed unavailable <why>`.
+Before a reviewer's first call, `/implement-epic`'s probe checks that its CLI is installed and logged in and lists the review's pinned model. One that is down is not called: the line is `failed unavailable <why>`.
 
 A reviewer keeps one session for the whole audit, in `<run>/panel/session-<reviewer>`, so that a retry doesn't read both skills again. The session is kept as soon as the CLI answers, before the answer is checked. When the CLI says the session is gone, the file is removed and the next call starts a new one.
 
-What the CLI printed, and `usage.tsv` with a row for each call's tokens, times, outcome and billing mode, are in `<run>/panel/<reviewer>/`. The audit runs outside `/implement-epic`, so its spend is in no epic's costs comment.
+What the CLI printed, and `usage.tsv` with a row for each call's tokens, times, outcome and billing mode, are in `<run>/panel/<reviewer>/`. The next call first moves what the last one printed to `attempt-<n>/` there, so every attempt can be read. The audit runs outside `/implement-epic`, so its spend is in no epic's costs comment.
 
 ### The snapshot
 
@@ -964,7 +964,7 @@ snapshot commit <sha> <checkout|upstream>[ dirty]
 snapshot shipped <version> <why>
 ```
 
-- `checkout`: the commit came from a larch checkout, the one the audit runs in or the installed plugin itself. When the installed plugin is a development checkout, the commit is its `HEAD`. Uncommitted edits are never reviewed, and `dirty` says there were some.
+- `checkout`: the commit came from a larch checkout, the one the audit runs in or the installed plugin itself. When the installed plugin is a development checkout, the commit is its `HEAD`. Uncommitted edits are never reviewed, and `dirty` says there were some. An installed development checkout is known by its commit, and when that can't be read or cloned the call is refused with the reason: its files are never read as `shipped`.
 - `upstream`: the commit was fetched by its full id from the repository `LARCH_AUDIT_EPIC_RUN_UPSTREAM` names.
 - `shipped`: no commit was to be had, for the reason given. The reviewers read a copy of the installed plugin's `skills/` and `docs/` instead. Each review then has the line `read: the shipped skill text; the Rust was not read` after its first.
 

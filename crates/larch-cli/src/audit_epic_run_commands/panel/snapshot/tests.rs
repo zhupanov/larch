@@ -138,6 +138,52 @@ mod snapshot_tests {
         assert!(!tree.clone.join("docs/new.md").exists());
     }
 
+    /// The checkout, installed as the plugin, with one of its marker files
+    /// deleted and its skill edited, neither committed.
+    fn edited_checkout(world: &World) -> Sources {
+        let checkout = world.path("checkout");
+        fs::remove_file(checkout.join("crates/larch-core/Cargo.toml")).expect("removed");
+        write(&checkout, "skills/implement-epic/SKILL.md", "edited\n");
+        let mut sources = world.sources("-");
+        sources.root = checkout;
+        sources
+    }
+
+    #[test]
+    fn an_installed_checkout_is_known_by_its_commit_not_its_files() {
+        let world = World::new();
+        let head = git(&world.path("checkout"), &["rev-parse", "HEAD"]);
+        let snapshot = world.take(&edited_checkout(&world));
+        assert_eq!(snapshot, commit(&head, Origin::Checkout, true));
+        let tree = world.tree("codex", &snapshot).expect("tree");
+        assert_eq!(skill(&tree), "second\n");
+        // The audit may run in such a checkout too.
+        let _ = fs::remove_file(world.path("panel").join(SNAPSHOT_FILE));
+        let mut sources = world.sources(&world.first);
+        sources.cwd = world.path("checkout/skills");
+        sources.upstream = "/nowhere".to_owned();
+        let snapshot = world.take(&sources);
+        assert_eq!(snapshot, commit(&world.first, Origin::Checkout, true));
+    }
+
+    #[test]
+    fn an_installed_checkout_that_gives_no_commit_is_refused_not_copied() {
+        // An unreadable status, and an unreadable commit.
+        for (broken, reason) in [("index", "status"), ("HEAD", "HEAD")] {
+            let world = World::new();
+            let sources = edited_checkout(&world);
+            write(&sources.root, &format!(".git/{broken}"), "broken\n");
+            let panel = world.path("panel");
+            let why = block_on(take(&panel, &sources)).expect_err(broken);
+            assert!(
+                why.contains("uncommitted text is not reviewed") && why.contains(reason),
+                "{broken}: {why}"
+            );
+            assert!(!panel.join("shipped").exists(), "{broken}");
+            assert!(!panel.join(SNAPSHOT_FILE).exists(), "{broken}");
+        }
+    }
+
     #[test]
     fn the_release_commit_is_fetched_from_upstream_by_its_id() {
         let world = World::new();

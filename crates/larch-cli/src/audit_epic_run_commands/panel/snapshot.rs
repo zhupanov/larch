@@ -37,6 +37,12 @@ use std::{
 const SOURCE: &str = "source";
 const SHIPPED: &str = "shipped";
 const CLONE: &str = "clone";
+/// The files whose presence in a commit says it is larch's source. A release's
+/// tree has no Rust source, so an installed release's clone is no checkout.
+const MARKERS: [&str; 2] = [
+    "crates/larch-core/Cargo.toml",
+    "skills/implement-epic/SKILL.md",
+];
 
 /// The tree one reviewer reads.
 pub struct Tree {
@@ -118,7 +124,8 @@ fn recorded(panel: &Path) -> Result<Option<Snapshot>, String> {
 /// drops the lock of a call that dies, and the next one starts afresh.
 ///
 /// # Errors
-/// Names what could not be written, nothing being recorded.
+/// Names what could not be written, or why an installed development checkout
+/// gave no commit, nothing being recorded.
 pub async fn take(panel: &Path, sources: &Sources) -> Result<Snapshot, String> {
     let path = panel.join(".snapshot.lock");
     let named = |error: io::Error| format!("{}: {error}", path.display());
@@ -127,8 +134,17 @@ pub async fn take(panel: &Path, sources: &Sources) -> Result<Snapshot, String> {
     if let Some(snapshot) = recorded(panel)? {
         return Ok(snapshot);
     }
-    let snapshot = match commit(&panel.join(SOURCE), sources).await {
+    let refused = |why: String| {
+        format!(
+            "the installed larch, {}, is a git checkout, whose uncommitted text is not reviewed, and its commit can't be read: {why}",
+            sources.root.display()
+        )
+    };
+    let development = development_checkout(&sources.root).map_err(refused)?;
+    let snapshot = match commit(&panel.join(SOURCE), sources, development).await {
         Ok(snapshot) => snapshot,
+        // Its files may hold uncommitted edits: they are never the fallback.
+        Err(why) if development => return Err(refused(why)),
         Err(why) => {
             let to = panel.join(SHIPPED);
             clear(&to)?;
@@ -153,25 +169,55 @@ fn clear(dir: &Path) -> Result<(), String> {
     }
 }
 
-/// The root of the larch development checkout that holds `dir`. A release's
-/// tree has no Rust source, so an installed release's clone is none.
-fn larch_checkout(dir: &Path) -> Option<PathBuf> {
-    repo_root_of(dir).filter(|root| {
-        root.join("crates/larch-core/Cargo.toml").is_file()
-            && root.join("skills/implement-epic/SKILL.md").is_file()
-    })
+/// Whether the commit checked out at `root` is larch's source. The commit
+/// says so, not the working tree, where a file may be deleted.
+///
+/// # Errors
+/// Says why the commit could not be read.
+fn holds_source(root: &Path) -> Result<bool, String> {
+    let failed = |error| format!("cannot read {}'s HEAD: {error}", root.display());
+    let repository = GixRepository::open(root).map_err(failed)?;
+    let head = repository
+        .resolve_revision(&Revision::new("HEAD"))
+        .map_err(failed)?;
+    for marker in MARKERS {
+        let found = repository
+            .blob_id_at_commit(&head, &larch_core::GitPath::new(marker))
+            .map_err(failed)?;
+        if found.is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
-/// Make `source` hold the commit the installed larch was cut from.
+/// Whether the plugin at `root` is itself a larch development checkout. One
+/// that only lies in some checkout has no `.git` of its own, and is none.
+///
+/// # Errors
+/// Says why its commit could not be read, so that it is not known.
+fn development_checkout(root: &Path) -> Result<bool, String> {
+    let git = root.join(".git");
+    match fs::symlink_metadata(&git) {
+        Ok(_) => holds_source(root),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("{}: {error}", git.display())),
+    }
+}
+
+/// The root of the larch development checkout that holds `dir`.
+fn larch_checkout(dir: &Path) -> Option<PathBuf> {
+    repo_root_of(dir).filter(|root| holds_source(root) == Ok(true))
+}
+
+/// Make `source` hold the commit the installed larch was cut from, its `HEAD`
+/// when it is a development checkout.
 ///
 /// # Errors
 /// Says why there is no such commit to be had.
-async fn commit(source: &Path, sources: &Sources) -> Result<Snapshot, String> {
+async fn commit(source: &Path, sources: &Sources, development: bool) -> Result<Snapshot, String> {
     clear(source)?;
-    let installed = larch_checkout(&sources.root).filter(|root| {
-        // A plugin that only lies in some larch checkout is not that checkout.
-        matches!((root.canonicalize(), sources.root.canonicalize()), (Ok(top), Ok(plugin)) if top == plugin)
-    });
+    let installed = development.then(|| sources.root.clone());
     let sha = match &installed {
         Some(root) => resolve(root, "HEAD")?,
         None if sources.source == UNKNOWN => {
