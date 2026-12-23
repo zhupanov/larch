@@ -18,7 +18,7 @@
 //! comments cited come from one session. A file with no proposals says
 //! `No proposals.` on a line of its own.
 
-use crate::implement_epic::skill_paths::{SKILL_PATHS, is_skill_path};
+use crate::implement_epic::skill_paths::{SKILL_PATHS, is_under};
 use std::collections::BTreeSet;
 
 /// The labeled lines every proposal carries, in order.
@@ -117,9 +117,11 @@ fn path_of(word: &str) -> &str {
         .unwrap_or(path)
 }
 
-fn names_change(line: &str) -> bool {
+/// Whether a word of `line` is a path under `paths`.
+#[must_use]
+pub fn names_path(line: &str, paths: &[&str]) -> bool {
     line.split(|c: char| c.is_whitespace() || c == '`' || c == ',')
-        .any(|word| is_skill_path(path_of(word)))
+        .any(|word| is_under(paths, path_of(word)))
 }
 
 /// Check a proposals file. `known` holds every citable evidence id.
@@ -181,7 +183,7 @@ pub fn check(text: &str, known: &BTreeSet<String>) -> Result<usize, Vec<String>>
         }
         if let Some(change) = proposal.field("Change")
             && !change.is_empty()
-            && !names_change(change)
+            && !names_path(change, &SKILL_PATHS)
         {
             faults.push(format!(
                 "{name}'s change names no path under {}",

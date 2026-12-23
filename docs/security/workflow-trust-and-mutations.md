@@ -1455,6 +1455,8 @@ On disk both commands write only under the run directory. `read` claims it with 
 
 `audit-epic-run figures` (#9221) calls no forge. It reads only the run directory and, with `--beside`, another audit's, and writes only `figures.md` and `figures.tsv` in the first. It refuses a table whose first line is not `read`'s header, and a session key out of its form before the key names a path. It stages both files in exclusively created temporary files, then renames them. The cells hold untrusted text: each is one line with its `|` escaped, and a path or a key is a code span longer than any run of backticks in it, so no recorded text can add a row or a column, and `figures.tsv`'s fields hold no tab.
 
+`audit-epic-run check` (#9235) calls no forge and writes no file. It reads the run directory's `run.tsv`, `evidence.tsv`, `figures.tsv`, the headings of `figures.md` and the names of its round files, and the proposal, whose text is untrusted: a fault quotes it on one line.
+
 `audit-epic-run thread` (#9238) calls no forge. It reads only the run directory and writes only `thread-<k>.md` there, or `voted.md` when there is nothing to vote on. It stages each in an exclusively created temporary file, then renames it. A `prior:` line may cite only an item that `decisions.md` lists as counted. Once a ballot of a round exists, its thread is never written again, so the text the voters read can't change under them.
 
 ## Audit implement-epic

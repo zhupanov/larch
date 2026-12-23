@@ -135,9 +135,25 @@ pub fn asset_candidate(arguments: &CandidateArguments) -> ExitCode {
 
 pub fn package_asset(arguments: &PackageArguments) -> ExitCode {
     match package_asset_inner(arguments) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::SUCCESS,
         Err(error) => fail(&error),
     }
+}
+
+/// Package one archive, returning its file name and metadata fragment.
+pub fn package(arguments: &PackageArguments) -> Result<(String, String), String> {
+    package_asset_inner(arguments).map_err(|error| error.to_string())
+}
+
+/// Prove that `root` is a checkout of `source_commit` whose versions match `tag`.
+pub fn verify_candidate_checkout(
+    root: &Path,
+    tag: &str,
+    source_commit: &str,
+) -> Result<(), String> {
+    validate_candidate(root, tag, source_commit, true)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 pub fn collect_assets(arguments: &CollectArguments) -> ExitCode {
@@ -282,7 +298,7 @@ fn verify_checkout_identity(root: &Path, source_commit: &str) -> Result<(), Asse
     Ok(())
 }
 
-fn package_asset_inner(arguments: &PackageArguments) -> Result<(), AssetError> {
+fn package_asset_inner(arguments: &PackageArguments) -> Result<(String, String), AssetError> {
     let identity = identity(&arguments.version, &arguments.tag, &arguments.source_commit)?;
     let contract = target_contract(&arguments.target)?;
     let binary = arguments
@@ -315,7 +331,7 @@ fn package_asset_inner(arguments: &PackageArguments) -> Result<(), AssetError> {
     let fragment = fragment_json(&identity, &record);
     let fragment_name = fragment_name(&identity, &arguments.target);
     write_utf8(&output, &fragment_name, &fragment)?;
-    Ok(())
+    Ok((record.archive, fragment))
 }
 
 fn collect_assets_inner(arguments: &CollectArguments) -> Result<(), AssetError> {

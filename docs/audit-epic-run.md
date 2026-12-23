@@ -1,6 +1,6 @@
 # `/audit-epic-run`
 
-`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the run directory every command works in, and seven commands: `start`, `read` and `rounds`, which read the epic's records, `figures`, `decisions`, `thread`, and `file`, the only one that writes to a forge. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
+`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the run directory every command works in, and eight commands: `start`, `read` and `rounds`, which read the epic's records, `figures`, `check`, `decisions`, `thread`, and `file`, the only one that writes to a forge. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
 
 The deterministic half is `larch audit-epic-run`, called through `scripts/larch.sh`. The skill is [`skills/audit-epic-run/SKILL.md`](../skills/audit-epic-run/SKILL.md).
 
@@ -930,6 +930,71 @@ A session with no cost row at all, as one whose costs comment or its agents tabl
 | `Bugs its own review left against them`, `Bugs found against them afterwards` | the two kinds of bug of [*Quality*](#quality) against the steps worked, `-` with no such step or no found list. An issue against no step, or against nothing named, is in neither |
 
 The rows from `Steps its agents worked` down are the state's latest, the run's, for the steps the session's agents worked, not what they were during that session. They are `-` where the epic has no state table, or where the items are unknown.
+
+## `check`
+
+```text
+larch audit-epic-run check --run <run> --proposal <run>/proposal.md
+```
+
+The model writes the proposal, `<run>/proposal.md`, from [`proposal-template.md`](../skills/audit-epic-run/references/proposal-template.md). `check` checks it against `evidence.tsv` and `figures.tsv` before anything else reads it. It reads only local files, so it works the same on GitHub and GitLab.
+
+| Outcome | Output | Exit |
+|---|---|---|
+| every rule holds | `changes <n>`, then `check ok` | 0 |
+| a rule is broken | `check invalid`, then a `fault <text>` line for every fault | 2 |
+| the run directory, `evidence.tsv`, `figures.tsv` or the proposal is missing, or a table is not in the form its command writes | `refused <why>` on stderr | 1 |
+
+Text in a code fence or an HTML comment is not checked. A comment's mark inside a code span is text.
+
+### The proposal
+
+It starts with the title `` # What the runs of `<epic>` say to change in the skills ``, the epic as `run.tsv` names it. Then come these headings, exactly and in this order: *What the runs show*, *Proposed changes*, *The anomalies*, *What the audit couldn't see*, *What the figures can't tell*, *What not to change*, and *For the next run*. A heading with nothing to say has the line `None.`. An empty one is a fault, since a reader can't tell "nothing" from "forgotten".
+
+Each change is a section `### <n>. <the change, in a line>` under *Proposed changes*, numbered from 1 in turn. It has these bullets, each once and not empty:
+
+| Bullet | What `check` asks of it |
+|---|---|
+| **The skill's text** | names a path under `/implement-epic`'s [paths](#the-skill-since-each-session) or the audit's own: `skills/audit-epic-run/`, `crates/larch-core/src/audit_epic_run/`, `crates/larch-cli/src/audit_epic_run_commands.rs`, `docs/audit-epic-run.md` |
+| **The figures it rests on** | holds [sources](#sources) alone, with a comma between them |
+| **What it would have saved** | quotes at least one figure |
+| **What it would cost in quality** | is there |
+| **How to tell, in the next run** | is there |
+| **Scope** | is `single session` or `trend`, by [the sessions the sources rest on](#scope) |
+
+The arithmetic of a saving is not worked out: the check pins the figures it rests on, and the panel reads the sums. Whether the dearest saving comes first is not checked either.
+
+### Sources
+
+A source is one of:
+
+- an evidence id in backticks: a row of `evidence.tsv`, or `round:<step>:<file>` for a file that [`rounds`](#rounds) copied;
+- a quoted figure: `` `<value>` (<table>; <row>; <column>) ``.
+
+The three parts are the `table`, `row` and `column` of one line of [`figures.tsv`](#the-evidence-of-a-figure), and the value is that line's `value`, all exactly. For example, `` `35.50` (Session against session; Total, dollars; 20260102T030405Z-9f3a) ``. A figure that a sentence gives has the row `summary`. A place that no line has, or more than one, is a fault, and so is a value that differs.
+
+Every quoted figure is looked up, in any section. A figure with only its table after it, as in `` `35.50` (Sessions) ``, is a fault, since it can't be looked up. So is one whose value is not in backticks. A table with no row is known by its heading in `figures.md`.
+
+### Scope
+
+The sources of a change rest on these sessions:
+
+- an evidence id: its `session` in `evidence.tsv`. `state`, `plan` and a round file rest on none;
+- a quoted figure: the `sessions` of its one line in `figures.tsv`, not those of its row or table.
+
+A change that rests on no session is a fault. On one, its scope must be `single session`; on two or more, `trend`. So one session's figure never passes as a trend.
+
+### The answers to the anomalies
+
+*The anomalies* answers each row of the *Anomalies* figures table exactly once, one bullet each. `A<n>` is the row's *Anomaly*, which is `-1`, `-2` and so on for a session's words outside any entry:
+
+```text
+- `<session>` `A<n>`: fixed already: <why>
+- `<session>` `A<n>`: proposed here (<n>.): <why>
+- `<session>` `A<n>`: left: <why>
+```
+
+`fixed already` is a fault unless the row's *State* is `closed`, and `proposed here` must name a change of the proposal. `None.` is allowed only when the table has no row. When no session recorded an anomalies comment, the section must also have the sentence `The drivers' anomalies are unknown.`
 
 ## `decisions`
 
