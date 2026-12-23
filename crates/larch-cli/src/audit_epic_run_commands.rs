@@ -11,7 +11,9 @@
 //! `read` turns the epic's records into the run directory's tables, once, and
 //! `rounds` copies one step's round files there (#9216). `figures` computes
 //! what a proposal may quote from those tables, and calls no forge (#9221).
+//! `thread` checks the merged list and writes a round's thread (#9238).
 
+mod thread;
 mod transcripts;
 
 use crate::implement_epic_commands::{
@@ -77,6 +79,8 @@ pub enum AuditEpicRunCommand {
     Decisions(DecisionsArgs),
     /// Compute the figures a proposal may quote from the tables `read` wrote.
     Figures(FiguresArgs),
+    /// Check the merged list and write the thread of one round of the vote.
+    Thread(thread::ThreadArgs),
 }
 
 #[derive(Args)]
@@ -162,6 +166,7 @@ pub fn run(command: AuditEpicRunCommand) -> ExitCode {
         AuditEpicRunCommand::Read(args) => read(&args, |name| env::var(name).ok()),
         AuditEpicRunCommand::Rounds(args) => rounds(&args),
         AuditEpicRunCommand::Decisions(args) => read_decisions(&args, |name| env::var(name).ok()),
+        AuditEpicRunCommand::Thread(args) => thread::thread(&args, &mut io::stderr()),
         AuditEpicRunCommand::Figures(args) => {
             let lookup = |name: &str| env::var(name).ok();
             // Only the settings the figures use, so no other one refuses them.
@@ -658,6 +663,8 @@ mod figures_timelines_tests;
 mod read_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod thread_tests;
 
 #[cfg(test)]
 mod decisions_tests;
