@@ -155,8 +155,10 @@ fn on_test_forge<T>(
     forge: &dyn RunForge,
     operation: impl AsyncFnOnce(&dyn RunForge, &Pace) -> Result<T, String>,
 ) -> Result<T, String> {
-    let runtime =
-        larch_adapters::runtime::LarchRuntime::new().map_err(|error| error.to_string())?;
+    // One thread, not a worker for each core: a whole run calls hundreds of
+    // verbs (#9491).
+    let runtime = larch_adapters::runtime::LarchRuntime::current_thread()
+        .map_err(|error| error.to_string())?;
     let pace = Pace::fake(1_000_000);
     runtime.block_on(async { operation(forge, &pace).await })
 }
