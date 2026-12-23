@@ -71,7 +71,7 @@ gpt-6.3-astra\tsubscription\t0\t0\t0\t0\t0\t-\t-
 composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
 ";
 
-    fn prices() -> PriceTable {
+    pub fn prices() -> PriceTable {
         PriceTable::parse(PRICES).expect("prices")
     }
 

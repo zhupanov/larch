@@ -346,9 +346,17 @@ async fn run<R: ExternalProcessRunner>(
         context.limits.grace.duration,
         NonZeroUsize::new(output_limit).unwrap_or(NonZeroUsize::MIN),
     ) {
-        Ok(request) => environment.iter().fold(request, |request, (key, value)| {
-            request.with_environment(*key, value.clone())
-        }),
+        Ok(request) => {
+            // The CLI runs where `binary_on_path` looked for it.
+            let request = request.with_environment(ChildEnvironment::Home, context.reviewers.home);
+            let request = match context.reviewers.path_env {
+                Some(path) => request.with_environment(ChildEnvironment::Path, path),
+                None => request,
+            };
+            environment.iter().fold(request, |request, (key, value)| {
+                request.with_environment(*key, value.clone())
+            })
+        }
         Err(error) => return Ran::Failed(error.to_string()),
     };
     let (outcome, stdout_truncated) = run_captured(runner, request, cancellation).await;

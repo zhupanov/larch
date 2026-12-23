@@ -1,0 +1,36 @@
+# What the runs of `<epic>` say to change in the skills
+
+## What the runs show
+
+None.
+
+## Proposed changes
+
+### 1. Cut the poll
+
+- **The skill's text**: `skills/implement-epic/SKILL.md`: "the passage"
+- **The figures it rests on**: `costs:20251220T080000Z`, `timeline:20251220T080000Z`
+- **What it would have saved**: `10.00` (Sessions; 20251220T080000Z; Total)
+- **What it would cost in quality**: nothing a check caught
+- **How to tell, in the next run**: *Total, dollars* falls, and *Findings* doesn't
+- **Scope**: single session
+
+## The anomalies
+
+The drivers' anomalies are unknown.
+
+## What the audit couldn't see
+
+None.
+
+## What the figures can't tell
+
+None.
+
+## What not to change
+
+None.
+
+## For the next run
+
+None.

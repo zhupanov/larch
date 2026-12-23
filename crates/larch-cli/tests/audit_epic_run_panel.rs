@@ -5,18 +5,18 @@
 #![cfg(unix)]
 
 use larch_core::audit_epic_run::RunFacts;
+use larch_test_support::{
+    AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD as THREAD, CURSOR_CHAT as CHAT, codex_answers,
+};
 use std::{
     fs,
-    os::unix::fs::{PermissionsExt as _, symlink},
+    os::unix::fs::symlink,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
 
-const THREAD: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
-const CHAT: &str = "62455177-16ee-4324-b2cf-32e9af7a640a";
-const CLAUDE_SESSION: &str = "4f1c2a3b-5d6e-4f70-8a9b-0c1d2e3f4a5b";
 const OTHER: &str = "0199a213-81c0-7800-8aa1-000000000000";
 const REVIEWERS: [&str; 4] = ["codex", "cursor", "opus", "fable"];
 /// The commonest arguments: Codex's review.
@@ -26,24 +26,11 @@ const ONE_FINDING: &str =
     "head: @HEAD@\n## 1. bug: it stalls\nwhere: a.rs:1\nwhy: no wait\nfix: wait\nfindings: 1";
 const NO_FINDING: &str = "head: @HEAD@\nresult: none\nfindings: 0";
 
-/// Before each call's own script: the call recorded, and the answer the test
-/// wrote, with the staged head in it.
-const RECORD: &str = r#"
-printf '%s\n' "$@" > "$HOME/argv"
-[ "$name" = cursor ] || cat > "$HOME/stdin"
-pwd -P > "$HOME/cwd"
-answer() { sed "s|@HEAD@|$(cat .git/scratch/${stage:-review-1}/head)|" "$HOME/answer"; }
-json() { printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","usage":{"input_tokens":5,"inputTokens":9,"output_tokens":2,"outputTokens":2},"result":"%s"}\n' "$1" "$(answer | awk '{printf "%s\\n", $0}')"; }
-thread() {
-  while [ $# -gt 1 ]; do [ "$1" = --output-last-message ] && out="$2"; last="$2"; shift; done
-  answer > "$out"
-}
-"#;
-
 /// A sandbox: fake CLIs in `bin`, a private `home`, a larch checkout that is
 /// the installed plugin, and one run directory.
 struct World {
     root: TempDir,
+    clis: AuditPanelClis,
     /// The checkout's `HEAD`, the snapshot.
     head: String,
 }
@@ -56,8 +43,10 @@ impl World {
         for dir in ["bin", "home", "tmp", "cwd", "run", "larch"] {
             fs::create_dir_all(root.path().join(dir)).expect("sandbox dir");
         }
+        let clis = AuditPanelClis::install(root.path());
         let mut world = Self {
             root,
+            clis,
             head: String::new(),
         };
         world.write("larch/crates/larch-core/Cargo.toml", "[package]\n");
@@ -89,36 +78,6 @@ impl World {
         world.write("run/decisions.md", "None.\n");
         world.write("run/figures.md", "the figures\n");
 
-        world.fake(
-            "codex",
-            r#""login status") echo 'Logged in using ChatGPT';;
-"debug models") echo '{"models":[{"slug":"gpt-6.3-astra"}]}';;"#,
-        );
-        world.fake(
-            "cursor",
-            &format!(
-                r#""agent status") echo 'Logged in as fixture';;
-"agent models") echo 'composer-2.5 - Composer 2.5';;
-"agent create-chat") echo {CHAT};;"#
-            ),
-        );
-        world.fake(
-            "claude",
-            r#""auth status") echo '{"loggedIn": true, "authMethod": "claude.ai"}';;"#,
-        );
-        for forge_cli in ["gh", "glab"] {
-            let calls = world.path("forge-calls");
-            world.program(
-                forge_cli,
-                &format!(
-                    "#!/bin/sh\necho \"{forge_cli} $*\" >> '{}'\nexit 1\n",
-                    calls.display()
-                ),
-            );
-        }
-        world.call("codex", &codex_answers(THREAD));
-        world.call("cursor", &format!("json {CHAT}"));
-        world.call("claude", &format!("json {CLAUDE_SESSION}"));
         world.answer(ONE_FINDING);
         world
     }
@@ -152,47 +111,21 @@ impl World {
         text(&output.stdout).trim().to_owned()
     }
 
-    /// A fake CLI: `probes` are its branches on its first two arguments, and
-    /// any other call runs `home/<name>.sh`. Every call is a line of
-    /// `home/calls`.
-    fn fake(&self, name: &str, probes: &str) {
-        let body = format!(
-            "#!/bin/sh\nname={name}\necho \"{name} $1 $2\" >> \"$HOME/calls\"\ncase \"$1 $2\" in\n{probes}\n*) . \"$HOME/{name}.sh\";;\nesac\n"
-        );
-        self.program(name, &body);
-    }
-
-    /// An executable of `bin`, which is first on `PATH`.
-    fn program(&self, name: &str, body: &str) {
-        self.write(&format!("bin/{name}"), body);
-        fs::set_permissions(
-            self.path("bin").join(name),
-            fs::Permissions::from_mode(0o755),
-        )
-        .expect("fake mode");
-    }
-
     /// What the fake `name` does when it is called for a review.
     fn call(&self, name: &str, script: &str) {
-        self.write(&format!("home/{name}.sh"), &format!("{RECORD}{script}\n"));
+        self.clis.script(name, script);
     }
 
     /// The answer's body, between the markers and after some prose.
     fn answer(&self, body: &str) {
-        self.write(
-            "home/answer",
-            &format!("I read it.\n<<<AUDIT-EPIC-RUN-ANSWER\n{body}\nAUDIT-EPIC-RUN-ANSWER>>>\n"),
-        );
+        self.clis.answer(body);
     }
 
     fn command(&self, args: &[&str], settings: &[(&str, &str)]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_larch"));
         command
             .env_clear()
-            .env(
-                "PATH",
-                format!("{}:/usr/bin:/bin", self.path("bin").display()),
-            )
+            .env("PATH", self.clis.path())
             .env("HOME", self.path("home"))
             .env("TMPDIR", self.path("tmp"))
             .env("CLAUDE_PLUGIN_ROOT", self.path("larch"))
@@ -252,7 +185,7 @@ impl World {
 
     /// The calls every fake got, by their first two arguments.
     fn calls(&self) -> String {
-        fs::read_to_string(self.path("home/calls")).unwrap_or_default()
+        self.clis.calls()
     }
 
     fn argv(&self) -> Vec<String> {
@@ -294,8 +227,7 @@ impl Drop for World {
     /// No command of the panel's may call a forge.
     fn drop(&mut self) {
         if !std::thread::panicking() {
-            let calls = fs::read_to_string(self.path("forge-calls")).unwrap_or_default();
-            assert_eq!(calls, "", "a forge CLI was called");
+            assert_eq!(self.clis.forge_calls(), "", "a forge CLI was called");
         }
     }
 }
@@ -309,15 +241,6 @@ fn ended(output: &Output) -> (i32, String, String) {
         output.status.code().unwrap_or(-1),
         text(&output.stdout),
         text(&output.stderr),
-    )
-}
-
-/// A Codex that answers on `thread`.
-fn codex_answers(thread: &str) -> String {
-    format!(
-        r#"thread "$@"
-echo '{{"type":"thread.started","thread_id":"{thread}"}}'
-echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3}}}}'"#
     )
 }
 
@@ -696,7 +619,7 @@ fn a_stopped_call_is_a_failure_and_kills_its_cli() {
 fn a_reviewer_the_probe_finds_down_is_out_after_two_calls() {
     for forge in ["github", "gitlab"] {
         let world = World::on(forge);
-        world.fake(
+        world.clis.fake(
             "codex",
             "\"login status\") echo 'Not logged in' >&2; exit 1;;",
         );
@@ -843,13 +766,6 @@ impl World {
         let world = Self::on(forge);
         world.write("run/list.md", LIST);
         world.write("run/thread-2.md", VOTE_THREAD);
-        for (name, script) in [
-            ("codex", codex_answers(THREAD)),
-            ("cursor", format!("json {CHAT}")),
-            ("claude", format!("json {CLAUDE_SESSION}")),
-        ] {
-            world.call(name, &format!("stage=vote-2\n{script}"));
-        }
         world.answer(BALLOT);
         world
     }

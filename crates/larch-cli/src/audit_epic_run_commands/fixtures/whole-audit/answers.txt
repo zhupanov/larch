@@ -1,0 +1,106 @@
+=== codex-review-1
+I read it.
+<<<AUDIT-EPIC-RUN-ANSWER
+head: @HEAD@
+## 1. cost: The poll never sleeps
+where: skills/implement-epic/SKILL.md:1
+why: the skill says so
+fix: say it once
+## 2. quality: The setting's name misleads
+where: skills/implement-epic/SKILL.md:1
+why: the skill says so
+fix: say it once
+findings: 2
+AUDIT-EPIC-RUN-ANSWER>>>
+=== cursor-review-1
+I read it.
+<<<AUDIT-EPIC-RUN-ANSWER
+head: @HEAD@
+result: none
+findings: 0
+AUDIT-EPIC-RUN-ANSWER>>>
+=== opus-review-1-1
+I read it, and one finding stands: the drain comes late.
+=== opus-review-1-2
+I read it.
+<<<AUDIT-EPIC-RUN-ANSWER
+head: @HEAD@
+## 1. bug: The drain comes late
+where: skills/implement-epic/SKILL.md:1
+why: the skill says so
+fix: say it once
+findings: 1
+AUDIT-EPIC-RUN-ANSWER>>>
+=== codex-vote-1
+I read it.
+<<<AUDIT-EPIC-RUN-ANSWER
+head: @HEAD@
+## 1. for a: the costs show it
+## 2. amend: too early for a third session
+fix: Drain at 190k, once two sessions show it
+## 3. against: a name costs nothing
+for: 1   against: 1   amend: 1
+AUDIT-EPIC-RUN-ANSWER>>>
+=== cursor-vote-1
+I read it.
+<<<AUDIT-EPIC-RUN-ANSWER
+head: @HEAD@
+## 1. for a: the costs show it
+## 2. amend: too early for a third session
+fix: Drain at 190k, once two sessions show it
+## 3. against: a name costs nothing
+for: 1   against: 1   amend: 1
+AUDIT-EPIC-RUN-ANSWER>>>
+=== opus-vote-1
+I read it.
+<<<AUDIT-EPIC-RUN-ANSWER
+head: @HEAD@
+## 1. for a: the costs show it
+## 2. for a: it saves a drain
+## 3. for a: a name costs nothing
+for: 3   against: 0   amend: 0
+AUDIT-EPIC-RUN-ANSWER>>>
+=== fable-vote-1
+I read it.
+<<<AUDIT-EPIC-RUN-ANSWER
+head: @HEAD@
+## 1. for a: the costs show it
+## 2. for a: it saves a drain
+## 3. against: a name costs nothing
+for: 2   against: 1   amend: 0
+AUDIT-EPIC-RUN-ANSWER>>>
+=== session-vote-1
+## 1. against: the costs show it
+## 2. amend: too early for a third session
+fix: Drain at 190k, once two sessions show it
+## 3. for a: a name costs nothing
+=== codex-vote-2
+I read it.
+<<<AUDIT-EPIC-RUN-ANSWER
+head: @HEAD@
+## 2. for b: two sessions show it
+for: 1   against: 0   amend: 0
+AUDIT-EPIC-RUN-ANSWER>>>
+=== cursor-vote-2
+I read it.
+<<<AUDIT-EPIC-RUN-ANSWER
+head: @HEAD@
+## 2. for b: two sessions show it
+for: 1   against: 0   amend: 0
+AUDIT-EPIC-RUN-ANSWER>>>
+=== opus-vote-2
+I read it.
+<<<AUDIT-EPIC-RUN-ANSWER
+head: @HEAD@
+## 2. for b: later is safe
+for: 1   against: 0   amend: 0
+AUDIT-EPIC-RUN-ANSWER>>>
+=== fable-vote-2
+I read it.
+<<<AUDIT-EPIC-RUN-ANSWER
+head: @HEAD@
+## 2. for a: sooner is cheaper
+for: 1   against: 0   amend: 0
+AUDIT-EPIC-RUN-ANSWER>>>
+=== session-vote-2
+## 2. for b: it is the safer form

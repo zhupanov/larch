@@ -477,6 +477,7 @@ pub fn check_reviewers_with_environment(
         skip_codex_probe,
         skip_cursor_probe,
         env_map,
+        |name| env::var_os(name),
         |runtime, config, context| {
             let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
             runtime.block_on(check_reviewers(
@@ -489,9 +490,10 @@ pub fn check_reviewers_with_environment(
     )
 }
 
-/// Resolve the reviewer probe's inputs from this process (its runtime,
-/// directories, `PATH`, keys, and retry budgets) and run `probe` with them,
-/// so every reviewer probe reads its environment one way.
+/// Resolve the reviewer probe's inputs from this process (its runtime and
+/// working directory) and from `variable`, its environment (directories,
+/// `PATH`, keys, and retry budgets), and run `probe` with them, so every
+/// reviewer probe reads its environment one way.
 ///
 /// # Errors
 /// Names an input that could not be resolved, prefixed by `caller`.
@@ -500,6 +502,7 @@ pub fn with_reviewer_probe<T>(
     skip_codex_probe: bool,
     skip_cursor_probe: bool,
     env_map: &BTreeMap<String, String>,
+    variable: impl Fn(&str) -> Option<OsString>,
     probe: impl FnOnce(&LarchRuntime, &CheckReviewersConfig, CheckReviewersContext<'_>) -> T,
 ) -> Result<T, String> {
     let Ok(runtime) = LarchRuntime::current_thread() else {
@@ -508,31 +511,24 @@ pub fn with_reviewer_probe<T>(
     let Ok(working_directory) = env::current_dir() else {
         return Err(format!("{caller}: could not resolve the working directory"));
     };
-    let Some(temporary_root) = probe_temporary_root() else {
+    let Some(temporary_root) = probe_temporary_root(variable(env_names::TMPDIR)) else {
         return Err(format!("{caller}: could not resolve the temporary root"));
     };
-    let Some(home) = env::var_os(env_names::HOME).map(PathBuf::from) else {
+    let Some(home) = variable(env_names::HOME).map(PathBuf::from) else {
         return Err(format!("{caller}: HOME is unset"));
     };
-    let path_env = env::var(env_names::PATH).ok();
-    let user = env::var(env_names::USER).ok();
-    let openai_api_key = env::var(env_names::OPENAI_API_KEY).ok();
-    let cursor_api_key = env::var(env_names::CURSOR_API_KEY).ok();
+    let text = |name: &str| variable(name).and_then(|value| value.into_string().ok());
+    let path_env = text(env_names::PATH);
+    let user = text(env_names::USER);
+    let openai_api_key = text(env_names::OPENAI_API_KEY);
+    let cursor_api_key = text(env_names::CURSOR_API_KEY);
     let config = CheckReviewersConfig::from_env_values(
-        env::var(env_names::LARCH_PROBE_TTL_SECONDS).ok().as_deref(),
-        env::var(env_names::LARCH_PROBE_NEGATIVE_TTL_SECONDS)
-            .ok()
-            .as_deref(),
-        env::var(env_names::LARCH_PROBE_TIMEOUT_SECONDS)
-            .ok()
-            .as_deref(),
-        env::var(env_names::LARCH_EXTERNAL_AUTH_RETRIES)
-            .ok()
-            .as_deref(),
-        env::var(env_names::LARCH_PROBE_RETRIES).ok().as_deref(),
-        env::var(env_names::LARCH_PROBE_TIMEOUT_RETRIES)
-            .ok()
-            .as_deref(),
+        text(env_names::LARCH_PROBE_TTL_SECONDS).as_deref(),
+        text(env_names::LARCH_PROBE_NEGATIVE_TTL_SECONDS).as_deref(),
+        text(env_names::LARCH_PROBE_TIMEOUT_SECONDS).as_deref(),
+        text(env_names::LARCH_EXTERNAL_AUTH_RETRIES).as_deref(),
+        text(env_names::LARCH_PROBE_RETRIES).as_deref(),
+        text(env_names::LARCH_PROBE_TIMEOUT_RETRIES).as_deref(),
         skip_codex_probe,
         skip_cursor_probe,
         None,
@@ -613,7 +609,7 @@ fn resolve_model_pins_command(arguments: &ResolveModelPinsArguments) -> ExitCode
                 .ok()
                 .as_deref(),
         ));
-        let Some(temporary_root) = probe_temporary_root() else {
+        let Some(temporary_root) = probe_temporary_root(env::var_os(env_names::TMPDIR)) else {
             eprintln!("{caller}: could not resolve the temporary root");
             return ExitCode::from(1);
         };
@@ -654,8 +650,8 @@ fn resolve_model_pins_command(arguments: &ResolveModelPinsArguments) -> ExitCode
 }
 
 /// Resolve the probe/cache temporary root from `TMPDIR` or `/tmp`.
-fn probe_temporary_root() -> Option<TemporaryRoot> {
-    let raw = env::var_os(env_names::TMPDIR).map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+fn probe_temporary_root(configured: Option<OsString>) -> Option<TemporaryRoot> {
+    let raw = configured.map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
     let canonical = fs::canonicalize(&raw).ok()?;
     TemporaryRoot::resolve(Some(&canonical)).ok()
 }
@@ -678,7 +674,7 @@ fn codex_gate_message_for_probe_failed(
     if tool_state(binary, present) != "probe-failed" {
         return None;
     }
-    let temporary_root = probe_temporary_root()?;
+    let temporary_root = probe_temporary_root(env::var_os(env_names::TMPDIR))?;
     let ttl_seconds = env::var(env_names::LARCH_PROBE_TTL_SECONDS)
         .ok()
         .and_then(|raw| raw.trim().parse::<u64>().ok())

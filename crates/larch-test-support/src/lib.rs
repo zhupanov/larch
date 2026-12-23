@@ -1,5 +1,7 @@
 //! Shared, deterministic fixtures for Rust tests in the larch workspace.
 
+#[cfg(unix)]
+mod audit_panel;
 mod clock;
 mod design;
 mod environment;
@@ -16,6 +18,8 @@ mod run_log;
 mod snapshot_util;
 mod vendor;
 
+#[cfg(unix)]
+pub use audit_panel::{AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD, CURSOR_CHAT, codex_answers};
 pub use clock::TestClock;
 pub use design::{
     DesignEntrySnapshot, DesignFixture, DesignGithubScenario, DesignParityOracle, DesignSession,

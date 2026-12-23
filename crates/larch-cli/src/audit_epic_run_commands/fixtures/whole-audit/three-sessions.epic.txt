@@ -1,0 +1,125 @@
+=== body
+The epic.
+
+<!-- implement-epic:plan:begin -->
+| Step | Status | Issue | Blocked by | What |
+|---|---|---|---|---|
+| s1 | done | acme/app#2 | - | The first step |
+| s2 | done | acme/app#3 | s1 | The second step |
+| s3 | doing | acme/app#4 | s2 | The third step |
+<!-- implement-epic:plan:end -->
+
+<!-- implement-epic:state:begin -->
+Protocol: 2
+
+Written by larch 58.1.2.
+
+```state.tsv
+step	kind	issue	blocked_by	merge_after	state	mr	head	review	rounds	blocking	other	capped	red_after	note	decided_alone
+s1	issue	acme/app#2	-	-	done	acme/app<pr>11	1111111111111111111111111111111111111111	agreed	2	2	1	0	0	-	0
+s2	issue	acme/app#3	s1	-	done	acme/app<pr>12	2222222222222222222222222222222222222222	agreed	1	0	0	0	0	-	0
+s3	issue	acme/app#4	s2	-	doing	-	-	-	0	0	0	0	0	-	0
+```
+
+```waiting.tsv
+kind	ref	holds	since	why
+```
+
+```found.tsv
+issue	found_in	against	filed	adopt
+acme/app#7	s2	s1	2026-01-06	-
+```
+
+```moved.tsv
+issue	to
+```
+<!-- implement-epic:state:end -->
+
+<!-- implement-epic:continuation:begin -->
+#### Where the run stands
+Session 2 drained with s3 under way: its owner has pushed no PR yet.
+#### First
+Start s3's owner again.
+#### Instructions
+none.
+<!-- implement-epic:continuation:end -->
+=== costs:20260106T080000Z-00a1
+table agents
+key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
+20260106T080000Z-00a1.1	b1	1	session	claude-opus-5-6	40	5	221000	100	2000	500000	0	40000	1	30000	1	0	2026-01-06T08:01:00Z	2026-01-06T11:00:00Z	5.1000	session 1	35	0	5	0	21000	2026-01-06T11:00:00Z/30000	req_b1a	req_b1b
+20260106T080000Z-00a1.1	b2	s1	own	claude-opus-5-6	90	10	232000	100	2000	500000	0	40000	1	30000	1	0	2026-01-06T08:05:00Z	2026-01-06T10:00:00Z	12.3400	s1 own	80	0	10	0	21000	2026-01-06T09:40:00Z/30000	req_b2a	req_b2b
+20260106T080000Z-00a1.1	b3	s2	own	claude-opus-5-6	20	0	70000	100	2000	500000	0	40000	0	0	1	0	2026-01-06T10:05:00Z	2026-01-06T10:58:00Z	2.1000	s2 own	20	0	0	0	21000	-	req_b3a	req_b3b
+cli:s1:review:1:codex:1:ok	-	s1	review-codex	gpt-6.3-astra	3	0	0	1000	300	2000	0	0	0	0	1	0	2026-01-06T09:00:00Z	2026-01-06T09:10:00Z	0.0000	codex review 1	-	-	-	-	-	-	-	-
+cli:s1:review:1:cursor:1:ok	-	s1	review-cursor	composer-3	3	0	0	1000	300	2000	0	0	0	0	1	0	2026-01-06T09:00:00Z	2026-01-06T09:10:00Z	0.0000	cursor review 1	-	-	-	-	-	-	-	-
+cli:s1:check:2:codex:1:ok	-	s1	check-codex	gpt-6.3-astra	3	0	0	1000	300	2000	0	0	0	0	1	0	2026-01-06T09:35:00Z	2026-01-06T09:42:00Z	0.0000	codex check 2	-	-	-	-	-	-	-	-
+cli:s1:check:2:cursor:1:ok	-	s1	check-cursor	composer-3	3	0	0	1000	300	2000	0	0	0	0	1	0	2026-01-06T09:35:00Z	2026-01-06T09:42:00Z	0.0000	cursor check 2	-	-	-	-	-	-	-	-
+=== costs:20260106T080000Z-00a1:2
+
+table session
+session	first	last	skill	requests	over_200k	written_again	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_skills	note
+20260106T080000Z-00a1.1	2026-01-06T08:01:00Z	2026-01-06T11:00:00Z	58.1.2	150	15	2	5.1000	14.4400	19.5400	2	9.7700	2	9.7700	-	-	-
+
+table checkpoints
+session	time	requests	context	dollars	finished
+20260106T080000Z-00a1.1	2026-01-06T10:02:00Z	22	120000	16.0000	1
+20260106T080000Z-00a1.1	2026-01-06T10:59:00Z	39	190000	19.0000	2
+
+skill 58.1.2 a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+=== timeline:20260106T080000Z-00a1
+### run
+- 2026-01-06T08:02:00Z note: panel 1: codex, cursor
+### s1
+- 2026-01-06T08:05:00Z start: s1 own
+- 2026-01-06T08:50:00Z wait: acme/app<pr>11 1111111111111111111111111111111111111111
+- 2026-01-06T08:58:00Z pipeline: green success https://forge.test/acme/app<pipelines>1 480 1111111111111111111111111111111111111111
+- 2026-01-06T09:12:00Z review: 1 ran codex,cursor failed -
+- 2026-01-06T09:45:00Z review: 2 ran codex,cursor failed -
+- 2026-01-06T09:50:00Z agreed: 1111111111111111111111111111111111111111 rounds 2 blocking 2 other 1 capped 0 decided_alone 0
+- 2026-01-06T10:00:00Z merged: acme/app<pr>11 3333333333333333333333333333333333333333
+### s2
+- 2026-01-06T10:05:00Z start: s2 own
+- 2026-01-06T10:50:00Z agreed: 2222222222222222222222222222222222222222 rounds 1 blocking 0 other 0 capped 0 decided_alone 0
+- 2026-01-06T10:58:00Z merged: acme/app<pr>12 4444444444444444444444444444444444444444
+=== anomalies:20260106T080000Z-00a1
+A1. The wait hung
+Where: s1
+Instead: waited again
+Filed as: acme/app#6
+=== costs:20260107T080000Z-00b2
+table agents
+key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
+20260107T080000Z-00b2.2	c1	2	session	claude-opus-5-6	60	20	240000	100	2000	500000	0	40000	1	30000	1	0	2026-01-07T08:01:00Z	2026-01-07T10:20:00Z	9.6000	session 2	40	0	20	0	21000	2026-01-07T10:15:00Z/30000	req_c1a	req_c1b
+20260107T080000Z-00b2.2	c2	s3	own	claude-opus-5-6	50	0	150000	100	2000	500000	0	40000	0	0	1	0	2026-01-07T08:03:00Z	2026-01-07T10:15:00Z	6.4000	s3 own	50	0	0	0	21000	-	req_c2a	req_c2b
+
+table session
+session	first	last	skill	requests	over_200k	written_again	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_skills	note
+20260107T080000Z-00b2.2	2026-01-07T08:01:00Z	2026-01-07T10:20:00Z	58.1.2	110	20	1	9.6000	6.4000	16.0000	0	-	1	16.0000	-	-	-
+
+table checkpoints
+session	time	requests	context	dollars	finished
+20260107T080000Z-00b2.2	2026-01-07T09:00:00Z	20	120000	5.0000	0
+20260107T080000Z-00b2.2	2026-01-07T10:18:00Z	58	240000	15.8000	0
+
+table drains
+session	time	context
+20260107T080000Z-00b2.2	2026-01-07T10:10:00Z	240000
+
+context 240000 over
+
+skill 58.1.2 a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+=== timeline:20260107T080000Z-00b2
+### s3
+- 2026-01-07T08:03:00Z start: s3 own
+=== anomalies:20260107T080000Z-00b2
+A1. Two owners of one step
+Where: s3
+Instead: stopped one
+Filed as: acme/app#5
+=== costs:20260108T080000Z-00c3
+table agents
+key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
+20260108T080000Z-00c3.3	d1	3	session	claude-opus-5-6	10	0	60000	100	2000	500000	0	40000	0	0	1	0	2026-01-08T08:01:00Z	2026-01-08T08:40:00Z	1.2000	session 3	10	0	0	0	21000	-	req_d1a	req_d1b
+=== timeline:20260108T080000Z-00c3
+### s3
+- 2026-01-08T08:03:00Z start: s3 own 2
+- a line no writer wrote

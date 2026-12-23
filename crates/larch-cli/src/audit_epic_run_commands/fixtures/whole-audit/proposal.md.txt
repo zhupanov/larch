@@ -1,0 +1,46 @@
+# What the runs of `<epic>` say to change in the skills
+
+## What the runs show
+
+The first session cost `19.54` (Session against session; Total, dollars; 20260106T080000Z-00a1) and the second `16.00` (Session against session; Total, dollars; 20260107T080000Z-00b2).
+
+## Proposed changes
+
+### 1. Cut the poll
+
+- **The skill's text**: `skills/implement-epic/SKILL.md`: "the passage"
+- **The figures it rests on**: `19.54` (Session against session; Total, dollars; 20260106T080000Z-00a1), `16.00` (Session against session; Total, dollars; 20260107T080000Z-00b2)
+- **What it would have saved**: `19.54` (Session against session; Total, dollars; 20260106T080000Z-00a1) × 0.1 = 1.95
+- **What it would cost in quality**: nothing a check caught
+- **How to tell, in the next run**: *Total, dollars* falls, and *Findings* doesn't
+- **Scope**: trend
+
+### 2. Drain at 180k
+
+- **The skill's text**: `docs/implement-epic.md`: "the passage"
+- **The figures it rests on**: `costs:20260106T080000Z-00a1`, `round:s1:findings-2.md`
+- **What it would have saved**: `5.10` (Sessions; 20260106T080000Z-00a1; Driver) × 0.5 = 2.55
+- **What it would cost in quality**: nothing a check caught
+- **How to tell, in the next run**: *Total, dollars* falls, and *Findings* doesn't
+- **Scope**: single session
+
+## The anomalies
+
+- `20260106T080000Z-00a1` `A1`: fixed already: its issue is closed
+- `20260107T080000Z-00b2` `A1`: left: one stray owner cost little
+
+## What the audit couldn't see
+
+The third session's costs comment is cut off, so its totals are unknown.
+
+## What the figures can't tell
+
+None.
+
+## What not to change
+
+None.
+
+## For the next run
+
+None.
