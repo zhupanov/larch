@@ -10,17 +10,43 @@ use larch_core::implement_epic::{
 };
 use larch_test_support::FakePipeline;
 use std::{
+    cell::Cell,
     fs,
     path::{Path, PathBuf},
+    sync::LazyLock,
 };
 
-/// `git` in `dir`, which must exit 0: its output, trimmed.
+/// The `git` program itself. macOS's `/usr/bin/git` is a stub that starts
+/// it, so a run by that name is two programs, and a whole run makes hundreds.
+#[cfg(test)]
+static GIT: LazyLock<PathBuf> = LazyLock::new(|| {
+    let output = std::process::Command::new("git") // lint-subprocess-via-runner: ok test-only git in the whole run's local clones
+        .arg("--exec-path")
+        .output()
+        .expect("git --exec-path");
+    let git = Path::new(String::from_utf8_lossy(&output.stdout).trim()).join("git");
+    if git.is_file() { git } else { "git".into() }
+});
+
+thread_local! {
+    static GIT_RUNS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many times this thread ran [`git`].
+pub fn git_runs() -> usize {
+    GIT_RUNS.get()
+}
+
+/// `git` in `dir`, which must exit 0: its output, trimmed. It starts no
+/// maintenance of its own.
 #[cfg(test)]
 pub fn git(dir: &Path, arguments: &[&str]) -> String {
-    let output = std::process::Command::new("git") // lint-subprocess-via-runner: ok test-only git in the whole run's local clones
+    GIT_RUNS.set(GIT_RUNS.get() + 1);
+    let output = std::process::Command::new(&*GIT) // lint-subprocess-via-runner: ok test-only git in the whole run's local clones
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=Owner", "-c", "user.email=owner@test"])
+        .args(["-c", "maintenance.auto=false"])
         .args(arguments)
         .output()
         .expect("git");
@@ -53,7 +79,15 @@ pub fn serve(harness: &Harness, project: &str) {
     let (work_text, bare_text) = (work.display().to_string(), bare.display().to_string());
     git(
         &root,
-        &["clone", "--quiet", "--bare", &work_text, &bare_text],
+        &[
+            "clone",
+            "--quiet",
+            "--bare",
+            "-c",
+            "receive.autogc=false",
+            &work_text,
+            &bare_text,
+        ],
     );
     harness.world.forge.add_project(project);
     harness
@@ -183,7 +217,13 @@ fn register(harness: &Harness, clone: &Path, project: &str, head: &str) {
     for line in listed.lines() {
         let mut ids = line.split(' ').map(str::to_owned);
         let commit = ids.next().expect("commit");
+        commits.push(commit.clone());
         let parents: Vec<String> = ids.collect();
+        // An earlier push gave the forge this commit.
+        let key = format!("{project}@{commit}");
+        if harness.world.forge.state().parents.contains_key(&key) {
+            continue;
+        }
         let base = git(clone, &["merge-base", "origin/main", &commit]);
         let mut compared = vec![(
             format!("{project}:main...{commit}"),
@@ -196,8 +236,7 @@ fn register(harness: &Harness, clone: &Path, project: &str, head: &str) {
                 compare(clone, parent, &commit),
             ));
         }
-        known.push((format!("{project}@{commit}"), parents, compared));
-        commits.push(commit);
+        known.push((key, parents, compared));
     }
     let mut state = harness.world.forge.state();
     for (key, parents, compared) in known {

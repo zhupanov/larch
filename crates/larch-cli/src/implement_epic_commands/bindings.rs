@@ -69,9 +69,11 @@ pub fn env_os(name: &str) -> Option<std::ffi::OsString> {
 /// `read`'s value of `name` from the process environment. Unit tests share
 /// one process with the operator's environment (#9374), so under test an
 /// `implement-epic` setting is never read from it: a test that needs one
-/// sets it with [`set_test_var`].
+/// sets it with [`set_test_var`]. Nor is the installed larch's root, which
+/// `scripts/larch.sh` exports to every job it starts: a test run as such a
+/// job read the installed version where it expected none (#9491).
 pub(super) fn from_process<T>(name: &str, read: impl FnOnce() -> Option<T>) -> Option<T> {
-    if cfg!(test) && name.starts_with(ENV_PREFIX) {
+    if cfg!(test) && (name.starts_with(ENV_PREFIX) || name == "CLAUDE_PLUGIN_ROOT") {
         return None;
     }
     read()

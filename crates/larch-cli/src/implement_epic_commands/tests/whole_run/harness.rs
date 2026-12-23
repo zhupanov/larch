@@ -9,6 +9,7 @@ use super::{
     super::{World, block_on, names},
     panel::FakePanel,
     records::files_named,
+    served::git_runs,
 };
 use crate::audit_implement_epic_commands::{CollectArgs, collect};
 use crate::gitlab_service::with_test_gitlab;
@@ -52,16 +53,16 @@ const DRIVER_SESSION: &str = "0b6fd1c2-aaaa";
 
 /// Rule 4: every wait, poll and watchdog shortened, so a whole run takes
 /// seconds and nothing sleeps on wall time beyond these. The probe's and a
-/// CLI call's watchdogs are ceilings the fake panel answers well within,
-/// with room for a loaded machine; no call that answers waits them out.
+/// CLI call's watchdogs are ceilings no call that answers waits out, so they
+/// are far past what the fake panel takes on a loaded machine.
 pub const SHORT_SETTINGS: [(&str, &str); 9] = [
     ("AWAIT_SECONDS", "2"),
     ("AWAIT_POLL", "1"),
     ("WATCH_SECONDS", "1"),
     ("WAKE_SECONDS", "1"),
     ("ROUND_LOCK_SECONDS", "1"),
-    ("PROBE_SECONDS", "30"),
-    ("CLI_SECONDS", "30"),
+    ("PROBE_SECONDS", "600"),
+    ("CLI_SECONDS", "600"),
     ("GRACE_SECONDS", "0.2"),
     ("APPROVALS_LIFT_SECONDS", "1"),
 ];
@@ -287,6 +288,14 @@ impl Harness {
     /// Every verb called, in order.
     pub fn verbs(&self) -> Vec<String> {
         self.verbs.borrow().clone()
+    }
+
+    /// How much this run did: the verbs it called, the calls the fake
+    /// panel's programs got and this thread's git runs, the harness having a
+    /// thread of its own. It counts work, not seconds, so it is the same on
+    /// a loaded machine.
+    pub fn work(&self) -> usize {
+        self.verbs.borrow().len() + self.panel.calls().len() + git_runs()
     }
 
     /// One verb as its command line, refused or not.
