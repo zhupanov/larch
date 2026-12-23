@@ -270,3 +270,124 @@ fn release_signing_compiles_its_own_unoptimized_tool_without_a_cache() {
     assert!(!workflow.contains("actions/cache"));
     assert!(!workflow.contains("actions/download-artifact"));
 }
+
+/// Splits a workflow into its jobs, keyed by job id.
+fn jobs(workflow: &str) -> Vec<(String, String)> {
+    let (_, body) = workflow.split_once("\njobs:\n").expect("jobs section");
+    let mut jobs: Vec<(String, String)> = Vec::new();
+    for line in body.lines() {
+        let id = line
+            .strip_prefix("  ")
+            .and_then(|rest| rest.strip_suffix(':'))
+            .filter(|id| !id.starts_with([' ', '#']));
+        if let Some(id) = id {
+            jobs.push((id.to_owned(), String::new()));
+        } else if let Some((_, job)) = jobs.last_mut() {
+            job.push_str(line);
+            job.push('\n');
+        }
+    }
+    jobs
+}
+
+#[test]
+fn only_the_main_publisher_saves_rust_dependency_caches() {
+    let root = repository_root();
+    let read = |path: &str| {
+        fs::read_to_string(root.join(path)).unwrap_or_else(|error| panic!("read {path}: {error}"))
+    };
+    let ci = read(".github/workflows/ci.yaml");
+    let publisher = read(".github/workflows/main-cache-publication.yaml");
+    let coverage_action = read(".github/actions/rust-coverage/action.yaml");
+    let keys = read(".github/actions/main-cache-keys/action.yaml");
+
+    // Pull request validation restores caches and never writes one.
+    assert!(!ci.contains("actions/cache/save@"));
+    assert!(!ci.contains("uses: actions/cache@"));
+    assert!(!ci.contains("COVERAGE_TARGET_CACHE_PUBLICATION: \"main-push\""));
+    let save = coverage_action
+        .split("\n    - name: ")
+        .find(|step| step.contains("actions/cache/save@"))
+        .expect("coverage cache save step");
+    assert_eq!(coverage_action.matches("actions/cache/save@").count(), 1);
+    assert_contains_all(
+        save,
+        &[
+            "github.ref == 'refs/heads/main' &&",
+            "env.COVERAGE_TARGET_CACHE_PUBLICATION == 'main-push' && (github.event_name == 'push' ||",
+        ],
+    );
+
+    // Each dependency producer passes admission, compiles only on a miss, and
+    // never starts from an older cache.
+    let publisher_jobs = jobs(&publisher);
+    for (id, compile) in [
+        ("main-cache-rust-lint-deps", "make rust-clippy"),
+        (
+            "main-cache-coverage-target",
+            "uses: ./.github/actions/rust-coverage",
+        ),
+    ] {
+        let (_, job) = publisher_jobs
+            .iter()
+            .find(|(job_id, _)| job_id == id)
+            .unwrap_or_else(|| panic!("missing publisher job {id}"));
+        assert_contains_all(
+            job,
+            &[
+                "needs: [main-cache-admission]",
+                "if: github.event.repository.owner.type != 'Organization'",
+                "lookup-only: true",
+                "cache-hit != 'true'",
+                compile,
+            ],
+        );
+    }
+    assert!(!publisher.contains("restore-keys"));
+    assert!(!publisher.contains("FALLBACK_KEY"));
+    assert!(keys.contains("if [ \"$GITHUB_EVENT_NAME\" = pull_request ]; then"));
+}
+
+#[test]
+fn rust_dependency_cache_consumers_match_the_published_profile() {
+    let root = repository_root();
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yaml")).expect("read CI workflow");
+    let consumers = jobs(&ci)
+        .into_iter()
+        .filter(|(_, job)| job.contains("outputs.rust-lint-deps }}"))
+        .map(|(id, job)| {
+            // Cargo ignores dependencies that were built with another profile.
+            assert_contains_all(
+                &job,
+                &[
+                    "\n    runs-on: ubuntu-24.04\n",
+                    "\n      CARGO_INCREMENTAL: \"0\"\n",
+                    "\n      CARGO_PROFILE_DEV_DEBUG: \"0\"\n",
+                    "\n      CARGO_PROFILE_TEST_DEBUG: \"0\"\n",
+                    "outputs.rust-lint-deps-fallback }}",
+                ],
+            );
+            id
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        consumers,
+        ["test-harnesses", "rust-lint", "contains-pins", "gitleaks", "agent-sync"]
+    );
+
+    // One reviewed size limit covers the producer and every other lane.
+    let inventory = fs::read_to_string(root.join(".github/main-cache-inventory.json"))
+        .expect("read cache inventory");
+    let publisher = fs::read_to_string(root.join(".github/workflows/main-cache-publication.yaml"))
+        .expect("read cache publisher");
+    let limit = "2000000000";
+    assert!(inventory.contains(&format!("\"maximum_bytes\": {limit}")));
+    assert_contains_all(
+        &publisher,
+        &[
+            &format!("COVERAGE_TARGET_CACHE_MAX_BYTES: \"{limit}\""),
+            &format!("--maximum-bytes {limit}"),
+        ],
+    );
+    assert!(ci.contains(&format!("COVERAGE_TARGET_CACHE_MAX_BYTES: \"{limit}\"")));
+}

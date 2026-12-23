@@ -832,23 +832,27 @@ timings are not comparable with the covered policy phase; use the policy
 artifact for current per-rule evidence.
 
 Cargo registry and Git inputs use a restore-only cache action in every Rust
-lane. The validation workflow never saves a production cache. On an exact
+lane. The validation workflow never saves a production cache. In a repository
+without a merge queue, the trusted-main publisher compiles the lint and coverage
+dependencies itself after a push to `main`. In a merge-queue repository, on an exact
 primary-key miss, its successful `merge_group` lanes stage a bounded candidate
 artifact; the separate trusted-main publisher can use it only after `main`
 contains that exact merge-group source SHA. Pull requests and manual benchmark
 dispatches therefore use the same restore cache class but cannot publish Cargo
 inputs; none of the coverage lanes caches `target/` as a broad entry.
 
-The coverage dependency cache is enabled with a reviewed 1,400,000,000-byte
+The coverage dependency cache is enabled with a reviewed 2,000,000,000-byte
 dependency-only bound. Its versioned exact key includes the runner,
 architecture, target triple, toolchain, manifests and lockfile, coverage-tool
 version, selected compiler profile, feature mode, linker, Cargo configuration,
-and schema. It has no coverage-target `restore-keys` fallback. A bound above
-2 GiB needs explicit transfer-cost evidence in the activating pull request.
+and schema. A bound above 2 GiB needs explicit transfer-cost evidence in the
+activating pull request.
 
-A pull request may restore only its exact default-branch cache but can never
-save it. Production publication requires a successful, exact-source
-merge-group validation, the resulting `main` SHA, a primary-key miss, a
+A pull request restores the exact default-branch cache, or the newest one with
+the same toolchain and profile when a release or dependency change moved the
+key. Cargo then compiles what does not match. A pull request can never save the
+cache. In a merge-queue repository, production publication requires a successful,
+exact-source merge-group validation, the resulting `main` SHA, a primary-key miss, a
 completed candidate artifact upload, a passing size guard, and a verified
 candidate manifest. Before staging, the workflow removes profile/report data
 and workspace products from `target/llvm-cov-target`, then publishes its

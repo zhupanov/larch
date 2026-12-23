@@ -17,7 +17,7 @@ runs:
           *) printf 'invalid coverage target cache enabled value: %s\n' "$COVERAGE_TARGET_CACHE_ENABLED" >&2; exit 1 ;;
         esac
         case "${COVERAGE_TARGET_CACHE_PUBLICATION:?}" in
-          main-cache-candidate|main-dispatch-benchmark) ;;
+          main-cache-candidate|main-push|main-dispatch-benchmark) ;;
           *) printf 'invalid coverage target cache publication: %s\n' "$COVERAGE_TARGET_CACHE_PUBLICATION" >&2; exit 1 ;;
         esac
         case "${RUST_COVERAGE_PHASE_MODE:?}" in
@@ -25,7 +25,7 @@ runs:
           *) printf 'invalid Rust coverage phase mode: %s\n' "$RUST_COVERAGE_PHASE_MODE" >&2; exit 1 ;;
         esac
         case "${RUST_COVERAGE_EXECUTION_ROLE:?}" in
-          combined|test-shard)
+          combined|dependencies|test-shard)
             coverage_run_tests=true
             ;;
           policy)
@@ -53,6 +53,10 @@ runs:
         fi
         case "$RUST_COVERAGE_EXECUTION_ROLE" in
           combined) coverage_run_policy="$coverage_primary_shard" ;;
+          dependencies)
+            coverage_primary_shard=false
+            coverage_run_policy=false
+            ;;
           test-shard) coverage_run_policy=false ;;
           policy)
             coverage_primary_shard=false
@@ -139,9 +143,9 @@ runs:
           printf 'COVERAGE_TARGET_CACHE_RESTORE_STARTED=0\n' >> "$GITHUB_ENV"
         fi
     # Keep coverage compiler dependencies separate from Cargo inputs and the
-    # two tool binaries. There is intentionally no restore-keys fallback:
-    # a related but incompatible target can cost more to transfer than it
-    # saves to compile.
+    # two tool binaries. The fallback prefix is set only for pull requests. It
+    # keeps the toolchain and profile identity, and Cargo's fingerprints decide
+    # which restored dependencies still match this checkout.
     - name: Restore coverage dependencies
       id: coverage-target-cache
       if: env.COVERAGE_TARGET_CACHE_ENABLED == 'true'
@@ -149,6 +153,7 @@ runs:
       with:
         path: target/llvm-cov-target
         key: ${{ env.COVERAGE_TARGET_CACHE_KEY }}
+        restore-keys: ${{ env.COVERAGE_TARGET_CACHE_FALLBACK_KEY }}
     # Keep the status functions in step conditions. job.status is not updated
     # until the job finishes, so diagnostics must receive a persisted result.
     - name: Mark prior Rust coverage failure before restore diagnostics
@@ -192,11 +197,16 @@ runs:
           restore_seconds="$((finished - started))"
           restore_step_outcome="${{ steps.coverage-target-cache.outcome }}"
           cache_hit="${{ steps.coverage-target-cache.outputs.cache-hit }}"
+          # cache-hit is not true for either a fallback restore or a miss.
+          if [ "$cache_hit" != true ] && [ -n "${{ steps.coverage-target-cache.outputs.cache-matched-key }}" ]; then
+            cache_hit=fallback
+          fi
           case "$restore_step_outcome" in
             success)
               case "$cache_hit" in
-                true)
+                true|fallback)
                   restore_outcome=hit
+                  [ "$cache_hit" = true ] || restore_outcome=fallback-hit
                   coverage_target_dir="$GITHUB_WORKSPACE/target/llvm-cov-target"
                   test -d "$coverage_target_dir" || {
                     printf 'coverage target cache hit restored no directory: %s\n' "$coverage_target_dir" >&2
@@ -453,6 +463,10 @@ runs:
         else
           run_timed compilation compile_policy_coverage
         fi
+        if [ "$RUST_COVERAGE_EXECUTION_ROLE" = dependencies ]; then
+          # The trusted publisher needs only the compiled dependencies.
+          exit 0
+        fi
         # Reuse the coverage-instrumented target and compiler environment.
         # This keeps required doctests visible and locked without rebuilding
         # the workspace in Cargo's default target directory.
@@ -641,6 +655,7 @@ runs:
         bash scripts/test-rust-integration-consumer.sh
         LARCH_BINARY="$LARCH_TEST_RUST_BINARY" make test-findings-classification
     - name: Upload Rust coverage report
+      if: success() && env.RUST_COVERAGE_EXECUTION_ROLE != 'dependencies'
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: rust-coverage-lcov${{ env.COVERAGE_LCOV_ARTIFACT_SUFFIX }}
@@ -746,6 +761,13 @@ runs:
           fi
         fi
         cache_size_bytes="$((cache_size_kib * 1024))"
+        if [ "$COVERAGE_TARGET_CACHE_PUBLICATION" = main-push ] \
+          && [ "$cache_size_bytes" -gt "$COVERAGE_TARGET_CACHE_MAX_BYTES" ]; then
+          # Fail the publisher: a quiet skip would leave every pull request cold.
+          printf '::error::coverage target cache is too large to publish: %s > %s\n' \
+            "$cache_size_bytes" "$COVERAGE_TARGET_CACHE_MAX_BYTES"
+          exit 1
+        fi
         {
           printf 'post-prune-bytes\t%s\n' "$cache_size_bytes"
           printf 'workspace-targets\t%s\n' "$(tr '\n' ',' < "$workspace_targets")"
@@ -929,8 +951,9 @@ runs:
       id: coverage-target-cache-save
       if: >-
         success() && env.COVERAGE_TARGET_CACHE_ENABLED == 'true' &&
-        env.COVERAGE_TARGET_CACHE_PUBLICATION == 'main-dispatch-benchmark' &&
-        github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+        github.ref == 'refs/heads/main' &&
+        ((env.COVERAGE_TARGET_CACHE_PUBLICATION == 'main-dispatch-benchmark' && github.event_name == 'workflow_dispatch') ||
+        (env.COVERAGE_TARGET_CACHE_PUBLICATION == 'main-push' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))) &&
         steps.coverage-target-cache.outputs.cache-hit != 'true' && steps.coverage-target-cache-prune.outcome == 'success' &&
         env.COVERAGE_TARGET_CACHE_SAVE_ALLOWED == 'true'
       uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -1014,6 +1037,13 @@ runs:
               outcome=success
               detail="staged-for-trusted-main-publication;${candidate_outcomes}"
             fi
+            ;;
+          main-push)
+            case "${{ steps.coverage-target-cache-save.outcome }}" in
+              success|failure) outcome="${{ steps.coverage-target-cache-save.outcome }}" ;;
+              *) outcome=skipped ;;
+            esac
+            detail="main-push;${save_outcomes}"
             ;;
           main-dispatch-benchmark)
             if [ "$event_name" != workflow_dispatch ] || [ "$ref_name" != refs/heads/main ]; then

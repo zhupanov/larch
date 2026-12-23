@@ -186,6 +186,105 @@ jobs:
           path: ~/.cache/larch/tools/gitleaks
           key: ${{ steps.main-cache-keys.outputs.gitleaks }}
 
+  # Without a merge queue there is no verified candidate to promote, so these
+  # two jobs compile the dependencies from the main checkout. They always build
+  # from nothing: an older cache would carry its unused files forward.
+  main-cache-rust-lint-deps:
+    name: main-cache-rust-lint-deps
+    needs: [main-cache-admission]
+    if: github.event.repository.owner.type != 'Organization'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            /*
+            !/larch-logs/
+          sparse-checkout-cone-mode: false
+      - id: main-cache-keys
+        uses: ./.github/actions/main-cache-keys
+      - id: rust-lint-deps-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: target/debug
+          key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
+          lookup-only: true
+      # Clippy leaves only check metadata for most dependencies. The build adds
+      # the compiled libraries that the jobs which build larch need.
+      - name: Compile Rust lint and build dependencies on a miss
+        if: steps.rust-lint-deps-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          make rust-clippy
+          cargo build --locked --package larch-cli --bin larch
+          cargo clean --workspace
+          du -sh target/debug
+      - name: Save Rust lint dependencies
+        if: success() && steps.rust-lint-deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: target/debug
+          key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
+
+  main-cache-coverage-target:
+    name: main-cache-coverage-target
+    needs: [main-cache-admission]
+    if: github.event.repository.owner.type != 'Organization'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_NEXTEST_VERSION: "0.9.137"
+      CARGO_NEXTEST_ARCHIVE_SHA256: "38fd6275e111b200bbbed1bd2ae91cbb0d7edd28504879875cff2b3d96f3f311"
+      CARGO_NEXTEST_BINARY_SHA256: "9c05bd3c7c5da1286b193873f12b37db386485fa483d8fa0554e68a53d9df550"
+      CARGO_LLVM_COV_VERSION: "0.8.7"
+      CARGO_LLVM_COV_ARCHIVE_SHA256: "9a75fe29538d3800b3da57f6f6efb64cba5c720a257bf0cb8b51f39d495a9168"
+      CARGO_LLVM_COV_BINARY_SHA256: "8bff2fb8e14655f92d50afe7873945c6e46981505f3f3469683bf11da1ff8042"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
+      NEXTEST_TEST_THREADS: "16"
+      COVERAGE_PROFILE_BENCHMARK: "false"
+      COVERAGE_PROFILE_SAMPLE: "1"
+      RUST_COVERAGE_PHASE_MODE: sequential
+      RUST_COVERAGE_EXECUTION_ROLE: dependencies
+      COVERAGE_TIMING_ARTIFACT_SUFFIX: "-main-push"
+      COVERAGE_TARGET_CACHE_ENABLED: "true"
+      COVERAGE_TARGET_CACHE_PUBLICATION: "main-push"
+      COVERAGE_TARGET_CACHE_MAX_BYTES: "2000000000"
+    steps:
+      - name: Start Rust coverage job timing
+        run: |
+          set -euo pipefail
+          printf 'COVERAGE_JOB_TIMING_STARTED=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            /*
+            !/larch-logs/
+          sparse-checkout-cone-mode: false
+      - id: main-cache-keys
+        uses: ./.github/actions/main-cache-keys
+      - id: coverage-target-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: target/llvm-cov-target
+          key: ${{ steps.main-cache-keys.outputs.coverage-target }}
+          lookup-only: true
+      # The shared action compiles exactly what a coverage shard compiles, then
+      # prunes, bounds, and saves the dependencies. It runs no test here.
+      - uses: ./.github/actions/rust-coverage
+        if: steps.coverage-target-cache.outputs.cache-hit != 'true'
+        env:
+          CARGO_INPUTS_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
+          CARGO_LLVM_COV_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-llvm-cov }}
+          CARGO_NEXTEST_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-nextest }}
+          COVERAGE_TARGET_CACHE_KEY: ${{ steps.main-cache-keys.outputs.coverage-target }}
+
   main-cache-probe:
     name: main-cache-probe
     needs: [main-cache-admission]
@@ -608,7 +707,7 @@ jobs:
             --artifact-name main-cache-coverage-target-candidate \
             --cache-class coverage-target \
             --cache-key '${{ steps.main-cache-keys.outputs.coverage-target }}' \
-            --maximum-bytes 1400000000 \
+            --maximum-bytes 2000000000 \
             --output-dir "$RUNNER_TEMP/main-cache-promoted/coverage-target" \
             --producer-job 'rust-full shard 1' \
             --source-sha "$GITHUB_SHA" \
