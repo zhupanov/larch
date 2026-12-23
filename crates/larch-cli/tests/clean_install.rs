@@ -1886,6 +1886,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "decisions",
     ),
     CleanInstallCase::new(
+        "clean-install-audit-epic-run-file",
+        "audit-epic-run",
+        "file",
+    ),
+    CleanInstallCase::new(
         "clean-install-audit-epic-run-figures",
         "audit-epic-run",
         "figures",

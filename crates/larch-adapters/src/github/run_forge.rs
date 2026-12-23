@@ -11,7 +11,7 @@ use super::{
 };
 use crate::github_actions::encode_path_segment;
 use larch_core::{
-    DONE_PREFIX, GitHubActionsError, GitHubActionsErrorKind, GitHubCloseReason,
+    CreatedIssue, DONE_PREFIX, GitHubActionsError, GitHubActionsErrorKind, GitHubCloseReason,
     GitHubRepositoryRef, GitHubService, IMPLEMENTING_PREFIX, IssueCreateRequest,
     IssueMutationField, IssueMutationRequest, ProcessCancellation,
     epic_forge::EpicForge,
@@ -2256,6 +2256,18 @@ impl GitHubRunForge<'_> {
         body: &str,
         labels: &[String],
     ) -> Result<String, Failure> {
+        let created = self.new_issue(project, title, body, labels).await?;
+        Ok(format!("{project}#{}", created.number))
+    }
+
+    /// File an issue through the issue-mutation owner.
+    async fn new_issue(
+        &self,
+        project: &str,
+        title: &str,
+        body: &str,
+        labels: &[String],
+    ) -> Result<CreatedIssue, Failure> {
         let request = IssueCreateRequest {
             repository: repository(project)?,
             title: title.to_owned(),
@@ -2263,12 +2275,20 @@ impl GitHubRunForge<'_> {
             assign_authenticated_user: false,
             labels: labels.to_vec(),
         };
-        let created = self
-            .owner()
+        self.owner()
             .create(self.cancellation, &AUTHORIZATION, &request)
             .await
-            .map_err(|error| failure(FailureKind::Rejected, error.message()))?;
-        Ok(format!("{project}#{}", created.number))
+            .map_err(|error| failure(FailureKind::Rejected, error.message()))
+    }
+
+    async fn create_audit_item(
+        &self,
+        destination: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<(String, String), Failure> {
+        let created = self.new_issue(destination, title, body, &[]).await?;
+        Ok((format!("{destination}#{}", created.number), created.url))
     }
 
     async fn find_open_issue(&self, project: &str, title: &str) -> Result<Option<String>, Failure> {

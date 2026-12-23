@@ -656,6 +656,15 @@ clean_install_test = "clean-install-audit-epic-run-decisions"
 
 [[commands]]
 domain = "audit-epic-run"
+verb = "file"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9213
+migration_issue = 9240
+clean_install_test = "clean-install-audit-epic-run-file"
+
+[[commands]]
+domain = "audit-epic-run"
 verb = "figures"
 machine_stdout = true
 owner = "rust"

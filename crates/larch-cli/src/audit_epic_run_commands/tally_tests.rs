@@ -7,6 +7,7 @@ mod tally_verb_tests {
         thread_tests::thread_verb_tests::{KINDS, World},
     };
     use crate::implement_epic_commands::Outcome;
+    use larch_core::audit_epic_run::filing::voted_items;
     use std::collections::BTreeMap;
 
     const VOTERS: [&str; 5] = ["codex", "cursor", "opus", "fable", "session"];
@@ -198,6 +199,10 @@ form a: Name it in the refusal
             );
             let voted = VOTED.replace("REF", world.reference);
             assert_eq!(world.text("voted.md"), Some(voted.clone()));
+            // `file` reads the items as they are here.
+            let items = voted_items(&voted).expect("items");
+            let numbers: Vec<_> = items.iter().map(|(number, _)| *number).collect();
+            assert_eq!(numbers, [1, 2, 3]);
 
             // What the panel read is said after the voter line.
             world.write(
