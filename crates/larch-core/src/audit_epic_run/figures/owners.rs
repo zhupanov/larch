@@ -11,12 +11,12 @@ use super::{
     cost::{evidence, spent},
     helpers::{UNKNOWN, count, known, money, secs},
     page::{Cell, Column, Page, TableRow},
-    run::{RUN_LABEL, Row, Run, STATE_FILE, cell},
+    run::{Row, Run, STATE_FILE, cell},
     sentences,
     timeline::{Line, Timeline, owner_start},
 };
 use crate::{
-    audit_epic_run::read::{AGENTS_FILE, TIMELINE_FILE},
+    audit_epic_run::read::AGENTS_FILE,
     implement_epic::{
         brief::Role,
         timeline::{Context, Form as _, Start, Text, parse},
@@ -214,10 +214,7 @@ impl<'a> Owners<'a> {
         Self {
             run,
             timeline,
-            has_timeline: run
-                .whole(TIMELINE_FILE)
-                .iter()
-                .any(|row| cell(row, "label") != RUN_LABEL),
+            has_timeline: !Timeline::whole(run).lines.is_empty(),
             all: run
                 .whole(AGENTS_FILE)
                 .iter()

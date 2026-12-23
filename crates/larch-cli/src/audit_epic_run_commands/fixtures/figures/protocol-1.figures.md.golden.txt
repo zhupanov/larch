@@ -250,6 +250,26 @@ The time after a line runs to the step's next line, whatever that is: after `sta
 
 *After* a phase: its lines and the time after them; `<lines>, -` when none of them has a time, and - with no line of the phase. An `own <n>` line, an owner start in version 58's log, counts as `start`; any other phase is in *Each line* alone. *Agreed to merged*: from the step's last agreement (an `agreed` line, a note starting `agreed `, or an `end` starting `agreed`) to its last `merged` line after it.
 
+### Landings
+
+No landing took a lock in the timeline: the pipelines a landing waited on are unknown.
+
+### Conflicts at landing
+
+No note `landing: ends conflict <PR>: <why>` in the timeline: no landing ended in conflict, or each was logged before the note existed; paths and resolution unknown.
+
+### Overtakes
+
+No lock request by its waiter in the timeline: the overtakes are unknown.
+
+### Merges into the default branch
+
+| Project | Branch | From | To | Span | The run's | Others' | Evidence |
+|---|---|---|---|---|---|---|---|
+| acme/app | - | 2025-12-20T10:20:00Z | 2025-12-20T10:20:00Z | 0:00:00 | 1 | - | `timeline:20251220T080000Z` |
+
+From the first to the last of the run's `merged` lines in each project. *Others'*: the commits on the branch's first-parent line in that span that no `merged` line of the run names; like *Branch*, - where the forge could not answer or was not asked. The two columns rest on slightly different spans at the first merge: larch logs a `merged` line after the merge, so the run's first merge counts in *The run's* though its commit usually stands just before the span, and so may another's commit between the two, which is in neither. In a project whose merges fast-forward, each commit of a PR but its head counts as another's, the run's own among them.
+
 ### Pipeline waits
 
 | Project | Session | Pipelines | Median | Longest | Timed by the forge | Median, the forge's | Longest, the forge's | Evidence |

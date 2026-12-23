@@ -2,18 +2,24 @@
 //! took beside what the forge measured, and every line behind them.
 
 use super::{
+    conflicts,
     helpers::{UNKNOWN, hms, known},
-    listed,
+    landings, listed, overtakes,
     page::{Cell, Column, Page, TableRow},
-    run::{RUN_LABEL, Run, cell},
+    run::Run,
     sentences,
     timeline::{Line, Timeline, is_own_phase},
 };
 use crate::{
-    audit_epic_run::read::{TIMELINE_FILE, evidence::block_id},
+    audit_epic_run::read::evidence::block_id,
     fluff_analysis::parse_ascii_digits,
     implement_epic::{
-        blocks::key_started, parse_utc, table::project_of, timeline::PHASES_2, utc_seconds,
+        blocks::key_started,
+        cost::prices::PriceTable,
+        parse_utc,
+        table::project_of,
+        timeline::{PHASES_2, Text, parse},
+        utc_seconds,
     },
 };
 use std::{
@@ -36,33 +42,39 @@ const WAIT_COLUMNS: [&str; 6] = [
     "Longest, the forge's",
 ];
 
-/// Write the section.
-pub fn write(run: &Run, page: &mut Page<'_>) {
+/// Write the section. `beside` is the other epic's run, whose lock requests
+/// *Overtakes* sets beside this one's.
+pub fn write(run: &Run, beside: Option<&Run>, prices: &PriceTable, page: &mut Page<'_>) {
     page.heading(2, "Timelines");
-    let has_step = run
-        .whole(TIMELINE_FILE)
-        .iter()
-        .any(|row| cell(row, "label") != RUN_LABEL);
-    if !has_step {
-        page.text(sentences::NO_TIMELINE);
-        return;
-    }
     let timelines = Timelines::new(run, Timeline::sorted(run));
+    let beside = beside.map(|other| Timelines::new(other, Timeline::sorted(other)));
     if timelines.lines.is_empty() {
-        page.text(&sentences::no_selected_step(&listed(&run.sessions(), "")));
+        if Timeline::whole(run).lines.is_empty() {
+            page.text(sentences::NO_TIMELINE);
+        } else {
+            page.text(&sentences::no_selected_step(&listed(&run.sessions(), "")));
+        }
+        if beside.is_some() {
+            overtakes::write(&timelines, beside.as_ref(), page);
+        }
         return;
     }
     timelines.by_step(page);
+    landings::write(&timelines, prices, page);
+    conflicts::write(&timelines, page);
+    overtakes::write(&timelines, beside.as_ref(), page);
+    landings::merges(&timelines, page);
     // A session can wait on a step none of its agents was charged to.
     Timelines::new(run, Timeline::whole(run)).pipeline_waits(page);
     timelines.each_line(page);
 }
 
-struct Timelines<'a> {
-    run: &'a Run,
-    lines: Vec<Line>,
+/// The steps' lines, and the time after each.
+pub(super) struct Timelines<'a> {
+    pub(super) run: &'a Run,
+    pub(super) lines: Vec<Line>,
     /// For each line, the line its time runs to.
-    until: Vec<Option<usize>>,
+    pub(super) until: Vec<Option<usize>>,
 }
 
 /// The lines of one phase, and the time after those that have one.
@@ -166,12 +178,12 @@ impl<'a> Timelines<'a> {
     }
 
     /// The time after line `i`.
-    fn time(&self, i: usize) -> Option<i64> {
+    pub(super) fn time(&self, i: usize) -> Option<i64> {
         self.until[i].map(|next| self.lines[next].time - self.lines[i].time)
     }
 
     /// The timeline comments that hold the lines of `read`.
-    fn evidence(&self, read: impl IntoIterator<Item = usize>) -> Vec<String> {
+    pub(super) fn evidence(&self, read: impl IntoIterator<Item = usize>) -> Vec<String> {
         let sessions: BTreeSet<&str> = read
             .into_iter()
             .map(|i| self.lines[i].session.as_str())
@@ -183,8 +195,15 @@ impl<'a> Timelines<'a> {
             .collect()
     }
 
+    /// The typed text of line `i`; `None` for free text, and for a text that
+    /// breaks its form, as version 58's do.
+    pub(super) fn typed(&self, i: usize) -> Option<Text> {
+        let line = &self.lines[i];
+        parse(&line.phase, &line.text).ok().flatten()
+    }
+
     /// Each step's lines, in the timeline's order.
-    fn steps(&self) -> Vec<Range<usize>> {
+    pub(super) fn steps(&self) -> Vec<Range<usize>> {
         let mut start = 0;
         self.lines
             .chunk_by(|a, b| a.step == b.step)

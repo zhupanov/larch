@@ -387,6 +387,13 @@ By step	s1	After note	1, 0:40:00	20260112T080000Z-00d1	timeline:20260112T080000Z
 By step	s1	After ask	-	20260112T080000Z-00d1	timeline:20260112T080000Z-00d1
 By step	s1	After answer	-	20260112T080000Z-00d1	timeline:20260112T080000Z-00d1
 By step	s1	Agreed to merged	0:03:00	20260112T080000Z-00d1	timeline:20260112T080000Z-00d1
+Merges into the default branch	acme/app	Project	acme/app	20260112T080000Z-00d1	timeline:20260112T080000Z-00d1
+Merges into the default branch	acme/app	Branch	-	20260112T080000Z-00d1	timeline:20260112T080000Z-00d1
+Merges into the default branch	acme/app	From	2026-01-12T10:48:00Z	20260112T080000Z-00d1	timeline:20260112T080000Z-00d1
+Merges into the default branch	acme/app	To	2026-01-12T10:48:00Z	20260112T080000Z-00d1	timeline:20260112T080000Z-00d1
+Merges into the default branch	acme/app	Span	0:00:00	20260112T080000Z-00d1	timeline:20260112T080000Z-00d1
+Merges into the default branch	acme/app	The run's	1	20260112T080000Z-00d1	timeline:20260112T080000Z-00d1
+Merges into the default branch	acme/app	Others'	-	20260112T080000Z-00d1	timeline:20260112T080000Z-00d1
 Each line	s1 / 2026-01-12T08:05:00Z / start	Step	s1	20260112T080000Z-00d1	timeline:20260112T080000Z-00d1
 Each line	s1 / 2026-01-12T08:05:00Z / start	Time	2026-01-12T08:05:00Z	20260112T080000Z-00d1	timeline:20260112T080000Z-00d1
 Each line	s1 / 2026-01-12T08:05:00Z / start	Phase	start	20260112T080000Z-00d1	timeline:20260112T080000Z-00d1

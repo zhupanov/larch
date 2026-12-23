@@ -273,7 +273,7 @@ impl<'a> Transcripts<'a> {
         }
         page.text(SOURCES);
         if !table.is_empty() {
-            let share = |of: &str| Column::new("Of all").quoted_as(&format!("{of}, of all"));
+            let share = |of: &str| Column::new("Of all").recorded_as(&format!("{of}, of all"));
             page.table(
                 &[
                     Column::key("Kind"),

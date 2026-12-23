@@ -39,8 +39,9 @@ pub fn decode_list_path(text: &str) -> Option<String> {
     let decoded: Vec<String> = pieces
         .iter()
         .map(|piece| {
-            if piece.is_empty() {
-                Some(String::new())
+            // A `-` beside a comma is no whole path, so it stands as itself.
+            if piece.is_empty() || *piece == "-" {
+                Some((*piece).to_owned())
             } else {
                 decode_path(piece)
             }

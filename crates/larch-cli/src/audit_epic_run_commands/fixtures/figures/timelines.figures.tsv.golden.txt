@@ -561,6 +561,27 @@ By step	all	After note	6, 0:13:00	20260105T080000Z-00a1,20260106T080000Z-00b2	ti
 By step	all	After ask	-	20260105T080000Z-00a1,20260106T080000Z-00b2	timeline:20260105T080000Z-00a1,timeline:20260106T080000Z-00b2
 By step	all	After answer	-	20260105T080000Z-00a1,20260106T080000Z-00b2	timeline:20260105T080000Z-00a1,timeline:20260106T080000Z-00b2
 By step	all	Agreed to merged	3, 21:18:00	20260105T080000Z-00a1,20260106T080000Z-00b2	timeline:20260105T080000Z-00a1,timeline:20260106T080000Z-00b2
+Merges into the default branch	acme/widgets	Project	acme/widgets	20260105T080000Z-00a1	timeline:20260105T080000Z-00a1
+Merges into the default branch	acme/widgets	Branch	-	20260105T080000Z-00a1	timeline:20260105T080000Z-00a1
+Merges into the default branch	acme/widgets	From	2026-01-05T09:01:00Z	20260105T080000Z-00a1	timeline:20260105T080000Z-00a1
+Merges into the default branch	acme/widgets	To	2026-01-05T10:20:00Z	20260105T080000Z-00a1	timeline:20260105T080000Z-00a1
+Merges into the default branch	acme/widgets	Span	1:19:00	20260105T080000Z-00a1	timeline:20260105T080000Z-00a1
+Merges into the default branch	acme/widgets	The run's	3	20260105T080000Z-00a1	timeline:20260105T080000Z-00a1
+Merges into the default branch	acme/widgets	Others'	-	20260105T080000Z-00a1	timeline:20260105T080000Z-00a1
+Merges into the default branch	acme/app	Project	acme/app	20260106T080000Z-00b2	timeline:20260106T080000Z-00b2
+Merges into the default branch	acme/app	Branch	-	20260106T080000Z-00b2	timeline:20260106T080000Z-00b2
+Merges into the default branch	acme/app	From	2026-01-06T08:05:00Z	20260106T080000Z-00b2	timeline:20260106T080000Z-00b2
+Merges into the default branch	acme/app	To	2026-01-06T08:05:00Z	20260106T080000Z-00b2	timeline:20260106T080000Z-00b2
+Merges into the default branch	acme/app	Span	0:00:00	20260106T080000Z-00b2	timeline:20260106T080000Z-00b2
+Merges into the default branch	acme/app	The run's	1	20260106T080000Z-00b2	timeline:20260106T080000Z-00b2
+Merges into the default branch	acme/app	Others'	-	20260106T080000Z-00b2	timeline:20260106T080000Z-00b2
+Merges into the default branch	acme/gadgets	Project	acme/gadgets	20260106T080000Z-00b2	timeline:20260106T080000Z-00b2
+Merges into the default branch	acme/gadgets	Branch	-	20260106T080000Z-00b2	timeline:20260106T080000Z-00b2
+Merges into the default branch	acme/gadgets	From	2026-01-06T08:20:00Z	20260106T080000Z-00b2	timeline:20260106T080000Z-00b2
+Merges into the default branch	acme/gadgets	To	2026-01-06T08:20:00Z	20260106T080000Z-00b2	timeline:20260106T080000Z-00b2
+Merges into the default branch	acme/gadgets	Span	0:00:00	20260106T080000Z-00b2	timeline:20260106T080000Z-00b2
+Merges into the default branch	acme/gadgets	The run's	1	20260106T080000Z-00b2	timeline:20260106T080000Z-00b2
+Merges into the default branch	acme/gadgets	Others'	-	20260106T080000Z-00b2	timeline:20260106T080000Z-00b2
 Pipeline waits	acme/widgets / 20260105T080000Z-00a1	Project	acme/widgets	20260105T080000Z-00a1	timeline:20260105T080000Z-00a1
 Pipeline waits	acme/widgets / 20260105T080000Z-00a1	Session	20260105T080000Z-00a1	20260105T080000Z-00a1	timeline:20260105T080000Z-00a1
 Pipeline waits	acme/widgets / 20260105T080000Z-00a1	Pipelines	3	20260105T080000Z-00a1	timeline:20260105T080000Z-00a1
