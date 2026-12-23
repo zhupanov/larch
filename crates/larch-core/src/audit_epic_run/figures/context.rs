@@ -25,7 +25,7 @@ use std::{cmp::Reverse, collections::BTreeSet};
 
 /// The context past which an owner calls in a fixer, `/implement-epic`'s
 /// default.
-const FIXER_LIMIT: u64 = 150_000;
+pub(super) const FIXER_LIMIT: u64 = 150_000;
 /// An owner waiting in the foreground sends a request each this many seconds.
 const WAIT_SECONDS: f64 = 150.0;
 /// The role of a step's owner.
