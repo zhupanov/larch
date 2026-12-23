@@ -32,7 +32,7 @@ struct ExpectedCommand {
 const EXPECTED_COMMANDS: [ExpectedCommand; 20] = [
     ExpectedCommand::new("plugin", "read-version", 7749, Some("clean-install-plugin-read-version")),
     ExpectedCommand::new("release", "asset-candidate", 7747, Some("clean-install-release-asset-candidate")),
-    ExpectedCommand::new("release", "asset-run", 7751, None),
+    ExpectedCommand::new("release", "build-assets", 7751, None),
     ExpectedCommand::new("release", "classify-bump", 7749, Some("clean-install-release-classify-bump")),
     ExpectedCommand::new("release", "collect-assets", 7747, Some("clean-install-release-collect-assets")),
     ExpectedCommand::new("release", "ensure-policy", 7751, None),
@@ -208,8 +208,6 @@ fn check_registry_rows(
                 expected.issue
             )));
         }
-        let (python_module, python_function) = expected_python_target(domain, verb)
-            .expect("every final release command has retired Python metadata");
         if let Some(fixture) = expected.clean_install_test
             && table.get("clean_install_test").and_then(Value::as_str) != Some(fixture)
         {
@@ -217,7 +215,9 @@ fn check_registry_rows(
                 "release clean-install coverage drift: {selector}; expected {fixture}"
             )));
         }
-        python_targets.push((python_module.to_owned(), python_function.to_owned()));
+        if let Some((module, function)) = expected_python_target(domain, verb) {
+            python_targets.push((module.to_owned(), function.to_owned()));
+        }
     }
     for expected in &EXPECTED_COMMANDS {
         let selector = expected.selector();
@@ -230,11 +230,12 @@ fn check_registry_rows(
     python_targets
 }
 
+/// The retired Python owner of a ported command. A command that began in Rust
+/// has none.
 fn expected_python_target(domain: &str, verb: &str) -> Option<(&'static str, &'static str)> {
     match (domain, verb) {
         ("plugin", "read-version") => Some(("larch.release.version_bump", "read_plugin_version_main")),
         ("release", "asset-candidate") => Some(("larch.release.assets", "candidate_main")),
-        ("release", "asset-run") => Some(("larch.release.release_finish", "asset_run_main")),
         ("release", "classify-bump") => Some(("larch.release.version_bump", "classify_bump_main")),
         ("release", "collect-assets") => Some(("larch.release.assets", "collect_main")),
         ("release", "ensure-policy") => Some(("larch.release.release_finish", "ensure_policy_main")),

@@ -302,7 +302,6 @@ if [ ! -s "$REDACTED_NOTES_FILE" ]; then
 fi
 STAGE_ENV="$NOTES_DIR/stage.env"
 RECONCILE_ENV="$NOTES_DIR/reconcile-notes.env"
-ASSET_RUN_ENV="$NOTES_DIR/asset-run.env"
 CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" release stage \
   --version "$NEW_VERSION" \
   --notes-file "$REDACTED_NOTES_FILE" \
@@ -346,26 +345,25 @@ if [ "${ADDED_PR_COUNT:-0}" -gt 0 ]; then
     --pr "$PR_NUMBER" > "$STAGE_ENV"
   cat "$STAGE_ENV"
 fi
-TAG="v${NEW_VERSION}"
-CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" release asset-run \
-  --repo "$REPO" \
-  --tag "$TAG" \
-  --source-commit "$RELEASE_COMMIT" > "$ASSET_RUN_ENV"
-cat "$ASSET_RUN_ENV"
-ASSET_RUN_ID=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" kv get --file "$ASSET_RUN_ENV" --key ASSET_RUN_ID --match last)
-test -n "$ASSET_RUN_ID"
 CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob start \
   --step release-assets \
   --tmpdir "$NOTES_DIR" \
   --budget-s 7200 \
   -- \
-  gh run watch "$ASSET_RUN_ID" --repo "$REPO" --compact --exit-status --interval 30
+  "$PWD/scripts/larch.sh" release build-assets \
+  --version "$NEW_VERSION" \
+  --repo "$REPO" \
+  --source-commit "$RELEASE_COMMIT"
 ```
 
 Continue only when the asset bgjob launch prints
 `BGJOB_STATUS=STARTED STEP=release-assets`.
 
-Wait for the tag-triggered asset workflow only through this command, with Bash `timeout: 330000`:
+`release build-assets` owns everything between the draft and a complete signed
+asset set. It tests and builds the tagged commit on this Mac in a clean
+temporary checkout, uploads the archive to the draft, dispatches the asset
+workflow at the tag to sign it, and waits for that run. It needs an Apple
+Silicon Mac. Wait for it only through this command, with Bash `timeout: 330000`:
 
 ```bash
 NOTES_DIR="$(dirname "$PR_LIST_FILE")"
@@ -378,7 +376,7 @@ CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh"
 
 On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately. Emit no prose and call no other tool between waits. On `BGJOB_STATUS=DONE`, read the full KV block and `$NOTES_DIR/bgjob/release-assets.result.env`. Continue only when `BGJOB_RC=0`.
 
-After the workflow succeeds, validate the uploaded draft against the exact
+After the job succeeds, validate the uploaded draft against the exact
 tagged projection commit:
 
 ```bash
@@ -396,11 +394,12 @@ parent is the commit GitHub placed on `main`. `release finish` proves that
 first parent is an ancestor of `origin/main` without bypassing a squash-only
 queue.
 
-On candidate CI or merge failure, stop before staging a tag or draft. If the
-asset workflow or draft validation fails after merge, keep the merged PR, tag,
-and mutable draft for repair. A failed asset workflow may be rerun for the same
-tag and draft; never cut a second version. Repeat the stage verb, the asset
-workflow wait, and validate-draft for recovery. Asset replacement is
+On candidate CI or merge failure, stop before staging a tag or draft. If
+`release build-assets` or draft validation fails after merge, keep the merged
+PR, tag, and mutable draft for repair, and never cut a second version. For
+recovery, repeat the stage verb, the `release-assets` bgjob and its wait, and
+validate-draft. A repeated `release build-assets` rebuilds from the tag and
+replaces the earlier upload. Asset replacement is
 allowed only while the Release remains a draft. To discard a bad draft and
 tag before publication, or to repair a `stable` tip that disagrees with the
 tag, follow the rollback sections of
@@ -593,7 +592,7 @@ Runtime helpers:
 - `"$PWD/scripts/larch.sh" release ensure-policy`: read and verify immutable-release policy without mutating repository configuration
 - `"$PWD/scripts/larch.sh" release stage`: resolve the merged PR commit, build and tag its projection commit, and create or verify its draft Release; `--dry-run` builds and proves the projection only, with no tag, push, or draft
 - `"$PWD/scripts/larch.sh" release reconcile-notes`: recompute `baseline..SOURCE_COMMIT` PRs, write additions vs prepare's list, and surface `ADDED_PR_COUNT`
-- `"$PWD/scripts/larch.sh" release asset-run`: resolve the exact tag-triggered asset workflow run
+- `"$PWD/scripts/larch.sh" release build-assets`: build and test the tagged commit on this Mac, upload the archive to the draft, and wait for the asset workflow to sign it
 - `"$PWD/scripts/larch.sh" release validate-draft`: verify the projection-tag-bound draft and complete asset set before publication
 - `"$PWD/scripts/larch.sh" release finish`: revalidate, publish immutable, verify release attestations, promote Latest, and fast-forward the marketplace-pinned `stable` branch to the tagged commit
 - `"$PWD/scripts/larch.sh" release promote`: promote a specific release after `finish`, or during promote-only recovery

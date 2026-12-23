@@ -4,7 +4,13 @@
 //! `release reconcile-notes` over `baseline..SOURCE_COMMIT` so mid-run merges
 //! are appended to the still-mutable draft body before validate/finish.
 
-use std::{collections::BTreeSet, env, fs, path::Path, process::ExitCode, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env, fs,
+    path::Path,
+    process::ExitCode,
+    time::Duration,
+};
 
 use larch_adapters::{
     AddRequest, CommitMessage, CommitRequest, FetchMode, FetchRequest, GitCli, GitCliPolicy,
@@ -12,28 +18,31 @@ use larch_adapters::{
     TagMutationRequest, TemporaryRoot, TokioProcessRunner, WorktreePath, WorktreeRequest,
     clock::TokioClock,
     github::{
-        AttestationOperations, DraftReleaseInput, OctocrabAttestationTransport,
+        AssetUpload, AttestationOperations, DraftReleaseInput, OctocrabAttestationTransport,
         OctocrabReleaseTransport, ReleaseOperations, RepoSlug,
     },
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{
-    ArtifactAttestationRequest, AsyncClock, GitHubActionsService, GitHubRepositoryRef, GitPath,
-    ReleaseAssetSubject, ReleaseSourceCommit, ReleaseState, ReleaseTag, RepositoryErrorKind,
-    RepositoryRead, Revision, SafeText, WorkflowRun, WorkflowRunFilters, emit_kv,
-    resolve_tag_object_id,
+    ArtifactAttestationRequest, AsyncClock, GitHubActionsService, GitHubMutationOutcome,
+    GitHubRepositoryRef, GitPath, ReleaseAssetSubject, ReleaseSourceCommit, ReleaseState,
+    ReleaseTag, RepositoryErrorKind, RepositoryRead, Revision, SafeText, WorkflowDispatchRequest,
+    WorkflowRun, WorkflowRunFilters, emit_kv, resolve_tag_object_id,
 };
 
 use crate::{
-    git_command_runtime::exact_name_only_request, release_assets, release_common,
+    git_command_runtime::exact_name_only_request, release_assets, release_build, release_common,
     release_plugin_runtime,
 };
 
 const ASSET_WORKFLOW: &str = "rust-release-assets.yaml";
 const ASSET_RUN_REGISTRATION_TIMEOUT: Duration = Duration::from_secs(60);
 const ASSET_RUN_POLL_INTERVAL: Duration = Duration::from_secs(5);
-const ASSET_RUN_NOT_REGISTERED: &str = "tag-triggered asset workflow run is not registered";
-const ASSET_RUN_WAIT_CANCELLED: &str = "asset workflow run registration wait cancelled";
+const ASSET_RUN_COMPLETION_TIMEOUT: Duration = Duration::from_hours(1);
+const ASSET_RUN_COMPLETION_INTERVAL: Duration = Duration::from_secs(20);
+const ASSET_RUN_NOT_REGISTERED: &str = "dispatched asset workflow run is not registered";
+const ASSET_RUN_NOT_COMPLETED: &str = "asset workflow run did not complete in time";
+const ASSET_RUN_WAIT_CANCELLED: &str = "asset workflow run wait cancelled";
 const ORIGIN_MAIN: &str = "origin/main";
 
 pub fn ensure_policy(repo: &str) -> ExitCode {
@@ -80,16 +89,17 @@ fn staged_kv(version: &str, staged: &StagedRelease) -> Vec<(&'static str, String
     ]
 }
 
-pub fn asset_run(repo: &str, tag: &str, source_commit: &str) -> ExitCode {
+pub fn build_assets(version: &str, repo: &str, source_commit: &str) -> ExitCode {
     release_common::command(
         ProductionServices::new(),
-        |services| asset_run_with(services, repo, tag, source_commit),
+        |services| build_assets_with(services, version, repo, source_commit),
         |run| {
             emit_kv("ASSET_RUN_ID", &run.database_id.to_string());
             emit_kv(
                 "ASSET_RUN_URL",
                 &format!("https://github.com/{repo}/actions/runs/{}", run.database_id),
             );
+            emit_kv("ASSETS_READY", "true");
         },
     )
 }
@@ -161,11 +171,24 @@ trait Services: release_common::PostMergeReleaseServices {
         release: &ReleaseState,
         input: &DraftReleaseInput,
     ) -> Result<ReleaseState, String>;
+    /// Build, test, and package the tagged commit on this machine.
+    fn build_archive(
+        &self,
+        identity: &release_build::BuildIdentity<'_>,
+    ) -> Result<release_build::BuiltArchive, String>;
+    fn replace_draft_asset(
+        &self,
+        repo: &RepoSlug,
+        release: &ReleaseState,
+        upload: &AssetUpload,
+    ) -> Result<(), String>;
+    fn dispatch_workflow(&self, request: &WorkflowDispatchRequest) -> Result<(), String>;
     fn workflow_runs(
         &self,
         repo: &GitHubRepositoryRef,
         filters: &WorkflowRunFilters,
     ) -> Result<Vec<WorkflowRun>, String>;
+    fn workflow_run(&self, repo: &GitHubRepositoryRef, id: u64) -> Result<WorkflowRun, String>;
     fn wait_for_asset_run_poll(&self, duration: Duration) -> Result<(), String>;
     fn download_asset(&self, repo: &RepoSlug, asset_id: u64, size: u64) -> Result<Vec<u8>, String>;
     fn verify_artifact(&self, request: &ArtifactAttestationRequest) -> Result<(), String>;
@@ -379,6 +402,51 @@ impl Services for ProductionServices {
         let transport = OctocrabReleaseTransport::new(&self.github, &self.cancellation);
         self.runtime
             .block_on(ReleaseOperations::new(&transport).update_draft_release(repo, release, input))
+            .map_err(|error| error.to_string())
+    }
+
+    fn build_archive(
+        &self,
+        identity: &release_build::BuildIdentity<'_>,
+    ) -> Result<release_build::BuiltArchive, String> {
+        with_detached_worktree(
+            self.repository_root(),
+            &self.runtime,
+            &self.cancellation,
+            self.runner(),
+            identity.projection_commit,
+            "larch-release-build-",
+            |worktree| release_build::build(worktree, identity),
+        )
+    }
+
+    fn replace_draft_asset(
+        &self,
+        repo: &RepoSlug,
+        release: &ReleaseState,
+        upload: &AssetUpload,
+    ) -> Result<(), String> {
+        let transport = OctocrabReleaseTransport::new(&self.github, &self.cancellation);
+        self.runtime
+            .block_on(ReleaseOperations::new(&transport).replace_draft_asset(repo, release, upload))
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    fn dispatch_workflow(&self, request: &WorkflowDispatchRequest) -> Result<(), String> {
+        let outcome = self
+            .runtime
+            .block_on(self.github.dispatch_workflow(request, &self.cancellation))
+            .map_err(|error| error.to_string())?;
+        if outcome == GitHubMutationOutcome::Ambiguous {
+            return Err("asset workflow dispatch outcome is ambiguous".to_owned());
+        }
+        Ok(())
+    }
+
+    fn workflow_run(&self, repo: &GitHubRepositoryRef, id: u64) -> Result<WorkflowRun, String> {
+        self.runtime
+            .block_on(self.github.workflow_run(repo, id, &self.cancellation))
             .map_err(|error| error.to_string())
     }
 
@@ -613,10 +681,42 @@ pub fn build_projection_commit_with_git(
     stable_oid: &str,
     version: &str,
 ) -> Result<String, String> {
+    with_detached_worktree(
+        repo_root,
+        runtime,
+        cancellation,
+        runner,
+        source_commit,
+        "larch-release-projection-",
+        |worktree| {
+            build_projection_commit_in_worktree(
+                worktree,
+                runtime,
+                cancellation,
+                runner,
+                stable_oid,
+                version,
+            )
+        },
+    )
+}
+
+/// Run `operate` in a detached temporary worktree checked out at `commit`.
+///
+/// The worktree is always removed, whether or not `operate` succeeds.
+fn with_detached_worktree<T>(
+    repo_root: &Path,
+    runtime: &LarchRuntime,
+    cancellation: &Cancellation,
+    runner: &TokioProcessRunner,
+    commit: &str,
+    prefix: &str,
+    operate: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<T, String> {
     let temporary_root =
         TemporaryRoot::resolve(Some(&env::temp_dir())).map_err(|error| error.to_string())?;
-    let temporary = SecureTempDir::create(&temporary_root, "larch-release-projection-")
-        .map_err(|error| error.to_string())?;
+    let temporary =
+        SecureTempDir::create(&temporary_root, prefix).map_err(|error| error.to_string())?;
     let worktree_path = temporary.path().join("worktree");
     let worktree = WorktreePath::new(worktree_path.clone()).map_err(|error| error.to_string())?;
 
@@ -630,20 +730,13 @@ pub fn build_projection_commit_with_git(
                 branch: None,
                 detach: true,
                 path: worktree.clone(),
-                start_point: Some(GitRef::new(source_commit).map_err(|error| error.to_string())?),
+                start_point: Some(GitRef::new(commit).map_err(|error| error.to_string())?),
             },
             cancellation,
         ))
         .map_err(|error| error.to_string())?;
 
-    let built = build_projection_commit_in_worktree(
-        &worktree_path,
-        runtime,
-        cancellation,
-        runner,
-        stable_oid,
-        version,
-    );
+    let result = operate(&worktree_path);
 
     let removed = runtime
         .block_on(root_git.worktree(
@@ -659,13 +752,13 @@ pub fn build_projection_commit_with_git(
             // leaves the repository's worktree administrative entry behind; name
             // the path so an operator can `git worktree prune` it.
             format!(
-                "failed to remove temporary projection worktree {}: {error}",
+                "failed to remove temporary release worktree {}: {error}",
                 worktree_path.display()
             )
         });
 
-    // Surface a build failure first; otherwise a cleanup failure fails closed.
-    built.and_then(|oid| removed.map(|()| oid))
+    // Surface an operation failure first; otherwise a cleanup failure fails closed.
+    result.and_then(|value| removed.map(|()| value))
 }
 
 fn build_projection_commit_in_worktree(
@@ -740,31 +833,95 @@ fn build_projection_commit_in_worktree(
         .map_err(|error| error.to_string())
 }
 
-fn asset_run_with(
+/// Build the release archive here, then have the asset workflow sign it.
+///
+/// Rerunning after any failure is safe while the release is still a draft: the
+/// build starts over from the tagged commit and replaces the earlier upload,
+/// and the workflow accepts only the archive whose metadata this call sends.
+fn build_assets_with(
     services: &dyn Services,
+    version: &str,
     repo: &str,
-    tag: &str,
     source_commit: &str,
 ) -> Result<WorkflowRun, String> {
-    if !valid_tag(tag) || !release_assets::is_commit(source_commit) {
-        return Err("invalid release identity".to_owned());
+    let tag = release_tag(version)?;
+    if !release_assets::is_commit(source_commit) {
+        return Err("invalid source commit".to_owned());
     }
-    let (repository, _) = repositories(repo).map_err(|_| "invalid release identity".to_owned())?;
+    let (repository, slug) = repositories(repo)?;
     require_origin(services, &repository)?;
+    if services.remote_tag(&slug, &tag)?.as_deref() != Some(source_commit) {
+        return Err("release tag does not name the source commit".to_owned());
+    }
+    mutable_draft(services, &slug, &tag)?;
+    let (parents, _) = services.commit_parents_and_tree(source_commit)?;
+    let merged_commit = parents
+        .first()
+        .ok_or_else(|| "tagged projection commit has no parent".to_owned())?;
+    let built = services.build_archive(&release_build::BuildIdentity {
+        version,
+        tag: &tag,
+        projection_commit: source_commit,
+        merged_commit,
+    })?;
+    // The build takes minutes, so read the draft again before changing it.
+    let release = mutable_draft(services, &slug, &tag)?;
+    services.replace_draft_asset(
+        &slug,
+        &release,
+        &AssetUpload {
+            name: built.name,
+            content: built.archive,
+        },
+    )?;
     let filters = WorkflowRunFilters {
-        branch: Some(tag.to_owned()),
+        branch: Some(tag.clone()),
         workflow: Some(ASSET_WORKFLOW.to_owned()),
-        event: Some("push".to_owned()),
+        event: Some("workflow_dispatch".to_owned()),
         status: None,
         commit: Some(source_commit.to_owned()),
         limit: 10,
     };
+    let earlier: BTreeSet<u64> = services
+        .workflow_runs(&repository, &filters)?
+        .iter()
+        .map(|run| run.database_id)
+        .collect();
+    services.dispatch_workflow(&WorkflowDispatchRequest {
+        repository: repository.clone(),
+        workflow: ASSET_WORKFLOW.to_owned(),
+        git_reference: tag,
+        inputs: BTreeMap::from([("fragment".to_owned(), built.fragment)]),
+    })?;
+    let run = registered_run(services, &repository, &filters, &earlier, source_commit)?;
+    completed_run(services, &repository, run.database_id)
+}
+
+fn mutable_draft(
+    services: &dyn Services,
+    repo: &RepoSlug,
+    tag: &str,
+) -> Result<ReleaseState, String> {
+    services
+        .release(repo, tag)?
+        .filter(ReleaseState::is_mutable_draft)
+        .ok_or_else(|| format!("release {tag} is not a mutable draft"))
+}
+
+/// Find the run this dispatch started, ignoring every `earlier` run.
+fn registered_run(
+    services: &dyn Services,
+    repository: &GitHubRepositoryRef,
+    filters: &WorkflowRunFilters,
+    earlier: &BTreeSet<u64>,
+    source_commit: &str,
+) -> Result<WorkflowRun, String> {
     let mut waited = Duration::ZERO;
     loop {
         if let Some(run) = services
-            .workflow_runs(&repository, &filters)?
+            .workflow_runs(repository, filters)?
             .into_iter()
-            .filter(|run| run.head_sha == source_commit)
+            .filter(|run| run.head_sha == source_commit && !earlier.contains(&run.database_id))
             .max_by_key(|run| run.database_id)
         {
             return Ok(run);
@@ -776,6 +933,37 @@ fn asset_run_with(
             ASSET_RUN_POLL_INTERVAL.min(ASSET_RUN_REGISTRATION_TIMEOUT.saturating_sub(waited));
         services.wait_for_asset_run_poll(delay)?;
         waited = waited.saturating_add(delay);
+    }
+}
+
+/// Wait for one run to succeed. A failed read is retried until the deadline.
+fn completed_run(
+    services: &dyn Services,
+    repository: &GitHubRepositoryRef,
+    id: u64,
+) -> Result<WorkflowRun, String> {
+    let mut waited = Duration::ZERO;
+    loop {
+        let observed = services.workflow_run(repository, id);
+        if let Ok(run) = &observed
+            && run.status == "completed"
+        {
+            return if run.conclusion.as_deref() == Some("success") {
+                observed
+            } else {
+                Err(format!(
+                    "asset workflow run {id} concluded {}",
+                    run.conclusion.as_deref().unwrap_or("without a result")
+                ))
+            };
+        }
+        if waited >= ASSET_RUN_COMPLETION_TIMEOUT {
+            return Err(observed
+                .err()
+                .unwrap_or_else(|| ASSET_RUN_NOT_COMPLETED.to_owned()));
+        }
+        services.wait_for_asset_run_poll(ASSET_RUN_COMPLETION_INTERVAL)?;
+        waited = waited.saturating_add(ASSET_RUN_COMPLETION_INTERVAL);
     }
 }
 
@@ -930,10 +1118,6 @@ fn parse_pr(value: &str) -> Result<u64, String> {
     release_common::parse_pr(value).ok_or_else(|| format!("invalid PR number: {value}"))
 }
 
-fn valid_tag(value: &str) -> bool {
-    ReleaseTag::parse(value).is_ok()
-}
-
 fn require_safe_file(path: &Path, message: &str) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => Ok(()),
@@ -989,6 +1173,9 @@ mod tests {
         tag_pushes: Cell<usize>,
         runs: RefCell<VecDeque<Vec<WorkflowRun>>>,
         workflow_run_queries: Cell<usize>,
+        polled: RefCell<VecDeque<Result<WorkflowRun, String>>>,
+        archive: Result<(), String>,
+        events: RefCell<Vec<String>>,
         clock: TestClock,
         downloads: BTreeMap<u64, Vec<u8>>,
         attestation_error: Option<String>,
@@ -1024,6 +1211,9 @@ mod tests {
                 tag_pushes: Cell::new(0),
                 runs: RefCell::new(VecDeque::from([Vec::new()])),
                 workflow_run_queries: Cell::new(0),
+                polled: RefCell::new(VecDeque::from([Ok(finished(11, "success"))])),
+                archive: Ok(()),
+                events: RefCell::new(Vec::new()),
                 clock: TestClock::new(SystemTime::UNIX_EPOCH),
                 downloads: BTreeMap::new(),
                 attestation_error: None,
@@ -1158,11 +1348,57 @@ mod tests {
             *self.updated.borrow_mut() += 1;
             Ok(draft(Vec::new()))
         }
+        fn build_archive(
+            &self,
+            identity: &release_build::BuildIdentity<'_>,
+        ) -> Result<release_build::BuiltArchive, String> {
+            self.events.borrow_mut().push(format!(
+                "build {} {} {}",
+                identity.tag, identity.projection_commit, identity.merged_commit
+            ));
+            self.archive.clone().map(|()| release_build::BuiltArchive {
+                name: "larch.tar.gz".to_owned(),
+                archive: b"archive".to_vec(),
+                fragment: "fragment".to_owned(),
+            })
+        }
+        fn replace_draft_asset(
+            &self,
+            _repo: &RepoSlug,
+            release: &ReleaseState,
+            upload: &AssetUpload,
+        ) -> Result<(), String> {
+            self.events.borrow_mut().push(format!(
+                "upload {} to {}",
+                upload.name,
+                release.database_id()
+            ));
+            Ok(())
+        }
+        fn dispatch_workflow(&self, request: &WorkflowDispatchRequest) -> Result<(), String> {
+            self.events.borrow_mut().push(format!(
+                "dispatch {} at {} with {:?}",
+                request.workflow, request.git_reference, request.inputs
+            ));
+            Ok(())
+        }
+        fn workflow_run(
+            &self,
+            _repo: &GitHubRepositoryRef,
+            _id: u64,
+        ) -> Result<WorkflowRun, String> {
+            let mut polled = self.polled.borrow_mut();
+            if polled.len() > 1 {
+                return polled.pop_front().expect("poll queue is not empty");
+            }
+            polled.front().cloned().expect("a scripted poll")
+        }
         fn workflow_runs(
             &self,
             _repo: &GitHubRepositoryRef,
-            _filters: &WorkflowRunFilters,
+            filters: &WorkflowRunFilters,
         ) -> Result<Vec<WorkflowRun>, String> {
+            assert_eq!(filters.event.as_deref(), Some("workflow_dispatch"));
             self.workflow_run_queries
                 .set(self.workflow_run_queries.get() + 1);
             let mut runs = self.runs.borrow_mut();
@@ -1201,10 +1437,34 @@ mod tests {
             status: "queued".to_owned(),
             conclusion: None,
             head_sha: sha.to_owned(),
-            event: "push".to_owned(),
+            event: "workflow_dispatch".to_owned(),
             workflow_name: "CI".to_owned(),
             attempt: 1,
         }
+    }
+
+    fn finished(id: u64, conclusion: &str) -> WorkflowRun {
+        WorkflowRun {
+            status: "completed".to_owned(),
+            conclusion: Some(conclusion.to_owned()),
+            ..run(id, PROJECTION)
+        }
+    }
+
+    /// Services whose tag, draft, and dispatched run 11 are all in place.
+    fn buildable() -> FakeServices {
+        FakeServices {
+            releases: RefCell::new(vec![Some(draft(Vec::new())), Some(draft(Vec::new()))]),
+            runs: RefCell::new(VecDeque::from([
+                vec![run(10, PROJECTION)],
+                vec![run(10, PROJECTION), run(11, PROJECTION), run(12, OTHER)],
+            ])),
+            ..FakeServices::default()
+        }
+    }
+
+    fn build_assets(services: &FakeServices) -> Result<WorkflowRun, String> {
+        build_assets_with(services, "1.2.3", "character-ai/larch", PROJECTION)
     }
 
     fn notes() -> tempfile::NamedTempFile {
@@ -1801,59 +2061,122 @@ mod tests {
     }
 
     #[test]
-    fn asset_run_selects_only_the_exact_commit_and_highest_run_id() {
-        let services = FakeServices {
-            runs: RefCell::new(VecDeque::from([vec![
-                run(10, SOURCE),
-                run(12, OTHER),
-                run(11, SOURCE),
-            ]])),
-            ..FakeServices::default()
-        };
+    fn build_assets_uploads_before_it_dispatches_and_follows_only_the_new_run() {
+        let services = buildable();
+        assert_eq!(build_assets(&services).expect("run").database_id, 11);
         assert_eq!(
-            asset_run_with(&services, "character-ai/larch", "v1.2.3", SOURCE)
-                .expect("run")
-                .database_id,
-            11
+            *services.events.borrow(),
+            [
+                format!("build v1.2.3 {PROJECTION} {SOURCE}"),
+                "upload larch.tar.gz to 42".to_owned(),
+                "dispatch rust-release-assets.yaml at v1.2.3 with {\"fragment\": \"fragment\"}"
+                    .to_owned(),
+            ]
         );
-        assert_eq!(services.workflow_run_queries.get(), 1);
         assert_eq!(services.clock.now().elapsed(), Duration::ZERO);
     }
 
     #[test]
-    fn asset_run_polls_until_the_run_is_registered() {
-        let services = FakeServices {
-            runs: RefCell::new(VecDeque::from([
-                vec![run(12, OTHER)],
-                vec![run(13, SOURCE)],
-            ])),
-            ..FakeServices::default()
+    fn build_assets_refuses_before_building_without_the_tag_and_a_mutable_draft() {
+        let moved_tag = FakeServices {
+            remote_tag: RefCell::new(Some(OTHER.to_owned())),
+            ..buildable()
         };
-        assert_eq!(
-            asset_run_with(&services, "character-ai/larch", "v1.2.3", SOURCE)
-                .expect("delayed run")
-                .database_id,
-            13
-        );
-        assert_eq!(services.workflow_run_queries.get(), 2);
-        assert_eq!(services.clock.now().elapsed(), ASSET_RUN_POLL_INTERVAL);
+        let published = FakeServices {
+            releases: RefCell::new(vec![Some(
+                ReleaseState::new(42, "v1.2.3", false, true, Vec::new()).expect("release"),
+            )]),
+            ..buildable()
+        };
+        let missing = FakeServices {
+            releases: RefCell::new(Vec::new()),
+            ..buildable()
+        };
+        for services in [moved_tag, published, missing] {
+            build_assets(&services).expect_err("not buildable");
+            assert!(services.events.borrow().is_empty());
+        }
     }
 
     #[test]
-    fn asset_run_stops_after_the_registration_timeout() {
-        let services = FakeServices {
-            runs: RefCell::new(VecDeque::from([vec![run(12, OTHER)]])),
-            ..FakeServices::default()
+    fn build_assets_changes_nothing_when_the_build_fails_or_the_draft_is_published() {
+        let failed = FakeServices {
+            archive: Err("cargo test failed".to_owned()),
+            ..buildable()
+        };
+        assert_eq!(build_assets(&failed), Err("cargo test failed".to_owned()));
+        assert_eq!(failed.events.borrow().len(), 1);
+
+        // The release was published while the build ran.
+        let published = FakeServices {
+            releases: RefCell::new(vec![
+                Some(draft(Vec::new())),
+                Some(ReleaseState::new(42, "v1.2.3", false, true, Vec::new()).expect("release")),
+            ]),
+            ..buildable()
+        };
+        build_assets(&published).expect_err("published release");
+        assert_eq!(published.events.borrow().len(), 1);
+    }
+
+    #[test]
+    fn build_assets_polls_until_the_run_is_registered_or_the_wait_expires() {
+        let delayed = FakeServices {
+            runs: RefCell::new(VecDeque::from([
+                Vec::new(),
+                vec![run(12, OTHER)],
+                vec![run(11, PROJECTION)],
+            ])),
+            ..buildable()
+        };
+        assert_eq!(build_assets(&delayed).expect("delayed run").database_id, 11);
+        assert_eq!(delayed.clock.now().elapsed(), ASSET_RUN_POLL_INTERVAL);
+
+        let absent = FakeServices {
+            runs: RefCell::new(VecDeque::from([vec![run(10, PROJECTION)]])),
+            ..buildable()
         };
         assert_eq!(
-            asset_run_with(&services, "character-ai/larch", "v1.2.3", SOURCE),
+            build_assets(&absent),
             Err(ASSET_RUN_NOT_REGISTERED.to_owned())
         );
-        assert_eq!(services.workflow_run_queries.get(), 13);
+        assert_eq!(absent.clock.now().elapsed(), ASSET_RUN_REGISTRATION_TIMEOUT);
+    }
+
+    #[test]
+    fn build_assets_succeeds_only_when_the_run_does() {
+        let recovers = FakeServices {
+            polled: RefCell::new(VecDeque::from([
+                Ok(run(11, PROJECTION)),
+                Err("transient read failure".to_owned()),
+                Ok(finished(11, "success")),
+            ])),
+            ..buildable()
+        };
+        build_assets(&recovers).expect("a failed read is retried");
         assert_eq!(
-            services.clock.now().elapsed(),
-            ASSET_RUN_REGISTRATION_TIMEOUT
+            recovers.clock.now().elapsed(),
+            ASSET_RUN_COMPLETION_INTERVAL * 2
         );
+
+        let failed = FakeServices {
+            polled: RefCell::new(VecDeque::from([Ok(finished(11, "failure"))])),
+            ..buildable()
+        };
+        assert_eq!(
+            build_assets(&failed),
+            Err("asset workflow run 11 concluded failure".to_owned())
+        );
+
+        let stuck = FakeServices {
+            polled: RefCell::new(VecDeque::from([Ok(run(11, PROJECTION))])),
+            ..buildable()
+        };
+        assert_eq!(
+            build_assets(&stuck),
+            Err(ASSET_RUN_NOT_COMPLETED.to_owned())
+        );
+        assert_eq!(stuck.clock.now().elapsed(), ASSET_RUN_COMPLETION_TIMEOUT);
     }
 
     #[test]
@@ -2059,13 +2382,13 @@ mod tests {
         );
 
         assert_eq!(
-            asset_run_with(
+            build_assets_with(
                 &FakeServices::default(),
+                "1.2.3",
                 "character-ai/larch",
-                "v1.2",
-                SOURCE
+                "bad"
             ),
-            Err("invalid release identity".to_owned())
+            Err("invalid source commit".to_owned())
         );
         assert_eq!(
             validate_candidate_with(

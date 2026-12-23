@@ -430,6 +430,8 @@ pub trait ReleaseTransport: Send + Sync {
         release_id: u64,
         upload: &AssetUpload,
     ) -> ReleaseFuture<'a, RemoteAsset>;
+    /// Delete one asset from a staged draft release.
+    fn delete_asset<'a>(&'a self, repo: &RepoSlug, asset_id: u64) -> ReleaseFuture<'a, ()>;
     /// Perform one download hop without following redirects.
     fn fetch_asset_hop<'a>(&'a self, request: &FetchRequest) -> ReleaseFuture<'a, FetchOutcome>;
 }
@@ -847,6 +849,31 @@ impl<'a, T: ReleaseTransport> ReleaseOperations<'a, T> {
             }
             Err(other) => Err(other),
         }
+    }
+
+    /// Replace one named asset of a mutable draft.
+    ///
+    /// GitHub refuses a second asset with the same name, so a rerun must
+    /// delete the earlier one before it uploads.
+    ///
+    /// # Errors
+    /// Fails when the release is not a mutable draft, or when the deletion or
+    /// the upload fails.
+    pub async fn replace_draft_asset(
+        &self,
+        repo: &RepoSlug,
+        release: &ReleaseState,
+        upload: &AssetUpload,
+    ) -> Result<RemoteAsset, ReleaseServiceError> {
+        if !release.is_mutable_draft() {
+            return Err(ReleaseServiceError::MutationLost);
+        }
+        if let Some(existing) = find_asset(release, &upload.name) {
+            self.transport
+                .delete_asset(repo, existing.database_id())
+                .await?;
+        }
+        self.upload_asset(repo, release, upload).await
     }
 
     /// Resolve the object id a release tag points at.
@@ -1457,6 +1484,20 @@ impl ReleaseTransport for OctocrabReleaseTransport<'_> {
         }))
     }
 
+    fn delete_asset<'b>(&'b self, repo: &RepoSlug, asset_id: u64) -> ReleaseFuture<'b, ()> {
+        let owner = repo.owner().to_owned();
+        let name = repo.repo().to_owned();
+        Box::pin(self.guard(async move {
+            self.service
+                .client
+                .repos(owner, name)
+                .release_assets()
+                .delete(asset_id)
+                .await
+                .map_err(|error| self.mutation_error(&error))
+        }))
+    }
+
     fn fetch_asset_hop<'b>(&'b self, request: &FetchRequest) -> ReleaseFuture<'b, FetchOutcome> {
         let url = request.url.to_string();
         let max_bytes = request.max_bytes;
@@ -1537,6 +1578,7 @@ mod release_tests {
         publish: ReleaseQueue<ReleaseState>,
         promote: ReleaseQueue<ReleaseState>,
         upload: ReleaseQueue<RemoteAsset>,
+        delete: ReleaseQueue<()>,
         hops: ReleaseQueue<FetchOutcome>,
         list_calls: Mutex<usize>,
         immutable_enable_calls: Mutex<usize>,
@@ -1641,6 +1683,11 @@ mod release_tests {
             _upload: &AssetUpload,
         ) -> ReleaseFuture<'a, RemoteAsset> {
             let outcome = pop(&self.upload);
+            Box::pin(async move { outcome.unwrap_or(Err(ReleaseServiceError::MutationLost)) })
+        }
+
+        fn delete_asset<'a>(&'a self, _repo: &RepoSlug, _id: u64) -> ReleaseFuture<'a, ()> {
+            let outcome = pop(&self.delete);
             Box::pin(async move { outcome.unwrap_or(Err(ReleaseServiceError::MutationLost)) })
         }
 
@@ -2026,6 +2073,40 @@ mod release_tests {
         let asset = run(ReleaseOperations::new(&transport).upload_asset(&repo(), &draft, &upload))
             .expect("reconciled upload");
         assert_eq!(asset.name(), "larch");
+    }
+
+    #[test]
+    fn replacing_a_draft_asset_deletes_the_earlier_upload_first() {
+        let upload = AssetUpload {
+            name: "larch".to_owned(),
+            content: vec![1, 2, 3, 4],
+        };
+        let replace = |transport: &FakeTransport, release: &ReleaseState| {
+            run(ReleaseOperations::new(transport).replace_draft_asset(&repo(), release, &upload))
+        };
+        let uploads = || Mutex::new([Ok(asset("larch"))].into());
+        let occupied = release(7, "v1", true, false, vec![asset("larch")]);
+
+        let transport = FakeTransport {
+            upload: uploads(),
+            delete: Mutex::new([Ok(())].into()),
+            ..FakeTransport::default()
+        };
+        assert_eq!(
+            replace(&transport, &occupied).expect("asset").name(),
+            "larch"
+        );
+        assert!(transport.delete.lock().expect("queue").is_empty());
+
+        // The fake refuses an unscripted delete, so this proves none was sent.
+        let transport = FakeTransport {
+            upload: uploads(),
+            ..FakeTransport::default()
+        };
+        replace(&transport, &release(7, "v1", true, false, Vec::new())).expect("first upload");
+        replace(&transport, &occupied).expect_err("a failed delete stops the upload");
+        replace(&transport, &release(7, "v1", false, false, Vec::new()))
+            .expect_err("a published release is not replaceable");
     }
 
     #[test]

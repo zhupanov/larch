@@ -619,6 +619,7 @@ impl ProductionWorkflow {
                             repository: repository.clone(),
                             workflow: workflow.to_owned(),
                             git_reference: branch.to_owned(),
+                            inputs: BTreeMap::new(),
                         },
                         &self.cancellation,
                     )
