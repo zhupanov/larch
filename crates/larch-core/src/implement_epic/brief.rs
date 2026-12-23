@@ -2615,6 +2615,23 @@ mod tests {
         }
     }
 
+    /// #9658: the owner's work ends with its hand-back file, and the session
+    /// agent starts a successor, or lands the step, only after the recorded
+    /// owner's call has returned, so no two owners work in one clone.
+    #[test]
+    fn a_recorded_owner_ends_before_its_successor_starts() {
+        assert!(OWNER.contains(
+            "The hand-back file is the last thing you write, and no work on the step follows it."
+        ));
+        for sentence in [
+            "- A successor starts only after the recorded owner's Agent call has returned (",
+            "- `land <step>`: *Landing what no owner landed*, only after the recorded owner's Agent call has returned (",
+            "So start a successor, and land an `agreed` step, only after the recorded owner's Agent call has returned:",
+        ] {
+            assert!(SESSION.contains(sentence), "{sentence}");
+        }
+    }
+
     /// #9207 acceptance 6: the owner's hand-back form has the keys `record`
     /// reads, in rule 21's order, `mr` written with its project, and notes
     /// as log lines.
