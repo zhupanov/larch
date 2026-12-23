@@ -312,8 +312,12 @@ layout, and license again.
 The command then dispatches the workflow at the tag and passes the archive's
 metadata fragment, which names its SHA-256 digest. The workflow runs on a
 GitHub-hosted Linux runner, checks out the tagged commit, and repeats the
-version checks. It attests an archive only when the draft's copy matches that
-fragment exactly, so replacing the uploaded file alone cannot get it signed.
+version checks. It compiles its own validation executable from that commit.
+That build skips optimization to save time, and the executable is never
+published. The signing job restores no Actions cache, so no other run, ref, or
+job can supply code that it executes through one. It attests an archive only
+when the draft's copy matches that fragment exactly, so replacing the uploaded
+file alone cannot get it signed.
 
 An attestation therefore proves that larch's release workflow accepted this
 archive for this tag and commit. It does not prove that GitHub compiled it. The

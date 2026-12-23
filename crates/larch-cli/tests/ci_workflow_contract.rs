@@ -245,3 +245,21 @@ fn rust_coverage_merges_every_report_with_a_prefetched_pinned_lcov_runtime() {
     assert!(!coverage.contains("apt-get install"));
     assert!(!coverage.contains("lcov --summary"));
 }
+
+#[test]
+fn release_signing_compiles_its_own_unoptimized_tool_without_a_cache() {
+    let workflow =
+        fs::read_to_string(repository_root().join(".github/workflows/rust-release-assets.yaml"))
+            .expect("read release asset workflow");
+    let sign = section(&workflow, "\n  sign:");
+
+    assert_contains_all(
+        &sign,
+        &[
+            "CARGO_PROFILE_RELEASE_OPT_LEVEL: \"0\"",
+            "cargo build --locked --release --package larch-cli",
+        ],
+    );
+    assert!(!workflow.contains("actions/cache"));
+    assert!(!workflow.contains("actions/download-artifact"));
+}
