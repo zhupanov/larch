@@ -2615,6 +2615,33 @@ mod tests {
         }
     }
 
+    /// #9658: the owner's work ends with its hand-back file, and the session
+    /// agent starts a successor, lands the step, or ends the session only after the
+    /// owner's call has returned, its hand-back recorded or refused, so no two
+    /// owners work in one clone. A recorded hand-back is not recorded again: a
+    /// changed one is moved aside, so no later session finds it `ahead`.
+    #[test]
+    fn a_recorded_owner_ends_before_its_successor_starts() {
+        assert!(OWNER.contains(
+            "The hand-back file is the last thing you write, and no work on the step follows it."
+        ));
+        for sentence in [
+            "- A successor starts only after the last owner's Agent call has returned (",
+            "- `land <step>`: *Landing what no owner landed*, only after the last owner's Agent call has returned (",
+            "A hand-back, recorded or refused, doesn't show that its owner has stopped",
+            "So start a successor, and land an `agreed` step, only after the owner's Agent call has returned:",
+            "The hand-back recorded stands. A `handback.md` changed after its record is an anomaly (`anomaly`): don't record it again",
+            "Move it aside with `mv <step dir>/handback.md <step dir>/handback-changed.md`, so that no later session records it as `ahead`",
+            "add a question row holding the step that names the difference and `<step dir>/handback-changed.md`",
+            "`blocked no review of <head>: <why>`: take the step off the running list with `step --run $RUN give-up <step>`, so `watch` stops reporting its hand-back, then, once its owner's call has returned (",
+            "- Verdicts (one that ends the session does so only once every owner's Agent call has returned, *End*):",
+            "and wait for every owner's Agent call to return (*End*)",
+            "Whatever the verdict, the session ends only once every owner's Agent call has returned, its hand-back recorded, refused or missing, except an owner whose step a stop question holds.",
+        ] {
+            assert!(SESSION.contains(sentence), "{sentence}");
+        }
+    }
+
     /// #9207 acceptance 6: the owner's hand-back form has the keys `record`
     /// reads, in rule 21's order, `mr` written with its project, and notes
     /// as log lines.

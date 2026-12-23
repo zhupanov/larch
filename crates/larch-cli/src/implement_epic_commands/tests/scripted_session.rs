@@ -304,7 +304,7 @@ mod scripted_session_tests {
         assert!(late.lines[0].starts_with("late s4 "), "{:?}", late.lines);
         // The brief's stop: a `stop:` message to `s4 own` (the harness's
         // SendMessage, outside this test) and 10 more minutes, and no
-        // successor before its hand-back. The brief must say so.
+        // successor before its call has returned. The brief must say so.
         let stop = session_brief()
             .lines()
             .find(|line| line.starts_with("- Else send the owner"))
@@ -313,7 +313,7 @@ mod scripted_session_tests {
         for said in [
             "`SendMessage` to `<step> own`",
             "`stop: past your deadline, your log's last line <line>: hand back more now`",
-            "Start no successor before it",
+            "Start no successor before its Agent call has returned",
         ] {
             assert!(stop.contains(said), "{said}: {stop}");
         }

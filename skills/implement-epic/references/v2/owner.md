@@ -95,6 +95,8 @@ Run directory {{run}}; step directory {{step_dir}}. Helpers are `"${CLAUDE_PLUGI
 
 ## Hand-back
 
+The hand-back file is the last thing you write, and no work on the step follows it. The session agent records it as soon as it is there, and may then land the step or start a successor in your clone. When you find more to do, do it before you write the file. What you learn after it (a conflict, a red) is for whoever comes next: start nothing, and hand back.
+
 Write {{step_dir}}/handback.md with a heredoc, then hand back the same text, at most 25 lines, these keys in this order, each as `<key>: <value>`:
 
 ```text
