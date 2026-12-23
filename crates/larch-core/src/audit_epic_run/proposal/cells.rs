@@ -1,7 +1,7 @@
 //! `figures.tsv`, and the figures a proposal quotes from it, each as
 //! `` `<value>` (<table>; <row>; <column>) ``.
 
-use super::markdown::{Piece, pieces};
+use super::markdown::{Piece, pieces, visible};
 use crate::{
     audit_epic_run::{
         figures::{CELLS_FILE, page::CELLS_HEADER},
@@ -30,7 +30,11 @@ struct FigureCell {
 
 /// The cell index of a run directory.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Cells(Vec<FigureCell>);
+pub struct Cells {
+    index: Vec<FigureCell>,
+    /// The tables' names, one without a cell included.
+    tables: BTreeSet<String>,
+}
 
 /// What stands in the parentheses after a value.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -80,12 +84,13 @@ fn closed(text: &str) -> usize {
 }
 
 impl Cells {
-    /// Read the text of `figures.tsv`.
+    /// Read the text of `figures.tsv`, and the headings of `page`, the text of
+    /// `figures.md`: a table with no row has a heading there and no cell.
     ///
     /// # Errors
     /// Refuses a text `figures` did not write.
-    pub fn parse(text: &str) -> Result<Self, String> {
-        let cells = rows(text, CELLS_HEADER, CELLS_FILE)?
+    pub fn parse(text: &str, page: &str) -> Result<Self, String> {
+        let index: Vec<FigureCell> = rows(text, CELLS_HEADER, CELLS_FILE)?
             .iter()
             .map(|line| {
                 let own = |name: &str| cell(line, name).to_owned();
@@ -104,19 +109,21 @@ impl Cells {
                 }
             })
             .collect();
-        Ok(Self(cells))
+        let tables = visible(page)
+            .iter()
+            .filter_map(|line| line.heading())
+            .map(|(_, name)| name.to_owned())
+            .chain(index.iter().map(|cell| cell.table.clone()))
+            .collect();
+        Ok(Self { index, tables })
     }
 
     /// Each anomaly's row, `<session> / <anomaly>`, and its issue's state.
     pub fn anomalies(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.0
+        self.index
             .iter()
             .filter(|cell| cell.table == ANOMALIES && cell.column == STATE)
             .map(|cell| (cell.row.as_str(), cell.value.as_str()))
-    }
-
-    fn tables(&self) -> BTreeSet<&str> {
-        self.0.iter().map(|cell| cell.table.as_str()).collect()
     }
 
     /// The cells whose quote `text`, after a parenthesis, starts with.
@@ -124,7 +131,11 @@ impl Cells {
     /// A row may hold a parenthesis or a semicolon itself, so the index says
     /// where a quote ends, and the longest cell that fits is the quoted one.
     fn at(&self, text: &str) -> Vec<&FigureCell> {
-        let fits = || self.0.iter().filter(|cell| text.starts_with(&cell.place));
+        let fits = || {
+            self.index
+                .iter()
+                .filter(|cell| text.starts_with(&cell.place))
+        };
         let longest = fits().map(|cell| cell.place.len()).max();
         fits()
             .filter(|cell| Some(cell.place.len()) == longest)
@@ -173,7 +184,7 @@ impl Cells {
                 ),
                 Vec::new(),
             )
-        } else if strict || self.tables().contains(parts[0]) {
+        } else if strict || self.tables.contains(parts[0]) {
             Quote::Fault(
                 format!(
                     "`{value}` ({held}) names no row and column: quote it as `<value>` (<table>; <row>; <column>)"
@@ -188,10 +199,10 @@ impl Cells {
 
     /// Which part of a place that is no cell's is unknown.
     fn unknown(&self, table: &str, row: &str, column: &str) -> String {
-        let of_table = || self.0.iter().filter(|cell| cell.table == table);
-        if of_table().next().is_none() {
+        let mut of_table = self.index.iter().filter(|cell| cell.table == table);
+        if !self.tables.contains(table) {
             format!("no table `{table}`")
-        } else if !of_table().any(|cell| cell.row == row) {
+        } else if !of_table.any(|cell| cell.row == row) {
             format!("no row `{row}` in `{table}`")
         } else {
             format!("no column `{column}` in the row `{row}` of `{table}`")
@@ -225,7 +236,6 @@ impl Cells {
     /// The faults of the figures `text` quotes with no backticks around the
     /// value; `onward` is the block from `text` on.
     fn bare(&self, text: &str, onward: &str) -> Vec<String> {
-        let tables = self.tables();
         text.match_indices('(')
             .filter_map(|(at, _)| {
                 // The value of a parenthesis that starts `text` is the code
@@ -237,7 +247,7 @@ impl Cells {
                 let number = value
                     .trim_start_matches(|c: char| !c.is_alphanumeric())
                     .starts_with(|c: char| c.is_ascii_digit());
-                ((number && tables.contains(table)) || !self.at(inner).is_empty()).then(|| {
+                ((number && self.tables.contains(table)) || !self.at(inner).is_empty()).then(|| {
                     format!("{value} ({held}) is no quoted figure: put the value in backticks")
                 })
             })

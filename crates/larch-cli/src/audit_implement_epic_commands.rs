@@ -320,14 +320,23 @@ fn known_ids(dir: &Path) -> Result<BTreeSet<String>, String> {
     Ok(known)
 }
 
-/// The id of every round file `rounds` copied into the run directory `dir`.
+/// The id of every round file `rounds` copied into the run directory `dir`: an
+/// entry that `rounds` could not have written is none.
 pub fn round_ids(dir: &Path) -> BTreeSet<String> {
     let mut known = BTreeSet::new();
     if let Ok(steps) = fs::read_dir(dir.join("rounds")) {
         for step in steps.filter_map(Result::ok) {
             let step_name = step.file_name().to_string_lossy().into_owned();
+            if !is_token(&step_name) {
+                continue;
+            }
             for file in fs::read_dir(step.path()).into_iter().flatten().flatten() {
-                known.insert(round_id(&step_name, &file.file_name().to_string_lossy()));
+                let name = file.file_name().to_string_lossy().into_owned();
+                if rounds::is_round_file_name(&name)
+                    && file.file_type().is_ok_and(|kind| kind.is_file())
+                {
+                    known.insert(round_id(&step_name, &name));
+                }
             }
         }
     }

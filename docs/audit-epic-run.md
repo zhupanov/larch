@@ -870,7 +870,7 @@ Each change is a section `### <n>. <the change, in a line>` under *Proposed chan
 | Bullet | What `check` asks of it |
 |---|---|
 | **The skill's text** | names a path under `/implement-epic`'s [paths](#the-skill-since-each-session) or the audit's own: `skills/audit-epic-run/`, `crates/larch-core/src/audit_epic_run/`, `crates/larch-cli/src/audit_epic_run_commands.rs`, `docs/audit-epic-run.md` |
-| **The figures it rests on** | holds [sources](#sources) alone, comma-separated |
+| **The figures it rests on** | holds [sources](#sources) alone, with a comma between them |
 | **What it would have saved** | quotes at least one figure |
 | **What it would cost in quality** | is there |
 | **How to tell, in the next run** | is there |
@@ -887,7 +887,7 @@ A source is one of:
 
 The three parts are the `table`, `row` and `column` of one line of [`figures.tsv`](#the-evidence-of-a-figure), and the value is that line's `value`, all exactly. For example, `` `35.50` (Session against session; Total, dollars; 20260102T030405Z-9f3a) ``. A figure that a sentence gives has the row `summary`. A place that no line has, or more than one, is a fault, and so is a value that differs.
 
-Every quoted figure is looked up, in any section. A figure with only its table after it, as in `` `35.50` (Sessions) ``, is a fault, since it can't be looked up. So is one whose value is not in backticks.
+Every quoted figure is looked up, in any section. A figure with only its table after it, as in `` `35.50` (Sessions) ``, is a fault, since it can't be looked up. A table with no row is known by its heading in `figures.md`. So is one whose value is not in backticks.
 
 ### Scope
 
@@ -908,7 +908,7 @@ A change that rests on no session is a fault. On one, its scope must be `single 
 - `<session>` `A<n>`: left: <why>
 ```
 
-`fixed already` is a fault unless the row's *State* is `closed`, and `proposed here` must name a change of the proposal. `None.` is allowed only when the table has no row. When no session recorded an anomalies comment, the section must also say that the drivers' anomalies are unknown.
+`fixed already` is a fault unless the row's *State* is `closed`, and `proposed here` must name a change of the proposal. `None.` is allowed only when the table has no row. When no session recorded an anomalies comment, the section must also have the sentence `The drivers' anomalies are unknown.`
 
 ## `decisions`
 

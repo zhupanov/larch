@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod proposal_tests {
-    use super::super::{BULLETS, HEADINGS, Known, check};
+    use super::super::{BULLETS, HEADINGS, Known, UNKNOWN_ANOMALIES, check};
     use std::collections::BTreeSet;
 
     const ONE: &str = "20260102T030405Z-9f3a";
@@ -19,6 +19,8 @@ Steps\tsummary\tReviewed\t-\t-\t-
 Steps\ttwice\tRounds\t1\t-\t-
 Steps\ttwice\tRounds\t1\t-\t-
 ";
+    /// The headings of `figures.md`, that of a table with no row included.
+    const PAGE: &str = "# Figures\n\n## Sessions\n\n## Anomalies\n\n| Session | Evidence |\n";
     const ANOMALY_ROWS: &str = "\
 Anomalies\t20260102T030405Z-9f3a / A1\tIssue\tacme/w#1\t20260102T030405Z-9f3a\t-
 Anomalies\t20260102T030405Z-9f3a / A1\tState\tclosed\t20260102T030405Z-9f3a\t-
@@ -42,7 +44,7 @@ anomalies:20260102T030405Z-9f3a#A1\t20260102T030405Z-9f3a\t5
 
     fn known_with(evidence: &str, figures: &str) -> Known {
         let rounds = BTreeSet::from(["round:s1:findings-1.md".to_owned()]);
-        Known::read("acme/widgets#7", evidence, figures, rounds).expect("tables")
+        Known::read("acme/widgets#7", evidence, figures, PAGE, rounds).expect("tables")
     }
 
     fn known() -> Known {
@@ -186,6 +188,14 @@ anomalies:20260102T030405Z-9f3a#A1\t20260102T030405Z-9f3a\t5
         ] {
             assert_eq!(one(sources), [format!("change 1: {fault}")], "{sources}");
         }
+        // A source with no comma before it is checked all the same.
+        assert_eq!(
+            cited(&format!("`costs:{ONE}` `costs:x`"), "single session"),
+            Err(vec![
+                format!("change 1: no comma stands between `costs:{ONE}` and the source after it"),
+                "change 1: `costs:x` is not in the evidence".to_owned(),
+            ])
+        );
         // A cell whose value is misquoted still says which session it rests on.
         assert_eq!(
             cited(&TOTAL_ONE.replace("35.50", "36"), "single session"),
@@ -239,6 +249,7 @@ anomalies:20260102T030405Z-9f3a#A1\t20260102T030405Z-9f3a\t5
             "```\n`1` (Sessions; all; Total)\n## What the runs show\n```",
             "<!-- `1` (Sessions; all; Total)\n## What the runs show\n-->",
             "~~~text\n<!--\n~~~",
+            "> ~~~text\n> `1` (Sessions; all; Total)\n> ~~~",
             "``<!-- `1` (Sessions; all; Total)``",
         ] {
             let text = whole().replace("The `land` lock", &format!("{hidden}\n\nThe `land` lock"));
@@ -346,6 +357,14 @@ anomalies:20260102T030405Z-9f3a#A1\t20260102T030405Z-9f3a\t5
             let text = whole().replace("skills/implement-epic/SKILL.md", allowed);
             assert_eq!(check(&text, &known()), Ok(2), "{allowed}");
         }
+        for refused in [
+            "skills/implement-epic/../design/SKILL.md",
+            "docs/audit-epic-run.md.rs",
+        ] {
+            let given = broken("skills/implement-epic/SKILL.md", refused);
+            assert_eq!(given.len(), 1, "{given:?}");
+            assert!(given[0].contains("names no path under"), "{given:?}");
+        }
     }
 
     #[test]
@@ -376,6 +395,14 @@ anomalies:20260102T030405Z-9f3a#A1\t20260102T030405Z-9f3a\t5
             broken(&first, &first.repeat(2)),
             [format!("`{ONE} / A1` is answered 2 times")]
         );
+        for mark in ["*", "+", "1."] {
+            let again = first.replacen('-', mark, 1);
+            assert_eq!(
+                broken(&first, &format!("{first}{again}")),
+                [format!("`{ONE} / A1` is answered 2 times")],
+                "{mark}"
+            );
+        }
         assert_eq!(
             broken(&first, &format!("{first}- `{ONE}` `A9`: left: why\n")),
             [format!(
@@ -411,6 +438,23 @@ anomalies:20260102T030405Z-9f3a#A1\t20260102T030405Z-9f3a\t5
         let text = |anomalies: &str| proposal(&change(1, TOTAL_ONE, "single session"), anomalies);
         let logged = known_with(EVIDENCE, FIGURES);
         assert_eq!(check(&text("None.\n"), &logged), Ok(1));
+        // The table is known by its heading, though it has no cell.
+        for (figure, fault) in [
+            (
+                "`35.50` (Anomalies)",
+                "names no row and column: quote it as `<value>` (<table>; <row>; <column>)",
+            ),
+            (
+                "`1` (Anomalies; a; State)",
+                "names no cell of figures.tsv: no row `a` in `Anomalies`",
+            ),
+        ] {
+            let quoted = text("None.\n").replace("The `land` lock", figure);
+            assert_eq!(
+                check(&quoted, &logged),
+                Err(vec![format!("{figure} {fault}")])
+            );
+        }
         // With no comment at all the anomalies are unknown, not none.
         let evidence: String = EVIDENCE
             .lines()
@@ -418,13 +462,15 @@ anomalies:20260102T030405Z-9f3a#A1\t20260102T030405Z-9f3a\t5
             .flat_map(|line| [line, "\n"])
             .collect();
         let unlogged = known_with(&evidence, FIGURES);
-        assert_eq!(
-            check(&text("None.\n"), &unlogged),
-            Err(vec![
-                "`## The anomalies` must say that the drivers' anomalies are unknown: no session recorded an anomalies comment"
-                    .to_owned()
-            ])
-        );
+        for unsaid in ["None.\n", "None.\n\nThe cost is unknown.\n"] {
+            assert_eq!(
+                check(&text(unsaid), &unlogged),
+                Err(vec![
+                    "`## The anomalies` must say `The drivers' anomalies are unknown.`: no session recorded an anomalies comment"
+                        .to_owned()
+                ])
+            );
+        }
         let said = "None. The drivers' anomalies are unknown.\n";
         assert_eq!(check(&text(said), &unlogged), Ok(1));
     }
@@ -440,7 +486,7 @@ anomalies:20260102T030405Z-9f3a#A1\t20260102T030405Z-9f3a\t5
 
     #[test]
     fn a_table_of_another_form_is_refused() {
-        let read = |evidence, figures| Known::read("e", evidence, figures, BTreeSet::new());
+        let read = |evidence, figures| Known::read("e", evidence, figures, "", BTreeSet::new());
         assert!(read("id\n", FIGURES).is_err());
         assert!(read(EVIDENCE, "table\n").is_err());
         assert!(read(EVIDENCE, &format!("{FIGURES}Sessions\tall\n")).is_err());
@@ -450,6 +496,7 @@ anomalies:20260102T030405Z-9f3a#A1\t20260102T030405Z-9f3a\t5
     fn the_template_has_the_headings_and_bullets_checked() {
         let template =
             include_str!("../../../../../skills/audit-epic-run/references/proposal-template.md");
+        assert!(template.contains(UNKNOWN_ANOMALIES));
         let blocks = crate::implement_epic::reformat::fenced_blocks(template, "text");
         let [text] = &blocks[..] else {
             panic!("one template: {blocks:?}");

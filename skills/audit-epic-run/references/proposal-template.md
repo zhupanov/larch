@@ -19,7 +19,7 @@
   - a quoted figure, `` `<value>` (<table>; <row>; <column>) ``, copied from its line of `figures.tsv`: `` `35.50` (Session against session; Total, dollars; 20260102T030405Z-9f3a) ``. A figure that a sentence gives has the row `summary`.
 - Quote every figure in that form, wherever it stands. *What it would have saved* needs at least one. The sums are not checked by the command: the panel reads them.
 - *Scope* is `single session` when the sources rest on one session between them, and `trend` when they rest on two or more. A quoted figure rests on the sessions of its one cell, not of its row or table.
-- Answer each row of the *Anomalies* figures table once. `fixed already` is only for one whose issue is closed. When no session recorded an anomalies comment, say under *The anomalies* that the drivers' anomalies are unknown.
+- Answer each row of the *Anomalies* figures table once. `fixed already` is only for one whose issue is closed. When no session recorded an anomalies comment, write the sentence `The drivers' anomalies are unknown.` under *The anomalies*.
 - Text in a code fence or an HTML comment is not checked.
 
 ## The template

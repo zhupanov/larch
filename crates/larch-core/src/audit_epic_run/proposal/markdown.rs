@@ -32,26 +32,34 @@ impl Line {
         if self.fenced {
             return None;
         }
-        ["- ", "* "]
-            .iter()
-            .find_map(|mark| self.text.strip_prefix(mark))
+        after_list_mark(&self.text)
     }
 
     /// Whether it ends the block above it: a code span never runs past it.
     fn starts_block(&self) -> bool {
         let text = self.text.trim_start();
-        let numbered = || {
-            let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
-            rest.len() < text.len() && (rest.starts_with(". ") || rest.starts_with(") "))
-        };
         self.is_blank()
             || self.fenced
             || self.heading().is_some()
             || is_table_row(text)
-            || text.starts_with("- ")
-            || text.starts_with("* ")
-            || numbered()
+            || after_list_mark(text).is_some()
     }
+}
+
+/// The text after the list mark that `text` starts with.
+fn after_list_mark(text: &str) -> Option<&str> {
+    let unnumbered = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let marks: &[&str] = if unnumbered.len() < text.len() {
+        &[". ", ") "]
+    } else {
+        &["- ", "* ", "+ "]
+    };
+    marks.iter().find_map(|mark| unnumbered.strip_prefix(mark))
+}
+
+/// `line` without its first `depth` block quote marks, when it has them.
+fn unquoted(line: &str, depth: usize) -> Option<&str> {
+    (0..depth).try_fold(line, |line, _| line.trim_start().strip_prefix('>'))
 }
 
 fn is_table_row(text: &str) -> bool {
@@ -86,10 +94,17 @@ fn first_line(text: &str) -> &str {
 }
 
 /// The bytes of the code fence `text` starts with, up to its last line's end.
-/// A fence that never closes fences nothing.
+/// A fence that never closes, or not in the block quote it opens in, fences
+/// nothing.
 fn fence_len(text: &str) -> Option<usize> {
     let opener = first_line(text);
-    let (mark, length, info) = fence_marker(opener.trim())?;
+    let mut depth = 0;
+    let mut inner = opener;
+    while let Some(rest) = unquoted(inner, 1) {
+        inner = rest;
+        depth += 1;
+    }
+    let (mark, length, info) = fence_marker(inner.trim())?;
     if mark == '`' && info.contains('`') {
         return None;
     }
@@ -97,7 +112,7 @@ fn fence_len(text: &str) -> Option<usize> {
     while at < text.len() {
         let line = first_line(&text[at + 1..]);
         at += 1 + line.len();
-        if fence_marker(line.trim()).is_some_and(|(closer, long, rest)| {
+        if fence_marker(unquoted(line, depth)?.trim()).is_some_and(|(closer, long, rest)| {
             closer == mark && long >= length && rest.trim().is_empty()
         }) {
             return Some(at);
@@ -293,6 +308,23 @@ mod tests {
             expected.map(|(text, fenced)| (text.to_owned(), fenced))
         );
         assert_eq!(shown("a\r\n\r\nb").len(), 3);
+    }
+
+    #[test]
+    fn a_fence_ends_in_the_block_quote_it_opens_in() {
+        let fenced = |text| -> Vec<bool> { shown(text).iter().map(|line| line.1).collect() };
+        assert_eq!(fenced("> ~~~text\n> a\n>~~~\nb"), [true, true, true, false]);
+        assert_eq!(fenced("> > ```\n> > a\n> > ```"), [true; 3]);
+        // The quote's end leaves its fence open; the next fence is another.
+        assert_eq!(
+            fenced("> ~~~\n> a\n~~~\nb\n~~~\nc"),
+            [false, false, true, true, true, false]
+        );
+        // A quoted mark is text of a fence outside the quote.
+        assert_eq!(
+            fenced("~~~\n> ~~~\na\n~~~\nb"),
+            [true, true, true, true, false]
+        );
     }
 
     #[test]

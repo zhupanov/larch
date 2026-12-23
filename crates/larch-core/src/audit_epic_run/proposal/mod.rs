@@ -47,6 +47,9 @@ const SCOPE: &str = "Scope";
 /// The line of a heading with nothing to say.
 pub const NONE: &str = "None.";
 
+/// What *The anomalies* says when no session recorded an anomalies comment.
+pub const UNKNOWN_ANOMALIES: &str = "The drivers' anomalies are unknown.";
+
 /// What a proposal may change: `/implement-epic`'s own paths and the audit's.
 pub const CHANGE_PATHS: [&str; 8] = {
     let [skill, rules, commands, contract] = SKILL_PATHS;
@@ -73,8 +76,9 @@ pub struct Known {
 }
 
 impl Known {
-    /// Read `evidence.tsv`'s and `figures.tsv`'s texts. `rounds` are the ids
-    /// of the round files `rounds` copied.
+    /// Read `evidence.tsv`'s, `figures.tsv`'s and `figures.md`'s texts, the
+    /// last one empty when there is none. `rounds` are the ids of the round
+    /// files `rounds` copied.
     ///
     /// # Errors
     /// Refuses a text with another header, or a row not of its columns.
@@ -82,6 +86,7 @@ impl Known {
         epic: &str,
         evidence: &str,
         figures: &str,
+        page: &str,
         rounds: BTreeSet<String>,
     ) -> Result<Self, String> {
         let listed = cells::rows(evidence, EVIDENCE_HEADER, EVIDENCE_FILE)?;
@@ -95,7 +100,7 @@ impl Known {
                     (cell(row, "id").to_owned(), session.map(str::to_owned))
                 }))
                 .collect(),
-            cells: Cells::parse(figures)?,
+            cells: Cells::parse(figures, page)?,
         })
     }
 
@@ -286,6 +291,12 @@ fn sources(text: &str, known: &Known) -> (BTreeSet<String>, Vec<String>) {
             },
         }
         let after = after.trim_start();
+        // Other text there is reported in the next turn, as no source.
+        if leading_span(after).is_some() {
+            faults.push(format!(
+                "no comma stands between `{held}` and the source after it"
+            ));
+        }
         rest = after
             .strip_prefix(',')
             .or_else(|| after.strip_prefix('.').filter(|end| end.is_empty()))
@@ -475,10 +486,10 @@ fn check_anomalies(section: &Part, changes: &[usize], known: &Known) -> Vec<Stri
     }
     if states.is_empty()
         && !known.has_anomalies_comment()
-        && !section.text().to_lowercase().contains("unknown")
+        && !section.text().contains(UNKNOWN_ANOMALIES)
     {
         faults.push(format!(
-            "`## {ANOMALIES}` must say that the drivers' anomalies are unknown: no session recorded an anomalies comment"
+            "`## {ANOMALIES}` must say `{UNKNOWN_ANOMALIES}`: no session recorded an anomalies comment"
         ));
     }
     faults

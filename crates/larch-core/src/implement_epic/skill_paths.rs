@@ -17,14 +17,20 @@ pub fn is_skill_path(path: &str) -> bool {
 }
 
 /// Whether the file at `path` is one of `paths`, each in [`SKILL_PATHS`]'
-/// form.
+/// form: a directory with its `/`, a file with its extension, or neither, for
+/// a module's directory and the `.rs` file beside it.
 #[must_use]
 pub fn is_under(paths: &[&str], path: &str) -> bool {
-    paths.iter().any(|own| {
-        path.strip_prefix(own).is_some_and(|rest| {
-            own.ends_with('/') || rest.is_empty() || rest == ".rs" || rest.starts_with('/')
+    let climbs = path.split('/').any(|part| part == "..");
+    !climbs
+        && paths.iter().any(|own| {
+            let module = !own.contains('.');
+            path.strip_prefix(own).is_some_and(|rest| {
+                own.ends_with('/')
+                    || rest.is_empty()
+                    || (module && (rest == ".rs" || rest.starts_with('/')))
+            })
         })
-    })
 }
 
 #[cfg(test)]
@@ -46,6 +52,9 @@ mod tests {
             "skills/implement-epic-audit/SKILL.md",
             "crates/larch-cli/src/implement_epic_commands_old.rs",
             "docs/implement-epic.md.bak",
+            "docs/implement-epic.md.rs",
+            "docs/implement-epic.md/x",
+            "skills/implement-epic/../design/SKILL.md",
             "x/docs/implement-epic.md",
             "crates/larch-core/src/audit_epic_run/mod.rs",
         ] {

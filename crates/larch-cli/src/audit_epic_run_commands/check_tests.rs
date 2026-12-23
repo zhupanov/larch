@@ -138,6 +138,49 @@ None.\n"
             fs::create_dir_all(&dir).expect("the step's directory");
             fs::write(dir.join("findings-1.md"), "x").expect("a round file");
             passes(world, &text);
+            // What `rounds` could not have written is no round file.
+            fs::write(dir.join("notes.txt"), "x").expect("another file");
+            fs::create_dir(dir.join("findings-2.md")).expect("a directory");
+            let odd = world.path().join("rounds/-s1");
+            fs::create_dir(&odd).expect("no step's directory");
+            fs::write(odd.join("findings-1.md"), "x").expect("a file of no step");
+            for id in [
+                "round:s1:notes.txt",
+                "round:s1:findings-2.md",
+                "round:-s1:findings-1.md",
+            ] {
+                let fault = format!("fault change 1: `{id}` is not in the evidence");
+                assert_eq!(
+                    checked(world, &text.replace("round:s1:findings-1.md", id)),
+                    (2, vec!["check invalid".to_owned(), fault])
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn a_table_with_no_row_is_known_by_its_heading() {
+        on_figures(TWO_SESSIONS, &[SECOND], |world| {
+            let page = world.path().join("figures.md");
+            fs::write(&page, "## Empty\n").expect("the figures");
+            let text = proposal(
+                world.epic(),
+                &format!("`costs:{SECOND}`"),
+                "single session",
+                SECOND,
+            )
+            .replace("nothing a check caught", "`35.50` (Empty)");
+            let faults = [
+                "check invalid",
+                "fault change 1: `35.50` (Empty) names no row and column: quote it as `<value>` (<table>; <row>; <column>)",
+            ];
+            assert_eq!(
+                checked(world, &text),
+                (2, faults.map(str::to_owned).to_vec())
+            );
+            // An audit without the page is checked by the index alone.
+            fs::remove_file(page).expect("removed");
+            passes(world, &text);
         });
     }
 

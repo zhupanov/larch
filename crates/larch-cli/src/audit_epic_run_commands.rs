@@ -599,7 +599,13 @@ pub fn check(args: &CheckArgs) -> Verb {
     let facts = read_run(&args.run)?;
     let evidence = read(&args.run.join(EVIDENCE_FILE), "read")?;
     let cells = read(&args.run.join(CELLS_FILE), "figures")?;
-    let known = Known::read(&facts.epic, &evidence, &cells, round_ids(&args.run))?;
+    let page = args.run.join(FIGURES_FILE);
+    let page = if page.exists() {
+        read(&page, "")?
+    } else {
+        String::new()
+    };
+    let known = Known::read(&facts.epic, &evidence, &cells, &page, round_ids(&args.run))?;
     let text = read(&args.proposal, "")?;
     Ok(match proposal::check(&text, &known) {
         Ok(count) => Outcome::ok(vec![format!("changes {count}"), "check ok".to_owned()]),
