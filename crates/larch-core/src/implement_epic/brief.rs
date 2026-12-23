@@ -2618,8 +2618,8 @@ mod tests {
     /// #9658: the owner's work ends with its hand-back file, and the session
     /// agent starts a successor, lands the step, or ends the session only after the
     /// owner's call has returned, its hand-back recorded or refused, so no two
-    /// owners work in one clone. A recorded hand-back is not recorded again, in
-    /// this session or, as an `ahead` file, in a later one.
+    /// owners work in one clone. A recorded hand-back is not recorded again: a
+    /// changed one is moved aside, so no later session finds it `ahead`.
     #[test]
     fn a_recorded_owner_ends_before_its_successor_starts() {
         assert!(OWNER.contains(
@@ -2631,8 +2631,8 @@ mod tests {
             "A hand-back, recorded or refused, doesn't show that its owner has stopped",
             "So start a successor, and land an `agreed` step, only after the owner's Agent call has returned:",
             "The hand-back recorded stands. A `handback.md` changed after its record is an anomaly (`anomaly`): don't record it again",
-            "Add a question row holding the step that names the difference, append `changed hand-back <sha256> not recorded` to the step's note",
-            "Never record an `ahead` file that the step's note names as changed after its record (`changed hand-back <sha256> not recorded`, the hash `shasum -a 256 <file>` prints), in any session, unless the operator's answer says to",
+            "Move it aside with `mv <step dir>/handback.md <step dir>/handback-changed.md`, so that no later session records it as `ahead`",
+            "add a question row holding the step that names the difference and `<step dir>/handback-changed.md`",
             "`blocked no review of <head>: <why>`: take the step off the running list with `step --run $RUN give-up <step>`, so `watch` stops reporting its hand-back, then, once its owner's call has returned (",
             "- Verdicts (one that ends the session does so only once every owner's Agent call has returned, *End*):",
             "and wait for every owner's Agent call to return (*End*)",
