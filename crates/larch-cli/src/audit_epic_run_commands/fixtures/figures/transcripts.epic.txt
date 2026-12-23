@@ -1,0 +1,85 @@
+=== body
+The epic.
+
+<!-- implement-epic:state:begin -->
+Protocol: 2
+
+```state.tsv
+step	kind	issue	blocked_by	merge_after	state	mr	head	review	rounds	blocking	other	capped	red_after	note	decided_alone
+s1	issue	acme/app#2	-	-	doing	-	-	-	0	0	0	0	0	-	0
+s2	issue	acme/app#3	-	-	doing	-	-	-	0	0	0	0	0	-	0
+s3	issue	acme/app#4	-	-	doing	-	-	-	0	0	0	0	0	-	0
+```
+
+```waiting.tsv
+kind	ref	holds	since	why
+```
+
+```found.tsv
+issue	found_in	against	filed	adopt
+```
+
+```moved.tsv
+issue	to
+```
+<!-- implement-epic:state:end -->
+=== costs:20260102T080000Z-00a1
+table agents
+key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
+20260102T080000Z-00a1	loop	-	loop	claude-sonnet-5-6	9	0	90000	100	2000	500000	0	40000	0	0	1	0	2026-01-02T08:00:00Z	2026-01-02T10:00:10Z	0.5000	loop driver	9	0	0	0	21000	-	req_l1	req_l8
+20260102T080000Z-00a1.1	aaaa	1	session	claude-opus-5-6	9	0	90000	100	2000	500000	0	40000	0	0	1	0	2026-01-02T08:00:35Z	2026-01-02T10:00:00Z	2.0000	session 1	9	0	0	0	21000	-	req_s1	req_s2
+
+table session
+session	first	last	skill	requests	over_200k	written_again	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_skills	note
+20260102T080000Z-00a1.1	2026-01-02T08:00:35Z	2026-01-02T10:00:00Z	58.1.0	9	0	0	2.0000	0.0000	2.0000	1	2.0000	1	2.0000	-	-	-
+20260102T080000Z-00a1	2026-01-02T08:00:00Z	2026-01-02T10:00:10Z	58.1.0	9	0	0	0.5000	0.0000	0.5000	-	-	-	-	-	-	-
+
+table checkpoints
+session	time	requests	context	dollars	finished
+20260102T080000Z-00a1.1	2026-01-02T08:50:00Z	4	90000	1.0000	0
+20260102T080000Z-00a1.1	2026-01-02T09:50:00Z	9	205000	1.0000	1
+
+table drains
+session	time	context
+20260102T080000Z-00a1.1	2026-01-02T09:55:00Z	206000
+
+skill 58.1.0 a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+
+driver-interval 20260102T075900Z-10ad - 2026-01-02T10:00:10.000Z
+=== costs:20260102T110000Z-00c3
+table agents
+key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
+20260102T110000Z-00c3	loop	-	loop	claude-opus-5-6,claude-sonnet-5-6	9	0	90000	100	2000	500000	0	40000	0	0	1	0	2026-01-02T11:00:00Z	2026-01-02T12:00:10Z	0.5000	loop driver	9	0	0	0	21000	-	req_l11	req_l12
+20260102T110000Z-00c3.3	cccc	3	session	claude-opus-5-6	9	0	90000	100	2000	500000	0	40000	0	0	1	0	2026-01-02T11:00:30Z	2026-01-02T12:00:00Z	2.0000	session 3	9	0	0	0	21000	-	req_s1	req_s2
+
+table session
+session	first	last	skill	requests	over_200k	written_again	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_skills	note
+20260102T110000Z-00c3.3	2026-01-02T11:00:30Z	2026-01-02T12:00:00Z	58.2.0	9	0	0	2.0000	0.0000	2.0000	1	2.0000	1	2.0000	-	-	-
+20260102T110000Z-00c3	2026-01-02T11:00:00Z	2026-01-02T12:00:10Z	58.2.0	9	0	0	0.5000	0.0000	0.5000	-	-	-	-	-	-	-
+
+table checkpoints
+session	time	requests	context	dollars	finished
+20260102T110000Z-00c3.3	2026-01-02T11:30:00Z	5	60000	1.0000	1
+
+skill 58.2.0 a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3
+
+driver-interval 20260102T075900Z-10ad - 2026-01-02T12:00:10.000Z
+=== costs:20260102T140000Z-00d4
+table agents
+key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
+20260102T140000Z-00d4	loop	-	loop	claude-opus-5-6	9	0	90000	100	2000	500000	0	40000	0	0	1	0	2026-01-02T14:00:00Z	2026-01-02T15:00:10Z	0.5000	loop driver	9	0	0	0	21000	-	req_m1	req_m2
+20260102T140000Z-00d4.1	dddd	1	session	claude-opus-5-6	9	0	90000	100	2000	500000	0	40000	0	0	1	0	2026-01-02T14:00:30Z	2026-01-02T15:00:00Z	2.0000	session 1	9	0	0	0	21000	-	req_s1	req_s2
+
+table session
+session	first	last	skill	requests	over_200k	written_again	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_skills	note
+20260102T140000Z-00d4.1	2026-01-02T14:00:30Z	2026-01-02T15:00:00Z	58.2.0	9	0	0	2.0000	0.0000	2.0000	1	2.0000	1	2.0000	-	-	-
+20260102T140000Z-00d4	2026-01-02T14:00:00Z	2026-01-02T15:00:10Z	58.2.0	9	0	0	0.5000	0.0000	0.5000	-	-	-	-	-	-	-
+
+table checkpoints
+session	time	requests	context	dollars	finished
+20260102T140000Z-00d4.1	2026-01-02T14:20:00Z	4	120000	1.0000	0
+20260102T140000Z-00d4.1	2026-01-02T14:40:00Z	7	201000	1.0000	1
+
+skill 58.2.0 a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3
+
+driver-interval 20260102T135900Z-20be - 2026-01-02T15:00:10.000Z

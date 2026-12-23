@@ -21,6 +21,7 @@
 //! * [`overtakes`]: the requests that took a landing lock before earlier ones.
 //! * [`questions`]: what was put to the operator, and which steps were held.
 //! * [`driver`]: the session agent, its questions, and the time between sessions.
+//! * [`transcripts`]: what the transcripts say of the two drivers.
 //! * [`anomalies`]: the anomalies the sessions logged, and their issues.
 //! * [`skill_since`]: the skill each session ran, and what changed in it later.
 //!
@@ -52,6 +53,7 @@ pub mod skill_steps;
 pub mod steps;
 pub mod timeline;
 pub mod timelines;
+pub mod transcripts;
 
 use crate::implement_epic::{cost::prices::PriceTable, utc_seconds};
 use helpers::code;
@@ -88,7 +90,7 @@ pub fn render(
     reviewers::write(run, &mut page);
     skill_steps::write(run, &mut page);
     timelines::write(run, beside, prices, &mut page);
-    driver::write(run, &mut page);
+    driver::write(run, prices, &mut page);
     anomalies::write(run, &mut page);
     skill_since::write(run, &mut page);
     page.finish()
