@@ -157,12 +157,22 @@ fn line(write: Write, done: &Done) -> String {
     format!("{what}\t{}\t{}", done.reference, done.url)
 }
 
-/// Hold the run directory's filing until the file returned is dropped, or
+/// The run directory's lock. Dropping it unlocks: closing the file alone would
+/// leave the lock with a child process forked while it was open.
+struct Held(fs::File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Hold the run directory's filing until the lock returned is dropped, or
 /// this process ends.
-fn hold(run: &Path) -> Result<fs::File, String> {
+fn hold(run: &Path) -> Result<Held, String> {
     let held = fs::File::open(run).map_err(|error| format!("{}: {error}", run.display()))?;
     match held.try_lock() {
-        Ok(()) => Ok(held),
+        Ok(()) => Ok(Held(held)),
         Err(fs::TryLockError::WouldBlock) => Err(format!(
             "another `file` of {} is at work: run this again once it ends",
             run.display()

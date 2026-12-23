@@ -17,7 +17,6 @@ use super::{
     write_atomic,
 };
 use larch_core::implement_epic::{
-    audit::{gather, parse_costs, to_cents},
     bindings::{Binding, next_session, transcript_id},
     blocks, continuation,
     cost::{
@@ -38,6 +37,7 @@ use larch_core::implement_epic::{
         ANSWERED, ASKED, answerable, asked_rows, carried_entries, parse_answered, render_asked,
     },
     panel_pins::{Cli, ReviewerProbe},
+    records::{gather, parse_costs, to_cents},
     settings::{ENV_PREFIX, dollars, parse_dollars, parse_protocol},
     table::{WaitingRow, one_line, parse_waiting_for},
     utc_seconds,

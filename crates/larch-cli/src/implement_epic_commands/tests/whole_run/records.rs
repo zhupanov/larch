@@ -8,7 +8,6 @@
 use super::harness::Harness;
 use crate::implement_epic_commands::binding::with_forge;
 use larch_core::implement_epic::{
-    audit::{Session, gather, parse_sessions},
     blocks::{self, parts},
     brief::OWNER_REASONS,
     cost::{
@@ -16,6 +15,7 @@ use larch_core::implement_epic::{
         dollars4,
         prices::{Billing, PriceTable},
     },
+    records::{Costs, gather, parse_costs},
     rounds::{MarkedComment, restore},
     timeline,
 };
@@ -24,6 +24,13 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+
+/// One session's comments, read back.
+struct Session {
+    key: String,
+    timeline: Vec<timeline::Entry>,
+    costs: Option<Costs>,
+}
 
 /// Every file named `name` under `root`, not through a link: a step
 /// directory that is a link is another run's.
@@ -63,7 +70,20 @@ pub fn read_back(harness: &Harness) {
     })
     .expect("the epic read back");
     tables(harness, &body);
-    let sessions = parse_sessions(&gather(&comments));
+    let sessions: Vec<Session> = gather(&comments)
+        .sessions
+        .into_iter()
+        .map(|(key, blocks)| Session {
+            timeline: blocks
+                .get("timeline")
+                .map_or_default(|joined| timeline::parse_timeline(&joined.text).0),
+            costs: blocks
+                .get("costs")
+                .and_then(|joined| parse_costs(&joined.text).ok())
+                .map(|(costs, _)| costs),
+            key,
+        })
+        .collect();
     for session in &sessions {
         timeline_lines(session);
     }
@@ -109,7 +129,7 @@ fn own_v58(phase: &str, text: &str) -> bool {
 /// Each timeline line in the grammar of its phase, and of its note's form.
 fn timeline_lines(session: &Session) {
     let protocol = if protocol_2(session) { 2 } else { 1 };
-    for entry in session.timeline.iter().flatten() {
+    for entry in &session.timeline {
         if protocol == 1 && own_v58(&entry.phase, &entry.text) {
             continue;
         }

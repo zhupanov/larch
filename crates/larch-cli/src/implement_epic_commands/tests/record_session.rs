@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod record_session_tests {
     use super::super::{World, block_on, lines, names};
-    use crate::audit_implement_epic_commands::{CollectArgs, collect};
+    use crate::audit_epic_run_commands::audited::audited;
     use crate::implement_epic_commands::{
         RecordSessionArgs, bindings::write_binding, record_session::record_session,
     };
@@ -229,14 +229,10 @@ mod record_session_tests {
                 "{}",
                 anomalies[0].body
             );
-            let out = world.scratch().join("audit");
-            lines(collect(&CollectArgs {
-                epic: epic.to_owned(),
-                out: out.clone(),
-            }));
-            let summary = fs::read_to_string(out.join("summary.md")).expect("summary");
-            assert!(!summary.contains("match no writer's grammar"), "{summary}");
-            assert!(summary.contains("- Recorded late: 20"), "{summary}");
+            let audit = audited(&world.forge, epic, &world.scratch().join("audit")).expect("audit");
+            assert_eq!(audit.faults("costs"), Vec::<String>::new());
+            let sessions = audit.file("sessions.tsv");
+            assert!(sessions.contains("\trecorded late"), "{sessions}");
         }
     }
 

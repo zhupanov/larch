@@ -17,13 +17,14 @@
 //! `thread` checks the merged list and writes a round's thread (#9238), and
 //! `tally` counts the round (#9239).
 
+#[cfg(test)]
+pub mod audited;
 mod file;
 mod panel;
 mod tally;
 mod thread;
 mod transcripts;
 
-use crate::audit_implement_epic_commands::{EXIT_INVALID_PROPOSALS, round_ids};
 use crate::implement_epic_commands::{
     Outcome, Verb,
     binding::{EpicRefusal, Pace, epic_host, resolve_epic_argument, with_forge, with_github_forge},
@@ -53,19 +54,19 @@ use larch_core::{
     },
     forge::{EpicRef, Forge},
     implement_epic::{
-        audit::marked_name,
         blocks,
         cost::prices::PriceTable,
         forge::{AccessTier, Account, Comment, FailureKind, ForgeKind, RunForge, is_github_login},
         is_token,
         lift::create,
-        rounds::parse_comment,
+        records::marked_name,
+        rounds::{is_round_file_name, parse_comment},
         settings::{Settings, driver_context_setting, prices_setting},
         table::{one_line, project_of},
     },
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env,
     ffi::OsString,
     fs,
@@ -99,6 +100,9 @@ pub enum AuditEpicRunCommand {
     /// Count one round of the vote and write what it decided.
     Tally(tally::TallyArgs),
 }
+
+/// Exit code of `check` when the proposal breaks a rule.
+const EXIT_INVALID_PROPOSALS: u8 = 2;
 
 #[derive(Args)]
 pub struct CheckArgs {
@@ -615,6 +619,27 @@ fn stage(dir: &Path, text: &str) -> Result<NamedTempFile, String> {
     Ok(file)
 }
 
+/// The id of every round file `rounds` copied into the run directory `dir`: an
+/// entry that `rounds` could not have written is none.
+fn round_ids(dir: &Path) -> BTreeSet<String> {
+    let mut known = BTreeSet::new();
+    if let Ok(steps) = fs::read_dir(dir.join("rounds")) {
+        for step in steps.filter_map(Result::ok) {
+            let step_name = step.file_name().to_string_lossy().into_owned();
+            if !is_token(&step_name) {
+                continue;
+            }
+            for file in fs::read_dir(step.path()).into_iter().flatten().flatten() {
+                let name = file.file_name().to_string_lossy().into_owned();
+                if is_round_file_name(&name) && file.file_type().is_ok_and(|kind| kind.is_file()) {
+                    known.insert(round_id(&step_name, &name));
+                }
+            }
+        }
+    }
+    known
+}
+
 /// `check`: every fault of the proposal, from the run directory's files alone.
 pub fn check(args: &CheckArgs) -> Verb {
     let read = |path: &Path, verb: &str| {
@@ -750,6 +775,10 @@ mod figures_transcripts_tests;
 mod file_tests;
 #[cfg(test)]
 mod read_tests;
+#[cfg(test)]
+mod recorded_tests;
+#[cfg(test)]
+mod skill_tests;
 #[cfg(test)]
 mod tally_tests;
 #[cfg(test)]

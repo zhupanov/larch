@@ -4,7 +4,7 @@ use crate::{
     forge::{EpicChildRef, Forge},
     gitlab::GitLabHost,
     implement_epic::{
-        audit::{Anomaly, parse_anomalies},
+        records::{Anomaly, parse_anomalies},
         table::is_issue_ref,
     },
 };

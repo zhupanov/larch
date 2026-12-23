@@ -36,7 +36,6 @@ permissions or hooks only to silence the compatibility warning.
 - [`/alias`](#alias)
 - [`/audit-epic`](#audit-epic)
 - [`/audit-epic-run`](#audit-epic-run)
-- [`/audit-implement-epic`](#audit-implement-epic)
 - [`/block-issue`](#block-issue)
 - [`/file-bug`](#file-bug)
 - [`/cleanup`](#cleanup)
@@ -237,15 +236,7 @@ Drive one epic's plan of steps to done without a person in the loop. The loop dr
 
 **Source**: [`skills/audit-epic-run/SKILL.md`](../skills/audit-epic-run/SKILL.md)
 
-Under construction: the successor of `/audit-implement-epic`. Today it resolves the epic, checks that the forge can read it, and starts the audit's run directory. It reads no run, proposes nothing, and files nothing. See [`docs/audit-epic-run.md`](audit-epic-run.md).
-
-### `/audit-implement-epic`
-
-**Arguments**: `<epic-issue-N>` (optional leading `#`), or `<group&iid>` on GitLab
-
-**Source**: [`skills/audit-implement-epic/SKILL.md`](../skills/audit-implement-epic/SKILL.md)
-
-Audit how `/implement-epic` ran on one epic, open or closed: the process, not the product (`/audit-epic` checks the product). The forge comes from the `origin` remote. `audit-implement-epic collect` reads the epic and every session's `timeline`, `anomalies`, and `costs` comments, joins each comment's continuation parts in order, and keeps only comments by accounts with write access on GitHub, or the run account's notes on GitLab. Other comments are ignored and counted. A missing part, a malformed block, or a line no writer produces is reported with its session, never skipped. The report gives each session's duration, turns and cost by role, the steps it advanced, how it ended (done, drained, blocked, tripwire, or broken, with the evidence for each), and its anomalies. Across sessions it gives recurring anomalies and the session that first showed each, work redone after a drain or a broken session, steps seen in three or more sessions, review rounds and disputed findings, red-CI and landing-conflict owners, tripwire hits, and cost by role and by step kind. `audit-implement-epic rounds` copies a step's round files from its first PR when a finding needs them. The skill then writes ranked proposals for `skills/implement-epic/`, its contract, or its Rust rules. `audit-implement-epic check` refuses a proposal that cites no session comment, cites unknown evidence, or calls a single-session pattern a trend. An epic with no session comments gives a clear "nothing to audit" result. The skill edits no file and changes nothing on the forge.
+Audit the `/implement-epic` runs of one epic, open or closed: the process, not the product (`/audit-epic` checks the product). It reads every session's `timeline`, `anomalies`, and `costs` comments, trusting only accounts with write access on GitHub, or the run account's notes on GitLab. A comment by anyone else is ignored and counted, and a missing part, a malformed block, or a line no writer produces is reported, never skipped. From those records it computes the figures: cost beside quality, by session, step, reviewer and role, how each session ended, and what recurs across sessions. The model then proposes changes to the `/implement-epic` skill and to this one, each with what it would have saved and what it would have cost in quality. Opus, Fable, Codex and Cursor review both skills, the model merges their findings and the proposal into one list, and the four and the session vote on each item, a command tallying. The voted list is shown to the person. It is filed only on their word, at the destination `[larch-epics]` configures, and linked from the epic. With `--dry-run`, with no person to ask, or with no destination, nothing is filed. The skill edits no file of the repository. Each command, and why the audit works as it does, is in [`docs/audit-epic-run.md`](audit-epic-run.md).
 
 ### `/issue`
 

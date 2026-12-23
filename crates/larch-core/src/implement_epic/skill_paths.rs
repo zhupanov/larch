@@ -41,7 +41,7 @@ mod tests {
     fn a_path_is_the_skills_only_whole() {
         for path in [
             "skills/implement-epic/SKILL.md",
-            "crates/larch-core/src/implement_epic/audit/report.rs",
+            "crates/larch-core/src/implement_epic/records/tests.rs",
             "crates/larch-cli/src/implement_epic_commands.rs",
             "crates/larch-cli/src/implement_epic_commands/tests/same.rs",
             "docs/implement-epic.md",

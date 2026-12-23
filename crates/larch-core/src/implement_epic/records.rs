@@ -1,25 +1,17 @@
-//! `/audit-implement-epic` (#9128): read every `/implement-epic` session an
-//! epic recorded and aggregate how the runs went.
+//! The records `/implement-epic` leaves on an epic, read back: its sessions'
+//! `timeline`, `anomalies`, and `costs` comments ([`super::blocks`]).
 //!
-//! The audit is read-only. It reads the epic's per-session `timeline`,
-//! `anomalies`, and `costs` comments ([`super::blocks`]), keeps only trusted
-//! ones (the forge decides trust: write access on GitHub, the run account's
-//! notes on GitLab), joins each comment's continuation parts in order, and
-//! parses each block against the grammar its writer uses. A missing part, a
-//! malformed block, or a line no writer produces is a [`Fault`] reported with
-//! its session, never skipped silently.
+//! * [`gather`] keeps only trusted comments (the forge decides trust: write
+//!   access on GitHub, the run account's notes on GitLab), joins each comment's
+//!   continuation parts in order, and reports a missing or repeated part as a
+//!   [`Fault`].
+//! * [`parse_anomalies`] and [`parse_costs`] read a joined block against the
+//!   grammar its writer uses, and return each line no writer produces.
+//!   [`super::timeline`] reads the timeline.
 //!
-//! * [`gather`] turns the epic's comments into joined blocks and faults.
-//! * [`parse_session`] reads one session's blocks.
-//! * [`report`] aggregates sessions into the per-session and cross-session
-//!   report.
-//! * [`proposals`] checks the skill's proposals against the evidence.
-//!
-//! Comment text is untrusted data: it is parsed against fixed grammars and
-//! rendered as one-line data, never interpreted.
-
-pub mod proposals;
-pub mod report;
+//! `/audit-epic-run` reads the runs with these, and so do the checkpoint, the
+//! ledger, the cost table and `record-session`. Comment text is untrusted
+//! data: it is parsed against fixed grammars, never interpreted.
 
 use super::blocks::{COMMENT_NAMES, comment_marker, parse_comment, parse_marker};
 use super::cost::{
@@ -29,8 +21,6 @@ use super::cost::{
 };
 use super::forge::Comment;
 use super::table::one_line;
-pub use super::timeline::{Entry, parse_timeline};
-pub use crate::audit_epic_run::read::evidence::{anomaly_id, block_id};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Whether `text` is a session key: the compact UTC time its run started,
@@ -93,17 +83,6 @@ pub struct Gathered {
     /// comment that can't be read, or whose session key or part number no writer
     /// gives, adds none.
     pub accounts: BTreeSet<String>,
-}
-
-impl Gathered {
-    /// The ids of the ignored comments.
-    #[must_use]
-    pub fn ignored_ids(&self) -> Vec<String> {
-        self.ignored
-            .iter()
-            .map(|ignored| ignored.comment.clone())
-            .collect()
-    }
 }
 
 /// The session-comment name a comment's first line marks, if any.
@@ -618,31 +597,6 @@ pub(crate) fn tagged_line(line: &str, costs: &mut Costs, bad: &mut Vec<String>) 
     }
 }
 
-/// One session's blocks, read.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Session {
-    pub key: String,
-    /// The session's number, from its agent rows.
-    pub number: Option<u32>,
-    /// `None` when the block is unreadable, or missing with no readable
-    /// costs comment. A session whose costs read and that logged nothing
-    /// has an empty timeline.
-    pub timeline: Option<Vec<Entry>>,
-    pub anomalies: Vec<Anomaly>,
-    pub costs: Option<Costs>,
-    /// The comment ids each block was joined from, by block name.
-    pub comments: BTreeMap<String, Vec<String>>,
-    pub faults: Vec<Fault>,
-}
-
-impl Session {
-    /// Whether any block of the session could not be read.
-    #[must_use]
-    pub fn has_unreadable(&self) -> bool {
-        self.faults.iter().any(|fault| fault.unreadable)
-    }
-}
-
 const BAD_LINES_SHOWN: usize = 3;
 
 /// The fault quoting the first bad lines of a block, if it has any.
@@ -672,109 +626,6 @@ pub fn bad_lines_fault(key: &str, name: &str, bad: &[String]) -> Option<Fault> {
         ),
         false,
     ))
-}
-
-/// Read one session's joined blocks. `faults` are the session's faults from
-/// [`gather`]; a block it could not join is reported there.
-#[must_use]
-pub fn parse_session(key: &str, blocks: &BTreeMap<String, Joined>, faults: &[Fault]) -> Session {
-    let mut session = Session {
-        key: key.to_owned(),
-        faults: faults.to_vec(),
-        ..Session::default()
-    };
-    let unreadable = |name: &str| {
-        faults
-            .iter()
-            .any(|fault| fault.block == name && fault.unreadable)
-    };
-    for (name, joined) in blocks {
-        session
-            .comments
-            .insert(name.clone(), joined.comments.clone());
-    }
-    let costs_read = blocks.get("costs").map(|joined| parse_costs(&joined.text));
-    match blocks.get("timeline") {
-        Some(joined) => {
-            let (entries, bad) = parse_timeline(&joined.text);
-            session
-                .faults
-                .extend(bad_lines_fault(key, "timeline", &bad));
-            session.timeline = Some(entries);
-        }
-        // A checkpoint skips an empty timeline comment, so a session whose
-        // readable costs show it checkpointed logged nothing (#9396). A
-        // timeline `gather` could not read stays unread.
-        None if !unreadable("timeline") && matches!(costs_read, Some(Ok(_))) => {
-            session.timeline = Some(Vec::new());
-        }
-        None if !unreadable("timeline") => session.faults.push(Fault::new(
-            key,
-            "timeline",
-            "no timeline comment: the session logged nothing or never checkpointed",
-            true,
-        )),
-        None => {}
-    }
-    if let Some(joined) = blocks.get("anomalies") {
-        let (entries, bad) = parse_anomalies(&joined.text);
-        session
-            .faults
-            .extend(bad_lines_fault(key, "anomalies", &bad));
-        session.anomalies = entries;
-    }
-    match costs_read {
-        Some(Ok((costs, bad))) => {
-            session.faults.extend(bad_lines_fault(key, "costs", &bad));
-            session.number = costs
-                .rows
-                .iter()
-                .find_map(|row| {
-                    row.key
-                        .strip_prefix(&format!("{key}."))
-                        .and_then(|n| n.parse().ok())
-                })
-                .or_else(|| {
-                    costs
-                        .rows
-                        .iter()
-                        .find(|row| row.role == "session")
-                        .and_then(|row| row.item.parse().ok())
-                });
-            session.costs = Some(costs);
-        }
-        Some(Err(why)) => {
-            session
-                .faults
-                .push(Fault::new(key, "costs", format!("malformed: {why}"), true));
-        }
-        None if !unreadable("costs") => session.faults.push(Fault::new(
-            key,
-            "costs",
-            "no costs comment: the session never finished a priced checkpoint",
-            true,
-        )),
-        None => {}
-    }
-    session
-}
-
-/// Read every gathered session, oldest first (session keys sort by time).
-#[must_use]
-pub fn parse_sessions(gathered: &Gathered) -> Vec<Session> {
-    gathered
-        .sessions
-        .iter()
-        .map(|(key, blocks)| {
-            let faults: Vec<Fault> = gathered
-                .faults
-                .iter()
-                .filter(|fault| &fault.session == key)
-                .cloned()
-                .collect();
-            parse_session(key, blocks, &faults)
-        })
-        .collect()
 }
 
 #[cfg(test)]

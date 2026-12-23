@@ -343,7 +343,7 @@ and the [language-neutral storage contract](run-log-archive.md).
 
 ### Optionally configure where epics live
 
-A bare epic number given to `/implement-epic`, `/audit-implement-epic`, or
+A bare epic number given to `/implement-epic` or
 `/audit-epic-run` names an issue of the checkout's own GitHub repository. To point it at a
 planning repository or a GitLab group instead, add a table to the same file:
 

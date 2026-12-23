@@ -16,9 +16,9 @@
 
 use super::{AgentRow, TEN_THOUSANDTH, prices::Billing, prices::PriceTable};
 use crate::implement_epic::{
-    audit::CostRow,
     is_token,
     panel_pins::{Cli, Role},
+    records::CostRow,
 };
 use crate::reviewer_panel::PanelUsage;
 use sha2::{Digest as _, Sha256};

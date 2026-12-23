@@ -65,6 +65,7 @@ crates/larch-adapters/src/git/repository.rs	gix-read	#7671	concrete-gix-owner
 crates/larch-cli/src/admission_commands.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/audit_epic_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/audit_epic_run_commands/panel/snapshot.rs	gix-read	#7671	typed-read
+crates/larch-cli/src/audit_epic_run_commands/skill_tests.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/audit_runs_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/epic_forge_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/cleaning.rs	gix-read	#7671	typed-read

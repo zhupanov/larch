@@ -5,7 +5,7 @@
 //! passes; on GitLab the same epic stays in the body under its larger cap.
 //! Then a full session's checkpoints on it, drained at the driver's limit,
 //! and a second session: `loop-start`'s steps line, `start-run`, the
-//! scheduler and `/audit-implement-epic` each read the whole table back.
+//! scheduler and `/audit-epic-run` each read the whole table back.
 use super::{
     super::{
         names,
@@ -159,11 +159,10 @@ pub fn body_cap(kind: ForgeKind) -> Harness {
     // and scheduler read the folded table back whole.
     let parts = drained_session(&harness, kind, (1, "session"), &table, None);
     drained_session(&harness, kind, (2, "more"), &table, Some(&parts));
-    harness.finish();
+    let audit = harness.finish();
     // The audit read the folded state block back whole: a `state.tsv` row
     // for every step.
-    let audited = std::fs::read_to_string(harness.world.scratch().join("audit/state.md"))
-        .expect("the audit's state.md");
+    let audited = audit.file("state.md");
     let rows: Vec<&str> = audited
         .split("```state.tsv\n")
         .nth(1)

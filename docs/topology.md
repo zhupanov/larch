@@ -23,8 +23,6 @@ This document is a consumer-doc projection of runtime authorities. The runtime a
 | <a id="audit_epic.inline_audit"></a>`audit_epic.inline_audit` | one inline context | exhaustive evidence ledger and residual-gap partition | `skills/audit-epic/SKILL.md` |
 | <a id="audit_epic.batch_mutation"></a>`audit_epic.batch_mutation` | AuditEpicCommand | immutable snapshot + exact leaf creation + native graph reconciliation + read-back | `crates/larch-cli/src/audit_epic_commands.rs` |
 | <a id="audit_epic_run.start"></a>`audit_epic_run.start` | AuditEpicRunCommand | epic reference and forge check + exclusive run directory + run facts + filing destination | `crates/larch-cli/src/audit_epic_run_commands.rs` |
-| <a id="audit_implement_epic.inline_analysis"></a>`audit_implement_epic.inline_analysis` | one inline context | per-session and cross-session analysis + ranked cited proposals | `skills/audit-implement-epic/SKILL.md` |
-| <a id="audit_implement_epic.collect"></a>`audit_implement_epic.collect` | AuditImplementEpicCommand | trusted session comments + joined continuations + report + proposal citation check | `crates/larch-cli/src/audit_implement_epic_commands.rs` |
 | <a id="design.decompose.harness_panel"></a>`design.decompose.harness_panel` | decompose panel-dispatch | offline panel regression coverage | `crates/larch-cli/src/decompose_commands.rs` |
 | <a id="design.decompose.harness_agg"></a>`design.decompose.harness_agg` | decompose aggregate | offline aggregator merge coverage | `crates/larch-cli/src/decompose_commands.rs` |
 | <a id="design.decompose.harness_file"></a>`design.decompose.harness_file` | decompose prepare | offline prepare annotate close-original coverage | `crates/larch-cli/src/decompose_commands.rs` |

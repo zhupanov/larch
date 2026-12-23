@@ -1,6 +1,6 @@
 # `/audit-epic-run`
 
-`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the run directory every command works in, and ten commands: `start`, `read` and `rounds`, which read the epic's records, `figures`, `check`, `decisions`, `panel`, which calls the reviewers, `thread`, `tally`, and `file`, the only one that writes to a forge. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
+`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. Its ten commands are `start`, `read`, `rounds`, `figures`, `check`, `decisions`, `panel`, `thread`, `tally` and `file`, the only one that writes to a forge. The model writes the proposal, the merged list, the session's ballots and the person's dispositions; a command does everything else. This page gives each command's contract, then [why the audit works as it does](#why-it-works-this-way).
 
 The deterministic half is `larch audit-epic-run`, called through `scripts/larch.sh`. The skill is [`skills/audit-epic-run/SKILL.md`](../skills/audit-epic-run/SKILL.md).
 
@@ -126,7 +126,7 @@ All text is untrusted data. It is parsed against `/implement-epic`'s fixed gramm
 
 ### Faults
 
-A missing block, a malformed block, or a line no writer produces is a row of `faults.tsv`, and stops nothing else. A block's fault quotes its first three bad lines, 80 characters each. `unreadable` is `yes` when the whole block is lost. A session with no costs comment or no timeline comment gets a fault for each. A table or tagged line of an unknown name in a protocol-2 costs comment is skipped without a fault.
+A missing block, a malformed block, or a line no writer produces is a row of `faults.tsv`, and stops nothing else. A block's fault quotes its first three bad lines, 80 characters each. `unreadable` is `yes` when the whole block is lost. A session with no costs comment or no timeline comment gets a fault for each. A session whose costs hold a checkpoint is the exception: a checkpoint skips an empty timeline comment, so that session logged nothing, and its timeline is empty without a fault. A table or tagged line of an unknown name in a protocol-2 costs comment is skipped without a fault.
 
 A table that can't be read is a fault of its own, and the block's other tables and lines are still read:
 
@@ -1132,7 +1132,7 @@ An answer that breaks the form is `failed malformed answer: <each fault>`.
 
 ### Retry
 
-Each invocation is one attempt, and the command never retries by itself. A failed call is run once more. A reviewer whose `review-1.failed` has two lines is out of the review. One review is enough to go on; with none, the audit stops and reports each reviewer's reasons.
+Each invocation is one attempt, and the command never retries by itself. A failed call is run once more. A call whose job is killed may have recorded its outcome first, so the skill looks for its review and for a new line in `review-1.failed`. With neither, it runs the call again, at most twice more, and then stops. A reviewer whose `review-1.failed` has two lines is out of the review. One review is enough to go on; with none, the audit stops and reports each reviewer's reasons.
 
 ### A reviewer's vote
 
@@ -1142,7 +1142,7 @@ The call uses the review's snapshot and clone. Its files are staged in the clone
 
 The answer has the staged head first, then [ballots](#the-ballots), then the counts of all items together, `for: <a>   against: <b>   amend: <c>`. An answer with a ballot's fault, or with counts that aren't the ballots', is `failed malformed answer: <each fault>`. The vote file holds the head line and the ballots, with no counts.
 
-A failed vote is run once more. After two failures the voter is out of the round, and the session writes its file, `none: <why>`.
+A failed vote is run once more, and one whose job is killed with no outcome recorded at most twice more. A vote file that is there is never replaced. Past either bound a voter with none is out of the round, and the session writes its file, `none: <why>`.
 
 ## The list
 
@@ -1426,3 +1426,51 @@ A setting is an environment variable named `LARCH_AUDIT_EPIC_RUN_<NAME>`. Unset 
 - The audit is filed, `file` runs again and sends nothing, and the next audit reads the decisions back.
 - A dry run and an audit with no destination go through the vote, and write nothing to the forge.
 - An epic that version 58 recorded is audited, voted and filed. One with no session comment, or with untrusted ones alone, ends before any reviewer is called.
+
+## Why it works this way
+
+### Why a panel at all
+
+The session that writes the proposal has read the figures and chosen what they mean. Asked to check itself, it tends to agree with itself. Four reviewers of other models, or in contexts of their own, read both skills whole and find what the proposal missed or got wrong. They read `/audit-epic-run` too, because a fault in the audit bends every audit after it.
+
+### Why one snapshot of larch's source
+
+The vote compares findings, so all four must have read the same text. A reviewer that read a newer commit would report a rule the others never saw, and nobody could tell a disagreement from a difference in what was read. The commit is the one the installed release was cut from, because its rules are in Rust and an installed plugin ships only the binary.
+
+The shipped fallback keeps the audit going with no commit to be had, at a price: the reviewers read the skills' text and docs but not the Rust that enforces them. They can't see whether a command does what the text says. So each review says that the Rust was not read, and its findings on a command's behavior deserve less weight.
+
+### Why a session is kept before its answer is checked
+
+A review reads two skills whole, which is most of its cost. That cost is spent once the CLI answers, whether or not the answer fits the form. With the session kept first, a retry after a malformed answer asks again in the same session, and the votes resume it too. Checked first, a malformed answer would throw the reading away.
+
+### Why 4 of 5, 2 against, and 3 rounds
+
+- **4 of 5 to include.** A change to a skill reaches every later run, so it needs near agreement. One dissent alone doesn't block it, since one voter can misread an item.
+- **2 against to discard.** Two voters who object rule out 4 of 5 in that round, and two seldom misread an item in the same way.
+- **3 rounds at most.** The first round shows the reasons, the second lets voters answer them or amend the item, and the third settles an amendment. After that the same arguments come back at the full price of a round. What is still open is a real disagreement, which a person decides.
+
+### Why the session votes first
+
+The session starts the other calls and could read their ballots before it wrote its own. A ballot written after reading four others echoes them, and the fifth voice is lost. So it writes `vote-<k>-session.md` before it reads any other ballot of the round.
+
+### Why a decided item is frozen
+
+An item that was included or discarded is not voted on again. A second vote on a settled item would let a later round undo an earlier one until some round gave another answer, and each round would cost as much as the first. The thread of a round is frozen as soon as one ballot exists for the same kind of reason: a ballot means something only against the text its voter read.
+
+### Why decisions are verified by author and editors
+
+A decision of the person's keeps a change from being proposed again, so a forged one could bury a real fault. Anyone may open or comment on an item of a public repository, so the author's write access is checked. An account with rights can also edit text that another wrote, and the forge still shows the first author, so every editor is checked too. Where the forge can't tell who edited, the section doesn't count. The worst that follows is that the panel argues a point once more.
+
+### Why a configured destination, and a link instead of a child
+
+The audited epic often belongs to a project whose readers have no use for a list of changes to larch's skills, and an audit that guessed where to file could publish it to the wrong ones. So the person names the place once, in `[larch-epics]`, and with no key set nothing is filed.
+
+The epic gets a comment that links the item. A child issue would change the epic itself: `/implement-epic` reads a child with no step as a plan fault, so filing the audit could stop the run it audited.
+
+### Why intents and markers
+
+A forge call can succeed and its reply be lost. Sent again blindly, it would file twice; never sent again, it might not have filed at all. The intent, written before the call, says what was being tried, and the hidden marker in the text says whether it arrived. So the same command can be run again until it finishes.
+
+### Why the audit's own spend is recorded in no epic
+
+The audit runs outside `/implement-epic`, often after the epic closed. Its cost in the epic's costs comments would raise the very figures it computes, and the next audit of the epic would count this one as part of the run. The panel's usage stays in the run directory, in `<run>/panel/<reviewer>/usage.tsv`.

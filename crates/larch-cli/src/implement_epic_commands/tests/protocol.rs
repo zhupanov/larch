@@ -1,12 +1,12 @@
 //! The run's protocol meeting the epic's records (#9140, rules 6, 7, 9, 10):
 //! a protocol-2 checkpoint writes `Protocol: 2`, a session of the other
 //! protocol is refused, an unknown protocol and unpaired marks are refused by
-//! every reader, and `/audit-implement-epic` reports an unreadable state block
+//! every reader, and `/audit-epic-run` reports an unreadable state block
 //! as a fault. On both forges.
 #[cfg(test)]
 mod protocol_tests {
     use super::super::{World, block_on, lines, names};
-    use crate::audit_implement_epic_commands::{CollectArgs, collect};
+    use crate::audit_epic_run_commands::audited::audited;
     use crate::implement_epic_commands::{
         ImplementEpicCommand, StartRunArgs,
         checkpoint::{checkpoint, start_run},
@@ -22,7 +22,6 @@ mod protocol_tests {
     };
 
     const BROKEN: &str = "the epic's state block is broken: its begin and end marks don't pair. Mend the description by hand";
-    const STATE_FAULT: &str = "| - | state | the state block is unreadable: ";
     const NEWER: &str = "this epic's records are protocol 9, newer than this larch reads";
 
     fn world(kind: ForgeKind) -> World {
@@ -121,14 +120,11 @@ mod protocol_tests {
         .map(|outcome| outcome.lines)
     }
 
-    fn audit(world: &World, epic: &str, name: &str) -> (Vec<String>, String) {
-        let out = world.scratch().join(name);
-        let collected = lines(collect(&CollectArgs {
-            epic: epic.to_owned(),
-            out: out.clone(),
-        }));
-        let summary = std::fs::read_to_string(out.join("summary.md")).expect("summary");
-        (collected, summary)
+    fn state_faults(world: &World, epic: &str, name: &str) -> String {
+        audited(&world.forge, epic, &world.scratch().join(name))
+            .expect("audit")
+            .faults("state")
+            .join("\n")
     }
 
     fn records_meet(kind: ForgeKind) {
@@ -188,8 +184,8 @@ mod protocol_tests {
         );
         // The audit reads protocol-2 records: no state fault (the bare run
         // logged no timeline, a fault of its own).
-        let (_, summary) = audit(&world, n.epic, "audit-2");
-        assert!(!summary.contains(STATE_FAULT), "{summary}");
+        let faults = state_faults(&world, n.epic, "audit-2");
+        assert_eq!(faults, "");
 
         // Marks that don't pair: refused by the reader and the checkpoint,
         // the body unchanged.
@@ -200,9 +196,8 @@ mod protocol_tests {
         assert_eq!(start(&world, n.epic, "broken", 2), Err(BROKEN.to_owned()));
         // `loop-start` fails with the reader's message, not `steps none`.
         assert_eq!(steps_line(&broken, 2), Err(BROKEN.to_owned()));
-        let (_, summary) = audit(&world, n.epic, "audit-broken");
-        assert!(summary.contains(STATE_FAULT), "{summary}");
-        assert!(summary.contains(BROKEN), "{summary}");
+        let faults = state_faults(&world, n.epic, "audit-broken");
+        assert!(faults.contains(BROKEN), "{faults}");
 
         // Records of an unknown protocol: refused by every reader.
         let newer = good.replace("Protocol: 2", "Protocol: 9");
@@ -214,9 +209,8 @@ mod protocol_tests {
             );
             assert_eq!(steps_line(&newer, protocol), Err(NEWER.to_owned()));
         }
-        let (_, summary) = audit(&world, n.epic, "audit-newer");
-        assert!(summary.contains(STATE_FAULT), "{summary}");
-        assert!(summary.contains(NEWER), "{summary}");
+        let faults = state_faults(&world, n.epic, "audit-newer");
+        assert!(faults.contains("it declares protocol 9"), "{faults}");
 
         // A protocol-2 session on protocol-1 records waits for the migration.
         let old = blocks::write_block(
