@@ -511,3 +511,42 @@ Unknown: the upstream repository couldn't answer for the skill's commits.
 ### Worth a look, their issues
 
 Unknown: the upstream repository couldn't answer for the skill's commits.
+
+## Session against session
+
+A column a session, a row a figure; each cell rests on its column's session alone, so a trend takes the cells of two or more columns. *Skill* to *Total, dollars*, and *Steps finished* to *Average started*, are the session's row (Sessions). *Agents, the driver apart* are its cost rows but the drivers' and the CLI calls'; the four rows below it are theirs, *Agents past 150,000* those whose peak passed the fixer limit. *Agents, dollars* includes the CLI calls. *Items its agents were charged to* leaves out a session agent's number, which is no item. *Steps its agents worked* are the state's steps they were charged to, so a step that spans sessions counts in each. The rows from *Of them reviewed* down are quality figures of those steps: the state's latest, the run's, not what they were during that session. *Bugs its own review left against them* were found in the step they are against, *Bugs found against them afterwards* in another step or in none.
+
+| Figure | `20251220T080000Z` | `20260112T080000Z-00d1` | Evidence |
+|---|---|---|---|
+| Skill | - | `58.1.2` | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Recorded | protocol 1 | in a run | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Started | 2025-12-20T08:00:00Z | 2026-01-12T08:01:00Z | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Requests | 112 | 109 | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Over 200k | - | 15 (13.8%) | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Written again | - | 0 | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Driver, dollars | 5.35 | 3.00 | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Agents, dollars | 4.65 | 9.00 | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Total, dollars | 10.00 | 12.00 | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Driver's share | 53.5% | 25.0% | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Agents, the driver apart | 3 | 1 | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Dollars an agent | 1.55 | 9.00 | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Mean peak of an agent | 66667 | 230000 | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Agents past 150,000 | 0 | 1 | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Agents started more than once | 0 | 0 | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Paid CLI calls | 0 | 0 | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Paid CLI calls, dollars | 0.00 | 0.00 | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Items its agents were charged to | 1 | 1 | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Steps finished | - | 1 | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Average finished | - | 12.00 | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Steps started | - | 1 | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Average started | - | 12.00 | `costs:20251220T080000Z`, `costs:20260112T080000Z-00d1` |
+| Steps its agents worked | 1 | 1 | `costs:20251220T080000Z`, `state`, `costs:20260112T080000Z-00d1` |
+| Of them reviewed | 1 | 1 | `costs:20251220T080000Z`, `state`, `costs:20260112T080000Z-00d1` |
+| Mean rounds a step | 2.00 | 1.00 | `costs:20251220T080000Z`, `state`, `costs:20260112T080000Z-00d1` |
+| Findings that block | 1 | 1 | `costs:20251220T080000Z`, `state`, `costs:20260112T080000Z-00d1` |
+| Findings that don't | 1 | 0 | `costs:20251220T080000Z`, `state`, `costs:20260112T080000Z-00d1` |
+| Reached the cap | 0 | 0 | `costs:20251220T080000Z`, `state`, `costs:20260112T080000Z-00d1` |
+| Decided alone | 0 | 0 | `costs:20251220T080000Z`, `state`, `costs:20260112T080000Z-00d1` |
+| Red after agreed | 0 | 0 | `costs:20251220T080000Z`, `state`, `costs:20260112T080000Z-00d1` |
+| Bugs its own review left against them | 0 | 0 | `costs:20251220T080000Z`, `state`, `costs:20260112T080000Z-00d1` |
+| Bugs found against them afterwards | 0 | 0 | `costs:20251220T080000Z`, `state`, `costs:20260112T080000Z-00d1` |

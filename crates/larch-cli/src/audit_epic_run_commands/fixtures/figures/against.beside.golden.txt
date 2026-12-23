@@ -1,0 +1,200 @@
+
+A column a session, a row a figure; each cell rests on its column's session alone, so a trend takes the cells of two or more columns. *Skill* to *Total, dollars*, and *Steps finished* to *Average started*, are the session's row (Sessions). *Agents, the driver apart* are its cost rows but the drivers' and the CLI calls'; the four rows below it are theirs, *Agents past 150,000* those whose peak passed the fixer limit. *Agents, dollars* includes the CLI calls. *Items its agents were charged to* leaves out a session agent's number, which is no item. *Steps its agents worked* are the state's steps they were charged to, so a step that spans sessions counts in each. The rows from *Of them reviewed* down are quality figures of those steps: the state's latest, the run's, not what they were during that session. *Bugs its own review left against them* were found in the step they are against, *Bugs found against them afterwards* in another step or in none.
+
+A column named `<other>:<session>` is another epic's session (--beside), its quality figures from that epic's own state and found tables.
+
+| Figure | `20260106T080000Z-00a1` | `20260107T080000Z-00b2` | `20260108T080000Z-00c3` | `<other>:20251220T080000Z` | Evidence |
+|---|---|---|---|---|---|
+| Skill | `58.1.2` | `58.1.2` | - | - | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Recorded | in a run | in a run | recorded late | protocol 1 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Started | 2026-01-06T08:01:00Z | 2026-01-07T08:01:00Z | 2026-01-08T08:01:00Z | 2025-12-20T08:00:00Z | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Requests | 106 | 170 | 45 | 112 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Over 200k | 4 (3.8%) | 12 (7.1%) | 0 (0.0%) | - | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Written again | 1 | 2 | 0 | - | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Driver, dollars | 6.00 | 8.00 | 2.00 | 5.35 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Agents, dollars | 9.50 | 16.50 | 2.50 | 4.65 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Total, dollars | 15.50 | 24.50 | 4.50 | 10.00 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Driver's share | 38.7% | 32.7% | 44.4% | 53.5% | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Agents, the driver apart | 1 | 3 | 1 | 3 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Dollars an agent | 9.00 | 5.50 | 2.50 | 1.55 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Mean peak of an agent | 140000 | 118334 | 80000 | 66667 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Agents past 150,000 | 0 | 1 | 0 | 0 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Agents started more than once | 0 | 1 | 0 | 0 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Paid CLI calls | 1 | 0 | 0 | 0 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Paid CLI calls, dollars | 0.50 | 0.00 | 0.00 | 0.00 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Items its agents were charged to | 1 | 2 | 1 | 1 | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Steps finished | 0 | 2 | 2 | - | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Average finished | - | 20.00 | 20.00 | - | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Steps started | 1 | 2 | 3 | - | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Average started | 15.50 | 20.00 | 19.67 | - | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z` |
+| Steps its agents worked | 1 | 2 | 1 | 1 | `costs:20260106T080000Z-00a1`, `state`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z`, `<other>:state` |
+| Of them reviewed | 1 | 2 | 0 | 1 | `costs:20260106T080000Z-00a1`, `state`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z`, `<other>:state` |
+| Mean rounds a step | 3.00 | 2.50 | - | 2.00 | `costs:20260106T080000Z-00a1`, `state`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z`, `<other>:state` |
+| Findings that block | 2 | 3 | - | 1 | `costs:20260106T080000Z-00a1`, `state`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z`, `<other>:state` |
+| Findings that don't | 4 | 4 | - | 1 | `costs:20260106T080000Z-00a1`, `state`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z`, `<other>:state` |
+| Reached the cap | 1 | 1 | - | 0 | `costs:20260106T080000Z-00a1`, `state`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z`, `<other>:state` |
+| Decided alone | 0 | 1 | - | - | `costs:20260106T080000Z-00a1`, `state`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z`, `<other>:state` |
+| Red after agreed | 1 | 1 | - | 0 | `costs:20260106T080000Z-00a1`, `state`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z`, `<other>:state` |
+| Bugs its own review left against them | 1 | 1 | 0 | 1 | `costs:20260106T080000Z-00a1`, `state`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z`, `<other>:state` |
+| Bugs found against them afterwards | 2 | 2 | 0 | 0 | `costs:20260106T080000Z-00a1`, `state`, `costs:20260107T080000Z-00b2`, `costs:20260108T080000Z-00c3`, `<other>:costs:20251220T080000Z`, `<other>:state` |
+
+Session against session	Skill	Figure	Skill	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Skill	20260106T080000Z-00a1	58.1.2	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Skill	20260107T080000Z-00b2	58.1.2	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Skill	20260108T080000Z-00c3	-	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Skill	<other>:20251220T080000Z	-	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Recorded	Figure	Recorded	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Recorded	20260106T080000Z-00a1	in a run	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Recorded	20260107T080000Z-00b2	in a run	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Recorded	20260108T080000Z-00c3	recorded late	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Recorded	<other>:20251220T080000Z	protocol 1	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Started	Figure	Started	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Started	20260106T080000Z-00a1	2026-01-06T08:01:00Z	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Started	20260107T080000Z-00b2	2026-01-07T08:01:00Z	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Started	20260108T080000Z-00c3	2026-01-08T08:01:00Z	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Started	<other>:20251220T080000Z	2025-12-20T08:00:00Z	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Requests	Figure	Requests	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Requests	20260106T080000Z-00a1	106	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Requests	20260107T080000Z-00b2	170	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Requests	20260108T080000Z-00c3	45	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Requests	<other>:20251220T080000Z	112	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Over 200k	Figure	Over 200k	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Over 200k	20260106T080000Z-00a1	4 (3.8%)	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Over 200k	20260107T080000Z-00b2	12 (7.1%)	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Over 200k	20260108T080000Z-00c3	0 (0.0%)	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Over 200k	<other>:20251220T080000Z	-	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Written again	Figure	Written again	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Written again	20260106T080000Z-00a1	1	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Written again	20260107T080000Z-00b2	2	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Written again	20260108T080000Z-00c3	0	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Written again	<other>:20251220T080000Z	-	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Driver, dollars	Figure	Driver, dollars	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Driver, dollars	20260106T080000Z-00a1	6.00	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Driver, dollars	20260107T080000Z-00b2	8.00	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Driver, dollars	20260108T080000Z-00c3	2.00	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Driver, dollars	<other>:20251220T080000Z	5.35	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Agents, dollars	Figure	Agents, dollars	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Agents, dollars	20260106T080000Z-00a1	9.50	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Agents, dollars	20260107T080000Z-00b2	16.50	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Agents, dollars	20260108T080000Z-00c3	2.50	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Agents, dollars	<other>:20251220T080000Z	4.65	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Total, dollars	Figure	Total, dollars	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Total, dollars	20260106T080000Z-00a1	15.50	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Total, dollars	20260107T080000Z-00b2	24.50	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Total, dollars	20260108T080000Z-00c3	4.50	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Total, dollars	<other>:20251220T080000Z	10.00	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Driver's share	Figure	Driver's share	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Driver's share	20260106T080000Z-00a1	38.7%	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Driver's share	20260107T080000Z-00b2	32.7%	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Driver's share	20260108T080000Z-00c3	44.4%	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Driver's share	<other>:20251220T080000Z	53.5%	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Agents, the driver apart	Figure	Agents, the driver apart	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Agents, the driver apart	20260106T080000Z-00a1	1	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Agents, the driver apart	20260107T080000Z-00b2	3	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Agents, the driver apart	20260108T080000Z-00c3	1	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Agents, the driver apart	<other>:20251220T080000Z	3	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Dollars an agent	Figure	Dollars an agent	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Dollars an agent	20260106T080000Z-00a1	9.00	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Dollars an agent	20260107T080000Z-00b2	5.50	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Dollars an agent	20260108T080000Z-00c3	2.50	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Dollars an agent	<other>:20251220T080000Z	1.55	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Mean peak of an agent	Figure	Mean peak of an agent	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Mean peak of an agent	20260106T080000Z-00a1	140000	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Mean peak of an agent	20260107T080000Z-00b2	118334	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Mean peak of an agent	20260108T080000Z-00c3	80000	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Mean peak of an agent	<other>:20251220T080000Z	66667	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Agents past 150,000	Figure	Agents past 150,000	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Agents past 150,000	20260106T080000Z-00a1	0	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Agents past 150,000	20260107T080000Z-00b2	1	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Agents past 150,000	20260108T080000Z-00c3	0	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Agents past 150,000	<other>:20251220T080000Z	0	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Agents started more than once	Figure	Agents started more than once	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Agents started more than once	20260106T080000Z-00a1	0	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Agents started more than once	20260107T080000Z-00b2	1	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Agents started more than once	20260108T080000Z-00c3	0	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Agents started more than once	<other>:20251220T080000Z	0	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Paid CLI calls	Figure	Paid CLI calls	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Paid CLI calls	20260106T080000Z-00a1	1	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Paid CLI calls	20260107T080000Z-00b2	0	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Paid CLI calls	20260108T080000Z-00c3	0	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Paid CLI calls	<other>:20251220T080000Z	0	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Paid CLI calls, dollars	Figure	Paid CLI calls, dollars	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Paid CLI calls, dollars	20260106T080000Z-00a1	0.50	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Paid CLI calls, dollars	20260107T080000Z-00b2	0.00	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Paid CLI calls, dollars	20260108T080000Z-00c3	0.00	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Paid CLI calls, dollars	<other>:20251220T080000Z	0.00	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Items its agents were charged to	Figure	Items its agents were charged to	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Items its agents were charged to	20260106T080000Z-00a1	1	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Items its agents were charged to	20260107T080000Z-00b2	2	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Items its agents were charged to	20260108T080000Z-00c3	1	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Items its agents were charged to	<other>:20251220T080000Z	1	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Steps finished	Figure	Steps finished	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Steps finished	20260106T080000Z-00a1	0	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Steps finished	20260107T080000Z-00b2	2	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Steps finished	20260108T080000Z-00c3	2	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Steps finished	<other>:20251220T080000Z	-	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Average finished	Figure	Average finished	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Average finished	20260106T080000Z-00a1	-	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Average finished	20260107T080000Z-00b2	20.00	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Average finished	20260108T080000Z-00c3	20.00	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Average finished	<other>:20251220T080000Z	-	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Steps started	Figure	Steps started	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Steps started	20260106T080000Z-00a1	1	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Steps started	20260107T080000Z-00b2	2	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Steps started	20260108T080000Z-00c3	3	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Steps started	<other>:20251220T080000Z	-	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Average started	Figure	Average started	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z
+Session against session	Average started	20260106T080000Z-00a1	15.50	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Session against session	Average started	20260107T080000Z-00b2	20.00	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Session against session	Average started	20260108T080000Z-00c3	19.67	20260108T080000Z-00c3	costs:20260108T080000Z-00c3
+Session against session	Average started	<other>:20251220T080000Z	-	<other>:20251220T080000Z	<other>:costs:20251220T080000Z
+Session against session	Steps its agents worked	Figure	Steps its agents worked	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,state,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z,<other>:state
+Session against session	Steps its agents worked	20260106T080000Z-00a1	1	20260106T080000Z-00a1	costs:20260106T080000Z-00a1,state
+Session against session	Steps its agents worked	20260107T080000Z-00b2	2	20260107T080000Z-00b2	costs:20260107T080000Z-00b2,state
+Session against session	Steps its agents worked	20260108T080000Z-00c3	1	20260108T080000Z-00c3	costs:20260108T080000Z-00c3,state
+Session against session	Steps its agents worked	<other>:20251220T080000Z	1	<other>:20251220T080000Z	<other>:costs:20251220T080000Z,<other>:state
+Session against session	Of them reviewed	Figure	Of them reviewed	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,state,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z,<other>:state
+Session against session	Of them reviewed	20260106T080000Z-00a1	1	20260106T080000Z-00a1	costs:20260106T080000Z-00a1,state
+Session against session	Of them reviewed	20260107T080000Z-00b2	2	20260107T080000Z-00b2	costs:20260107T080000Z-00b2,state
+Session against session	Of them reviewed	20260108T080000Z-00c3	0	20260108T080000Z-00c3	costs:20260108T080000Z-00c3,state
+Session against session	Of them reviewed	<other>:20251220T080000Z	1	<other>:20251220T080000Z	<other>:costs:20251220T080000Z,<other>:state
+Session against session	Mean rounds a step	Figure	Mean rounds a step	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,state,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z,<other>:state
+Session against session	Mean rounds a step	20260106T080000Z-00a1	3.00	20260106T080000Z-00a1	costs:20260106T080000Z-00a1,state
+Session against session	Mean rounds a step	20260107T080000Z-00b2	2.50	20260107T080000Z-00b2	costs:20260107T080000Z-00b2,state
+Session against session	Mean rounds a step	20260108T080000Z-00c3	-	20260108T080000Z-00c3	costs:20260108T080000Z-00c3,state
+Session against session	Mean rounds a step	<other>:20251220T080000Z	2.00	<other>:20251220T080000Z	<other>:costs:20251220T080000Z,<other>:state
+Session against session	Findings that block	Figure	Findings that block	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,state,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z,<other>:state
+Session against session	Findings that block	20260106T080000Z-00a1	2	20260106T080000Z-00a1	costs:20260106T080000Z-00a1,state
+Session against session	Findings that block	20260107T080000Z-00b2	3	20260107T080000Z-00b2	costs:20260107T080000Z-00b2,state
+Session against session	Findings that block	20260108T080000Z-00c3	-	20260108T080000Z-00c3	costs:20260108T080000Z-00c3,state
+Session against session	Findings that block	<other>:20251220T080000Z	1	<other>:20251220T080000Z	<other>:costs:20251220T080000Z,<other>:state
+Session against session	Findings that don't	Figure	Findings that don't	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,state,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z,<other>:state
+Session against session	Findings that don't	20260106T080000Z-00a1	4	20260106T080000Z-00a1	costs:20260106T080000Z-00a1,state
+Session against session	Findings that don't	20260107T080000Z-00b2	4	20260107T080000Z-00b2	costs:20260107T080000Z-00b2,state
+Session against session	Findings that don't	20260108T080000Z-00c3	-	20260108T080000Z-00c3	costs:20260108T080000Z-00c3,state
+Session against session	Findings that don't	<other>:20251220T080000Z	1	<other>:20251220T080000Z	<other>:costs:20251220T080000Z,<other>:state
+Session against session	Reached the cap	Figure	Reached the cap	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,state,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z,<other>:state
+Session against session	Reached the cap	20260106T080000Z-00a1	1	20260106T080000Z-00a1	costs:20260106T080000Z-00a1,state
+Session against session	Reached the cap	20260107T080000Z-00b2	1	20260107T080000Z-00b2	costs:20260107T080000Z-00b2,state
+Session against session	Reached the cap	20260108T080000Z-00c3	-	20260108T080000Z-00c3	costs:20260108T080000Z-00c3,state
+Session against session	Reached the cap	<other>:20251220T080000Z	0	<other>:20251220T080000Z	<other>:costs:20251220T080000Z,<other>:state
+Session against session	Decided alone	Figure	Decided alone	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,state,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z,<other>:state
+Session against session	Decided alone	20260106T080000Z-00a1	0	20260106T080000Z-00a1	costs:20260106T080000Z-00a1,state
+Session against session	Decided alone	20260107T080000Z-00b2	1	20260107T080000Z-00b2	costs:20260107T080000Z-00b2,state
+Session against session	Decided alone	20260108T080000Z-00c3	-	20260108T080000Z-00c3	costs:20260108T080000Z-00c3,state
+Session against session	Decided alone	<other>:20251220T080000Z	-	<other>:20251220T080000Z	<other>:costs:20251220T080000Z,<other>:state
+Session against session	Red after agreed	Figure	Red after agreed	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,state,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z,<other>:state
+Session against session	Red after agreed	20260106T080000Z-00a1	1	20260106T080000Z-00a1	costs:20260106T080000Z-00a1,state
+Session against session	Red after agreed	20260107T080000Z-00b2	1	20260107T080000Z-00b2	costs:20260107T080000Z-00b2,state
+Session against session	Red after agreed	20260108T080000Z-00c3	-	20260108T080000Z-00c3	costs:20260108T080000Z-00c3,state
+Session against session	Red after agreed	<other>:20251220T080000Z	0	<other>:20251220T080000Z	<other>:costs:20251220T080000Z,<other>:state
+Session against session	Bugs its own review left against them	Figure	Bugs its own review left against them	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,state,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z,<other>:state
+Session against session	Bugs its own review left against them	20260106T080000Z-00a1	1	20260106T080000Z-00a1	costs:20260106T080000Z-00a1,state
+Session against session	Bugs its own review left against them	20260107T080000Z-00b2	1	20260107T080000Z-00b2	costs:20260107T080000Z-00b2,state
+Session against session	Bugs its own review left against them	20260108T080000Z-00c3	0	20260108T080000Z-00c3	costs:20260108T080000Z-00c3,state
+Session against session	Bugs its own review left against them	<other>:20251220T080000Z	1	<other>:20251220T080000Z	<other>:costs:20251220T080000Z,<other>:state
+Session against session	Bugs found against them afterwards	Figure	Bugs found against them afterwards	20260106T080000Z-00a1,20260107T080000Z-00b2,20260108T080000Z-00c3,<other>:20251220T080000Z	costs:20260106T080000Z-00a1,state,costs:20260107T080000Z-00b2,costs:20260108T080000Z-00c3,<other>:costs:20251220T080000Z,<other>:state
+Session against session	Bugs found against them afterwards	20260106T080000Z-00a1	2	20260106T080000Z-00a1	costs:20260106T080000Z-00a1,state
+Session against session	Bugs found against them afterwards	20260107T080000Z-00b2	2	20260107T080000Z-00b2	costs:20260107T080000Z-00b2,state
+Session against session	Bugs found against them afterwards	20260108T080000Z-00c3	0	20260108T080000Z-00c3	costs:20260108T080000Z-00c3,state
+Session against session	Bugs found against them afterwards	<other>:20251220T080000Z	0	<other>:20251220T080000Z	<other>:costs:20251220T080000Z,<other>:state

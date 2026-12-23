@@ -32,6 +32,7 @@ pub const NO_QUESTIONS: &str =
     "No timeline in the epic: the questions to the operator are unknown.";
 pub const ONE_SESSION: &str = "None: fewer than two sessions ran the steps.";
 pub const FIRST_SESSIONS: &str = "None: these sessions are the first that ran the steps.";
+pub const NOTHING_AGAINST: &str = "One session covered: nothing to compare it with.";
 pub const NO_WORK: &str = "None asked, and no agent's work names a question.";
 pub const NO_WORK_KNOWN: &str =
     "No timeline in the epic, and no agent's work names a question: the questions are unknown.";

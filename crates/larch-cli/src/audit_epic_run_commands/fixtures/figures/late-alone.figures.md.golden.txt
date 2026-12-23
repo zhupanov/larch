@@ -320,3 +320,7 @@ Unknown: the upstream repository couldn't answer for the skill's commits.
 ### Worth a look, their issues
 
 Unknown: the upstream repository couldn't answer for the skill's commits.
+
+## Session against session
+
+One session covered: nothing to compare it with.

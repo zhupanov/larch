@@ -397,3 +397,42 @@ The default branch's commits to /implement-epic's paths since the earliest relea
 Open: 1. Closed: 0. Unknown: 0.
 
 A commit whose issue is still open is likely a partial fix.
+
+## Session against session
+
+A column a session, a row a figure; each cell rests on its column's session alone, so a trend takes the cells of two or more columns. *Skill* to *Total, dollars*, and *Steps finished* to *Average started*, are the session's row (Sessions). *Agents, the driver apart* are its cost rows but the drivers' and the CLI calls'; the four rows below it are theirs, *Agents past 150,000* those whose peak passed the fixer limit. *Agents, dollars* includes the CLI calls. *Items its agents were charged to* leaves out a session agent's number, which is no item. *Steps its agents worked* are the state's steps they were charged to, so a step that spans sessions counts in each. The rows from *Of them reviewed* down are quality figures of those steps: the state's latest, the run's, not what they were during that session. *Bugs its own review left against them* were found in the step they are against, *Bugs found against them afterwards* in another step or in none.
+
+| Figure | `20260102T080000Z-00a1` | `20260102T100000Z-00b2` | `20260102T110000Z-00c3` | `20260102T120000Z-00d4` | Evidence |
+|---|---|---|---|---|---|
+| Skill | `58.1.2` | `58.1.2` | - | `58.1.2` | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Recorded | in a run | in a run | - | in a run | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Started | 2026-01-02T08:01:00Z | 2026-01-02T10:01:00Z | - | 2026-01-02T12:01:00Z | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Requests | 10 | 10 | - | 10 | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Over 200k | 0 (0.0%) | 0 (0.0%) | - | 0 (0.0%) | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Written again | 0 | 0 | - | 0 | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Driver, dollars | 1.00 | 1.00 | - | 1.00 | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Agents, dollars | 0.00 | 0.00 | - | 0.00 | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Total, dollars | 1.00 | 1.00 | - | 1.00 | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Driver's share | 100.0% | 100.0% | - | 100.0% | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Agents, the driver apart | 0 | 0 | - | 0 | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Dollars an agent | - | - | - | - | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Mean peak of an agent | - | - | - | - | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Agents past 150,000 | - | - | - | - | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Agents started more than once | - | - | - | - | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Paid CLI calls | 0 | 0 | - | 0 | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Paid CLI calls, dollars | 0.00 | 0.00 | - | 0.00 | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Items its agents were charged to | 0 | 0 | - | 0 | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Steps finished | 0 | 0 | - | 0 | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Average finished | - | - | - | - | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Steps started | 0 | 0 | - | 0 | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Average started | - | - | - | - | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Steps its agents worked | - | - | - | - | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Of them reviewed | - | - | - | - | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Mean rounds a step | - | - | - | - | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Findings that block | - | - | - | - | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Findings that don't | - | - | - | - | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Reached the cap | - | - | - | - | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Decided alone | - | - | - | - | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Red after agreed | - | - | - | - | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Bugs its own review left against them | - | - | - | - | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| Bugs found against them afterwards | - | - | - | - | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
