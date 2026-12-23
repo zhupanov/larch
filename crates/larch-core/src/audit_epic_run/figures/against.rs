@@ -239,7 +239,7 @@ impl<'a> Session<'a> {
 
     /// The figures of the state's steps its agents were charged to.
     fn quality(&self) -> Vec<(&'static str, Cell)> {
-        let worked: Option<Vec<&Row>> = self.run.state().and(self.items()).map(|items| {
+        let worked: Option<Vec<&Row>> = self.run.state().and_then(|_| self.items()).map(|items| {
             self.run
                 .whole(STATE_FILE)
                 .iter()
