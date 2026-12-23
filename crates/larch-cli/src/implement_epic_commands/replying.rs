@@ -222,7 +222,7 @@ pub(super) fn swept(run: &Run, step: Option<&str>) -> Result<Vec<(String, PathBu
 /// Stop the jobs left running in each step directory, side by side: print
 /// `stopped <step> <job>` and log the note `stopped <job>: <reason>` for
 /// each job stopped, and `unanswered <step> <job> <pid>` for each that
-/// outlived its KILL.
+/// outlived its KILL or could not be checked.
 ///
 /// # Errors
 /// Refuses a malformed grace override; names a log that could not be written.

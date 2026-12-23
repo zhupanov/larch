@@ -222,6 +222,14 @@ Each step once, under its *Risk* (Steps); - holds the steps with no risk line, a
 |---|---|---|---|---|---|---|---|---|
 | - | 3 | 20.84 | 6.95 | 0 | - | - | 1 | `state`, `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2` |
 
+### By reviewer
+
+No reviewer of the panel: no review, check or discuss call named one, and no round was recorded.
+
+### Calls by reviewer
+
+None: no call of a reviewer was recorded.
+
 ## Timelines
 
 ### By step

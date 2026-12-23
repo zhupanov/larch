@@ -169,7 +169,8 @@ impl Run {
 
     /// [`Self::rows`] before [`Self::select`] cut them: the state table; the
     /// timeline, whose rows a table of sessions tells apart by their session;
-    /// and the cost rows, for whether any session reviewed a step.
+    /// the cost rows, for whether any session reviewed a step; and the sessions,
+    /// for the protocol of another session that logged a kept step's lines.
     #[must_use]
     pub fn whole(&self, name: &str) -> &[Row] {
         self.uncut
@@ -304,7 +305,7 @@ impl Run {
             .collect();
         self.tables
             .retain(|name, _| !UNCUT.contains(&name.as_str()));
-        for name in [TIMELINE_FILE, STATE_FILE, AGENTS_FILE] {
+        for name in [TIMELINE_FILE, STATE_FILE, AGENTS_FILE, SESSIONS_FILE] {
             if let Some(rows) = self.tables.get(name) {
                 self.uncut.insert(name.to_owned(), rows.clone());
             }

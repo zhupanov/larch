@@ -1,4 +1,5 @@
-//! Find a session's drivers' transcripts on this machine (#9219).
+//! Find a session's transcripts on this machine: its drivers' (#9219), and its
+//! owners' and skill-step agents' (#9220).
 //!
 //! Only the binding `loop-start` wrote in larch's state directory names a
 //! transcript, never the epic: a path from forge text could point the audit
@@ -11,9 +12,14 @@ use crate::implement_epic_commands::{
 };
 use larch_core::audit_epic_run::read::{
     Session,
-    transcripts::{Found, session_agent},
+    transcripts::{
+        Found,
+        agents::{agent_ids, waiting_children},
+        session_agent,
+    },
 };
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -36,7 +42,7 @@ fn read_transcript(path: &Path, root: &Path) -> Result<Option<(PathBuf, String)>
     )))
 }
 
-/// `session`'s drivers' transcripts, by its binding for `epic`.
+/// `session`'s transcripts, by its binding for `epic`.
 pub fn find(session: &Session, epic: &str) -> Found {
     let mut found = Found::default();
     let binding = match read_binding(&session.key, epic) {
@@ -54,7 +60,8 @@ pub fn find(session: &Session, epic: &str) -> Found {
     let transcript = PathBuf::from(&binding.transcript);
     let named = transcript.file_name().and_then(|name| name.to_str())
         == Some(&format!("{}.jsonl", binding.transcript_id));
-    let agent = session_agent(session).filter(|id| binding.agents.iter().any(|agent| agent == id));
+    let is_bound = |id: &&str| binding.agents.iter().any(|agent| agent == id);
+    let agent = session_agent(session).filter(is_bound);
     found.binding = Some(binding.clone());
     let Some(root) = root.ok().filter(|root| root.is_dir()) else {
         return found;
@@ -74,8 +81,8 @@ pub fn find(session: &Session, epic: &str) -> Found {
         ));
         return found;
     }
-    // The session agent's lies beside the loop driver's: with that one
-    // refused, nothing is read.
+    // The others lie beside the loop driver's: with that one refused, nothing
+    // is read.
     let directory = match read_transcript(&transcript, &root) {
         Ok(Some((resolved, text))) => {
             found.loop_driver = Some(text);
@@ -87,14 +94,32 @@ pub fn find(session: &Session, epic: &str) -> Found {
             return found;
         }
     };
-    if let Some(agent) = agent {
-        let path = directory
-            .join("subagents")
-            .join(format!("agent-{agent}.jsonl"));
-        match read_transcript(&path, &root) {
-            Ok(read) => found.session_agent = read.map(|(_, text)| text),
-            Err(why) => found.faults.push(refused("session agent", &why)),
+    let subagents = directory.join("subagents");
+    // `agent` is a plain name.
+    let mut read = |agent: &str, what: &str| match read_transcript(
+        &subagents.join(format!("agent-{agent}.jsonl")),
+        &root,
+    ) {
+        Ok(read) => read.map(|(_, text)| text),
+        Err(why) => {
+            found.faults.push(refused(what, &why));
+            None
         }
-    }
+    };
+    let session_text = agent.and_then(|agent| read(agent, "session agent"));
+    let mut read_all = |ids: BTreeSet<String>| -> BTreeMap<String, String> {
+        ids.into_iter()
+            .filter_map(|id| {
+                let text = read(&id, &format!("agent {id}"))?;
+                Some((id, text))
+            })
+            .collect()
+    };
+    let bound = agent_ids(session).into_iter().filter(is_bound);
+    let agents = read_all(bound.map(str::to_owned).collect());
+    let children = read_all(waiting_children(session, &agents));
+    found.session_agent = session_text;
+    found.agents = agents;
+    found.children = children;
     found
 }

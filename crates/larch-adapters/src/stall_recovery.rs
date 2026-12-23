@@ -2143,10 +2143,12 @@ fn clear_abandoned_checks_registry(tmpdir: &Path) -> Result<(), StateMutationErr
     for (path, entry, _) in abandoned_checks_registry_rows(tmpdir, &host) {
         match recover_abandoned_entry(&host, &path, &entry, "stall-clear", "clear-stall") {
             BgjobRecoveryOutcome::Recovered | BgjobRecoveryOutcome::Gone => {}
-            // A live daemon, concurrent claimant, or failed verification is
+            // A live or unchecked daemon, concurrent claimant, or failed verification is
             // not permission to erase a row or clear the state that points to
             // it. The next clear-stall invocation can retry the same claim.
-            BgjobRecoveryOutcome::Busy | BgjobRecoveryOutcome::Failed(_) => {
+            BgjobRecoveryOutcome::Busy
+            | BgjobRecoveryOutcome::Unverified(_)
+            | BgjobRecoveryOutcome::Failed(_) => {
                 return Err(StateMutationError::Failed);
             }
         }

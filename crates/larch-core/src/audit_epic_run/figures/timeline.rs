@@ -39,6 +39,17 @@ impl Line {
     pub fn is_reading(&self) -> bool {
         self.phase == "note" && matches!(parse("note", &self.text), Ok(Some(Text::Context(_))))
     }
+
+    /// Whether it says that its step was agreed.
+    #[must_use]
+    pub fn is_agreement(&self) -> bool {
+        match self.phase.as_str() {
+            "agreed" => true,
+            "note" => self.text.starts_with("agreed "),
+            "end" => self.text.starts_with("agreed"),
+            _ => false,
+        }
+    }
 }
 
 /// Every step's lines, the run's own and those of no step (`-`) left out.

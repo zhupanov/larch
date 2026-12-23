@@ -15,14 +15,13 @@ use larch_core::{
     CHECKS_TERMINAL_ACTIONS, ChildEnvironment, CommentPolicy, DuplicateInputPolicy,
     DuplicatePolicy, ExternalProgram, KvDocument, LarchProgram, ParseOptions, ProcessError,
     ProcessErrorKind, ProcessOutput, ProcessRequest, ProcessStatus, RecoveryPorcelainInputs,
-    StatusOptions, bgjob_dir, child_liveness, compute_recovery_paths, daemon_liveness,
-    ensure_under,
+    StatusOptions, bgjob_dir, compute_recovery_paths, ensure_under,
     implement::{
         ChecksIdentityError, ChecksInputIdentity, checks_run_relevant_args,
         classify_completed_result, classify_live_seed, identities_match, parse_porcelain_z,
         session_repo_root, sha256_file,
     },
-    log_paths, owner_pid_candidate, private_atomic_write, read_for, resolve_run_id,
+    job_is_gone, log_paths, owner_pid_candidate, private_atomic_write, read_for, resolve_run_id,
     resolve_step_and_budget, resolve_tmpdir_path, result_env_path, validate_merge_result_env,
     write_bytes_atomic,
 };
@@ -788,10 +787,11 @@ pub fn prepare_checks_rejoin(
 ) -> Result<(), String> {
     let result_env = result_env_path(tmpdir, step).map_err(|e| e.to_string())?;
     let host = SystemProcessIdentityHost::new();
+    // A job that could not be checked may still run, so it counts as live.
     let live = read_for(tmpdir, step, None)
         .ok()
         .and_then(|(_, entry)| entry)
-        .filter(|entry| daemon_liveness(&host, entry).live || child_liveness(&host, entry).live);
+        .filter(|entry| !job_is_gone(&host, entry));
     if live.is_some() {
         let (seed, _) = classify_seed(identity, merge_env)?;
         if seed != "matching" {

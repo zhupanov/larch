@@ -200,6 +200,16 @@ Each step once, under its *Risk* (Steps); - holds the steps with no risk line, a
 |---|---|---|---|---|---|---|---|---|
 | - | 1 | 4.65 | 4.65 | 1 | 2.00 | 0 | 1 | `state`, `costs:20251220T080000Z` |
 
+### By reviewer
+
+No reviewer of the panel: no review, check or discuss call named one, and no round was recorded.
+
+Beside them, 2 review agent(s) naming no reviewer (role review, from before the panel): 1.50.
+
+### Calls by reviewer
+
+None: no call of a reviewer was recorded.
+
 ## Timelines
 
 ### By step

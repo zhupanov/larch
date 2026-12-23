@@ -85,7 +85,7 @@ Every later command takes `--run <dir>` and reads the epic, the forge, and the a
 larch audit-epic-run read --run <dir>
 ```
 
-`read` reads the epic's body and every comment on it, and writes what `/implement-epic` recorded there as tab-separated tables in the run directory. It then asks the forge [what became of it](#what-the-forge-knows), and larch's own repository [how the skill changed since](#the-skill-since-each-session). On the machine that ran the sessions it also reads [their drivers' transcripts](#the-drivers-transcripts). It writes nothing to a forge. It reads version 58's records (protocol 1) and protocol 2's, each session by the form of its own comments, so an epic that migrated between them reads whole.
+`read` reads the epic's body and every comment on it, and writes what `/implement-epic` recorded there as tab-separated tables in the run directory. It then asks the forge [what became of it](#what-the-forge-knows), and larch's own repository [how the skill changed since](#the-skill-since-each-session). On the machine that ran the sessions it also reads the transcripts of [their drivers](#the-drivers-transcripts) and of [their owners and skill-step agents](#the-owners-and-skill-steps-transcripts). It writes nothing to a forge. It reads version 58's records (protocol 1) and protocol 2's, each session by the form of its own comments, so an epic that migrated between them reads whole.
 
 One run directory holds one read. A second `read` is refused, and so is a forge failure, before anything is written: `read` can then run again. `read` and `rounds` are also refused, before they read anything, in a checkout whose forge or GitLab host is not the one in `run.tsv`, since another host may hold an epic of the same reference.
 
@@ -105,6 +105,8 @@ anomalies <n|none>
 skill-steps <n|none>
 bindings <n> of <sessions>
 transcripts <n read> of <n drivers bound>
+owners <n read> of <n>
+skill-agents <n read> of <n>
 merges <n|none>
 followups <n|none>
 bugs <n|none>
@@ -114,7 +116,7 @@ evidence <path>
 verdict <audit|nothing-to-audit|nothing-readable>
 ```
 
-`none` means the epic holds no such record, and `steps ?` that its `state` block can't be read. `timeline` counts distinct steps, and `skill-steps` the hand-back rows. `bindings` counts the sessions with a binding on this machine, and `transcripts` the drivers those bindings name. `merges` counts repositories, `followups` and `bugs` rows, and `asked` the forge reads of [what the forge knows](#what-the-forge-knows). `skills` counts the rows of `skill-commits.tsv`: `none` means there is no session to start from, and `?` that upstream can't answer. The verdict is `audit` when at least one session is readable (any one record of it can be read, or a whole block with no fault), `nothing-to-audit` when the epic has no marked session comment at all, and `nothing-readable` when every one was ignored or faulty.
+`none` means the epic holds no such record, and `steps ?` that its `state` block can't be read. `timeline` counts distinct steps, and `skill-steps` the hand-back rows. `bindings` counts the sessions with a binding on this machine, and `transcripts` the drivers those bindings name. `owners` and `skill-agents` count the rows of role `own` and `skill` in `agents.tsv`, and how many of their transcripts were read. `merges` counts repositories, `followups` and `bugs` rows, and `asked` the forge reads of [what the forge knows](#what-the-forge-knows). `skills` counts the rows of `skill-commits.tsv`: `none` means there is no session to start from, and `?` that upstream can't answer. The verdict is `audit` when at least one session is readable (any one record of it can be read, or a whole block with no fault), `nothing-to-audit` when the epic has no marked session comment at all, and `nothing-readable` when every one was ignored or faulty.
 
 ### What is trusted
 
@@ -173,6 +175,10 @@ In every table `-` means "not recorded", never "none" or zero. `?` means a value
 | `messages.tsv` | `session time what number` |
 | `loop-turns.tsv` | `session turn time prompt purpose messages` |
 | `loop-requests.tsv` | `session turn time model input output read write5m write1h` |
+| `owner-contexts.tsv` | `session agent item description transcript kind name times characters reread` |
+| `owner-gaps.tsv` | `session agent item description time gap written kind name` |
+| `skill-handoffs.tsv` | `session agent item description transcript finished outstanding` |
+| `notices.tsv` | `session agent item time child child_description operation` |
 
 - **Sessions** are in start order. `started` to `note` come from the session's own row of protocol 2's session table. `requests`, `over200k`, `rewrites`, `driver` and `total` add the loop driver's row, when that row has figures.
 - **A version-58 session** has no session row. `started` is its key's time, `ended` its agents' latest `last`, and `requests`, `driver`, `agents` and `total` are summed from its agent rows. Every other column is `-`.
@@ -241,7 +247,7 @@ The reads are made one after another: one for each later commit, and two or thre
 
 ### The drivers' transcripts
 
-The last six tables come from the Claude Code transcripts of a session's two drivers: `loop`, the loop driver in the operator's own conversation, and `session`, the session agent. The costs comment says what each driver spent. The transcripts say why.
+`contexts.tsv` to `loop-requests.tsv` come from the Claude Code transcripts of a session's two drivers: `loop`, the loop driver in the operator's own conversation, and `session`, the session agent. The costs comment says what each driver spent. The transcripts say why.
 
 **Finding them.** A transcript is found only through the [binding](implement-epic.md#transcripts) `loop-start` wrote for the session in larch's state directory on this machine, never through anything the epic says. A binding counts only when its file is named for the session and it names that session and the audited epic. The loop driver's transcript is the binding's `transcript`, which must be an absolute path to a file named `<transcript_id>.jsonl`. The session agent's is `subagents/agent-<id>.jsonl` beside it, where `<id>` is the session agent's in `agents.tsv` and the binding lists it. Each must be a regular file, not a symbolic link, beneath `<config>/projects` once `..` and links in its directories are resolved. `<config>` is `CLAUDE_CONFIG_DIR`, or `$HOME/.claude` when that is unset or empty.
 
@@ -252,7 +258,7 @@ The last six tables come from the Claude Code transcripts of a session's two dri
 
 **What is private.** The operator's words are theirs. The tables hold counts, times, models, ids and fixed words. No text of any message, call or result is copied into the run directory.
 
-**What counts.** A line that is no JSON object is skipped, and a `uuid` counts once. A request counts once, by the reader `/implement-epic` prices with, and a line of it written again later counts for nothing. The session agent's transcript counts whole. The loop driver's holds the operator's whole conversation, so only the interval its costs row priced counts: from the request `first_id` to the request `last_id`. For contexts and compactions, the interval begins at the operator's prompt before `first_id`, or, with no such prompt, right after the request before it. The interval is empty when an id is missing or not found, when the last comes before the first, or when their times lie outside the row's `first` and `last`. The loop driver's `contexts.tsv`, `compactions.tsv`, `loop-turns.tsv` and `loop-requests.tsv` rows and its `opening` are then `-`.
+**What counts.** A line that is no JSON object is skipped, and so is one Claude Code wrote in the agent's place, an API error say. A `uuid` counts once. A request counts once, by the reader `/implement-epic` prices with, and a line of it written again later counts for nothing. The session agent's transcript counts whole. The loop driver's holds the operator's whole conversation, so only the interval its costs row priced counts: from the request `first_id` to the request `last_id`. For contexts and compactions, the interval begins at the operator's prompt before `first_id`, or, with no such prompt, right after the request before it. The interval is empty when an id is missing or not found, when the last comes before the first, or when their times lie outside the row's `first` and `last`. The loop driver's `contexts.tsv`, `compactions.tsv`, `loop-turns.tsv` and `loop-requests.tsv` rows and its `opening` are then `-`.
 
 - **`contexts.tsv`** splits each transcript into spans at its first line at or after the session's first checkpoint, and at each compaction. `end` is `first checkpoint`, `compaction` or `end`. The columns from `operator` on are the characters the span added, by source. They are not tokens, which can't be told apart by source:
 
@@ -278,6 +284,31 @@ The last six tables come from the Claude Code transcripts of a session's two dri
   - `purpose` is what the driver did for the run in the turn: `start`, `end`, `answer`, `grant` and `hold` for the `loop-*` commands it ran, `ask` for a question to the operator, and `relay` for a message to an agent. In a turn with priced requests, only their calls count.
   - `messages` lists the operator's messages and answers in the prompt, as `<prompt>@<UTC>`.
 - **`loop-requests.tsv`** has each request of the interval once, with its turn and its usage.
+
+### The owners' and skill steps' transcripts
+
+The last four tables come from the transcripts of each session's step owners (the rows of role `own` in `agents.tsv`) and skill-step agents (role `skill`). They say what filled an owner's context, what it waited on, and where a skill run stalled.
+
+An agent's transcript is found by its id, as the session agent's is: `subagents/agent-<id>.jsonl` beside the loop driver's, where the binding lists the id. It is found under the same rules, and read whole by the same reader. A version-58 row has no id, so nothing is found for it. An agent whose transcript isn't found has one row with `transcript` `no` and `-` after it in `owner-contexts.tsv` or `skill-handoffs.tsv`, and none in the other two tables. A refused or unreadable file is a `transcript` fault of that agent alone.
+
+**What a call is named.** A tool result, and a call beside a gap or a notice, has the `kind` and `name` of what the call ran:
+
+| Kind | Name | The call |
+|---|---|---|
+| `larch` | `<family> <verb>` | a Bash command that runs `larch` or `larch.sh`, after any path |
+| `script` | `<name>.sh [<subcommand>]` | a Bash command that runs another script, with the next word when it is a lowercase subcommand |
+| `command` | `<word>` | any other Bash command, by its first word |
+| `file` | `<name>` | a `Read`, by the file's base name with each run of digits as `<n>`, so `findings-3.md` is `findings-<n>.md` |
+| `tool` | `<name>` | any other tool |
+
+A command is read as a shell reads it. Quotes and escapes are taken off, and parts are split at `;`, `&`, `|`, newlines and parentheses. The commands of a `$(…)`, of backticks and of a `<(…)` are parts of their own, and the command around them goes on after them. Comments, an array's elements, here-documents and the files of redirections are left out. A command that names `larch.sh` only inside a quoted string therefore runs no larch. Variable assignments, `sh`, `bash`, `exec` and the shell's own keywords may come before the program, and a variable the same command set before is read as its value. When a command runs several programs, the first `larch` names it, else the first script, else its first word. A word that could be no command's name is `-`.
+
+- **`owner-contexts.tsv`** has one row for each source of an owner's context. `kind` is `operator`, `agents`, `handbacks`, `text`, `calls` or `harness`, which count what they count for the drivers, or a tool result's kind. `times` is how many blocks or messages it added, and `characters` how long they were; an image has no characters. `reread` is the characters read again: each addition's, times the requests sent after it up to the next compaction or the end.
+- **`owner-gaps.tsv`** has one row for each request that was sent more than 300 seconds after the one before it, or that wrote its context again: at least 20,000 tokens written to the cache, with less read from it than half the context of the request before. That is the rule `rewrites` in `agents.tsv` counts by. `gap` is the seconds since the request before, `written` the tokens written again (`-` when it wrote none again), and `kind` and `name` the owner's last call before the request.
+- **`skill-handoffs.tsv`** reads each agent's hand-off: its last `SubagentHandback` message, else its last text. `finished` is `yes` or `no` as its `finished:` line says, `stopped` when it has only a `stopped:` line that names something, and else `-`. `outstanding`, given only with `no`, joins what its `waiting:` and `waiting for:` lines name.
+- **`notices.tsv`** has one row for each notice a skill-step agent got that an agent `is waiting on its own background work`. `child` and `child_description` are that agent's id and description. `operation` is the call it had last put in the background by then: one started with `run_in_background`, an agent launched there, or one the harness moved there, as the call's result says. A message with several notifications has a row for each that is such a notice. The call is found in the child's own transcript beside the others, by its id. `operation` is `unknown` when that transcript isn't found or holds no such call.
+
+These tables hold no text of a message beyond the agents' descriptions and the values of a hand-off's `finished:`, `waiting:` and `waiting for:` lines.
 
 ## `rounds`
 
@@ -445,7 +476,7 @@ Version 58 recorded no model, no bands, no tokens written again and no times for
 
 ### *Steps*
 
-What the run's dollars got for them: the steps, their reviews, and the bugs filed against them. Every figure but the dollars, the agents and the risk is the `state` block's, the run's latest. With no `state` block, or with one that can't be read, *Steps* is one sentence that says so, and the tables below it are left out.
+What the run's dollars got for them: the steps, their reviews, and the bugs filed against them. Every figure but the dollars, the agents and the risk is the `state` block's, the run's latest. With no `state` block, or with one that can't be read, *Steps* is one sentence that says so, and the tables below it are left out, but for the two [by reviewer](#by-reviewer), which don't need it.
 
 One row for each step, in the state's order:
 
@@ -484,6 +515,58 @@ One row for each issue of the found list but a skill step's follow-ups. *Worked 
 #### *By risk*
 
 *Steps* and *Quality* again by the level of [*Risk*](#steps): `easy`, `moderate`, `hard`, `risky`, any other level, then `-` for the steps with no risk line. A level with no step has no row.
+
+#### *By reviewer*
+
+What each reviewer of the panel found and what it cost, a row for each and a row `all`. A reviewer is named by its CLI: `codex`, `cursor`, `opus`, `fable`, then any other name a record gives, in the order first seen.
+
+The findings come from the [round records](implement-epic.md#timeline) that `/implement-epic` logs in a step's timeline: the `findings`, `checked` and `panel` notes. They are read by the parser that writes them, and only from a protocol-2 session's lines: a protocol-1 session logged none, and its notes may say anything. Of the records of one form for a step and round, only the last counts, since a round's record is compiled again when its triage changes.
+
+- ***Findings raised***: the findings that name the reviewer. A finding that three reviewers raised counts once for each of them, and once in `all`.
+- ***Alone***: those that name no other reviewer.
+- ***Kept***: those to be fixed, and those left for later. ***Blocking***: those kept that block.
+- ***Dollars***: the reviewer's review, check and discuss calls. A call billed by a subscription is $0.
+
+The counts are `-` when no round and no check was recorded, as in a run of version 58.
+
+**A finding a check raised new** counts for the reviewer that raised it. The first later record of its step that settles it decides:
+
+| Record | The finding is |
+|---|---|
+| a `checked` entry that is `settled`, answered `fixed` or `later` | kept |
+| a `checked` entry that is `settled`, answered `disputed` | dropped |
+| a `checked` entry that is `settled`, with no answer recorded | of unknown outcome: neither kept nor blocking |
+| a `checked` entry that is `later` | kept, left for later |
+| a `panel` entry | kept or dropped as the panel decided, at the severity it gave |
+
+A `checked` entry that is `open` settles nothing. Each review round numbers its findings from 1. So once a later round has another finding of the same number, the records of the rounds after that one mean that finding.
+
+A new finding that no record settles is kept, as left for later, when it doesn't block and its step was agreed or merged after the check that raised it. Otherwise it is still open, and neither kept nor blocking. A sentence below the table counts the findings of each such kind.
+
+*Beside them* counts the review agents that name no reviewer, as every one did before the panel. They are in no reviewer's row.
+
+A row cites the costs comments of the reviewer's dollars, then the timelines of the records that name it and of the lines that settled its findings. A reviewer that no record names raised nothing in any of them, so its row cites every record's timeline.
+
+With `--session`, the findings are those of the records of the steps covered, whatever session logged them, and the dollars are the named sessions' alone.
+
+#### *Calls by reviewer*
+
+How each reviewer's command-line calls went, a row for each reviewer of the table above and a row `all`. The calls come from their `cli:<step>:<role>:<round>:<reviewer>:<attempt>:<status>` keys, a cost row for each attempt:
+
+| Status | The attempt |
+|---|---|
+| `ok`, `kept` | ran. `kept`: another call wrote the same answer while this one ran |
+| `failed`, `stopped` | failed |
+| `late` | answered too late: it neither ran nor failed, and is counted apart |
+
+- ***Reviews***: the rounds of a step that the reviewer reviewed, by a review call that ran.
+- ***With no finding***: those whose round's last `findings` record names the reviewer in no finding. ***No record***: those whose round has no such record.
+- ***Calls***: every attempt of a review, a check or a discussion.
+- ***Seconds***: from a call's start to its end, over the calls that recorded both. ***Seconds a call*** is their mean. A sentence below the table counts the calls that recorded only one or neither.
+
+A row cites the costs comments of the reviewer's calls, then the timelines of the records its reviews are looked up in. A reviewer that only the records name has no call: its counts are 0, its seconds are `-`, and its row cites the costs comment of every call read.
+
+A cost row whose `cli:` key has another form is counted in neither table by reviewer, and a sentence names it. `read` lists such a line as a [fault](#faults) and leaves it out, so only a run directory changed after `read` has one.
 
 ### *Timelines*
 

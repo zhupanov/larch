@@ -1,7 +1,9 @@
 //! A Claude Code transcript, read line by line: its requests as
 //! `/implement-epic` prices them, and what each line added to the context.
 
-use crate::implement_epic::cost::{NOTICE_KIND, Request, driver::millis, read_request, request_id};
+use crate::implement_epic::cost::{
+    NOTICE_KIND, Request, SYNTHETIC, driver::millis, read_request, request_id,
+};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -9,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Driver {
     Loop,
+    /// The session agent, or any agent another started.
     Session,
 }
 
@@ -63,6 +66,15 @@ impl Sender {
     }
 }
 
+/// What one block or message of a line added to the context.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Addition<'a> {
+    pub source: Source,
+    pub characters: usize,
+    /// The call it is the result of.
+    pub result_of: Option<&'a str>,
+}
+
 /// One line that is a JSON object.
 #[derive(Debug)]
 pub struct Line {
@@ -98,6 +110,12 @@ impl Call {
     #[must_use]
     pub fn input(&self, name: &str) -> &str {
         self.input.get(name).and_then(Value::as_str).unwrap_or("")
+    }
+
+    /// Whether the call asked to run in the background.
+    #[must_use]
+    pub fn is_background(&self) -> bool {
+        is_set(&self.input, "run_in_background")
     }
 }
 
@@ -175,6 +193,16 @@ fn sender(driver: Driver, origin: Option<&Value>, meta: bool, text: &str) -> Sen
 }
 
 impl Line {
+    /// The line's time to the nanosecond, as Unix nanoseconds.
+    #[must_use]
+    pub fn nanos(&self) -> Option<i128> {
+        text_of(&self.entry, "/timestamp")
+            .trim()
+            .parse::<jiff::Timestamp>()
+            .ok()
+            .map(jiff::Timestamp::as_nanosecond)
+    }
+
     /// The message the line brings in, as its sender and its text: a prompt,
     /// or a queued command. A tool result is none.
     #[must_use]
@@ -252,6 +280,39 @@ impl Line {
             .map(|block| text_of(block, "/id"))
     }
 
+    /// The texts the agent wrote on the line.
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        let own = text_of(&self.entry, "/type") == "assistant";
+        blocks(&self.entry)
+            .filter(move |block| own && block_type(block) == "text")
+            .map(|block| text_of(block, "/text"))
+    }
+
+    /// The ids of the calls whose results the line says failed.
+    pub fn failed_calls(&self) -> impl Iterator<Item = &str> {
+        blocks(&self.entry)
+            .filter(|block| is_set(block, "is_error"))
+            .map(|block| text_of(block, "/tool_use_id"))
+    }
+
+    /// Whether the line's result of `call`, whose text is `text`, says that
+    /// the harness put the call in the background: a command it moved there,
+    /// or an agent it launched there. The words count only for the tool the
+    /// harness says them of, and on a line with no `toolUseResult`, since any
+    /// output may quote them.
+    #[must_use]
+    pub fn is_backgrounded(&self, call: &Call, text: &str) -> bool {
+        let moved = || {
+            text.lines().any(|line| {
+                line.starts_with("Command ") && line.contains("was moved to the background")
+            })
+        };
+        !text_of(&self.entry, "/toolUseResult/backgroundTaskId").is_empty()
+            || text_of(&self.entry, "/toolUseResult/status") == "async_launched"
+            || (self.entry.get("toolUseResult").is_none()
+                && ((call.is_agent() && self.is_launch(text)) || (call.name == "Bash" && moved())))
+    }
+
     #[must_use]
     pub fn is_compaction(&self) -> bool {
         text_of(&self.entry, "/type") == "system"
@@ -275,19 +336,20 @@ impl Line {
     /// that the agent was launched, nor that the call failed.
     #[must_use]
     pub fn is_foreground_handback(&self, id: &str, text: &str) -> bool {
-        let failed = blocks(&self.entry)
-            .any(|block| text_of(block, "/tool_use_id") == id && is_set(block, "is_error"));
-        !failed && !self.is_launch(text)
+        self.failed_calls().all(|failed| failed != id) && !self.is_launch(text)
     }
 
-    /// The characters the line added to the context, by source.
-    pub fn add_to(
-        &self,
-        driver: Driver,
-        calls: &HashMap<String, Call>,
-        added: &mut [usize; SOURCES],
-    ) {
-        let mut add = |source: Source, count: usize| added[source as usize] += count;
+    /// What the line added to the context, one for each block or message.
+    #[must_use]
+    pub fn additions(&self, driver: Driver, calls: &HashMap<String, Call>) -> Vec<Addition<'_>> {
+        let mut added = Vec::new();
+        let mut add = |source, characters| {
+            added.push(Addition {
+                source,
+                characters,
+                result_of: None,
+            });
+        };
         let entry = &self.entry;
         match text_of(entry, "/type") {
             "assistant" => {
@@ -305,15 +367,19 @@ impl Line {
                 }
             }
             "user" => {
-                for (id, text) in self.results() {
+                added.extend(self.results().map(|(id, text)| {
                     let agent = calls.get(id).is_some_and(Call::is_agent);
                     let source = if agent && !self.is_launch(&text) {
                         Source::Handbacks
                     } else {
                         Source::Results
                     };
-                    add(source, characters(&text));
-                }
+                    Addition {
+                        source,
+                        characters: characters(&text),
+                        result_of: Some(id),
+                    }
+                }));
             }
             "attachment" => {
                 let kind = text_of(entry, "/attachment/type");
@@ -327,8 +393,13 @@ impl Line {
             _ => {}
         }
         if let Some((sender, text)) = self.message(driver) {
-            add(sender.source(), characters(&text));
+            added.push(Addition {
+                source: sender.source(),
+                characters: characters(&text),
+                result_of: None,
+            });
         }
+        added
     }
 }
 
@@ -363,10 +434,12 @@ impl Transcript {
             && (blocks(entry).any(marked) || prompted())
     }
 
-    /// Read a transcript; `None` when no line of it is a JSON object.
+    /// Read a transcript; `None` when no line of it is a JSON object. What
+    /// Claude Code writes in the agent's place, an API error say, is skipped.
     #[must_use]
     pub fn read(text: &str) -> Option<Self> {
         let mut read = Self::default();
+        let mut found = false;
         let mut uuids = HashSet::new();
         let mut known = HashSet::new();
         // The request whose lines are being read.
@@ -375,6 +448,10 @@ impl Transcript {
             let Ok(entry @ Value::Object(_)) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
+            found = true;
+            if text_of(&entry, "/message/model") == SYNTHETIC {
+                continue;
+            }
             if let Some(uuid) = entry.get("uuid").and_then(Value::as_str)
                 && !uuids.insert(uuid.to_owned())
             {
@@ -423,6 +500,6 @@ impl Transcript {
             }
             read.lines.push(line);
         }
-        (!read.lines.is_empty()).then_some(read)
+        found.then_some(read)
     }
 }
