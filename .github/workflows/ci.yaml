@@ -62,6 +62,9 @@ env:
   # any selector or trust failure.
   RUST_CI_PARTIAL_ENFORCEMENT: "true"
   RUST_CI_SKIP_ENFORCEMENT: "true"
+  # Give up on a stalled cache download after two minutes instead of ten, so
+  # the job still has time to compile without the cache.
+  SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
 
 jobs:
   # External-tool linters only: markdownlint, jsonlint, and actionlint.
@@ -228,6 +231,11 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2]
+    # Both shards build larch. This profile matches the published dependencies.
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v6
         with:
@@ -237,11 +245,10 @@ jobs:
           sparse-checkout-cone-mode: false
       - id: main-cache-keys
         uses: ./.github/actions/main-cache-keys
-      # Shard 1 is the only harness leg that builds larch. Restore the exact
-      # trusted dependency caches, but leave the current checkout's executable
-      # to Cargo so a cached workspace product can never run candidate code.
-      - name: Restore Cargo inputs for Rust hook harness
-        if: matrix.shard == 1
+      # Restore the trusted dependency caches, but leave the current checkout's
+      # executable to Cargo so a cached workspace product can never run
+      # candidate code.
+      - name: Restore Cargo inputs for test harnesses
         id: cargo-inputs-cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
@@ -249,20 +256,16 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
           key: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
-      - name: Restore Rust lint dependencies for Rust hook harness
-        if: matrix.shard == 1
+      - name: Restore Rust lint dependencies for test harnesses
         id: rust-lint-deps-cache
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: ./.github/actions/restore-rust-lint-deps
         with:
-          path: target/debug
           key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
+          fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
       - name: Run Rust hook harness (shard 1 of 2)
         if: matrix.shard == 1
         id: rust-hook-bootstrap
         env:
-          CARGO_INCREMENTAL: "0"
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          CARGO_PROFILE_TEST_DEBUG: "0"
           LARCH_BINARY: ""
         run: |
           set -euo pipefail
@@ -663,10 +666,10 @@ jobs:
       - name: Restore Rust lint dependencies
         if: env.RUST_CI_MODE != 'skip'
         id: rust-lint-deps-cache
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: ./.github/actions/restore-rust-lint-deps
         with:
-          path: target/debug
           key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
+          fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
       - name: Check Rust formatting
         if: env.RUST_CI_MODE != 'skip'
         run: make rust-fmt
@@ -946,17 +949,15 @@ jobs:
       COVERAGE_LCOV_ARTIFACT_SUFFIX: ${{ format('-shard-{0}', matrix.shard) }}
       COVERAGE_TIMING_ARTIFACT_SUFFIX: ${{ format('-opt0-sample1-shard-{0}', matrix.shard) }}
       COVERAGE_RUN_BOOTSTRAP_INTEGRATION: "true"
-      # Three comparable warm-cache main samples beat the cache-off control
-      # end to end. The expanded dependency-only inventory is 1,369,854,810
-      # bytes, so this reviewed decimal bound leaves 30,145,190 bytes of
-      # headroom. The target-cache benchmark dispatch keeps this full shard
-      # path cache-off as its paired control; every other full lane restores
-      # this exact cache.
+      # The dependency-only inventory measured 1,701,355,520 bytes. This bound
+      # leaves room for growth below the 2 GiB review threshold. The
+      # target-cache benchmark dispatch keeps this full shard path cache-off
+      # as its paired control; every other full lane restores this cache.
       COVERAGE_TARGET_CACHE_ENABLED: ${{ github.event_name == 'workflow_dispatch' && inputs.coverage_target_cache_benchmark && 'false' || 'true' }}
-      COVERAGE_TARGET_CACHE_SCHEMA: "v2"
+      COVERAGE_TARGET_CACHE_SCHEMA: "v3"
       COVERAGE_TARGET_CACHE_KEY_PREFIX: "coverage-target-deps"
       COVERAGE_TARGET_CACHE_PUBLICATION: "main-cache-candidate"
-      COVERAGE_TARGET_CACHE_MAX_BYTES: "1400000000"
+      COVERAGE_TARGET_CACHE_MAX_BYTES: "2000000000"
       RUST_COVERAGE_TARGET_TRIPLE: "x86_64-unknown-linux-gnu"
       RUST_COVERAGE_FEATURE_MODE: "all-features"
       RUST_COVERAGE_LINKER: "runner-default"
@@ -987,6 +988,7 @@ jobs:
           CARGO_LLVM_COV_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-llvm-cov }}
           CARGO_NEXTEST_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-nextest }}
           COVERAGE_TARGET_CACHE_KEY: ${{ steps.main-cache-keys.outputs.coverage-target }}
+          COVERAGE_TARGET_CACHE_FALLBACK_KEY: ${{ steps.main-cache-keys.outputs.coverage-target-fallback }}
           RUST_POLICY_INPUTS_SHA256: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'rust-toolchain.toml', 'build.rs', 'crates/**/*.rs', '.cargo/**') }}
       - name: Look up trusted main Rust policy cache key
         id: trusted-main-policy-cache
@@ -1066,10 +1068,10 @@ jobs:
       COVERAGE_TIMING_ARTIFACT_SUFFIX: "-opt0-sample1-policy"
       COVERAGE_RUN_BOOTSTRAP_INTEGRATION: "false"
       COVERAGE_TARGET_CACHE_ENABLED: ${{ github.event_name == 'workflow_dispatch' && inputs.coverage_target_cache_benchmark && 'false' || 'true' }}
-      COVERAGE_TARGET_CACHE_SCHEMA: "v2"
+      COVERAGE_TARGET_CACHE_SCHEMA: "v3"
       COVERAGE_TARGET_CACHE_KEY_PREFIX: "coverage-target-deps"
       COVERAGE_TARGET_CACHE_PUBLICATION: "main-cache-candidate"
-      COVERAGE_TARGET_CACHE_MAX_BYTES: "1400000000"
+      COVERAGE_TARGET_CACHE_MAX_BYTES: "2000000000"
       RUST_COVERAGE_TARGET_TRIPLE: "x86_64-unknown-linux-gnu"
       RUST_COVERAGE_FEATURE_MODE: "all-features"
       RUST_COVERAGE_LINKER: "runner-default"
@@ -1092,6 +1094,7 @@ jobs:
           CARGO_LLVM_COV_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-llvm-cov }}
           CARGO_NEXTEST_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-nextest }}
           COVERAGE_TARGET_CACHE_KEY: ${{ steps.main-cache-keys.outputs.coverage-target }}
+          COVERAGE_TARGET_CACHE_FALLBACK_KEY: ${{ steps.main-cache-keys.outputs.coverage-target-fallback }}
           RUST_POLICY_INPUTS_SHA256: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'rust-toolchain.toml', 'build.rs', 'crates/**/*.rs', '.cargo/**') }}
 
   # The partial path has a strict package closure but still builds the CLI from
@@ -1477,7 +1480,7 @@ jobs:
       COVERAGE_TIMING_ARTIFACT_SUFFIX: ${{ format('-opt{0}-sample{1}', matrix.test_opt_level, matrix.sample) }}
       COVERAGE_RUN_BOOTSTRAP_INTEGRATION: "false"
       COVERAGE_TARGET_CACHE_ENABLED: "false"
-      COVERAGE_TARGET_CACHE_SCHEMA: "v2"
+      COVERAGE_TARGET_CACHE_SCHEMA: "v3"
       COVERAGE_TARGET_CACHE_KEY_PREFIX: "coverage-target-deps"
       COVERAGE_TARGET_CACHE_PUBLICATION: "main-cache-candidate"
       COVERAGE_TARGET_CACHE_MAX_BYTES: "0"
@@ -1546,10 +1549,10 @@ jobs:
       COVERAGE_TIMING_ARTIFACT_SUFFIX: ${{ format('-overlap-{0}-sample{1}', matrix.phase_mode, matrix.sample) }}
       COVERAGE_RUN_BOOTSTRAP_INTEGRATION: "false"
       COVERAGE_TARGET_CACHE_ENABLED: "true"
-      COVERAGE_TARGET_CACHE_SCHEMA: "v2"
+      COVERAGE_TARGET_CACHE_SCHEMA: "v3"
       COVERAGE_TARGET_CACHE_KEY_PREFIX: "coverage-target-deps"
       COVERAGE_TARGET_CACHE_PUBLICATION: "main-cache-candidate"
-      COVERAGE_TARGET_CACHE_MAX_BYTES: "1400000000"
+      COVERAGE_TARGET_CACHE_MAX_BYTES: "2000000000"
       RUST_COVERAGE_TARGET_TRIPLE: "x86_64-unknown-linux-gnu"
       RUST_COVERAGE_FEATURE_MODE: "all-features"
       RUST_COVERAGE_LINKER: "runner-default"
@@ -1611,7 +1614,7 @@ jobs:
       COVERAGE_TIMING_ARTIFACT_SUFFIX: "-target-cache-benchmark"
       COVERAGE_RUN_BOOTSTRAP_INTEGRATION: "false"
       COVERAGE_TARGET_CACHE_ENABLED: "true"
-      COVERAGE_TARGET_CACHE_SCHEMA: "v2"
+      COVERAGE_TARGET_CACHE_SCHEMA: "v3"
       COVERAGE_TARGET_CACHE_KEY_PREFIX: "coverage-target-deps-benchmark"
       COVERAGE_TARGET_CACHE_PUBLICATION: "main-dispatch-benchmark"
       COVERAGE_TARGET_CACHE_MAX_BYTES: ${{ inputs.coverage_target_cache_benchmark_max_bytes }}
@@ -1691,8 +1694,13 @@ jobs:
           esac
 
   contains-pins:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # This profile matches the published dependencies.
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v6
         with:
@@ -1700,10 +1708,17 @@ jobs:
             /*
             !/larch-logs/
           sparse-checkout-cone-mode: false
+      - id: main-cache-keys
+        uses: ./.github/actions/main-cache-keys
       - name: Install pinned Rust toolchain
         run: |
           rustc --version
           cargo --version
+      - name: Restore Rust lint dependencies
+        uses: ./.github/actions/restore-rust-lint-deps
+        with:
+          key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
+          fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
       - name: Build larch executable
         run: |
           set -euo pipefail
@@ -1755,7 +1770,7 @@ jobs:
           checkout_seconds="$(( $(date +%s) - checkout_started ))"
           test "$checkout_seconds" -ge 0
           printf 'seconds=%s\n' "$checkout_seconds" >> "$GITHUB_OUTPUT"
-      # These exact trusted-main restores supply only Cargo inputs and pruned
+      # These trusted-main restores supply only Cargo inputs and pruned
       # dependency products. Cargo still builds the current history resolver.
       - name: Restore Cargo inputs for typed gitleaks history resolver
         id: cargo-inputs-cache
@@ -1767,10 +1782,10 @@ jobs:
           key: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
       - name: Restore Rust lint dependencies for typed gitleaks history resolver
         id: rust-lint-deps-cache
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: ./.github/actions/restore-rust-lint-deps
         with:
-          path: target/debug
           key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
+          fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
       - name: Build typed gitleaks history resolver
         id: gitleaks-rust-bootstrap
         run: |
@@ -1880,10 +1895,10 @@ jobs:
           key: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
       - name: Restore Rust lint dependencies
         id: rust-lint-deps-cache
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: ./.github/actions/restore-rust-lint-deps
         with:
-          path: target/debug
           key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
+          fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
       # The canonical Rust rule owns the same checked reviewer surfaces and
       # security-on-enumeration semantics as the retired shell assertion.
       - name: Run generated and reviewer metadata checks

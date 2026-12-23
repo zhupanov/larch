@@ -179,7 +179,8 @@ There are four pre-commit-driven paths:
   Pull requests, merge groups, and manual dispatches run this validation
   workflow with cache restores only. A normal `main` push runs the separate
   `Main cache publication` workflow: it populates exact cache misses but does
-  not rerun lint, tests, coverage, or secret scans. Its cache inventory and
+  not rerun tests, coverage, or secret scans. It runs Clippy only to compile
+  the lint dependencies on a miss. Its cache inventory and
   candidate-verification boundary are documented in
   [Supply Chain, Credentials, and Services](security/supply-chain-credentials-and-services.md#ci-tool-bootstrap-and-caches).
 
@@ -201,7 +202,7 @@ There are four pre-commit-driven paths:
 
 `.github/workflows/requirements-lint.txt` pins the pre-commit environment used
 by CI lint jobs. That utility environment does not run or test larch runtime
-code. `agent-sync` restores the exact
+code. `agent-sync` restores the
 trusted Cargo-input and lint-dependency caches, then runs `make agent-sync`.
 
 ## Shellcheck Engine
@@ -355,7 +356,8 @@ merges. The workflow receives `merge_group` `checks_requested` events and runs
 the full, read-only validation lane before each merge. A normal push to `main`
 starts only the trusted cache-publication workflow. It may publish an expensive
 cache only from a successful `CI` merge-group source with the exact final main
-SHA; merge-group validation itself cannot write a cache. The publisher's
+SHA, or, in a user-owned repository, by compiling the dependencies
+from the `main` checkout. Merge-group validation itself cannot write a cache. The publisher's
 lightweight cache jobs do not run validation checks. `strict_required_status_checks_policy`
 remains false: the merge queue, rather than a stale branch-head check, validates
 the integrated candidate against the current queued base.

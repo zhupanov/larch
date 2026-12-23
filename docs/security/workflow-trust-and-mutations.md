@@ -804,8 +804,13 @@ the typed resolver's wall-clock seconds, but runs the resolver from the checked
 out final `main`; a cache miss rebuilds from that checkout and does not weaken
 final-SHA, event, workflow, producer, or ambiguity verification.
 
-For an expensive Rust cache miss, the publisher treats a merge-group artifact
-as untrusted input. It requires exactly one successful `CI` merge-group run for
+In a user-owned repository, which cannot have a merge queue, the publisher takes
+no candidate. It
+compiles the lint and coverage dependencies from the checked-out `main` commit
+and saves them. No pull request can supply their content.
+
+For an expensive Rust cache miss in an organization-owned repository, the publisher
+treats a merge-group artifact as untrusted input. It requires exactly one successful `CI` merge-group run for
 the final `main` SHA, the `rust-coverage` aggregate, and the named
 `rust-full shard 1` and `rust-lint` producers, then verifies the
 candidate manifest, source SHA, canonical key and key-input digest, byte bound,
@@ -828,7 +833,7 @@ verified Cargo-input candidate may omit its optional empty `git` directory
 because artifact transport carries regular members rather than empty
 directories; the trusted publisher recreates only that empty canonical cache
 path and rejects a non-directory replacement. A
-coverage target cache is dependency-only, bound at a reviewed 1,400,000,000
+coverage target cache is dependency-only, bound at a reviewed 2,000,000,000
 bytes, and enabled only after independent end-to-end measurements prove it
 helps. Neither a cache restore nor its diagnostic metadata waives the coverage,
 artifact, executable, repository-policy, or plugin-validation gates.

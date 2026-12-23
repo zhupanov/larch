@@ -270,3 +270,284 @@ fn release_signing_compiles_its_own_unoptimized_tool_without_a_cache() {
     assert!(!workflow.contains("actions/cache"));
     assert!(!workflow.contains("actions/download-artifact"));
 }
+
+/// Splits a workflow into its jobs, keyed by job id.
+fn jobs(workflow: &str) -> Vec<(String, String)> {
+    let (_, body) = workflow.split_once("\njobs:\n").expect("jobs section");
+    let mut jobs: Vec<(String, String)> = Vec::new();
+    for line in body.lines() {
+        let id = line
+            .strip_prefix("  ")
+            .and_then(|rest| rest.strip_suffix(':'))
+            .filter(|id| !id.starts_with([' ', '#']));
+        if let Some(id) = id {
+            jobs.push((id.to_owned(), String::new()));
+        } else if let Some((_, job)) = jobs.last_mut() {
+            job.push_str(line);
+            job.push('\n');
+        }
+    }
+    jobs
+}
+
+fn read(path: &str) -> String {
+    fs::read_to_string(repository_root().join(path))
+        .unwrap_or_else(|error| panic!("read {path}: {error}"))
+}
+
+const COVERAGE_CACHE_LIMIT: &str = "COVERAGE_TARGET_CACHE_MAX_BYTES: \"2000000000\"";
+
+#[test]
+fn only_the_main_publisher_saves_rust_dependency_caches() {
+    let ci = read(".github/workflows/ci.yaml");
+    let publisher = read(".github/workflows/main-cache-publication.yaml");
+    let coverage_action = read(".github/actions/rust-coverage/action.yaml");
+
+    // Pull request validation restores caches and never writes one.
+    assert!(!ci.contains("actions/cache/save@"));
+    assert!(!ci.contains("uses: actions/cache@"));
+    assert!(!ci.contains("COVERAGE_TARGET_CACHE_PUBLICATION: \"main-push\""));
+    let save = coverage_action
+        .split("\n    - name: ")
+        .find(|step| step.contains("actions/cache/save@"))
+        .expect("coverage cache save step");
+    assert_eq!(coverage_action.matches("actions/cache/save@").count(), 1);
+    assert_contains_all(
+        save,
+        &[
+            "github.ref == 'refs/heads/main' &&",
+            "env.COVERAGE_TARGET_CACHE_PUBLICATION == 'main-push' && (github.event_name == 'push' ||",
+        ],
+    );
+
+    // Each producer passes admission, compiles only on a miss, prunes the
+    // workspace, saves the exact key, and never starts from an older cache.
+    let publisher_jobs = jobs(&publisher);
+    let producer = |id: &str| {
+        let (_, job) = publisher_jobs
+            .iter()
+            .find(|(job_id, _)| job_id == id)
+            .unwrap_or_else(|| panic!("missing publisher job {id}"));
+        assert_contains_all(
+            job,
+            &[
+                "needs: [main-cache-admission]",
+                "if: github.event.repository.owner.type != 'Organization'",
+                "    permissions:\n      contents: read\n    ",
+                "actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8",
+                "persist-credentials: false",
+                "lookup-only: true",
+            ],
+        );
+        job.clone()
+    };
+    let lint = producer("main-cache-rust-lint-deps");
+    let mut rest = lint.as_str();
+    for step in [
+        "if: steps.rust-lint-deps-cache.outputs.cache-hit != 'true'",
+        "make rust-clippy",
+        "cargo build --locked --package larch-cli --bin larch",
+        "cargo clean --workspace",
+        "if: success() && steps.rust-lint-deps-cache.outputs.cache-hit != 'true'",
+        "uses: actions/cache/save@",
+        "path: target/debug",
+        "key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}",
+    ] {
+        rest = rest
+            .split_once(step)
+            .unwrap_or_else(|| panic!("missing or misplaced {step:?}"))
+            .1;
+    }
+    assert_contains_all(
+        &producer("main-cache-coverage-target"),
+        &[
+            "uses: ./.github/actions/rust-coverage\n        if: steps.coverage-target-cache.outputs.cache-hit != 'true'",
+            "RUST_COVERAGE_EXECUTION_ROLE: dependencies",
+            "COVERAGE_TARGET_CACHE_PUBLICATION: \"main-push\"",
+            "COVERAGE_TARGET_CACHE_KEY: ${{ steps.main-cache-keys.outputs.coverage-target }}",
+            COVERAGE_CACHE_LIMIT,
+        ],
+    );
+    assert!(!publisher.contains("restore-keys"));
+    assert!(!publisher.contains("FALLBACK_KEY"));
+}
+
+#[test]
+fn rust_dependency_cache_consumers_match_the_published_profile() {
+    let ci_jobs = jobs(&read(".github/workflows/ci.yaml"));
+    let consumers = ci_jobs
+        .iter()
+        .filter(|(_, job)| job.contains("uses: ./.github/actions/restore-rust-lint-deps"))
+        .map(|(id, job)| {
+            // Cargo ignores dependencies that were built with another profile.
+            assert_contains_all(
+                job,
+                &[
+                    "    runs-on: ubuntu-24.04\n",
+                    "\n      CARGO_INCREMENTAL: \"0\"\n",
+                    "\n      CARGO_PROFILE_DEV_DEBUG: \"0\"\n",
+                    "\n      CARGO_PROFILE_TEST_DEBUG: \"0\"\n",
+                    "key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}",
+                    "fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}",
+                ],
+            );
+            id.as_str()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        consumers,
+        [
+            "test-harnesses",
+            "rust-lint",
+            "contains-pins",
+            "gitleaks",
+            "agent-sync"
+        ]
+    );
+    for id in ["rust-full-shards", "rust-full-policy"] {
+        let (_, job) = ci_jobs
+            .iter()
+            .find(|(job_id, _)| job_id == id)
+            .unwrap_or_else(|| panic!("missing job {id}"));
+        assert_contains_all(
+            job,
+            &[
+                COVERAGE_CACHE_LIMIT,
+                "COVERAGE_TARGET_CACHE_KEY: ${{ steps.main-cache-keys.outputs.coverage-target }}",
+                "COVERAGE_TARGET_CACHE_FALLBACK_KEY: ${{ steps.main-cache-keys.outputs.coverage-target-fallback }}",
+            ],
+        );
+    }
+
+    // One reviewed size limit covers every producer.
+    assert!(read(".github/main-cache-inventory.json").contains("\"maximum_bytes\": 2000000000"));
+    assert!(
+        read(".github/workflows/main-cache-publication.yaml")
+            .contains("--maximum-bytes 2000000000")
+    );
+}
+
+#[test]
+fn failed_rust_dependency_restores_only_cost_time() {
+    assert!(
+        read(".github/workflows/ci.yaml").contains("\n  SEGMENT_DOWNLOAD_TIMEOUT_MINS: \"2\"\n")
+    );
+    assert_contains_all(
+        &read(".github/actions/restore-rust-lint-deps/action.yaml"),
+        &[
+            "if: steps.restore.outputs.cache-matched-key == ''",
+            "run: rm -rf target/debug",
+        ],
+    );
+    assert_contains_all(
+        &read(".github/actions/rust-coverage/action.yaml"),
+        &[
+            "restore-keys: ${{ env.COVERAGE_TARGET_CACHE_FALLBACK_KEY }}",
+            "rm -rf \"$GITHUB_WORKSPACE/target/llvm-cov-target\"",
+        ],
+    );
+}
+
+/// Runs the key script of the action against a small workspace.
+fn cache_keys(event: &str, version_line: &str, serde: &str) -> (Vec<String>, Vec<String>) {
+    let action = read(".github/actions/main-cache-keys/action.yaml");
+    let (_, script) = action.split_once("      run: |\n").expect("key script");
+    let script = script
+        .lines()
+        .map(|line| line.strip_prefix("        ").unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("${{ inputs.cargo-incremental }}", "0")
+        .replace("${{ inputs.cargo-profile-test-debug }}", "0")
+        .replace("${{ inputs.cargo-profile-test-opt-level }}", "0")
+        .replace("${{ inputs.", "")
+        .replace(" }}", "");
+    let workspace = tempfile::tempdir().expect("workspace");
+    let version = version_line.split('"').nth(1).unwrap_or_default();
+    let write = |path: &str, contents: &str| {
+        let path = workspace.path().join(path);
+        fs::create_dir_all(path.parent().expect("parent")).expect("create directory");
+        fs::write(path, contents).expect("write fixture");
+    };
+    write(
+        "Cargo.toml",
+        &format!(
+            "[workspace.package]\n{version_line}\n[workspace.dependencies]\nlarch-core = {{ version = \"={version}\" }}\n"
+        ),
+    );
+    write(
+        "Cargo.lock",
+        &format!(
+            "name = \"larch-core\"\nversion = \"{version}\"\n\nname = \"serde\"\nversion = \"{serde}\"\n"
+        ),
+    );
+    write("rust-toolchain.toml", "channel\n");
+    write("crates/larch-core/Cargo.toml", "version.workspace = true\n");
+    let output = workspace.path().join("output");
+    let mut command = std::process::Command::new("bash");
+    command
+        .args(["-c", &script])
+        .current_dir(workspace.path())
+        .env("GITHUB_EVENT_NAME", event)
+        .env("GITHUB_OUTPUT", &output)
+        .env("RUNNER_OS", "Linux")
+        .env("RUNNER_ARCH", "X64")
+        .env("RUST_POLICY_SOURCE_ROOT", ".");
+    for name in [
+        "AGENT_LINT_VERSION",
+        "AGNIX_VERSION",
+        "CARGO_INPUTS_HASH",
+        "GITLEAKS_BINARY_SHA256",
+        "GITLEAKS_VERSION",
+        "PIP_AGENT_LINTERS_HASH",
+        "PIP_LINT_HASH",
+        "PIP_SHELLCHECK_HASH",
+        "PRE_COMMIT_HASH",
+        "RUST_POLICY_HASH",
+        "RUST_TOOLCHAIN_HASH",
+    ] {
+        command.env(name, "0a1b");
+    }
+    let result = command.output().expect("run key script");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let output = fs::read_to_string(output).expect("read keys");
+    let values = |suffix: &str| {
+        ["rust-lint-deps", "coverage-target"]
+            .map(|name| {
+                output
+                    .lines()
+                    .find_map(|line| line.strip_prefix(&format!("{name}{suffix}=")))
+                    .unwrap_or_else(|| panic!("missing {name}{suffix}"))
+                    .to_owned()
+            })
+            .to_vec()
+    };
+    (values(""), values("-fallback"))
+}
+
+#[test]
+fn dependency_cache_keys_ignore_releases_and_fall_back_only_for_pull_requests() {
+    let (keys, fallbacks) = cache_keys("pull_request", "version = \"59.0.0\"", "1.0.229");
+    let (released, _) = cache_keys("pull_request", "version = \"59.1.0\"", "1.0.229");
+    let (updated, _) = cache_keys("pull_request", "version = \"59.0.0\"", "1.0.230");
+    assert_eq!(keys, released);
+    // Valid manifests that the script cannot normalize still produce keys.
+    let (commented, _) = cache_keys("pull_request", "version = \"59.0.0\" # release", "1.0.229");
+    let (spaced, _) = cache_keys("pull_request", "version  =  \"59.0.0\"", "1.0.229");
+    assert!(!commented.contains(&keys[0]) && !spaced.contains(&keys[0]));
+    for ((key, fallback), updated) in keys.iter().zip(&fallbacks).zip(&updated) {
+        assert_ne!(key, updated);
+        assert_ne!(fallback, "");
+        assert!(key.starts_with(fallback.as_str()));
+        assert!(updated.starts_with(fallback.as_str()));
+    }
+    for event in ["push", "merge_group", "workflow_dispatch"] {
+        let (exact, fallbacks) = cache_keys(event, "version = \"59.0.0\"", "1.0.229");
+        assert_eq!(exact, keys);
+        assert!(fallbacks.iter().all(String::is_empty));
+    }
+}

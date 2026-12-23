@@ -43,6 +43,8 @@ for [raw JSON validation](https://rustsec.org/advisories/RUSTSEC-2026-0649.html)
 `.github/main-cache-inventory.json` is the cache-class inventory. Its canonical
 key definitions live in `.github/actions/main-cache-keys/action.yaml`; every
 validation restore and every trusted publication uses those same exact keys.
+A pull request restore of the lint or coverage dependencies may also fall back
+to the newest cache with the same toolchain and profile prefix.
 Actions cache version identity also binds the declared cache path. Lookup-only
 publisher probes and saves therefore use the exact validation restore paths.
 Temporary candidate and verification paths begin only after a genuine miss;
@@ -69,19 +71,28 @@ lockfile, root and crate manifests, and pinned toolchain. The lint dependency
 cache is a separate `target/debug` entry; `cargo clean --workspace` removes
 workspace products before it can become a candidate. The coverage
 compiler-dependency cache is a separate, versioned `target/llvm-cov-target`
-class with a reviewed 1,400,000,000-byte dependency-only limit. Its exact key
+class with a reviewed 2,000,000,000-byte dependency-only limit. Its exact key
 also binds target triple, coverage tool, compiler-profile values, feature mode,
-linker choice, Cargo configuration, and schema. It has no broad
-`restore-keys` fallback. Any bound above 2 GiB needs explicit PR evidence that
-transfer cost remains net-positive.
+linker choice, Cargo configuration, and schema. Any bound above 2 GiB needs
+explicit PR evidence that transfer cost remains net-positive.
 
-The `gitleaks` and `agent-sync` bootstrap jobs, plus only the
-`test-harnesses` shard that runs `test-hook-anti-read-poll`, restore the exact
-Cargo-input and lint-dependency classes read-only. They use the producer's
-non-incremental, no-debug Cargo profile and then build or run the current
-checkout; no restored workspace executable is trusted. These consumers have no
-restore-key fallback or cache save step. A primary-key miss therefore lets Cargo
-rebuild from the current checkout without using an inexact cache.
+The lint and coverage dependency keys end with a digest of the Cargo manifests,
+lockfile, and configuration. The digest leaves out the workspace version, so a
+release publishes no new cache. A dependency update does change it, so pull
+requests pass the rest of the key as a `restore-keys` fallback. The fallback still binds the
+runner, the toolchain file, and the compiler profile. Cargo's fingerprints
+decide which restored dependencies match the checkout, and Cargo compiles the
+others. `main-cache-keys` emits the fallback only for `pull_request` events, so
+a publisher or a merge-group producer never starts from an inexact cache. A
+missing or older cache costs time and skips no check. CI stops a stalled cache
+download after two minutes and deletes a partly extracted dependency cache
+before it compiles.
+
+The `gitleaks`, `agent-sync`, `contains-pins`, and `test-harnesses` jobs restore
+the lint-dependency class read-only. All but `contains-pins` also look up the
+Cargo-input class. They use the producer's non-incremental, no-debug Cargo
+profile and then build or run the current checkout; no restored workspace
+executable is trusted. These consumers have no cache save step.
 
 The trusted publisher's `main-cache-merge-group-source` job uses the same
 exact, read-only Cargo-input and lint-dependency restores before it invokes the
@@ -127,11 +138,24 @@ tools before saving them.
 
 GitHub merge queues require an organization-owned repository. In the personal
 `zhupanov/larch` repository, the publisher skips merge-group resolution and
-dependent Rust cache promotion. CI uses its existing full-build fallback when
-the trusted cache is unavailable. Lightweight tool-cache publication continues.
-No pull-request artifact substitutes for a verified merge-group producer.
+candidate promotion. Two jobs replace them for compiler dependencies. On an
+exact-key miss, `main-cache-rust-lint-deps` runs Clippy and builds `larch`, and
+`main-cache-coverage-target` compiles the coverage workspace through the shared
+coverage action. Both compile the checked-out `main` commit from an empty target
+directory, remove workspace products, and save the result. They run no test and
+read no artifact or cache from a pull request. They hold only `contents: read`. A coverage cache above its limit
+fails the job. The Cargo-input, coverage-tool, and `trusted-main-rust-policy`
+classes stay unpublished there, so CI downloads those inputs and Rust selection
+stays `full`. No pull-request artifact substitutes for a trusted producer.
 
-The only manual compiler-output publication is an explicitly selected,
+GitHub [scopes each cache to the ref that created it](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching).
+A run can restore caches from its own ref, a pull request's base branch, and the
+default branch. A cache saved by a pull request run belongs to its merge ref, so
+neither `main` nor another pull request can restore it. Only a run on
+`refs/heads/main` can write a cache that other pull requests restore. A job that
+signs or publishes a release restores no Actions cache.
+
+Apart from those `main` jobs, the only manual compiler-output publication is an explicitly selected,
 main-ref coverage-target benchmark. Its job is gated to `workflow_dispatch` on
 `refs/heads/main`, uses a separate `coverage-target-deps-benchmark-*` key, and
 accepts a decimal size bound no greater than 2 GiB. It cannot run from a pull

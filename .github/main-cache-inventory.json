@@ -75,9 +75,9 @@
     {
       "id": "rust-lint-deps",
       "key_output": "rust-lint-deps",
-      "key_inputs": ["freshness metadata schema", "runner OS", "runner architecture", "Cargo.lock", "Cargo.toml", "crates/**/Cargo.toml", "rust-toolchain.toml"],
-      "producer": "main-cache-rust-promotion",
-      "validation": "pruned exact successful merge-group artifact manifest",
+      "key_inputs": ["freshness metadata schema", "runner OS", "runner architecture", "rust-toolchain.toml", "Cargo.lock and Cargo.toml without the workspace version", "crates/*/Cargo.toml", ".cargo/config.toml"],
+      "producer": "main-cache-rust-lint-deps, or main-cache-rust-promotion in an organization-owned repository",
+      "validation": "pruned build of the main checkout, or exact successful merge-group artifact manifest",
       "maximum_bytes": null,
       "publication_event": "trusted-main"
     },
@@ -102,10 +102,10 @@
     {
       "id": "coverage-target",
       "key_output": "coverage-target",
-      "key_inputs": ["key prefix", "schema", "runner OS", "runner architecture", "target triple", "cargo-llvm-cov version", "test profile", "feature mode", "linker", "Cargo.lock", "Cargo.toml", "crates/**/Cargo.toml", "rust-toolchain.toml", ".cargo/**"],
-      "producer": "main-cache-rust-promotion",
-      "validation": "pruned, no-symlink merge-group artifact manifest",
-      "maximum_bytes": 1400000000,
+      "key_inputs": ["key prefix", "schema", "runner OS", "runner architecture", "target triple", "cargo-llvm-cov version", "test profile", "feature mode", "linker", "rust-toolchain.toml", "Cargo.lock and Cargo.toml without the workspace version", "crates/*/Cargo.toml", ".cargo/config.toml"],
+      "producer": "main-cache-coverage-target, or main-cache-rust-promotion in an organization-owned repository",
+      "validation": "pruned, no-symlink build of the main checkout, or merge-group artifact manifest",
+      "maximum_bytes": 2000000000,
       "publication_event": "trusted-main"
     },
     {
