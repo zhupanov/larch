@@ -11,7 +11,7 @@ use super::{
     records::files_named,
     served::git_runs,
 };
-use crate::audit_implement_epic_commands::{CollectArgs, collect};
+use crate::audit_epic_run_commands::audited::{Audited, audited};
 use crate::gitlab_service::with_test_gitlab;
 use crate::implement_epic_commands::{
     ImplementEpicCommand, Outcome, Run,
@@ -524,9 +524,9 @@ impl Harness {
     /// The checks every scenario ends with (rules 2 and 12, and #9329
     /// acceptance 3): each Agent call's description in the grammar, each a
     /// new agent (the harness has no `TaskStop` to play), the epic read by
-    /// `audit-implement-epic collect` with no fault and read back as a fresh
+    /// `audit-epic-run read` with no fault and read back as a fresh
     /// session reads it, and no build output outside the step clones.
-    pub fn finish(&self) {
+    pub fn finish(&self) -> Audited {
         let agents = self.agents();
         for (index, call) in agents.iter().enumerate() {
             assert!(
@@ -542,18 +542,18 @@ impl Harness {
             );
         }
         // Rule 12: the audit reads the epic with no fault.
-        let audited = collect(&CollectArgs {
-            epic: self.epic.to_owned(),
-            out: self.world.scratch().join("audit"),
-        })
-        .expect("audit-implement-epic collect");
-        let summary = std::fs::read_to_string(self.world.scratch().join("audit/summary.md"))
-            .unwrap_or_default();
+        let audit = audited(
+            &self.world.forge,
+            self.epic,
+            &self.world.scratch().join("audit"),
+        )
+        .expect("audit-epic-run read");
         for line in ["ignored 0", "faults 0"] {
             assert!(
-                audited.lines.contains(&line.to_owned()),
-                "{:?}\n{summary}",
-                audited.lines
+                audit.lines.contains(&line.to_owned()),
+                "{:?}\n{}",
+                audit.lines,
+                audit.file("faults.tsv")
             );
         }
         super::records::read_back(self);
@@ -562,6 +562,7 @@ impl Harness {
             outside.is_empty(),
             "build output outside the step clones: {outside:?}"
         );
+        audit
     }
 }
 

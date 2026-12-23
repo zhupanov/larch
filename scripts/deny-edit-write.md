@@ -4,7 +4,7 @@
 
 ## Activation gate
 
-The Rust owner checks `${XDG_CACHE_HOME:-${HOME:-}/.cache}/larch/deny-edit-write-active` before reading stdin. A fresh regular sentinel named `<token>-*` activates one of these recognized tokens: `research`, `audit-epic`, `audit-epic-run`, `audit-implement-epic`, `file-bug`, `debate`, `triage`, or `epic`. A name belongs to the longest recognized token it starts with, so `audit-epic-run-<pid>` does not activate `audit-epic`. The TTL is 360 minutes. The suffix is diagnostic only; activation does not correlate parent PIDs.
+The Rust owner checks `${XDG_CACHE_HOME:-${HOME:-}/.cache}/larch/deny-edit-write-active` before reading stdin. A fresh regular sentinel named `<token>-*` activates one of these recognized tokens: `research`, `audit-epic`, `audit-epic-run`, `file-bug`, `debate`, `triage`, or `epic`. A name belongs to the longest recognized token it starts with, so `audit-epic-run-<pid>` does not activate `audit-epic`. The TTL is 360 minutes. The suffix is diagnostic only; activation does not correlate parent PIDs.
 
 A missing or unreadable activation directory, stale sentinel, missing token, or unrecognized token is inactive. An inactive Rust command exits zero with empty stdout. The shim fallback denies because delegation failure cannot prove that the token is inactive.
 

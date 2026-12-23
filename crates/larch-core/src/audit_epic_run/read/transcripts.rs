@@ -19,10 +19,11 @@ use super::{
     shell::epic_verbs,
 };
 use crate::implement_epic::{
-    audit::Fault,
     bindings::{Binding, session_number},
     cost::driver::{ROLE as LOOP_ROLE, decode_id},
-    is_token, parse_utc, utc_seconds,
+    is_token, parse_utc,
+    records::Fault,
+    utc_seconds,
 };
 use lines::{Driver, SOURCES, Sender, Transcript};
 use serde_json::Value;

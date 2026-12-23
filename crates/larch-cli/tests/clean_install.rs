@@ -1906,19 +1906,19 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "start",
     ),
     CleanInstallCase::new(
-        "clean-install-audit-implement-epic-collect",
-        "audit-implement-epic",
-        "collect",
-    ),
-    CleanInstallCase::new(
-        "clean-install-audit-implement-epic-rounds",
-        "audit-implement-epic",
-        "rounds",
-    ),
-    CleanInstallCase::new(
-        "clean-install-audit-implement-epic-check",
-        "audit-implement-epic",
+        "clean-install-audit-epic-run-check",
+        "audit-epic-run",
         "check",
+    ),
+    CleanInstallCase::new(
+        "clean-install-audit-epic-run-thread",
+        "audit-epic-run",
+        "thread",
+    ),
+    CleanInstallCase::new(
+        "clean-install-audit-epic-run-tally",
+        "audit-epic-run",
+        "tally",
     ),
     CleanInstallCase::new(
         "clean-install-untrusted-content-block",

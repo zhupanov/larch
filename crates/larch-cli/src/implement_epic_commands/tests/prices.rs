@@ -5,7 +5,7 @@
 #[cfg(test)]
 mod prices_tests {
     use super::super::{World, block_on, lines, names};
-    use crate::audit_implement_epic_commands::{CollectArgs, collect};
+    use crate::audit_epic_run_commands::audited::audited;
     use crate::implement_epic_commands::{
         ContextArgs, PriceArgs,
         binding::Pace,
@@ -131,13 +131,8 @@ mod prices_tests {
         assert_eq!(agents_cell(&costs, "agent"), "a1", "{costs}");
         assert_eq!(agents_cell(&costs, "model"), "claude-haiku-5-5");
         assert_eq!(agents_cell(&costs, "first_id"), "m1");
-        let out = world.scratch().join("audit");
-        lines(collect(&CollectArgs {
-            epic: n.epic.to_owned(),
-            out: out.clone(),
-        }));
-        let summary = std::fs::read_to_string(out.join("summary.md")).expect("summary");
-        assert!(!summary.contains("match no writer's grammar"), "{summary}");
+        let audit = audited(&world.forge, n.epic, &world.scratch().join("audit")).expect("audit");
+        assert_eq!(audit.faults("costs"), Vec::<String>::new());
         costs
     }
 
@@ -518,21 +513,12 @@ mod prices_tests {
         .expect("price");
         // The session agent's 2.55 and the Opus check's 47.20.
         assert_eq!(priced.lines[0], "spend 49.75", "{:?}", priced.lines);
-        let out = world.scratch().join("audit");
-        lines(collect(&CollectArgs {
-            epic: n.epic.to_owned(),
-            out: out.clone(),
-        }));
-        let summary = std::fs::read_to_string(out.join("summary.md")).expect("summary");
-        assert!(!summary.contains("match no writer's grammar"), "{summary}");
-        assert!(
-            summary.contains("| check-opus | 1 | 1 | 47.20 |"),
-            "{summary}"
-        );
-        assert!(
-            summary.contains("| review-codex | 1 | 1 | 0.00 |"),
-            "{summary}"
-        );
+        let audit = audited(&world.forge, n.epic, &world.scratch().join("audit")).expect("audit");
+        assert_eq!(audit.faults("costs"), Vec::<String>::new());
+        for (role, cost) in [("check-opus", "47.2000"), ("review-codex", "0.0000")] {
+            assert_eq!(audit.cell("agents.tsv", "role", role, "cost"), cost);
+            assert_eq!(audit.cell("agents.tsv", "role", role, "requests"), "1");
+        }
         costs
     }
 

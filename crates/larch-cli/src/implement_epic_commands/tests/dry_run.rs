@@ -641,25 +641,23 @@ mod dry_run_tests {
         .expect("finish");
         assert_eq!(finish.code, 1);
 
-        // `/audit-implement-epic` reads back every session comment the run
+        // `/audit-epic-run` reads back every session comment the run
         // wrote, with no fault: the audit's readers match these writers.
-        let audit = fixture.world.scratch().join("audit");
-        let collected = crate::audit_implement_epic_commands::collect(
-            &crate::audit_implement_epic_commands::CollectArgs {
-                epic: n.epic.to_owned(),
-                out: audit.clone(),
-            },
+        let audit = crate::audit_epic_run_commands::audited::audited(
+            &fixture.world.forge,
+            n.epic,
+            &fixture.world.scratch().join("audit"),
         )
         .expect("audit");
-        let summary = std::fs::read_to_string(audit.join("summary.md")).expect("summary");
         assert!(
-            collected.lines.contains(&"sessions 1".to_owned())
-                && collected.lines.contains(&"faults 0".to_owned()),
-            "{:?}\n{summary}",
-            collected.lines
+            audit.lines.contains(&"sessions 1".to_owned())
+                && audit.lines.contains(&"faults 0".to_owned()),
+            "{:?}\n{}",
+            audit.lines,
+            audit.file("faults.tsv")
         );
-        // The fixture prices no agents, so the session has no number.
-        assert!(summary.contains("| 20260101T000000Z | ok |"), "{summary}");
+        let figures = audit.figures();
+        assert!(figures.contains("| `20260101T000000Z` | ok |"), "{figures}");
     }
 
     #[test]

@@ -55,8 +55,8 @@
 //! * [`caps`]: protocol 2's caps on a finding's and a step's rounds, and a
 //!   finding decided alone (#9189).
 //! * [`settings`]: the configuration (section 2, Configuration).
-//! * [`audit`]: `/audit-implement-epic`, which reads every session's comments
-//!   back and reports how the runs went (#9128).
+//! * [`records`]: every session's comments read back, for `/audit-epic-run`
+//!   and the commands that price a session again (#9128).
 //! * [`version`]: which larch a protocol-2 session ran, and the
 //!   semantic-version order (#9153).
 //!
@@ -65,7 +65,6 @@
 
 pub mod answers;
 pub mod approvals;
-pub mod audit;
 pub mod bindings;
 pub mod blocks;
 pub mod brief;
@@ -97,6 +96,7 @@ pub mod ops;
 pub mod panel_answer;
 pub mod panel_pins;
 pub mod panel_sessions;
+pub mod records;
 pub mod reformat;
 pub mod reports;
 pub mod reviewed;

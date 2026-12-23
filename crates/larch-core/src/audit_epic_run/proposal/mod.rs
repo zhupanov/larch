@@ -14,13 +14,15 @@ mod cells;
 mod markdown;
 
 use super::read::{EVIDENCE_FILE, costs::cell, evidence::EVIDENCE_HEADER};
-use crate::implement_epic::{
-    audit::proposals::{SINGLE_SESSION, TREND, names_path},
-    skill_paths::SKILL_PATHS,
-};
+use crate::implement_epic::skill_paths::{SKILL_PATHS, is_under};
 use cells::{Cells, Quote};
 use markdown::{Line, blocks, leading_span, visible};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// The `Scope` of a change that rests on one session.
+const SINGLE_SESSION: &str = "single session";
+/// The `Scope` of a change that rests on two or more sessions.
+const TREND: &str = "trend";
 
 /// The proposal's level-2 headings, in order.
 pub const HEADINGS: [&str; 7] = [
@@ -536,6 +538,25 @@ pub fn check(text: &str, known: &Known) -> Result<usize, Vec<String>> {
     } else {
         Err(faults)
     }
+}
+
+/// The path a word of prose holds: the word without the brackets, quote marks
+/// and punctuation around it, a tail from its first `:` or `#` (a line, an
+/// item, an anchor), or a possessive `'s`.
+fn path_of(word: &str) -> &str {
+    let quote = |c: char| matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’');
+    let path = word.trim_start_matches(|c| c == '(' || quote(c));
+    let path = path.split([':', '#']).next().unwrap_or(path);
+    let path = path.trim_end_matches(|c| matches!(c, ')' | '.' | ';' | '!' | '?') || quote(c));
+    path.strip_suffix("'s")
+        .or_else(|| path.strip_suffix("’s"))
+        .unwrap_or(path)
+}
+
+/// Whether a word of `line` is a path under `paths`.
+fn names_path(line: &str, paths: &[&str]) -> bool {
+    line.split(|c: char| c.is_whitespace() || c == '`' || c == ',')
+        .any(|word| is_under(paths, path_of(word)))
 }
 
 #[cfg(test)]

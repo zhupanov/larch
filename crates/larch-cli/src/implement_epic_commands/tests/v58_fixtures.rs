@@ -17,7 +17,7 @@
 #[cfg(test)]
 pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
     use super::super::{FakeWorkspace, World, block_on, check, lines, names};
-    use crate::audit_implement_epic_commands::{CollectArgs, collect};
+    use crate::audit_epic_run_commands::audited::audited;
     use crate::implement_epic_commands::{
         DraftArgs, FileArgs, FoundArgs, Outcome, Run, RunArgs, StartRunArgs, StepArgs,
         StepOnlyArgs, WaitingAddArgs,
@@ -743,18 +743,12 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
             );
         }
         let audit = world.scratch().join("audit");
-        if record(
-            &mut out,
-            "audit-implement-epic collect",
-            collect(&CollectArgs {
-                epic: n.epic.to_owned(),
-                out: audit.clone(),
-            }),
-        )
-        .is_some()
-        {
-            out.push_str("## summary.md\n");
-            out.push_str(&std::fs::read_to_string(audit.join("summary.md")).expect("summary"));
+        let audit = audited(&world.forge, n.epic, &audit).expect("audit");
+        out.push_str("$ audit-epic-run read\n");
+        out.push_str(&audit.lines.join("\n"));
+        out.push('\n');
+        for name in ["sessions.tsv", "timeline.tsv", "faults.tsv", "evidence.tsv"] {
+            let _ = write!(out, "## {name}\n{}", audit.file(name));
         }
         let state = world.forge.state();
         out.push_str("## epic body\n");
