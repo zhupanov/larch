@@ -12,7 +12,7 @@ larch repo root:
 ```bash
 set -euo pipefail
 WORKTREE_LARCH="$PWD/target/release/larch"
-cargo build --quiet --locked --release --package larch-cli
+make --silent release-driver
 REPO="$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" gh resolve-repo 2>/dev/null || echo "zhupanov/larch")"
 ```
 
@@ -107,8 +107,8 @@ Expected:
   ```
 
   The rehearsal applies the working-tree rules to the last release's tree. A
-  real cut builds the driver from the release branch, so rules and tree always
-  match there.
+  real cut builds the driver from the pinned `RELEASE_SHA`, so rules and tree
+  match there unless a rule change merges after the pin.
 
 ### 3. Prove the cached pin check accepts a projection tip
 
@@ -209,7 +209,8 @@ git tag -d "v${NEW_VERSION}" 2>/dev/null || true
 ```
 
 The guard exits before any deletion when the Release is not a draft. Then fix
-the cause and re-run Step 5 from its stage fence with the same `NEW_VERSION`,
+the cause, run the `## Driver source` fence of `/release`, and re-run Step 5
+from its stage fence with the same `NEW_VERSION`,
 `PR_NUMBER`, and `REPO`, and with `--notes-file` set to the recovery copy,
 `${XDG_CACHE_HOME:-$HOME/.cache}/larch/release-notes/v${NEW_VERSION}-notes.redacted.md`.
 The merged release PR stays merged and already carries the version bump. Never run `release set-version` again, never open a second
@@ -272,7 +273,8 @@ tag commit and verifies attestations against `refs/tags/v${NEW_VERSION}`, so
 3. **`stable` names a commit that is not a projection** (someone pushed a
    `main` commit): do not force-push `stable`. Every cached bootstrap reads its
    SHA, and a force push can strand an in-flight upgrade. Delete the draft if
-   its `target_commitish` no longer matches, then re-run the Step 5 stage fence
+   its `target_commitish` no longer matches, then run the `## Driver source`
+   fence of `/release` and re-run the Step 5 stage fence
    with the recovery notes file named in the previous section. The new
    projection keeps that commit in its ancestry: as a second parent, or
    implicitly when the commit is already an ancestor of the merged release

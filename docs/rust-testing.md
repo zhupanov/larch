@@ -850,7 +850,10 @@ activating pull request.
 
 A pull request restores the exact default-branch cache, or the newest one with
 the same toolchain and profile when a dependency change moved the key. The key
-leaves out the workspace version, so a release does not move it. Cargo then compiles what does not match. A pull request can never save the
+leaves out the workspace version, so a release does not move it. Cargo then compiles what does not match. The coverage
+action drops `PKG_CONFIG_PATH` before it compiles. The shards get that variable
+from `actions/setup-python`, the publisher does not, and `aws-lc-sys` rebuilds
+with all its dependents when it differs. A pull request can never save the
 cache. In an organization-owned repository, production publication requires a successful,
 exact-source merge-group validation, the resulting `main` SHA, a primary-key miss, a
 completed candidate artifact upload, a passing size guard, and a verified
