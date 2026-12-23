@@ -14,6 +14,7 @@ use super::{
         Decision, Disposition, END_MARK, HEADING, HEADING_CLOSE, MARK_CLOSE, START_MARK,
         TITLE_PREFIX, item_number, sections, well_escaped,
     },
+    value_of,
 };
 use crate::{
     epic_parts::{GITHUB_DESCRIPTION_LIMIT, GITLAB_DESCRIPTION_LIMIT},
@@ -114,16 +115,10 @@ impl Intent {
     /// # Errors
     /// Names a missing key.
     pub fn parse(write: Write, text: &str) -> Result<Self, String> {
-        let value = |key: &str| {
-            text.lines()
-                .filter_map(|line| line.split_once('\t'))
-                .find_map(|(name, value)| (name == key).then(|| value.to_owned()))
-                .ok_or_else(|| format!("has no {key}"))
-        };
         Ok(Self {
             write,
-            target: value("target")?,
-            url: value("url")?,
+            target: value_of(text, "target")?,
+            url: value_of(text, "url")?,
         })
     }
 }
