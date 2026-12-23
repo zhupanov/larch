@@ -419,6 +419,17 @@ fn rust_dependency_cache_consumers_match_the_published_profile() {
         );
     }
 
+    // The shards run setup-python, which exports a PKG_CONFIG_PATH that the
+    // publisher does not have. aws-lc-sys and its dependents rebuild when it
+    // differs, so no Cargo command may see it.
+    let action = read(".github/actions/rust-coverage/action.yaml");
+    let compile = section(&action, "    - name: Run Rust coverage phases\n");
+    let (before, after) = compile
+        .split_once("\n        unset PKG_CONFIG_PATH\n")
+        .expect("coverage phases must drop PKG_CONFIG_PATH");
+    assert!(!before.contains("cargo "), "a Cargo command runs too early");
+    assert!(after.contains("cargo nextest run"));
+
     // One reviewed size limit covers every producer.
     assert!(read(".github/main-cache-inventory.json").contains("\"maximum_bytes\": 2000000000"));
     assert!(
