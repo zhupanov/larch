@@ -31,7 +31,8 @@ clean_install_test = "clean-install-agent-model-args"
   retired the command. Every row requires one.
 - `clean_install_test` optionally names the exact case in
   `crates/larch-cli/tests/clean_install.rs`. Every Rust-owned command with a
-  production caller requires one unique matching case.
+  production caller, development skills included, requires one unique matching
+  case.
 
 The registry also contains one `[[callers]]` row per production path:
 
@@ -89,21 +90,32 @@ The `command-registry` rule fails on:
 - a command without a concrete planning issue and exact implementation leaf;
 - a retired command with any live production caller;
 - caller projection drift;
+- a launcher call in a skill (shipped or development), agent, hook, script,
+  workflow or composite action that names a command with no row
+  (`live command <domain> <verb> has no ownership row`);
 - a missing, duplicate, unknown, or selector-mismatched clean-install fixture;
 - a Rust-owned command with production callers but no matching clean-install
   case.
+
+`dispatcher_and_command_registry_name_the_same_commands` in the clean-install
+tests compares the executable's own help with the registry in both directions,
+so a command with no row and a row with no command each fail. `generate` and
+`stall-recovery` parse their verb from raw arguments and list none, so only
+their callers and clean-install cases hold their rows.
 
 The shared clean-install matrix starts without `bin/larch`, validates the local
 binary version and target through `scripts/larch.sh`, and reaches the named
 selector. The missing-coverage diagnostic is
 `clean-install-coverage-missing <domain> <verb>`.
 
-Permanent closure rules such as `release-python-free`, `state-python-free`,
+Closure rules such as `release-python-free`, `state-python-free`,
 `agent-python-free`, `issue-python-free`, `reporting-python-free`, and
 `review-python-free` retain their historical names. They are Rust rules that
 prevent restoration of retired runtime packages, registrations, command
 implementations, or callers in their completed domains. They do not describe a
-second live runtime.
+second live runtime. Each also pins the command set its migration produced.
+That part is a historical record rather than a requirement on current
+commands.
 
 ## Issue audit
 
