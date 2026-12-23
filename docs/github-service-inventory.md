@@ -302,13 +302,14 @@ epic #9677 touch. A shared operation outlives any one caller in its row.
 | Migration report publication | `.github/workflows/migration-governance.yaml`, which runs `issue migration-audit` (reads only) and then `tracking-issue upsert-summary` | `tracking_issue_commands.rs`, the owner of every other summary comment |
 | Creating the combined issue | `combine-issues apply` | `create_with_rollback` in `issue_mutation_support.rs`, which closes the orphan a failed create leaves. Also used by issue filing, `tracking-issue create-issue`, `audit-epic apply`, `report-tokens analyze` and `stall-recovery file-report` |
 | Closing issue-combination sources | `combine-issues apply`, `close-sources` and `close-stale` | `IssueMutationOwner::close_with_comment`, also used by `audit-runs close-priors` and the design terminal commands |
-| Dependency edges of a combined issue | `combine-issues apply` writes the inherited edges itself. `skills/combine-issues/SKILL.md` also calls `block-issue add-blocked-by` for a blocked item, and `issue add-blocked-by` for remapped and audit edges | `OctocrabGitHubService::add_blocked_by` in `github/operations.rs`. The two commands reach it through `apply_blocked_by_edge` in `issue_dependency_commands.rs` |
+| Dependency edges of a combined issue | `combine-issues apply` writes the inherited edges itself. `skills/combine-issues/SKILL.md` also calls `block-issue add-blocked-by` for a blocked item, and `issue add-blocked-by` for remapped and audit edges | `OctocrabGitHubService::add_blocked_by` in `github/operations.rs`. In `issue_dependency_commands.rs`, `block-issue add-blocked-by` calls it from `mutate_block_issue`, and `issue add-blocked-by` from `apply_blocked_by_edge` |
 | Dependency edges from the dependency audit | `deps apply` | `apply_blocked_by` in `issue_dependency_commands.rs`, over the same adapter method. Also used by `oos file`; `issue create-batch` uses its policy variant, and `decompose migrate-deps` calls the adapter directly |
 | Rewriting and closing issues from the dependency audit | `deps apply` | `IssueMutationOwner::apply` and `close_not_planned`, also used by issue filing, `decompose` and `triage apply` |
 | Repository-specific label creation | `gh agnix-ensure-label`, called only by `.claude/skills/agnix-fix/SKILL.md` | the typed label service, also used by `clarify label`, `difficulty sync-labels` and `oos file` |
 
-The `combine-issues` writes and both `add-blocked-by` commands pass the
-live-mutation gate with `--operator-invoked` or a run context. `deps apply`
+The `combine-issues` writes and `issue add-blocked-by` pass the live-mutation
+gate with `--operator-invoked` or a run context. `block-issue add-blocked-by`
+requires `--operator-invoked` and has no run-context flags. `deps apply`
 rewrites bodies and adds edges with the operator's authorization built in,
 because the skill asks before it runs the command. Its closes go through
 `close_not_planned`, which takes no authorization.

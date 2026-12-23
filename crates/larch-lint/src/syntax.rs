@@ -100,6 +100,26 @@ fn contains_nested_bash_command(node: tree_sitter::Node<'_>) -> bool {
         .any(|child| child.kind() == "command" || contains_nested_bash_command(child))
 }
 
+/// Return the normalized words of every Bash command, including a command whose
+/// arguments run commands of their own.
+///
+/// # Errors
+///
+/// Returns an error when the Bash parser cannot parse the source.
+pub fn all_shell_command_words(source: &str) -> Result<Vec<Vec<String>>, LintError> {
+    let tree = parse_bash(source)?;
+    let mut commands = Vec::new();
+    let mut pending = vec![tree.root_node()];
+    while let Some(node) = pending.pop() {
+        if node.kind() == "command" {
+            commands.push(shell_command_words(node, source));
+        }
+        let mut cursor = node.walk();
+        pending.extend(node.named_children(&mut cursor));
+    }
+    Ok(commands)
+}
+
 /// One executable shell command extracted from a runtime source surface.
 #[derive(Debug, Eq, PartialEq)]
 pub struct ShellCommand {
@@ -204,6 +224,22 @@ pub fn normalize_shell_word(word: &str) -> String {
 /// Returns an error when an executable snippet cannot be parsed as Bash.
 pub fn markdown_shell_commands(source: &str) -> Result<Vec<ShellCommand>, LintError> {
     let mut commands = Vec::new();
+    for (line, block) in markdown_shell_blocks(source) {
+        commands.extend(shell_commands(&block, line - 1)?);
+    }
+    for line in MarkdownDocument::new(source).lines() {
+        if matches!(line.fence_state(), FenceState::Outside) {
+            commands.extend(inline_shell_commands(line.number(), line.text())?);
+        }
+    }
+    commands.sort_by_key(ShellCommand::line);
+    Ok(commands)
+}
+
+/// Return the content of each shell fence with the source line it starts on.
+#[must_use]
+pub fn markdown_shell_blocks(source: &str) -> Vec<(usize, String)> {
+    let mut blocks = Vec::new();
     let mut block = String::new();
     let mut block_start = 0;
     for line in MarkdownDocument::new(source).lines() {
@@ -213,7 +249,7 @@ pub fn markdown_shell_commands(source: &str) -> Result<Vec<ShellCommand>, LintEr
         ) && !line.is_fence_boundary();
         if executable {
             if block.is_empty() {
-                block_start = line.number() - 1;
+                block_start = line.number();
             }
             block.push_str(
                 line.text()
@@ -222,17 +258,89 @@ pub fn markdown_shell_commands(source: &str) -> Result<Vec<ShellCommand>, LintEr
             );
             block.push('\n');
         } else if !block.is_empty() {
-            commands.extend(shell_commands(&block, block_start)?);
-            block.clear();
-        }
-        if matches!(line.fence_state(), FenceState::Outside) {
-            commands.extend(inline_shell_commands(line.number(), line.text())?);
+            blocks.push((block_start, std::mem::take(&mut block)));
         }
     }
     if !block.is_empty() {
-        commands.extend(shell_commands(&block, block_start)?);
+        blocks.push((block_start, block));
     }
-    Ok(commands)
+    blocks
+}
+
+/// Return static shell-bearing YAML fields while retaining their source lines.
+///
+/// GitHub workflows and pre-commit configurations use simple `run`, `entry`,
+/// and `entrypoint` scalar or block values. Their shell content is always
+/// delegated to the maintained Bash parser; this small wrapper only selects
+/// the YAML field and preserves indentation-bounded literal blocks.
+#[must_use]
+pub fn yaml_shell_blocks(source: &str) -> Vec<(usize, String)> {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut blocks = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        let raw = lines[index];
+        let Some((indent, payload)) = yaml_shell_payload(raw) else {
+            index += 1;
+            continue;
+        };
+        if matches!(payload, "|" | "|-" | "|+" | ">" | ">-" | ">+") {
+            let mut body = String::new();
+            let mut first_line = None;
+            index += 1;
+            while index < lines.len() {
+                let candidate = lines[index];
+                if !candidate.trim().is_empty() && leading_spaces(candidate) <= indent {
+                    break;
+                }
+                if !candidate.trim().is_empty() {
+                    first_line.get_or_insert(index + 1);
+                    body.push_str(candidate.trim_start());
+                }
+                body.push('\n');
+                index += 1;
+            }
+            if let Some(line) = first_line {
+                blocks.push((line, body));
+            }
+            continue;
+        }
+        if !payload.is_empty() {
+            blocks.push((index + 1, unquote_yaml_scalar(payload).to_owned()));
+        }
+        index += 1;
+    }
+    blocks
+}
+
+fn yaml_shell_payload(line: &str) -> Option<(usize, &str)> {
+    let indent = leading_spaces(line);
+    let mut trimmed = line[indent..].trim_start();
+    if let Some(rest) = trimmed.strip_prefix("- ") {
+        trimmed = rest;
+    }
+    for key in ["run", "entry", "entrypoint"] {
+        let prefix = format!("{key}:");
+        if let Some(payload) = trimmed.strip_prefix(&prefix) {
+            return Some((indent, payload.trim()));
+        }
+    }
+    None
+}
+
+fn leading_spaces(line: &str) -> usize {
+    line.len() - line.trim_start_matches(' ').len()
+}
+
+fn unquote_yaml_scalar(value: &str) -> &str {
+    if value.len() >= 2
+        && ((value.starts_with('"') && value.ends_with('"'))
+            || (value.starts_with('\'') && value.ends_with('\'')))
+    {
+        &value[1..value.len() - 1]
+    } else {
+        value
+    }
 }
 
 fn is_shell_language(language: &str) -> bool {

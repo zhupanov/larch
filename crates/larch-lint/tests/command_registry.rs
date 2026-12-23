@@ -216,7 +216,7 @@ fn rows_without_an_exact_migration_leaf_fail_closed() {
 #[test]
 fn calls_through_a_forwarding_function_are_live_callers() {
     let path = ".github/actions/example/action.yaml";
-    let source: &[u8] = b"run: |\n  plugin_larch() {\n    LARCH_BINARY=\"$built\" \\\n      \"$GITHUB_WORKSPACE/scripts/larch.sh\" \"$@\"\n  }\n  # plugin_larch reads nothing here\n  if plugin_larch --version \\\n    && plugin_larch fixture run --output out && plugin_larch fixture orphan; then\n    other_larch fixture ignored\n  fi\n";
+    let source: &[u8] = b"run: |\n  plugin_larch() {\n    LARCH_BINARY=\"$built\" \\\n      \"$GITHUB_WORKSPACE/scripts/larch.sh\" \"$@\"\n  }\n  # plugin_larch reads nothing here\n  echo plugin_larch reads nothing\n  true # plugin_larch reads nothing\n  echo \"; plugin_larch reads nothing\"\n  if plugin_larch --version \\\n    && plugin_larch fixture run --output out && time plugin_larch fixture orphan --root \"$(pwd)\"; then\n    other_larch fixture ignored\n  fi\n";
     for (callers, finding) in [
         (
             format!("[[callers]]\npath = \"{path}\"\nkind = \"ci\"\nrust = [\"fixture run\"]\n"),

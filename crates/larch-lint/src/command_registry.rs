@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use crate::{
     Finding, LintError, RepoPath, Repository, Rule, RuleDispatchPriority, RuleMetadata, RuleOutput,
-    repository::AnalysisCache,
+    repository::AnalysisCache, syntax,
 };
 
 const NAME: &str = "command-registry";
@@ -744,7 +744,9 @@ fn discover_callers(
             continue;
         };
         let content = repository.read_utf8(path)?;
-        let rust = filter_selectors(launcher_selectors(&content), known);
+        let mut selectors = launcher_selectors(&content);
+        selectors.extend(forwarded_selectors(path.as_str(), &content)?);
+        let rust = filter_selectors(selectors, known);
         if rust.is_empty() {
             continue;
         }
@@ -759,12 +761,11 @@ fn discover_callers(
 }
 
 /// Every selector-shaped launcher invocation in one caller, sorted and unique.
-fn launcher_selectors(content: &str) -> Vec<String> {
-    let selectors: BTreeSet<String> = LAUNCHER_MARKERS
+fn launcher_selectors(content: &str) -> BTreeSet<String> {
+    LAUNCHER_MARKERS
         .iter()
         .flat_map(|marker| extract_selectors(content, marker))
-        .collect();
-    selectors.into_iter().collect()
+        .collect()
 }
 
 /// Report launcher invocations whose command has no ownership row.
@@ -783,9 +784,11 @@ fn unregistered_caller_findings(
         if classify_caller(path.as_str(), &hook_paths).is_none() {
             continue;
         }
+        let content = repository.read_utf8(path)?;
         // A backtick ends a quoted command, so the words after it are prose.
-        let content = repository.read_utf8(path)?.replace('`', "|");
-        for selector in launcher_selectors(&content) {
+        let mut selectors = launcher_selectors(&content.replace('`', "|"));
+        selectors.extend(forwarded_selectors(path.as_str(), &content)?);
+        for selector in selectors {
             let Ok((domain, verb)) = parse_selector(&selector) else {
                 continue;
             };
@@ -806,7 +809,7 @@ fn unregistered_caller_findings(
     Ok(findings)
 }
 
-fn filter_selectors(selectors: Vec<String>, known: &BTreeSet<CommandKey>) -> Vec<String> {
+fn filter_selectors(selectors: BTreeSet<String>, known: &BTreeSet<CommandKey>) -> Vec<String> {
     let domains: BTreeSet<&str> = known.iter().map(|key| key.domain.as_str()).collect();
     selectors
         .into_iter()
@@ -922,17 +925,45 @@ fn extract_selectors(content: &str, marker: &str) -> Vec<String> {
             }
         }
     }
-    for name in forwarding_functions(&normalized, marker) {
-        for line in normalized.lines() {
-            for after in function_calls(line, name) {
-                let words = literal_words(after);
-                if let [domain, verb] = words.as_slice() {
-                    let _ = selectors.insert(format!("{domain} {verb}"));
-                }
+    selectors.into_iter().collect()
+}
+
+/// Selectors that reach the launcher through a shell function forwarding them.
+fn forwarded_selectors(path: &str, content: &str) -> Result<BTreeSet<String>, LintError> {
+    let normalized = content.replace("\\\r\n", " ").replace("\\\n", " ");
+    let functions: BTreeSet<&str> = LAUNCHER_MARKERS
+        .iter()
+        .flat_map(|marker| forwarding_functions(&normalized, marker))
+        .collect();
+    let mut selectors = BTreeSet::new();
+    if functions.is_empty() {
+        return Ok(selectors);
+    }
+    let extension = Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str());
+    let blocks = match extension {
+        Some("md") => syntax::markdown_shell_blocks(content),
+        Some("yaml" | "yml") => syntax::yaml_shell_blocks(content),
+        _ => vec![(1, content.to_owned())],
+    };
+    for (_, block) in blocks {
+        for words in syntax::all_shell_command_words(&block)? {
+            // `time` is a shell keyword, so the function it times still runs.
+            let command = match words.as_slice() {
+                [keyword, timed @ ..] if keyword == "time" => timed,
+                command => command,
+            };
+            if let [name, domain, verb, ..] = command
+                && functions.contains(name.as_str())
+                && valid_token(domain)
+                && valid_token(verb)
+            {
+                let _ = selectors.insert(format!("{domain} {verb}"));
             }
         }
     }
-    selectors.into_iter().collect()
+    Ok(selectors)
 }
 
 /// Shell functions that pass all of their arguments straight to the launcher.
@@ -959,23 +990,6 @@ fn forwarding_functions<'content>(content: &'content str, marker: &str) -> BTree
         }
     }
     functions
-}
-
-/// The text after each use of `name` as a command word on one shell line.
-fn function_calls<'line>(line: &'line str, name: &str) -> Vec<&'line str> {
-    if line.trim_start().starts_with('#') {
-        return Vec::new();
-    }
-    line.match_indices(name)
-        .filter_map(|(index, _)| {
-            let after = &line[index + name.len()..];
-            let starts_word = line[..index]
-                .chars()
-                .next_back()
-                .is_none_or(|before| before.is_ascii_whitespace() || "(;&|!`".contains(before));
-            (starts_word && after.starts_with([' ', '\t'])).then_some(after)
-        })
-        .collect()
 }
 
 fn literal_words(text: &str) -> Vec<String> {
@@ -1382,6 +1396,16 @@ mod tests {
             .map(|captures| captures["path"].to_owned())
             .collect();
         assert_eq!(paths, ["scripts/hook.sh"]);
+    }
+
+    #[test]
+    fn forwarded_selectors_read_only_the_shell_of_each_caller_kind() {
+        let script = "run() {\n  scripts/larch.sh \"$@\"\n}\nrun fixture first\n";
+        let markdown = format!("Then run fixture prose.\n\n```bash\n{script}```\n");
+        for (path, content) in [("scripts/a.sh", script), ("skills/a/SKILL.md", &markdown)] {
+            let selectors = super::forwarded_selectors(path, content).expect("selectors");
+            assert_eq!(Vec::from_iter(selectors), ["fixture first"], "{path}");
+        }
     }
 
     #[test]

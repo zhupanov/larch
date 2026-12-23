@@ -5711,7 +5711,7 @@ clean_install_test = "clean-install-stall-recovery-comment-url-from-response"
 [[commands]]
 domain = "stall-recovery"
 verb = "compose-comment-request"
-machine_stdout = true
+machine_stdout = false
 owner = "rust"
 planning_issue = 8899
 migration_issue = 8899
@@ -5846,7 +5846,7 @@ clean_install_test = "clean-install-stall-recovery-retry-policy"
 [[commands]]
 domain = "stall-recovery"
 verb = "rewind-public-fd"
-machine_stdout = true
+machine_stdout = false
 owner = "rust"
 planning_issue = 8899
 migration_issue = 8899
