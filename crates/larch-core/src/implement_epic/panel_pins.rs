@@ -231,6 +231,15 @@ impl PanelPins {
         &self.pins
     }
 
+    /// The rows of `cli` alone, so that a probe asks that one CLI.
+    #[must_use]
+    pub fn only(&self, cli: Cli) -> Self {
+        let pins = self.pins.iter().filter(|pin| pin.cli == cli);
+        Self {
+            pins: pins.cloned().collect(),
+        }
+    }
+
     /// The pin of one role and CLI.
     #[must_use]
     pub fn pin(&self, role: Role, cli: Cli) -> Option<&Pin> {

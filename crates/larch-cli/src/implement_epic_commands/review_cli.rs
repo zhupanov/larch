@@ -128,7 +128,7 @@ pub struct CallSetup<'a> {
 
 /// The environment a reviewer CLI runs with: the caller's `PATH`, homes,
 /// locale and temporary directory, and its CLI credentials, nothing else.
-fn call_environment() -> (Vec<(ChildEnvironment, OsString)>, bool) {
+pub fn call_environment() -> (Vec<(ChildEnvironment, OsString)>, bool) {
     let mut environment: Vec<(ChildEnvironment, OsString)> = [
         (ChildEnvironment::Path, "PATH"),
         (ChildEnvironment::Home, "HOME"),
@@ -152,7 +152,7 @@ fn call_environment() -> (Vec<(ChildEnvironment, OsString)>, bool) {
 /// Resolves when `TERM`, `INT` or `HUP` asks the call to stop; never when
 /// they cannot be caught. Its first poll catches them, so from then on they
 /// end nothing until the command looks for them.
-async fn stop_signal() {
+pub async fn stop_signal() {
     match looping::stop_signals() {
         Some(stop) => stop.await,
         None => std::future::pending().await,
@@ -161,13 +161,13 @@ async fn stop_signal() {
 
 /// The call's stop, held off once first looked for and taken only where the
 /// command looks for it: while the CLI runs, and after the usage row.
-struct Stop<F> {
+pub struct Stop<F> {
     future: Pin<Box<F>>,
     arrived: bool,
 }
 
 impl<F: Future<Output = ()>> Stop<F> {
-    fn new(future: F) -> Self {
+    pub fn new(future: F) -> Self {
         Self {
             future: Box::pin(future),
             arrived: false,
@@ -183,7 +183,7 @@ impl<F: Future<Output = ()>> Stop<F> {
     }
 
     /// Whether the stop has arrived, without waiting for it.
-    async fn arrived(&mut self) -> bool {
+    pub async fn arrived(&mut self) -> bool {
         if !self.arrived {
             self.arrived = tokio::select! {
                 biased;
@@ -195,7 +195,7 @@ impl<F: Future<Output = ()>> Stop<F> {
     }
 }
 
-fn required<'a, T>(value: Option<&'a T>, name: &str) -> Result<&'a T, String>
+pub fn required<'a, T>(value: Option<&'a T>, name: &str) -> Result<&'a T, String>
 where
     T: ?Sized,
 {
@@ -758,7 +758,7 @@ impl Session {
 /// # Errors
 /// Refuses an id the transport cannot resume, such as a Codex or Claude id
 /// that is no UUID.
-fn vendor_handle(cli: Cli, file: &str, id: &str) -> Result<VendorSessionHandle, String> {
+pub fn vendor_handle(cli: Cli, file: &str, id: &str) -> Result<VendorSessionHandle, String> {
     let vendor = match cli {
         Cli::Codex => "codex",
         Cli::Cursor => "cursor",
@@ -1316,7 +1316,11 @@ fn end_of(
         }
         CallOutcome::Stopped => End::Stopped,
         CallOutcome::SessionLost => End::Failed(mark_lost(request, target, ended.session)),
-        other => End::Failed(transport_reason(other, request.cli)),
+        other => End::Failed(transport_reason(
+            other,
+            request.cli,
+            "LARCH_IMPLEMENT_EPIC_CLI_SECONDS",
+        )),
     }
 }
 
@@ -1461,11 +1465,11 @@ fn discussion_round(round: &str) -> u32 {
 }
 
 /// The transport's class of a call with no answer, as the `failed` line
-/// says it.
-fn transport_reason(outcome: &CallOutcome, cli: Cli) -> String {
+/// says it; `setting` is the variable of the call's time limit.
+pub fn transport_reason(outcome: &CallOutcome, cli: Cli, setting: &str) -> String {
     match outcome {
         CallOutcome::TimedOut { seconds } => {
-            format!("timed out after {seconds}s (LARCH_IMPLEMENT_EPIC_CLI_SECONDS)")
+            format!("timed out after {seconds}s ({setting})")
         }
         CallOutcome::Failed { .. } | CallOutcome::RunnerError { .. } => outcome.reason(),
         CallOutcome::NotLoggedIn => format!("not logged in ({})", cli.as_str()),
@@ -1698,12 +1702,12 @@ fn check_files(run: &Run, request: &Request) -> Result<(Files, Option<Checked>),
 
 /// A call that ran: its result, its UTC start and end, its seconds, and
 /// why its `answer.md` could not be written, if it could not.
-struct Called {
-    result: PanelCallResult,
-    start: String,
-    end: String,
-    seconds: u64,
-    unwritten: Option<String>,
+pub struct Called {
+    pub result: PanelCallResult,
+    pub start: String,
+    pub end: String,
+    pub seconds: u64,
+    pub unwritten: Option<String>,
 }
 
 /// Call the reviewer with the one-line prompt, stopping it on `stop`, and
@@ -1731,11 +1735,23 @@ async fn call<F: Future<Output = ()>>(
         codex_env_key: setup.codex_env_key,
         codex_baseline: with.codex_baseline,
     };
+    run_call(&call, stop).await
+}
+
+/// Run one call through the panel transport, stopping it on `stop`, and keep
+/// its answer text as `answer.md` beside its raw output.
+///
+/// # Errors
+/// Refuses a request the transport refuses before anything runs.
+pub async fn run_call<F: Future<Output = ()>>(
+    call: &PanelCall<'_>,
+    stop: &mut Stop<F>,
+) -> Result<Called, String> {
     let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
     let cancellation = Cancellation::new();
     let start = utc_now();
     let started = Instant::now();
-    let called = run_panel_call(&runner, &call, &cancellation);
+    let called = run_panel_call(&runner, call, &cancellation);
     tokio::pin!(called);
     let result = tokio::select! {
         biased;
@@ -1747,7 +1763,7 @@ async fn call<F: Future<Output = ()>>(
     }
     .map_err(|refused| refused.0)?;
     let seconds = started.elapsed().as_secs();
-    let answer = staged.output_dir.join("answer.md");
+    let answer = call.output_dir.join("answer.md");
     let unwritten = fs::write(&answer, &result.answer).err().map(|error| {
         format!(
             "the file could not be written: {}: {error}",

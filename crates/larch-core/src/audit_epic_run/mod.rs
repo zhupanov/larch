@@ -9,11 +9,13 @@
 //!
 //! * [`decisions`]: what the operator decided on earlier audits.
 //! * [`figures`]: the numbers an audit's proposal may quote, from those tables.
+//! * [`panel`]: the reviewers' snapshot, stage and answers.
 //! * [`read`]: the tables `read` makes of the epic's records.
 //! * [`settings`]: the `LARCH_AUDIT_EPIC_RUN_<NAME>` environment variables.
 
 pub mod decisions;
 pub mod figures;
+pub mod panel;
 pub mod read;
 pub mod settings;
 
