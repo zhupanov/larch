@@ -45,12 +45,22 @@ HARNESS_MARK ?= sh -c 'timer=target/harness-mark/larch-harness-mark; LARCH_HARNE
 # that runs both, defined in terms of the two split targets to prevent drift.
 lint: test-harnesses rust-lint lint-only
 
-.PHONY: rust-check rust-clippy-binary rust-fmt rust-clippy rust-build rust-test rust-deny rust-lint
+.PHONY: rust-check rust-clippy-binary release-driver rust-fmt rust-clippy rust-build rust-test rust-deny rust-lint
 
 # Build the larch binary the Rust-owned changed-path clippy gate runs through,
 # unless the caller already supplied a prebuilt LARCH_BINARY.
 rust-clippy-binary:
 	@cargo build --quiet --locked --package larch-cli --bin larch
+
+# Build the driver that runs /release from this checkout. It is never shipped, so
+# larch's own crates skip optimization; that is most of the compile time. The
+# dependencies keep the release settings and so stay shared with other release
+# builds. The old executable goes first: a failed build must leave none to run.
+RELEASE_DRIVER_CRATES := larch-adapters larch-cli larch-core larch-harness-mark larch-lint
+release-driver:
+	@rm -f target/release/larch
+	@cargo build --quiet --locked --release --package larch-cli --target-dir "$(CURDIR)/target" \
+		$(foreach crate,$(RELEASE_DRIVER_CRATES),--config 'profile.release.package.$(crate).opt-level=0')
 
 rust-check:
 	@if [ -z "$${LARCH_BINARY:-}" ]; then \
