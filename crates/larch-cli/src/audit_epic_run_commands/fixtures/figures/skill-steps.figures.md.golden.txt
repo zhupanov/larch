@@ -321,3 +321,47 @@ No wait line in the timeline: the pipelines' times are unknown.
 | k1 | 2026-02-10T08:05:00Z | start | 24:00:00 | k1 skill | `timeline:20260210T080000Z-00e1`, `timeline:20260211T080000Z-00f2` |
 | k1 | 2026-02-11T08:05:00Z | start | - | k1 skill 2 | `timeline:20260211T080000Z-00f2` |
 | k2 | 2026-02-10T08:30:00Z | start | - | k2 skill | `timeline:20260210T080000Z-00e1` |
+
+## The driver
+
+### By interval
+
+| Session | From | To | Length | Requests | Context at the end | Dollars | Dollars a request | Steps finished | Evidence |
+|---|---|---|---|---|---|---|---|---|---|
+| `20260210T080000Z-00e1` | - | - | - | - | - | - | - | - | `costs:20260210T080000Z-00e1` |
+| `20260211T080000Z-00f2` | - | - | - | - | - | - | - | - | `costs:20260211T080000Z-00f2` |
+
+Each row runs from the session agent's previous checkpoint line, or the session's start, to this one. *Requests* and *Dollars* are what it added in between, *Context at the end* and *Steps finished* what the line records. A session keeps at most one line per 10 minutes, plus its last.
+
+### Pauses over an hour
+
+No checkpoint lines: the pauses are unknown.
+
+### Questions
+
+None asked.
+
+### Between sessions
+
+| Session | After | Ended | Started | Gap | Held | Operator | No costs row | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| `20260211T080000Z-00f2` | `20260210T080000Z-00e1` | 2026-02-10T11:00:00Z | 2026-02-11T08:01:00Z | 21:01:00 | - | unknown | - | `costs:20260210T080000Z-00e1`, `costs:20260211T080000Z-00f2` |
+
+*Gap*: from the end of the session before to this one's start. *Held*: each step an escalation or an open question held at any moment of the gap, and since when. *Operator* is unknown: what the operator wrote is in the transcripts alone.
+
+### Session numbers with no costs row
+
+None.
+
+### By question
+
+None asked, and no agent's work names a question.
+
+### Both, a step
+
+| Session | Driver | Own | Steps finished | Both, a step | Evidence |
+|---|---|---|---|---|---|
+| `20260210T080000Z-00e1` | 2.00 | - | 0 | - | `costs:20260210T080000Z-00e1` |
+| `20260211T080000Z-00f2` | 1.00 | - | 0 | - | `costs:20260211T080000Z-00f2` |
+
+*Both, a step*: the driver's dollars and the owners', over the steps the session finished; - where either is unknown.
