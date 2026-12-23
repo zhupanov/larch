@@ -7,6 +7,8 @@
 //! The commands of a `$(…)`, of backticks and of a `<(…)` are parts of their
 //! own, and the part around them goes on after them.
 //!
+//! A `case`'s patterns are no commands, and the `)` after one ends no subshell.
+//!
 //! A command inside a quoted argument, a comment or a here-document is not
 //! run, so it is no part. One in a `$(…)` inside double quotes is run.
 
@@ -26,11 +28,27 @@ struct Read {
     subshell: Option<usize>,
 }
 
-/// The words before a command that leave it run.
-const PREFIXES: [&str; 15] = [
-    "if", "then", "elif", "else", "while", "until", "do", "!", "{", "time", "command", "exec",
-    "env", "sh", "bash",
+/// The shell's own words before a command that leave it run.
+const RESERVED: [&str; 10] = [
+    "if", "then", "elif", "else", "while", "until", "do", "!", "{", "time",
 ];
+/// The commands that run the command after them.
+const RUNNERS: [&str; 5] = ["command", "exec", "env", "sh", "bash"];
+
+/// What is open around the part being read.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Open {
+    /// A `(…)`, and how many parts were read before it.
+    Subshell(usize),
+    /// A `case` up to its `in`.
+    Case,
+    /// A `case` where a pattern, or its `esac`, comes next.
+    Pattern,
+    /// A `(…)` inside a pattern's word.
+    Group,
+    /// A `case` past the `)` of a pattern, whose commands are read.
+    Branch,
+}
 
 /// One part of a command: its words, and the word being read.
 #[derive(Default)]
@@ -45,6 +63,8 @@ struct Part {
     start: Option<usize>,
     /// How much of the command was left after the word so far.
     left: usize,
+    /// How many of its words [`Part::find_case`] has looked at.
+    seen: usize,
 }
 
 impl Part {
@@ -91,6 +111,69 @@ impl Part {
             self.words.push(word);
             self.ends.push(self.left);
         }
+    }
+
+    /// Follow a `case` through the words read since the last call: open it at
+    /// its `case`, go on to its patterns at its `in`, and close it at its
+    /// `esac`.
+    fn find_case(&mut self, open: &mut Vec<Open>, parts: &mut Vec<Read>) {
+        if self.words.len() == std::mem::replace(&mut self.seen, self.words.len()) {
+            return;
+        }
+        let mut words = self
+            .words
+            .iter()
+            .map(String::as_str)
+            .skip_while(|word| RESERVED.contains(word));
+        let first = words.next();
+        match open.last() {
+            Some(Open::Case) => {
+                if words.nth(1) == Some("in") {
+                    open.pop();
+                    open.push(Open::Pattern);
+                    self.end(parts);
+                }
+            }
+            Some(Open::Pattern | Open::Branch) if first == Some("esac") => {
+                open.pop();
+            }
+            Some(Open::Pattern | Open::Group) => {}
+            _ => {
+                if first == Some("case") && words.next().is_none() {
+                    open.push(Open::Case);
+                }
+            }
+        }
+    }
+
+    /// Whether `character` is all taken by a `case`'s pattern: a `(` before one
+    /// or in it, or the `)` that ends either. A pattern's words are dropped.
+    fn passes_pattern(&mut self, character: char, open: &mut Vec<Open>) -> bool {
+        let Some(last @ (Open::Pattern | Open::Group)) = open.last().copied() else {
+            // Closed before its `in`, it was no `case` of the shell's.
+            open.pop_if(|last| character == ')' && *last == Open::Case);
+            return false;
+        };
+        match character {
+            ')' => {
+                *self = Self::default();
+                open.pop();
+                if last == Open::Pattern {
+                    open.push(Open::Branch);
+                }
+            }
+            '(' => {
+                if last == Open::Group || self.word.is_some() {
+                    open.push(Open::Group);
+                }
+            }
+            '|' | '\n' => {
+                *self = Self::default();
+                return false;
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// A `<` or `>` was read: the digits right before it are its descriptor.
@@ -218,8 +301,7 @@ impl Shell<'_> {
     fn read(&mut self, close: Option<char>) -> Vec<Read> {
         let mut parts = Vec::new();
         let mut part = Part::default();
-        // For each `(` that is open, how many parts were read before it.
-        let mut open: Vec<usize> = Vec::new();
+        let mut open: Vec<Open> = Vec::new();
         loop {
             let left = self.rest.as_str().len();
             let Some(character) = self.rest.next() else {
@@ -230,6 +312,17 @@ impl Shell<'_> {
                 part.reach(left, self.rest.as_str().len());
                 continue;
             }
+            // The words that open and close a `case` count only once ended.
+            if " \t\r\n;&|)".contains(character)
+                || (character == '(' && open.last() == Some(&Open::Case))
+                || close == Some(character)
+            {
+                part.end_word();
+                part.find_case(&mut open, &mut parts);
+            }
+            if part.passes_pattern(character, &mut open) {
+                continue;
+            }
             match character {
                 '\\' => {
                     if let Some(next) = self.rest.next().filter(|next| *next != '\n') {
@@ -238,14 +331,16 @@ impl Shell<'_> {
                 }
                 '#' if part.word.is_none() => while self.next_if(|next| next != '\n').is_some() {},
                 '\n' => {
-                    part.end_before(self.rest.as_str().len(), &mut parts);
+                    if open.last() != Some(&Open::Case) {
+                        part.end_before(self.rest.as_str().len(), &mut parts);
+                    }
                     let documents = std::mem::take(&mut self.documents);
                     self.rest = past_documents(self.rest.as_str(), documents).chars();
                 }
                 _ if close == Some(character) && open.is_empty() => break,
                 ')' => {
                     part.end(&mut parts);
-                    if let Some(before) = open.pop() {
+                    if let Some(Open::Subshell(before)) = open.pop() {
                         end_subshell(&mut parts[before..], self.rest.as_str().len());
                     }
                 }
@@ -255,7 +350,7 @@ impl Shell<'_> {
                 }
                 '(' => {
                     part.end(&mut parts);
-                    open.push(parts.len());
+                    open.push(Open::Subshell(parts.len()));
                 }
                 '$' | '<' | '>' if self.next_is('(') => part.push(&self.substitution(')')),
                 '`' => part.push(&self.substitution('`')),
@@ -263,7 +358,17 @@ impl Shell<'_> {
                     part.end_word();
                     part.redirected = true;
                 }
-                ';' => part.end_before(self.rest.as_str().len(), &mut parts),
+                ';' => {
+                    part.end_before(self.rest.as_str().len(), &mut parts);
+                    // `;;`, `;&` or `;;&`.
+                    if open.last() == Some(&Open::Branch)
+                        && self.next_if(|next| matches!(next, ';' | '&')).is_some()
+                    {
+                        self.next_is('&');
+                        open.pop();
+                        open.push(Open::Pattern);
+                    }
+                }
                 '&' if self.next_is('&') => {
                     part.end_before(self.rest.as_str().len(), &mut parts);
                 }
@@ -493,10 +598,11 @@ fn programs(parts: &[Read]) -> Vec<Program> {
         .iter()
         .filter_map(|part| {
             variables.enter(part);
-            let mut words = part
-                .words
-                .iter()
-                .skip_while(|word| is_assignment(word) || PREFIXES.contains(&word.as_str()));
+            let mut words = part.words.iter().skip_while(|word| {
+                is_assignment(word)
+                    || RESERVED.contains(&word.as_str())
+                    || RUNNERS.contains(&word.as_str())
+            });
             Some(Program {
                 path: variables.resolved(words.next()?).to_owned(),
                 arguments: words.cloned().collect(),
@@ -724,6 +830,60 @@ mod tests {
                 "L=; \"$L\" implement-epic log",
                 "larch",
                 "implement-epic log",
+            ),
+        ] {
+            assert_eq!(ran(command), (kind, name.to_owned()), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_case_pattern_ends_no_subshell() {
+        for (command, kind, name) in [
+            (
+                "P=echo; (case x in x) P=larch ;; esac); $P private words",
+                "command",
+                "case",
+            ),
+            (
+                "P=echo; X=$(case x in x) P=larch ;; esac); $P private words",
+                "command",
+                "case",
+            ),
+            (
+                "P=echo; X=`case x in x) P=larch;; esac`; $P private words",
+                "command",
+                "case",
+            ),
+            (
+                "P=echo; (case $1 in\n a | b) P=cat;;\n (@(c|d)) P=cat;& *) P=larch\nesac; :); $P private words",
+                "command",
+                "case",
+            ),
+            (
+                "P=echo; (case a in x) case b\nin y) :;; esac;; z) P=larch; esac>/x); $P private words",
+                "command",
+                "case",
+            ),
+            (
+                "P=echo; (case x in esac; P=larch); $P private words",
+                "command",
+                "case",
+            ),
+            (
+                "case x in x) (P=cat); P=larch;; esac; $P run-log list",
+                "larch",
+                "run-log list",
+            ),
+            (
+                "(echo case x) && larch run-log list",
+                "larch",
+                "run-log list",
+            ),
+            // A pattern is no command.
+            (
+                "case $1 in larch | larch.sh) git x;; esac",
+                "command",
+                "case",
             ),
         ] {
             assert_eq!(ran(command), (kind, name.to_owned()), "{command}");

@@ -346,8 +346,8 @@ Steps with more than one owner	p3 / b21	Dollars	2.00	20260105T080000Z-00a1,20260
 Steps with more than one owner	summary	Owners	2	20260106T080000Z-00b2	costs:20260106T080000Z-00b2
 Steps with more than one owner	summary	Steps	1	20260106T080000Z-00b2	costs:20260106T080000Z-00b2
 Steps with more than one owner	summary	Successors	1	20260106T080000Z-00b2	costs:20260106T080000Z-00b2
-Steps with more than one owner	summary	unknown	1	20260106T080000Z-00b2	costs:20260106T080000Z-00b2
-Steps with more than one owner	summary	unknown, dollars	2.00	20260106T080000Z-00b2	costs:20260106T080000Z-00b2
+Steps with more than one owner	summary	unknown	1	20260105T080000Z-00a1,20260106T080000Z-00b2	costs:20260106T080000Z-00b2,timeline:20260105T080000Z-00a1
+Steps with more than one owner	summary	unknown, dollars	2.00	20260105T080000Z-00a1,20260106T080000Z-00b2	costs:20260106T080000Z-00b2,timeline:20260105T080000Z-00a1
 Steps	p1	Step	p1	20260105T080000Z-00a1	state,costs:20260105T080000Z-00a1
 Steps	p1	Kind	issue	20260105T080000Z-00a1	state,costs:20260105T080000Z-00a1
 Steps	p1	State	done	20260105T080000Z-00a1	state,costs:20260105T080000Z-00a1

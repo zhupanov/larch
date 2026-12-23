@@ -215,6 +215,10 @@ mod audit_epic_run_figures_owners_tests {
                 none,
             ),
             (vec![ended, (FIRST, "09:59", "note", "own 2: stale")], none),
+            (
+                vec![ended, (FIRST, "09:59", "note", "own 2: interrupted")],
+                none,
+            ),
             // Another owner's, one logged too late, and none at all.
             (
                 vec![ended, (FIRST, "09:59", "note", "own 3: more")],
@@ -320,6 +324,7 @@ mod audit_epic_run_figures_owners_tests {
             ),
             ("note", "own 2: other", "unknown: other"),
             ("own 2", "it went away", "unknown: it went away"),
+            ("note", "own 2: interrupted", "unknown: interrupted"),
         ] {
             let world = crafted(&owners, &[(FIRST, "09:30", phase, text)]);
             assert_eq!(why(&world, "b"), shown, "{phase}: {text}");
@@ -339,6 +344,70 @@ mod audit_epic_run_figures_owners_tests {
         );
         assert_eq!(why(&world, "c"), "limit");
         assert_eq!(values(&world, SHARED, "s1 / c", ["Successor"]), ["3rd"]);
+    }
+
+    /// Each session numbers its owners from 1.
+    #[test]
+    fn owners_of_one_name_in_two_sessions_are_told_apart() {
+        let owners = [
+            (FIRST, "a", "s1 own", "08:00", "09:00"),
+            (SECOND, "b", "s1 own", "10:00", "11:00"),
+            (SECOND, "c", "s1 own 2", "12:00", "13:00"),
+        ];
+        let world = crafted(
+            &owners,
+            &[
+                (FIRST, "08:00", "note", "own 1: other the first"),
+                (FIRST, "08:10", "note", "context go-on 60000 9: s1 own"),
+                (FIRST, "08:50", "note", "context fixer 160000 30: s1 own"),
+                (FIRST, "08:55", "end", "agreed"),
+                (SECOND, "09:59", "note", "own 1: session"),
+                (SECOND, "10:05", "risk", "hard a new table"),
+                (SECOND, "10:06", "note", PUSHED),
+                (SECOND, "10:10", "note", "context go-on 40000 7: s1 own"),
+            ],
+        );
+        assert_eq!(why(&world, "b"), "earlier session");
+        let table = |name: &str| -> Vec<String> {
+            section(&figures(&world), name)
+                .lines()
+                .filter(|line| line.starts_with("| s1 | s1 own |"))
+                .map(str::to_owned)
+                .collect()
+        };
+        let contexts = table(CONTEXTS);
+        assert!(
+            contexts[0].starts_with("| s1 | s1 own | 21000 | - | fixer 160000 | agreed |"),
+            "{contexts:?}"
+        );
+        assert!(
+            contexts[1].starts_with("| s1 | s1 own | 21000 | - | go-on 40000 | - |"),
+            "{contexts:?}"
+        );
+        // The evidence of each is its own session's.
+        assert!(!contexts[0].contains(SECOND) && !contexts[1].contains(FIRST));
+
+        // A first owner with no reading after its commit takes no later one's.
+        let world = crafted(
+            &[
+                (FIRST, "z", "s1 own", "07:00", "07:30"),
+                (FIRST, "a", "s1 own 2", "08:00", "09:00"),
+                (SECOND, "b", "s1 own 2", "10:00", "11:00"),
+            ],
+            &[
+                (FIRST, "08:00", "note", "own 2: more"),
+                (FIRST, "08:10", "note", PUSHED),
+                (SECOND, "10:10", "note", "context go-on 40000 7: s1 own 2"),
+            ],
+        );
+        let shown = figures(&world);
+        assert!(
+            section(&shown, START)
+                .contains("| s1 | s1 own 2 | 10 | note 2026-01-06T08:10:00Z | - | - |"),
+            "{shown}"
+        );
+        // The predecessor's own reason isn't the successor's.
+        assert_eq!(why(&world, "b"), "unknown: no line");
     }
 
     #[test]
@@ -437,6 +506,14 @@ mod audit_epic_run_figures_owners_tests {
             values(&world, SHARED, "summary", ["limit", "limit, dollars"]),
             ["2", "3.00"]
         );
+        // A kind's count and dollars rest on the lines that told it.
+        for column in ["limit", "limit, dollars"] {
+            let key = [SHARED, "summary", column].map(str::to_owned);
+            assert_eq!(
+                cells(&world)[&key][2],
+                format!("costs:{FIRST},costs:{SECOND},timeline:{FIRST},timeline:{SECOND}")
+            );
+        }
         assert_eq!(
             values(&world, SHARED, "s1 / d", ["Successor", "Started", "Why"]),
             ["4th", "-", "unknown: no line"]

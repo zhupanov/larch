@@ -476,14 +476,14 @@ Version 58 recorded no model, no bands, no tokens written again and no times for
 
 They stand under *Owners*. An owner is a cost row of role `own` with an item, named by its description: `<step> own` for a step's first, `<step> own <n>` for its nth. The tables show the owners of the sessions covered. A successor, an owner of a step that had an earlier one, has as its predecessor the step's owner that started last before it, in any session. With no row in `agents.tsv`, each section says so in one sentence instead.
 
-- ***Owners' contexts***: how full each owner was, in tokens. *At its risk line* is its last context reading before its first `risk` line, where it chooses the panel, with that reading's verdict. *Its end* is the first word of its last `end` line. An owner with no opening context and no reading, as every version-58 owner is, isn't shown.
+- ***Owners' contexts***: how full each owner was, in tokens. A context reading is an owner's when it names the owner and is of the owner's session, since another session's owner can have the same name. *At its risk line* is its last context reading before its first `risk` line, where it chooses the panel, with that reading's verdict. *Its end* is the first word of its last `end` line. An owner with no opening context and no reading, as every version-58 owner is, isn't shown.
 - ***Successors' start***: what a successor spent before its first `review` line or `pushed` note, by its first context reading at that time or after. One recorded before its bands is counted and not shown.
 - ***Limit successors before the first review***: the successors started because their predecessor was past its context limit, before any review of the step. They show the steps that outgrew an owner before anyone reviewed them. *The predecessor's last note* is the last thing it logged as a `note` before the `end` line that says `more`, its context readings and the session agent's notes apart. A successor whose own start no `own <n>:` line explains is named after the table.
 - ***Steps with more than one owner***: a row for each owner after the step's first, with why it was started and its own dollars. *Owners* counts every session's.
 - ***Owners' context by source***: what filled the owners' contexts, in characters, from `owner-contexts.tsv`. *Read again* is each character times the requests its owner sent after it was added, up to its next compaction or its end. The first 20 sources have a row each, the others one row together.
-- ***Owners' gaps, by the call before***: the owners' requests sent more than 300 seconds after the one before, and those that wrote their context again, by the tool call before them, from `owner-gaps.tsv`.
+- ***Owners' gaps, by the call before***: the owners' requests sent more than 300 seconds after the one before, and those that wrote their context again, by the tool call before them, from `owner-gaps.tsv`. A gap's time alone doesn't show that the cache lapsed; a context written again does.
 
-**Why an owner was started.** The last reason logged between the previous owner's first request and its own decides, by its first word. A reason is a note `own <n>: <reason>`, or version 58's line of phase `own <n>`.
+**Why an owner was started.** The last reason logged between the previous owner's first request and its own decides, by its first word. A reason is a note `own <n>: <reason>`, or version 58's line of phase `own <n>`. The previous owner's own, a line of its session with its number, is passed over.
 
 | First word | *Why* |
 |---|---|

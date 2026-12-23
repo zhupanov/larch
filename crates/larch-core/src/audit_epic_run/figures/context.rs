@@ -11,7 +11,7 @@ use super::{
     page::{Cell, Column, Page, TableRow},
     run::{Row, Run, cell, is_driver},
     sentences,
-    timeline::{Line, Timeline},
+    timeline::{Line, Timeline, owner_start},
 };
 use crate::{
     audit_epic_run::read::{AGENTS_FILE, evidence::block_id},
@@ -490,15 +490,13 @@ pub(super) fn is_owners(line: &Line) -> bool {
             .strip_prefix("fix ")
             .and_then(|rest| rest.split([' ', ':']).next())
             .is_none_or(|round| round.parse::<u32>().is_err()),
+        "note" if owner_start("note", &line.text).is_some() => false,
         phase => !matches!(
             parse(phase, &line.text),
-            Ok(Some(
-                Text::Own(_)
-                    | Text::Start(Start {
-                        role: Role::Fixer,
-                        ..
-                    })
-            ))
+            Ok(Some(Text::Start(Start {
+                role: Role::Fixer,
+                ..
+            })))
         ),
     }
 }

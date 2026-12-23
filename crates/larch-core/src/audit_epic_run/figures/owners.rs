@@ -13,7 +13,7 @@ use super::{
     page::{Cell, Column, Page, TableRow},
     run::{RUN_LABEL, Row, Run, STATE_FILE, cell},
     sentences,
-    timeline::{Line, Timeline, is_own_phase},
+    timeline::{Line, Timeline, owner_start},
 };
 use crate::{
     audit_epic_run::read::{AGENTS_FILE, TIMELINE_FILE},
@@ -85,23 +85,12 @@ fn first_word(text: &str) -> &str {
     text.split([' ', ':']).next().unwrap_or_default()
 }
 
-/// The number and the reason of an owner's start that `line` logs.
-fn start_reason(line: &Line) -> Option<(u32, &str)> {
-    if is_own_phase(&line.phase) {
-        let number = line.phase.strip_prefix("own ")?;
-        return Some((number.parse().ok()?, &line.text));
-    }
-    match parse(&line.phase, &line.text) {
-        Ok(Some(Text::Own(own))) => Some((own.number, line.text.split_once(": ")?.1)),
-        _ => None,
-    }
-}
-
-/// The owner's reading that `line` is.
-fn reading(line: &Line, description: &str) -> Option<Context> {
-    (line.phase == "note")
+/// The reading of `owner` that `line` is. Another session's owner can have the
+/// same description.
+fn reading(line: &Line, owner: &Owner<'_>) -> Option<Context> {
+    (line.phase == "note" && line.session == cell(owner.row, "session"))
         .then(|| Context::parse(&line.text))?
-        .filter(|reading| reading.description == description)
+        .filter(|reading| reading.description == owner.description)
 }
 
 /// Whether `line` starts another agent than an owner.
@@ -198,6 +187,12 @@ impl<'a> Owner<'a> {
         agent != UNKNOWN
             && agent == cell(other.row, "agent")
             && cell(self.row, "session") == cell(other.row, "session")
+    }
+
+    /// Whether `line`, a start of an owner `number`, is this owner's. A later
+    /// session's owner can have the same number.
+    fn is_started_by(&self, number: u32, line: &Line) -> bool {
+        Some(number) == self.number && line.session == cell(self.row, "session")
     }
 
     fn cells(&self) -> [Cell; 2] {
@@ -308,7 +303,7 @@ impl<'a> Owners<'a> {
                 lines
                     .iter()
                     .rev()
-                    .find_map(|line| Some((line, reading(line, owner.description)?)))
+                    .find_map(|line| Some((line, reading(line, owner)?)))
             };
             let last = last_reading(lines);
             if opening.is_none() && last.is_none() {
@@ -423,7 +418,7 @@ impl<'a> Owners<'a> {
             self.lines(owner.step)
                 .iter()
                 .filter(|line| line.time >= going.time)
-                .find_map(|line| Some((line, reading(line, owner.description)?)))
+                .find_map(|line| Some((line, reading(line, owner)?)))
         });
         let mut cells = owner.cells().to_vec();
         cells.push(Cell::text(cell(owner.row, "requests")));
@@ -462,9 +457,12 @@ impl<'a> Owners<'a> {
             let lines = self.lines(owner.step);
             let started = known(owner.first, utc_seconds);
             let logged = lines.iter().enumerate().rev().find_map(|(place, line)| {
-                let (number, reason) = start_reason(line)?;
+                let (number, reason) = owner_start(&line.phase, &line.text)?;
                 let time = Some(line.time);
-                (Some(number) == owner.number && before.first <= time && time <= owner.first)
+                (Some(number) == owner.number
+                    && !before.is_started_by(number, line)
+                    && before.first <= time
+                    && time <= owner.first)
                     .then_some((place, reason))
             });
             let Some((place, reason)) = logged else {
@@ -545,9 +543,9 @@ impl<'a> Owners<'a> {
             .rev()
             .filter(|line| line.time <= first && Some(line.time) >= before.first)
             .find_map(|line| {
-                let (number, reason) = start_reason(line)?;
+                let (number, reason) = owner_start(&line.phase, &line.text)?;
                 // The previous owner's own reason can be of its first second.
-                (Some(number) != before.number).then_some((line, reason))
+                (!before.is_started_by(number, line)).then_some((line, reason))
             });
         if let Some((line, reason)) = logged {
             return Why::logged(reason, line);
@@ -604,7 +602,7 @@ impl<'a> Owners<'a> {
         };
         let mut table = Vec::new();
         let (mut steps, mut owners) = (0, 0);
-        let mut started: Vec<(&'static str, &Row)> = Vec::new();
+        let mut started: Vec<(&Row, Why<'_>)> = Vec::new();
         for step in state.iter().map(|row| cell(row, "step")) {
             let mut of_step: Vec<&Owner<'_>> = Vec::new();
             for owner in self.all.iter().filter(|owner| owner.step == step) {
@@ -620,7 +618,6 @@ impl<'a> Owners<'a> {
                     continue;
                 }
                 let why = self.why(of_step[place - 1], owner, of_step.get(place + 1).copied());
-                started.push((why.kind, owner.row));
                 table.push(TableRow {
                     cells: vec![
                         Cell::text(step),
@@ -633,6 +630,7 @@ impl<'a> Owners<'a> {
                     ],
                     evidence: self.evidence(owner, &why.read),
                 });
+                started.push((owner.row, why));
             }
             if table.len() > shown {
                 steps += 1;
@@ -659,9 +657,9 @@ fn summary(
     run: &Run,
     page: &mut Page<'_>,
     [owners, steps]: [usize; 2],
-    started: &[(&'static str, &Row)],
+    started: &[(&Row, Why<'_>)],
 ) {
-    let every: Vec<&Row> = started.iter().map(|(_, row)| *row).collect();
+    let every: Vec<&Row> = started.iter().map(|(row, _)| *row).collect();
     let rests = evidence(run, &every);
     for (column, count) in [
         ("Owners", owners),
@@ -672,17 +670,23 @@ fn summary(
     }
     let mut kinds = Vec::new();
     for kind in KINDS {
-        let rows: Vec<&Row> = started
+        let (rows, whys): (Vec<&Row>, Vec<&Why<'_>>) = started
             .iter()
-            .filter(|(of, _)| *of == kind)
-            .map(|(_, row)| *row)
-            .collect();
+            .filter(|(_, why)| why.kind == kind)
+            .map(|(row, why)| (*row, why))
+            .unzip();
         if rows.is_empty() {
             continue;
         }
         let dollars = known(spent(&rows), money);
         kinds.push(format!("{} {kind} ({dollars})", rows.len()));
-        let rests = evidence(run, &rows);
+        let mut rests = evidence(run, &rows);
+        let sessions = whys
+            .iter()
+            .flat_map(|why| &why.read)
+            .map(|line| line.session.as_str())
+            .collect();
+        rests.extend(timeline_ids(run, &sessions));
         page.summary(kind, &rows.len().to_string(), &rests);
         page.summary(&format!("{kind}, dollars"), &dollars, &rests);
     }

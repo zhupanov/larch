@@ -24,7 +24,7 @@ const BY_CALL: &str = "Owners' gaps, by the call before";
 pub(super) const TABLES: [&str; 2] = [BY_SOURCE, BY_CALL];
 
 const SOURCES: &str = "What filled the owners' contexts, in characters, since a transcript doesn't tell tokens apart by source. *Read again* is each character times the requests its owner sent after it was added, up to the owner's next compaction or its end. The first 20 sources by *Read again* have a row each.";
-const GAPS: &str = "The owners' requests sent more than 5 minutes after the request before, past which the cache lapses, and those that wrote their context again, by the owner's last tool call before them.";
+const GAPS: &str = "The owners' requests sent more than 5 minutes after the request before, and those that wrote their context again, by the owner's last tool call before them. A gap's time alone doesn't show that the cache lapsed; a context written again does.";
 const NO_SOURCES: &str = "The audit run was read before its reader took in the owners' transcripts: what filled their contexts is unknown.";
 const GAPS_UNREAD: &str = "The audit run was read before its reader took in the owners' transcripts: their gaps are unknown.";
 const NO_OWNER: &str = "None: no owner in the sessions covered.";
