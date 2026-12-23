@@ -119,7 +119,7 @@ fn most_first<'a>(rows: &[&'a Row], column: &str) -> Vec<(&'a str, Vec<&'a Row>)
 }
 
 /// The timeline comments of `sessions`, in the epic's order.
-fn timeline_ids(run: &Run, sessions: &BTreeSet<&str>) -> Vec<String> {
+pub(super) fn timeline_ids(run: &Run, sessions: &BTreeSet<&str>) -> Vec<String> {
     run.epic_sessions
         .iter()
         .filter(|session| sessions.contains(session.as_str()))
