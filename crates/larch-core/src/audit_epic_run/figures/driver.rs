@@ -151,13 +151,8 @@ impl<'a> Driver<'a> {
     /// What shows `session`: its costs comment, else its anomalies', else its
     /// timeline's.
     fn shown_by(&self, session: &str) -> Vec<String> {
-        ["costs", "anomalies", "timeline"]
-            .into_iter()
-            .map(|block| self.blocks(block, [session]))
-            .find(|ids| !ids.is_empty())
-            .into_iter()
-            .flatten()
-            .collect()
+        self.run
+            .shown_by(["costs", "anomalies", "timeline"], session)
     }
 
     fn intervals(&self) -> Vec<Interval<'a>> {

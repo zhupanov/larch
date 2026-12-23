@@ -51,7 +51,7 @@ pub(super) mod audit_epic_run_read_tests {
     /// One epic on one fake forge, and a run directory for it.
     pub struct World {
         pub forge: Arc<FakeRunForge>,
-        kind: ForgeKind,
+        pub kind: ForgeKind,
         run: tempfile::TempDir,
     }
 
@@ -1937,13 +1937,13 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
         );
     }
 
-    const LARCH: &str = "zhupanov/larch";
-    const SKILL: &str = "skills/implement-epic/SKILL.md";
+    pub const LARCH: &str = "zhupanov/larch";
+    pub const SKILL: &str = "skills/implement-epic/SKILL.md";
 
     /// A GitHub of larch's own, beside the epic's forge, whose default branch
     /// has `commits`, newest first: each its SHA, clock, message and files.
     /// Each one's parent is the next.
-    fn upstream(project: &str, commits: &[(&str, &str, &str, &[&str])]) -> Arc<FakeRunForge> {
+    pub fn upstream(project: &str, commits: &[(&str, &str, &str, &[&str])]) -> Arc<FakeRunForge> {
         let forge = Arc::new(FakeRunForge::new(ForgeKind::GitHub));
         forge.add_project(project);
         let history = commits
@@ -2102,7 +2102,7 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
     }
 
     /// The epic's reference, its URL, and the URL of another host's epic.
-    const fn epic_names(kind: ForgeKind) -> (&'static str, &'static str, &'static str) {
+    pub const fn epic_names(kind: ForgeKind) -> (&'static str, &'static str, &'static str) {
         match kind {
             ForgeKind::GitHub => (
                 "acme/app#1",
