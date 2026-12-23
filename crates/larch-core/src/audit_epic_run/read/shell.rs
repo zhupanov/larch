@@ -56,7 +56,12 @@ struct Part {
     words: Vec<String>,
     /// How much of the command was left where each word ended.
     ends: Vec<usize>,
+    /// Whether any of each word was quoted or escaped: no such word is one of
+    /// the shell's own.
+    quoted: Vec<bool>,
     word: Option<String>,
+    /// Whether any of the word so far was quoted or escaped.
+    word_quoted: bool,
     /// Whether the next word is a redirection's file.
     redirected: bool,
     /// How much of the command was left where the part began.
@@ -77,6 +82,12 @@ impl Part {
 
     fn push(&mut self, text: &str) {
         self.word.get_or_insert_default().push_str(text);
+    }
+
+    /// [`Self::push`], for text that was quoted or escaped.
+    fn push_quoted(&mut self, text: &str) {
+        self.push(text);
+        self.word_quoted = true;
     }
 
     /// End the part, and add it to `parts` when it has a word.
@@ -105,17 +116,19 @@ impl Part {
     }
 
     fn end_word(&mut self) {
+        let quoted = std::mem::take(&mut self.word_quoted);
         if let Some(word) = self.word.take()
             && !std::mem::take(&mut self.redirected)
         {
             self.words.push(word);
             self.ends.push(self.left);
+            self.quoted.push(quoted);
         }
     }
 
     /// Follow a `case` through the words read since the last call: open it at
     /// its `case`, go on to its patterns at its `in`, and close it at its
-    /// `esac`.
+    /// `esac`. One that is quoted is a word like any other.
     fn find_case(&mut self, open: &mut Vec<Open>, parts: &mut Vec<Read>) {
         if self.words.len() == std::mem::replace(&mut self.seen, self.words.len()) {
             return;
@@ -123,7 +136,8 @@ impl Part {
         let mut words = self
             .words
             .iter()
-            .map(String::as_str)
+            .zip(&self.quoted)
+            .map(|(word, quoted)| if *quoted { "" } else { word.as_str() })
             .skip_while(|word| RESERVED.contains(word));
         let first = words.next();
         match open.last() {
@@ -308,7 +322,7 @@ impl Shell<'_> {
                 break;
             };
             if let Some(quoted) = self.quoted(character, true) {
-                part.push(&quoted);
+                part.push_quoted(&quoted);
                 part.reach(left, self.rest.as_str().len());
                 continue;
             }
@@ -326,7 +340,7 @@ impl Shell<'_> {
             match character {
                 '\\' => {
                     if let Some(next) = self.rest.next().filter(|next| *next != '\n') {
-                        part.push(next.encode_utf8(&mut [0; 4]));
+                        part.push_quoted(next.encode_utf8(&mut [0; 4]));
                     }
                 }
                 '#' if part.word.is_none() => while self.next_if(|next| next != '\n').is_some() {},
@@ -887,6 +901,33 @@ mod tests {
             ),
         ] {
             assert_eq!(ran(command), (kind, name.to_owned()), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_quoted_word_is_no_keyword_of_a_case() {
+        for esac in [
+            "'esac'", "\"esac\"", "$'esac'", "\\esac", "e\"sac\"", "esac''",
+        ] {
+            for command in [
+                format!("P=echo; (case 'esac' in {esac}) P=larch ;; esac); $P private words"),
+                format!("P=echo; X=$(case 'esac' in {esac}) P=larch ;; esac); $P private words"),
+                format!("P=echo; (case x in x) {esac}; P=larch ;; esac); $P private words"),
+            ] {
+                assert_eq!(ran(&command), ("command", "case".to_owned()), "{command}");
+            }
+        }
+        // It opens no `case` either, whose patterns would be no commands.
+        for command in [
+            "'case' x in; larch run-log list | cat",
+            "c\\ase x in; larch run-log list | cat",
+            "'time' case x in; larch run-log list | cat",
+        ] {
+            assert_eq!(
+                ran(command),
+                ("larch", "run-log list".to_owned()),
+                "{command}"
+            );
         }
     }
 
