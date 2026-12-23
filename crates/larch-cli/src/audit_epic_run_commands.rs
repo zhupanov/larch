@@ -11,7 +11,9 @@
 //! `read` turns the epic's records into the run directory's tables, once, and
 //! `rounds` copies one step's round files there (#9216). `figures` computes
 //! what a proposal may quote from those tables, and calls no forge (#9221).
+//! `file` alone writes to the forge: the voted list and its link (#9240).
 
+mod file;
 mod transcripts;
 
 use crate::implement_epic_commands::{
@@ -75,6 +77,8 @@ pub enum AuditEpicRunCommand {
     Rounds(RoundsArgs),
     /// Read the operator's decisions on earlier audits into `decisions.md`.
     Decisions(DecisionsArgs),
+    /// File the voted list with the operator's decisions, and link it.
+    File(file::FileArgs),
     /// Compute the figures a proposal may quote from the tables `read` wrote.
     Figures(FiguresArgs),
 }
@@ -162,6 +166,7 @@ pub fn run(command: AuditEpicRunCommand) -> ExitCode {
         AuditEpicRunCommand::Read(args) => read(&args, |name| env::var(name).ok()),
         AuditEpicRunCommand::Rounds(args) => rounds(&args),
         AuditEpicRunCommand::Decisions(args) => read_decisions(&args, |name| env::var(name).ok()),
+        AuditEpicRunCommand::File(args) => file::file(&args),
         AuditEpicRunCommand::Figures(args) => {
             let lookup = |name: &str| env::var(name).ok();
             // Only the settings the figures use, so no other one refuses them.
@@ -656,6 +661,8 @@ mod figures_tests;
 mod figures_timelines_tests;
 #[cfg(test)]
 mod figures_transcripts_tests;
+#[cfg(test)]
+mod file_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]
