@@ -641,6 +641,8 @@ mod figures_driver_tests;
 #[cfg(test)]
 mod figures_landings_tests;
 #[cfg(test)]
+mod figures_owners_tests;
+#[cfg(test)]
 mod figures_reviewers_tests;
 #[cfg(test)]
 mod figures_steps_tests;

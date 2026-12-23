@@ -1443,6 +1443,12 @@ An issue named there may be in any GitHub repository, so a private one the login
 
 It reads the transcripts of the session's step owners and skill-step agents too (#9220), under the same rules: each id comes from the epic, must be a plain name the binding also lists, and names a file beside the loop driver's transcript. One more id comes from a transcript: that of an agent a wait notice names. It must be a plain name, and its file is found in the same directory and checked by the same rules. From these transcripts the tables also take names and no other words: the larch verb, script, first command word, tool or base file name of a call, never a path or another argument; the agent a wait notice names; and the values of a hand-off's `finished:`, `waiting:` and `waiting for:` lines.
 
+A call is named by reading its command as a shell would (#9225), so that a private argument never stands where a command's name is read:
+
+- **A leading `cd <dir>`** that a `&&`, a `;` or a newline ends is passed over, and the command after it names the call. The directory is never copied. A call that is only `cd <dir>` is `cd`.
+- **A variable** that names a command stands for the value it has there. One set in a `(…)`, a `$(…)`, backticks or a `<(…)` loses that value where the subshell ends. The `)` after a `case`'s pattern ends no subshell, and the pattern is no command.
+- **A word that couldn't be a command's name** is `-`.
+
 On disk both commands write only under the run directory. `read` claims it with an exclusive create, so one directory holds one read. A session's directory is named by its validated key. `rounds` refuses a step name that is not a safe token, takes only safe file names, and publishes each file whole with an exclusive hard link: a file that is there, or that a concurrent call makes first, is never replaced.
 
 `audit-epic-run figures` (#9221) calls no forge. It reads only the run directory and, with `--beside`, another audit's, and writes only `figures.md` and `figures.tsv` in the first. It refuses a table whose first line is not `read`'s header, and a session key out of its form before the key names a path. It stages both files in exclusively created temporary files, then renames them. The cells hold untrusted text: each is one line with its `|` escaped, and a path or a key is a code span longer than any run of backticks in it, so no recorded text can add a row or a column, and `figures.tsv`'s fields hold no tab.

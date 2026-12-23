@@ -631,6 +631,12 @@ Requests by context	own	150k to 200k	15	20260112T080000Z-00d1	costs:20260112T080
 Requests by context	own	200k to 250k	15	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
 Requests by context	own	250k or more	0	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
 Requests by context	own	Past the limit	0.0%	20260112T080000Z-00d1	costs:20260112T080000Z-00d1
+Owners' contexts	s2 / s2 own	Step	s2	20260112T080000Z-00d1	costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+Owners' contexts	s2 / s2 own	Owner	s2 own	20260112T080000Z-00d1	costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+Owners' contexts	s2 / s2 own	At its first request	21000	20260112T080000Z-00d1	costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+Owners' contexts	s2 / s2 own	At its risk line	-	20260112T080000Z-00d1	costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+Owners' contexts	s2 / s2 own	Its last reading	-	20260112T080000Z-00d1	costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
+Owners' contexts	s2 / s2 own	Its end	-	20260112T080000Z-00d1	costs:20260112T080000Z-00d1,timeline:20260112T080000Z-00d1
 Steps	s1	Step	s1	20251220T080000Z	state,costs:20251220T080000Z
 Steps	s1	Kind	issue	20251220T080000Z	state,costs:20251220T080000Z
 Steps	s1	State	done	20251220T080000Z	state,costs:20251220T080000Z

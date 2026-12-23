@@ -1004,6 +1004,36 @@ Requests by context	other	150k to 200k	0	20260205T080000Z-00f7	costs:20260205T08
 Requests by context	other	200k to 250k	0	20260205T080000Z-00f7	costs:20260205T080000Z-00f7
 Requests by context	other	250k or more	0	20260205T080000Z-00f7	costs:20260205T080000Z-00f7
 Requests by context	other	Past the limit	0.0%	20260205T080000Z-00f7	costs:20260205T080000Z-00f7
+Owners' contexts	s1 / s1 own	Step	s1	20260201T080000Z-00a1	costs:20260201T080000Z-00a1
+Owners' contexts	s1 / s1 own	Owner	s1 own	20260201T080000Z-00a1	costs:20260201T080000Z-00a1
+Owners' contexts	s1 / s1 own	At its first request	21000	20260201T080000Z-00a1	costs:20260201T080000Z-00a1
+Owners' contexts	s1 / s1 own	At its risk line	-	20260201T080000Z-00a1	costs:20260201T080000Z-00a1
+Owners' contexts	s1 / s1 own	Its last reading	-	20260201T080000Z-00a1	costs:20260201T080000Z-00a1
+Owners' contexts	s1 / s1 own	Its end	-	20260201T080000Z-00a1	costs:20260201T080000Z-00a1
+Owners' contexts	s1 / s1 own 2	Step	s1	20260203T090000Z-00d4	costs:20260203T090000Z-00d4
+Owners' contexts	s1 / s1 own 2	Owner	s1 own 2	20260203T090000Z-00d4	costs:20260203T090000Z-00d4
+Owners' contexts	s1 / s1 own 2	At its first request	21000	20260203T090000Z-00d4	costs:20260203T090000Z-00d4
+Owners' contexts	s1 / s1 own 2	At its risk line	-	20260203T090000Z-00d4	costs:20260203T090000Z-00d4
+Owners' contexts	s1 / s1 own 2	Its last reading	-	20260203T090000Z-00d4	costs:20260203T090000Z-00d4
+Owners' contexts	s1 / s1 own 2	Its end	-	20260203T090000Z-00d4	costs:20260203T090000Z-00d4
+Successors' start	s1 / s1 own 2	Step	s1	20260203T090000Z-00d4	costs:20260203T090000Z-00d4
+Successors' start	s1 / s1 own 2	Successor	s1 own 2	20260203T090000Z-00d4	costs:20260203T090000Z-00d4
+Successors' start	s1 / s1 own 2	Requests	12	20260203T090000Z-00d4	costs:20260203T090000Z-00d4
+Successors' start	s1 / s1 own 2	Its first commit or review	-	20260203T090000Z-00d4	costs:20260203T090000Z-00d4
+Successors' start	s1 / s1 own 2	Requests to then	-	20260203T090000Z-00d4	costs:20260203T090000Z-00d4
+Successors' start	s1 / s1 own 2	Its context then	-	20260203T090000Z-00d4	costs:20260203T090000Z-00d4
+Steps with more than one owner	s1 / d2	Step	s1	20260203T080000Z-00c3,20260203T090000Z-00d4	costs:20260203T090000Z-00d4,timeline:20260203T080000Z-00c3
+Steps with more than one owner	s1 / d2	Owners	2	20260203T080000Z-00c3,20260203T090000Z-00d4	costs:20260203T090000Z-00d4,timeline:20260203T080000Z-00c3
+Steps with more than one owner	s1 / d2	Successor	2nd	20260203T080000Z-00c3,20260203T090000Z-00d4	costs:20260203T090000Z-00d4,timeline:20260203T080000Z-00c3
+Steps with more than one owner	s1 / d2	Agent	d2	20260203T080000Z-00c3,20260203T090000Z-00d4	costs:20260203T090000Z-00d4,timeline:20260203T080000Z-00c3
+Steps with more than one owner	s1 / d2	Started	2026-02-03T09:10:00Z	20260203T080000Z-00c3,20260203T090000Z-00d4	costs:20260203T090000Z-00d4,timeline:20260203T080000Z-00c3
+Steps with more than one owner	s1 / d2	Why	escalation: answered	20260203T080000Z-00c3,20260203T090000Z-00d4	costs:20260203T090000Z-00d4,timeline:20260203T080000Z-00c3
+Steps with more than one owner	s1 / d2	Dollars	4.00	20260203T080000Z-00c3,20260203T090000Z-00d4	costs:20260203T090000Z-00d4,timeline:20260203T080000Z-00c3
+Steps with more than one owner	summary	Owners	2	20260203T090000Z-00d4	costs:20260203T090000Z-00d4
+Steps with more than one owner	summary	Steps	1	20260203T090000Z-00d4	costs:20260203T090000Z-00d4
+Steps with more than one owner	summary	Successors	1	20260203T090000Z-00d4	costs:20260203T090000Z-00d4
+Steps with more than one owner	summary	escalation	1	20260203T080000Z-00c3,20260203T090000Z-00d4	costs:20260203T090000Z-00d4,timeline:20260203T080000Z-00c3
+Steps with more than one owner	summary	escalation, dollars	4.00	20260203T080000Z-00c3,20260203T090000Z-00d4	costs:20260203T090000Z-00d4,timeline:20260203T080000Z-00c3
 Steps	s1	Step	s1	20260201T080000Z-00a1,20260203T090000Z-00d4	state,costs:20260201T080000Z-00a1,costs:20260203T090000Z-00d4
 Steps	s1	Kind	issue	20260201T080000Z-00a1,20260203T090000Z-00d4	state,costs:20260201T080000Z-00a1,costs:20260203T090000Z-00d4
 Steps	s1	State	doing	20260201T080000Z-00a1,20260203T090000Z-00d4	state,costs:20260201T080000Z-00a1,costs:20260203T090000Z-00d4

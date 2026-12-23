@@ -317,7 +317,13 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
             for ([table, row, _], [value, sessions, _]) in cells(world) {
                 // A step's lines are kept whole, whichever session wrote them.
                 // The gap before a session rests on both it lies between.
-                if ["By step", "Each line", "Between sessions"].contains(&table.as_str()) {
+                let whole = [
+                    "By step",
+                    "Each line",
+                    "Between sessions",
+                    "Steps with more than one owner",
+                ];
+                if whole.contains(&table.as_str()) {
                     continue;
                 }
                 // The loop driver's spend is unknown here, so it rests on none,
