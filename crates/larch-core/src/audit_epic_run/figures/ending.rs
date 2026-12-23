@@ -1,7 +1,7 @@
 //! How a session ended, by what its records show, and how a tripped tripwire
 //! reads.
 
-use crate::implement_epic::{audit::Costs, cost::TripLine, work};
+use crate::implement_epic::{cost::TripLine, records::Costs, work};
 
 /// How a session ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

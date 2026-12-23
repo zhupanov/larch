@@ -29,7 +29,6 @@ Residual non-Rust Git owners are listed in
 "Skill(alias)",
 "Skill(audit-epic)",
 "Skill(audit-epic-run)",
-"Skill(audit-implement-epic)",
 "Skill(audit-umbrella)",
 "Skill(block-issue)",
 "Skill(bug)",
@@ -46,7 +45,6 @@ Residual non-Rust Git owners are listed in
 "Skill(larch:alias)",
 "Skill(larch:audit-epic)",
 "Skill(larch:audit-epic-run)",
-"Skill(larch:audit-implement-epic)",
 "Skill(larch:audit-umbrella)",
 "Skill(larch:block-issue)",
 "Skill(larch:bug)",
@@ -81,8 +79,6 @@ Strict-permissions consumers invoking `/debate` need `Skill(issue)` and `Skill(l
 `/audit-epic` has no child Skill invocation. It needs its own paired Skill entries plus `Bash`, `Read`, `Write`, `Grep`, and `Glob` permission surfaces. Its Write hook permits scratch artifacts only below the temporary session root while it is active.
 
 `/audit-epic-run` has no child Skill invocation. It needs its own paired Skill entries plus `Bash`, `Read`, and `Write`. While it is active, its Write hook permits writes only under canonical `/tmp` and larch's sessions root, `${XDG_CACHE_HOME:-$HOME/.cache}/larch/sessions`; it does not confine them to the audit's own session directory. Its `LARCH_AUDIT_EPIC_RUN_<NAME>` settings are listed in [`docs/audit-epic-run.md`](audit-epic-run.md#settings).
-
-`/audit-implement-epic` has no child Skill invocation either. It needs its own paired Skill entries plus `Bash`, `Read`, and `Write`. Its Write hook permits scratch artifacts only below the temporary session root while it is active.
 
 The legacy `/umbrella`, `/audit-umbrella`, and `/complete-umbrella` aliases forward to `/epic`, `/audit-epic`, and `/implement-epic` through the Skill tool, so a consumer that keeps using them needs the paired Skill entries for both the alias and its target.
 
@@ -297,8 +293,8 @@ prefixes; old basename-keyed local cache and state remain untouched.
 
 ### Where epics live
 
-By default a bare epic number given to `/implement-epic`,
-`/audit-implement-epic`, or `/audit-epic-run` names an issue of the checkout's own GitHub
+By default a bare epic number given to `/implement-epic` or
+`/audit-epic-run` names an issue of the checkout's own GitHub
 repository. A repository whose epics live elsewhere names that place in a
 `[larch-epics]` table of the same root `tools-config.toml`:
 

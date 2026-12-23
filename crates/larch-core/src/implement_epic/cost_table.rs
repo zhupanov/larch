@@ -8,8 +8,8 @@
 //! session priced now, and each PR's size, and hands them in. Every figure
 //! is exact until it is printed, rounded half up.
 
-use super::audit::CostRow;
 use super::cost::cli::KEY_PREFIX;
+use super::records::CostRow;
 use super::table::StepState;
 use std::collections::BTreeSet;
 

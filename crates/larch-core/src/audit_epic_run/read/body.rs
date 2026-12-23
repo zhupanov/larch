@@ -2,7 +2,6 @@
 //! its own, so a broken one leaves the others readable.
 
 use crate::implement_epic::{
-    audit::{Fault, bad_lines_fault},
     blocks::{
         self, DurableState, NO_SKILL_STEPS_LINE,
         parts::{self, UnfoldError},
@@ -10,6 +9,7 @@ use crate::implement_epic::{
     forge::RunForge,
     limit::{self, LIMIT_NOTE},
     migrate::MIGRATED_PREFIX,
+    records::{Fault, bad_lines_fault},
     reformat::fenced_blocks,
 };
 use std::collections::BTreeMap;

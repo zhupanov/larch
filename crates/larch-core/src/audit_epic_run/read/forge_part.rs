@@ -9,8 +9,8 @@
 
 use super::{Records, anomalies::filed_issue, body::State, or_none, table};
 use crate::implement_epic::{
-    audit::Anomaly,
     forge::{FailureKind, IssueClosure, Resolution, RunForge, RunFuture},
+    records::Anomaly,
     reports::parse_follow_ups,
     settings::limits::{CI_POLL_SECONDS, CI_READ_TRIES},
     table::{FoundRow, StepKind, is_change_ref, project_of},
