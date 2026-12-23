@@ -271,3 +271,45 @@ No wait line in the timeline: the pipelines' times are unknown.
 | s1 | 2026-01-12T10:05:00Z | note | 0:40:00 | ran make rust-check: passed | `timeline:20260112T080000Z-00d1` |
 | s1 | 2026-01-12T10:45:00Z | agreed | 0:03:00 | 1111111111111111111111111111111111111111 rounds 1 blocking 1 other 0 capped 0 decided_alone 0 | `timeline:20260112T080000Z-00d1` |
 | s1 | 2026-01-12T10:48:00Z | merged | - | acme/app<pr>31 9999999999999999999999999999999999999999 | `timeline:20260112T080000Z-00d1` |
+
+## The driver
+
+### By interval
+
+| Session | From | To | Length | Requests | Context at the end | Dollars | Dollars a request | Steps finished | Evidence |
+|---|---|---|---|---|---|---|---|---|---|
+| `20260112T080000Z-00d1` | 2026-01-12T08:01:00Z | 2026-01-12T10:55:00Z | 2:54:00 | 24 | 108000 | 11.50 | 0.48 | 1 | `costs:20260112T080000Z-00d1` |
+
+Each row runs from the session agent's previous checkpoint line, or the session's start, to this one. *Requests* and *Dollars* are what it added in between, *Context at the end* and *Steps finished* what the line records. A session keeps at most one line per 10 minutes, plus its last.
+
+### Pauses over an hour
+
+| Session | From | To | Length | Requests | Evidence |
+|---|---|---|---|---|---|
+| `20260112T080000Z-00d1` | 2026-01-12T08:01:00Z | 2026-01-12T10:55:00Z | 2:54:00 | 24 | `costs:20260112T080000Z-00d1` |
+
+In an interval over an hour nothing was handed back, landed or put on the waiting list, since each of those writes a checkpoint, and the session agent's one-hour cache lapsed unless it sent a request (*Requests*).
+
+### Questions
+
+None asked.
+
+### Between sessions
+
+None: fewer than two sessions ran the steps.
+
+### Session numbers with no costs row
+
+None.
+
+### By question
+
+None asked, and no agent's work names a question.
+
+### Both, a step
+
+| Session | Driver | Own | Steps finished | Both, a step | Evidence |
+|---|---|---|---|---|---|
+| `20260112T080000Z-00d1` | 3.00 | 9.00 | 1 | 12.00 | `costs:20260112T080000Z-00d1` |
+
+*Both, a step*: the driver's dollars and the owners', over the steps the session finished; - where either is unknown.

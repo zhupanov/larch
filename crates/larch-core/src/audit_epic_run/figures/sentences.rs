@@ -26,6 +26,15 @@ pub const NO_CONFLICT: &str = "No note `landing: ends conflict <PR>: <why>` in t
 pub const NO_REQUEST: &str =
     "No lock request by its waiter in the timeline: the overtakes are unknown.";
 pub const NO_MERGED: &str = "No merged line in the timeline: the run's merges into each default branch, and others' meanwhile, are unknown.";
+pub const NO_CHECKPOINTS: &str = "No checkpoint lines: the pauses are unknown.";
+pub const NONE_ASKED: &str = "None asked.";
+pub const NO_QUESTIONS: &str =
+    "No timeline in the epic: the questions to the operator are unknown.";
+pub const ONE_SESSION: &str = "None: fewer than two sessions ran the steps.";
+pub const FIRST_SESSIONS: &str = "None: these sessions are the first that ran the steps.";
+pub const NO_WORK: &str = "None asked, and no agent's work names a question.";
+pub const NO_WORK_KNOWN: &str =
+    "No timeline in the epic, and no agent's work names a question: the questions are unknown.";
 
 /// `--session` left out every skill step of the state.
 #[must_use]

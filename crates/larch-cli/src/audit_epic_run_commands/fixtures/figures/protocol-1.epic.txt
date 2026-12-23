@@ -31,6 +31,8 @@ context 212000 over
 === timeline:20251220T080000Z
 ### run
 - 2025-12-20T08:01:00Z start: session 1
+- 2025-12-20T08:30:00Z ask: q1 holds -: Which branch?
+- 2025-12-20T08:45:00Z answer: q1 holds -
 ### s1
 - 2025-12-20T08:04:00Z start: s1 own
 - 2025-12-20T08:50:00Z wait: acme/app<pr>51 111111111

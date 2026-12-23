@@ -13,9 +13,10 @@ use crate::{
     },
     implement_epic::{
         audit::{CostPart, Costs, cost_parts, is_session_key, named_rows, tagged_line},
+        blocks::key_started,
         cost::{LOOP_AGENT, driver::ROLE as LOOP_ROLE, may_count},
         limit::{StateLimit, read_state_line},
-        read_optional,
+        parse_utc, read_optional,
         reformat::fenced_blocks,
         table::one_line,
     },
@@ -185,6 +186,19 @@ impl Run {
             .iter()
             .map(|row| cell(row, "session").to_owned())
             .collect()
+    }
+
+    /// When each session of the epic started, by the time in its key, in that
+    /// order. A session whose key has none is left out.
+    #[must_use]
+    pub fn starts(&self) -> Vec<(i64, &str)> {
+        let mut starts: Vec<(i64, &str)> = self
+            .epic_sessions
+            .iter()
+            .filter_map(|key| Some((parse_utc(&key_started(key)?)?, key.as_str())))
+            .collect();
+        starts.sort_unstable();
+        starts
     }
 
     /// Who wrote the costs comment of `session`; `None` without one.

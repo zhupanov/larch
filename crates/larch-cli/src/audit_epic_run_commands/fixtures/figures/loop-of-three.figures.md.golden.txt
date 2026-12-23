@@ -294,3 +294,56 @@ No wait line in the timeline: the pipelines' times are unknown.
 | s2 | 2026-01-09T11:45:00Z | merged | - | acme/app<pr>22 6666666666666666666666666666666666666666 | `timeline:20260109T100000Z-00c2` |
 | s3 | 2026-01-10T10:03:00Z | start | 1:42:00 | s3 own | `timeline:20260110T100000Z-00c3` |
 | s3 | 2026-01-10T11:45:00Z | merged | - | acme/app<pr>23 7777777777777777777777777777777777777777 | `timeline:20260110T100000Z-00c3` |
+
+## The driver
+
+### By interval
+
+| Session | From | To | Length | Requests | Context at the end | Dollars | Dollars a request | Steps finished | Evidence |
+|---|---|---|---|---|---|---|---|---|---|
+| `20260108T100000Z-00c1` | 2026-01-08T10:01:00Z | 2026-01-08T11:52:00Z | 1:51:00 | 28 | 170000 | 10.00 | 0.36 | 1 | `costs:20260108T100000Z-00c1` |
+| `20260109T100000Z-00c2` | 2026-01-09T10:01:00Z | 2026-01-09T11:52:00Z | 1:51:00 | 28 | 170000 | 10.00 | 0.36 | 1 | `costs:20260109T100000Z-00c2` |
+| `20260110T100000Z-00c3` | 2026-01-10T10:01:00Z | 2026-01-10T11:52:00Z | 1:51:00 | 28 | 170000 | 10.00 | 0.36 | 1 | `costs:20260110T100000Z-00c3` |
+
+Each row runs from the session agent's previous checkpoint line, or the session's start, to this one. *Requests* and *Dollars* are what it added in between, *Context at the end* and *Steps finished* what the line records. A session keeps at most one line per 10 minutes, plus its last.
+
+### Pauses over an hour
+
+| Session | From | To | Length | Requests | Evidence |
+|---|---|---|---|---|---|
+| `20260108T100000Z-00c1` | 2026-01-08T10:01:00Z | 2026-01-08T11:52:00Z | 1:51:00 | 28 | `costs:20260108T100000Z-00c1` |
+| `20260109T100000Z-00c2` | 2026-01-09T10:01:00Z | 2026-01-09T11:52:00Z | 1:51:00 | 28 | `costs:20260109T100000Z-00c2` |
+| `20260110T100000Z-00c3` | 2026-01-10T10:01:00Z | 2026-01-10T11:52:00Z | 1:51:00 | 28 | `costs:20260110T100000Z-00c3` |
+
+In an interval over an hour nothing was handed back, landed or put on the waiting list, since each of those writes a checkpoint, and the session agent's one-hour cache lapsed unless it sent a request (*Requests*).
+
+### Questions
+
+None asked.
+
+### Between sessions
+
+| Session | After | Ended | Started | Gap | Held | Operator | No costs row | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| `20260109T100000Z-00c2` | `20260108T100000Z-00c1` | 2026-01-08T11:55:00Z | 2026-01-09T10:01:00Z | 22:06:00 | - | unknown | - | `costs:20260108T100000Z-00c1`, `costs:20260109T100000Z-00c2` |
+| `20260110T100000Z-00c3` | `20260109T100000Z-00c2` | 2026-01-09T11:55:00Z | 2026-01-10T10:01:00Z | 22:06:00 | - | unknown | - | `costs:20260109T100000Z-00c2`, `costs:20260110T100000Z-00c3` |
+
+*Gap*: from the end of the session before to this one's start. *Held*: each step an escalation or an open question held at any moment of the gap, and since when. *Operator* is unknown: what the operator wrote is in the transcripts alone.
+
+### Session numbers with no costs row
+
+None.
+
+### By question
+
+None asked, and no agent's work names a question.
+
+### Both, a step
+
+| Session | Driver | Own | Steps finished | Both, a step | Evidence |
+|---|---|---|---|---|---|
+| `20260108T100000Z-00c1` | 4.45 | 7.00 | 1 | 11.45 | `costs:20260108T100000Z-00c1` |
+| `20260109T100000Z-00c2` | 4.60 | 7.00 | 1 | 11.60 | `costs:20260109T100000Z-00c2` |
+| `20260110T100000Z-00c3` | 4.75 | 7.00 | 1 | 11.75 | `costs:20260110T100000Z-00c3` |
+
+*Both, a step*: the driver's dollars and the owners', over the steps the session finished; - where either is unknown.
