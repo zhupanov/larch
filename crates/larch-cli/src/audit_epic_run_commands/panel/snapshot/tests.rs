@@ -6,14 +6,21 @@ mod snapshot_tests {
     use larch_adapters::runtime::LarchRuntime;
     use larch_core::audit_epic_run::panel::{Origin, SNAPSHOT_FILE, Snapshot};
     use std::{
-        fs,
+        env, fs,
         path::{Path, PathBuf},
         process::Command,
     };
 
+    /// What a git hook has in its environment that names its repository.
+    const HOOK: [&str; 3] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
+
     /// Run git in `dir`, which must accept `args`, for its trimmed output.
     fn git(dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
+        let mut command = Command::new("git"); // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
+        for name in HOOK {
+            command.env_remove(name);
+        }
+        let output = command
             .current_dir(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(args)
@@ -229,5 +236,31 @@ mod snapshot_tests {
             assert_eq!(skill(&tree), "first\n");
             assert!(resolve(&tree.clone, "HEAD").is_err());
         }
+    }
+
+    /// The tests above, run again in a process whose environment names another
+    /// repository: they pass only if no read of the snapshot turns to it.
+    #[test]
+    fn the_repository_the_callers_environment_names_is_never_read() {
+        const NAME: &str = "the_repository_the_callers_environment_names_is_never_read";
+        let other = tempfile::tempdir().expect("other"); // lint-tempfile-dir: ok a disposable repository
+        git(other.path(), &["init", "-q", "-b", "main"]);
+        write(other.path(), "other.txt", "other\n");
+        git(other.path(), &["add", "-A"]);
+        git(other.path(), &["commit", "-qm", "other"]);
+        let (_, module) = module_path!().split_once("::").expect("a crate's module");
+        let mut command = Command::new(env::current_exe().expect("test executable")); // lint-subprocess-via-runner: ok test-only child
+        command.args([module, "--skip", NAME]);
+        let git_dir = other.path().join(".git");
+        for (name, value) in HOOK
+            .into_iter()
+            .zip([&git_dir, other.path(), &git_dir.join("index")])
+        {
+            command.env(name, value);
+        }
+        let output = command.output().expect("the tests above");
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{text}");
+        assert!(!text.contains(" 0 passed"), "{text}");
     }
 }

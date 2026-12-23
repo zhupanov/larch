@@ -6,9 +6,13 @@
 //! commit from upstream. With no commit to be had, `<run>/panel/shipped` holds
 //! a copy of the installed plugin's text instead. `<run>/panel/snapshot`
 //! records which, once for the audit, and every later call reads the record.
+//!
+//! Every read here is of the directory it names, never of the repository that
+//! the caller's `GIT_DIR` or `GIT_WORK_TREE` does, as inside a git hook. The
+//! git commands run without those variables too: the process layer clears them.
 
 use crate::{
-    implement_commit_route_commands::repo_root_of,
+    implement_commit_route_commands::work_dir_of,
     implement_epic_commands::{
         bindings,
         clone::{Git, failed, git_ref},
@@ -176,7 +180,7 @@ fn clear(dir: &Path) -> Result<(), String> {
 /// Says why the commit could not be read.
 fn holds_source(root: &Path) -> Result<bool, String> {
     let failed = |error| format!("cannot read {}'s HEAD: {error}", root.display());
-    let repository = GixRepository::open(root).map_err(failed)?;
+    let repository = GixRepository::open_ignoring_environment(root).map_err(failed)?;
     let head = repository
         .resolve_revision(&Revision::new("HEAD"))
         .map_err(failed)?;
@@ -207,7 +211,8 @@ fn development_checkout(root: &Path) -> Result<bool, String> {
 
 /// The root of the larch development checkout that holds `dir`.
 fn larch_checkout(dir: &Path) -> Option<PathBuf> {
-    repo_root_of(dir).filter(|root| holds_source(root) == Ok(true))
+    let repository = GixRepository::discover_ignoring_environment(dir).ok()?;
+    work_dir_of(&repository).filter(|root| holds_source(root) == Ok(true))
 }
 
 /// Make `source` hold the commit the installed larch was cut from, its `HEAD`
@@ -245,7 +250,7 @@ async fn commit(source: &Path, sources: &Sources, development: bool) -> Result<S
 
 /// The commit `revision` names in the repository at `dir`.
 fn resolve(dir: &Path, revision: &str) -> Result<String, String> {
-    GixRepository::open(dir)
+    GixRepository::open_ignoring_environment(dir)
         .map_err(|error| format!("{} is no git repository: {error}", dir.display()))?
         .resolve_revision(&Revision::new(revision))
         .map(|id| id.to_hex())
@@ -264,7 +269,7 @@ fn verified(dir: &Path, sha: &str) -> Result<(), String> {
 
 /// Whether the checkout at `dir` has an uncommitted edit, a new file included.
 fn dirty(dir: &Path) -> Result<bool, String> {
-    let status = GixRepository::open(dir)
+    let status = GixRepository::open_ignoring_environment(dir)
         .and_then(|repository| {
             repository.local_status(&StatusOptions {
                 pathspecs: Vec::new(),
