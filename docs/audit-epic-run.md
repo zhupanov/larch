@@ -990,11 +990,11 @@ It says `None.` when nothing counts. `## Not counted` is there only when a secti
 larch audit-epic-run file --run <dir> --proposal <dir>/proposal.md --dispositions <dir>/dispositions.tsv
 ```
 
-`file` files the proposal, the voted list, and the operator's decisions, then links them from the audited epic. The skill runs it only after the person said to file, never on a dry run and never with no person to ask. On success it exits 0 and prints two tab-separated lines, the same ones when it runs again:
+`file` files the proposal, the voted list, and the operator's decisions, then links them from the audited epic. The skill runs it only after the person said to file, never on a dry run and never with no person to ask. On success it exits 0 and prints two lines, the same ones when it runs again. A tab separates the columns, shown here as spaces:
 
 ```text
-filed	acme/tools#40	https://github.com/acme/tools/issues/40
-linked	acme/widgets#12	https://github.com/acme/widgets/issues/12#issuecomment-1
+filed    acme/tools#40    https://github.com/acme/tools/issues/40
+linked    acme/widgets#12    https://github.com/acme/widgets/issues/12#issuecomment-1
 ```
 
 `commented` replaces `filed` when the item was already open, with the comment's URL.
@@ -1017,13 +1017,13 @@ The link is a comment on the audited epic, `/audit-epic-run filed what this epic
 
 ### The dispositions file
 
-The session writes `dispositions.tsv` from the person's answer, one row for each item of `voted.md`, in any of its sections. Its columns are tab-separated:
+The session writes `dispositions.tsv` from the person's answer, one row for each item of `voted.md`, in any of its sections. A tab separates its columns, shown here as spaces:
 
 ```text
-item	disposition	to	changes	words
-2	not taken	-	-	too dear for what it saves\nkeep the panel as it is
-3	changed	cap the review at two rounds	-	two is enough here
-4	taken	-	20261201T101500Z-4c2e 3	this time it is worth it
+item    disposition    to    changes    words
+2    not taken    -    -    too dear for what it saves\nkeep the panel as it is
+3    changed    cap the review at two rounds    -    two is enough here
+4    taken    -    20261201T101500Z-4c2e 3    this time it is worth it
 ```
 
 | Column | Value |
