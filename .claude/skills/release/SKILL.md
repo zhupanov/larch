@@ -227,8 +227,23 @@ CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh"
 cargo build --quiet --locked --release --package larch-cli
 git add .claude-plugin/plugin.json Cargo.toml Cargo.lock
 git commit -m "Release v${NEW_VERSION}"
+LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob start \
+  --step release-prebuild \
+  --tmpdir "$NOTES_DIR" \
+  --budget-s 3600 \
+  -- \
+  "$PWD/scripts/larch.sh" release prebuild \
+  --commit "$(git rev-parse HEAD)" ||
+  printf '%s\n' "**⚠ /release: the early build did not start; the asset build will start from scratch.**" >&2
 CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" pr create --title "Release v${NEW_VERSION}" --body-file "$REDACTED_NOTES_FILE" --repo "$REPO"
 ```
+
+The `release-prebuild` job uses the CI wait to compile most of what
+`release build-assets` needs. It is only a head start. Never wait for it, check
+its result, or stop the release because of it. `release build-assets` waits up
+to 40 minutes for it, and builds from scratch when it left nothing usable. That
+includes a merged commit whose files differ from the release branch because
+`main` moved.
 
 Record `PR_NUMBER` from `scripts/larch.sh pr create` stdout. First wait for the
 candidate's ordinary PR checks. `merge pr` uses the merge queue when enabled
@@ -254,7 +269,7 @@ stop before tagging or creating a draft Release. Do not treat ordinary
 ```bash
 NOTES_DIR="$(dirname "$PR_LIST_FILE")"
 WORKTREE_LARCH="$PWD/target/release/larch"
-CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob start \
+LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob start \
   --step release-merge-queue \
   --tmpdir "$NOTES_DIR" \
   --budget-s 90000 \
@@ -345,10 +360,10 @@ if [ "${ADDED_PR_COUNT:-0}" -gt 0 ]; then
     --pr "$PR_NUMBER" > "$STAGE_ENV"
   cat "$STAGE_ENV"
 fi
-CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob start \
+LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob start \
   --step release-assets \
   --tmpdir "$NOTES_DIR" \
-  --budget-s 7200 \
+  --budget-s 10800 \
   -- \
   "$PWD/scripts/larch.sh" release build-assets \
   --version "$NEW_VERSION" \
@@ -361,9 +376,11 @@ Continue only when the asset bgjob launch prints
 
 `release build-assets` owns everything between the draft and a complete signed
 asset set. It tests and builds the tagged commit on this Mac in a clean
-temporary checkout, uploads the archive to the draft, dispatches the asset
+checkout, uploads the archive to the draft, dispatches the asset
 workflow at the tag to sign it, and waits for that run. It needs an Apple
-Silicon Mac. Wait for it only through this command, with Bash `timeout: 330000`:
+Silicon Mac. It first waits for a running early build, then finishes in that
+build's worktree. Without a usable early build it starts from scratch in a
+temporary one. Wait for it only through this command, with Bash `timeout: 330000`:
 
 ```bash
 NOTES_DIR="$(dirname "$PR_LIST_FILE")"
@@ -394,12 +411,17 @@ parent is the commit GitHub placed on `main`. `release finish` proves that
 first parent is an ancestor of `origin/main` without bypassing a squash-only
 queue.
 
-On candidate CI or merge failure, stop before staging a tag or draft. If
+On candidate CI or merge failure, stop before staging a tag or draft. An
+early build then stays in `${XDG_CACHE_HOME:-$HOME/.cache}/larch/release-build`
+until the next one replaces it. If
 `release build-assets` or draft validation fails after merge, keep the merged
 PR, tag, and mutable draft for repair, and never cut a second version. For
 recovery, repeat the stage verb, the `release-assets` bgjob and its wait, and
-validate-draft. A repeated `release build-assets` rebuilds from the tag and
-replaces the earlier upload. Asset replacement is
+validate-draft. A repeated `release build-assets` replaces the earlier upload.
+It uploads the same archive again if the build had finished, and otherwise
+rebuilds from the tag. The finished archive is kept in
+`${XDG_CACHE_HOME:-$HOME/.cache}/larch/release-build/archive-$RELEASE_COMMIT`
+until it is signed; delete that directory to force a new build. Asset replacement is
 allowed only while the Release remains a draft. To discard a bad draft and
 tag before publication, or to repair a `stable` tip that disagrees with the
 tag, follow the rollback sections of
@@ -590,6 +612,7 @@ Runtime helpers:
 - `"$PWD/scripts/larch.sh" release prepare`: fetch once unless `--no-fetch` is set for a dry run, pin `RELEASE_SHA`, write PR list (larch-logs housekeeping PRs excluded; count reported as `IGNORED_LARCHLOG_PR_COUNT`), aggregate bump KV
 - `"$PWD/scripts/larch.sh" release set-version`: synchronized plugin, Cargo workspace, internal path dependency, and lockfile version write
 - `"$PWD/scripts/larch.sh" release ensure-policy`: read and verify immutable-release policy without mutating repository configuration
+- `"$PWD/scripts/larch.sh" release prebuild`: compile the release branch commit on this Mac while its PR is in CI, so that `release build-assets` starts warm; it tests and publishes nothing
 - `"$PWD/scripts/larch.sh" release stage`: resolve the merged PR commit, build and tag its projection commit, and create or verify its draft Release; `--dry-run` builds and proves the projection only, with no tag, push, or draft
 - `"$PWD/scripts/larch.sh" release reconcile-notes`: recompute `baseline..SOURCE_COMMIT` PRs, write additions vs prepare's list, and surface `ADDED_PR_COUNT`
 - `"$PWD/scripts/larch.sh" release build-assets`: build and test the tagged commit on this Mac, upload the archive to the draft, and wait for the asset workflow to sign it

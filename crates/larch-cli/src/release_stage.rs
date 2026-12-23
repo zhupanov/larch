@@ -15,7 +15,7 @@ use std::{
 use larch_adapters::{
     AddRequest, CommitMessage, CommitRequest, FetchMode, FetchRequest, GitCli, GitCliPolicy,
     GitRef, GitRefspec, GitRemote, GixRepository, MergeRequest, RepositoryRoot, SecureTempDir,
-    TagMutationRequest, TemporaryRoot, TokioProcessRunner, WorktreePath, WorktreeRequest,
+    TagMutationRequest, TemporaryRoot, TokioProcessRunner,
     clock::TokioClock,
     github::{
         AssetUpload, AttestationOperations, DraftReleaseInput, OctocrabAttestationTransport,
@@ -31,8 +31,9 @@ use larch_core::{
 };
 
 use crate::{
-    git_command_runtime::exact_name_only_request, release_assets, release_build, release_common,
-    release_plugin_runtime,
+    git_command_runtime::{GitCommandRuntime, exact_name_only_request},
+    release_assets, release_build, release_common, release_plugin_runtime,
+    release_worktree::{EarlyBuild, ReleaseCommits, Worktrees, release_cache_root},
 };
 
 const ASSET_WORKFLOW: &str = "rust-release-assets.yaml";
@@ -87,6 +88,35 @@ fn staged_kv(version: &str, staged: &StagedRelease) -> Vec<(&'static str, String
         ("DRY_RUN", flag(staged.dry_run)),
         ("DRAFT_READY", flag(!staged.dry_run)),
     ]
+}
+
+/// Compile `commit` early, so that `release build-assets` starts warm.
+pub fn prebuild(commit: &str) -> ExitCode {
+    release_common::command(
+        Ok(()),
+        |()| prebuild_at(commit),
+        |()| {
+            emit_kv("PREBUILD_COMMIT", commit);
+            emit_kv("PREBUILD_READY", "true");
+        },
+    )
+}
+
+fn prebuild_at(commit: &str) -> Result<(), String> {
+    if !release_assets::is_commit(commit) {
+        return Err("invalid commit".to_owned());
+    }
+    let current = env::current_dir().map_err(|error| error.to_string())?;
+    let git = GitCommandRuntime::for_repository(&current)?;
+    let worktrees = Worktrees {
+        repo_root: git.policy.working_directory(),
+        runtime: &git.runtime,
+        cancellation: &git.cancellation,
+        runner: &git.runner,
+    };
+    EarlyBuild::create(&release_cache_root(), &worktrees, commit, |worktree| {
+        release_build::compile(worktree, None)
+    })
 }
 
 pub fn build_assets(version: &str, repo: &str, source_commit: &str) -> ExitCode {
@@ -171,11 +201,14 @@ trait Services: release_common::PostMergeReleaseServices {
         release: &ReleaseState,
         input: &DraftReleaseInput,
     ) -> Result<ReleaseState, String>;
-    /// Build, test, and package the tagged commit on this machine.
+    /// Build, test, and package the tagged commit on this machine, or return
+    /// the archive that an earlier call finished for the same commit.
     fn build_archive(
         &self,
         identity: &release_build::BuildIdentity<'_>,
     ) -> Result<release_build::BuiltArchive, String>;
+    /// Delete the finished archive, which is signed and published to the draft.
+    fn forget_archive(&self, identity: &release_build::BuildIdentity<'_>);
     fn replace_draft_asset(
         &self,
         repo: &RepoSlug,
@@ -409,15 +442,36 @@ impl Services for ProductionServices {
         &self,
         identity: &release_build::BuildIdentity<'_>,
     ) -> Result<release_build::BuiltArchive, String> {
-        with_detached_worktree(
-            self.repository_root(),
-            &self.runtime,
-            &self.cancellation,
-            self.runner(),
-            identity.projection_commit,
-            "larch-release-build-",
-            |worktree| release_build::build(worktree, identity),
-        )
+        let license = self.candidate_license(identity.projection_commit)?;
+        let root = release_cache_root();
+        release_build::kept_or_built(&root, identity, &license, || {
+            let worktrees = Worktrees {
+                repo_root: self.repository_root(),
+                runtime: &self.runtime,
+                cancellation: &self.cancellation,
+                runner: self.runner(),
+            };
+            let commits = ReleaseCommits {
+                tagged: identity.projection_commit,
+                merged: identity.merged_commit,
+            };
+            let build = |worktree: &Path| release_build::build(worktree, identity);
+            let early = EarlyBuild::claim(
+                &root,
+                &worktrees,
+                commits,
+                |worktree| release_build::compile(worktree, Some(identity)),
+                |delay| self.wait_for_asset_run_poll(delay),
+            )?;
+            if let Some(early) = early {
+                return early.finish(build);
+            }
+            worktrees.with_temporary(commits.tagged, "larch-release-build-", build)
+        })
+    }
+
+    fn forget_archive(&self, identity: &release_build::BuildIdentity<'_>) {
+        release_build::forget_kept(&release_cache_root(), identity);
     }
 
     fn replace_draft_asset(
@@ -681,84 +735,22 @@ pub fn build_projection_commit_with_git(
     stable_oid: &str,
     version: &str,
 ) -> Result<String, String> {
-    with_detached_worktree(
+    let worktrees = Worktrees {
         repo_root,
         runtime,
         cancellation,
         runner,
-        source_commit,
-        "larch-release-projection-",
-        |worktree| {
-            build_projection_commit_in_worktree(
-                worktree,
-                runtime,
-                cancellation,
-                runner,
-                stable_oid,
-                version,
-            )
-        },
-    )
-}
-
-/// Run `operate` in a detached temporary worktree checked out at `commit`.
-///
-/// The worktree is always removed, whether or not `operate` succeeds.
-fn with_detached_worktree<T>(
-    repo_root: &Path,
-    runtime: &LarchRuntime,
-    cancellation: &Cancellation,
-    runner: &TokioProcessRunner,
-    commit: &str,
-    prefix: &str,
-    operate: impl FnOnce(&Path) -> Result<T, String>,
-) -> Result<T, String> {
-    let temporary_root =
-        TemporaryRoot::resolve(Some(&env::temp_dir())).map_err(|error| error.to_string())?;
-    let temporary =
-        SecureTempDir::create(&temporary_root, prefix).map_err(|error| error.to_string())?;
-    let worktree_path = temporary.path().join("worktree");
-    let worktree = WorktreePath::new(worktree_path.clone()).map_err(|error| error.to_string())?;
-
-    let root_policy =
-        GitCliPolicy::new(repo_root.to_path_buf()).map_err(|error| error.to_string())?;
-    let root_git = GitCli::new(runner, root_policy);
-
-    runtime
-        .block_on(root_git.worktree(
-            WorktreeRequest::Add {
-                branch: None,
-                detach: true,
-                path: worktree.clone(),
-                start_point: Some(GitRef::new(commit).map_err(|error| error.to_string())?),
-            },
+    };
+    worktrees.with_temporary(source_commit, "larch-release-projection-", |worktree| {
+        build_projection_commit_in_worktree(
+            worktree,
+            runtime,
             cancellation,
-        ))
-        .map_err(|error| error.to_string())?;
-
-    let result = operate(&worktree_path);
-
-    let removed = runtime
-        .block_on(root_git.worktree(
-            WorktreeRequest::Remove {
-                force: true,
-                path: worktree,
-            },
-            cancellation,
-        ))
-        .map(|_| ())
-        .map_err(|error| {
-            // The temporary directory is reclaimed on drop, but a failed removal
-            // leaves the repository's worktree administrative entry behind; name
-            // the path so an operator can `git worktree prune` it.
-            format!(
-                "failed to remove temporary release worktree {}: {error}",
-                worktree_path.display()
-            )
-        });
-
-    // Surface an operation failure first; otherwise a cleanup failure fails closed.
-    result.and_then(|value| removed.map(|()| value))
+            runner,
+            stable_oid,
+            version,
+        )
+    })
 }
 
 fn build_projection_commit_in_worktree(
@@ -835,9 +827,11 @@ fn build_projection_commit_in_worktree(
 
 /// Build the release archive here, then have the asset workflow sign it.
 ///
-/// Rerunning after any failure is safe while the release is still a draft: the
-/// build starts over from the tagged commit and replaces the earlier upload,
-/// and the workflow accepts only the archive whose metadata this call sends.
+/// Rerunning after any failure is safe while the release is still a draft: it
+/// replaces the earlier upload, and the workflow accepts only the archive whose
+/// metadata this call sends. A finished archive is kept until it is signed, so
+/// a rerun after a failed upload or signing does not build again. A failed build
+/// starts over from the tagged commit.
 fn build_assets_with(
     services: &dyn Services,
     version: &str,
@@ -858,12 +852,13 @@ fn build_assets_with(
     let merged_commit = parents
         .first()
         .ok_or_else(|| "tagged projection commit has no parent".to_owned())?;
-    let built = services.build_archive(&release_build::BuildIdentity {
+    let identity = release_build::BuildIdentity {
         version,
         tag: &tag,
         projection_commit: source_commit,
         merged_commit,
-    })?;
+    };
+    let built = services.build_archive(&identity)?;
     // The build takes minutes, so read the draft again before changing it.
     let release = mutable_draft(services, &slug, &tag)?;
     services.replace_draft_asset(
@@ -890,11 +885,13 @@ fn build_assets_with(
     services.dispatch_workflow(&WorkflowDispatchRequest {
         repository: repository.clone(),
         workflow: ASSET_WORKFLOW.to_owned(),
-        git_reference: tag,
+        git_reference: tag.clone(),
         inputs: BTreeMap::from([("fragment".to_owned(), built.fragment)]),
     })?;
     let run = registered_run(services, &repository, &filters, &earlier, source_commit)?;
-    completed_run(services, &repository, run.database_id)
+    let completed = completed_run(services, &repository, run.database_id)?;
+    services.forget_archive(&identity);
+    Ok(completed)
 }
 
 fn mutable_draft(
@@ -1361,6 +1358,11 @@ mod tests {
                 archive: b"archive".to_vec(),
                 fragment: "fragment".to_owned(),
             })
+        }
+        fn forget_archive(&self, identity: &release_build::BuildIdentity<'_>) {
+            self.events
+                .borrow_mut()
+                .push(format!("forget {}", identity.projection_commit));
         }
         fn replace_draft_asset(
             &self,
@@ -2071,6 +2073,7 @@ mod tests {
                 "upload larch.tar.gz to 42".to_owned(),
                 "dispatch rust-release-assets.yaml at v1.2.3 with {\"fragment\": \"fragment\"}"
                     .to_owned(),
+                format!("forget {PROJECTION}"),
             ]
         );
         assert_eq!(services.clock.now().elapsed(), Duration::ZERO);
@@ -2166,6 +2169,13 @@ mod tests {
         assert_eq!(
             build_assets(&failed),
             Err("asset workflow run 11 concluded failure".to_owned())
+        );
+        // The finished archive stays for the rerun.
+        assert!(
+            !failed
+                .events
+                .borrow()
+                .contains(&format!("forget {PROJECTION}"))
         );
 
         let stuck = FakeServices {

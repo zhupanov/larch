@@ -29,7 +29,7 @@ struct ExpectedCommand {
     clean_install_test: Option<&'static str>,
 }
 
-const EXPECTED_COMMANDS: [ExpectedCommand; 20] = [
+const EXPECTED_COMMANDS: [ExpectedCommand; 21] = [
     ExpectedCommand::new("plugin", "read-version", 7749, Some("clean-install-plugin-read-version")),
     ExpectedCommand::new("release", "asset-candidate", 7747, Some("clean-install-release-asset-candidate")),
     ExpectedCommand::new("release", "build-assets", 7751, None),
@@ -39,6 +39,7 @@ const EXPECTED_COMMANDS: [ExpectedCommand; 20] = [
     ExpectedCommand::new("release", "finish", 7752, None),
     ExpectedCommand::new("release", "package-asset", 7747, Some("clean-install-release-package-asset")),
     ExpectedCommand::new("release", "plugin-runtime", 7748, Some("clean-install-release-plugin-runtime")),
+    ExpectedCommand::new("release", "prebuild", 7751, None),
     ExpectedCommand::new("release", "prepare", 7749, Some("clean-install-release-prepare")),
     ExpectedCommand::new("release", "promote", 7752, None),
     ExpectedCommand::new("release", "promote-latest", 7752, None),

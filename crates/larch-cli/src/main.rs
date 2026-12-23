@@ -147,6 +147,7 @@ mod release_prepare;
 mod release_publish;
 mod release_stage;
 mod release_version;
+mod release_worktree;
 mod rendering_commands;
 mod repo_size_commands;
 mod run_lifecycle_commands;
@@ -2500,6 +2501,8 @@ enum ReleaseCommand {
     Finish(FinishReleaseArguments),
     /// Package one target archive and metadata fragment.
     PackageAsset(PackageAssetArguments),
+    /// Compile the release branch commit early for a later `build-assets`.
+    Prebuild(PrebuildArguments),
     /// Prepare the release window, PR list, and aggregate bump.
     Prepare(PrepareReleaseArguments),
     /// Recompute release notes PRs against the merged source commit.
@@ -2549,6 +2552,12 @@ struct BuildAssetsArguments {
     repository: String,
     #[arg(long)]
     source_commit: String,
+}
+
+#[derive(Args)]
+struct PrebuildArguments {
+    #[arg(long)]
+    commit: String,
 }
 
 #[derive(Args)]
@@ -4181,6 +4190,7 @@ fn run_release(
             &arguments.repository,
             &arguments.source_commit,
         )),
+        ReleaseCommand::Prebuild(arguments) => Ok(release_stage::prebuild(&arguments.commit)),
         ReleaseCommand::ClassifyBump(arguments) => Ok(release_prepare::classify_bump(
             &release_prepare::ClassifyArguments {
                 base: arguments.base,

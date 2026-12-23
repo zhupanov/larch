@@ -275,14 +275,39 @@ both the selection and handoff boundaries.
 
 `larch release build-assets` compiles the release on the operator's Mac, and
 the Rust asset workflow signs it. The command checks out the exact tagged
-projection commit in a new temporary worktree. It requires the tag,
-`.claude-plugin/plugin.json`, and Cargo workspace version to agree, and it
-tests and builds the only supported target, `aarch64-apple-darwin`. The build
+projection commit in its own worktree, new or prepared as described below. It
+requires the tag, `.claude-plugin/plugin.json`, and Cargo workspace version to
+agree, and it tests and builds the only supported target, `aarch64-apple-darwin`. The build
 gets a fixed environment: a short allowlist of ambient variables, with no
 credential, compiler flag, or larch variable. The command refuses an executable
 that has the wrong architecture, version, or minimum macOS version, or that
 embeds a local path. It packages only `larch` and `LICENSE` with normalized
 archive metadata and uploads the archive to the draft Release.
+
+`larch release prebuild` can compile the release branch commit earlier, while
+its PR is in CI. It uses the same fixed environment, runs no tests, and
+publishes nothing. Its worktree lives in a mode-`0700` directory under the
+user's cache, `larch/release-build`. Every early build gets a new path there,
+and an exclusive system lock allows one at a time.
+
+`build-assets` takes that worktree only when all of this holds:
+
+- The early build completed.
+- Its commit has the same Git tree as the merged commit. The tagged commit adds
+  only the generated `plugin/`.
+- After the tagged commit is checked out there, the checkout has no modified,
+  untracked, or ignored file outside `target/`, and no index flag that hides one.
+- Everything the final build needs compiles there at the tagged commit.
+
+Then every step above runs in full: tests, release compile, and executable
+checks. Only Cargo's compiled output in `target/` carries over. The worktree is
+removed after that one use. Otherwise `build-assets` uses a new temporary
+worktree.
+
+A finished archive stays in the same private directory until the workflow has
+signed it, so a failed upload does not cost a new build. A rerun uses it only for
+the same version, tag, and tagged commit, after checking its size, digest,
+layout, and license again.
 
 The command then dispatches the workflow at the tag and passes the archive's
 metadata fragment, which names its SHA-256 digest. The workflow runs on a
@@ -292,9 +317,9 @@ fragment exactly, so replacing the uploaded file alone cannot get it signed.
 
 An attestation therefore proves that larch's release workflow accepted this
 archive for this tag and commit. It does not prove that GitHub compiled it. The
-operator's Mac, its Rust toolchain, and its Cargo registry cache are trusted
-build inputs. So is any account that can dispatch the workflow at a release tag
-and write to the draft: it can get an archive of its choosing signed. Such an
+operator's Mac, its Rust toolchain, its Cargo registry cache, and that
+private directory are trusted build inputs. So is any account that
+can dispatch the workflow at a release tag and write to the draft: it can get an archive of its choosing signed. Such an
 account could already push a tag whose workflow signs arbitrary content.
 
 The workflow attests the archive through GitHub artifact attestations. Its

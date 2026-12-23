@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use predicates::prelude::*;
 use support::TempRepo;
 
-const COMMANDS: [(&str, &str, u64, Option<&str>); 20] = [
+const COMMANDS: [(&str, &str, u64, Option<&str>); 21] = [
     (
         "plugin",
         "read-version",
@@ -45,6 +45,7 @@ const COMMANDS: [(&str, &str, u64, Option<&str>); 20] = [
         7748,
         Some("clean-install-release-plugin-runtime"),
     ),
+    ("release", "prebuild", 7751, None),
     (
         "release",
         "prepare",

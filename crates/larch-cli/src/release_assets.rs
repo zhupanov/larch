@@ -40,6 +40,9 @@ struct PlatformContract {
     version: String,
 }
 
+/// The fragment's name beside a kept archive.
+const FRAGMENT_FILE: &str = "fragment.json";
+
 fn target_contracts() -> [(&'static str, PlatformContract); 1] {
     [(
         "aarch64-apple-darwin",
@@ -146,6 +149,45 @@ pub fn package(arguments: &PackageArguments) -> Result<(String, String), String>
 }
 
 /// Prove that `root` is a checkout of `source_commit` whose versions match `tag`.
+/// Read back what [`package`] produced, and check it again against the release
+/// identity. Returns the archive's name and bytes, and the metadata fragment.
+pub fn read_packaged(
+    directory: &Path,
+    version: &str,
+    tag: &str,
+    source_commit: &str,
+    target: &str,
+    license_text: &[u8],
+) -> Result<(String, Vec<u8>, String), String> {
+    let read = || -> Result<_, AssetError> {
+        let identity = identity(version, tag, source_commit)?;
+        let record = fragment_record(&directory.join(FRAGMENT_FILE), &identity, target)?;
+        let archive_path = directory.join(&record.archive);
+        verify_record_file(&record, &archive_path, license_text)?;
+        let unreadable = |error| AssetError::new(format!("kept archive is not readable: {error}"));
+        let archive = fs::read(&archive_path).map_err(unreadable)?;
+        // Both results must be what was checked, even if the files changed since.
+        if sha256_hex(&archive) != record.sha256 {
+            return Err(AssetError::new("kept archive changed while it was read"));
+        }
+        let fragment = fragment_json(&identity, &record);
+        Ok((record.archive, archive, fragment))
+    };
+    read().map_err(|error| error.to_string())
+}
+
+/// Write an archive and its fragment for a later [`read_packaged`].
+pub fn write_packaged(
+    directory: &Path,
+    name: &str,
+    archive: &[u8],
+    fragment: &str,
+) -> Result<(), String> {
+    fs::write(directory.join(name), archive)
+        .and_then(|()| fs::write(directory.join(FRAGMENT_FILE), fragment))
+        .map_err(|error| error.to_string())
+}
+
 pub fn verify_candidate_checkout(
     root: &Path,
     tag: &str,

@@ -9,11 +9,11 @@ use std::{
     env,
     ffi::OsString,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
-use crate::release_assets;
+use crate::{release_assets, release_worktree::require_private};
 
 const TARGET: &str = "aarch64-apple-darwin";
 const DEPLOYMENT_TARGET: &str = "11.0";
@@ -45,15 +45,55 @@ pub struct BuiltArchive {
     pub fragment: String,
 }
 
+/// Compile in `worktree` the tests and the release executable, and run nothing.
+///
+/// Cargo reuses this work when [`build`] runs in the same directory with the
+/// same environment, so both take them from the same functions. The early build
+/// has no `identity`, because the release commits do not exist yet. Only
+/// `larch-cli` reads them, so only that crate has to be compiled again once they
+/// do. With an `identity`, this compiles everything `build` will need, and so
+/// proves that work from an early build is usable.
+///
+/// # Errors
+/// Returns a message when the host is not an Apple Silicon Mac, a compile fails,
+/// or `worktree` is not a checkout of the identity's tagged commit.
+pub fn compile(worktree: &Path, identity: Option<&BuildIdentity<'_>>) -> Result<(), String> {
+    require_apple_silicon()?;
+    let ambient = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
+    let mut environment = base_environment(ambient);
+    let roots = local_roots(worktree, ambient)?;
+    if let Some(identity) = identity {
+        release_assets::verify_candidate_checkout(
+            worktree,
+            identity.tag,
+            identity.projection_commit,
+        )?;
+    }
+    let mut tests = test_arguments();
+    tests.push("--no-run");
+    run(worktree, "cargo", &tests, &environment)?;
+    environment.extend(remap_environment(&roots));
+    if let Some(identity) = identity {
+        environment.extend(commit_environment(identity));
+    }
+    run(worktree, "cargo", &build_arguments(), &environment)
+}
+
+fn require_apple_silicon() -> Result<(), String> {
+    if (env::consts::OS, env::consts::ARCH) == ("macos", "aarch64") {
+        Ok(())
+    } else {
+        Err("release assets must be built on an Apple Silicon Mac".to_owned())
+    }
+}
+
 /// Build the archive from `worktree`, a clean checkout of the tagged commit.
 ///
 /// # Errors
 /// Returns a message when the host is not an Apple Silicon Mac, the checkout is
 /// not the tagged commit, or any test, build, or executable check fails.
 pub fn build(worktree: &Path, identity: &BuildIdentity<'_>) -> Result<BuiltArchive, String> {
-    if (env::consts::OS, env::consts::ARCH) != ("macos", "aarch64") {
-        return Err("release assets must be built on an Apple Silicon Mac".to_owned());
-    }
+    require_apple_silicon()?;
     release_assets::verify_candidate_checkout(worktree, identity.tag, identity.projection_commit)?;
     let ambient = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
     let environment = base_environment(ambient);
@@ -61,7 +101,8 @@ pub fn build(worktree: &Path, identity: &BuildIdentity<'_>) -> Result<BuiltArchi
 
     run(worktree, "cargo", &test_arguments(), &environment)?;
     let mut build_environment = environment.clone();
-    build_environment.extend(release_environment(identity, &roots));
+    build_environment.extend(remap_environment(&roots));
+    build_environment.extend(commit_environment(identity));
     run(worktree, "cargo", &build_arguments(), &build_environment)?;
 
     let binary = worktree.join("target").join(TARGET).join("release/larch");
@@ -98,6 +139,85 @@ pub fn build(worktree: &Path, identity: &BuildIdentity<'_>) -> Result<BuiltArchi
         &environment,
     )?;
     package(worktree, &binary, identity)
+}
+
+/// Return the archive kept below `root` for exactly this release, or `build` one
+/// and keep it.
+///
+/// A kept archive must pass every check that needs no build: identity, target,
+/// size, digest, archive layout, and license.
+///
+/// # Errors
+/// Returns only an error from `build`. An archive that cannot be kept is a
+/// warning.
+pub fn kept_or_built(
+    root: &Path,
+    identity: &BuildIdentity<'_>,
+    license: &[u8],
+    build: impl FnOnce() -> Result<BuiltArchive, String>,
+) -> Result<BuiltArchive, String> {
+    let directory = kept_directory(root, identity);
+    if directory.exists() {
+        let kept = require_private(root).and_then(|()| {
+            release_assets::read_packaged(
+                &directory,
+                identity.version,
+                identity.tag,
+                identity.projection_commit,
+                TARGET,
+                license,
+            )
+        });
+        match kept {
+            Ok((name, archive, fragment)) => {
+                eprintln!("release build: using the archive finished earlier for this commit");
+                return Ok(BuiltArchive {
+                    name,
+                    archive,
+                    fragment,
+                });
+            }
+            Err(error) => eprintln!("release build: cannot use the kept archive: {error}"),
+        }
+    }
+    let finished = build()?;
+    if let Err(error) = keep(root, &directory, &finished) {
+        eprintln!("release build: the finished archive was not kept: {error}");
+    }
+    Ok(finished)
+}
+
+/// Each tagged commit has its own directory, so one release never replaces or
+/// deletes the archive of another.
+fn kept_directory(root: &Path, identity: &BuildIdentity<'_>) -> PathBuf {
+    root.join(format!("archive-{}", identity.projection_commit))
+}
+
+/// Put a complete directory in place at once.
+fn keep(root: &Path, directory: &Path, finished: &BuiltArchive) -> Result<(), String> {
+    require_private(root)?;
+    let new = tempfile::tempdir_in(root).map_err(|error| error.to_string())?;
+    release_assets::write_packaged(
+        new.path(),
+        &finished.name,
+        &finished.archive,
+        &finished.fragment,
+    )?;
+    if directory.exists() {
+        fs::remove_dir_all(directory).map_err(|error| error.to_string())?;
+    }
+    fs::rename(new.path(), directory).map_err(|error| error.to_string())
+}
+
+/// Delete the archive kept below `root` for this release, if any.
+pub fn forget_kept(root: &Path, identity: &BuildIdentity<'_>) {
+    let directory = kept_directory(root, identity);
+    if directory.exists()
+        && let Err(error) = require_private(root)
+            .and_then(|()| fs::remove_dir_all(&directory).map_err(|error| error.to_string()))
+    {
+        eprintln!("release build: {}: {error}", directory.display());
+    }
 }
 
 fn package(
@@ -213,18 +333,8 @@ fn push_root(
     Ok(())
 }
 
-fn release_environment(
-    identity: &BuildIdentity<'_>,
-    roots: &[(String, &'static str)],
-) -> Vec<(OsString, OsString)> {
-    let flags = |prefix: &str, separator: &str| {
-        roots
-            .iter()
-            .map(|(root, replacement)| format!("{prefix}{root}={replacement}"))
-            .collect::<Vec<_>>()
-            .join(separator)
-    };
-    vec![
+fn commit_environment(identity: &BuildIdentity<'_>) -> [(OsString, OsString); 2] {
+    [
         (
             "LARCH_RELEASE_PROJECTION_COMMIT".into(),
             identity.projection_commit.into(),
@@ -233,6 +343,18 @@ fn release_environment(
             "LARCH_RELEASE_SOURCE_COMMIT".into(),
             identity.merged_commit.into(),
         ),
+    ]
+}
+
+fn remap_environment(roots: &[(String, &'static str)]) -> [(OsString, OsString); 2] {
+    let flags = |prefix: &str, separator: &str| {
+        roots
+            .iter()
+            .map(|(root, replacement)| format!("{prefix}{root}={replacement}"))
+            .collect::<Vec<_>>()
+            .join(separator)
+    };
+    [
         (
             "CARGO_ENCODED_RUSTFLAGS".into(),
             flags("--remap-path-prefix=", "\u{1f}").into(),
@@ -318,6 +440,10 @@ fn capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        cell::Cell,
+        os::unix::fs::{PermissionsExt as _, symlink},
+    };
 
     const IDENTITY: BuildIdentity<'static> = BuildIdentity {
         version: "1.2.3",
@@ -372,7 +498,8 @@ mod tests {
         let worktree = tempfile::tempdir().expect("worktree");
         let ambient = |name: &str| (name == "HOME").then(|| home.path().as_os_str().to_owned());
         let roots = local_roots(worktree.path(), ambient).expect("roots");
-        let environment = release_environment(&IDENTITY, &roots);
+        let mut environment = Vec::from(remap_environment(&roots));
+        environment.extend(commit_environment(&IDENTITY));
         assert_eq!(
             value(&environment, "LARCH_RELEASE_PROJECTION_COMMIT"),
             Some(IDENTITY.projection_commit)
@@ -397,6 +524,80 @@ mod tests {
             }
         }
         local_roots(worktree.path(), |_| None).expect_err("HOME is required");
+    }
+
+    #[test]
+    fn a_finished_archive_is_reused_only_for_its_own_commit_and_unchanged() {
+        let directory = tempfile::tempdir().expect("directory");
+        let root = directory.path().join("cache");
+        let binary = directory.path().join("larch");
+        fs::write(&binary, "#!/bin/sh\nprintf 'larch 1.2.3\\n'\n").expect("binary");
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).expect("mode");
+        fs::write(directory.path().join("LICENSE"), "license\n").expect("license");
+        let builds = Cell::new(0);
+        let get = |identity: &BuildIdentity<'_>| {
+            let built = kept_or_built(&root, identity, b"license\n", || {
+                builds.set(builds.get() + 1);
+                package(directory.path(), &binary, identity)
+            })
+            .expect("archive");
+            (built.name, built.archive, built.fragment)
+        };
+        let first = get(&IDENTITY);
+        assert_eq!(get(&IDENTITY), first);
+        assert_eq!(builds.get(), 1);
+
+        // The kept bytes no longer match their digest.
+        let kept = kept_directory(&root, &IDENTITY).join(&first.0);
+        fs::write(&kept, b"other").expect("damage");
+        assert_eq!(get(&IDENTITY), first);
+        assert_eq!(builds.get(), 2);
+
+        // The tag moved to another commit.
+        let retagged = BuildIdentity {
+            projection_commit: IDENTITY.merged_commit,
+            ..IDENTITY
+        };
+        assert_ne!(get(&retagged).2, first.2);
+        assert_eq!(builds.get(), 3);
+        assert_eq!(get(&IDENTITY), first);
+        assert_eq!(builds.get(), 3);
+
+        forget_kept(&root, &retagged);
+        get(&retagged);
+        assert_eq!(builds.get(), 4);
+
+        // A failed build keeps nothing.
+        forget_kept(&root, &IDENTITY);
+        kept_or_built(&root, &IDENTITY, b"license\n", || {
+            Err("cargo test failed".to_owned())
+        })
+        .err()
+        .expect("failure");
+        assert!(!kept_directory(&root, &IDENTITY).exists());
+    }
+
+    #[test]
+    fn nothing_is_read_written_or_deleted_through_a_linked_cache_directory() {
+        let directory = tempfile::tempdir().expect("directory");
+        let elsewhere = directory.path().join("elsewhere");
+        let foreign = kept_directory(&elsewhere, &IDENTITY).join("file");
+        fs::create_dir_all(foreign.parent().expect("parent")).expect("foreign directory");
+        fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o700)).expect("mode");
+        fs::write(&foreign, "foreign").expect("foreign file");
+        let root = directory.path().join("cache");
+        symlink(&elsewhere, &root).expect("link");
+        let archive = kept_or_built(&root, &IDENTITY, b"license\n", || {
+            Ok(BuiltArchive {
+                name: "larch.tar.gz".to_owned(),
+                archive: b"archive".to_vec(),
+                fragment: "fragment".to_owned(),
+            })
+        });
+        assert_eq!(archive.expect("archive").archive, b"archive");
+        forget_kept(&root, &IDENTITY);
+        assert_eq!(fs::read(&foreign).expect("foreign file"), b"foreign");
+        assert_eq!(fs::read_dir(&elsewhere).expect("directory").count(), 1);
     }
 
     #[test]
