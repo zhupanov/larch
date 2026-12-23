@@ -233,6 +233,10 @@ No reviewer of the panel: no review, check or discuss call named one, and no rou
 
 None: no call of a reviewer was recorded.
 
+## Skill steps
+
+No skill step in the state.
+
 ## Timelines
 
 ### By step

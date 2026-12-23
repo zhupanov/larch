@@ -605,6 +605,52 @@ A row cites the costs comments of the reviewer's calls, then the timelines of th
 
 A cost row whose `cli:` key has another form is counted in neither table by reviewer, and a sentence names it. `read` lists such a line as a [fault](#faults) and leaves it out, so only a run directory changed after `read` has one.
 
+### *Skill steps*
+
+What the steps of kind `skill`, which run another larch skill, cost and left behind. The targets and the hand-offs come from [the two tables](implement-epic.md#skill-steps) that a protocol-2 checkpoint keeps in each session's timeline comment, so they outlive the run's scratch directory. With no `state` block, with one that can't be read, or with no skill step in it, one sentence says so. Every table lists every skill step, with `-` for what nothing recorded.
+
+**What a skill can give to be counted here.** Each field is optional, and one that is not given shows `-`:
+
+| Field | Where the skill gives it | What it fills |
+|---|---|---|
+| `targets: <n>` | the hand-back | *Targets given* |
+| `follow-ups: <issue>=<kind>[,<issue>=<kind>...]` or `none` | the hand-back | *Kind* |
+| `fix: yes` or `fix: no` | a target's report | *Fix made* |
+| `follow-up: <issue> <kind>` | a target's report | *Kind* |
+
+#### Targets
+
+A row for each target a report row names, in byte order within its step. *Reports* counts the rows over the sessions covered, and *Last report* is the latest one's `report`: `gathered`, `relayed` or `none`. *Fix made* is `yes` where any report says so, `no` where they say only that, and `-` where none says.
+
+A second table has a row for each step. *Agents*, *Starts* and *Dollars* are those of the agents the skill started (role `skill/sub`), without CLI calls. They are `0` for a step whose skill agent started none, and `-` for a step with no cost row of a skill. *Targets given* is the `targets` of the step's latest hand-back. No report says which agent worked its target, so no table splits an agent's dollars by target.
+
+#### Hand-offs
+
+A row for each agent that ran the skill (role `skill`), a successor included, by its first request.
+
+- ***Finished*** is that of the hand-back recorded for the agent in its session, else what [its transcript](#the-owners-and-skill-steps-transcripts) says, else `-`.
+- ***Outstanding*** joins the `waiting`, `waiting_for` and `stopped` cells of a hand-back that did not finish. A cell the skill did not give is left out, and one it gave empty is `none`. Without such a hand-back it is what the transcript says, else `-`.
+- ***Notices*** is the cost row's count, `-` in a record from before that column.
+
+#### Notices by child
+
+The notices of `notices.tsv`, counted by the child that waits and the background call it had last made. The child's id stands after its description, since two children may have one description. An agent whose transcript was read and holds no notice has the row `none`, `-`, `0`. One whose transcript was not read has `unknown`, `unknown` and its cost row's count.
+
+#### Follow-up issues
+
+The rows of `followups.tsv` by the skill's own word for why it filed each issue, and `all` for each step.
+
+- ***Kind*** is `-` where the skill gave none, and for an issue [the forge couldn't read](#what-the-forge-knows).
+- ***Unknown*** counts the issues whose state or whose repository's archived flag the forge couldn't give. They count in no other column but *Issues*, so with any of them *Last closed* is a lower bound.
+- ***Won't do*** is `closed_as` `not-planned`: GitHub's reason, or GitLab's status.
+- ***Last closed*** is the latest closing day the forge gave, `-` when it gave none.
+
+The columns are `-` in a run directory with no `followups.tsv`, which `read` filled before it asked the forge, and with a `state` block that has no found list.
+
+A cell cites the costs comments of its agents and the timeline comments of its hand-back and report rows. What a transcript says rests on its agent's costs comment, and a follow-up row on `state`.
+
+With `--session`, the agents and the recorded rows are the named sessions' alone, and the issues those found in the steps their agents were charged to. A step with a hand-back or a report recorded there, and no agent charged to it, is listed with `-` for its issues.
+
 ### *Timelines*
 
 These tables show where the steps' time went and how they landed, from the step owners' logs. The run's own lines, and those of no step (`-`), are left out. With no step's line in the epic, or with `--session` none of the selected steps', one sentence stands instead, and [*Overtakes*](#overtakes) after it with `--beside`. Times are `H:MM:SS`, and a row's evidence is the `timeline:<key>` of each session whose lines it read.

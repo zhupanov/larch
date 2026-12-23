@@ -195,6 +195,10 @@ No reviewer of the panel: no review, check or discuss call named one, and no rou
 
 None: no call of a reviewer was recorded.
 
+## Skill steps
+
+No state in the epic: no skill step to read.
+
 ## Timelines
 
 No timeline in the epic: no checkpoint has recorded a step owner's log, so the steps' phases and their durations are unknown.

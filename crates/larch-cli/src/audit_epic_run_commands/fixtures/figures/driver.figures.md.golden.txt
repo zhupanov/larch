@@ -380,6 +380,10 @@ The reviewers' command-line calls, a cost row each attempt. *Reviews*: the round
 | cursor | 1 | 0 | 1 | 1 | 0 | 0 | 300 | 300 | `costs:20260201T080000Z-00a1` |
 | all | 4 | 0 | 4 | 4 | 0 | 0 | 900 | 225 | `costs:20260201T080000Z-00a1` |
 
+## Skill steps
+
+No skill step in the state.
+
 ## Timelines
 
 ### By step

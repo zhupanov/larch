@@ -14,6 +14,9 @@ pub const STEP_KINDS: &str =
 pub const NO_STATE: &str = "No state block in the epic: no run of /implement-epic has written one, so there are no steps to charge, and no review figures.";
 pub const STATE_UNREAD: &str =
     "The epic's state block can't be read, so there are no steps to charge, and no review figures.";
+pub const NO_SKILL_STATE: &str = "No state in the epic: no skill step to read.";
+pub const SKILL_STATE_UNREAD: &str = "The epic's state block can't be read: no skill step to read.";
+pub const NO_SKILL_STEP: &str = "No skill step in the state.";
 pub const NO_FOUND: &str = "No found list: the state block has none, so the bugs are unknown.";
 pub const NO_TIMELINE: &str = "No timeline in the epic: no checkpoint has recorded a step owner's log, so the steps' phases and their durations are unknown.";
 pub const NO_WAITS: &str = "No wait line in the timeline: the pipelines' times are unknown.";
@@ -32,6 +35,14 @@ pub const FIRST_SESSIONS: &str = "None: these sessions are the first that ran th
 pub const NO_WORK: &str = "None asked, and no agent's work names a question.";
 pub const NO_WORK_KNOWN: &str =
     "No timeline in the epic, and no agent's work names a question: the questions are unknown.";
+
+/// `--session` left out every skill step of the state.
+#[must_use]
+pub fn no_selected_skill_step(keys: &str) -> String {
+    format!(
+        "None of the state's skill steps was worked in {keys}: no agent of theirs was charged to one, and they recorded no hand-back or report of one."
+    )
+}
 
 /// No step the agents of `keys` were charged to is in the timeline.
 #[must_use]
