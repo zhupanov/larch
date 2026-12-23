@@ -415,6 +415,14 @@ pub fn cli_limits(lookup: impl Fn(&str) -> Option<String>) -> Result<ProbeLimits
     })
 }
 
+/// `GRACE_SECONDS` (default 2) alone, between a call's TERM and its KILL.
+///
+/// # Errors
+/// Refuses a value that is not a number of seconds above 0.
+pub fn grace_setting(lookup: impl Fn(&str) -> Option<String>) -> Result<Seconds, String> {
+    read_seconds(&lookup, "GRACE_SECONDS", "2")
+}
+
 /// How long a protocol-2 round command waits for a step's round lock, in
 /// seconds: `ROUND_LOCK_SECONDS`, unset or blank meaning 60; `0` tries once.
 ///

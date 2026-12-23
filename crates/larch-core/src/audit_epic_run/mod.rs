@@ -10,6 +10,7 @@
 //! * [`decisions`]: what the operator decided on earlier audits.
 //! * [`figures`]: the numbers an audit's proposal may quote, from those tables.
 //! * [`filing`]: what an audit files, and how a rerun finds a lost write.
+//! * [`panel`]: the reviewers' snapshot, stage and answers.
 //! * [`proposal`]: the check of a proposal against those numbers.
 //! * [`read`]: the tables `read` makes of the epic's records.
 //! * [`settings`]: the `LARCH_AUDIT_EPIC_RUN_<NAME>` environment variables.
@@ -18,6 +19,7 @@
 pub mod decisions;
 pub mod figures;
 pub mod filing;
+pub mod panel;
 pub mod proposal;
 pub mod read;
 pub mod settings;

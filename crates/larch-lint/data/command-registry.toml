@@ -674,6 +674,15 @@ clean_install_test = "clean-install-audit-epic-run-figures"
 
 [[commands]]
 domain = "audit-epic-run"
+verb = "panel"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9213
+migration_issue = 9237
+clean_install_test = "clean-install-audit-epic-run-panel"
+
+[[commands]]
+domain = "audit-epic-run"
 verb = "start"
 machine_stdout = true
 owner = "rust"

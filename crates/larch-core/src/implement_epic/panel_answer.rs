@@ -107,21 +107,34 @@ fn staged(heads: &[Option<String>]) -> String {
 }
 
 /// At most 120 characters of a line, for a fault text.
-fn clip(line: &str) -> String {
+pub(crate) fn clip(line: &str) -> String {
     line.chars().take(120).collect()
 }
 
 /// The lines of the last block between the markers, blank lines around it
 /// dropped.
 pub(crate) fn between_markers(answer: &str) -> Result<Vec<&str>, String> {
+    between(answer, OPEN, CLOSE)
+}
+
+/// The lines of the last block between a line `opening` and a line
+/// `closing`, blank lines around it dropped.
+///
+/// # Errors
+/// Refuses an answer with no such block, or an empty one.
+pub(crate) fn between<'a>(
+    answer: &'a str,
+    opening: &str,
+    closing: &str,
+) -> Result<Vec<&'a str>, String> {
     let lines: Vec<&str> = answer.lines().collect();
     let is = |line: &str, marker: &str| line.trim_end_matches([' ', '\r']) == marker;
-    let Some(close) = lines.iter().rposition(|line| is(line, CLOSE)) else {
-        return Err(format!("no markers: no line `{CLOSE}` in the answer"));
+    let Some(close) = lines.iter().rposition(|line| is(line, closing)) else {
+        return Err(format!("no markers: no line `{closing}` in the answer"));
     };
-    let Some(open) = lines[..close].iter().rposition(|line| is(line, OPEN)) else {
+    let Some(open) = lines[..close].iter().rposition(|line| is(line, opening)) else {
         return Err(format!(
-            "no markers: no line `{OPEN}` before the last `{CLOSE}`"
+            "no markers: no line `{opening}` before the last `{closing}`"
         ));
     };
     let inner: Vec<&str> = lines[open + 1..close]
@@ -170,7 +183,7 @@ fn check_heads(line: &str, heads: &[Option<String>]) -> Result<(), String> {
 }
 
 /// A count: digits.
-fn count(text: &str) -> Option<u32> {
+pub(crate) fn count(text: &str) -> Option<u32> {
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
@@ -178,7 +191,7 @@ fn count(text: &str) -> Option<u32> {
 }
 
 /// A number written plainly: digits with no leading zero, 1 or more.
-fn plain(text: &str) -> Option<u32> {
+pub(crate) fn plain(text: &str) -> Option<u32> {
     if text.starts_with('0') {
         return None;
     }

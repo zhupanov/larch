@@ -231,6 +231,15 @@ impl PanelPins {
         &self.pins
     }
 
+    /// The row of `role` and `cli` alone, so that a probe asks that one CLI
+    /// for that one model.
+    #[must_use]
+    pub fn only(&self, role: Role, cli: Cli) -> Self {
+        Self {
+            pins: self.pin(role, cli).cloned().into_iter().collect(),
+        }
+    }
+
     /// The pin of one role and CLI.
     #[must_use]
     pub fn pin(&self, role: Role, cli: Cli) -> Option<&Pin> {
