@@ -38,7 +38,7 @@ use crate::{
 const ASSET_WORKFLOW: &str = "rust-release-assets.yaml";
 const ASSET_RUN_REGISTRATION_TIMEOUT: Duration = Duration::from_secs(60);
 const ASSET_RUN_POLL_INTERVAL: Duration = Duration::from_secs(5);
-const ASSET_RUN_COMPLETION_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+const ASSET_RUN_COMPLETION_TIMEOUT: Duration = Duration::from_hours(1);
 const ASSET_RUN_COMPLETION_INTERVAL: Duration = Duration::from_secs(20);
 const ASSET_RUN_NOT_REGISTERED: &str = "dispatched asset workflow run is not registered";
 const ASSET_RUN_NOT_COMPLETED: &str = "asset workflow run did not complete in time";
