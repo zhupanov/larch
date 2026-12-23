@@ -196,6 +196,7 @@ fn drains(driver: &Driver<'_>, page: &mut Page<'_>) {
         return;
     };
     let checkpoints = driver.run.rows("checkpoints.tsv");
+    let agents = driver.run.rows(AGENTS_FILE);
     let rows: Vec<TableRow> = sessions(driver)
         .flat_map(|session| of_agent(recorded, session).map(move |one| (session, one)))
         .map(|(session, one)| {
@@ -205,6 +206,14 @@ fn drains(driver: &Driver<'_>, page: &mut Page<'_>) {
             let [transcript, opening, rest @ ..] =
                 ["transcript", "opening", "drained", "context", "from"]
                     .map(|column| cell(one, column));
+            // A transcript found may hold no request.
+            let opening = if opening == UNKNOWN {
+                of(agents, session)
+                    .find(|agent| cell(agent, "role") == "session")
+                    .map_or(UNKNOWN, |agent| cell(agent, "opening"))
+            } else {
+                opening
+            };
             row(
                 driver,
                 session,
@@ -391,11 +400,24 @@ impl<'a> LoopWork<'a> {
     }
 }
 
-/// `<session>, <n>` for each, `; ` between.
-fn counted<'a>(sessions: impl Iterator<Item = (&'a str, u64)>) -> String {
+/// `<session>, <n>` for each with any, `; ` between, each count also a cell
+/// of `figures.tsv` named `<what>, <session>`.
+fn counted<'a>(
+    driver: &Driver<'_>,
+    what: &str,
+    sessions: impl Iterator<Item = (&'a str, u64)>,
+    page: &mut Page<'_>,
+) -> String {
     sessions
         .filter(|(_, count)| *count > 0)
-        .map(|(session, count)| format!("{}, {count}", code(session)))
+        .map(|(session, count)| {
+            page.summary(
+                &format!("{what}, {session}"),
+                &count.to_string(),
+                &driver.shown_by(session),
+            );
+            format!("{}, {count}", code(session))
+        })
         .collect::<Vec<_>>()
         .join("; ")
 }
@@ -471,9 +493,12 @@ fn by_prompt(driver: &Driver<'_>, work: Option<&LoopWork<'_>>, page: &mut Page<'
         &rows,
     );
     let without = counted(
+        driver,
+        "Requests with no price",
         work.sessions
             .iter()
             .filter_map(|(session, read)| read.as_ref().map(|read| (*session, read.unpriced))),
+        page,
     );
     if !without.is_empty() {
         let models: Vec<String> = work.unpriced.iter().map(|model| code(model)).collect();
@@ -523,7 +548,6 @@ fn messages(driver: &Driver<'_>, work: Option<&LoopWork<'_>>, page: &mut Page<'_
             )
         }));
     }
-    let without = counted(outside.into_iter());
     if rows.is_empty() {
         page.text(sentences::NO_OPERATOR_TURN);
     } else {
@@ -537,6 +561,12 @@ fn messages(driver: &Driver<'_>, work: Option<&LoopWork<'_>>, page: &mut Page<'_
             &rows,
         );
     }
+    let without = counted(
+        driver,
+        "Turns outside the interval",
+        outside.into_iter(),
+        page,
+    );
     if !without.is_empty() {
         page.text(&format!("Outside the interval, left out: {without}."));
     }
@@ -638,17 +668,31 @@ pub fn operator_wrote(driver: &Driver<'_>, sessions: [&str; 2], end: i64, start:
     if !sessions.iter().any(is_read) {
         return UNKNOWN.to_owned();
     }
-    let times: BTreeSet<&str> = sessions
-        .iter()
-        .flat_map(|session| of(messages, session))
-        .filter(|line| cell(line, "what") == "operator")
-        .map(|line| cell(line, "time"))
-        .filter(|time| secs(time).is_some_and(|time| (end..=start).contains(&time)))
-        .collect();
+    // The two can share a transcript, so a time stands as often as in the one
+    // that has it most: two messages can share a second.
+    let mut times: BTreeMap<&str, usize> = BTreeMap::new();
+    for session in sessions {
+        let mut own: BTreeMap<&str, usize> = BTreeMap::new();
+        for time in of(messages, session)
+            .filter(|line| cell(line, "what") == "operator")
+            .map(|line| cell(line, "time"))
+            .filter(|time| secs(time).is_some_and(|time| (end..=start).contains(&time)))
+        {
+            *own.entry(time).or_default() += 1;
+        }
+        for (time, count) in own {
+            let most = times.entry(time).or_default();
+            *most = count.max(*most);
+        }
+    }
     if times.is_empty() {
         return "none".to_owned();
     }
-    times.into_iter().collect::<Vec<_>>().join(", ")
+    times
+        .into_iter()
+        .flat_map(|(time, count)| std::iter::repeat_n(time, count))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(test)]

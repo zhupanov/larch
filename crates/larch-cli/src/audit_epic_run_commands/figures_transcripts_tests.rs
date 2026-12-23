@@ -111,6 +111,8 @@ mod audit_epic_run_transcript_figures_tests {
             sonnet("10:00:10", "req_l8", &larch("t8", "loop-end")),
             // Between the sessions' intervals.
             from_human("10:20:00"),
+            // Another message in the same second.
+            from_human("10:20:00"),
             sonnet("10:20:05", "req_l9", &start("t9", 2)),
             from_human("11:00:00"),
             sonnet("11:00:05", "req_l11", &larch("t10", "loop-start")),
@@ -256,6 +258,49 @@ mod audit_epic_run_transcript_figures_tests {
     }
 
     #[test]
+    fn a_count_a_sentence_gives_is_a_cell_too() {
+        with_transcripts(|world| {
+            printed(&args(world));
+            let cells = cells(world);
+            for (table, what, count) in [
+                (
+                    "The loop driver's requests by prompt",
+                    "Requests with no price",
+                    "1",
+                ),
+                ("The operator's messages", "Turns outside the interval", "2"),
+            ] {
+                assert_eq!(
+                    cells[&[
+                        table.to_owned(),
+                        "summary".to_owned(),
+                        format!("{what}, {ONE}")
+                    ]],
+                    [count.to_owned(), ONE.to_owned(), format!("costs:{ONE}")],
+                    "{table}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn a_transcript_with_no_request_leaves_the_opening_to_the_cost_row() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let world = laid(kind);
+            keep(
+                &agent_file(&world, "cccc"),
+                &[said("11:00:25", &Value::Null, "Read the brief.")],
+            );
+            world.read();
+            let shown = printed(&args(&world));
+            assert_eq!(
+                rows(&shown, "Opening and drain")[1][..3],
+                [THREE, "yes", "21000"]
+            );
+        }
+    }
+
+    #[test]
     fn a_selected_session_still_reads_the_one_before_it() {
         with_transcripts(|world| {
             let shown = printed(&of_sessions(world, THREE));
@@ -267,7 +312,7 @@ mod audit_epic_run_transcript_figures_tests {
             assert_eq!(rows(&shown, "Skill versions")[0][4], "yes");
             assert_eq!(
                 rows(&shown, "Between sessions")[0][6],
-                "2026-01-02T10:20:00Z, 2026-01-02T11:00:00Z"
+                "2026-01-02T10:20:00Z, 2026-01-02T10:20:00Z, 2026-01-02T11:00:00Z"
             );
             assert_eq!(
                 rows(&shown, "Session numbers with no costs row"),
@@ -325,30 +370,32 @@ mod audit_epic_run_transcript_figures_tests {
 
     #[test]
     fn a_transcript_outside_the_root_gives_no_figure() {
-        let world = laid(ForgeKind::GitHub);
-        let outside = world.path().join("home/elsewhere/feed.jsonl");
-        fs::create_dir_all(outside.parent().expect("a parent")).expect("directory");
-        fs::rename(world.loop_transcript(), &outside).expect("rename");
-        world.bind(
-            ONE,
-            &Binding {
-                session: ONE.to_owned(),
-                transcript: outside.display().to_string(),
-                ..world.binding()
-            },
-        );
-        world.read();
-        assert_eq!(world.refusals().len(), 1);
-        let shown = printed(&args(&world));
-        for table in [
-            "Context by source",
-            "Compactions",
-            "The loop driver's requests by prompt",
-            "The operator's messages",
-        ] {
-            let row = &rows(&shown, table)[0];
-            assert_eq!(row[0], ONE, "{table}");
-            assert!(row[1..].iter().all(|cell| cell == "-"), "{table}: {row:?}");
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let world = laid(kind);
+            let outside = world.path().join("home/elsewhere/feed.jsonl");
+            fs::create_dir_all(outside.parent().expect("a parent")).expect("directory");
+            fs::rename(world.loop_transcript(), &outside).expect("rename");
+            world.bind(
+                ONE,
+                &Binding {
+                    session: ONE.to_owned(),
+                    transcript: outside.display().to_string(),
+                    ..world.binding()
+                },
+            );
+            world.read();
+            assert_eq!(world.refusals().len(), 1);
+            let shown = printed(&args(&world));
+            for table in [
+                "Context by source",
+                "Compactions",
+                "The loop driver's requests by prompt",
+                "The operator's messages",
+            ] {
+                let row = &rows(&shown, table)[0];
+                assert_eq!(row[0], ONE, "{table}");
+                assert!(row[1..].iter().all(|cell| cell == "-"), "{table}: {row:?}");
+            }
         }
     }
 
@@ -411,5 +458,38 @@ mod audit_epic_run_transcript_figures_tests {
                 ["session 1", "2026-02-06T11:00:00Z", "the transcript", "-"],
             ],
         );
+    }
+
+    /// The key of `20260201T080000Z-00a1` tells its start: a call right before
+    /// is its own, unless a later call of its number is.
+    #[test]
+    fn a_session_whose_key_is_past_its_call_is_recorded() {
+        for (started, lost) in [
+            (&["2026-02-01T07:59:59Z"][..], None),
+            (
+                &["2026-02-01T07:50:00Z", "2026-02-01T07:59:59Z"],
+                Some("2026-02-01T07:50:00Z"),
+            ),
+            (
+                &["2026-02-01T07:50:00Z", "2026-02-01T08:00:30Z"],
+                Some("2026-02-01T07:50:00Z"),
+            ),
+        ] {
+            on_each_forge(DRIVER, |world| {
+                let mut table = "session\ttime\twhat\tnumber\n".to_owned();
+                for time in started {
+                    writeln!(table, "20260201T080000Z-00a1\t{time}\tsession\t1")
+                        .expect("write to a string");
+                }
+                fs::write(world.path().join("messages.tsv"), table).expect("messages");
+                let shown = printed(&args(world));
+                let told: Vec<String> = rows(&shown, "Session numbers with no costs row")
+                    .into_iter()
+                    .filter(|row| row[2] == "the transcript")
+                    .map(|row| row[1].clone())
+                    .collect();
+                assert_eq!(told, Vec::from_iter(lost.map(str::to_owned)), "{started:?}");
+            });
+        }
     }
 }

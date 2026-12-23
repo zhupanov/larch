@@ -487,6 +487,7 @@ impl<'a> Driver<'a> {
     fn launched(&self, loops: &BTreeMap<&'a str, BTreeMap<u32, &'a str>>) -> Vec<Launched<'a>> {
         let launches = transcripts::launches(self);
         let times: BTreeSet<i64> = launches.keys().map(|(time, _)| *time).collect();
+        let called: Vec<(i64, u32)> = launches.keys().copied().collect();
         let mut lost: Vec<Launched<'a>> = Vec::new();
         for ((time, number), shown_in) in launches {
             let before = times.range(..time).next_back().copied();
@@ -500,10 +501,22 @@ impl<'a> Driver<'a> {
                     key_time(session)
                         .is_some_and(|key| time <= key && next.is_none_or(|next| key < next))
                 } else {
+                    let ended = secs(cell(row, "ended"));
                     key_time(session).is_some_and(|key| {
-                        key <= time
-                            && secs(cell(row, "ended"))
-                                .map_or_else(|| is_new(key), |ended| time <= ended)
+                        if key <= time {
+                            ended.map_or_else(|| is_new(key), |ended| time <= ended)
+                        } else {
+                            // A key is issued past the clock when the clock is
+                            // not past the last one. The call is then the last
+                            // of the session's number before its end.
+                            shown_in.contains(&session)
+                                && self.number(row) == Some(number)
+                                && ended.is_some_and(|ended| {
+                                    !called.iter().any(|(other, of)| {
+                                        *of == number && (time + 1..=ended).contains(other)
+                                    })
+                                })
+                        }
                     })
                 };
                 its_own && self.number(row).is_none_or(|own| own == number)
