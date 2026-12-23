@@ -37,6 +37,7 @@ pub const NO_WORK_KNOWN: &str =
     "No timeline in the epic, and no agent's work names a question: the questions are unknown.";
 pub const NO_ANOMALIES: &str = "No anomalies recorded in the epic: no session logged one, or the run predates the record. The anomalies are unknown.";
 pub const NO_COVERED_ANOMALY: &str = "None in the sessions covered.";
+pub const NO_ANOMALIES_TABLE: &str = "Unknown: the audit was read before the anomalies were.";
 pub const NO_SKILL_TABLE: &str = "Unknown: the audit was read before the sessions' skills were.";
 pub const NO_COMMITS_TABLE: &str = "Unknown: the audit was read before the skill's commits were.";
 pub const COMMITS_UNREAD: &str =

@@ -235,4 +235,41 @@ mod audit_epic_run_anomalies_tests {
             );
         }
     }
+
+    #[test]
+    fn a_read_from_before_the_anomalies_leaves_them_unknown() {
+        on_each_forge(|world| {
+            fs::remove_file(world.path().join("anomalies.tsv")).expect("a table");
+            printed(&args(world));
+            assert_eq!(
+                section(world, "Anomalies"),
+                ["Unknown: the audit was read before the anomalies were."]
+            );
+            let rows = section(world, "By state");
+            assert_eq!(rows.len(), 4, "{rows:?}");
+            for row in rows {
+                assert_eq!(cells(&row)[1..7], ["-"; 6], "{row}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_session_whose_only_comment_is_broken_keeps_its_session() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let epic = "=== body\nThe epic.\n=== anomalies:20260102T080000Z-00a1:2\nA1. x\n";
+            let world = world(kind, [epic, "", ""]);
+            printed(&args(&world));
+            let text = world.file("figures.tsv");
+            for table in ["By state", "Skill since"] {
+                let own: Vec<&str> = text
+                    .lines()
+                    .filter(|line| line.starts_with(&format!("{table}\t{ONE}\t")))
+                    .collect();
+                assert!(!own.is_empty(), "no {table}: {text}");
+                for line in own {
+                    assert!(line.ends_with(&format!("\t{ONE}\t-")), "{line}");
+                }
+            }
+        }
+    }
 }

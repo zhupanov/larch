@@ -47,7 +47,11 @@ pub fn write(run: &Run, page: &mut Page<'_>) {
         .iter()
         .flat_map(|session| entries(run, session))
         .collect();
-    list(run, &sessions, &entries, page);
+    if run.table(FILE).is_some() {
+        list(run, &sessions, &entries, page);
+    } else {
+        page.text(sentences::NO_ANOMALIES_TABLE);
+    }
     by_state(run, &sessions, &entries, page);
 }
 
@@ -153,6 +157,7 @@ fn list(run: &Run, sessions: &[String], entries: &[Entry<'_>], page: &mut Page<'
 
 fn by_state(run: &Run, sessions: &[String], entries: &[Entry<'_>], page: &mut Page<'_>) {
     page.heading(3, "By state");
+    let read = run.table(FILE).is_some();
     let logged = |session: &str| run.has_evidence(&block_id(BLOCK, session));
     let (last, first): (Vec<&String>, Vec<&String>) = sessions
         .iter()
@@ -174,7 +179,7 @@ fn by_state(run: &Run, sessions: &[String], entries: &[Entry<'_>], page: &mut Pa
             ];
             let mut cells = vec![Cell::code(session)];
             cells.extend(counts.map(|count| {
-                Cell::text(if logged(session) {
+                Cell::text(if read && logged(session) {
                     count.to_string()
                 } else {
                     UNKNOWN.to_owned()
@@ -188,7 +193,7 @@ fn by_state(run: &Run, sessions: &[String], entries: &[Entry<'_>], page: &mut Pa
         .collect();
     page.table(
         &[
-            Column::key("Session"),
+            Column::own_session("Session"),
             Column::new("Anomalies"),
             Column::new("Closed"),
             Column::new("Open"),
@@ -198,5 +203,7 @@ fn by_state(run: &Run, sessions: &[String], entries: &[Entry<'_>], page: &mut Pa
         ],
         &rows,
     );
-    page.text(BY_STATE);
+    if read {
+        page.text(BY_STATE);
+    }
 }

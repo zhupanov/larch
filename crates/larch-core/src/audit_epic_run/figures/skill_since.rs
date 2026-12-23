@@ -246,7 +246,7 @@ fn ran(run: &Run, starts: &BTreeMap<&str, i64>, read: &Later<'_>, page: &mut Pag
         .collect();
     page.table(
         &[
-            Column::key("Session"),
+            Column::own_session("Session"),
             Column::new("Started"),
             Column::new("Version"),
             Column::new("Source commit"),

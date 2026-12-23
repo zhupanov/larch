@@ -87,35 +87,41 @@ pub fn filed_cells(anomaly: &Anomaly, state: &str) -> [String; 3] {
 }
 
 /// The words a session wrote before its first `A<n>.` entry, as entries `-1`,
-/// `-2` and so on: each line, or each list item with the indented lines under
-/// it. A `Filed as:` line belongs to the words above it.
+/// `-2` and so on.
+///
+/// Each line is one, or each list item with the indented lines and the deeper
+/// items under it. A `Filed as:` line belongs to the words above it.
 #[must_use]
 pub fn free_words(text: &str) -> Vec<Anomaly> {
     let mut entries: Vec<Anomaly> = Vec::new();
+    // How far the last entry's list mark is indented, for a list item.
+    let mut item: Option<usize> = None;
     let words = text
         .lines()
         .take_while(|line| parse_anomalies(line).0.is_empty())
         .filter(|line| !line.trim().is_empty());
     for line in words {
         let said = line.trim();
+        let indent = line.len() - line.trim_start().len();
+        let listed = ["- ", "* ", "+ "]
+            .iter()
+            .find_map(|mark| said.strip_prefix(mark));
         if let Some(last) = entries.last_mut() {
             if let Some(filed) = said.strip_prefix("Filed as:") {
                 filed.trim().clone_into(&mut last.filed);
                 continue;
             }
-            if line.starts_with([' ', '\t']) {
+            let within = listed.is_none() || item.is_some_and(|item| indent > item);
+            if indent > 0 && within {
                 last.what.push(' ');
                 last.what.push_str(said);
                 continue;
             }
         }
-        let what = ["- ", "* ", "+ "]
-            .iter()
-            .find_map(|mark| said.strip_prefix(mark))
-            .unwrap_or(said);
+        item = listed.map(|_| indent);
         entries.push(Anomaly {
             entry: format!("-{}", entries.len() + 1),
-            what: what.trim().to_owned(),
+            what: listed.unwrap_or(said).trim().to_owned(),
             ..Anomaly::default()
         });
     }
@@ -143,6 +149,25 @@ mod tests {
             ]
         );
         assert_eq!(free_words("A1. first\nstray\n"), []);
+    }
+
+    #[test]
+    fn indented_siblings_are_entries_of_their_own() {
+        let shown = |text: &str| -> Vec<[String; 2]> {
+            free_words(text)
+                .into_iter()
+                .map(|entry| [entry.what, entry.filed])
+                .collect()
+        };
+        let items = "  - One\n    - its part\n    Filed as: acme/app#3\n  - Two\n    goes on\n    Filed as: acme/app#4\n";
+        let own = [
+            ["One - its part".to_owned(), "acme/app#3".to_owned()],
+            ["Two goes on".to_owned(), "acme/app#4".to_owned()],
+        ];
+        assert_eq!(shown(items), own);
+        let under_a_line = shown(&format!("Seen:\n{items}"));
+        assert_eq!(under_a_line[0], ["Seen:", ""]);
+        assert_eq!(under_a_line[1..], own);
     }
 
     #[test]

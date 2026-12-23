@@ -376,7 +376,7 @@ Each table's last column, *Evidence*, holds the ids of `evidence.tsv` that the r
 | `sessions` | the keys of the sessions the cell rests on, comma-separated, or `-` |
 | `evidence` | the row's evidence ids, comma-separated, or `-`; in a session's own column, that session's alone |
 
-A cell rests on the sessions of its row's evidence. A line of another epic's run (`--beside`) is cited as `<epic>:<id>`, and its session as `<epic>:<key>`. In a table with a column for each session, it rests on its column's session alone. A figure that one session supports so never reads as a trend.
+A cell rests on the sessions of its row's evidence. A line of another epic's run (`--beside`) is cited as `<epic>:<id>`, and its session as `<epic>:<key>`. In a table with a column for each session, it rests on its column's session alone. A row of [*By state*](#by-state) and of the sessions' table of [*Skill since*](#skill-since) rests on the session it names too, so it keeps that session where its evidence is `-`. A figure that one session supports so never reads as a trend.
 
 ### `--session`
 
@@ -802,15 +802,15 @@ What a finished step cost each session with the session agent counted in: *Drive
 
 Every anomaly the session agents logged, with the issue it was filed as, so that the proposal can answer each. Sessions stand in the order of `sessions.tsv`, entries in the order they were logged.
 
-- ***Anomaly*** is the entry's `A<n>`. What a session wrote before its first entry is `-1`, `-2` and so on: one row for each line, or for each list item with its indented lines. Those rows rest on the session's anomalies comment, the others on their own entry.
+- ***Anomaly*** is the entry's `A<n>`. What a session wrote before its first entry is `-1`, `-2` and so on: one row for each line, or for each list item with its indented lines and the deeper items under it. Those rows rest on the session's anomalies comment, the others on their own entry.
 - ***Issue*** is what the `Filed as:` line names, a reference or a URL as it was written. It is `-` for an anomaly that was not filed, with the reason in *Why*, and `?` where no issue is named or there is no such line.
 - ***State*** is `open`, `closed`, `unknown` where the forge could not say, or `-` with no issue. `read` asks for the issues of numbered entries alone, so an issue named in the words before them is `unknown`.
 
-With no anomalies comment in the epic it says `No anomalies recorded in the epic: no session logged one, or the run predates the record. The anomalies are unknown.` With comments but no row for the sessions covered, it says `None in the sessions covered.` Covered sessions whose comment can't be read are named: `Unknown: the anomalies of <sessions>, whose anomalies comment can't be read.`
+With no anomalies comment in the epic it says `No anomalies recorded in the epic: no session logged one, or the run predates the record. The anomalies are unknown.` With comments but no row for the sessions covered, it says `None in the sessions covered.` Covered sessions whose comment can't be read are named: `Unknown: the anomalies of <sessions>, whose anomalies comment can't be read.` With no `anomalies.tsv` in the run directory, [its sentence](#worth-a-look-their-issues) stands in place of all these.
 
 #### By state
 
-A row for each session, with its anomalies counted by state. *Not filed* counts the issues `-`, and *No issue named* the issues `?`. A session with no readable anomalies comment is a row of `-`. The sessions with anomalies and no costs comment follow the others.
+A row for each session, with its anomalies counted by state. *Not filed* counts the issues `-`, and *No issue named* the issues `?`. A session with no readable anomalies comment is a row of `-`, as every session is with no `anomalies.tsv`. The sessions with anomalies and no costs comment follow the others.
 
 ### *Skill since*
 
@@ -840,6 +840,7 @@ An audit read before `read` wrote one of these tables has a sentence in its plac
 
 | Table | The sentence |
 |---|---|
+| `anomalies.tsv` | `Unknown: the audit was read before the anomalies were.` |
 | `skills.tsv` | `Unknown: the audit was read before the sessions' skills were.` |
 | `skill-commits.tsv` | `Unknown: the audit was read before the skill's commits were.` |
 | `skill-issues.tsv` | `Unknown: the audit was read before the issues' states were.` |
