@@ -284,7 +284,7 @@ pub fn yaml_shell_blocks(source: &str) -> Vec<(usize, String)> {
             index += 1;
             continue;
         };
-        if matches!(payload, "|" | "|-" | "|+" | ">" | ">-" | ">+") {
+        if is_yaml_block_header(payload) {
             let mut body = String::new();
             let mut first_line = None;
             index += 1;
@@ -311,6 +311,14 @@ pub fn yaml_shell_blocks(source: &str) -> Vec<(usize, String)> {
         index += 1;
     }
     blocks
+}
+
+/// Whether a field value opens a block scalar, with or without a trailing comment.
+fn is_yaml_block_header(payload: &str) -> bool {
+    let (indicator, rest) = payload.split_once([' ', '\t']).unwrap_or((payload, ""));
+    let rest = rest.trim_start();
+    matches!(indicator, "|" | "|-" | "|+" | ">" | ">-" | ">+")
+        && (rest.is_empty() || rest.starts_with('#'))
 }
 
 fn yaml_shell_payload(line: &str) -> Option<(usize, &str)> {

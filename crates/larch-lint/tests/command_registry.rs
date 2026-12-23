@@ -216,13 +216,22 @@ fn rows_without_an_exact_migration_leaf_fail_closed() {
 #[test]
 fn calls_through_a_forwarding_function_are_live_callers() {
     let path = ".github/actions/example/action.yaml";
-    let source: &[u8] = b"run: |\n  plugin_larch() {\n    LARCH_BINARY=\"$built\" \\\n      \"$GITHUB_WORKSPACE/scripts/larch.sh\" \"$@\"\n  }\n  # plugin_larch reads nothing here\n  echo plugin_larch reads nothing\n  true # plugin_larch reads nothing\n  echo \"; plugin_larch reads nothing\"\n  if plugin_larch --version \\\n    && plugin_larch fixture run --output out && time plugin_larch fixture orphan --root \"$(pwd)\"; then\n    other_larch fixture ignored\n  fi\n";
-    for (callers, finding) in [
+    let script = "  plugin_larch() {\n    LARCH_BINARY=\"$built\" \\\n      \"$GITHUB_WORKSPACE/scripts/larch.sh\" \"$@\"\n  }\n  # plugin_larch reads nothing here\n  echo plugin_larch reads nothing\n  true # plugin_larch reads nothing\n  echo \"; plugin_larch reads nothing\"\n  if plugin_larch --version \\\n    && plugin_larch fixture run --output out && time plugin_larch fixture orphan --root \"$(pwd)\"; then\n    other_larch fixture ignored\n  fi\n";
+    let source = format!("run: |\n{script}");
+    let commented = format!("run: | # plugin validation\n{script}");
+    for (source, callers, finding) in [
         (
+            &source,
             format!("[[callers]]\npath = \"{path}\"\nkind = \"ci\"\nrust = [\"fixture run\"]\n"),
             "live command fixture orphan has no ownership row",
         ),
         (
+            &source,
+            String::new(),
+            "production caller .github/actions/example/action.yaml is missing from the ledger",
+        ),
+        (
+            &commented,
             String::new(),
             "production caller .github/actions/example/action.yaml is missing from the ledger",
         ),
@@ -230,7 +239,7 @@ fn calls_through_a_forwarding_function_are_live_callers() {
         let repository = TempRepo::new();
         let command = command_row("rust", Some("clean-install-fixture-run"));
         prepare(&repository, &format!("{command}\n{callers}"));
-        repository.write(path, source);
+        repository.write(path, source.as_bytes());
         repository.commit_all();
 
         TempRepo::command_from(repository.path())
