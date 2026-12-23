@@ -1,5 +1,7 @@
 //! *The driver*: what the session agents spent around the owners, how long the
 //! run waited on the operator, and what lies between one session and the next.
+//!
+//! [`transcripts`] writes the section's tables that need the transcripts.
 
 use super::{
     cost::{is_call, question},
@@ -7,11 +9,16 @@ use super::{
     page::{Cell, Column, Page, TableRow},
     questions::{Asking, Questions},
     run::{Row, Run, STATE_FILE, cell, is_driver},
-    sentences,
+    sentences, transcripts,
 };
 use crate::{
     audit_epic_run::read::{AGENTS_FILE, SESSIONS_FILE, evidence::block_id},
-    implement_epic::{cost::cli::CallKey, timeline::Answer, utc_seconds},
+    implement_epic::{
+        blocks::key_started,
+        cost::{cli::CallKey, prices::PriceTable},
+        timeline::Answer,
+        utc_seconds,
+    },
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -28,13 +35,13 @@ const MANY: u32 = 100;
 const INTERVALS: &str = "Each row runs from the session agent's previous checkpoint line, or the session's start, to this one. *Requests* and *Dollars* are what it added in between, *Context at the end* and *Steps finished* what the line records. A session keeps at most one line per 10 minutes, plus its last.";
 const PAUSES: &str = "In an interval over an hour nothing was handed back, landed or put on the waiting list, since each of those writes a checkpoint, and the session agent's one-hour cache lapsed unless it sent a request (*Requests*).";
 const QUESTIONS: &str = "An answer settles the latest open asking of its ref. *Answer*: the operator's words, then the PR whose approval the answer lifted; - while it is open, and where the record has no words.";
-const BETWEEN: &str = "*Gap*: from the end of the session before to this one's start. *Held*: each step an escalation or an open question held at any moment of the gap, and since when. *Operator* is unknown: what the operator wrote is in the transcripts alone.";
-const MISSING: &str = "A session agent that died before its first checkpoint leaves no costs comment: this table is where it shows. *The numbering*: the number lies between two its loop recorded, and no record of any kind has it. Numbers below a loop's lowest are not counted, since a loop can start past 1.";
+const BETWEEN: &str = "*Gap*: from the end of the session before to this one's start. *Held*: each step an escalation or an open question held at any moment of the gap, and since when. *Operator*: when the operator wrote in the gap, by the transcripts of the two sessions' loop drivers; - where neither was found.";
+const MISSING: &str = "A session agent that died before its first checkpoint leaves no costs comment: this table is where it shows. *The transcript*: the loop driver's shows it started the session then. *The numbering*: the number lies between two its loop recorded, and no record of any kind has it. Numbers below a loop's lowest are not counted, since a loop can start past 1.";
 const BY_QUESTION: &str = "The agents and CLI calls whose cost row names the question, under its latest asking before the row's first request. *Agents* leaves out the CLI calls; *Rounds* are the rounds of those calls.";
 const BOTH: &str = "*Both, a step*: the driver's dollars and the owners', over the steps the session finished; - where either is unknown.";
 
 /// Write the section.
-pub fn write(run: &Run, page: &mut Page<'_>) {
+pub fn write(run: &Run, prices: &PriceTable, page: &mut Page<'_>) {
     page.heading(2, "The driver");
     if run.rows(SESSIONS_FILE).is_empty() {
         page.text(sentences::NO_SESSIONS);
@@ -49,6 +56,7 @@ pub fn write(run: &Run, page: &mut Page<'_>) {
     driver.no_costs_row(page, &missing);
     driver.by_question(page);
     driver.both(page);
+    transcripts::write(&driver, prices, page);
 }
 
 /// What the session agent did up to one checkpoint line since the one before.
@@ -96,6 +104,10 @@ struct Missing<'a> {
     /// `None` for one the numbering alone shows.
     key: Option<&'a str>,
     known_from: &'static str,
+    /// When the loop driver started it, where its transcript shows that.
+    started: Option<i64>,
+    /// Its loop and its number, where they are known.
+    place: Option<(&'a str, u32)>,
     /// The session that started after the gap it falls in.
     before: Option<&'a str>,
     evidence: Vec<String>,
@@ -108,10 +120,23 @@ enum Asked<'a> {
     Never(&'a str, &'a str),
 }
 
-struct Driver<'a> {
-    run: &'a Run,
+/// A session the loop driver's transcript shows it started, with no costs
+/// comment.
+struct Launched<'a> {
+    time: i64,
+    number: u32,
+    /// Its loop, where one of the transcript's own has room for its number.
+    name: Option<&'a str>,
+    /// Its key, where another record has it.
+    key: Option<&'a str>,
+    /// The session whose binding led to the transcript.
+    bound: &'a str,
+}
+
+pub struct Driver<'a> {
+    pub run: &'a Run,
     /// Every session with a costs comment, by when it started.
-    ran: Vec<&'a Row>,
+    pub ran: Vec<&'a Row>,
     /// Those `--session` kept.
     covered: BTreeSet<&'a str>,
     questions: Questions,
@@ -150,7 +175,8 @@ impl<'a> Driver<'a> {
 
     /// What shows `session`: its costs comment, else its anomalies', else its
     /// timeline's.
-    fn shown_by(&self, session: &str) -> Vec<String> {
+    #[must_use]
+    pub fn shown_by(&self, session: &str) -> Vec<String> {
         ["costs", "anomalies", "timeline"]
             .into_iter()
             .map(|block| self.blocks(block, [session]))
@@ -379,12 +405,13 @@ impl<'a> Driver<'a> {
             let gap = self.gap(i);
             let nothing = (UNKNOWN.to_owned(), BTreeSet::new());
             let (length, (held, lines), operator) = match gap {
-                Gap::Unknown => (UNKNOWN.to_owned(), nothing, UNKNOWN),
-                Gap::Overlap => ("overlap".to_owned(), nothing, UNKNOWN),
+                Gap::Unknown => (UNKNOWN.to_owned(), nothing, UNKNOWN.to_owned()),
+                Gap::Overlap => ("overlap".to_owned(), nothing, UNKNOWN.to_owned()),
                 Gap::Of(end, start) => {
                     let (held, logged) = self.held(end, start);
                     let lines = self.blocks("timeline", logged);
-                    (hms(start - end), (held, lines), "unknown")
+                    let wrote = transcripts::operator_wrote(self, [after, session], end, start);
+                    (hms(start - end), (held, lines), wrote)
                 }
             };
             let lost: Vec<&Missing<'_>> = missing
@@ -454,8 +481,118 @@ impl<'a> Driver<'a> {
         })
     }
 
+    /// The sessions the loop drivers' transcripts show them start that have no
+    /// costs comment, by time. `loops` are each loop's recorded sessions, by
+    /// number.
+    fn launched(&self, loops: &BTreeMap<&'a str, BTreeMap<u32, &'a str>>) -> Vec<Launched<'a>> {
+        let launches = transcripts::launches(self);
+        let times: BTreeSet<i64> = launches.keys().map(|(time, _)| *time).collect();
+        let mut lost: Vec<Launched<'a>> = Vec::new();
+        for ((time, number), shown_in) in launches {
+            let before = times.range(..time).next_back().copied();
+            let next = times.range(time + 1..).next().copied();
+            // `loop-start` makes a session's key right before the call.
+            let is_new = |key: i64| key <= time && before.is_none_or(|before| before < key);
+            let is_recorded = self.ran.iter().any(|row| {
+                let session = cell(row, "session");
+                let its_own = if cell(row, "protocol") == "1" {
+                    // Protocol 1's session agent made its key after the call.
+                    key_time(session)
+                        .is_some_and(|key| time <= key && next.is_none_or(|next| key < next))
+                } else {
+                    key_time(session).is_some_and(|key| {
+                        key <= time
+                            && secs(cell(row, "ended"))
+                                .map_or_else(|| is_new(key), |ended| time <= ended)
+                    })
+                };
+                its_own && self.number(row).is_none_or(|own| own == number)
+            });
+            if is_recorded {
+                continue;
+            }
+            let bound = shown_in
+                .iter()
+                .rfind(|session| key_time(session).is_some_and(|key| key <= time))
+                .unwrap_or(&shown_in[0]);
+            // The loop of the recorded session nearest before it, else after
+            // it, whose numbers rise past this one's right then.
+            let has_room = |name: &str| {
+                loops.get(name).is_some_and(|sessions| {
+                    sessions.iter().all(|(other, session)| {
+                        key_time(session).is_none_or(|key| {
+                            if key <= time {
+                                *other < number
+                            } else {
+                                *other > number
+                            }
+                        })
+                    })
+                })
+            };
+            let (earlier, later): (Vec<&Row>, Vec<&Row>) = self
+                .ran
+                .iter()
+                .copied()
+                .filter(|row| shown_in.contains(&cell(row, "session")))
+                .partition(|row| key_time(cell(row, "session")).is_some_and(|key| key <= time));
+            let name = earlier
+                .into_iter()
+                .rev()
+                .chain(later)
+                .map(|row| cell(row, "loop"))
+                .find(|name| has_room(name));
+            let key = self
+                .run
+                .epic_sessions
+                .iter()
+                .map(String::as_str)
+                .rfind(|key| self.run.writer(key).is_none() && key_time(key).is_some_and(is_new));
+            // A call made again for the same session starts no other.
+            let is_again = lost
+                .iter()
+                .any(|one| one.number == number && name.is_some() && one.name == name);
+            if !is_again {
+                lost.push(Launched {
+                    time,
+                    number,
+                    name,
+                    key,
+                    bound,
+                });
+            }
+        }
+        lost
+    }
+
+    /// The row of a session the loop driver's transcript shows it started.
+    fn in_transcript(&self, one: &Launched<'a>) -> Missing<'a> {
+        let before = (1..self.ran.len())
+            .find(|i| matches!(self.gap(*i), Gap::Of(end, start) if (end..=start).contains(&one.time)))
+            .map(|i| cell(self.ran[i], "session"));
+        let name = one.key.map_or_else(
+            || session_number(one.name.unwrap_or(UNKNOWN), one.number),
+            Cell::code,
+        );
+        let shown: BTreeSet<String> = one
+            .key
+            .into_iter()
+            .chain([one.bound])
+            .flat_map(|session| self.shown_by(session))
+            .collect();
+        Missing {
+            name,
+            key: one.key,
+            known_from: "the transcript",
+            started: Some(one.time),
+            place: one.name.map(|name| (name, one.number)),
+            before,
+            evidence: shown.into_iter().collect(),
+        }
+    }
+
     /// The sessions of the epic that recorded no costs: by loop and number,
-    /// then those whose number can't be told.
+    /// then those whose number or loop can't be told.
     fn missing(&self) -> Vec<Missing<'a>> {
         // Each loop's recorded sessions, by number.
         let mut loops: BTreeMap<&str, BTreeMap<u32, &'a str>> = BTreeMap::new();
@@ -467,9 +604,15 @@ impl<'a> Driver<'a> {
                 placed.insert(session, (name, number));
             }
         }
+        let launched = self.launched(&loops);
         let starts = self.run.starts();
         let mut numbered: BTreeMap<(&str, u32), &'a str> = BTreeMap::new();
-        let mut taken: BTreeSet<(&str, u32)> = BTreeSet::new();
+        // The transcripts tell a number outright, before any is worked out.
+        let mut taken: BTreeSet<(&str, u32)> = launched
+            .iter()
+            .filter_map(|one| Some((one.name?, one.number)))
+            .collect();
+        let mut told: BTreeSet<&str> = launched.iter().filter_map(|one| one.key).collect();
         // Such a session recorded no number, so its start tells it: the lowest
         // free one between the numbered session before it and that loop's next.
         // Without a costs comment it recorded no loop either, and takes that
@@ -480,7 +623,7 @@ impl<'a> Driver<'a> {
             .map(|row| (cell(row, "session"), cell(row, "loop")))
             .collect();
         for (i, (_, session)) in starts.iter().enumerate() {
-            if placed.contains_key(session) {
+            if placed.contains_key(session) || told.contains(session) {
                 continue;
             }
             let free = starts[..i]
@@ -502,7 +645,8 @@ impl<'a> Driver<'a> {
                 }
             }
         }
-        let mut missing = Vec::new();
+        let mut missing: Vec<Missing<'a>> =
+            launched.iter().map(|one| self.in_transcript(one)).collect();
         for (name, sessions) in &loops {
             for ((&low, &before), (&high, &after)) in sessions.iter().zip(sessions.iter().skip(1)) {
                 let between = (
@@ -519,33 +663,45 @@ impl<'a> Driver<'a> {
                         let gap = self.gap_after(before, name, from);
                         let evidence: Vec<String> =
                             self.blocks("costs", [before, after]).into_iter().collect();
+                        let place = Some((*name, from));
                         missing.extend(numbers(name, from..number).map(|name| Missing {
                             name,
                             key: None,
                             known_from: "the numbering",
+                            started: None,
+                            place,
                             before: gap,
                             evidence: evidence.clone(),
                         }));
                     }
                     if let Some(session) = numbered.get(&(*name, number)) {
-                        missing
-                            .extend(self.uncosted(session, self.gap_after(before, name, number)));
+                        missing.extend(self.uncosted(
+                            session,
+                            Some((*name, number)),
+                            self.gap_after(before, name, number),
+                        ));
                     }
                     from = number.saturating_add(1);
                 }
             }
         }
-        let told: BTreeSet<&str> = numbered.into_values().collect();
+        told.extend(numbered.into_values());
         for session in &self.run.epic_sessions {
             if self.run.writer(session).is_none() && !told.contains(session.as_str()) {
-                missing.extend(self.uncosted(session, None));
+                missing.extend(self.uncosted(session, None, None));
             }
         }
+        missing.sort_by_key(|one| (one.place.is_none(), one.place));
         missing
     }
 
     /// The row of `session`, which has no costs comment.
-    fn uncosted(&self, session: &'a str, before: Option<&'a str>) -> Option<Missing<'a>> {
+    fn uncosted(
+        &self,
+        session: &'a str,
+        place: Option<(&'a str, u32)>,
+        before: Option<&'a str>,
+    ) -> Option<Missing<'a>> {
         [("anomalies", "the anomalies"), ("timeline", "the timeline")]
             .into_iter()
             .find_map(|(block, known_from)| {
@@ -554,6 +710,8 @@ impl<'a> Driver<'a> {
                     name: Cell::code(session),
                     key: Some(session),
                     known_from,
+                    started: None,
+                    place,
                     before,
                     evidence,
                 })
@@ -588,7 +746,7 @@ impl<'a> Driver<'a> {
             .map(|one| TableRow {
                 cells: vec![
                     one.name.clone(),
-                    Cell::text(UNKNOWN),
+                    Cell::text(known(one.started, utc_seconds)),
                     Cell::text(one.known_from),
                     Cell::text(known(one.before, |session| format!("before {session}"))),
                 ],
@@ -751,21 +909,36 @@ impl<'a> Driver<'a> {
 /// The names of the missing sessions `numbers` of the loop `name`: each one's,
 /// or one for them all past [`MANY`].
 fn numbers(name: &str, numbers: Range<u32>) -> impl Iterator<Item = Cell> {
-    let of_loop = if name == UNKNOWN {
-        String::new()
-    } else {
-        format!(" of loop {name}")
-    };
     let Range { start, end } = numbers;
     let (whole, each) = if end - start > MANY {
-        (Some(format!("sessions {start} to {}", end - 1)), 0..0)
+        (
+            Some(of_loop(format!("sessions {start} to {}", end - 1), name)),
+            0..0,
+        )
     } else {
         (None, start..end)
     };
     whole
         .into_iter()
-        .chain(each.map(|number| format!("session {number}")))
-        .map(move |text| Cell::text(text + &of_loop))
+        .chain(each.map(move |number| session_number(name, number)))
+}
+
+/// The name of session `number` of the loop `name`, which has no key.
+fn session_number(name: &str, number: u32) -> Cell {
+    of_loop(format!("session {number}"), name)
+}
+
+fn of_loop(text: String, name: &str) -> Cell {
+    Cell::text(if name == UNKNOWN {
+        text
+    } else {
+        format!("{text} of loop {name}")
+    })
+}
+
+/// The time in a session's key.
+fn key_time(session: &str) -> Option<i64> {
+    secs(&key_started(session)?)
 }
 
 /// The *Agents*, *Rounds* and *Dollars* of the cost rows that name a question.

@@ -28,6 +28,10 @@ use std::{
 };
 
 pub const STATE_FILE: &str = "state.tsv";
+/// The operator's messages by time, and the loop driver's session starts.
+pub const MESSAGES_FILE: &str = "messages.tsv";
+/// The skill version each session recorded.
+pub const SKILLS_FILE: &str = "skills.tsv";
 const FAULTS_FILE: &str = "faults.tsv";
 const FOUND_FILE: &str = "found.tsv";
 /// The forge's answers about the found issues, told by their `issue`.
@@ -170,8 +174,9 @@ impl Run {
 
     /// [`Self::rows`] before [`Self::select`] cut them: the state table; the
     /// timeline, whose rows a table of sessions tells apart by their session;
-    /// the cost rows, for whether any session reviewed a step; and the sessions,
-    /// for the protocol of another session that logged a kept step's lines.
+    /// the cost rows, for whether any session reviewed a step; the sessions,
+    /// for the protocol of another session that logged a kept step's lines; and
+    /// the messages and the skill versions, for the session before a kept one.
     #[must_use]
     pub fn whole(&self, name: &str) -> &[Row] {
         self.uncut
@@ -319,7 +324,14 @@ impl Run {
             .collect();
         self.tables
             .retain(|name, _| !UNCUT.contains(&name.as_str()));
-        for name in [TIMELINE_FILE, STATE_FILE, AGENTS_FILE, SESSIONS_FILE] {
+        for name in [
+            TIMELINE_FILE,
+            STATE_FILE,
+            AGENTS_FILE,
+            SESSIONS_FILE,
+            MESSAGES_FILE,
+            SKILLS_FILE,
+        ] {
             if let Some(rows) = self.tables.get(name) {
                 self.uncut.insert(name.to_owned(), rows.clone());
             }

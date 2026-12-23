@@ -6,7 +6,7 @@
 #[cfg(test)]
 pub(super) mod audit_epic_run_read_tests {
     mod agents;
-    mod drivers;
+    pub mod drivers;
 
     use super::super::{ReadArgs, RoundsArgs, read as read_with, rounds};
     use crate::implement_epic_commands::{

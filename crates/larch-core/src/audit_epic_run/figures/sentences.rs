@@ -33,6 +33,15 @@ pub const NO_WORK: &str = "None asked, and no agent's work names a question.";
 pub const NO_WORK_KNOWN: &str =
     "No timeline in the epic, and no agent's work names a question: the questions are unknown.";
 
+pub const NO_CONTEXTS: &str = "No contexts table: read ran before it read the drivers' transcripts, so what filled the contexts is unknown.";
+pub const NO_COMPACTIONS: &str = "No compactions table: read ran before it read the drivers' transcripts, so the compactions are unknown.";
+pub const NO_DRIVERS: &str = "No drivers table: read ran before it read the drivers' transcripts, so the openings and drains are unknown.";
+pub const NO_LOOP: &str = "None: no session ran under the loop driver.";
+pub const NO_LOOP_REQUESTS: &str = "No table of the loop driver's turns or requests: read ran before it read the drivers' transcripts, so what they were spent on is unknown.";
+pub const NO_LOOP_TURNS: &str = "No table of the loop driver's turns or requests: read ran before it read the drivers' transcripts, so the operator's messages are unknown.";
+pub const NO_OPERATOR_TURN: &str = "None: no turn of the operator's in any loop driver's interval.";
+pub const NO_VERSIONS: &str = "No skills table: read ran before it read each session's skill version, so the versions are unknown.";
+
 /// No step the agents of `keys` were charged to is in the timeline.
 #[must_use]
 pub fn no_selected_step(keys: &str) -> String {

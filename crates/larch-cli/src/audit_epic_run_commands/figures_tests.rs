@@ -74,7 +74,14 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
     }
 
     /// The fixture's epic on one fake forge, read into a run directory.
-    pub fn world(kind: ForgeKind, [input, ..]: Fixture) -> World {
+    pub fn world(kind: ForgeKind, fixture: Fixture) -> World {
+        let world = unread(kind, fixture);
+        world.read();
+        world
+    }
+
+    /// The fixture's epic on one fake forge, not read yet.
+    pub fn unread(kind: ForgeKind, [input, ..]: Fixture) -> World {
         let mut parts = input
             .strip_prefix("=== ")
             .expect("a first mark")
@@ -90,7 +97,6 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
                 &format!("{}\n", text.trim_end_matches('\n')),
             );
         }
-        world.read();
         world
     }
 

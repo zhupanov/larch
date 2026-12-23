@@ -1,0 +1,117 @@
+### Between sessions
+
+| Session | After | Ended | Started | Gap | Held | Operator | No costs row | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| `20260102T110000Z-00c3` | `20260102T080000Z-00a1` | 2026-01-02T10:00:00Z | 2026-01-02T11:00:30Z | 1:00:30 | unknown | 2026-01-02T10:20:00Z, 2026-01-02T11:00:00Z | session 2 of loop 20260102T075900Z-10ad | `costs:20260102T080000Z-00a1`, `costs:20260102T110000Z-00c3` |
+| `20260102T140000Z-00d4` | `20260102T110000Z-00c3` | 2026-01-02T12:00:00Z | 2026-01-02T14:00:30Z | 2:00:30 | unknown | none | - | `costs:20260102T110000Z-00c3`, `costs:20260102T140000Z-00d4` |
+
+*Gap*: from the end of the session before to this one's start. *Held*: each step an escalation or an open question held at any moment of the gap, and since when. *Operator*: when the operator wrote in the gap, by the transcripts of the two sessions' loop drivers; - where neither was found.
+
+### Session numbers with no costs row
+
+| Session | Started | Known from | Between | Evidence |
+|---|---|---|---|---|
+| session 2 of loop 20260102T075900Z-10ad | 2026-01-02T10:20:05Z | the transcript | before 20260102T110000Z-00c3 | `costs:20260102T080000Z-00a1` |
+
+A session agent that died before its first checkpoint leaves no costs comment: this table is where it shows. *The transcript*: the loop driver's shows it started the session then. *The numbering*: the number lies between two its loop recorded, and no record of any kind has it. Numbers below a loop's lowest are not counted, since a loop can start past 1.
+
+### By question
+
+No timeline in the epic, and no agent's work names a question: the questions are unknown.
+
+### Both, a step
+
+| Session | Driver | Own | Steps finished | Both, a step | Evidence |
+|---|---|---|---|---|---|
+| `20260102T080000Z-00a1` | 2.50 | - | 1 | - | `costs:20260102T080000Z-00a1` |
+| `20260102T110000Z-00c3` | 2.50 | - | 1 | - | `costs:20260102T110000Z-00c3` |
+| `20260102T140000Z-00d4` | 2.50 | - | 1 | - | `costs:20260102T140000Z-00d4` |
+
+*Both, a step*: the driver's dollars and the owners', over the steps the session finished; - where either is unknown.
+
+### Context by source
+
+| Session | Span | From | To | Ends at | Operator | Agents | Hand-backs | Text | Calls | Results | Harness | All | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `20260102T080000Z-00a1` | 1 | 2026-01-02T08:00:32Z | 2026-01-02T08:00:35Z | first checkpoint | 0 | 15 | 0 | 0 | 53 | 0 | 0 | 68 | `costs:20260102T080000Z-00a1` |
+| `20260102T080000Z-00a1` | 2 | 2026-01-02T08:50:10Z | 2026-01-02T09:00:00Z | compaction | 9 | 0 | 5 | 0 | 0 | 7 | 0 | 21 | `costs:20260102T080000Z-00a1` |
+| `20260102T080000Z-00a1` | 3 | 2026-01-02T09:30:00Z | 2026-01-02T10:00:00Z | end | 0 | 0 | 0 | 5 | 0 | 0 | 7 | 12 | `costs:20260102T080000Z-00a1` |
+| `20260102T110000Z-00c3` | 1 | 2026-01-02T11:00:25Z | 2026-01-02T11:00:30Z | first checkpoint | 0 | 15 | 0 | 0 | 53 | 0 | 0 | 68 | `costs:20260102T110000Z-00c3` |
+| `20260102T110000Z-00c3` | 2 | 2026-01-02T11:30:05Z | 2026-01-02T12:00:00Z | end | 0 | 0 | 0 | 5 | 0 | 69 | 0 | 74 | `costs:20260102T110000Z-00c3` |
+| `20260102T140000Z-00d4` | - | - | - | - | - | - | - | - | - | - | - | - | `costs:20260102T140000Z-00d4` |
+
+What each span added to the session agent's context, in characters, since tokens can't be split by source. A span runs from the transcript's start, the session's first checkpoint or a compaction to the next of these, or to the end. *Operator*: the operator's messages. *Agents*: other agents' messages and the session agent's own starting prompt. *Hand-backs*: what its agents handed back. *Text*: its own text. *Calls*: its tool calls' input. *Results*: every other tool result. *Harness*: reminders, notices, compaction summaries and other attachments. Its thinking, the system prompt and the tool definitions are in none: *Opening* holds the last two.
+
+### Compactions
+
+| Session | Time | Trigger | Before | After | Evidence |
+|---|---|---|---|---|---|
+| `20260102T080000Z-00a1` | 2026-01-02T09:30:00Z | auto | 206195 | 9000 | `costs:20260102T080000Z-00a1` |
+| `20260102T110000Z-00c3` | none | none | none | none | `costs:20260102T110000Z-00c3` |
+| `20260102T140000Z-00d4` | - | - | - | - | `costs:20260102T140000Z-00d4` |
+
+The session agent's compactions, its context in tokens before and after each. A row of `none`: its transcript has no compaction.
+
+### Opening and drain
+
+| Session | Transcript | Opening | First checkpoint | Drained | Its context | From | Evidence |
+|---|---|---|---|---|---|---|---|
+| `20260102T080000Z-00a1` | yes | 30000 | 90000 | 2026-01-02T09:55:00Z | 206000 | recorded | `costs:20260102T080000Z-00a1` |
+| `20260102T110000Z-00c3` | yes | 25000 | 60000 | none | - | - | `costs:20260102T110000Z-00c3` |
+| `20260102T140000Z-00d4` | no | 21000 | 120000 | 2026-01-02T14:40:00Z | 201000 | checkpoint | `costs:20260102T140000Z-00d4` |
+
+The session agent's context, in tokens. *Opening*: at its first request. *First checkpoint*: on the first checkpoint line. *Drained*: when it began to drain, `none` where every checkpoint it ran said its context was under the limit. *From*: `recorded`, the costs comment's drain line; `transcript`, the checkpoint output read there; `checkpoint`, the first kept checkpoint line at or past the limit, which says only that the limit had been reached by then.
+
+### The loop driver's model
+
+| Session | Model | The skill's | Same | Evidence |
+|---|---|---|---|---|
+| `20260102T080000Z-00a1` | `claude-sonnet-5-6` | sonnet | yes | `costs:20260102T080000Z-00a1` |
+| `20260102T110000Z-00c3` | `claude-opus-5-6`, `claude-sonnet-5-6` | sonnet | mixed: claude-sonnet-5-6 of 2 | `costs:20260102T110000Z-00c3` |
+| `20260102T140000Z-00d4` | `claude-opus-5-6` | sonnet | no | `costs:20260102T140000Z-00d4` |
+
+One row a cost row of the loop driver. *The skill's*: the model family `/implement-epic` names for it. *Same* compares each of the row's models with it by family.
+
+### The loop driver's requests by prompt
+
+| Session | Prompt | Turns | Requests | Of its requests | Dollars | Of its dollars | Evidence |
+|---|---|---|---|---|---|---|---|
+| `20260102T080000Z-00a1` | operator | 2 | 2 | 25.0% | 0.02 | 16.7% | `costs:20260102T080000Z-00a1` |
+| `20260102T080000Z-00a1` | answer | 1 | 1 | 12.5% | 0.01 | 8.4% | `costs:20260102T080000Z-00a1` |
+| `20260102T080000Z-00a1` | checkpoint | 1 | 1 | 12.5% | 0.01 | 8.4% | `costs:20260102T080000Z-00a1` |
+| `20260102T080000Z-00a1` | relay | 1 | 1 | 12.5% | 0.06 | 49.9% | `costs:20260102T080000Z-00a1` |
+| `20260102T080000Z-00a1` | notice | 1 | 1 | 12.5% | - | - | `costs:20260102T080000Z-00a1` |
+| `20260102T080000Z-00a1` | other | 1 | 2 | 25.0% | 0.02 | 16.7% | `costs:20260102T080000Z-00a1` |
+| `20260102T080000Z-00a1` | all | 7 | 8 | 100.0% | 0.12 | 100.0% | `costs:20260102T080000Z-00a1` |
+| `20260102T110000Z-00c3` | operator | 1 | 1 | 50.0% | 0.01 | 50.0% | `costs:20260102T110000Z-00c3` |
+| `20260102T110000Z-00c3` | checkpoint | 1 | 1 | 50.0% | 0.01 | 50.0% | `costs:20260102T110000Z-00c3` |
+| `20260102T110000Z-00c3` | all | 2 | 2 | 100.0% | 0.02 | 100.0% | `costs:20260102T110000Z-00c3` |
+| `20260102T140000Z-00d4` | - | - | - | - | - | - | `costs:20260102T140000Z-00d4` |
+
+With no price, counted in no dollars: `20260102T080000Z-00a1`, 1 (`nova-1`).
+
+The loop driver's requests in the interval its cost row priced for the session, by what began their turn: `operator`, the operator's message; `answer`, the operator's answer to its question; `checkpoint`, a session agent's hand-back; `relay`, another agent's message; `notice`, the harness's alone; `other`, no input before it. The first of these names a turn that several began. Dollars are each request's tokens at its model's prices, times the model's factor past its size threshold, and - where no request had a price.
+
+### The operator's messages
+
+| Session | Time | Prompt | Purpose | Requests | Dollars | Evidence |
+|---|---|---|---|---|---|---|
+| `20260102T080000Z-00a1` | 2026-01-02T08:10:00Z | operator | ask | 1 | 0.01 | `costs:20260102T080000Z-00a1` |
+| `20260102T080000Z-00a1` | 2026-01-02T08:10:30Z, 2026-01-02T08:10:31Z | answer, operator | answer, ask, relay | 1 | 0.01 | `costs:20260102T080000Z-00a1` |
+| `20260102T080000Z-00a1` | 2026-01-02T08:21:00Z | answer | hold | 1 | 0.01 | `costs:20260102T080000Z-00a1` |
+| `20260102T110000Z-00c3` | 2026-01-02T11:00:00Z | operator | start | 1 | 0.01 | `costs:20260102T110000Z-00c3` |
+| `20260102T140000Z-00d4` | - | - | - | - | - | `costs:20260102T140000Z-00d4` |
+
+Outside the interval, left out: `20260102T080000Z-00a1`, 2; `20260102T110000Z-00c3`, 4.
+
+The operator's turns in the loop driver's interval; a session with no row had none there. *Time* and *Prompt*: each message, and each answer to a question. *Purpose*: what the driver did for the run in the turn, from the larch commands it ran, `ask` for a question to the operator and `relay` for a message to an agent. The operator's words are left out.
+
+### Skill versions
+
+| Session | Loop | Recorded | Source commit | Changed | Evidence |
+|---|---|---|---|---|---|
+| `20260102T080000Z-00a1` | `20260102T075900Z-10ad` | 58.1.0 | `b2b2b2b2` | - | `costs:20260102T080000Z-00a1` |
+| `20260102T110000Z-00c3` | `20260102T075900Z-10ad` | 58.2.0 | `c3c3c3c3` | yes | `costs:20260102T110000Z-00c3` |
+| `20260102T140000Z-00d4` | `20260102T135900Z-20be` | 58.2.0 | `c3c3c3c3` | - | `costs:20260102T140000Z-00d4` |
+
+*Recorded* and *Source commit*: the release and source commit the session's costs comment names. *Changed*: whether the release differs from that of the same loop's session before; - for a loop's first, and where either is unknown.

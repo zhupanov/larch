@@ -19,6 +19,7 @@
 //! * [`overtakes`]: the requests that took a landing lock before earlier ones.
 //! * [`questions`]: what was put to the operator, and which steps were held.
 //! * [`driver`]: the session agent, its questions, and the time between sessions.
+//! * [`transcripts`]: what the transcripts say of the two drivers.
 //!
 //! A table is a module with one function that writes its section to the
 //! [`Page`], called from [`render`]. In every cell `-` is unknown, `0` was
@@ -43,6 +44,7 @@ pub mod sessions;
 pub mod steps;
 pub mod timeline;
 pub mod timelines;
+pub mod transcripts;
 
 use crate::implement_epic::{cost::prices::PriceTable, utc_seconds};
 use helpers::code;
@@ -77,7 +79,7 @@ pub fn render(
     steps::write(run, &mut page);
     reviewers::write(run, &mut page);
     timelines::write(run, beside, prices, &mut page);
-    driver::write(run, &mut page);
+    driver::write(run, prices, &mut page);
     page.finish()
 }
 
