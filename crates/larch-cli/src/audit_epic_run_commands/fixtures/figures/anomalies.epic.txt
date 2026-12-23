@@ -1,0 +1,82 @@
+=== body
+The epic.
+=== costs:20260102T080000Z-00a1
+table agents
+key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
+20260102T080000Z-00a1.1	b1	1	session	claude-opus-5-6	10	0	60000	100	2000	500000	0	40000	0	0	1	0	2026-01-02T08:01:00Z	2026-01-02T08:50:00Z	1.0000	session 1	10	0	0	0	21000	-	req_1a	req_1b
+
+table session
+session	first	last	skill	requests	over_200k	written_again	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_skills	note
+20260102T080000Z-00a1.1	2026-01-02T08:01:00Z	2026-01-02T08:50:00Z	58.1.2	10	0	0	1.0000	0.0000	1.0000	0	-	0	-	-	-	-
+
+table checkpoints
+session	time	requests	context	dollars	finished
+20260102T080000Z-00a1.1	2026-01-02T08:50:00Z	10	60000	1.0000	0
+
+skill 58.1.2 a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 1010101010101010101010101010101010101010
+=== anomalies:20260102T080000Z-00a1
+The relay came late, twice
+- The panel | the vote
+  hung for an hour
+
+A1. A wait never ended
+Where: s1 landing
+Instead: stopped it
+Filed as: acme/app#5
+
+A2. A clone failed
+Where: s1 review
+Instead: cloned again
+Filed as: acme/app#6
+
+A3. The queue | the lock stood still
+Where: run
+Instead: waited
+Filed as: https://github.com/zhupanov/larch/issues/40
+=== costs:20260102T100000Z-00b2
+table agents
+key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
+20260102T100000Z-00b2.2	b2	2	session	claude-opus-5-6	10	0	60000	100	2000	500000	0	40000	0	0	1	0	2026-01-02T10:01:00Z	2026-01-02T10:50:00Z	1.0000	session 2	10	0	0	0	21000	-	req_2a	req_2b
+
+table session
+session	first	last	skill	requests	over_200k	written_again	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_skills	note
+20260102T100000Z-00b2.2	2026-01-02T10:01:00Z	2026-01-02T10:50:00Z	58.1.2	10	0	0	1.0000	0.0000	1.0000	0	-	0	-	-	-	-
+
+table checkpoints
+session	time	requests	context	dollars	finished
+20260102T100000Z-00b2.2	2026-01-02T10:50:00Z	10	60000	1.0000	0
+
+skill 58.1.2 a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 1010101010101010101010101010101010101010
+=== anomalies:20260102T100000Z-00b2
+A1. The disk was full
+Where: run
+Instead: made room
+Filed as: - a fault of the machine
+
+A2. A stray notice
+Where: run
+Instead: ignored it
+
+A3. A reviewer said nothing
+Where: s1 review
+Instead: went on
+Filed as: https://github.com/zhupanov/larch/issues/43
+=== anomalies:20260102T110000Z-00c3
+A1. The session agent stopped
+Where: run
+Instead: nothing
+Filed as: later
+=== costs:20260102T120000Z-00d4
+table agents
+key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
+20260102T120000Z-00d4.4	b4	4	session	claude-opus-5-6	10	0	60000	100	2000	500000	0	40000	0	0	1	0	2026-01-02T12:01:00Z	2026-01-02T12:50:00Z	1.0000	session 4	10	0	0	0	21000	-	req_4a	req_4b
+
+table session
+session	first	last	skill	requests	over_200k	written_again	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_skills	note
+20260102T120000Z-00d4.4	2026-01-02T12:01:00Z	2026-01-02T12:50:00Z	58.1.2	10	0	0	1.0000	0.0000	1.0000	0	-	0	-	-	-	-
+
+table checkpoints
+session	time	requests	context	dollars	finished
+20260102T120000Z-00d4.4	2026-01-02T12:50:00Z	10	60000	1.0000	0
+
+skill 58.1.2 a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 9999999999999999999999999999999999999999

@@ -25,6 +25,8 @@ pub struct Column {
     recorded: Option<String>,
     key: bool,
     session: Option<String>,
+    /// Whether its cell is the key of its row's own session.
+    names_session: bool,
 }
 
 impl Column {
@@ -36,6 +38,7 @@ impl Column {
             recorded: None,
             key: false,
             session: None,
+            names_session: false,
         }
     }
 
@@ -45,6 +48,16 @@ impl Column {
         Self {
             key: true,
             ..Self::new(name)
+        }
+    }
+
+    /// A key column whose cell names its row's own session: the row rests on
+    /// that session beside those of its evidence, which it may have none of.
+    #[must_use]
+    pub fn own_session(name: &str) -> Self {
+        Self {
+            names_session: true,
+            ..Self::key(name)
         }
     }
 
@@ -243,13 +256,27 @@ impl<'a> Page<'a> {
                     key = format!("{own} ({number})");
                 }
             }
+            let own_session = columns
+                .iter()
+                .zip(&row.cells)
+                .find(|(column, _)| column.names_session)
+                .map(|(_, cell)| cell.value.clone());
             for (column, cell) in columns.iter().zip(&row.cells) {
+                let evidence = cell.evidence.as_ref().unwrap_or(&row.evidence);
+                let sessions = column.session.as_ref().map_or_else(
+                    || {
+                        let mut sessions = self.sessions_of(evidence);
+                        sessions.extend(own_session.clone());
+                        sessions
+                    },
+                    |session| BTreeSet::from([session.clone()]),
+                );
                 self.cell(
                     &key,
                     column.recorded.as_ref().unwrap_or(&column.name),
                     &cell.value,
-                    column.session.as_deref(),
-                    cell.evidence.as_ref().unwrap_or(&row.evidence),
+                    &sessions,
+                    evidence,
                 );
             }
         }
@@ -259,7 +286,13 @@ impl<'a> Page<'a> {
     /// The cell of a figure that a sentence of the section gives; the
     /// sentence itself is [`Self::text`]'s.
     pub fn summary(&mut self, column: &str, value: &str, evidence: &[String]) {
-        self.cell(SUMMARY, column, value, None, evidence);
+        self.cell(
+            SUMMARY,
+            column,
+            value,
+            &self.sessions_of(evidence),
+            evidence,
+        );
     }
 
     /// The session an evidence id belongs to, an id of the run beside
@@ -276,23 +309,22 @@ impl<'a> Page<'a> {
             })
     }
 
+    /// The sessions the ids of `evidence` belong to.
+    fn sessions_of(&self, evidence: &[String]) -> BTreeSet<String> {
+        evidence
+            .iter()
+            .filter_map(|id| self.session_of(id))
+            .collect()
+    }
+
     fn cell(
         &mut self,
         row: &str,
         column: &str,
         value: &str,
-        session: Option<&str>,
+        sessions: &BTreeSet<String>,
         evidence: &[String],
     ) {
-        let sessions: BTreeSet<String> = session.map_or_else(
-            || {
-                evidence
-                    .iter()
-                    .filter_map(|id| self.session_of(id))
-                    .collect()
-            },
-            |session| BTreeSet::from([session.to_owned()]),
-        );
         let joined = |items: Vec<&str>| {
             if items.is_empty() {
                 UNKNOWN.to_owned()

@@ -371,12 +371,12 @@ Each table's last column, *Evidence*, holds the ids of `evidence.tsv` that the r
 |---|---|
 | `table` | the heading the table stands under, without its `#` marks |
 | `row` | the row's key cells, joined with ` / `, their tabs and line breaks as spaces; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies). A row whose key an earlier row of its table has, as version-58 agents without an id or [a step's later owner in one session](#work-redone-after-a-drain-or-a-broken-session) or two lines of one phase in one second, has a space and `(2)`, `(3)` and so on after it, passing over a number that would make another row's key. [*Quality*](#quality) has one row, `-` |
-| `column` | the column's name. The second *Its waiter*, *Asked* and *Waited* of [*Overtakes*](#overtakes) have `, the overtaker's` after it. In [*Owners' context by source*](#the-owners-tables) the two *Of all* columns are `Characters, of all` and `Read again, of all` |
+| `column` | the column's name. The second *Its waiter*, *Asked* and *Waited* of [*Overtakes*](#overtakes) have `, the overtaker's` after it, and the second *Its time* of [*Skill since*](#skill-since) has `, upstream's`. In [*Owners' context by source*](#the-owners-tables) the two *Of all* columns are `Characters, of all` and `Read again, of all` |
 | `value` | the cell's text, without backticks around it or escapes in it |
 | `sessions` | the keys of the sessions the cell rests on, comma-separated, or `-` |
 | `evidence` | the row's evidence ids, comma-separated, or `-`; in a session's own column, that session's alone |
 
-A cell rests on the sessions of its row's evidence. A line of another epic's run (`--beside`) is cited as `<epic>:<id>`, and its session as `<epic>:<key>`. In a table with a column for each session, it rests on its column's session alone. A figure that one session supports so never reads as a trend.
+A cell rests on the sessions of its row's evidence. A line of another epic's run (`--beside`) is cited as `<epic>:<id>`, and its session as `<epic>:<key>`. In a table with a column for each session, it rests on its column's session alone. A row of [*By state*](#by-state) and of the sessions' table of [*Skill since*](#skill-since) rests on the session it names too, so it keeps that session where its evidence is `-`. A figure that one session supports so never reads as a trend.
 
 ### `--session`
 
@@ -385,7 +385,8 @@ The tables are computed from a copy of the run directory's tables, cut to the na
 - those sessions' rows of every table with a `session` column;
 - the `state.tsv` rows of the steps their agents were charged to. A driver's row charges no step;
 - the timeline lines of those steps, whichever session wrote them, and the run's own lines. A step's rounds and phases are the step's, and cutting its lines at a session boundary would make up durations that never happened;
-- the issues found in or against those steps.
+- the issues found in or against those steps;
+- the skill's history whole, which [*Later commits to the skill*](#later-commits-to-the-skill) cuts itself.
 
 [*Pipeline waits*](#pipeline-waits) reads every step's timeline lines instead and keeps those that fell in the named sessions, because a session can land a step none of its agents was charged to. [*The driver*](#the-driver) also reads every line, for the questions and for the steps held between sessions.
 
@@ -796,6 +797,53 @@ With `--session`, it shows the askings in the named sessions and those with work
 #### Both, a step
 
 What a finished step cost each session with the session agent counted in: *Driver* is the driver's dollars of `sessions.tsv`, *Own* the sum of its `own` cost rows (`-` with none), and *Both, a step* the two over the steps finished. It is `-` where either sum is unknown, as with no `own` row, or where the steps finished are no whole number above 0.
+
+### *Anomalies*
+
+Every anomaly the session agents logged, with the issue it was filed as, so that the proposal can answer each. Sessions stand in the order of `sessions.tsv`, entries in the order they were logged.
+
+- ***Anomaly*** is the entry's `A<n>`. What a session wrote before its first entry is `-1`, `-2` and so on: one row for each line, or for each list item with its indented lines and the deeper items under it. Those rows rest on the session's anomalies comment, the others on their own entry.
+- ***Issue*** is what the `Filed as:` line names, a reference or a URL as it was written. It is `-` for an anomaly that was not filed, with the reason in *Why*, and `?` where no issue is named or there is no such line.
+- ***State*** is `open`, `closed`, `unknown` where the forge could not say, or `-` with no issue. `read` asks for the issues of numbered entries alone, so an issue named in the words before them is `unknown`.
+
+With no anomalies comment in the epic it says `No anomalies recorded in the epic: no session logged one, or the run predates the record. The anomalies are unknown.` With comments but no row for the sessions covered, it says `None in the sessions covered.` Covered sessions whose comment can't be read are named: `Unknown: the anomalies of <sessions>, whose anomalies comment can't be read.` With no `anomalies.tsv` in the run directory, [its sentence](#worth-a-look-their-issues) stands in place of all these.
+
+#### By state
+
+A row for each session, with its anomalies counted by state. *Not filed* counts the issues `-`, and *No issue named* the issues `?`. A session with no readable anomalies comment is a row of `-`, as every session is with no `anomalies.tsv`. The sessions with anomalies and no costs comment follow the others.
+
+### *Skill since*
+
+What each session ran, beside what [upstream had](#the-skill-since-each-session) when it started. A fix that merged since needs no proposal.
+
+- ***Version*** and ***Source commit*** are the release the session recorded and the commit it was cut from, `-` where it recorded none. Commits are shown by their first 8 characters.
+- ***Upstream at its start*** is the default branch's head then, `same` where it is the source commit, and `?` where upstream couldn't answer.
+- ***Commits it lacked*** counts the later commits after its source commit's time and at or before its start. It is `-` where either time or the later commits are unknown.
+
+#### Later commits to the skill
+
+The commits of `skill-commits.tsv`, oldest first, after the earliest baseline of the sessions covered. *Closes* and *Names* are `none` for a commit that closes or names no issue. *Mark* and *Why* are [`read`'s](#the-skill-since-each-session). A row rests on the anomalies its mark rests on, so one that rests on the epic's name alone has the evidence `-`. Its *Why* rests on every anomaly it lists.
+
+A line under the table counts the marks: `Explicit fix: <n>. Worth a look: <n>. Neither: <n>.` A fix that names its failure in words alone is no explicit fix, so read the commits worth a look for one.
+
+With `--session`, the marks, *Why* and the counts are computed anew from `skill-marks.tsv`, from the named sessions' anomalies and the epic alone. In a run directory with no such table each mark is `?`, *Why* is `unknown for these sessions: no mark evidence, read the epic again`, and the counts are `Explicit fix: ?. Worth a look: ?. Neither: ?. Unknown: <n>.`
+
+With no later commit it says `None.`, and where upstream couldn't answer `Unknown: the upstream repository couldn't answer for the skill's commits.`
+
+#### Worth a look, their issues
+
+Each issue that a commit marked `worth a look` closes or names, once, with those commits and its state: `open`, `closed`, or `unknown`. A commit whose issue is still open is likely a partial fix. The line `Open: <n>. Closed: <n>. Unknown: <n>.` counts them.
+
+With no such issue it says `None: no commit marked worth a look closes or names an issue.` Where the later commits are unknown it says their sentence, and where their marks are `Unknown: the commits' marks are unknown for these sessions, read the epic again.`
+
+An audit read before `read` wrote one of these tables has a sentence in its place:
+
+| Table | The sentence |
+|---|---|
+| `anomalies.tsv` | `Unknown: the audit was read before the anomalies were.` |
+| `skills.tsv` | `Unknown: the audit was read before the sessions' skills were.` |
+| `skill-commits.tsv` | `Unknown: the audit was read before the skill's commits were.` |
+| `skill-issues.tsv` | `Unknown: the audit was read before the issues' states were.` |
 
 ## `check`
 
