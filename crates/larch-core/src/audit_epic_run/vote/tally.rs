@@ -60,9 +60,9 @@ impl Outcome {
     }
 }
 
-/// The outcome of each item of a written tally, by its number.
+/// The number and outcome of each item of a written tally, in its order.
 #[must_use]
-pub fn outcomes(tally: &str) -> BTreeMap<u32, Outcome> {
+pub fn outcomes(tally: &str) -> Vec<(u32, Outcome)> {
     tally
         .lines()
         .filter_map(|line| numbered(line, "## "))
@@ -251,7 +251,7 @@ mod tests {
             .collect();
         let tally = Tally::count(1, last, &List::parse("## 1. An item: big\n"), &votes);
         let outcome = tally.outcomes()[&1].clone();
-        assert_eq!(outcomes(&tally.render())[&1], outcome);
+        assert_eq!(outcomes(&tally.render()), [(1, outcome.clone())]);
         outcome
     }
 

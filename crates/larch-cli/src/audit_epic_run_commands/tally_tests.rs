@@ -391,6 +391,15 @@ form a: Name it in the refusal
             let tally = world.text("tally-1.md").expect("tally");
             world.remove("tally-1.md");
             assert_eq!(refused("2", ""), "no tally-1.md: tally 1 comes first");
+            let (cut, _) = tally.split_once("\n## 3. ").expect("item 3");
+            let twice = format!("{tally}\n## 3. open: Name the setting\n");
+            for text in [cut, twice.as_str()] {
+                world.write("tally-1.md", text);
+                assert_eq!(
+                    refused("2", ""),
+                    "tally-1.md has not one outcome for each item of thread-1.md"
+                );
+            }
             world.write("tally-1.md", &tally);
             let list = world.text("list.md").expect("list");
             world.remove("list.md");

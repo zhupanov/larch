@@ -79,17 +79,14 @@ fn ballot(voter: &str, vote: &str, item: u32) -> Vec<String> {
         return Vec::new();
     };
     let mut shown = vec![format!("- {voter}: {heading}")];
-    if heading.starts_with("amend:") {
-        shown.extend(
-            lines
-                .take_while(|line| !line.starts_with("## "))
-                .find(|line| {
-                    line.strip_prefix("fix:")
-                        .is_some_and(|fix| !fix.trim().is_empty())
-                })
-                .map(|fix| format!("  {fix}")),
-        );
-    }
+    // The rest of the reason, and an amend's fix. Indented, no line can be read
+    // as the item's.
+    shown.extend(
+        lines
+            .take_while(|line| !line.starts_with("## "))
+            .filter(|line| !line.strip_prefix("fix:").unwrap_or(line).trim().is_empty())
+            .map(|line| format!("  {line}")),
+    );
     shown
 }
 

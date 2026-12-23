@@ -608,11 +608,11 @@ form a: Name it in the refusal
         for (voter, vote) in [
             (
                 "codex",
-                "head: 0123456\n## 1. for a: yes\n## 2. amend: too low\r\nfix: Drain at 200k\r\n## 3. against: no\n",
+                "head: 0123456\n## 1. for a: yes\n## 2. amend: too low\r\nprior: runs drained at 190k\r\nfix: Drain at 200k\r\n## 3. against: no\n",
             ),
             (
                 "cursor",
-                "## 1. for a: yes\n\n## 2. for a: it held\n\n## 3. against: no\n",
+                "## 1. for a: yes\n\n## 2. for a: it held\n\nform a: held in 3 of 3 sessions\n\n## 3. against: no\n",
             ),
             (
                 "opus",
@@ -651,8 +651,10 @@ form c (session, round 1): Drain at 160k
 form d (session, combining b and c, round 1): Drain between 160k and 200k
 ballots in round 1:
 - codex: amend: too low
+  prior: runs drained at 190k
   fix: Drain at 200k
 - cursor: for a: it held
+  form a: held in 3 of 3 sessions
 - opus: against: no figure
 - fable: timed out after 900s (no vote)
 - session: amend: too high

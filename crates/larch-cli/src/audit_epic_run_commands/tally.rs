@@ -62,9 +62,22 @@ fn earlier(run: &Path, round: usize) -> Result<Vec<Round>, String> {
             let file = run.join(tally_file(round));
             let tally = read(&file)?
                 .ok_or_else(|| format!("no {}: tally {round} comes first", file.display()))?;
+            let thread = read_thread(run, round)?;
+            let outcomes = outcomes(&tally);
+            if !outcomes
+                .iter()
+                .map(|(number, _)| *number)
+                .eq(thread.items.iter().map(|item| item.number))
+            {
+                return Err(format!(
+                    "{} has not one outcome for each item of {}",
+                    file.display(),
+                    thread_file(round)
+                ));
+            }
             Ok(Round {
-                thread: read_thread(run, round)?,
-                outcomes: outcomes(&tally),
+                thread,
+                outcomes: outcomes.into_iter().collect(),
             })
         })
         .collect()

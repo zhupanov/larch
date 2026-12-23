@@ -1,6 +1,6 @@
 # `/audit-epic-run`
 
-`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the run directory every command works in, and nine commands: `start`, `read` and `rounds`, which read the epic's records, `figures`, `check`, `decisions`, `panel`, which calls the reviewers, `thread`, and `file`, the only one that writes to a forge. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
+`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the run directory every command works in, and ten commands: `start`, `read` and `rounds`, which read the epic's records, `figures`, `check`, `decisions`, `panel`, which calls the reviewers, `thread`, `tally`, and `file`, the only one that writes to a forge. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
 
 The deterministic half is `larch audit-epic-run`, called through `scripts/larch.sh`. The skill is [`skills/audit-epic-run/SKILL.md`](../skills/audit-epic-run/SKILL.md).
 
@@ -1210,6 +1210,7 @@ form a: <text>
 form b (<who>, round <j>): <text>
 ballots in round <j>:
 - <voter>: <the ballot's heading, after its number>
+  <each further line of its reason>
   fix: <an amend's fix line>
 - <voter>: <why> (no vote)
 ```
@@ -1283,6 +1284,7 @@ It refuses:
 
 - a round past the most rounds, or a [setting](#settings) for that which is not a whole number above 0;
 - a round with no `thread-<k>.md`, a run with no `list.md`, and a round after the first with no `tally-<k-1>.md`;
+- an earlier tally without exactly one outcome for each item of its thread;
 - a round whose next round is already counted;
 - any ballot fault, each first printed on stderr as `vote-<k>-<voter>.md: <fault>`, the session's own `none:` among them;
 - a list whose items are not the ones the vote began with;
