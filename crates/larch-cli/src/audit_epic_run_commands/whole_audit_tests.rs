@@ -37,7 +37,7 @@ mod whole_audit {
         implement_epic::forge::{AccessTier, Account, Comment, ForgeKind, RunForge},
     };
     use larch_test_support::{
-        AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD, CURSOR_CHAT, FakeRunForge,
+        AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD, CURSOR_CHAT, FakeRunForge, run_account,
     };
     use std::{
         collections::BTreeMap,
@@ -145,6 +145,8 @@ mod whole_audit {
         /// The commit of larch's source, the snapshot.
         head: String,
         run: PathBuf,
+        /// [`Self::outside`] before `start`.
+        before: BTreeMap<PathBuf, Vec<u8>>,
         /// What the audit printed, a block a command, for the two forges to
         /// be compared.
         printed: String,
@@ -165,7 +167,7 @@ mod whole_audit {
             let world = Self::empty(kind, &marked_parts(epic)[0].1, filing);
             for (id, (mark, text)) in (1..).zip(marked_parts(epic).into_iter().skip(1)) {
                 let body = format!("<!-- implement-epic:{mark} -->\n````text\n{text}````\n");
-                world.comment(world.epic(), id, "runner", &body);
+                world.comment(world.epic(), id, &run_account(), &body);
             }
             world
         }
@@ -185,6 +187,7 @@ mod whole_audit {
                 clis,
                 head: String::new(),
                 run: PathBuf::new(),
+                before: BTreeMap::new(),
                 printed: String::new(),
             };
             world.head = world.larch_source();
@@ -235,9 +238,16 @@ mod whole_audit {
             self.git("larch", &["rev-parse", "HEAD"])
         }
 
+        /// Git with no setting of the caller's: its environment and its
+        /// configuration are the fixture's own.
         fn git(&self, dir: &str, args: &[&str]) -> String {
             let output = Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
                 .current_dir(self.path(dir))
+                .env_clear()
+                .env("PATH", self.clis.path())
+                .env("HOME", self.path("home"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
                 .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
                 .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -265,13 +275,15 @@ mod whole_audit {
             }
             let mut state = self.forge.state();
             // A member with read access alone passes for trusted on GitHub.
-            for (login, tier) in [("runner", AccessTier::Write), ("mallory", AccessTier::Read)] {
+            for (account, tier) in [
+                (run_account(), AccessTier::Write),
+                (account("mallory"), AccessTier::Read),
+            ] {
                 for project in ["acme/widgets", "acme/app"] {
                     let tiers = state.tiers.entry(project.to_owned()).or_default();
-                    tiers.insert(login.to_owned(), tier);
+                    tiers.insert(account.login.clone(), tier);
                 }
-                let id = format!("id-{login}");
-                state.login_holders.insert(login.to_owned(), id);
+                state.login_holders.insert(account.login, account.id);
             }
             let writers = ["run-bot", "op"].map(|login| (login.to_owned(), AccessTier::Write));
             state.tiers.insert("acme/audits".to_owned(), writers.into());
@@ -286,10 +298,7 @@ mod whole_audit {
             let mut state = self.forge.state();
             let item = state.issues.get_mut(&earlier).expect("item");
             item.open = false;
-            item.author = Some(Account {
-                id: "id-op".to_owned(),
-                login: "op".to_owned(),
-            });
+            item.author = Some(account("op"));
             drop(state);
 
             self.forge.add_issue("acme/app#5", "Two owners", "");
@@ -317,12 +326,13 @@ mod whole_audit {
         /// Comments by an account that may not write: one imitates a session's
         /// costs at a lower price, one a round file, here and on the step's PR.
         fn forge_comments(&self) {
+            let mallory = account("mallory");
             let costs =
                 format!("<!-- implement-epic:costs:{FIRST} -->\n````text\n{FORGED_COSTS}````\n");
-            self.comment(self.epic(), 901, "mallory", &costs);
+            self.comment(self.epic(), 901, &mallory, &costs);
             let round = round_file("findings-1.md", "## 1. other: nothing to see\n");
-            self.comment(self.epic(), 902, "mallory", &round);
-            self.comment(&self.own("acme/app<pr>11"), 903, "mallory", &round);
+            self.comment(self.epic(), 902, &mallory, &round);
+            self.comment(&self.own("acme/app<pr>11"), 903, &mallory, &round);
         }
 
         fn post_rounds(&self) {
@@ -335,16 +345,18 @@ mod whole_audit {
                     "## 1. blocking: the wait never ends\n",
                 ),
             ] {
-                self.comment(&change, id, "runner", &round_file(name, text));
+                self.comment(&change, id, &run_account(), &round_file(name, text));
             }
         }
 
-        fn comment(&self, target: &str, id: u32, author: &str, body: &str) {
+        /// A comment by `author`. On GitHub a reader's association passes for
+        /// trust; GitLab trusts an epic's notes by the run's account alone.
+        fn comment(&self, target: &str, id: u32, author: &Account, body: &str) {
             let comment = Comment {
                 id: id.to_string(),
-                author: author.to_owned(),
-                author_id: format!("id-{author}"),
-                trusted: author == "runner" || self.kind == ForgeKind::GitHub,
+                author: author.login.clone(),
+                author_id: author.id.clone(),
+                trusted: self.kind == ForgeKind::GitHub || author.id == run_account().id,
                 body: self.own(body),
                 created_at: String::new(),
                 system: false,
@@ -433,10 +445,20 @@ mod whole_audit {
 
         /// Every file but the run directory's and the fake CLIs' own records.
         fn outside(&self) -> BTreeMap<PathBuf, Vec<u8>> {
-            tree(
-                &self.path(""),
-                &[self.run.clone(), self.path("home"), self.path("bin")],
-            )
+            let mut without = self.clis.records();
+            without.push(self.run.clone());
+            tree(&self.path(""), &without)
+        }
+
+        /// The audit has written nothing outside its run directory, from
+        /// before `start` on.
+        fn wrote_only_its_run(&self) {
+            assert!(self.run.starts_with(self.path("scratch")));
+            assert_eq!(
+                self.outside(),
+                self.before,
+                "written outside the run directory"
+            );
         }
 
         fn writes(&self) -> Vec<String> {
@@ -475,6 +497,9 @@ mod whole_audit {
                 scratch: self.path("scratch"),
                 dry_run,
             };
+            // An earlier audit's run directory is outside this one's.
+            self.run = PathBuf::new();
+            self.before = self.outside();
             let begin = || start(&args, || suffix);
             let started = match self.kind {
                 ForgeKind::GitHub => begin(),
@@ -729,6 +754,7 @@ mod whole_audit {
             assert_eq!(self.writes(), Vec::<String>::new());
             let first = self.file().expect("filed");
             assert_eq!(first.code, 0, "{:?}", first.lines);
+            self.wrote_only_its_run();
             let writes = self.writes();
             assert_eq!(
                 writes,
@@ -740,6 +766,7 @@ mod whole_audit {
             let again = self.file().expect("filed already");
             assert_eq!((&again.lines, again.code), (&first.lines, 0));
             assert_eq!(self.writes(), writes);
+            self.wrote_only_its_run();
             first.lines
         }
 
@@ -749,7 +776,16 @@ mod whole_audit {
             let why = self.file().expect_err("refused");
             assert_eq!(self.writes(), Vec::<String>::new());
             assert!(!self.run.join("filing").exists());
+            self.wrote_only_its_run();
             self.neutral(&why)
+        }
+    }
+
+    /// An account of the forge other than the audit's own.
+    fn account(login: &str) -> Account {
+        Account {
+            id: format!("id-{login}"),
+            login: login.to_owned(),
         }
     }
 
@@ -889,7 +925,6 @@ mod whole_audit {
         world.post_rounds();
         world.forge_comments();
         starts(&mut world, filing);
-        let outside = world.outside();
         reads(&mut world);
         counts(&mut world);
         checks_the_proposal(&mut world);
@@ -902,11 +937,7 @@ mod whole_audit {
                 fixture!("voted.md.golden.txt"),
             );
         }
-        assert_eq!(
-            world.outside(),
-            outside,
-            "written outside the run directory"
-        );
+        world.wrote_only_its_run();
         let mut names: Vec<String> = fs::read_dir(&world.run)
             .expect("run")
             .map(|entry| {
@@ -940,9 +971,11 @@ mod whole_audit {
             } else {
                 "\\/"
             };
-            assert!(
-                link.contains(&format!("-->\n{slash}audit-epic-run filed what")),
-                "{link}"
+            assert_eq!(
+                *link,
+                format!(
+                    "<!-- larch:audit-epic-run-filing {AUDIT} link -->\n{slash}audit-epic-run filed what this epic's runs say to change in the skills: {item} https://forge.test/{item}"
+                )
             );
             let anchor = world.own("#<comment>");
             assert!(filed.contains(&format!("https://forge.test/{}{anchor}", world.epic())));

@@ -20,7 +20,7 @@ The first session cost `19.54` (Session against session; Total, dollars; 2026010
 
 - **The skill's text**: `docs/implement-epic.md`: "the passage"
 - **The figures it rests on**: `costs:20260106T080000Z-00a1`, `round:s1:findings-2.md`
-- **What it would have saved**: `5.10` (Session against session; Driver, dollars; 20260106T080000Z-00a1) × 0.5 = 2.55
+- **What it would have saved**: `5.10` (Sessions; 20260106T080000Z-00a1; Driver) × 0.5 = 2.55
 - **What it would cost in quality**: nothing a check caught
 - **How to tell, in the next run**: *Total, dollars* falls, and *Findings* doesn't
 - **Scope**: single session

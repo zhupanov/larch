@@ -153,6 +153,15 @@ impl AuditPanelClis {
         format!("{}:/usr/bin:/bin", self.root.join("bin").display())
     }
 
+    /// Where the fakes record their calls, in `<root>/home`: what `RECORD` and
+    /// [`Self::fake`] write.
+    #[must_use]
+    pub fn records(&self) -> Vec<PathBuf> {
+        ["argv", "stdin", "cwd", "calls", "log"]
+            .map(|name| self.root.join("home").join(name))
+            .to_vec()
+    }
+
     /// The calls every fake got, by their first two arguments.
     #[must_use]
     pub fn calls(&self) -> String {
