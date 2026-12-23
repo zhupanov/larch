@@ -92,7 +92,8 @@ The `command-registry` rule fails on:
 - caller projection drift;
 - a launcher call in a skill (shipped or development), agent, hook, script,
   workflow or composite action that names a command with no row
-  (`live command <domain> <verb> has no ownership row`);
+  (`live command <domain> <verb> has no ownership row`). A call through a shell
+  function that passes `"$@"` straight to the launcher counts;
 - a missing, duplicate, unknown, or selector-mismatched clean-install fixture;
 - a Rust-owned command with production callers but no matching clean-install
   case.
@@ -100,8 +101,8 @@ The `command-registry` rule fails on:
 `dispatcher_and_command_registry_name_the_same_commands` in the clean-install
 tests compares the executable's own help with the registry in both directions,
 so a command with no row and a row with no command each fail. `generate` and
-`stall-recovery` parse their verb from raw arguments and list none, so only
-their callers and clean-install cases hold their rows.
+`stall-recovery` parse their verb from raw arguments and list none, so the test
+reads their verbs from their dispatch code instead.
 
 The shared clean-install matrix starts without `bin/larch`, validates the local
 binary version and target through `scripts/larch.sh`, and reaches the named

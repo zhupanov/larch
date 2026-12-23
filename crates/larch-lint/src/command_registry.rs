@@ -40,6 +40,10 @@ static HOOK_PATH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"\$\{CLAUDE_PLUGIN_ROOT\}/(?P<path>[^\"\\\s]+)"#)
         .expect("hook command path expression is valid")
 });
+static SHELL_FUNCTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(?:function\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{")
+        .expect("shell function expression is valid")
+});
 static CLEAN_INSTALL_CASE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"CleanInstallCase::new\(\s*\"(?P<id>[a-z0-9-]+)\"\s*,\s*\"(?P<domain>[a-z0-9-]+)\"\s*,\s*\"(?P<verb>[a-z0-9-]+)\"\s*,?\s*\)"#,
@@ -918,7 +922,60 @@ fn extract_selectors(content: &str, marker: &str) -> Vec<String> {
             }
         }
     }
+    for name in forwarding_functions(&normalized, marker) {
+        for line in normalized.lines() {
+            for after in function_calls(line, name) {
+                let words = literal_words(after);
+                if let [domain, verb] = words.as_slice() {
+                    let _ = selectors.insert(format!("{domain} {verb}"));
+                }
+            }
+        }
+    }
     selectors.into_iter().collect()
+}
+
+/// Shell functions that pass all of their arguments straight to the launcher.
+fn forwarding_functions<'content>(content: &'content str, marker: &str) -> BTreeSet<&'content str> {
+    let mut functions = BTreeSet::new();
+    let mut enclosing = None;
+    for line in content.lines() {
+        if let Some(captures) = SHELL_FUNCTION.captures(line) {
+            enclosing = captures.name("name").map(|name| name.as_str());
+        }
+        if let Some(name) = enclosing
+            && line.split(marker).skip(1).any(|after| {
+                after
+                    .trim_start_matches(['"', '\''])
+                    .trim_start()
+                    .starts_with("\"$@\"")
+            })
+        {
+            let _ = functions.insert(name);
+        }
+        let trimmed = line.trim();
+        if trimmed.starts_with('}') || trimmed.ends_with("; }") {
+            enclosing = None;
+        }
+    }
+    functions
+}
+
+/// The text after each use of `name` as a command word on one shell line.
+fn function_calls<'line>(line: &'line str, name: &str) -> Vec<&'line str> {
+    if line.trim_start().starts_with('#') {
+        return Vec::new();
+    }
+    line.match_indices(name)
+        .filter_map(|(index, _)| {
+            let after = &line[index + name.len()..];
+            let starts_word = line[..index]
+                .chars()
+                .next_back()
+                .is_none_or(|before| before.is_ascii_whitespace() || "(;&|!`".contains(before));
+            (starts_word && after.starts_with([' ', '\t'])).then_some(after)
+        })
+        .collect()
 }
 
 fn literal_words(text: &str) -> Vec<String> {

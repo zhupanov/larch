@@ -5701,6 +5701,24 @@ clean_install_test = "clean-install-stall-recovery-clear-stall"
 
 [[commands]]
 domain = "stall-recovery"
+verb = "comment-url-from-response"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8899
+migration_issue = 8899
+clean_install_test = "clean-install-stall-recovery-comment-url-from-response"
+
+[[commands]]
+domain = "stall-recovery"
+verb = "compose-comment-request"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8899
+migration_issue = 8899
+clean_install_test = "clean-install-stall-recovery-compose-comment-request"
+
+[[commands]]
+domain = "stall-recovery"
 verb = "compose-report"
 machine_stdout = true
 owner = "rust"
@@ -5725,6 +5743,15 @@ owner = "rust"
 planning_issue = 7677
 migration_issue = 8928
 clean_install_test = "clean-install-stall-recovery-file-report"
+
+[[commands]]
+domain = "stall-recovery"
+verb = "find-open-stall-issue"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8899
+migration_issue = 8899
+clean_install_test = "clean-install-stall-recovery-find-open-stall-issue"
 
 [[commands]]
 domain = "stall-recovery"
@@ -5815,6 +5842,15 @@ owner = "rust"
 planning_issue = 7677
 migration_issue = 8065
 clean_install_test = "clean-install-stall-recovery-retry-policy"
+
+[[commands]]
+domain = "stall-recovery"
+verb = "rewind-public-fd"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8899
+migration_issue = 8899
+clean_install_test = "clean-install-stall-recovery-rewind-public-fd"
 
 [[commands]]
 domain = "stall-recovery"
@@ -7305,7 +7341,7 @@ rust = ["validate-merged ingest-finder", "validate-merged ingest-refuter", "vali
 [[callers]]
 path = ".github/actions/rust-coverage/action.yaml"
 kind = "ci"
-rust = ["ci prepare-rust-integration-artifact", "ci stage-main-cache-candidate", "lint all"]
+rust = ["ci prepare-rust-integration-artifact", "ci stage-main-cache-candidate", "lint all", "release plugin-runtime"]
 
 [[callers]]
 path = ".github/workflows/ci.yaml"
