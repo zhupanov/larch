@@ -555,4 +555,22 @@ mod audit_epic_run_transcript_figures_tests {
             assert!(!told.contains(&started[0].to_owned()), "{told:?}");
         });
     }
+
+    /// A session with no known end has the first call from its key on, but none
+    /// from the next recorded session's key on: that one started another.
+    #[test]
+    fn a_call_after_the_next_sessions_key_is_not_a_session_with_no_ends() {
+        for (started, lost) in [
+            ("2026-02-04T08:00:30Z", None),
+            ("2026-02-05T07:59:59Z", None),
+            ("2026-02-05T08:00:00Z", Some("2026-02-05T08:00:00Z")),
+            ("2026-02-05T12:00:00Z", Some("2026-02-05T12:00:00Z")),
+        ] {
+            on_each_forge(DRIVER, |world| {
+                let lost = Vec::from_iter(lost.map(str::to_owned));
+                let told = told(world, "20260204T080000Z-00e5", 5, &[started]);
+                assert_eq!(told, lost, "{started}");
+            });
+        }
+    }
 }

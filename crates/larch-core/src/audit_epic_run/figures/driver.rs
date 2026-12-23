@@ -483,6 +483,15 @@ impl<'a> Driver<'a> {
         let launches = transcripts::launches(self);
         let times: BTreeSet<i64> = launches.keys().map(|(time, _)| *time).collect();
         let called: Vec<(i64, u32)> = launches.keys().copied().collect();
+        // From the next recorded session's key on, a call is no longer that of
+        // the session of `key`.
+        let is_before_next = |key: i64, call: i64| {
+            self.ran
+                .iter()
+                .filter_map(|row| key_time(cell(row, "session")))
+                .filter(|other| key < *other)
+                .all(|later| call < later)
+        };
         let mut lost: Vec<Launched<'a>> = Vec::new();
         for ((time, number), shown_in) in launches {
             let before = times.range(..time).next_back().copied();
@@ -499,7 +508,10 @@ impl<'a> Driver<'a> {
                     let ended = secs(cell(row, "ended"));
                     key_time(session).is_some_and(|key| {
                         if key <= time {
-                            ended.map_or_else(|| is_new(key), |ended| time <= ended)
+                            ended.map_or_else(
+                                || is_new(key) && is_before_next(key, time),
+                                |ended| time <= ended,
+                            )
                         } else {
                             // A key is issued past the clock when the clock is
                             // not past the last one. The call is then the last
@@ -508,17 +520,11 @@ impl<'a> Driver<'a> {
                             // from its key on that no later session's key
                             // precedes.
                             let until = ended.unwrap_or_else(|| {
-                                let later = self
-                                    .ran
-                                    .iter()
-                                    .filter_map(|row| key_time(cell(row, "session")))
-                                    .filter(|other| key < *other)
-                                    .min();
                                 times
                                     .range(key..)
                                     .next()
                                     .copied()
-                                    .filter(|call| later.is_none_or(|later| *call < later))
+                                    .filter(|call| is_before_next(key, *call))
                                     .unwrap_or(key)
                             });
                             shown_in.contains(&session)
