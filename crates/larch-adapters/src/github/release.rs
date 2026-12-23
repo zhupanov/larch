@@ -17,9 +17,9 @@ use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Limited};
 use larch_core::{
     ASSET_MEDIA_TYPE, AssetStreamGuard, GitHubFailureInput, GitHubRateLimitInputs,
-    GitHubRequestKind, GitHubRetryAction, ProcessCancellation, ReconciledMutation,
-    ReleaseDataError, ReleaseState, RemoteAsset, SafeText, TagObjectId, classify_github_retry,
-    reconcile_mutation, require_asset_content_type, resolve_tag_object_id,
+    GitHubRequestKind, GitHubRetryAction, GitHubTransportPolicy, ProcessCancellation,
+    ReconciledMutation, ReleaseDataError, ReleaseState, RemoteAsset, SafeText, TagObjectId,
+    classify_github_retry, reconcile_mutation, require_asset_content_type, resolve_tag_object_id,
     select_release_for_staging, select_release_for_tag,
 };
 use octocrab::repos::releases::MakeLatest;
@@ -1027,7 +1027,10 @@ impl<'a> OctocrabReleaseTransport<'a> {
     }
 
     fn transport_error(&self, error: &octocrab::Error) -> ReleaseServiceError {
-        ReleaseServiceError::Transport(self.service.redact_diagnostic(error.to_string()))
+        // Octocrab displays a refused request only as "GitHub".
+        let detail = octocrab_status(error)
+            .map_or_else(|| error.to_string(), |status| format!("HTTP {status}"));
+        ReleaseServiceError::Transport(self.service.redact_diagnostic(detail))
     }
 
     fn mutation_error(&self, error: &octocrab::Error) -> ReleaseServiceError {
@@ -1470,18 +1473,26 @@ impl ReleaseTransport for OctocrabReleaseTransport<'_> {
         let name = repo.repo().to_owned();
         let asset_name = upload.name.clone();
         let content = Bytes::from(upload.content.clone());
-        Box::pin(self.guard(async move {
-            let asset = self
-                .service
-                .client
-                .repos(owner, name)
-                .releases()
-                .upload_asset(release_id, &asset_name, content)
-                .send()
-                .await
-                .map_err(|error| self.mutation_error(&error))?;
-            map_asset(&asset)
-        }))
+        Box::pin(async move {
+            OctocrabGitHubService::guard_within(
+                GitHubTransportPolicy::asset_upload(),
+                self.cancellation,
+                async {
+                    let asset = self
+                        .service
+                        .upload_client
+                        .repos(owner, name)
+                        .releases()
+                        .upload_asset(release_id, &asset_name, content)
+                        .send()
+                        .await
+                        .map_err(|error| self.mutation_error(&error))?;
+                    map_asset(&asset)
+                },
+            )
+            .await
+            .unwrap_or_else(|completion| Err(ReleaseServiceError::Completion(completion)))
+        })
     }
 
     fn delete_asset<'b>(&'b self, repo: &RepoSlug, asset_id: u64) -> ReleaseFuture<'b, ()> {
@@ -2632,6 +2643,59 @@ mod transport_tests {
             .expect("upload asset");
         assert_eq!(asset.name(), "larch");
 
+        server.join().expect("stub completed");
+    }
+
+    #[tokio::test]
+    async fn upload_sends_the_credential_to_the_separate_upload_host() {
+        let (_unused, upload_base, upload_server) = stub(vec![json_reply_expecting_all(
+            201,
+            &asset_json("larch"),
+            vec![
+                "POST /repos/o/r/releases/2/assets?name=larch",
+                "authorization: Bearer ",
+            ],
+        )]);
+        let mut release = release_json(2, "v1", true);
+        release["upload_url"] = json!(format!(
+            "{upload_base}repos/o/r/releases/2/assets{{?name,label}}"
+        ));
+        let (mut service, api_base, api_server) = stub(vec![json_reply(200, &release)]);
+        service.set_test_upload_base("test-token", &api_base, &upload_base);
+        let cancellation = Cancellation::new();
+        let upload = AssetUpload {
+            name: "larch".to_owned(),
+            content: vec![1, 2, 3, 4],
+        };
+
+        let asset = OctocrabReleaseTransport::new(&service, &cancellation)
+            .upload_asset(&repo(), 2, &upload)
+            .await
+            .expect("upload asset");
+
+        assert_eq!(asset.name(), "larch");
+        api_server.join().expect("API stub completed");
+        upload_server.join().expect("upload stub completed");
+    }
+
+    #[tokio::test]
+    async fn a_refused_upload_names_the_http_status() {
+        let (service, _base, server) = stub(vec![
+            json_reply(200, &release_json(2, "v1", true)),
+            json_reply(401, &json!({"message": "Requires authentication"})),
+        ]);
+        let cancellation = Cancellation::new();
+        let upload = AssetUpload {
+            name: "larch".to_owned(),
+            content: vec![1, 2, 3, 4],
+        };
+
+        let error = OctocrabReleaseTransport::new(&service, &cancellation)
+            .upload_asset(&repo(), 2, &upload)
+            .await
+            .expect_err("a refused upload must fail");
+
+        assert_eq!(error.to_string(), "GitHub transport failed: HTTP 401");
         server.join().expect("stub completed");
     }
 

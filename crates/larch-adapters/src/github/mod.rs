@@ -57,6 +57,7 @@ use tokio::sync::Mutex;
 use url::Url;
 
 const API_BASE: &str = "https://api.github.com/";
+const UPLOAD_BASE: &str = "https://uploads.github.com/";
 const API_VERSION_HEADER: &str = "x-github-api-version";
 const API_VERSION: &str = "2022-11-28";
 const ACCEPT_VALUE: &str = "application/vnd.github+json";
@@ -161,6 +162,10 @@ pub struct OctocrabGitHubService {
     /// `application/octet-stream` Accept is honored; otherwise the GitHub
     /// asset endpoint returns asset metadata JSON instead of the binary.
     pub(crate) download_client: Octocrab,
+    /// Client for release-asset uploads. Octocrab sends the credential only
+    /// to its two configured hosts, so this is the one client that names the
+    /// upload host. Its deadlines cover a whole archive.
+    pub(crate) upload_client: Box<Octocrab>,
     pub(crate) policy: GitHubTransportPolicy,
     pub(crate) api_base: Url,
     #[cfg(test)]
@@ -177,6 +182,7 @@ impl OctocrabGitHubService {
     pub fn with_test_client(client: Octocrab) -> Self {
         Self {
             download_client: client.clone(),
+            upload_client: Box::new(client.clone()),
             client,
             policy: GitHubTransportPolicy::github_com(),
             api_base: Url::parse(API_BASE).expect("fixed API base must be valid"),
@@ -283,9 +289,14 @@ impl OctocrabGitHubService {
             .map_err(|error| {
                 GitHubClientError::Configuration(redactor.safe_text(error.to_string()))
             })?;
+        let upload_client =
+            build_upload_client(credential, API_BASE, UPLOAD_BASE).map_err(|error| {
+                GitHubClientError::Configuration(redactor.safe_text(error.to_string()))
+            })?;
         Ok(Self {
             client,
             download_client,
+            upload_client,
             policy,
             api_base: Url::parse(API_BASE).expect("fixed API base must be valid"),
             #[cfg(test)]
@@ -295,6 +306,14 @@ impl OctocrabGitHubService {
             #[cfg(any(test, feature = "test-support"))]
             test_continuation_base: None,
         })
+    }
+
+    /// Point the upload client at a separate upload host, as in production.
+    #[cfg(test)]
+    pub(crate) fn set_test_upload_base(&mut self, token: &str, api_base: &str, upload_base: &str) {
+        self.upload_client =
+            build_upload_client(&GitHubCredential(token.to_owned()), api_base, upload_base)
+                .expect("test upload base must construct the upload client");
     }
 
     #[cfg(test)]
@@ -333,9 +352,12 @@ impl OctocrabGitHubService {
             &Self::download_headers(),
         )
         .expect("test API base and token must construct the download client");
+        let upload_client = build_upload_client(&credential, api_base.as_str(), api_base.as_str())
+            .expect("test API base and token must construct the upload client");
         Self {
             client,
             download_client,
+            upload_client,
             policy,
             api_base: api_base.clone(),
             test_log_redirect_origin: Some(log_redirect_origin),
@@ -402,8 +424,21 @@ impl OctocrabGitHubService {
     ///
     /// # Errors
     /// Returns a closed cancellation or deadline outcome.
-    pub async fn guard_operation<T, F>(
+    pub fn guard_operation<T, F>(
         &self,
+        cancellation: &dyn ProcessCancellation,
+        operation: F,
+    ) -> impl Future<Output = Result<T, GitHubCompletionError>> + Send
+    where
+        F: Future<Output = T> + Send,
+        T: Send,
+    {
+        Self::guard_within(self.policy, cancellation, operation)
+    }
+
+    /// Guard one operation with the overall deadline of `policy`.
+    pub(crate) async fn guard_within<T, F>(
+        policy: GitHubTransportPolicy,
         cancellation: &dyn ProcessCancellation,
         operation: F,
     ) -> Result<T, GitHubCompletionError>
@@ -414,7 +449,7 @@ impl OctocrabGitHubService {
         tokio::select! {
             biased;
             () = cancellation.cancelled() => Err(GitHubCompletionError::Cancelled),
-            result = tokio::time::timeout(self.policy.overall_timeout(), operation) => {
+            result = tokio::time::timeout(policy.overall_timeout(), operation) => {
                 result.map_err(|_| GitHubCompletionError::DeadlineExceeded)
             }
         }
@@ -427,13 +462,38 @@ fn build_client(
     api_base: &str,
     headers: &[(&'static str, &'static str)],
 ) -> octocrab::Result<Octocrab> {
+    build_client_with_upload_base(credential, policy, api_base, api_base, headers)
+}
+
+fn build_upload_client(
+    credential: &GitHubCredential,
+    api_base: &str,
+    upload_base: &str,
+) -> octocrab::Result<Box<Octocrab>> {
+    build_client_with_upload_base(
+        credential,
+        GitHubTransportPolicy::asset_upload(),
+        api_base,
+        upload_base,
+        &OctocrabGitHubService::required_headers(),
+    )
+    .map(Box::new)
+}
+
+fn build_client_with_upload_base(
+    credential: &GitHubCredential,
+    policy: GitHubTransportPolicy,
+    api_base: &str,
+    upload_base: &str,
+    headers: &[(&'static str, &'static str)],
+) -> octocrab::Result<Octocrab> {
     let mut builder = Octocrab::builder()
         .personal_token(credential.expose().to_owned())
         .set_connect_timeout(Some(policy.connect_timeout()))
         .set_read_timeout(Some(policy.read_timeout()))
         .set_write_timeout(Some(policy.write_timeout()))
         .base_uri(api_base)?
-        .upload_uri(api_base)?;
+        .upload_uri(upload_base)?;
     for &(name, value) in headers {
         builder = builder.add_header(HeaderName::from_static(name), value.to_owned());
     }
