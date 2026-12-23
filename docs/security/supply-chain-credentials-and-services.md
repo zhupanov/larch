@@ -76,14 +76,17 @@ also binds target triple, coverage tool, compiler-profile values, feature mode,
 linker choice, Cargo configuration, and schema. Any bound above 2 GiB needs
 explicit PR evidence that transfer cost remains net-positive.
 
-The lint and coverage dependency keys end with the Cargo graph digest, which
-changes with every release and dependency update. Pull requests therefore pass
-the rest of the key as a `restore-keys` fallback. The fallback still binds the
+The lint and coverage dependency keys end with a digest of the Cargo manifests,
+lockfile, and configuration. The digest leaves out the workspace version, so a
+release publishes no new cache. A dependency update does change it, so pull
+requests pass the rest of the key as a `restore-keys` fallback. The fallback still binds the
 runner, the toolchain file, and the compiler profile. Cargo's fingerprints
 decide which restored dependencies match the checkout, and Cargo compiles the
 others. `main-cache-keys` emits the fallback only for `pull_request` events, so
 a publisher or a merge-group producer never starts from an inexact cache. A
-missing or older cache costs time and skips no check.
+missing or older cache costs time and skips no check. CI stops a stalled cache
+download after two minutes and deletes a partly extracted dependency cache
+before it compiles.
 
 The `gitleaks`, `agent-sync`, `contains-pins`, and `test-harnesses` jobs restore
 the lint-dependency class read-only. All but `contains-pins` also look up the
@@ -140,7 +143,7 @@ exact-key miss, `main-cache-rust-lint-deps` runs Clippy and builds `larch`, and
 `main-cache-coverage-target` compiles the coverage workspace through the shared
 coverage action. Both compile the checked-out `main` commit from an empty target
 directory, remove workspace products, and save the result. They run no test and
-read no artifact or cache from a pull request. A coverage cache above its limit
+read no artifact or cache from a pull request. They hold only `contents: read`. A coverage cache above its limit
 fails the job. The Cargo-input, coverage-tool, and `trusted-main-rust-policy`
 classes stay unpublished there, so CI downloads those inputs and Rust selection
 stays `full`. No pull-request artifact substitutes for a trusted producer.

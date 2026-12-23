@@ -106,7 +106,6 @@ runs:
         AGENT_LINT_VERSION: "4.0.9"
         AGNIX_VERSION: "0.62.1"
         CARGO_INPUTS_HASH: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'crates/**/Cargo.toml') }}
-        COVERAGE_TARGET_HASH: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'crates/**/Cargo.toml', '.cargo/**') }}
         GITLEAKS_BINARY_SHA256: "88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509"
         GITLEAKS_VERSION: "8.30.1"
         PIP_AGENT_LINTERS_HASH: ${{ hashFiles('.github/workflows/requirements-agent-linters.txt') }}
@@ -124,7 +123,6 @@ runs:
         esac
         for digest in \
           "$CARGO_INPUTS_HASH" \
-          "$COVERAGE_TARGET_HASH" \
           "$PIP_AGENT_LINTERS_HASH" \
           "$PIP_LINT_HASH" \
           "$PIP_SHELLCHECK_HASH" \
@@ -144,9 +142,22 @@ runs:
           0:0:[0-9]*) ;;
           *) printf 'invalid coverage profile cache identity\n' >&2; exit 1 ;;
         esac
-        # The Cargo graph digest is the last key part, so everything before it
-        # names caches that Cargo can still partly reuse after a dependency or
-        # version change.
+        # A release changes only the workspace version, which no cached
+        # dependency uses. Leave it out so that a release publishes no new cache.
+        workspace_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+        case "$workspace_version" in
+          ''|*[!0-9A-Za-z.+-]*) printf 'invalid workspace version: %s\n' "$workspace_version" >&2; exit 1 ;;
+        esac
+        dependency_digest="$(
+          {
+            sed "s/${workspace_version//./\\.}/workspace/g" Cargo.toml Cargo.lock
+            cat rust-toolchain.toml .cargo/config.toml crates/*/Cargo.toml
+          } | shasum -a 256
+        )"
+        dependency_digest="${dependency_digest%% *}"
+        # The dependency digest is the last key part, so everything before it
+        # names caches that Cargo can still partly reuse after a dependency
+        # change.
         printf -v coverage_target_prefix '%s-%s-%s-%s-%s-%s-opt%s-test-debug%s-incremental%s-features%s-linker%s-%s-' \
           "${{ inputs.coverage-target-key-prefix }}" \
           "${{ inputs.coverage-target-cache-schema }}" \
@@ -175,14 +186,14 @@ runs:
           printf 'cargo-inputs=cargo-inputs-v2-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$CARGO_INPUTS_HASH"
           printf 'cargo-llvm-cov=cargo-llvm-cov-bin-v1-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "${{ inputs.cargo-llvm-cov-version }}"
           printf 'cargo-nextest=cargo-nextest-bin-v1-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "${{ inputs.cargo-nextest-version }}"
-          printf 'coverage-target=%s%s\n' "$coverage_target_prefix" "$COVERAGE_TARGET_HASH"
+          printf 'coverage-target=%s%s\n' "$coverage_target_prefix" "$dependency_digest"
           printf 'coverage-target-fallback=%s\n' "$coverage_target_fallback"
           printf 'gitleaks=gitleaks-release-v2-%s-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$GITLEAKS_VERSION" "$GITLEAKS_BINARY_SHA256"
           printf 'pip-agent-linters=pip-agent-linters-v1-%s-%s-py311-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$PIP_AGENT_LINTERS_HASH"
           printf 'pip-lint=pip-lint-v1-%s-%s-py311-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$PIP_LINT_HASH"
           printf 'pip-shellcheck=pip-shellcheck-v1-%s-%s-py311-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$PIP_SHELLCHECK_HASH"
           printf 'pre-commit=pre-commit-%s\n' "$PRE_COMMIT_HASH"
-          printf 'rust-lint-deps=%s%s\n' "$rust_lint_deps_prefix" "$CARGO_INPUTS_HASH"
+          printf 'rust-lint-deps=%s%s\n' "$rust_lint_deps_prefix" "$dependency_digest"
           printf 'rust-lint-deps-fallback=%s\n' "$rust_lint_deps_fallback"
           printf 'rust-policy=trusted-main-rust-policy-v1-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$RUST_POLICY_HASH"
           printf 'rust-policy-inputs-sha256=%s\n' "$RUST_POLICY_HASH"

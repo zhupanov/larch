@@ -186,22 +186,26 @@ jobs:
           path: ~/.cache/larch/tools/gitleaks
           key: ${{ steps.main-cache-keys.outputs.gitleaks }}
 
-  # Without a merge queue there is no verified candidate to promote, so these
-  # two jobs compile the dependencies from the main checkout. They always build
-  # from nothing: an older cache would carry its unused files forward.
+  # GitHub offers merge queues only to organizations. A user-owned repository
+  # has no verified candidate to promote, so these two jobs compile
+  # the dependencies from the main checkout. They always build from nothing: an
+  # older cache would carry its unused files forward.
   main-cache-rust-lint-deps:
     name: main-cache-rust-lint-deps
     needs: [main-cache-admission]
     if: github.event.repository.owner.type != 'Organization'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     timeout-minutes: 20
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
+          persist-credentials: false
           sparse-checkout: |
             /*
             !/larch-logs/
@@ -236,6 +240,8 @@ jobs:
     needs: [main-cache-admission]
     if: github.event.repository.owner.type != 'Organization'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     timeout-minutes: 20
     env:
       CARGO_NEXTEST_VERSION: "0.9.137"
@@ -261,8 +267,9 @@ jobs:
         run: |
           set -euo pipefail
           printf 'COVERAGE_JOB_TIMING_STARTED=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
+          persist-credentials: false
           sparse-checkout: |
             /*
             !/larch-logs/

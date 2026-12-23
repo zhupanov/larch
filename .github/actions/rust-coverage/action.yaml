@@ -221,6 +221,9 @@ runs:
                 false|'')
                   restore_outcome=miss
                   restored_bytes=0
+                  # The cache action reports a failed extraction as a miss and
+                  # can leave truncated files behind.
+                  rm -rf "$GITHUB_WORKSPACE/target/llvm-cov-target"
                   ;;
                 *) printf 'unexpected coverage target cache-hit value: %s\n' "$cache_hit" >&2; exit 1 ;;
               esac

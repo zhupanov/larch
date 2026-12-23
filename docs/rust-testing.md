@@ -832,9 +832,9 @@ timings are not comparable with the covered policy phase; use the policy
 artifact for current per-rule evidence.
 
 Cargo registry and Git inputs use a restore-only cache action in every Rust
-lane. The validation workflow never saves a production cache. In a repository
-without a merge queue, the trusted-main publisher compiles the lint and coverage
-dependencies itself after a push to `main`. In a merge-queue repository, on an exact
+lane. The validation workflow never saves a production cache. In a user-owned
+repository, which cannot have a merge queue, the trusted-main publisher compiles the lint and coverage
+dependencies itself after a push to `main`. In an organization-owned repository, on an exact
 primary-key miss, its successful `merge_group` lanes stage a bounded candidate
 artifact; the separate trusted-main publisher can use it only after `main`
 contains that exact merge-group source SHA. Pull requests and manual benchmark
@@ -849,9 +849,9 @@ and schema. A bound above 2 GiB needs explicit transfer-cost evidence in the
 activating pull request.
 
 A pull request restores the exact default-branch cache, or the newest one with
-the same toolchain and profile when a release or dependency change moved the
-key. Cargo then compiles what does not match. A pull request can never save the
-cache. In a merge-queue repository, production publication requires a successful,
+the same toolchain and profile when a dependency change moved the key. The key
+leaves out the workspace version, so a release does not move it. Cargo then compiles what does not match. A pull request can never save the
+cache. In an organization-owned repository, production publication requires a successful,
 exact-source merge-group validation, the resulting `main` SHA, a primary-key miss, a
 completed candidate artifact upload, a passing size guard, and a verified
 candidate manifest. Before staging, the workflow removes profile/report data

@@ -804,11 +804,12 @@ the typed resolver's wall-clock seconds, but runs the resolver from the checked
 out final `main`; a cache miss rebuilds from that checkout and does not weaken
 final-SHA, event, workflow, producer, or ambiguity verification.
 
-In a repository without a merge queue, the publisher takes no candidate. It
+In a user-owned repository, which cannot have a merge queue, the publisher takes
+no candidate. It
 compiles the lint and coverage dependencies from the checked-out `main` commit
 and saves them. No pull request can supply their content.
 
-For an expensive Rust cache miss in a merge-queue repository, the publisher
+For an expensive Rust cache miss in an organization-owned repository, the publisher
 treats a merge-group artifact as untrusted input. It requires exactly one successful `CI` merge-group run for
 the final `main` SHA, the `rust-coverage` aggregate, and the named
 `rust-full shard 1` and `rust-lint` producers, then verifies the
