@@ -141,6 +141,7 @@ mod rebalance_tests_workflow;
 mod redact_commands;
 mod rejected_analysis_commands;
 mod release_assets;
+mod release_build;
 mod release_common;
 mod release_plugin_runtime;
 mod release_prepare;
@@ -2492,8 +2493,8 @@ enum ObjectStoreCommand {
 enum ReleaseCommand {
     /// Validate the tagged release identity against plugin and Cargo versions.
     AssetCandidate(AssetCandidateArguments),
-    /// Resolve the exact tag-triggered release asset workflow run.
-    AssetRun(AssetRunArguments),
+    /// Build the release archive on this Mac and have the release workflow sign it.
+    BuildAssets(BuildAssetsArguments),
     /// Classify the semantic version bump for the public plugin surface.
     ClassifyBump(ClassifyBumpArguments),
     /// Collect matrix archives into the final release asset set.
@@ -2546,11 +2547,11 @@ struct AssetCandidateArguments {
 }
 
 #[derive(Args)]
-struct AssetRunArguments {
+struct BuildAssetsArguments {
+    #[arg(long)]
+    version: String,
     #[arg(long = "repo")]
     repository: String,
-    #[arg(long)]
-    tag: String,
     #[arg(long)]
     source_commit: String,
 }
@@ -4181,9 +4182,9 @@ fn run_release(
                 verify_checkout: arguments.verify_checkout,
             },
         )),
-        ReleaseCommand::AssetRun(arguments) => Ok(release_stage::asset_run(
+        ReleaseCommand::BuildAssets(arguments) => Ok(release_stage::build_assets(
+            &arguments.version,
             &arguments.repository,
-            &arguments.tag,
             &arguments.source_commit,
         )),
         ReleaseCommand::ClassifyBump(arguments) => Ok(release_prepare::classify_bump(
