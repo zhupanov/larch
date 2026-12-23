@@ -398,6 +398,37 @@ mod audit_epic_run_landings_tests {
     }
 
     #[test]
+    fn a_numbered_key_is_never_another_paths_own() {
+        let comments = [
+            costs(FIRST, "s1"),
+            timeline(
+                FIRST,
+                &[
+                    "05T08:00:00Z note: landing: ends conflict acme/app<pr>4: dirty",
+                    "05T08:01:00Z note: rows: conflicts a%09b.md a%20b.md%20(2); merged a%20b.md",
+                ],
+            ),
+        ];
+        each_forge(&comments, |world| {
+            printed(&args(world));
+            assert_eq!(
+                rows(world, CONFLICTS),
+                [
+                    "s1 / 2026-01-05T08:00:00Z",
+                    "a b.md",
+                    "a b.md (2)",
+                    "a b.md (3)",
+                    "summary"
+                ]
+            );
+            let of = |path: &str| values(world, CONFLICTS, path, ["Merged by rows", "Left"]);
+            assert_eq!(of("a b.md"), ["0", "1"]);
+            assert_eq!(of("a b.md (2)"), ["0", "1"]);
+            assert_eq!(of("a b.md (3)"), ["1", "0"]);
+        });
+    }
+
+    #[test]
     fn an_owner_started_for_a_conflict_not_noted_is_counted_alone() {
         let comments = [
             costs(FIRST, "s1"),

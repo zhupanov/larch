@@ -197,7 +197,8 @@ impl<'a> Page<'a> {
     ///
     /// A row whose key an earlier one has, as version 58's agents, recorded
     /// without an id, can, has its number after the key, so that every cell
-    /// can be told. The one row of a table with no key column has the key `-`.
+    /// can be told; a number that would make another row's key is passed over.
+    /// The one row of a table with no key column has the key `-`.
     pub fn table(&mut self, columns: &[Column], rows: &[TableRow]) {
         let names = columns.iter().map(|column| {
             escaped(&if column.session.is_some() {
@@ -210,9 +211,10 @@ impl<'a> Page<'a> {
             table_line(names.chain(["Evidence".to_owned()])),
             format!("|{}", "---|".repeat(columns.len() + 1)),
         ];
-        let mut keys: BTreeMap<String, usize> = BTreeMap::new();
-        let keyed = columns.iter().any(|column| column.key);
-        for row in rows {
+        let keys: Vec<String> = rows.iter().map(|row| row_key(columns, row)).collect();
+        let mut taken: BTreeSet<String> = keys.iter().cloned().collect();
+        let mut numbers: BTreeMap<&str, usize> = BTreeMap::new();
+        for (row, own) in rows.iter().zip(&keys) {
             let evidence = if row.evidence.is_empty() {
                 UNKNOWN.to_owned()
             } else {
@@ -225,22 +227,15 @@ impl<'a> Page<'a> {
                     .map(|cell| escaped(&cell.shown))
                     .chain([evidence]),
             ));
-            let mut key = columns
-                .iter()
-                .zip(&row.cells)
-                .filter(|(column, _)| column.key)
-                .map(|(_, cell)| cell.key.as_ref().unwrap_or(&cell.value).as_str())
-                .collect::<Vec<_>>()
-                .join(" / ");
-            if !keyed {
-                UNKNOWN.clone_into(&mut key);
-            }
-            // As the file writes it, so that no two keys read the same there.
-            key = fold(&key);
-            let same = keys.entry(key.clone()).or_default();
-            *same += 1;
-            if *same > 1 {
-                let _ = write!(key, " ({same})");
+            let number = numbers.entry(own).or_default();
+            *number += 1;
+            let mut key = own.clone();
+            if *number > 1 {
+                key = format!("{own} ({number})");
+                while !taken.insert(key.clone()) {
+                    *number += 1;
+                    key = format!("{own} ({number})");
+                }
             }
             for (column, cell) in columns.iter().zip(&row.cells) {
                 self.cell(
@@ -316,6 +311,21 @@ impl<'a> Page<'a> {
     pub fn finish(self) -> (String, String) {
         (self.text, self.cells)
     }
+}
+
+/// The text of `row`'s key cells, as `figures.tsv` writes it, so that no two
+/// keys read the same there; `-` in a table with no key column.
+fn row_key(columns: &[Column], row: &TableRow) -> String {
+    if !columns.iter().any(|column| column.key) {
+        return UNKNOWN.to_owned();
+    }
+    let cells: Vec<&str> = columns
+        .iter()
+        .zip(&row.cells)
+        .filter(|(column, _)| column.key)
+        .map(|(_, cell)| cell.key.as_ref().unwrap_or(&cell.value).as_str())
+        .collect();
+    fold(&cells.join(" / "))
 }
 
 fn table_line(cells: impl Iterator<Item = String>) -> String {

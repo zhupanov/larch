@@ -339,7 +339,7 @@ Each table's last column, *Evidence*, holds the ids of `evidence.tsv` that the r
 | Column | What it holds |
 |---|---|
 | `table` | the heading the table stands under, without its `#` marks |
-| `row` | the row's key cells, joined with ` / `, their tabs and line breaks as spaces; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies). A row whose key an earlier row of its table has, as version-58 agents without an id or [a step's later owner in one session](#work-redone-after-a-drain-or-a-broken-session) or two lines of one phase in one second, has a space and `(2)`, `(3)` and so on after it. [*Quality*](#quality) has one row, `-` |
+| `row` | the row's key cells, joined with ` / `, their tabs and line breaks as spaces; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies). A row whose key an earlier row of its table has, as version-58 agents without an id or [a step's later owner in one session](#work-redone-after-a-drain-or-a-broken-session) or two lines of one phase in one second, has a space and `(2)`, `(3)` and so on after it, passing over a number that would make another row's key. [*Quality*](#quality) has one row, `-` |
 | `column` | the column's name. The second *Its waiter*, *Asked* and *Waited* of [*Overtakes*](#overtakes) have `, the overtaker's` after it |
 | `value` | the cell's text, without backticks around it or escapes in it |
 | `sessions` | the keys of the sessions the cell rests on, comma-separated, or `-` |
