@@ -460,36 +460,99 @@ mod audit_epic_run_transcript_figures_tests {
         );
     }
 
-    /// The key of `20260201T080000Z-00a1` tells its start: a call right before
-    /// is its own, unless a later call of its number is.
+    #[test]
+    fn messages_of_one_second_add_up_across_transcripts_but_not_within_one() {
+        const TIME: &str = "2026-01-02T10:20:00Z";
+        for (transcripts, count) in [
+            ([Some("feed-1"), Some("feed-1")], 1),
+            ([Some("feed-1"), Some("feed-2")], 2),
+            ([Some("feed-1"), None], 1),
+        ] {
+            on_each_forge(FIXTURE, |world| {
+                let mut table = "session\ttime\twhat\tnumber\n".to_owned();
+                for (session, transcript) in [ONE, THREE].into_iter().zip(transcripts) {
+                    writeln!(table, "{session}\t{TIME}\toperator\t-").expect("write to a string");
+                    if let Some(id) = transcript {
+                        let path = world.path().join(format!("sessions/{session}/costs.md"));
+                        let costs = fs::read_to_string(&path).expect("costs");
+                        let named = costs.replacen(
+                            "\ndriver-interval ",
+                            &format!("\ntranscript {id}\n\ndriver-interval "),
+                            1,
+                        );
+                        assert_ne!(named, costs);
+                        fs::write(&path, named).expect("costs");
+                    }
+                }
+                fs::write(world.path().join("messages.tsv"), table).expect("messages");
+                let shown = printed(&args(world));
+                assert_eq!(
+                    rows(&shown, "Between sessions")[0][6],
+                    vec![TIME; count].join(", "),
+                    "{transcripts:?}"
+                );
+            });
+        }
+    }
+
+    /// When the sessions of `world` with no costs row started, by the
+    /// transcript of `session`, which shows a start of `number` at each time.
+    fn told(world: &World, session: &str, number: u32, started: &[&str]) -> Vec<String> {
+        let mut table = "session\ttime\twhat\tnumber\n".to_owned();
+        for time in started {
+            writeln!(table, "{session}\t{time}\tsession\t{number}").expect("write to a string");
+        }
+        fs::write(world.path().join("messages.tsv"), table).expect("messages");
+        rows(&printed(&args(world)), "Session numbers with no costs row")
+            .into_iter()
+            .filter(|row| row[2] == "the transcript")
+            .map(|row| row[1].clone())
+            .collect()
+    }
+
+    /// A session's key tells its start: a call right before is its own, unless
+    /// a later call of its number is. The end of `NO_END` is unknown.
     #[test]
     fn a_session_whose_key_is_past_its_call_is_recorded() {
-        for (started, lost) in [
-            (&["2026-02-01T07:59:59Z"][..], None),
+        const ENDED: (&str, u32) = ("20260201T080000Z-00a1", 1);
+        const NO_END: (&str, u32) = ("20260204T080000Z-00e5", 5);
+        for ((session, number), started, lost) in [
+            (ENDED, &["2026-02-01T07:59:59Z"][..], None),
             (
+                ENDED,
                 &["2026-02-01T07:50:00Z", "2026-02-01T07:59:59Z"],
                 Some("2026-02-01T07:50:00Z"),
             ),
             (
+                ENDED,
                 &["2026-02-01T07:50:00Z", "2026-02-01T08:00:30Z"],
                 Some("2026-02-01T07:50:00Z"),
             ),
+            (NO_END, &["2026-02-04T07:59:59Z"], None),
+            (
+                NO_END,
+                &["2026-02-04T07:50:00Z", "2026-02-04T07:59:59Z"],
+                Some("2026-02-04T07:50:00Z"),
+            ),
+            (
+                NO_END,
+                &["2026-02-04T07:50:00Z", "2026-02-04T08:00:30Z"],
+                Some("2026-02-04T07:50:00Z"),
+            ),
         ] {
             on_each_forge(DRIVER, |world| {
-                let mut table = "session\ttime\twhat\tnumber\n".to_owned();
-                for time in started {
-                    writeln!(table, "20260201T080000Z-00a1\t{time}\tsession\t1")
-                        .expect("write to a string");
-                }
-                fs::write(world.path().join("messages.tsv"), table).expect("messages");
-                let shown = printed(&args(world));
-                let told: Vec<String> = rows(&shown, "Session numbers with no costs row")
-                    .into_iter()
-                    .filter(|row| row[2] == "the transcript")
-                    .map(|row| row[1].clone())
-                    .collect();
-                assert_eq!(told, Vec::from_iter(lost.map(str::to_owned)), "{started:?}");
+                let lost = Vec::from_iter(lost.map(str::to_owned));
+                assert_eq!(told(world, session, number, started), lost, "{started:?}");
             });
         }
+    }
+
+    #[test]
+    fn a_call_after_the_next_sessions_key_takes_no_call_from_a_session_with_no_end() {
+        on_each_forge(DRIVER, |world| {
+            let started = ["2026-02-04T07:59:59Z", "2026-02-05T08:00:30Z"];
+            let told = told(world, "20260204T080000Z-00e5", 5, &started);
+            assert!(!told.contains(&started[0].to_owned()), "{told:?}");
+        });
     }
 }

@@ -508,13 +508,28 @@ impl<'a> Driver<'a> {
                         } else {
                             // A key is issued past the clock when the clock is
                             // not past the last one. The call is then the last
-                            // of the session's number before its end.
+                            // of the session's number before its end, or
+                            // where that is unknown, up to the first call
+                            // from its key on that no later session's key
+                            // precedes.
+                            let until = ended.unwrap_or_else(|| {
+                                let later = self
+                                    .ran
+                                    .iter()
+                                    .filter_map(|row| key_time(cell(row, "session")))
+                                    .filter(|other| key < *other)
+                                    .min();
+                                times
+                                    .range(key..)
+                                    .next()
+                                    .copied()
+                                    .filter(|call| later.is_none_or(|later| *call < later))
+                                    .unwrap_or(key)
+                            });
                             shown_in.contains(&session)
                                 && self.number(row) == Some(number)
-                                && ended.is_some_and(|ended| {
-                                    !called.iter().any(|(other, of)| {
-                                        *of == number && (time + 1..=ended).contains(other)
-                                    })
+                                && !called.iter().any(|(other, of)| {
+                                    *of == number && (time + 1..=until).contains(other)
                                 })
                         }
                     })

@@ -668,8 +668,14 @@ pub fn operator_wrote(driver: &Driver<'_>, sessions: [&str; 2], end: i64, start:
     if !sessions.iter().any(is_read) {
         return UNKNOWN.to_owned();
     }
-    // The two can share a transcript, so a time stands as often as in the one
-    // that has it most: two messages can share a second.
+    // Two messages can share a second. The messages of two transcripts add up;
+    // of one the two sessions share, a time stands as often as in the session
+    // that has it most, as where a costs comment names no transcript.
+    let [one, other] = sessions.map(|session| {
+        let costs = driver.run.costs_lines(session)?;
+        costs.transcript.as_deref()
+    });
+    let are_apart = one.zip(other).is_some_and(|(one, other)| one != other);
     let mut times: BTreeMap<&str, usize> = BTreeMap::new();
     for session in sessions {
         let mut own: BTreeMap<&str, usize> = BTreeMap::new();
@@ -682,7 +688,11 @@ pub fn operator_wrote(driver: &Driver<'_>, sessions: [&str; 2], end: i64, start:
         }
         for (time, count) in own {
             let most = times.entry(time).or_default();
-            *most = count.max(*most);
+            *most = if are_apart {
+                *most + count
+            } else {
+                count.max(*most)
+            };
         }
     }
     if times.is_empty() {
