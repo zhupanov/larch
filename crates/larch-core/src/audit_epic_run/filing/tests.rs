@@ -266,6 +266,11 @@ mod filing_tests {
             let good = [
                 (Write::Item, "acme/audits".to_owned(), "-"),
                 (Write::Comment, format!("acme/audits{mark}7"), "u"),
+                (
+                    Write::Comment,
+                    format!("acme/audits{mark}{}", u64::MAX),
+                    "u",
+                ),
                 (Write::Link, facts.epic.clone(), facts.url.as_str()),
             ];
             let text = |write, target: &str, url: &str| {
@@ -294,6 +299,9 @@ mod filing_tests {
                 (Write::Comment, format!("acme/audits/sub{mark}7"), "u"),
                 (Write::Comment, format!("acme/audits{other}7"), "u"),
                 (Write::Comment, format!("acme/audits{mark}x"), "u"),
+                (Write::Comment, format!("acme/audits{mark}0"), "u"),
+                (Write::Comment, format!("acme/audits{mark}07"), "u"),
+                (Write::Comment, format!("acme/audits{mark}+7"), "u"),
                 (Write::Link, format!("acme/widgets{mark}13"), &facts.url),
                 (Write::Link, facts.epic.clone(), "https://forge.test/13"),
             ] {

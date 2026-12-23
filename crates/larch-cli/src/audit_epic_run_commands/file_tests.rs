@@ -82,7 +82,7 @@ mod file_verb_tests {
             fs::write(self.run.path().join(name), text).expect(name);
         }
 
-        fn item(&self, number: u32) -> String {
+        fn item(&self, number: u64) -> String {
             let mark = if self.kind == ForgeKind::GitHub {
                 '#'
             } else {
@@ -254,11 +254,13 @@ mod file_verb_tests {
     #[test]
     fn a_lost_reply_is_found_by_its_marker_and_nothing_is_sent_twice() {
         for kind in FORGES {
-            for open in [false, true] {
+            // The last number is over `u32::MAX`, which a forge's may be.
+            for number in [None, Some(7), Some(4_294_967_296)] {
                 let world = World::new(kind);
-                if open {
-                    world.forge.add_issue(&world.item(7), &world.title, "");
+                if let Some(number) = number {
+                    world.forge.add_issue(&world.item(number), &world.title, "");
                 }
+                let open = number.is_some();
                 let write = if open { "comment" } else { "item" };
                 world.forge.state().landed_refusals = 1;
                 let (lines, code) = world.file().expect("lost");

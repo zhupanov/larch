@@ -145,7 +145,11 @@ fn is_item_of(forge: ForgeKind, place: &str, reference: &str) -> bool {
         ForgeKind::GitLab => '&',
     };
     reference.rsplit_once(mark).is_some_and(|(path, number)| {
-        path.eq_ignore_ascii_case(place) && item_number(number).is_some()
+        // A forge's number may be over a voted item's limit.
+        path.eq_ignore_ascii_case(place)
+            && number
+                .parse::<u64>()
+                .is_ok_and(|parsed| parsed > 0 && parsed.to_string() == number)
     })
 }
 
