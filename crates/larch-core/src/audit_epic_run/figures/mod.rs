@@ -22,6 +22,8 @@
 //! * [`questions`]: what was put to the operator, and which steps were held.
 //! * [`driver`]: the session agent, its questions, and the time between sessions.
 //! * [`transcripts`]: what the transcripts say of the two drivers.
+//! * [`anomalies`]: the anomalies the sessions logged, and their issues.
+//! * [`skill_since`]: the skill each session ran, and what changed in it later.
 //!
 //! A table is a module with one function that writes its section to the
 //! [`Page`], called from [`render`]. In every cell `-` is unknown, `0` was
@@ -30,6 +32,7 @@
 //! that has none.
 
 pub mod across;
+pub mod anomalies;
 pub mod conflicts;
 pub mod context;
 pub mod cost;
@@ -45,6 +48,7 @@ pub mod reviewers;
 pub mod run;
 pub mod sentences;
 pub mod sessions;
+pub mod skill_since;
 pub mod skill_steps;
 pub mod steps;
 pub mod timeline;
@@ -87,6 +91,8 @@ pub fn render(
     skill_steps::write(run, &mut page);
     timelines::write(run, beside, prices, &mut page);
     driver::write(run, prices, &mut page);
+    anomalies::write(run, &mut page);
+    skill_since::write(run, &mut page);
     page.finish()
 }
 

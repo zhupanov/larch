@@ -51,6 +51,7 @@ pub(super) mod audit_epic_run_figures_tests {
     pub const TIMELINES: Fixture = fixture!("timelines");
     pub const DRIVER: Fixture = fixture!("driver");
     pub const LANDINGS: Fixture = fixture!("landings");
+    pub const ANOMALIES: Fixture = fixture!("anomalies");
     pub const SKILL_STEPS: Fixture = fixture!("skill-steps");
 
     /// `TWO_SESSIONS`' keys.

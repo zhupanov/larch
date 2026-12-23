@@ -35,6 +35,25 @@ pub const FIRST_SESSIONS: &str = "None: these sessions are the first that ran th
 pub const NO_WORK: &str = "None asked, and no agent's work names a question.";
 pub const NO_WORK_KNOWN: &str =
     "No timeline in the epic, and no agent's work names a question: the questions are unknown.";
+pub const NO_ANOMALIES: &str = "No anomalies recorded in the epic: no session logged one, or the run predates the record. The anomalies are unknown.";
+pub const NO_COVERED_ANOMALY: &str = "None in the sessions covered.";
+pub const NO_ANOMALIES_TABLE: &str = "Unknown: the audit was read before the anomalies were.";
+pub const NO_SKILL_TABLE: &str = "Unknown: the audit was read before the sessions' skills were.";
+pub const NO_COMMITS_TABLE: &str = "Unknown: the audit was read before the skill's commits were.";
+pub const COMMITS_UNREAD: &str =
+    "Unknown: the upstream repository couldn't answer for the skill's commits.";
+pub const NO_MARK_EVIDENCE: &str =
+    "unknown for these sessions: no mark evidence, read the epic again";
+pub const MARKS_UNKNOWN: &str =
+    "Unknown: the commits' marks are unknown for these sessions, read the epic again.";
+pub const NO_LOOK_ISSUE: &str = "None: no commit marked worth a look closes or names an issue.";
+pub const NO_ISSUES_TABLE: &str = "Unknown: the audit was read before the issues' states were.";
+
+/// The anomalies comments of `keys` can't be read.
+#[must_use]
+pub fn anomalies_unread(keys: &str) -> String {
+    format!("Unknown: the anomalies of {keys}, whose anomalies comment can't be read.")
+}
 
 pub const NO_CONTEXTS: &str = "No contexts table: read ran before it read the drivers' transcripts, so what filled the contexts is unknown.";
 pub const NO_COMPACTIONS: &str = "No compactions table: read ran before it read the drivers' transcripts, so the compactions are unknown.";
