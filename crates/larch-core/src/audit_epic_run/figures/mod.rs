@@ -13,6 +13,7 @@
 //! * [`context`]: how large the contexts grew, and what was written again.
 //! * [`steps`]: the steps, their reviews, and the bugs filed against them.
 //! * [`reviewers`]: what each reviewer of the panel found, and its calls.
+//! * [`skill_steps`]: the steps that ran another skill, and what they filed.
 //! * [`timelines`]: how long each step was in each phase, and the CI waits.
 //! * [`landings`]: the waits inside each landing, and the run's merges.
 //! * [`conflicts`]: the conflicts landings ended in, and who resolved them.
@@ -36,6 +37,7 @@ pub mod reviewers;
 pub mod run;
 pub mod sentences;
 pub mod sessions;
+pub mod skill_steps;
 pub mod steps;
 pub mod timeline;
 pub mod timelines;
@@ -72,6 +74,7 @@ pub fn render(
     context::write(run, prices, &mut page);
     steps::write(run, &mut page);
     reviewers::write(run, &mut page);
+    skill_steps::write(run, &mut page);
     timelines::write(run, beside, prices, &mut page);
     page.finish()
 }

@@ -50,6 +50,7 @@ pub(super) mod audit_epic_run_figures_tests {
     pub const MIGRATED: Fixture = fixture!("migrated");
     pub const TIMELINES: Fixture = fixture!("timelines");
     pub const LANDINGS: Fixture = fixture!("landings");
+    pub const SKILL_STEPS: Fixture = fixture!("skill-steps");
 
     /// `TWO_SESSIONS`' keys.
     const FIRST: &str = "20260106T080000Z-00a1";
@@ -73,7 +74,16 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
     }
 
     /// The fixture's epic on one fake forge, read into a run directory.
-    pub fn world(kind: ForgeKind, [input, ..]: Fixture) -> World {
+    pub fn world(kind: ForgeKind, fixture: Fixture) -> World {
+        world_with(kind, fixture, |_| {})
+    }
+
+    /// [`world`], whose forge `prepare` filled before it was read.
+    pub fn world_with(
+        kind: ForgeKind,
+        [input, ..]: Fixture,
+        prepare: impl FnOnce(&World),
+    ) -> World {
         let mut parts = input
             .strip_prefix("=== ")
             .expect("a first mark")
@@ -89,6 +99,7 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
                 &format!("{}\n", text.trim_end_matches('\n')),
             );
         }
+        prepare(&world);
         world.read();
         world
     }
@@ -175,19 +186,23 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
 
     fn matches_golden(fixture: Fixture) {
         on_each_forge(fixture, |world| {
-            let [_, figures, tsv] = fixture;
-            let shown = printed(&args(world));
-            let text = world.file("figures.md");
-            assert_eq!(shown, text);
-            let own = |golden: &str| world.own(golden).replace("<epic>", world.epic());
-            assert_eq!(text, own(figures), "{text}");
-            let cells = world.file("figures.tsv");
-            assert_eq!(cells, own(tsv), "{cells}");
+            shows_golden(world, fixture);
             assert_eq!(
                 world.file("faults.tsv").lines().count(),
                 1 + usize::from(fixture == LATE_ALONE)
             );
         });
+    }
+
+    /// The figures of `world` are the fixture's expected files.
+    pub fn shows_golden(world: &World, [_, figures, tsv]: Fixture) {
+        let shown = printed(&args(world));
+        let text = world.file("figures.md");
+        assert_eq!(shown, text);
+        let own = |golden: &str| world.own(golden).replace("<epic>", world.epic());
+        assert_eq!(text, own(figures), "{text}");
+        let cells = world.file("figures.tsv");
+        assert_eq!(cells, own(tsv), "{cells}");
     }
 
     #[test]

@@ -1629,7 +1629,7 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
     }
 
     /// Add `issue`, closed as `resolution` at noon.
-    fn closed_issue(world: &World, issue: &str, resolution: Option<Resolution>) {
+    pub fn closed_issue(world: &World, issue: &str, resolution: Option<Resolution>) {
         world.forge.add_issue(issue, "Found", "");
         if let Some(item) = world.forge.state().issues.get_mut(issue) {
             item.open = false;

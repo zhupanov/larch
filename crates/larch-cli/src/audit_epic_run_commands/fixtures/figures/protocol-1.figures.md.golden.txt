@@ -210,6 +210,10 @@ Beside them, 2 review agent(s) naming no reviewer (role review, from before the 
 
 None: no call of a reviewer was recorded.
 
+## Skill steps
+
+No skill step in the state.
+
 ## Timelines
 
 ### By step

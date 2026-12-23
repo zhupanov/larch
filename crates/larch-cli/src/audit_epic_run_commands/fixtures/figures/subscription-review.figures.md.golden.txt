@@ -221,6 +221,10 @@ The reviewers' command-line calls, a cost row each attempt. *Reviews*: the round
 | cursor | 1 | 0 | 1 | 1 | 0 | 0 | 420 | 420 | `costs:20260112T080000Z-00d1` |
 | all | 2 | 0 | 2 | 4 | 1 | 0 | 1140 | 285 | `costs:20260112T080000Z-00d1` |
 
+## Skill steps
+
+No skill step in the state.
+
 ## Timelines
 
 ### By step
