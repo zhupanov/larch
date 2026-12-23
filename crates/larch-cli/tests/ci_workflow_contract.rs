@@ -266,7 +266,7 @@ fn release_signing_compiles_its_own_unoptimized_tool_without_a_cache() {
         ],
     );
     // Without a `ref`, checkout uses the tag that the run was dispatched at.
-    assert!(!step("actions/checkout@").contains(" ref:"));
+    assert!(!step("actions/checkout@").contains("ref:"));
     assert!(!workflow.contains("actions/cache"));
     assert!(!workflow.contains("actions/download-artifact"));
 }
