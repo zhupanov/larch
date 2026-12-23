@@ -541,7 +541,7 @@ fn dependency_cache_keys_ignore_releases_and_fall_back_only_for_pull_requests() 
     assert!(!commented.contains(&keys[0]) && !spaced.contains(&keys[0]));
     for ((key, fallback), updated) in keys.iter().zip(&fallbacks).zip(&updated) {
         assert_ne!(key, updated);
-        assert!(!fallback.is_empty());
+        assert_ne!(fallback, "");
         assert!(key.starts_with(fallback.as_str()));
         assert!(updated.starts_with(fallback.as_str()));
     }
