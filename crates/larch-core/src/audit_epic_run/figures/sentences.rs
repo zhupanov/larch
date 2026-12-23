@@ -32,6 +32,7 @@ pub const NO_QUESTIONS: &str =
     "No timeline in the epic: the questions to the operator are unknown.";
 pub const ONE_SESSION: &str = "None: fewer than two sessions ran the steps.";
 pub const FIRST_SESSIONS: &str = "None: these sessions are the first that ran the steps.";
+pub const NOTHING_AGAINST: &str = "One session covered: nothing to compare it with.";
 pub const NO_WORK: &str = "None asked, and no agent's work names a question.";
 pub const NO_WORK_KNOWN: &str =
     "No timeline in the epic, and no agent's work names a question: the questions are unknown.";
@@ -54,6 +55,15 @@ pub const NO_ISSUES_TABLE: &str = "Unknown: the audit was read before the issues
 pub fn anomalies_unread(keys: &str) -> String {
     format!("Unknown: the anomalies of {keys}, whose anomalies comment can't be read.")
 }
+
+pub const NO_CONTEXTS: &str = "No contexts table: read ran before it read the drivers' transcripts, so what filled the contexts is unknown.";
+pub const NO_COMPACTIONS: &str = "No compactions table: read ran before it read the drivers' transcripts, so the compactions are unknown.";
+pub const NO_DRIVERS: &str = "No drivers table: read ran before it read the drivers' transcripts, so the openings and drains are unknown.";
+pub const NO_LOOP: &str = "None: no session ran under the loop driver.";
+pub const NO_LOOP_REQUESTS: &str = "No table of the loop driver's turns or requests: read ran before it read the drivers' transcripts, so what they were spent on is unknown.";
+pub const NO_LOOP_TURNS: &str = "No table of the loop driver's turns or requests: read ran before it read the drivers' transcripts, so the operator's messages are unknown.";
+pub const NO_OPERATOR_TURN: &str = "None: no turn of the operator's in any loop driver's interval.";
+pub const NO_VERSIONS: &str = "No skills table: read ran before it read each session's skill version, so the versions are unknown.";
 
 /// `--session` left out every skill step of the state.
 #[must_use]

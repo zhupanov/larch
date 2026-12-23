@@ -28,6 +28,10 @@ use std::{
 };
 
 pub const STATE_FILE: &str = "state.tsv";
+/// The operator's messages by time, and the loop driver's session starts.
+pub const MESSAGES_FILE: &str = "messages.tsv";
+/// The skill version each session recorded.
+pub const SKILLS_FILE: &str = "skills.tsv";
 const FAULTS_FILE: &str = "faults.tsv";
 const FOUND_FILE: &str = "found.tsv";
 /// The forge's answers about the found issues, told by their `issue`.
@@ -178,8 +182,9 @@ impl Run {
     /// [`Self::rows`] before [`Self::select`] cut them: the state table; the
     /// timeline, whose rows a table of sessions tells apart by their session;
     /// the cost rows, for whether any session reviewed a step; the sessions, for
-    /// the protocol of another session that logged a kept step's lines; and the
-    /// faults, for whether a session left out has a comment that can't be read.
+    /// the protocol of another session that logged a kept step's lines; the
+    /// messages and the skill versions, for the session before a kept one; and
+    /// the faults, for whether a session left out has a comment that can't be read.
     #[must_use]
     pub fn whole(&self, name: &str) -> &[Row] {
         self.uncut
@@ -350,6 +355,8 @@ impl Run {
             STATE_FILE,
             AGENTS_FILE,
             SESSIONS_FILE,
+            MESSAGES_FILE,
+            SKILLS_FILE,
             FAULTS_FILE,
         ] {
             if let Some(rows) = self.tables.get(name) {
