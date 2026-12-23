@@ -51,7 +51,7 @@ mod audit_epic_run_skill_tests {
     #[test]
     fn the_replaced_audit_is_named_nowhere() {
         let names = ["-", "_"].map(|joint| ["audit", "implement", "epic"].join(joint));
-        let listed = GixRepository::discover(&root())
+        let listed = GixRepository::discover(root())
             .and_then(|repository| repository.tracked_paths())
             .expect("the tracked paths");
         let mut read = 0;

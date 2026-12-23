@@ -457,15 +457,21 @@ mod audit_epic_run_recorded_tests {
 
     /// A proposal of one change that rests on `sources`.
     fn proposal(world: &World, audit: &Audited, sources: &str, scope: &str) -> (u8, Vec<String>) {
-        let anomalies: String = audit
-            .file("anomalies.tsv")
-            .lines()
-            .skip(1)
-            .map(|row| {
-                let cells: Vec<&str> = row.split('\t').collect();
-                format!("- `{}` `{}`: proposed here (1.): x\n", cells[0], cells[1])
-            })
-            .collect();
+        let anomalies =
+            audit
+                .file("anomalies.tsv")
+                .lines()
+                .skip(1)
+                .fold(String::new(), |mut text, row| {
+                    let cells: Vec<&str> = row.split('\t').collect();
+                    writeln!(
+                        text,
+                        "- `{}` `{}`: proposed here (1.): x",
+                        cells[0], cells[1]
+                    )
+                    .expect("a row");
+                    text
+                });
         let text = format!(
             "# What the runs of `{}` say to change in the skills\n
 ## What the runs show\n
@@ -510,9 +516,7 @@ None.\n",
                 ("r2", "stranger", "answers-1.md", "forged\n"),
             ] {
                 let body = rounds::compose_comment("s1", file, "a round", text).expect("comment");
-                let mut state = world.forge.state();
-                let change = state.changes.get_mut(world.names.pr).expect("pr");
-                change.comments.push(Comment {
+                let comment = Comment {
                     id: id.to_owned(),
                     author: author.to_owned(),
                     author_id: String::new(),
@@ -520,7 +524,15 @@ None.\n",
                     body,
                     created_at: String::new(),
                     system: false,
-                });
+                };
+                world
+                    .forge
+                    .state()
+                    .changes
+                    .get_mut(world.names.pr)
+                    .expect("pr")
+                    .comments
+                    .push(comment);
             }
             let audit = world.audit();
             let copied = |step: &str| {
