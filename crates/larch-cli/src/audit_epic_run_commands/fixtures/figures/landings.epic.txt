@@ -1,0 +1,74 @@
+=== body
+The epic.
+
+<!-- implement-epic:state:begin -->
+Protocol: 2
+
+Written by larch 58.1.2.
+
+```state.tsv
+step	kind	issue	blocked_by	merge_after	state	mr	head	review	rounds	blocking	other	capped	red_after	note	decided_alone
+s1	issue	acme/app#2	-	-	done	acme/widgets<pr>1	5555555555555555555555555555555555555555	agreed	1	0	0	0	0	-	0
+s2	issue	acme/app#3	-	-	done	acme/widgets<pr>2	7777777777777777777777777777777777777777	agreed	1	0	0	0	0	-	0
+```
+<!-- implement-epic:state:end -->
+=== costs:20260105T080000Z-00a1
+table agents
+key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
+20260105T080000Z-00a1.1	c10	1	session	claude-opus-5-6	5	0	90000	100	2000	500000	0	40000	0	0	1	0	2026-01-05T08:00:00Z	2026-01-05T09:41:00Z	2.0000	1 session	2	2	1	0	21000	-	req_c10a	req_c10b
+20260105T080000Z-00a1.1	c11	s1	own	claude-opus-5-6	5	0	200000	100	2000	500000	0	40000	0	0	1	0	2026-01-05T08:00:00Z	2026-01-05T09:41:00Z	6.0000	s1 own	2	2	1	0	21000	-	req_c11a	req_c11b
+20260105T080000Z-00a1.1	c12	s2	own	claude-opus-5-6	5	1	300000	100	2000	500000	0	40000	0	0	1	0	2026-01-05T08:00:00Z	2026-01-05T09:41:00Z	4.0000	s2 own	2	1	1	1	21000	-	req_c12a	req_c12b
+20260105T080000Z-00a1.1	c13	s2	fix	claude-opus-5-6	5	0	90000	100	2000	500000	0	40000	0	0	1	0	2026-01-05T08:00:00Z	2026-01-05T09:41:00Z	3.5000	s2 fix 2	2	2	1	0	21000	-	req_c13a	req_c13b
+
+table session
+session	first	last	skill	requests	over_200k	written_again	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_skills	note
+20260105T080000Z-00a1.1	2026-01-05T08:00:00Z	2026-01-05T09:41:00Z	58.1.2	20	2	0	2.0000	13.5000	15.5000	2	-	2	-	-	-	-
+
+table checkpoints
+session	time	requests	context	dollars	finished
+20260105T080000Z-00a1.1	2026-01-05T09:30:00Z	20	90000	15.5000	2
+
+skill 58.1.2 a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+=== timeline:20260105T080000Z-00a1
+### s1
+- 2026-01-05T08:00:00Z start: s1 own
+- 2026-01-05T08:10:00Z agreed: 1111111111111111111111111111111111111111 rounds 1 blocking 0 other 0 capped 0 decided_alone 0
+- 2026-01-05T08:10:01Z note: landing: asks for the lock of acme/widgets as owner, asked 2026-01-05T08:10:00Z, process 41
+- 2026-01-05T08:15:00Z note: landing: takes the lock of acme/widgets as owner, asked 2026-01-05T08:10:00Z, process 41, after 300s
+- 2026-01-05T08:15:01Z wait: acme/widgets<pr>1 1111111111111111111111111111111111111111
+- 2026-01-05T08:25:01Z wait: acme/widgets<pr>1 3333333333333333333333333333333333333333
+- 2026-01-05T08:25:07Z note: context go-on 98000 41: s1 own
+- 2026-01-05T08:35:01Z pipeline: green success https://forge.test/acme/widgets<pipelines>1 290 3333333333333333333333333333333333333333
+- 2026-01-05T08:36:00Z note: landing: ends conflict acme/widgets<pr>1: the base does not merge cleanly
+- 2026-01-05T08:37:00Z note: rows: clean; merged docs/a%20b.md %2D
+- 2026-01-05T08:37:10Z note: conflict 2 acme/widgets<pr>1: merged 4444444444444444444444444444444444444444, clean docs/a%20b.md,%2D
+- 2026-01-05T08:38:00Z review: 2 ran codex failed -
+- 2026-01-05T08:40:00Z wait: acme/widgets<pr>1 5555555555555555555555555555555555555555
+- 2026-01-05T08:49:00Z pipeline: green success https://forge.test/acme/widgets<pipelines>2 290 5555555555555555555555555555555555555555
+- 2026-01-05T08:50:00Z agreed: 5555555555555555555555555555555555555555 rounds 1 blocking 0 other 0 capped 0 decided_alone 0
+- 2026-01-05T08:50:01Z note: landing: asks for the lock of acme/widgets as owner, asked 2026-01-05T08:50:00Z, process 42
+- 2026-01-05T08:51:00Z note: landing: takes the lock of acme/widgets as owner, asked 2026-01-05T08:50:00Z, process 42, after 60s
+- 2026-01-05T08:51:10Z wait: acme/widgets<pr>1 5555555555555555555555555555555555555555
+- 2026-01-05T08:56:00Z pipeline: green success https://forge.test/acme/widgets<pipelines>3 290 5555555555555555555555555555555555555555
+- 2026-01-05T08:57:00Z merged: acme/widgets<pr>1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+### s2
+- 2026-01-05T08:05:00Z start: s2 own
+- 2026-01-05T08:09:00Z agreed: 2222222222222222222222222222222222222222 rounds 1 blocking 0 other 0 capped 0 decided_alone 0
+- 2026-01-05T08:11:01Z note: landing: asks for the lock of acme/widgets as owner, asked 2026-01-05T08:11:00Z, process 52
+- 2026-01-05T08:12:00Z note: landing: gives up the lock of acme/widgets as owner, asked 2026-01-05T08:11:00Z, process 52, after 60s: stopped by TERM
+- 2026-01-05T08:12:01Z note: landing: asks for the lock of acme/widgets as driver, asked 2026-01-05T08:12:00Z, process 53
+- 2026-01-05T08:57:00Z note: landing: takes the lock of acme/widgets as driver, asked 2026-01-05T08:12:00Z, process 53, after 2700s
+- 2026-01-05T08:57:10Z wait: acme/widgets<pr>2 2222222222222222222222222222222222222222
+- 2026-01-05T09:02:00Z pipeline: green success https://forge.test/acme/widgets<pipelines>4 290 2222222222222222222222222222222222222222
+- 2026-01-05T09:03:00Z note: landing: ends conflict acme/widgets<pr>2: src/a.rs
+- 2026-01-05T09:04:00Z note: conflict 2 acme/widgets<pr>2: merged 6666666666666666666666666666666666666666, conflicts src/a.rs
+- 2026-01-05T09:05:00Z start: s2 fix 2
+- 2026-01-05T09:20:00Z handback: fix 2 7777777777777777777777777777777777777777 fixed 1 disputed 0 later 0
+- 2026-01-05T09:21:00Z wait: acme/widgets<pr>2 7777777777777777777777777777777777777777
+- 2026-01-05T09:31:00Z pipeline: green success https://forge.test/acme/widgets<pipelines>5 290 7777777777777777777777777777777777777777
+- 2026-01-05T09:32:00Z agreed: 7777777777777777777777777777777777777777 rounds 1 blocking 0 other 0 capped 0 decided_alone 0
+- 2026-01-05T09:32:31Z note: landing: asks for the lock of acme/widgets as reformat, asked 2026-01-05T09:32:30Z, process 54
+- 2026-01-05T09:33:00Z note: landing: takes the lock of acme/widgets as reformat, asked 2026-01-05T09:32:30Z, process 54, after 30s
+- 2026-01-05T09:33:10Z wait: acme/widgets<pr>2 7777777777777777777777777777777777777777
+- 2026-01-05T09:40:00Z pipeline: green success https://forge.test/acme/widgets<pipelines>6 290 7777777777777777777777777777777777777777
+- 2026-01-05T09:41:00Z merged: acme/widgets<pr>2 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb

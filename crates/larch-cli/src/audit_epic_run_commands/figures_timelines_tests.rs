@@ -2,7 +2,7 @@
 //! forge (#9228).
 
 #[cfg(test)]
-mod audit_epic_run_timelines_tests {
+pub(super) mod audit_epic_run_timelines_tests {
     use super::super::{
         figures_tests::audit_epic_run_figures_tests::{
             TIMELINES, args, cells, of_sessions, on_each_forge, printed,
@@ -13,14 +13,14 @@ mod audit_epic_run_timelines_tests {
     use std::fmt::Write as _;
 
     /// `TIMELINES`' keys.
-    const FIRST: &str = "20260105T080000Z-00a1";
-    const SECOND: &str = "20260106T080000Z-00b2";
+    pub const FIRST: &str = "20260105T080000Z-00a1";
+    pub const SECOND: &str = "20260106T080000Z-00b2";
     const OLD: &str = "20260105T080000Z";
 
     const NO_WAIT: &str = "No wait line in the timeline: the pipelines' times are unknown.";
 
     /// The values of `columns` in the row `row` of `table`.
-    fn values<const N: usize>(
+    pub fn values<const N: usize>(
         world: &World,
         table: &str,
         row: &str,
@@ -43,7 +43,7 @@ mod audit_epic_run_timelines_tests {
     ];
 
     /// The rows of `table`, in order.
-    fn rows(world: &World, table: &str) -> Vec<String> {
+    pub fn rows(world: &World, table: &str) -> Vec<String> {
         let mut rows: Vec<String> = Vec::new();
         for line in world.file("figures.tsv").lines() {
             let fields: Vec<&str> = line.split('\t').collect();
@@ -55,12 +55,12 @@ mod audit_epic_run_timelines_tests {
     }
 
     /// The text of the section `## Timelines`.
-    fn section(text: &str) -> &str {
+    pub fn section(text: &str) -> &str {
         text.split_once("## Timelines\n\n").expect("the section").1
     }
 
     /// An epic of the comments `<mark>`, `<text>`, read on `kind`'s forge.
-    fn epic(kind: ForgeKind, comments: &[(String, String)]) -> World {
+    pub fn epic(kind: ForgeKind, comments: &[(String, String)]) -> World {
         let world = World::new(kind, "The epic.\n");
         for (id, (mark, text)) in (1..).zip(comments) {
             world.post(&id.to_string(), mark, text);
@@ -69,14 +69,14 @@ mod audit_epic_run_timelines_tests {
         world
     }
 
-    fn each_forge(comments: &[(String, String)], test: impl Fn(&World)) {
+    pub fn each_forge(comments: &[(String, String)], test: impl Fn(&World)) {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             test(&epic(kind, comments));
         }
     }
 
     /// The costs comment of a session whose owner was charged to `step`.
-    fn costs(key: &str, step: &str) -> (String, String) {
+    pub fn costs(key: &str, step: &str) -> (String, String) {
         (
             format!("costs:{key}"),
             format!(
@@ -87,7 +87,7 @@ mod audit_epic_run_timelines_tests {
 
     /// The timeline comment of `key` with the lines `<time> <phase>: <text>`
     /// of step `s1`.
-    fn timeline(key: &str, lines: &[&str]) -> (String, String) {
+    pub fn timeline(key: &str, lines: &[&str]) -> (String, String) {
         let mut text = "### s1\n".to_owned();
         for line in lines {
             let _ = writeln!(text, "- 2026-01-{line}");

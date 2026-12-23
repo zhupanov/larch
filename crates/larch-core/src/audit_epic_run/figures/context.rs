@@ -29,7 +29,7 @@ const FIXER_LIMIT: u64 = 150_000;
 /// An owner waiting in the foreground sends a request each this many seconds.
 const WAIT_SECONDS: f64 = 150.0;
 /// The role of a step's owner.
-const OWNER: &str = "own";
+pub(super) const OWNER: &str = "own";
 /// The operation of a context written again that no line tells.
 const UNTOLD: &str = "unknown";
 /// The columns of a row's requests by context, up to 150k first.
@@ -185,6 +185,21 @@ fn estimate(rows: &[&Row], prices: &PriceTable) -> Cell {
     Cell::text(known(cost, rounded))
 }
 
+/// What `owners` would have paid for `seconds` of waiting awake: a request each
+/// [`WAIT_SECONDS`], reading their mean peak from the cache. `None` when it
+/// can't be told.
+pub(super) fn awake(seconds: i64, owners: &[&Row], prices: &PriceTable) -> Option<f64> {
+    let rates = rates(owners, prices).filter(|rates| !rates.is_empty())?;
+    let price: f64 = rates
+        .iter()
+        .map(|(_, rate)| float(rate.cache_read) / 1_000_000.0)
+        .sum::<f64>()
+        / float(rates.len() as u64);
+    let peak = mean(&peaks(owners))?;
+    let requests = float(u64::try_from(seconds).unwrap_or_default()) / WAIT_SECONDS;
+    Some(requests * peak * price / 1_000_000.0)
+}
+
 /// The seconds after the timeline's `wait` lines, and the sessions of those
 /// lines, timed or not, and of the lines that ended them.
 #[derive(Default)]
@@ -215,15 +230,7 @@ impl<'a> Waited<'a> {
     /// told.
     fn priced(&self, owners: &[&Row], prices: &PriceTable) -> Option<String> {
         let seconds = self.seconds?;
-        let rates = rates(owners, prices).filter(|rates| !rates.is_empty())?;
-        let price: f64 = rates
-            .iter()
-            .map(|(_, rate)| float(rate.cache_read) / 1_000_000.0)
-            .sum::<f64>()
-            / float(rates.len() as u64);
-        let peak = mean(&peaks(owners))?;
-        let requests = float(u64::try_from(seconds).unwrap_or_default()) / WAIT_SECONDS;
-        let dollars = requests * peak * price / 1_000_000.0;
+        let dollars = awake(seconds, owners, prices)?;
         Some(format!("{} ({})", money(dollars), hms(seconds)))
     }
 }

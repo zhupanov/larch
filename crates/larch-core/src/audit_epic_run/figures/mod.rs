@@ -14,6 +14,9 @@
 //! * [`steps`]: the steps, their reviews, and the bugs filed against them.
 //! * [`reviewers`]: what each reviewer of the panel found, and its calls.
 //! * [`timelines`]: how long each step was in each phase, and the CI waits.
+//! * [`landings`]: the waits inside each landing, and the run's merges.
+//! * [`conflicts`]: the conflicts landings ended in, and who resolved them.
+//! * [`overtakes`]: the requests that took a landing lock before earlier ones.
 //!
 //! A table is a module with one function that writes its section to the
 //! [`Page`], called from [`render`]. In every cell `-` is unknown, `0` was
@@ -21,10 +24,13 @@
 //! forge could not answer.
 
 pub mod across;
+pub mod conflicts;
 pub mod context;
 pub mod cost;
 pub mod ending;
 pub mod helpers;
+pub mod landings;
+pub mod overtakes;
 pub mod page;
 pub mod reviewers;
 pub mod run;
@@ -57,7 +63,7 @@ pub fn render(
     driver_context: u64,
     prices: &PriceTable,
 ) -> (String, String) {
-    let mut page = Page::new(run);
+    let mut page = Page::new(run, beside);
     page.text(&format!("# Figures: {}", run.facts.epic));
     page.text(&preamble(run, beside));
     sessions::write(run, &mut page);
@@ -66,7 +72,7 @@ pub fn render(
     context::write(run, prices, &mut page);
     steps::write(run, &mut page);
     reviewers::write(run, &mut page);
-    timelines::write(run, &mut page);
+    timelines::write(run, beside, prices, &mut page);
     page.finish()
 }
 

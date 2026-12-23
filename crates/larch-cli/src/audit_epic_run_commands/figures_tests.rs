@@ -49,6 +49,7 @@ pub(super) mod audit_epic_run_figures_tests {
     pub const PROTOCOL_1: Fixture = fixture!("protocol-1");
     pub const MIGRATED: Fixture = fixture!("migrated");
     pub const TIMELINES: Fixture = fixture!("timelines");
+    pub const LANDINGS: Fixture = fixture!("landings");
 
     /// `TWO_SESSIONS`' keys.
     const FIRST: &str = "20260106T080000Z-00a1";
@@ -227,6 +228,11 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
     #[test]
     fn steps_that_wait_and_land_match_their_golden_files() {
         matches_golden(TIMELINES);
+    }
+
+    #[test]
+    fn two_steps_landing_in_one_project_match_their_golden_files() {
+        matches_golden(LANDINGS);
     }
 
     #[test]
