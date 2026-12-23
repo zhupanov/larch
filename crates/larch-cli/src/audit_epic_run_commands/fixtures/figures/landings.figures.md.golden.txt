@@ -390,6 +390,34 @@ None asked, and no agent's work names a question.
 
 *Both, a step*: the driver's dollars and the owners', over the steps the session finished; - where either is unknown.
 
+## Anomalies
+
+No anomalies recorded in the epic: no session logged one, or the run predates the record. The anomalies are unknown.
+
+### By state
+
+| Session | Anomalies | Closed | Open | Unknown | Not filed | No issue named | Evidence |
+|---|---|---|---|---|---|---|---|
+| `20260105T080000Z-00a1` | - | - | - | - | - | - | `costs:20260105T080000Z-00a1` |
+
+A row of - is a session with no readable anomalies comment: it logged none, or ran before the record. A session with anomalies whose costs no checkpoint recorded stands last.
+
+## Skill since
+
+| Session | Started | Version | Source commit | Its time | Upstream at its start | Its time | Commits it lacked | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| `20260105T080000Z-00a1` | 2026-01-05T08:00:00Z | 58.1.2 | `b2b2b2b2` | ? | ? | ? | - | `costs:20260105T080000Z-00a1` |
+
+*Source commit*: the commit the session's release was cut from. *Upstream at its start*: the default branch's head then, `same` where it is the source commit. *Commits it lacked*: the later commits below that upstream had by the session's start and its release did not; - where either time is unknown or upstream couldn't answer.
+
+### Later commits to the skill
+
+Unknown: the upstream repository couldn't answer for the skill's commits.
+
+### Worth a look, their issues
+
+Unknown: the upstream repository couldn't answer for the skill's commits.
+
 ## Session against session
 
 One session covered: nothing to compare it with.

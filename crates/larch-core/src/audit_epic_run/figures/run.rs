@@ -7,7 +7,7 @@ use crate::{
         RUN_FILE, RunFacts,
         read::{
             AGENTS_FILE, EVIDENCE_FILE, SESSIONS_DIR, SESSIONS_FILE, STATE_TEXT, TIMELINE_FILE,
-            table_headers,
+            evidence::block_id, table_headers,
         },
         read_run,
     },
@@ -63,6 +63,8 @@ pub struct Run {
     uncut: BTreeMap<String, Vec<Row>>,
     /// The tagged lines of each costs comment, by session.
     costs: BTreeMap<String, Costs>,
+    /// The joined text of each anomalies comment, by session.
+    anomalies: BTreeMap<String, String>,
     /// Whether the epic's body has a state block that could be read.
     has_state: bool,
     /// Whether that block has a found table.
@@ -119,6 +121,7 @@ impl Run {
             .map(|row| cell(row, "session").to_owned())
             .collect();
         let mut costs = BTreeMap::new();
+        let mut anomalies = BTreeMap::new();
         for key in &epic_sessions {
             if !is_session_key(key) {
                 return Err(format!(
@@ -127,8 +130,11 @@ impl Run {
                     one_line(key)
                 ));
             }
-            let file = dir.join(SESSIONS_DIR).join(key).join("costs.md");
-            if let Some(text) = read_optional(&file)? {
+            let blocks = dir.join(SESSIONS_DIR).join(key);
+            if let Some(text) = read_optional(&blocks.join("anomalies.md"))? {
+                anomalies.insert(key.clone(), text);
+            }
+            if let Some(text) = read_optional(&blocks.join("costs.md"))? {
                 let mut lines = Costs::default();
                 for part in cost_parts(&text).1 {
                     // A table's cell may say anything, so only a tagged line
@@ -148,6 +154,7 @@ impl Run {
             tables,
             uncut: BTreeMap::new(),
             costs,
+            anomalies,
             has_state: state.is_some(),
             has_found: state
                 .as_deref()
@@ -170,8 +177,9 @@ impl Run {
 
     /// [`Self::rows`] before [`Self::select`] cut them: the state table; the
     /// timeline, whose rows a table of sessions tells apart by their session;
-    /// the cost rows, for whether any session reviewed a step; and the sessions,
-    /// for the protocol of another session that logged a kept step's lines.
+    /// the cost rows, for whether any session reviewed a step; the sessions, for
+    /// the protocol of another session that logged a kept step's lines; and the
+    /// faults, for whether a session left out has a comment that can't be read.
     #[must_use]
     pub fn whole(&self, name: &str) -> &[Row] {
         self.uncut
@@ -220,11 +228,29 @@ impl Run {
         self.costs.get(session)
     }
 
+    /// The joined text of the anomalies comment of `session`; `None` without
+    /// one that could be read.
+    #[must_use]
+    pub fn anomalies_text(&self, session: &str) -> Option<&str> {
+        self.anomalies.get(session).map(String::as_str)
+    }
+
+    /// The comment that shows `session`: that of the first of `blocks` it has.
+    #[must_use]
+    pub fn shown_by(&self, blocks: [&str; 3], session: &str) -> Vec<String> {
+        blocks
+            .into_iter()
+            .map(|block| block_id(block, session))
+            .find(|id| self.has_evidence(id))
+            .into_iter()
+            .collect()
+    }
+
     /// Whether a block of `session` is missing or unreadable: `block`, or any
     /// of them.
     #[must_use]
     pub fn is_unreadable(&self, session: &str, block: Option<&str>) -> bool {
-        self.rows(FAULTS_FILE).iter().any(|row| {
+        self.whole(FAULTS_FILE).iter().any(|row| {
             cell(row, "session") == session
                 && cell(row, "unreadable") == "yes"
                 && block.is_none_or(|block| cell(row, "block") == block)
@@ -319,7 +345,13 @@ impl Run {
             .collect();
         self.tables
             .retain(|name, _| !UNCUT.contains(&name.as_str()));
-        for name in [TIMELINE_FILE, STATE_FILE, AGENTS_FILE, SESSIONS_FILE] {
+        for name in [
+            TIMELINE_FILE,
+            STATE_FILE,
+            AGENTS_FILE,
+            SESSIONS_FILE,
+            FAULTS_FILE,
+        ] {
             if let Some(rows) = self.tables.get(name) {
                 self.uncut.insert(name.to_owned(), rows.clone());
             }
@@ -464,6 +496,7 @@ mod tests {
                 .collect(),
             uncut: BTreeMap::new(),
             costs: BTreeMap::new(),
+            anomalies: BTreeMap::new(),
             limit: None,
             has_state: true,
             has_found: true,

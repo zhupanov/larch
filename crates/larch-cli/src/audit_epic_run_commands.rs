@@ -635,6 +635,8 @@ mod across_tests;
 #[cfg(test)]
 mod figures_against_tests;
 #[cfg(test)]
+mod figures_anomalies_tests;
+#[cfg(test)]
 mod figures_context_tests;
 #[cfg(test)]
 mod figures_cost_tests;
