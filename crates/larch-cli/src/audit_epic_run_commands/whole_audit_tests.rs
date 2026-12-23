@@ -236,7 +236,7 @@ mod whole_audit {
         }
 
         fn git(&self, dir: &str, args: &[&str]) -> String {
-            let output = Command::new("git")
+            let output = Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
                 .current_dir(self.path(dir))
                 .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
                 .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
