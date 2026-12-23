@@ -330,3 +330,63 @@ From the first to the last of the run's `merged` lines in each project. *Others'
 | s2 | 2026-01-07T08:03:00Z | start | 1:42:00 | s2 own 2 | `timeline:20260107T080000Z-00b2` |
 | s2 | 2026-01-07T09:45:00Z | agreed | 0:03:00 | 2222222222222222222222222222222222222222 rounds 1 blocking 0 other 0 capped 0 decided_alone 0 | `timeline:20260107T080000Z-00b2` |
 | s2 | 2026-01-07T09:48:00Z | merged | - | acme/app<pr>12 4444444444444444444444444444444444444444 | `timeline:20260107T080000Z-00b2` |
+
+## The driver
+
+### By interval
+
+| Session | From | To | Length | Requests | Context at the end | Dollars | Dollars a request | Steps finished | Evidence |
+|---|---|---|---|---|---|---|---|---|---|
+| `20260106T080000Z-00a1` | 2026-01-06T08:01:00Z | 2026-01-06T09:30:00Z | 1:29:00 | 22 | 120000 | 8.10 | 0.37 | 0 | `costs:20260106T080000Z-00a1` |
+| `20260106T080000Z-00a1` | 2026-01-06T09:30:00Z | 2026-01-06T10:50:00Z | 1:20:00 | 16 | 205000 | 8.90 | 0.56 | 1 | `costs:20260106T080000Z-00a1` |
+| `20260107T080000Z-00b2` | 2026-01-07T08:01:00Z | 2026-01-07T08:40:00Z | 0:39:00 | 9 | 60000 | 3.00 | 0.33 | 0 | `costs:20260107T080000Z-00b2` |
+| `20260107T080000Z-00b2` | 2026-01-07T08:40:00Z | 2026-01-07T09:50:00Z | 1:10:00 | 15 | 120000 | 5.00 | 0.33 | 1 | `costs:20260107T080000Z-00b2` |
+
+Each row runs from the session agent's previous checkpoint line, or the session's start, to this one. *Requests* and *Dollars* are what it added in between, *Context at the end* and *Steps finished* what the line records. A session keeps at most one line per 10 minutes, plus its last.
+
+### Pauses over an hour
+
+| Session | From | To | Length | Requests | Evidence |
+|---|---|---|---|---|---|
+| `20260106T080000Z-00a1` | 2026-01-06T08:01:00Z | 2026-01-06T09:30:00Z | 1:29:00 | 22 | `costs:20260106T080000Z-00a1` |
+| `20260106T080000Z-00a1` | 2026-01-06T09:30:00Z | 2026-01-06T10:50:00Z | 1:20:00 | 16 | `costs:20260106T080000Z-00a1` |
+| `20260107T080000Z-00b2` | 2026-01-07T08:40:00Z | 2026-01-07T09:50:00Z | 1:10:00 | 15 | `costs:20260107T080000Z-00b2` |
+
+In an interval over an hour nothing was handed back, landed or put on the waiting list, since each of those writes a checkpoint, and the session agent's one-hour cache lapsed unless it sent a request (*Requests*).
+
+### Questions
+
+| Ref | Asked | Answered | Open for | Holds | Question | Answer | Evidence |
+|---|---|---|---|---|---|---|---|
+| q1 | 2026-01-06T08:20:00Z | 2026-01-06T09:10:00Z | 0:50:00 | s2 | Keep the old flag? | yes, for one release | `timeline:20260106T080000Z-00a1` |
+
+An answer settles the latest open asking of its ref. *Answer*: the operator's words, then the PR whose approval the answer lifted; - while it is open, and where the record has no words.
+
+### Between sessions
+
+| Session | After | Ended | Started | Gap | Held | Operator | No costs row | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| `20260107T080000Z-00b2` | `20260106T080000Z-00a1` | 2026-01-06T11:00:00Z | 2026-01-07T08:01:00Z | 21:01:00 | - | unknown | - | `costs:20260106T080000Z-00a1`, `costs:20260107T080000Z-00b2` |
+
+*Gap*: from the end of the session before to this one's start. *Held*: each step an escalation or an open question held at any moment of the gap, and since when. *Operator* is unknown: what the operator wrote is in the transcripts alone.
+
+### Session numbers with no costs row
+
+None.
+
+### By question
+
+| Session | Ref | Asked | Answered | Holds | Agents | Rounds | Dollars | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| `20260106T080000Z-00a1` | q1 | 2026-01-06T08:20:00Z | 2026-01-06T09:10:00Z | s2 | 0 | - | 0.00 | `timeline:20260106T080000Z-00a1` |
+
+The agents and CLI calls whose cost row names the question, under its latest asking before the row's first request. *Agents* leaves out the CLI calls; *Rounds* are the rounds of those calls.
+
+### Both, a step
+
+| Session | Driver | Own | Steps finished | Both, a step | Evidence |
+|---|---|---|---|---|---|
+| `20260106T080000Z-00a1` | 5.10 | 14.44 | 1 | 19.54 | `costs:20260106T080000Z-00a1` |
+| `20260107T080000Z-00b2` | 3.60 | 6.40 | 1 | 10.00 | `costs:20260107T080000Z-00b2` |
+
+*Both, a step*: the driver's dollars and the owners', over the steps the session finished; - where either is unknown.

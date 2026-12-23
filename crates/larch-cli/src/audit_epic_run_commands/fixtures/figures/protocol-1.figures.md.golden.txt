@@ -287,3 +287,54 @@ From the first to the last of the run's `merged` lines in each project. *Others'
 | s1 | 2025-12-20T08:58:00Z | pipeline | 1:17:00 | green | `timeline:20251220T080000Z` |
 | s1 | 2025-12-20T10:15:00Z | agreed | 0:05:00 | 111111111 | `timeline:20251220T080000Z` |
 | s1 | 2025-12-20T10:20:00Z | merged | - | acme/app<pr>51 888888888 | `timeline:20251220T080000Z` |
+
+## The driver
+
+### By interval
+
+| Session | From | To | Length | Requests | Context at the end | Dollars | Dollars a request | Steps finished | Evidence |
+|---|---|---|---|---|---|---|---|---|---|
+| `20251220T080000Z` | 2025-12-20T08:00:00Z | 2025-12-20T09:30:00Z | 1:30:00 | 20 | 120000 | 5.10 | 0.26 | 0 | `costs:20251220T080000Z` |
+| `20251220T080000Z` | 2025-12-20T09:30:00Z | 2025-12-20T10:25:00Z | 0:55:00 | 23 | 212000 | 4.70 | 0.20 | 1 | `costs:20251220T080000Z` |
+
+Each row runs from the session agent's previous checkpoint line, or the session's start, to this one. *Requests* and *Dollars* are what it added in between, *Context at the end* and *Steps finished* what the line records. A session keeps at most one line per 10 minutes, plus its last.
+
+### Pauses over an hour
+
+| Session | From | To | Length | Requests | Evidence |
+|---|---|---|---|---|---|
+| `20251220T080000Z` | 2025-12-20T08:00:00Z | 2025-12-20T09:30:00Z | 1:30:00 | 20 | `costs:20251220T080000Z` |
+
+In an interval over an hour nothing was handed back, landed or put on the waiting list, since each of those writes a checkpoint, and the session agent's one-hour cache lapsed unless it sent a request (*Requests*).
+
+### Questions
+
+| Ref | Asked | Answered | Open for | Holds | Question | Answer | Evidence |
+|---|---|---|---|---|---|---|---|
+| q1 | 2025-12-20T08:30:00Z | 2025-12-20T08:45:00Z | 0:15:00 | - | Which branch? | - | `timeline:20251220T080000Z` |
+
+An answer settles the latest open asking of its ref. *Answer*: the operator's words, then the PR whose approval the answer lifted; - while it is open, and where the record has no words.
+
+### Between sessions
+
+None: fewer than two sessions ran the steps.
+
+### Session numbers with no costs row
+
+None.
+
+### By question
+
+| Session | Ref | Asked | Answered | Holds | Agents | Rounds | Dollars | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| `20251220T080000Z` | q1 | 2025-12-20T08:30:00Z | 2025-12-20T08:45:00Z | - | 0 | - | 0.00 | `timeline:20251220T080000Z` |
+
+The agents and CLI calls whose cost row names the question, under its latest asking before the row's first request. *Agents* leaves out the CLI calls; *Rounds* are the rounds of those calls.
+
+### Both, a step
+
+| Session | Driver | Own | Steps finished | Both, a step | Evidence |
+|---|---|---|---|---|---|
+| `20251220T080000Z` | 5.35 | 3.15 | - | - | `costs:20251220T080000Z` |
+
+*Both, a step*: the driver's dollars and the owners', over the steps the session finished; - where either is unknown.

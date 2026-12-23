@@ -198,3 +198,41 @@ None: no call of a reviewer was recorded.
 ## Timelines
 
 No timeline in the epic: no checkpoint has recorded a step owner's log, so the steps' phases and their durations are unknown.
+
+## The driver
+
+### By interval
+
+| Session | From | To | Length | Requests | Context at the end | Dollars | Dollars a request | Steps finished | Evidence |
+|---|---|---|---|---|---|---|---|---|---|
+| `20260105T090000Z-1a2b` | - | - | - | - | - | - | - | - | `costs:20260105T090000Z-1a2b` |
+
+Each row runs from the session agent's previous checkpoint line, or the session's start, to this one. *Requests* and *Dollars* are what it added in between, *Context at the end* and *Steps finished* what the line records. A session keeps at most one line per 10 minutes, plus its last.
+
+### Pauses over an hour
+
+No checkpoint lines: the pauses are unknown.
+
+### Questions
+
+No timeline in the epic: the questions to the operator are unknown.
+
+### Between sessions
+
+None: fewer than two sessions ran the steps.
+
+### Session numbers with no costs row
+
+None.
+
+### By question
+
+No timeline in the epic, and no agent's work names a question: the questions are unknown.
+
+### Both, a step
+
+| Session | Driver | Own | Steps finished | Both, a step | Evidence |
+|---|---|---|---|---|---|
+| `20260105T090000Z-1a2b` | 1.25 | 4.30 | - | - | `costs:20260105T090000Z-1a2b` |
+
+*Both, a step*: the driver's dollars and the owners', over the steps the session finished; - where either is unknown.
