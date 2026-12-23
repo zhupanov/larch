@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -641,6 +642,9 @@ fn run_log_arguments(id: &str) -> &'static [&'static str] {
 }
 
 #[rustfmt::skip]
+/// Domains that parse their verb from raw arguments, so clap lists none.
+const RAW_ARGUMENT_DOMAINS: &[&str] = &["generate", "stall-recovery"];
+
 const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
     CleanInstallCase::new("clean-install-admission-fork-env", "admission", "fork-env"),
     CleanInstallCase::new("clean-install-admission-gate", "admission", "gate"),
@@ -3330,6 +3334,54 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "voting",
         "write-tally",
     ),
+    CleanInstallCase::new("clean-install-audit-epic-apply", "audit-epic", "apply"),
+    CleanInstallCase::new("clean-install-audit-epic-leaf-identity", "audit-epic", "leaf-identity"),
+    CleanInstallCase::new("clean-install-audit-epic-parse", "audit-epic", "parse"),
+    CleanInstallCase::new(
+        "clean-install-audit-epic-persist-proposal",
+        "audit-epic",
+        "persist-proposal",
+    ),
+    CleanInstallCase::new(
+        "clean-install-audit-epic-remove-worktree",
+        "audit-epic",
+        "remove-worktree",
+    ),
+    CleanInstallCase::new("clean-install-audit-epic-snapshot", "audit-epic", "snapshot"),
+    CleanInstallCase::new(
+        "clean-install-audit-epic-validate-ledger",
+        "audit-epic",
+        "validate-ledger",
+    ),
+    CleanInstallCase::new(
+        "clean-install-audit-epic-gitlab-snapshot",
+        "audit-epic",
+        "gitlab-snapshot",
+    ),
+    CleanInstallCase::new("clean-install-audit-runs-comment", "audit-runs", "comment"),
+    CleanInstallCase::new("clean-install-audit-runs-fix-merge", "audit-runs", "fix-merge"),
+    CleanInstallCase::new("clean-install-audit-runs-issue-search", "audit-runs", "issue-search"),
+    CleanInstallCase::new("clean-install-audit-runs-label-check", "audit-runs", "label-check"),
+    CleanInstallCase::new(
+        "clean-install-audit-runs-version-window",
+        "audit-runs",
+        "version-window",
+    ),
+    CleanInstallCase::new("clean-install-debate-init-run", "debate", "init-run"),
+    CleanInstallCase::new("clean-install-debate-round-external", "debate", "round-external"),
+    CleanInstallCase::new("clean-install-debate-round-ingest", "debate", "round-ingest"),
+    CleanInstallCase::new("clean-install-debate-abort-run", "debate", "abort-run"),
+    CleanInstallCase::new("clean-install-debate-publish-finish", "debate", "publish-finish"),
+    CleanInstallCase::new("clean-install-debate-publish-run", "debate", "publish-run"),
+    CleanInstallCase::new("clean-install-lint-all", "lint", "all"),
+    CleanInstallCase::new("clean-install-release-build-assets", "release", "build-assets"),
+    CleanInstallCase::new("clean-install-release-ensure-policy", "release", "ensure-policy"),
+    CleanInstallCase::new("clean-install-release-finish", "release", "finish"),
+    CleanInstallCase::new("clean-install-release-prebuild", "release", "prebuild"),
+    CleanInstallCase::new("clean-install-release-promote", "release", "promote"),
+    CleanInstallCase::new("clean-install-release-promote-latest", "release", "promote-latest"),
+    CleanInstallCase::new("clean-install-release-stage", "release", "stage"),
+    CleanInstallCase::new("clean-install-release-validate-draft", "release", "validate-draft"),
 ];
 
 #[test]
@@ -3444,6 +3496,73 @@ fn assert_clean_install_partition(partition: usize) {
         assert_eq!(lines.len(), 3, "{}", case.id);
         assert!(!fixture.root.join("bin/larch").exists(), "{}", case.id);
     }
+}
+
+/// Commands the binary's own help lists under `arguments`.
+///
+/// A raw-argument domain parses its verb itself and lists none.
+fn dispatched_commands(arguments: &[&str]) -> BTreeSet<String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_larch"))
+        .args(arguments)
+        .arg("--help")
+        .output()
+        .expect("run dispatcher help");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .skip_while(|line| *line != "Commands:")
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| {
+            let command = line.strip_prefix("  ")?;
+            // Deeper indentation continues the previous command's description.
+            (!command.starts_with(' ')).then(|| command.split_whitespace().next())?
+        })
+        .filter(|command| *command != "help")
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn dispatcher_and_command_registry_name_the_same_commands() {
+    let registry: toml::Table =
+        fs::read_to_string(repo_root().join("crates/larch-lint/data/command-registry.toml"))
+            .expect("read command registry")
+            .parse()
+            .expect("parse command registry");
+    let mut registered: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for row in registry["commands"].as_array().expect("command rows") {
+        let field = |name: &str| row[name].as_str().expect("string field").to_owned();
+        if field("owner") == "rust" {
+            registered
+                .entry(field("domain"))
+                .or_default()
+                .insert(field("verb"));
+        }
+    }
+    // Hidden domains are absent from the top-level help but still have rows.
+    let domains: BTreeSet<String> = dispatched_commands(&[])
+        .into_iter()
+        .chain(registered.keys().cloned())
+        .collect();
+    assert!(domains.len() > 1, "dispatcher help lists no domains");
+    let mut drift = Vec::new();
+    for domain in domains {
+        let dispatched = dispatched_commands(&[&domain]);
+        let rows = registered.remove(&domain).unwrap_or_default();
+        if dispatched.is_empty() {
+            if !RAW_ARGUMENT_DOMAINS.contains(&domain.as_str()) {
+                drift.push(format!("{domain} is registered but not dispatched"));
+            }
+            continue;
+        }
+        for verb in dispatched.difference(&rows) {
+            drift.push(format!("{domain} {verb} has no Rust ownership row"));
+        }
+        for verb in rows.difference(&dispatched) {
+            drift.push(format!("{domain} {verb} is registered but not dispatched"));
+        }
+    }
+    assert!(drift.is_empty(), "{}", drift.join("\n"));
 }
 
 #[test]

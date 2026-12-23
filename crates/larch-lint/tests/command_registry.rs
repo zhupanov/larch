@@ -162,6 +162,44 @@ fn caller_inventory_and_clean_install_coverage_are_enforced() {
 }
 
 #[test]
+fn live_caller_of_an_unregistered_command_is_rejected() {
+    let source: &[u8] = b"`scripts/larch.sh` owns every call. `scripts/larch.sh fixture` runs it.\n\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" fixture run\n\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" fixture orphan \\\n  --flag\n\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" missing domain\n";
+    for path in [
+        "skills/example/SKILL.md",
+        ".claude/skills/example/SKILL.md",
+        ".github/actions/example/action.yaml",
+    ] {
+        let repository = TempRepo::new();
+        let mut registry = command_row("rust", Some("clean-install-fixture-run"));
+        registry.push_str(&format!(
+            "\n[[callers]]\npath = \"{path}\"\nkind = \"{}\"\nrust = [\"fixture run\"]\n",
+            if path.ends_with(".yaml") {
+                "ci"
+            } else {
+                "skill"
+            },
+        ));
+        prepare(&repository, &registry);
+        repository.write(path, source);
+        repository.commit_all();
+
+        TempRepo::command_from(repository.path())
+            .args(["rule", "command-registry"])
+            .assert()
+            .code(1)
+            .stdout(predicate::str::contains(format!(
+                "{path}:1: live command fixture orphan has no ownership row"
+            )))
+            .stdout(predicate::str::contains(
+                "live command missing domain has no ownership row",
+            ))
+            .stdout(predicate::str::contains("fixture runs").not())
+            .stdout(predicate::str::contains("owns every").not())
+            .stdout(predicate::str::contains("clean-install-coverage-missing").not());
+    }
+}
+
+#[test]
 fn retired_commands_reject_live_callers() {
     let repository = TempRepo::new();
     let mut registry = command_row("retired", None);

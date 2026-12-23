@@ -26,6 +26,12 @@ const HOOKS_PATH: &str = "hooks/hooks.json";
 const IMPLEMENT_EPIC_DOMAIN: &str = "implement-epic";
 const IMPLEMENT_EPIC_COMMANDS_PATH: &str = "crates/larch-cli/src/implement_epic_commands.rs";
 const IMPLEMENT_EPIC_COMMAND_ENUM: &str = "ImplementEpicCommand";
+const LAUNCHER_MARKERS: &[&str] = &[
+    "bin/larch",
+    "scripts/larch.sh",
+    "target/release/larch",
+    "target/$TARGET/release/larch",
+];
 const SCHEMA_VERSION: u32 = 3;
 const CHIEF_MIGRATION_ISSUE: u64 = 7687;
 const MIGRATION_UMBRELLA_ISSUES: std::ops::RangeInclusive<u64> = 7673..=7687;
@@ -71,7 +77,10 @@ impl Rule for CommandRegistryRule {
         let callers = analysis.callers(repository)?;
         let clean_install_cases = analysis.clean_install_cases(repository)?;
         let clap_verbs = analysis.clap_verbs(repository)?;
-        validate_ledger(&ledger, &callers, &clean_install_cases, &clap_verbs)
+        let validation = validate_ledger(&ledger, &callers, &clean_install_cases, &clap_verbs)?;
+        let mut findings = validation.findings().to_vec();
+        findings.extend(unregistered_caller_findings(repository, &ledger)?);
+        Ok(RuleOutput::from_findings(findings))
     }
 }
 
@@ -731,19 +740,7 @@ fn discover_callers(
             continue;
         };
         let content = repository.read_utf8(path)?;
-        let mut rust = filter_selectors(extract_selectors(&content, "bin/larch"), known);
-        for marker in [
-            "scripts/larch.sh",
-            "target/release/larch",
-            "target/$TARGET/release/larch",
-        ] {
-            for selector in filter_selectors(extract_selectors(&content, marker), known) {
-                if !rust.contains(&selector) {
-                    rust.push(selector);
-                }
-            }
-        }
-        rust.sort();
+        let rust = filter_selectors(launcher_selectors(&content), known);
         if rust.is_empty() {
             continue;
         }
@@ -755,6 +752,54 @@ fn discover_callers(
     }
     callers.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(callers)
+}
+
+/// Every selector-shaped launcher invocation in one caller, sorted and unique.
+fn launcher_selectors(content: &str) -> Vec<String> {
+    let selectors: BTreeSet<String> = LAUNCHER_MARKERS
+        .iter()
+        .flat_map(|marker| extract_selectors(content, marker))
+        .collect();
+    selectors.into_iter().collect()
+}
+
+/// Report launcher invocations whose command has no ownership row.
+///
+/// Caller discovery keeps only registered selectors, so without this check a
+/// live command that was never registered escapes every ownership, caller, and
+/// clean-install requirement.
+fn unregistered_caller_findings(
+    repository: &Repository,
+    ledger: &Ledger,
+) -> Result<Vec<Finding>, LintError> {
+    let known: BTreeSet<CommandKey> = ledger.commands.iter().map(CommandRecord::key).collect();
+    let hook_paths = discover_hook_paths(repository)?;
+    let mut findings = Vec::new();
+    for path in repository.paths() {
+        if classify_caller(path.as_str(), &hook_paths).is_none() {
+            continue;
+        }
+        // A backtick ends a quoted command, so the words after it are prose.
+        let content = repository.read_utf8(path)?.replace('`', "|");
+        for selector in launcher_selectors(&content) {
+            let Ok((domain, verb)) = parse_selector(&selector) else {
+                continue;
+            };
+            // Comments quote exit codes after the launcher name, and `*` marks
+            // a dynamic verb that names no single command.
+            if !verb.starts_with(|first: char| first.is_ascii_lowercase())
+                || known.contains(&CommandKey::new(domain, verb))
+            {
+                continue;
+            }
+            findings.push(Finding::new(
+                path.as_str(),
+                1,
+                format!("live command {selector} has no ownership row in {LEDGER_PATH}"),
+            ));
+        }
+    }
+    Ok(findings)
 }
 
 fn filter_selectors(selectors: Vec<String>, known: &BTreeSet<CommandKey>) -> Vec<String> {
@@ -790,7 +835,7 @@ fn classify_caller(path: &str, hook_paths: &BTreeSet<String>) -> Option<CallerKi
     {
         return None;
     }
-    if path.starts_with("skills/") {
+    if path.starts_with("skills/") || path.starts_with(".claude/skills/") {
         Some(CallerKind::Skill)
     } else if (path.starts_with("agents/") || path.starts_with(".claude/agents/"))
         && Path::new(path)
@@ -805,6 +850,7 @@ fn classify_caller(path: &str, hook_paths: &BTreeSet<String>) -> Option<CallerKi
     {
         Some(CallerKind::Script)
     } else if path.starts_with(".github/workflows/")
+        || path.starts_with(".github/actions/")
         || matches!(path, "Makefile" | ".pre-commit-config.yaml")
     {
         Some(CallerKind::Ci)

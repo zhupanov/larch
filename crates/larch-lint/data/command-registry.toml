@@ -628,6 +628,78 @@ migration_issue = 8795
 clean_install_test = "clean-install-architectural-invariants-write-staged-assessment"
 
 [[commands]]
+domain = "audit-epic"
+verb = "apply"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8411
+migration_issue = 8411
+clean_install_test = "clean-install-audit-epic-apply"
+
+[[commands]]
+domain = "audit-epic"
+verb = "leaf-identity"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8411
+migration_issue = 8411
+clean_install_test = "clean-install-audit-epic-leaf-identity"
+
+[[commands]]
+domain = "audit-epic"
+verb = "parse"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8411
+migration_issue = 8411
+clean_install_test = "clean-install-audit-epic-parse"
+
+[[commands]]
+domain = "audit-epic"
+verb = "persist-proposal"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8411
+migration_issue = 8411
+clean_install_test = "clean-install-audit-epic-persist-proposal"
+
+[[commands]]
+domain = "audit-epic"
+verb = "remove-worktree"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8411
+migration_issue = 8411
+clean_install_test = "clean-install-audit-epic-remove-worktree"
+
+[[commands]]
+domain = "audit-epic"
+verb = "snapshot"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8411
+migration_issue = 8411
+clean_install_test = "clean-install-audit-epic-snapshot"
+
+[[commands]]
+domain = "audit-epic"
+verb = "validate-ledger"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8411
+migration_issue = 8411
+clean_install_test = "clean-install-audit-epic-validate-ledger"
+
+[[commands]]
+domain = "audit-epic"
+verb = "gitlab-snapshot"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9113
+migration_issue = 9113
+clean_install_test = "clean-install-audit-epic-gitlab-snapshot"
+
+[[commands]]
 domain = "audit-epic-run"
 verb = "read"
 machine_stdout = true
@@ -808,6 +880,51 @@ migration_issue = 8189
 clean_install_test = "clean-install-audit-runs-title-match"
 
 [[commands]]
+domain = "audit-runs"
+verb = "comment"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8673
+migration_issue = 8673
+clean_install_test = "clean-install-audit-runs-comment"
+
+[[commands]]
+domain = "audit-runs"
+verb = "fix-merge"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8673
+migration_issue = 8673
+clean_install_test = "clean-install-audit-runs-fix-merge"
+
+[[commands]]
+domain = "audit-runs"
+verb = "issue-search"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8673
+migration_issue = 8673
+clean_install_test = "clean-install-audit-runs-issue-search"
+
+[[commands]]
+domain = "audit-runs"
+verb = "label-check"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8673
+migration_issue = 8673
+clean_install_test = "clean-install-audit-runs-label-check"
+
+[[commands]]
+domain = "audit-runs"
+verb = "version-window"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8673
+migration_issue = 8673
+clean_install_test = "clean-install-audit-runs-version-window"
+
+[[commands]]
 domain = "bgjob"
 verb = "adapt"
 machine_stdout = true
@@ -887,6 +1004,14 @@ owner = "rust"
 planning_issue = 7677
 migration_issue = 8059
 clean_install_test = "clean-install-blocker-all-open"
+
+[[commands]]
+domain = "bootstrap"
+verb = "self-check"
+machine_stdout = true
+owner = "rust"
+planning_issue = 7690
+migration_issue = 7690
 
 [[commands]]
 domain = "bootstrap"
@@ -1427,6 +1552,60 @@ owner = "rust"
 planning_issue = 8032
 migration_issue = 8604
 clean_install_test = "clean-install-debate-title-transition"
+
+[[commands]]
+domain = "debate"
+verb = "init-run"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8653
+migration_issue = 8653
+clean_install_test = "clean-install-debate-init-run"
+
+[[commands]]
+domain = "debate"
+verb = "round-external"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8653
+migration_issue = 8653
+clean_install_test = "clean-install-debate-round-external"
+
+[[commands]]
+domain = "debate"
+verb = "round-ingest"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8653
+migration_issue = 8653
+clean_install_test = "clean-install-debate-round-ingest"
+
+[[commands]]
+domain = "debate"
+verb = "abort-run"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8654
+migration_issue = 8654
+clean_install_test = "clean-install-debate-abort-run"
+
+[[commands]]
+domain = "debate"
+verb = "publish-finish"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8654
+migration_issue = 8654
+clean_install_test = "clean-install-debate-publish-finish"
+
+[[commands]]
+domain = "debate"
+verb = "publish-run"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8654
+migration_issue = 8654
+clean_install_test = "clean-install-debate-publish-run"
 
 [[commands]]
 domain = "decompose"
@@ -2275,6 +2454,14 @@ owner = "rust"
 planning_issue = 7684
 migration_issue = 8500
 clean_install_test = "clean-install-eval-validate-research-output"
+
+[[commands]]
+domain = "example"
+verb = "echo"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7660
+migration_issue = 7660
 
 [[commands]]
 domain = "execution-issues"
@@ -3434,6 +3621,39 @@ migration_issue = 8096
 clean_install_test = "clean-install-lint-gitleaks"
 
 [[commands]]
+domain = "lint"
+verb = "all"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7603
+migration_issue = 7603
+clean_install_test = "clean-install-lint-all"
+
+[[commands]]
+domain = "lint"
+verb = "rule"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7603
+migration_issue = 7603
+
+[[commands]]
+domain = "lint"
+verb = "rules"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7603
+migration_issue = 7603
+
+[[commands]]
+domain = "lint"
+verb = "command-registry"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7661
+migration_issue = 7661
+
+[[commands]]
 domain = "merge"
 verb = "pr"
 machine_stdout = false
@@ -4043,6 +4263,15 @@ migration_issue = 7749
 clean_install_test = "clean-install-plugin-read-version"
 
 [[commands]]
+domain = "plugin"
+verb = "resolve-repository"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8899
+migration_issue = 8899
+clean_install_test = "clean-install-plugin-resolve-repository"
+
+[[commands]]
 domain = "pr"
 verb = "body-update"
 machine_stdout = false
@@ -4241,6 +4470,22 @@ migration_issue = 8343
 clean_install_test = "clean-install-rebalance-tests-run"
 
 [[commands]]
+domain = "rebalance-tests"
+verb = "plan"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8342
+migration_issue = 8342
+
+[[commands]]
+domain = "rebalance-tests"
+verb = "verify"
+machine_stdout = true
+owner = "rust"
+planning_issue = 8342
+migration_issue = 8342
+
+[[commands]]
 domain = "redact"
 verb = "scrub-log-secrets"
 machine_stdout = false
@@ -4328,6 +4573,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7674
 migration_issue = 7751
+clean_install_test = "clean-install-release-build-assets"
 
 [[commands]]
 domain = "release"
@@ -4354,6 +4600,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7674
 migration_issue = 7751
+clean_install_test = "clean-install-release-ensure-policy"
 
 [[commands]]
 domain = "release"
@@ -4362,6 +4609,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7674
 migration_issue = 7752
+clean_install_test = "clean-install-release-finish"
 
 [[commands]]
 domain = "release"
@@ -4388,6 +4636,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7674
 migration_issue = 7751
+clean_install_test = "clean-install-release-prebuild"
 
 [[commands]]
 domain = "release"
@@ -4405,6 +4654,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7674
 migration_issue = 7752
+clean_install_test = "clean-install-release-promote"
 
 [[commands]]
 domain = "release"
@@ -4413,6 +4663,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7674
 migration_issue = 7752
+clean_install_test = "clean-install-release-promote-latest"
 
 [[commands]]
 domain = "release"
@@ -4439,6 +4690,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7674
 migration_issue = 7751
+clean_install_test = "clean-install-release-stage"
 
 [[commands]]
 domain = "release"
@@ -4456,6 +4708,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7674
 migration_issue = 7751
+clean_install_test = "clean-install-release-validate-draft"
 
 [[commands]]
 domain = "render"
@@ -7000,6 +7253,61 @@ migration_issue = 9184
 clean_install_test = "clean-install-implement-epic-work-round"
 
 [[callers]]
+path = ".claude/skills/agnix-fix/SKILL.md"
+kind = "skill"
+rust = ["clarify state", "gh agnix-ensure-label", "gh agnix-issue", "gh remote-repo", "gh resolve-repo", "plan-block read"]
+
+[[callers]]
+path = ".claude/skills/analyze-issues/SKILL.md"
+kind = "skill"
+rust = ["analyze-issues analyze", "analyze-issues fetch", "analyze-issues run"]
+
+[[callers]]
+path = ".claude/skills/audit-runs/SKILL.md"
+kind = "skill"
+rust = ["audit-runs bugs-backlog-nudge", "audit-runs close-priors", "audit-runs comment", "audit-runs compute-counters", "audit-runs fix-merge", "audit-runs issue-search", "audit-runs label-check", "audit-runs map-runs", "audit-runs pacific-timestamp", "audit-runs preflight", "audit-runs resolve-prs", "audit-runs scan-run", "audit-runs title", "audit-runs title-match", "audit-runs version-window", "git check-main-sync", "issue create-one"]
+
+[[callers]]
+path = ".claude/skills/larch-size/SKILL.md"
+kind = "skill"
+rust = ["repo size"]
+
+[[callers]]
+path = ".claude/skills/rebalance-tests/SKILL.md"
+kind = "skill"
+rust = ["rebalance-tests run"]
+
+[[callers]]
+path = ".claude/skills/rebalance-tests/scripts/rebalance.md"
+kind = "skill"
+rust = ["rebalance-tests run"]
+
+[[callers]]
+path = ".claude/skills/release/SKILL.md"
+kind = "skill"
+rust = ["bgjob start", "bgjob wait", "ci wait", "gh resolve-repo", "kv get", "merge pr", "merge wait", "pr create", "push rebase", "redact secrets", "redact tmpdir-paths", "release build-assets", "release ensure-policy", "release finish", "release prebuild", "release prepare", "release promote", "release promote-latest", "release reconcile-notes", "release set-version", "release stage", "release validate-draft", "run-log lifecycle-start", "session local-cleanup", "upgrade-larch release-step7-root", "upgrade-larch run"]
+
+[[callers]]
+path = ".claude/skills/release/references/first-projection-release-runbook.md"
+kind = "skill"
+rust = ["gh resolve-repo", "kv get", "release stage"]
+
+[[callers]]
+path = ".claude/skills/release/scripts/classify-bump.md"
+kind = "skill"
+rust = ["release classify-bump", "release prepare"]
+
+[[callers]]
+path = ".claude/skills/validate-merged/SKILL.md"
+kind = "skill"
+rust = ["validate-merged ingest-finder", "validate-merged ingest-refuter", "validate-merged prepare", "validate-merged report", "validate-merged write-state"]
+
+[[callers]]
+path = ".github/actions/rust-coverage/action.yaml"
+kind = "ci"
+rust = ["ci prepare-rust-integration-artifact", "ci stage-main-cache-candidate", "lint all"]
+
+[[callers]]
 path = ".github/workflows/ci.yaml"
 kind = "ci"
 rust = ["checks contains-pins", "ci gitleaks-base", "ci rust-select", "ci rust-select-summary", "ci stage-main-cache-candidate", "ci stage-rust-policy-candidate", "release plugin-runtime"]
@@ -7145,6 +7453,11 @@ kind = "script"
 rust = ["design read-result-env"]
 
 [[callers]]
+path = "scripts/resolve-upstream-larch-repo.sh"
+kind = "script"
+rust = ["plugin resolve-repository"]
+
+[[callers]]
 path = "scripts/sessionstart-health.sh"
 kind = "hook"
 rust = ["hook sessionstart-health"]
@@ -7160,14 +7473,14 @@ kind = "skill"
 rust = ["alias generate", "alias resolve-target", "checks run-relevant", "verify skill-called"]
 
 [[callers]]
-path = "skills/audit-epic/SKILL.md"
-kind = "skill"
-rust = ["gh resolve-repo", "issue resolve-repo", "run-log lifecycle-start", "session setup"]
-
-[[callers]]
 path = "skills/audit-epic-run/SKILL.md"
 kind = "skill"
 rust = ["audit-epic-run check", "audit-epic-run decisions", "audit-epic-run figures", "audit-epic-run file", "audit-epic-run panel", "audit-epic-run read", "audit-epic-run rounds", "audit-epic-run start", "audit-epic-run tally", "audit-epic-run thread", "bgjob start", "bgjob wait", "run-log lifecycle-start", "session setup"]
+
+[[callers]]
+path = "skills/audit-epic/SKILL.md"
+kind = "skill"
+rust = ["audit-epic apply", "audit-epic gitlab-snapshot", "audit-epic leaf-identity", "audit-epic parse", "audit-epic persist-proposal", "audit-epic remove-worktree", "audit-epic snapshot", "audit-epic validate-ledger", "gh resolve-repo", "issue resolve-repo", "run-log lifecycle-start", "session setup"]
 
 [[callers]]
 path = "skills/block-issue/SKILL.md"
@@ -7187,7 +7500,7 @@ rust = ["block-issue add-blocked-by", "combine-issues apply", "combine-issues cl
 [[callers]]
 path = "skills/debate/SKILL.md"
 kind = "skill"
-rust = ["debate adjudicate", "debate adjudication-preview", "debate issue-prepare", "issue create-one", "run-log lifecycle-start", "session setup", "untrusted file-block"]
+rust = ["debate abort-run", "debate adjudicate", "debate adjudication-preview", "debate init-run", "debate issue-prepare", "debate publish-finish", "debate publish-run", "debate round-external", "debate round-ingest", "issue create-one", "run-log lifecycle-start", "session setup", "untrusted file-block"]
 
 [[callers]]
 path = "skills/deps/SKILL.md"
