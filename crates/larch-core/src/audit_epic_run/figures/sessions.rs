@@ -79,7 +79,7 @@ pub fn write(run: &Run, page: &mut Page<'_>) {
 }
 
 /// How the session's record came to be; `-` with no costs comment.
-fn recorded(run: &Run, row: &Row) -> &'static str {
+pub(super) fn recorded(run: &Run, row: &Row) -> &'static str {
     match run.writer(cell(row, "session")) {
         None => UNKNOWN,
         Some(_) if cell(row, "protocol") == "1" => PROTOCOL_1,

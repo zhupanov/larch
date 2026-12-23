@@ -241,6 +241,58 @@ No timeline in the epic, and no agent's work names a question: the questions are
 
 *Both, a step*: the driver's dollars and the owners', over the steps the session finished; - where either is unknown.
 
+### Context by source
+
+| Session | Span | From | To | Ends at | Operator | Agents | Hand-backs | Text | Calls | Results | Harness | All | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `20260105T090000Z-1a2b` | - | - | - | - | - | - | - | - | - | - | - | - | `costs:20260105T090000Z-1a2b` |
+
+What each span added to the session agent's context, in characters, since tokens can't be split by source. A span runs from the transcript's start, the session's first checkpoint or a compaction to the next of these, or to the end. *Operator*: the operator's messages. *Agents*: other agents' messages and the session agent's own starting prompt. *Hand-backs*: what its agents handed back. *Text*: its own text. *Calls*: its tool calls' input. *Results*: every other tool result. *Harness*: reminders, notices, compaction summaries and other attachments. Its thinking, the system prompt and the tool definitions are in none: *Opening* holds the last two.
+
+### Compactions
+
+| Session | Time | Trigger | Before | After | Evidence |
+|---|---|---|---|---|---|
+| `20260105T090000Z-1a2b` | - | - | - | - | `costs:20260105T090000Z-1a2b` |
+
+The session agent's compactions, its context in tokens before and after each. A row of `none`: its transcript has no compaction.
+
+### Opening and drain
+
+| Session | Transcript | Opening | First checkpoint | Drained | Its context | From | Evidence |
+|---|---|---|---|---|---|---|---|
+| `20260105T090000Z-1a2b` | no | 21000 | - | - | - | - | `costs:20260105T090000Z-1a2b` |
+
+The session agent's context, in tokens. *Opening*: at its first request. *First checkpoint*: on the first checkpoint line. *Drained*: when it began to drain, `none` where every checkpoint it ran said its context was under the limit. *From*: `recorded`, the costs comment's drain line; `transcript`, the checkpoint output read there; `checkpoint`, the first kept checkpoint line at or past the limit, which says only that the limit had been reached by then.
+
+### The loop driver's model
+
+None: no session ran under the loop driver.
+
+### The loop driver's requests by prompt
+
+| Session | Prompt | Turns | Requests | Of its requests | Dollars | Of its dollars | Evidence |
+|---|---|---|---|---|---|---|---|
+| `20260105T090000Z-1a2b` | - | - | - | - | - | - | `costs:20260105T090000Z-1a2b` |
+
+The loop driver's requests in the interval its cost row priced for the session, by what began their turn: `operator`, the operator's message; `answer`, the operator's answer to its question; `checkpoint`, a session agent's hand-back; `relay`, another agent's message; `notice`, the harness's alone; `other`, no input before it. The first of these names a turn that several began. Dollars are each request's tokens at its model's prices, times the model's factor past its size threshold, and - where no request had a price.
+
+### The operator's messages
+
+| Session | Time | Prompt | Purpose | Requests | Dollars | Evidence |
+|---|---|---|---|---|---|---|
+| `20260105T090000Z-1a2b` | - | - | - | - | - | `costs:20260105T090000Z-1a2b` |
+
+The operator's turns in the loop driver's interval; a session with no row had none there. *Time* and *Prompt*: each message, and each answer to a question. *Purpose*: what the driver did for the run in the turn, from the larch commands it ran, `ask` for a question to the operator and `relay` for a message to an agent. The operator's words are left out.
+
+### Skill versions
+
+| Session | Loop | Recorded | Source commit | Changed | Evidence |
+|---|---|---|---|---|---|
+| `20260105T090000Z-1a2b` | - | 58.1.2 | `b2b2b2b2` | - | `costs:20260105T090000Z-1a2b` |
+
+*Recorded* and *Source commit*: the release and source commit the session's costs comment names. *Changed*: whether the release differs from that of the same loop's session before; - for a loop's first, and where either is unknown.
+
 ## Anomalies
 
 No anomalies recorded in the epic: no session logged one, or the run predates the record. The anomalies are unknown.
@@ -268,3 +320,7 @@ Unknown: the upstream repository couldn't answer for the skill's commits.
 ### Worth a look, their issues
 
 Unknown: the upstream repository couldn't answer for the skill's commits.
+
+## Session against session
+
+One session covered: nothing to compare it with.

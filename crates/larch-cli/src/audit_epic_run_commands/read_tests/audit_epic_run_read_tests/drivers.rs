@@ -2,7 +2,7 @@
 //! laid out on disk as Claude Code lays them.
 
 #[cfg(test)]
-pub(super) mod driver_transcript_tests {
+pub mod driver_transcript_tests {
     use super::super::{
         LOOP_ROW, NEW, NEXT, OLD, ReadArgs, World, body, costs, old_costs, on_each_forge,
         post_protocol_two, read, state_text,

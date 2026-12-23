@@ -645,6 +645,8 @@ fn decision_lines(file: &Path, items: &[&str], not_counted: usize, destination: 
 #[cfg(test)]
 mod across_tests;
 #[cfg(test)]
+mod figures_against_tests;
+#[cfg(test)]
 mod figures_anomalies_tests;
 #[cfg(test)]
 mod figures_context_tests;
@@ -666,6 +668,8 @@ mod figures_steps_tests;
 mod figures_tests;
 #[cfg(test)]
 mod figures_timelines_tests;
+#[cfg(test)]
+mod figures_transcripts_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]
