@@ -72,7 +72,14 @@ mod audit_epic_run_driver_tests {
                 .into_iter()
                 .map(|row| [&row[0], &row[1], &row[7]].map(Clone::clone))
                 .collect();
-            assert_eq!(shown, [[ONE, "q2", "0.25"], [SEVEN, "q1", "0.75"]]);
+            assert_eq!(
+                shown,
+                [
+                    [ONE, "q1", "0.50"],
+                    [ONE, "q2", "0.25"],
+                    [SEVEN, "q1", "0.75"]
+                ]
+            );
         });
     }
 
@@ -100,6 +107,65 @@ mod audit_epic_run_driver_tests {
                 "### Between sessions\n\nNone: these sessions are the first that ran the steps.\n";
             assert!(world.file("figures.md").contains(first));
         });
+    }
+
+    /// The names in *Session numbers with no costs row* of `DRIVER` with each
+    /// first text of `changes` as its second, but for the session known from
+    /// its anomalies.
+    fn numbering(changes: &[[&str; 2]], expected: &[&str]) {
+        let mut epic = DRIVER[0].to_owned();
+        for [from, to] in changes {
+            assert!(epic.contains(from), "{from}");
+            epic = epic.replace(from, to);
+        }
+        on_each_forge([epic.leak(), "", ""], |world| {
+            printed(&args(world));
+            let names: Vec<String> = rows(world, "Session numbers with no costs row")
+                .into_iter()
+                .map(|row| row.0)
+                .filter(|name| name != TWO)
+                .collect();
+            assert_eq!(names, expected);
+        });
+    }
+
+    #[test]
+    fn a_session_with_no_number_takes_none_of_another_loop() {
+        let agent = DRIVER[0]
+            .lines()
+            .find(|line| line.starts_with("20260204T080000Z-00e5.5\te1\t"))
+            .expect("the fifth session's agent");
+        numbering(
+            &[
+                [&format!("{agent}\n"), ""],
+                [
+                    "driver-interval 20260201T075900Z-10ad - 2026-02-04T",
+                    "driver-interval 20260204T075900Z-20be - 2026-02-04T",
+                ],
+            ],
+            &[
+                "session 5 of loop 20260201T075900Z-10ad",
+                "session 6 of loop 20260201T075900Z-10ad",
+                "session 8 of loop 20260201T075900Z-10ad",
+            ],
+        );
+    }
+
+    #[test]
+    fn many_missing_numbers_in_a_row_are_one_row() {
+        numbering(
+            &[
+                [
+                    "20260206T080000Z-00a9.9",
+                    "20260206T080000Z-00a9.4294967295",
+                ],
+                ["\tg1\t9\t", "\tg1\t4294967295\t"],
+            ],
+            &[
+                "session 6 of loop 20260201T075900Z-10ad",
+                "sessions 8 to 4294967294 of loop 20260201T075900Z-10ad",
+            ],
+        );
     }
 
     #[test]

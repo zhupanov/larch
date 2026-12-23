@@ -342,4 +342,4 @@ None asked, and no agent's work names a question.
 | `20260109T100000Z-00c2` | 4.60 | 7.00 | 1 | 11.60 | `costs:20260109T100000Z-00c2` |
 | `20260110T100000Z-00c3` | 4.75 | 7.00 | 1 | 11.75 | `costs:20260110T100000Z-00c3` |
 
-*Both, a step*: the driver's dollars and the owners', over the steps the session finished.
+*Both, a step*: the driver's dollars and the owners', over the steps the session finished; - where either is unknown.

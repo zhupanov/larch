@@ -345,4 +345,4 @@ The agents and CLI calls whose cost row names the question, under its latest ask
 | `20260106T080000Z-00a1` | 5.10 | 14.44 | 1 | 19.54 | `costs:20260106T080000Z-00a1` |
 | `20260107T080000Z-00b2` | 3.60 | 6.40 | 1 | 10.00 | `costs:20260107T080000Z-00b2` |
 
-*Both, a step*: the driver's dollars and the owners', over the steps the session finished.
+*Both, a step*: the driver's dollars and the owners', over the steps the session finished; - where either is unknown.

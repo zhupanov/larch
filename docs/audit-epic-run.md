@@ -655,7 +655,7 @@ Seven tables show what the session agents spent around the owners, how long the 
 
 #### By interval
 
-A row for each checkpoint line of each session: *From* is the time of the line before, or the session's start, and *Requests* and *Dollars* are what was added since. *Context at the end* and *Steps finished* are the line's own. *Dollars a request* is `-` with no request. A checkpoint keeps at most one line per 10 minutes, plus the last. A session with no checkpoint line, such as one recorded late that no checkpoint had recorded, is one row of `-`.
+A row for each checkpoint line of each session: *From* is the time of the line before, or the session's start, and *Requests* and *Dollars* are what was added since. *Context at the end* and *Steps finished* are the line's own. *Dollars a request* is `-` with no request. A checkpoint keeps at most one line per 10 minutes, plus the last. A session with no checkpoint line, such as one recorded late that no checkpoint had recorded, is one row of `-`. A session with no costs comment rests here and in [*Both, a step*](#both-a-step) on its anomalies comment, else on its timeline.
 
 #### Pauses over an hour
 
@@ -676,9 +676,9 @@ With none it says `None asked.`, and with no timeline `No timeline in the epic: 
 A row for each session with a costs comment but the first, against the one that started before it. A session with no known start keeps its place after the row before it in `sessions.tsv`. With `--session`, only the rows of the named sessions.
 
 - ***Gap***: from the end of the one before to its start. It is `overlap` where it started first, and `-` where either time is unknown. *Held* and *Operator* are `-` for both.
-- ***Held***: `<step> since <time>` for each step held at any moment of the gap, `-` for none, `unknown` with no timeline. A hold begins at an `escalate` line, at an `end` that starts `escalate`, or at an `ask` that holds the step. It ends at the answer of the last question that still holds the step, at a note `own <n>: ...`, or at any other line of the step but a note. This cell alone also rests on the timelines its holds began in.
+- ***Held***: `<step> since <time>` for each step held at any moment of the gap, `-` for none, `unknown` with no timeline. A hold begins at an `escalate` line, at an `end` that starts `escalate`, or at an `ask` that holds the step. It ends at the answer of the last question that still holds the step, at a note `own <n>: ...`, or at any other line of the step but a note. This cell also rests on the timelines its holds began in.
 - ***Operator*** is `unknown`: what the operator wrote is in the transcripts alone.
-- ***No costs row***: the sessions of the next table that fall in this gap.
+- ***No costs row***: the sessions of the next table that fall in this gap. This cell also rests on what shows them. *Evidence* lists the ids of both cells; the row's others rest on its two sessions alone.
 
 With no row it says `None: fewer than two sessions ran the steps.` or, with `--session`, `None: these sessions are the first that ran the steps.`
 
@@ -694,7 +694,9 @@ A session agent that died before its first checkpoint leaves no costs comment. T
 
 Sessions that name no loop, as every protocol-1 session, are taken as one loop. Protocol 1's numbers are those of its session agents. A loop can start past 1 when it resumed another driver's directory, so numbers below its lowest are not counted.
 
-A session without a costs comment recorded neither its loop nor its number, so its start tells them: it takes the lowest free number between the recorded session before it and that loop's next one. Where there is none, its number is unknown and *Between* is `-`.
+A session without a costs comment recorded neither its loop nor its number, so its start tells them: it takes the lowest free number between the numbered session before it and that loop's next one. Where there is none, its number is unknown and *Between* is `-`. A session whose costs comment has no number takes one the same way, of its own loop alone, and has no row here.
+
+More than 100 missing numbers in a row are one row, `sessions <first> to <last>`: only a malformed record leaves so many.
 
 *Started* is `-`. *Between* is `before <session>` for the gap the number falls in: after the nearest lower recorded session of its loop, when the next session to start is a later one of that loop and both times show a gap. With `--session`, the table keeps the named sessions and those that fall right before one. With no row it says `None.`
 
@@ -710,7 +712,7 @@ With `--session`, it shows the askings in the named sessions and those with work
 
 #### Both, a step
 
-What a finished step cost each session with the session agent counted in: *Driver* is the driver's dollars of `sessions.tsv`, *Own* the sum of its `own` cost rows (`-` with none), and *Both, a step* the two over the steps finished, `-` where that is no whole number above 0.
+What a finished step cost each session with the session agent counted in: *Driver* is the driver's dollars of `sessions.tsv`, *Own* the sum of its `own` cost rows (`-` with none), and *Both, a step* the two over the steps finished. It is `-` where either sum is unknown, as with no `own` row, or where the steps finished are no whole number above 0.
 
 ## `decisions`
 

@@ -1,6 +1,6 @@
 # Figures: <epic>
 
-Read 1970-01-12T13:46:40Z. Sessions: 7, agents: 15, steps: 3. Dollars at list prices, as each session recorded them.
+Read 1970-01-12T13:46:40Z. Sessions: 7, agents: 17, steps: 3. Dollars at list prices, as each session recorded them.
 
 Covers every session of the epic: `20260201T080000Z-00a1`, `20260202T080000Z-00b2`, `20260203T080000Z-00c3`, `20260203T090000Z-00d4`, `20260204T080000Z-00e5`, `20260205T080000Z-00f7`, `20260206T080000Z-00a9`.
 
@@ -8,14 +8,14 @@ Covers every session of the epic: `20260201T080000Z-00a1`, `20260202T080000Z-00b
 
 | Session | Started | Ended | Skill | Recorded | Requests | Over 200k | Written again | Driver | Agents | Total | Steps finished | Average finished | Steps started | Average started | Targets counted | Average a target | Evidence |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `20260201T080000Z-00a1` | 2026-02-01T08:01:00Z | 2026-02-01T12:00:00Z | `58.2.0` | in a run | 60 | 0 (0.0%) | 0 | 3.00 | 9.25 | 12.25 | 2 | - | - | - | - | - | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | 2026-02-01T08:01:00Z | 2026-02-01T12:00:00Z | `58.2.0` | in a run | 60 | 0 (0.0%) | 0 | 3.00 | 9.75 | 12.75 | 2 | - | - | - | - | - | `costs:20260201T080000Z-00a1` |
 | `20260202T080000Z-00b2` | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
 | `20260203T080000Z-00c3` | 2026-02-03T08:01:00Z | 2026-02-03T10:00:00Z | `58.2.0` | recorded late | 60 | 0 (0.0%) | 0 | 2.00 | 0.00 | 2.00 | 1 | - | - | - | - | - | `costs:20260203T080000Z-00c3` |
 | `20260203T090000Z-00d4` | 2026-02-03T09:00:00Z | 2026-02-03T11:00:00Z | `58.2.0` | in a run | 60 | 0 (0.0%) | 0 | 2.00 | 4.00 | 6.00 | 0 | - | - | - | - | - | `costs:20260203T090000Z-00d4` |
 | `20260204T080000Z-00e5` | - | - | `58.2.0` | in a run | 60 | 0 (0.0%) | 0 | 1.00 | 0.00 | 1.00 | 0 | - | - | - | - | - | `costs:20260204T080000Z-00e5` |
-| `20260205T080000Z-00f7` | 2026-02-05T08:01:00Z | 2026-02-05T10:00:00Z | `58.2.0` | in a run | 60 | 0 (0.0%) | 0 | 2.00 | 1.00 | 3.00 | 0 | - | - | - | - | - | `costs:20260205T080000Z-00f7` |
+| `20260205T080000Z-00f7` | 2026-02-05T08:01:00Z | 2026-02-05T10:00:00Z | `58.2.0` | in a run | 60 | 0 (0.0%) | 0 | 2.00 | 1.50 | 3.50 | 0 | - | - | - | - | - | `costs:20260205T080000Z-00f7` |
 | `20260206T080000Z-00a9` | 2026-02-06T08:01:00Z | 2026-02-06T09:00:00Z | `58.2.0` | in a run | 60 | 0 (0.0%) | 0 | 2.00 | 0.75 | 2.75 | 0 | - | - | - | - | - | `costs:20260206T080000Z-00a9` |
-| all | 2026-02-01T08:01:00Z | 2026-02-06T09:00:00Z | - | - | 360 | 0 (0.0%) | 0 | 12.00 | 15.00 | 27.00 | 3 | - | - | - | - | - | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+| all | 2026-02-01T08:01:00Z | 2026-02-06T09:00:00Z | - | - | 360 | 0 (0.0%) | 0 | 12.00 | 16.00 | 28.00 | 3 | - | - | - | - | - | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
 
 *Over 200k*: requests sent with more than 200,000 tokens of context, and their share. *Written again*: requests that wrote their context to the cache again after it lapsed. The averages are the tripwire's, dollars a step, as the session recorded them; *Targets counted*, the skill-step targets the tripwire set the skill steps' dollars against; *Average a target*, those dollars over them; both - with no skill step's spend and in a record from before the columns.
 
@@ -74,7 +74,7 @@ Seen in a single session (not a trend):
 |---|---|---|---|---|---|---|---|---|---|
 | issue | 7.00 | - | 0.00 | 4.00 | 0.00 | 0.00 | 0.00 | 11.00 | `costs:20260201T080000Z-00a1`, `costs:20260203T090000Z-00d4`, `state` |
 | run | 3.00 | - | 2.00 | 2.00 | 1.00 | 2.25 | 2.00 | 12.25 | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
-| unknown step | 2.25 | - | 0.00 | 0.00 | 0.00 | 0.75 | 0.75 | 3.75 | `costs:20260201T080000Z-00a1`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9`, `state` |
+| unknown step | 2.75 | - | 0.00 | 0.00 | 0.00 | 1.25 | 0.75 | 4.75 | `costs:20260201T080000Z-00a1`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9`, `state` |
 
 Step kinds come from the final state table; `run` is the loop driver and session agents.
 
@@ -84,25 +84,26 @@ Step kinds come from the final state table; `run` is the loop driver and session
 
 | Session | Role | Agents | Requests | Dollars | Share of the session | Dollars an agent | Evidence |
 |---|---|---|---|---|---|---|---|
-| `20260201T080000Z-00a1` | own | 1 | 40 | 7.00 | 57.1% | 7.00 | `costs:20260201T080000Z-00a1` |
-| `20260201T080000Z-00a1` | session | 1 | 12 | 3.00 | 24.5% | 3.00 | `costs:20260201T080000Z-00a1` |
-| `20260201T080000Z-00a1` | draft | 1 | 5 | 1.00 | 8.2% | 1.00 | `costs:20260201T080000Z-00a1` |
-| `20260201T080000Z-00a1` | review-codex | 2 | 6 | 1.00 | 8.2% | 0.50 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | own | 1 | 40 | 7.00 | 54.9% | 7.00 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | session | 1 | 12 | 3.00 | 23.5% | 3.00 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | review-codex | 3 | 9 | 1.50 | 11.8% | 0.50 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | draft | 1 | 5 | 1.00 | 7.8% | 1.00 | `costs:20260201T080000Z-00a1` |
 | `20260201T080000Z-00a1` | review-cursor | 1 | 3 | 0.25 | 2.0% | 0.25 | `costs:20260201T080000Z-00a1` |
 | `20260203T080000Z-00c3` | session | 1 | 12 | 2.00 | 100.0% | 2.00 | `costs:20260203T080000Z-00c3` |
 | `20260203T090000Z-00d4` | own | 1 | 12 | 4.00 | 66.7% | 4.00 | `costs:20260203T090000Z-00d4` |
 | `20260203T090000Z-00d4` | session | 1 | 12 | 2.00 | 33.3% | 2.00 | `costs:20260203T090000Z-00d4` |
 | `20260204T080000Z-00e5` | session | 1 | 1 | 1.00 | 100.0% | 1.00 | `costs:20260204T080000Z-00e5` |
-| `20260205T080000Z-00f7` | session | 1 | 12 | 2.00 | 66.7% | 2.00 | `costs:20260205T080000Z-00f7` |
-| `20260205T080000Z-00f7` | scan | 1 | 5 | 0.75 | 25.0% | 0.75 | `costs:20260205T080000Z-00f7` |
-| `20260205T080000Z-00f7` | other | 1 | 5 | 0.25 | 8.3% | 0.25 | `costs:20260205T080000Z-00f7` |
+| `20260205T080000Z-00f7` | session | 1 | 12 | 2.00 | 57.1% | 2.00 | `costs:20260205T080000Z-00f7` |
+| `20260205T080000Z-00f7` | scan | 1 | 5 | 0.75 | 21.4% | 0.75 | `costs:20260205T080000Z-00f7` |
+| `20260205T080000Z-00f7` | draft | 1 | 5 | 0.50 | 14.3% | 0.50 | `costs:20260205T080000Z-00f7` |
+| `20260205T080000Z-00f7` | other | 1 | 5 | 0.25 | 7.1% | 0.25 | `costs:20260205T080000Z-00f7` |
 | `20260206T080000Z-00a9` | session | 1 | 12 | 2.00 | 72.7% | 2.00 | `costs:20260206T080000Z-00a9` |
 | `20260206T080000Z-00a9` | scan | 1 | 5 | 0.75 | 27.3% | 0.75 | `costs:20260206T080000Z-00a9` |
-| all | session | 6 | 61 | 12.00 | 44.4% | 2.00 | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
-| all | own | 2 | 52 | 11.00 | 40.7% | 5.50 | `costs:20260201T080000Z-00a1`, `costs:20260203T090000Z-00d4` |
-| all | scan | 2 | 10 | 1.50 | 5.6% | 0.75 | `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
-| all | draft | 1 | 5 | 1.00 | 3.7% | 1.00 | `costs:20260201T080000Z-00a1` |
-| all | review-codex | 2 | 6 | 1.00 | 3.7% | 0.50 | `costs:20260201T080000Z-00a1` |
+| all | session | 6 | 61 | 12.00 | 42.9% | 2.00 | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+| all | own | 2 | 52 | 11.00 | 39.3% | 5.50 | `costs:20260201T080000Z-00a1`, `costs:20260203T090000Z-00d4` |
+| all | draft | 2 | 10 | 1.50 | 5.4% | 0.75 | `costs:20260201T080000Z-00a1`, `costs:20260205T080000Z-00f7` |
+| all | review-codex | 3 | 9 | 1.50 | 5.4% | 0.50 | `costs:20260201T080000Z-00a1` |
+| all | scan | 2 | 10 | 1.50 | 5.4% | 0.75 | `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
 | all | other | 1 | 5 | 0.25 | 0.9% | 0.25 | `costs:20260205T080000Z-00f7` |
 | all | review-cursor | 1 | 3 | 0.25 | 0.9% | 0.25 | `costs:20260201T080000Z-00a1` |
 
@@ -116,16 +117,16 @@ What the reviews found, beside these dollars: Steps and its Quality, and each se
 
 | Session | Model | Agents | Requests | Dollars | Share of the session | Dollars an agent | Evidence |
 |---|---|---|---|---|---|---|---|
-| `20260201T080000Z-00a1` | claude-opus-5-6 | 3 | 57 | 11.00 | 89.8% | 3.67 | `costs:20260201T080000Z-00a1` |
-| `20260201T080000Z-00a1` | gpt-5.6-sol | 2 | 6 | 1.00 | 8.2% | 0.50 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | claude-opus-5-6 | 3 | 57 | 11.00 | 86.3% | 3.67 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | gpt-5.6-sol | 3 | 9 | 1.50 | 11.8% | 0.50 | `costs:20260201T080000Z-00a1` |
 | `20260201T080000Z-00a1` | grok-4.5 | 1 | 3 | 0.25 | 2.0% | 0.25 | `costs:20260201T080000Z-00a1` |
 | `20260203T080000Z-00c3` | claude-opus-5-6 | 1 | 12 | 2.00 | 100.0% | 2.00 | `costs:20260203T080000Z-00c3` |
 | `20260203T090000Z-00d4` | claude-opus-5-6 | 2 | 24 | 6.00 | 100.0% | 3.00 | `costs:20260203T090000Z-00d4` |
 | `20260204T080000Z-00e5` | claude-opus-5-6 | 1 | 1 | 1.00 | 100.0% | 1.00 | `costs:20260204T080000Z-00e5` |
-| `20260205T080000Z-00f7` | claude-opus-5-6 | 3 | 22 | 3.00 | 100.0% | 1.00 | `costs:20260205T080000Z-00f7` |
+| `20260205T080000Z-00f7` | claude-opus-5-6 | 4 | 27 | 3.50 | 100.0% | 0.88 | `costs:20260205T080000Z-00f7` |
 | `20260206T080000Z-00a9` | claude-opus-5-6 | 2 | 17 | 2.75 | 100.0% | 1.38 | `costs:20260206T080000Z-00a9` |
-| all | claude-opus-5-6 | 12 | 133 | 25.75 | 95.4% | 2.15 | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
-| all | gpt-5.6-sol | 2 | 6 | 1.00 | 3.7% | 0.50 | `costs:20260201T080000Z-00a1` |
+| all | claude-opus-5-6 | 13 | 138 | 26.25 | 93.8% | 2.02 | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+| all | gpt-5.6-sol | 3 | 9 | 1.50 | 5.4% | 0.50 | `costs:20260201T080000Z-00a1` |
 | all | grok-4.5 | 1 | 3 | 0.25 | 0.9% | 0.25 | `costs:20260201T080000Z-00a1` |
 
 ## By token kind
@@ -134,12 +135,12 @@ What the reviews found, beside these dollars: Steps and its Quality, and each se
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | session | 6 | 0.00 | 0.24 | 0.60 | 0.00 | 1.92 | 2.76 | 12.00 | 9.24 | 0 | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
 | own | 2 | 0.00 | 0.08 | 0.20 | 0.00 | 0.64 | 0.92 | 11.00 | 10.08 | 0 | `costs:20260201T080000Z-00a1`, `costs:20260203T090000Z-00d4` |
+| draft | 2 | 0.00 | 0.08 | 0.20 | 0.00 | 0.64 | 0.92 | 1.50 | 0.58 | 0 | `costs:20260201T080000Z-00a1`, `costs:20260205T080000Z-00f7` |
+| review-codex | 3 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 1.50 | 1.50 | 3 | `costs:20260201T080000Z-00a1` |
 | scan | 2 | 0.00 | 0.08 | 0.20 | 0.00 | 0.64 | 0.92 | 1.50 | 0.58 | 0 | `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
-| draft | 1 | 0.00 | 0.04 | 0.10 | 0.00 | 0.32 | 0.46 | 1.00 | 0.54 | 0 | `costs:20260201T080000Z-00a1` |
-| review-codex | 2 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 1.00 | 1.00 | 2 | `costs:20260201T080000Z-00a1` |
 | other | 1 | 0.00 | 0.04 | 0.10 | 0.00 | 0.32 | 0.46 | 0.25 | -0.21 | 0 | `costs:20260205T080000Z-00f7` |
 | review-cursor | 1 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.25 | 0.25 | 1 | `costs:20260201T080000Z-00a1` |
-| all | 15 | 0.00 | 0.48 | 1.20 | 0.00 | 3.84 | 5.52 | 27.00 | 21.48 | 3 | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+| all | 17 | 0.01 | 0.52 | 1.30 | 0.00 | 4.16 | 5.99 | 28.00 | 22.01 | 4 | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
 
 Each line, an agent's or a CLI call's, is priced again from its tokens, at the row of the prices read 2026-01-01 for the first model it names, in its billing mode: a CLI call recorded at $0 is taken as billed by a subscription, and every other line as metered. A kind's dollars are its tokens times its price, over a million; *By kind* is their sum, *Recorded* what the sessions recorded, and *Difference* *Recorded* less *By kind*. A cell is rounded to the cent, and less than half a cent is 0.00. A line is past when its model has a size threshold and its peak exceeds it. It is priced at the model's factor, on every kind, when every request is known to be past: it has one request; or each of its requests is over 200k and the threshold is 200,000 or less; or the least any request could have had, input + cache reads + both writes - (requests - 1) x peak, exceeds the threshold. *Not exact* counts the lines priced by assumption: a line of more than one model (priced at the first's), a past line not known to be past on every request (priced at the base prices), and a line whose model has no price row in its mode, or that names no model, as no protocol-1 line does (nothing priced, its dollars all in *Difference*). A protocol-1 row's dollars are recorded to the cent, a protocol-2 row's to four places, so a protocol-1 role shows its rounding in *Difference*.
 
@@ -154,6 +155,7 @@ The ten dearest, the drivers apart (Sessions has theirs).
 | `20260201T080000Z-00a1` | `a3` | draft | @q1 | claude-opus-5-6 | 5 | 90000 | 1.00 | q1 draft | `costs:20260201T080000Z-00a1` |
 | `20260205T080000Z-00f7` | `f2` | scan | @q1 | claude-opus-5-6 | 5 | 90000 | 0.75 | q1 scan | `costs:20260205T080000Z-00f7` |
 | `20260206T080000Z-00a9` | `g2` | scan | @q8 | claude-opus-5-6 | 5 | 90000 | 0.75 | q8 scan | `costs:20260206T080000Z-00a9` |
+| `20260205T080000Z-00f7` | `f4` | draft | @q1 | claude-opus-5-6 | 5 | 90000 | 0.50 | q1 draft again | `costs:20260205T080000Z-00f7` |
 | `20260205T080000Z-00f7` | `f3` | other | - | claude-opus-5-6 | 5 | 90000 | 0.25 | q2 look again | `costs:20260205T080000Z-00f7` |
 
 ## The dearest paid CLI calls
@@ -161,10 +163,11 @@ The ten dearest, the drivers apart (Sessions has theirs).
 | Session | Call | Role | Item | Model | Tokens | Dollars | Started as | Evidence |
 |---|---|---|---|---|---|---|---|---|
 | `20260201T080000Z-00a1` | `cli:@q1:review:1:codex:1:ok` | review-codex | @q1 | gpt-5.6-sol | 90000 | 0.50 | q1 review codex round 1 | `costs:20260201T080000Z-00a1` |
-| `20260201T080000Z-00a1` | `cli:@q1:review:2:codex:1:ok` | review-codex | @q1 | gpt-5.6-sol | 90000 | 0.50 | q1 review codex round 2 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | `cli:@q1:review:2-1:codex:1:ok` | review-codex | @q1 | gpt-5.6-sol | 90000 | 0.50 | q1 review codex round 2 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | `cli:@q1:review:2-2:codex:1:ok` | review-codex | @q1 | gpt-5.6-sol | 90000 | 0.50 | q1 review codex round 2 | `costs:20260201T080000Z-00a1` |
 | `20260201T080000Z-00a1` | `cli:@q1:review:1:cursor:1:ok` | review-cursor | @q1 | grok-4.5 | 90000 | 0.25 | q1 review cursor round 1 | `costs:20260201T080000Z-00a1` |
 
-All the paid CLI calls: 3, 1.25 dollars.
+All the paid CLI calls: 4, 1.75 dollars.
 
 ## Charged to no step
 
@@ -172,12 +175,14 @@ All the paid CLI calls: 3, 1.25 dollars.
 |---|---|---|---|---|---|---|---|---|
 | `20260201T080000Z-00a1` | `a3` | q1 draft | draft | claude-opus-5-6 | 5 | 1.00 | q1 | `costs:20260201T080000Z-00a1` |
 | `20260201T080000Z-00a1` | `cli:@q1:review:1:codex:1:ok` | q1 review codex round 1 | review-codex | gpt-5.6-sol | 3 | 0.50 | q1 | `costs:20260201T080000Z-00a1` |
-| `20260201T080000Z-00a1` | `cli:@q1:review:2:codex:1:ok` | q1 review codex round 2 | review-codex | gpt-5.6-sol | 3 | 0.50 | q1 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | `cli:@q1:review:2-1:codex:1:ok` | q1 review codex round 2 | review-codex | gpt-5.6-sol | 3 | 0.50 | q1 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | `cli:@q1:review:2-2:codex:1:ok` | q1 review codex round 2 | review-codex | gpt-5.6-sol | 3 | 0.50 | q1 | `costs:20260201T080000Z-00a1` |
 | `20260201T080000Z-00a1` | `cli:@q1:review:1:cursor:1:ok` | q1 review cursor round 1 | review-cursor | grok-4.5 | 3 | 0.25 | q1 | `costs:20260201T080000Z-00a1` |
 | `20260205T080000Z-00f7` | `f2` | q1 scan | scan | claude-opus-5-6 | 5 | 0.75 | q1 | `costs:20260205T080000Z-00f7` |
+| `20260205T080000Z-00f7` | `f4` | q1 draft again | draft | claude-opus-5-6 | 5 | 0.50 | q1 | `costs:20260205T080000Z-00f7` |
 | `20260205T080000Z-00f7` | `f3` | q2 look again | other | claude-opus-5-6 | 5 | 0.25 | q2 | `costs:20260205T080000Z-00f7` |
 | `20260206T080000Z-00a9` | `g2` | q8 scan | scan | claude-opus-5-6 | 5 | 0.75 | q8 | `costs:20260206T080000Z-00a9` |
-| all | - | - | - | - | 29 | 4.00 | - | `costs:20260201T080000Z-00a1`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+| all | - | - | - | - | 37 | 5.00 | - | `costs:20260201T080000Z-00a1`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
 
 ### The drivers apart
 
@@ -201,9 +206,9 @@ How large the agents' contexts grew, a row a role over the sessions covered. *Ov
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | session | 6 | 61 | 0 (0.0%) | 90000 | 90000 | - | 0 | 0 | 0.00 | - | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
 | own | 2 | 52 | 0 (0.0%) | 90000 | 90000 | 0 | 0 | 0 | 0.00 | - | `costs:20260201T080000Z-00a1`, `costs:20260203T090000Z-00d4` |
+| draft | 2 | 10 | 0 (0.0%) | 90000 | 90000 | 0 | 0 | 0 | 0.00 | - | `costs:20260201T080000Z-00a1`, `costs:20260205T080000Z-00f7` |
 | scan | 2 | 10 | 0 (0.0%) | 90000 | 90000 | 0 | 0 | 0 | 0.00 | - | `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
-| review-codex | 2 | 6 | - | - | - | - | 0 | 0 | - | - | `costs:20260201T080000Z-00a1` |
-| draft | 1 | 5 | 0 (0.0%) | 90000 | 90000 | 0 | 0 | 0 | 0.00 | - | `costs:20260201T080000Z-00a1` |
+| review-codex | 3 | 9 | - | - | - | - | 0 | 0 | - | - | `costs:20260201T080000Z-00a1` |
 | other | 1 | 5 | 0 (0.0%) | 90000 | 90000 | 0 | 0 | 0 | 0.00 | - | `costs:20260205T080000Z-00f7` |
 | review-cursor | 1 | 3 | - | - | - | - | 0 | 0 | - | - | `costs:20260201T080000Z-00a1` |
 
@@ -229,22 +234,23 @@ The notices each role was sent that an agent it started is waiting on its own ba
 |---|---|---|---|---|---|---|
 | `20260201T080000Z-00a1` | draft | 1 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1` |
 | `20260201T080000Z-00a1` | own | 1 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1` |
-| `20260201T080000Z-00a1` | review-codex | 2 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | review-codex | 3 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1` |
 | `20260201T080000Z-00a1` | review-cursor | 1 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1` |
 | `20260201T080000Z-00a1` | session | 1 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1` |
 | `20260203T080000Z-00c3` | session | 1 | 0 | 0.0% | 0.00 | `costs:20260203T080000Z-00c3` |
 | `20260203T090000Z-00d4` | own | 1 | 0 | 0.0% | 0.00 | `costs:20260203T090000Z-00d4` |
 | `20260203T090000Z-00d4` | session | 1 | 0 | 0.0% | 0.00 | `costs:20260203T090000Z-00d4` |
 | `20260204T080000Z-00e5` | session | 1 | 0 | 0.0% | 0.00 | `costs:20260204T080000Z-00e5` |
+| `20260205T080000Z-00f7` | draft | 1 | 0 | 0.0% | 0.00 | `costs:20260205T080000Z-00f7` |
 | `20260205T080000Z-00f7` | other | 1 | 0 | 0.0% | 0.00 | `costs:20260205T080000Z-00f7` |
 | `20260205T080000Z-00f7` | scan | 1 | 0 | 0.0% | 0.00 | `costs:20260205T080000Z-00f7` |
 | `20260205T080000Z-00f7` | session | 1 | 0 | 0.0% | 0.00 | `costs:20260205T080000Z-00f7` |
 | `20260206T080000Z-00a9` | scan | 1 | 0 | 0.0% | 0.00 | `costs:20260206T080000Z-00a9` |
 | `20260206T080000Z-00a9` | session | 1 | 0 | 0.0% | 0.00 | `costs:20260206T080000Z-00a9` |
-| all | draft | 1 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1` |
+| all | draft | 2 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1`, `costs:20260205T080000Z-00f7` |
 | all | other | 1 | 0 | 0.0% | 0.00 | `costs:20260205T080000Z-00f7` |
 | all | own | 2 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1`, `costs:20260203T090000Z-00d4` |
-| all | review-codex | 2 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1` |
+| all | review-codex | 3 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1` |
 | all | review-cursor | 1 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1` |
 | all | scan | 2 | 0 | 0.0% | 0.00 | `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
 | all | session | 6 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
@@ -257,8 +263,8 @@ Each role's requests by the context they were sent with, the limits /implement-e
 |---|---|---|---|---|---|---|---|---|
 | session | 6 | 61 | 61 | 0 | 0 | 0 | 0.0% | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
 | own | 2 | 52 | 52 | 0 | 0 | 0 | 0.0% | `costs:20260201T080000Z-00a1`, `costs:20260203T090000Z-00d4` |
-| draft | 1 | 5 | 5 | 0 | 0 | 0 | 0.0% | `costs:20260201T080000Z-00a1` |
-| review-codex | 2 | 6 | 6 | 0 | 0 | 0 | 0.0% | `costs:20260201T080000Z-00a1` |
+| draft | 2 | 10 | 10 | 0 | 0 | 0 | 0.0% | `costs:20260201T080000Z-00a1`, `costs:20260205T080000Z-00f7` |
+| review-codex | 3 | 9 | 9 | 0 | 0 | 0 | 0.0% | `costs:20260201T080000Z-00a1` |
 | review-cursor | 1 | 3 | 3 | 0 | 0 | 0 | 0.0% | `costs:20260201T080000Z-00a1` |
 | scan | 2 | 10 | 10 | 0 | 0 | 0 | 0.0% | `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
 | other | 1 | 5 | 5 | 0 | 0 | 0 | 0.0% | `costs:20260205T080000Z-00f7` |
@@ -285,9 +291,9 @@ A reformat step runs no agent, so its near-zero dollars stand apart from the rev
 |---|---|---|---|---|
 | issue | 3 | 11.00 | 3.67 | `state`, `costs:20260201T080000Z-00a1`, `costs:20260203T090000Z-00d4` |
 
-Charged to no step: 12.25, 45.4% of all (the drivers 12.00, the other agents 0.25).
+Charged to no step: 12.25, 43.8% of all (the drivers 12.00, the other agents 0.25).
 
-Charged to items the state has no step for: @q1 (3.00), @q8 (0.75).
+Charged to items the state has no step for: @q1 (4.00), @q8 (0.75).
 
 ### Quality
 
@@ -315,9 +321,9 @@ What each reviewer of the panel found, from the round records in the steps' time
 
 | Reviewer | Findings raised | Alone | Blocking | Kept | Dollars | Evidence |
 |---|---|---|---|---|---|---|
-| codex | - | - | - | - | 1.00 | `costs:20260201T080000Z-00a1` |
+| codex | - | - | - | - | 1.50 | `costs:20260201T080000Z-00a1` |
 | cursor | - | - | - | - | 0.25 | `costs:20260201T080000Z-00a1` |
-| all | - | - | - | - | 1.25 | `costs:20260201T080000Z-00a1` |
+| all | - | - | - | - | 1.75 | `costs:20260201T080000Z-00a1` |
 
 Recorded: none, so the findings are unknown.
 
@@ -327,9 +333,9 @@ The reviewers' command-line calls, a cost row each attempt. *Reviews*: the round
 
 | Reviewer | Reviews | With no finding | No record | Calls | Failed | Late | Seconds | Seconds a call | Evidence |
 |---|---|---|---|---|---|---|---|---|---|
-| codex | 2 | 0 | 2 | 2 | 0 | 0 | 480 | 240 | `costs:20260201T080000Z-00a1` |
+| codex | 3 | 0 | 3 | 3 | 0 | 0 | 600 | 200 | `costs:20260201T080000Z-00a1` |
 | cursor | 1 | 0 | 1 | 1 | 0 | 0 | 300 | 300 | `costs:20260201T080000Z-00a1` |
-| all | 3 | 0 | 3 | 3 | 0 | 0 | 780 | 260 | `costs:20260201T080000Z-00a1` |
+| all | 4 | 0 | 4 | 4 | 0 | 0 | 900 | 225 | `costs:20260201T080000Z-00a1` |
 
 ## Timelines
 
@@ -392,7 +398,7 @@ No wait line in the timeline: the pipelines' times are unknown.
 | `20260201T080000Z-00a1` | 2026-02-01T08:01:00Z | 2026-02-01T09:00:00Z | 0:59:00 | 10 | 60000 | 1.50 | 0.15 | 0 | `costs:20260201T080000Z-00a1` |
 | `20260201T080000Z-00a1` | 2026-02-01T09:00:00Z | 2026-02-01T10:30:00Z | 1:30:00 | 2 | 80000 | 1.00 | 0.50 | 1 | `costs:20260201T080000Z-00a1` |
 | `20260201T080000Z-00a1` | 2026-02-01T10:30:00Z | 2026-02-01T11:59:00Z | 1:29:00 | 0 | 80000 | 0.50 | - | 2 | `costs:20260201T080000Z-00a1` |
-| `20260202T080000Z-00b2` | - | - | - | - | - | - | - | - | - |
+| `20260202T080000Z-00b2` | - | - | - | - | - | - | - | - | `anomalies:20260202T080000Z-00b2` |
 | `20260203T080000Z-00c3` | - | - | - | - | - | - | - | - | `costs:20260203T080000Z-00c3` |
 | `20260203T090000Z-00d4` | 2026-02-03T09:00:00Z | 2026-02-03T10:59:00Z | 1:59:00 | 12 | 50000 | 2.00 | 0.17 | 0 | `costs:20260203T090000Z-00d4` |
 | `20260204T080000Z-00e5` | - | - | - | - | - | - | - | - | `costs:20260204T080000Z-00e5` |
@@ -427,11 +433,11 @@ An answer settles the latest open asking of its ref. *Answer*: the operator's wo
 
 | Session | After | Ended | Started | Gap | Held | Operator | No costs row | Evidence |
 |---|---|---|---|---|---|---|---|---|
-| `20260203T080000Z-00c3` | `20260201T080000Z-00a1` | 2026-02-01T12:00:00Z | 2026-02-03T08:01:00Z | 44:01:00 | s1 since 2026-02-01T09:10:00Z, s2 since 2026-02-01T09:10:00Z, s3 since 2026-02-01T11:50:00Z | unknown | 20260202T080000Z-00b2 | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3` |
+| `20260203T080000Z-00c3` | `20260201T080000Z-00a1` | 2026-02-01T12:00:00Z | 2026-02-03T08:01:00Z | 44:01:00 | s1 since 2026-02-01T09:10:00Z, s2 since 2026-02-01T09:10:00Z, s3 since 2026-02-01T11:50:00Z | unknown | 20260202T080000Z-00b2 | `anomalies:20260202T080000Z-00b2`, `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `timeline:20260201T080000Z-00a1` |
 | `20260203T090000Z-00d4` | `20260203T080000Z-00c3` | 2026-02-03T10:00:00Z | 2026-02-03T09:00:00Z | overlap | - | - | - | `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4` |
 | `20260204T080000Z-00e5` | `20260203T090000Z-00d4` | 2026-02-03T11:00:00Z | - | - | - | - | - | `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5` |
 | `20260205T080000Z-00f7` | `20260204T080000Z-00e5` | - | 2026-02-05T08:01:00Z | - | - | - | - | `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7` |
-| `20260206T080000Z-00a9` | `20260205T080000Z-00f7` | 2026-02-05T10:00:00Z | 2026-02-06T08:01:00Z | 22:01:00 | s3 since 2026-02-03T10:55:00Z, s1 since 2026-02-05T09:00:00Z | unknown | session 8 of loop 20260201T075900Z-10ad | `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+| `20260206T080000Z-00a9` | `20260205T080000Z-00f7` | 2026-02-05T10:00:00Z | 2026-02-06T08:01:00Z | 22:01:00 | s3 since 2026-02-03T10:55:00Z, s1 since 2026-02-05T09:00:00Z | unknown | session 8 of loop 20260201T075900Z-10ad | `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9`, `timeline:20260203T090000Z-00d4`, `timeline:20260205T080000Z-00f7` |
 
 *Gap*: from the end of the session before to this one's start. *Held*: each step an escalation or an open question held at any moment of the gap, and since when. *Operator* is unknown: what the operator wrote is in the transcripts alone.
 
@@ -449,7 +455,7 @@ A session agent that died before its first checkpoint leaves no costs comment: t
 
 | Session | Ref | Asked | Answered | Holds | Agents | Rounds | Dollars | Evidence |
 |---|---|---|---|---|---|---|---|---|
-| `20260201T080000Z-00a1` | q1 | 2026-02-01T09:10:00Z | 2026-02-03T08:05:00Z | s1, s2 | 1 | 2 | 2.25 | `timeline:20260201T080000Z-00a1`, `timeline:20260203T080000Z-00c3`, `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | q1 | 2026-02-01T09:10:00Z | 2026-02-03T08:05:00Z | s1, s2 | 2 | 2 | 3.25 | `timeline:20260201T080000Z-00a1`, `timeline:20260203T080000Z-00c3`, `costs:20260201T080000Z-00a1`, `costs:20260205T080000Z-00f7` |
 | `20260201T080000Z-00a1` | q2 | 2026-02-01T11:30:00Z | 2026-02-05T08:10:00Z | s2 | 1 | - | 0.25 | `timeline:20260201T080000Z-00a1`, `timeline:20260205T080000Z-00f7`, `costs:20260205T080000Z-00f7` |
 | `20260201T080000Z-00a1` | q3 | 2026-02-01T11:40:00Z | - | - | 0 | - | 0.00 | `timeline:20260201T080000Z-00a1` |
 | `20260205T080000Z-00f7` | q1 | 2026-02-05T09:00:00Z | - | s1 | 1 | - | 0.75 | `timeline:20260205T080000Z-00f7`, `costs:20260205T080000Z-00f7` |
@@ -462,11 +468,11 @@ The agents and CLI calls whose cost row names the question, under its latest ask
 | Session | Driver | Own | Steps finished | Both, a step | Evidence |
 |---|---|---|---|---|---|
 | `20260201T080000Z-00a1` | 3.00 | 7.00 | 2 | 5.00 | `costs:20260201T080000Z-00a1` |
-| `20260202T080000Z-00b2` | - | - | - | - | - |
-| `20260203T080000Z-00c3` | 2.00 | - | 1 | 2.00 | `costs:20260203T080000Z-00c3` |
+| `20260202T080000Z-00b2` | - | - | - | - | `anomalies:20260202T080000Z-00b2` |
+| `20260203T080000Z-00c3` | 2.00 | - | 1 | - | `costs:20260203T080000Z-00c3` |
 | `20260203T090000Z-00d4` | 2.00 | 4.00 | 0 | - | `costs:20260203T090000Z-00d4` |
 | `20260204T080000Z-00e5` | 1.00 | - | 0 | - | `costs:20260204T080000Z-00e5` |
 | `20260205T080000Z-00f7` | 2.00 | - | 0 | - | `costs:20260205T080000Z-00f7` |
 | `20260206T080000Z-00a9` | 2.00 | - | 0 | - | `costs:20260206T080000Z-00a9` |
 
-*Both, a step*: the driver's dollars and the owners', over the steps the session finished.
+*Both, a step*: the driver's dollars and the owners', over the steps the session finished; - where either is unknown.

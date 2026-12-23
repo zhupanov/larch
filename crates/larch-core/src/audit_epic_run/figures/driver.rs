@@ -13,11 +13,17 @@ use crate::{
     audit_epic_run::read::{AGENTS_FILE, SESSIONS_FILE, evidence::block_id},
     implement_epic::{cost::cli::CallKey, timeline::Answer, utc_seconds},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::{Bound, Range},
+};
 
 /// An interval longer than this is a pause, in seconds: the session agent's
 /// cache lives an hour.
 const PAUSE: i64 = 3600;
+/// More missing numbers in a row than this are one row: a malformed record can
+/// leave billions between two.
+const MANY: u32 = 100;
 
 const INTERVALS: &str = "Each row runs from the session agent's previous checkpoint line, or the session's start, to this one. *Requests* and *Dollars* are what it added in between, *Context at the end* and *Steps finished* what the line records. A session keeps at most one line per 10 minutes, plus its last.";
 const PAUSES: &str = "In an interval over an hour nothing was handed back, landed or put on the waiting list, since each of those writes a checkpoint, and the session agent's one-hour cache lapsed unless it sent a request (*Requests*).";
@@ -25,8 +31,7 @@ const QUESTIONS: &str = "An answer settles the latest open asking of its ref. *A
 const BETWEEN: &str = "*Gap*: from the end of the session before to this one's start. *Held*: each step an escalation or an open question held at any moment of the gap, and since when. *Operator* is unknown: what the operator wrote is in the transcripts alone.";
 const MISSING: &str = "A session agent that died before its first checkpoint leaves no costs comment: this table is where it shows. *The numbering*: the number lies between two its loop recorded, and no record of any kind has it. Numbers below a loop's lowest are not counted, since a loop can start past 1.";
 const BY_QUESTION: &str = "The agents and CLI calls whose cost row names the question, under its latest asking before the row's first request. *Agents* leaves out the CLI calls; *Rounds* are the rounds of those calls.";
-const BOTH: &str =
-    "*Both, a step*: the driver's dollars and the owners', over the steps the session finished.";
+const BOTH: &str = "*Both, a step*: the driver's dollars and the owners', over the steps the session finished; - where either is unknown.";
 
 /// Write the section.
 pub fn write(run: &Run, page: &mut Page<'_>) {
@@ -143,8 +148,16 @@ impl<'a> Driver<'a> {
             .collect()
     }
 
-    fn costs(&self, session: &str) -> Vec<String> {
-        self.blocks("costs", [session]).into_iter().collect()
+    /// What shows `session`: its costs comment, else its anomalies', else its
+    /// timeline's.
+    fn shown_by(&self, session: &str) -> Vec<String> {
+        ["costs", "anomalies", "timeline"]
+            .into_iter()
+            .map(|block| self.blocks(block, [session]))
+            .find(|ids| !ids.is_empty())
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     fn intervals(&self) -> Vec<Interval<'a>> {
@@ -193,7 +206,7 @@ impl<'a> Driver<'a> {
                 ]);
                 rows.push(TableRow {
                     cells,
-                    evidence: self.costs(session),
+                    evidence: self.shown_by(session),
                 });
             }
             if rows.len() == before {
@@ -201,7 +214,7 @@ impl<'a> Driver<'a> {
                 cells.resize(9, Cell::text(UNKNOWN));
                 rows.push(TableRow {
                     cells,
-                    evidence: self.costs(session),
+                    evidence: self.shown_by(session),
                 });
             }
         }
@@ -232,7 +245,7 @@ impl<'a> Driver<'a> {
             .filter(|one| one.length().is_some_and(|length| length > PAUSE))
             .map(|one| TableRow {
                 cells: one.cells(),
-                evidence: self.costs(one.session),
+                evidence: self.shown_by(one.session),
             })
             .collect();
         if rows.is_empty() {
@@ -354,36 +367,52 @@ impl<'a> Driver<'a> {
             if !self.covered.contains(session) {
                 continue;
             }
-            let evidence = self.blocks("costs", [after, session]);
+            let both: Vec<String> = self.blocks("costs", [after, session]).into_iter().collect();
+            // *Held* and *No costs row* rest on more than the two sessions.
+            let with = |more: BTreeSet<String>| -> Vec<String> {
+                more.into_iter()
+                    .chain(both.clone())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            };
             let gap = self.gap(i);
-            let (length, held, operator) = match gap {
-                Gap::Unknown => (UNKNOWN.to_owned(), Cell::text(UNKNOWN), UNKNOWN),
-                Gap::Overlap => ("overlap".to_owned(), Cell::text(UNKNOWN), UNKNOWN),
+            let nothing = (UNKNOWN.to_owned(), BTreeSet::new());
+            let (length, (held, lines), operator) = match gap {
+                Gap::Unknown => (UNKNOWN.to_owned(), nothing, UNKNOWN),
+                Gap::Overlap => ("overlap".to_owned(), nothing, UNKNOWN),
                 Gap::Of(end, start) => {
                     let (held, logged) = self.held(end, start);
                     let lines = self.blocks("timeline", logged);
-                    let held =
-                        Cell::text(held).resting_on(evidence.union(&lines).cloned().collect());
-                    (hms(start - end), held, "unknown")
+                    (hms(start - end), (held, lines), "unknown")
                 }
             };
-            let lost: Vec<&str> = missing
+            let lost: Vec<&Missing<'_>> = missing
                 .iter()
                 .filter(|one| one.before == Some(session))
-                .map(|one| one.name.value())
                 .collect();
+            let names: Vec<&str> = lost.iter().map(|one| one.name.value()).collect();
+            let shown: BTreeSet<String> = lost
+                .iter()
+                .flat_map(|one| one.evidence.iter().cloned())
+                .collect();
+            let mut cells: Vec<Cell> = [
+                Cell::code(session),
+                Cell::code(after),
+                Cell::text(cell(before, "ended")),
+                Cell::text(cell(row, "started")),
+                Cell::text(length),
+            ]
+            .map(|cell| cell.resting_on(both.clone()))
+            .into();
+            cells.extend([
+                Cell::text(held).resting_on(with(lines.clone())),
+                Cell::text(operator).resting_on(both.clone()),
+                Cell::text(joined(&names)).resting_on(with(shown.clone())),
+            ]);
             rows.push(TableRow {
-                cells: vec![
-                    Cell::code(session),
-                    Cell::code(after),
-                    Cell::text(cell(before, "ended")),
-                    Cell::text(cell(row, "started")),
-                    Cell::text(length),
-                    held,
-                    Cell::text(operator),
-                    Cell::text(joined(&lost)),
-                ],
-                evidence: evidence.into_iter().collect(),
+                cells,
+                evidence: with(lines.into_iter().chain(shown).collect()),
             });
         }
         if rows.is_empty() {
@@ -441,9 +470,15 @@ impl<'a> Driver<'a> {
         let starts = self.run.starts();
         let mut numbered: BTreeMap<(&str, u32), &'a str> = BTreeMap::new();
         let mut taken: BTreeSet<(&str, u32)> = BTreeSet::new();
-        // Such a session recorded neither its loop nor its number, so its
-        // start tells them: it takes the lowest free number between the
-        // recorded one before it and that loop's next.
+        // Such a session recorded no number, so its start tells it: the lowest
+        // free one between the numbered session before it and that loop's next.
+        // Without a costs comment it recorded no loop either, and takes that
+        // of the numbered session before it.
+        let loop_of: BTreeMap<&str, &str> = self
+            .ran
+            .iter()
+            .map(|row| (cell(row, "session"), cell(row, "loop")))
+            .collect();
         for (i, (_, session)) in starts.iter().enumerate() {
             if placed.contains_key(session) {
                 continue;
@@ -451,9 +486,11 @@ impl<'a> Driver<'a> {
             let free = starts[..i]
                 .iter()
                 .rev()
-                .find_map(|(_, before)| placed.get(before))
+                .filter_map(|(_, before)| placed.get(before))
+                .find(|(name, _)| loop_of.get(session).is_none_or(|own| own == name))
                 .and_then(|&(name, number)| {
-                    let next = loops[name].range(number + 1..).next()?.0;
+                    let later = (Bound::Excluded(number), Bound::Unbounded);
+                    let next = loops[name].range(later).next()?.0;
                     (number + 1..*next)
                         .find(|free| !taken.contains(&(name, *free)))
                         .map(|free| (name, free))
@@ -468,25 +505,33 @@ impl<'a> Driver<'a> {
         let mut missing = Vec::new();
         for (name, sessions) in &loops {
             for ((&low, &before), (&high, &after)) in sessions.iter().zip(sessions.iter().skip(1)) {
-                for number in low + 1..high {
-                    let place = (*name, number);
-                    let gap = self.gap_after(before, name, number);
-                    if let Some(session) = numbered.get(&place) {
-                        missing.extend(self.uncosted(session, gap));
-                    } else if !taken.contains(&place) {
-                        let of_loop = if *name == UNKNOWN {
-                            String::new()
-                        } else {
-                            format!(" of loop {name}")
-                        };
-                        missing.push(Missing {
-                            name: Cell::text(format!("session {number}{of_loop}")),
+                let between = (
+                    Bound::Excluded((*name, low)),
+                    Bound::Excluded((*name, high)),
+                );
+                let mut from = low + 1;
+                for number in taken
+                    .range(between)
+                    .map(|(_, number)| *number)
+                    .chain([high])
+                {
+                    if from < number {
+                        let gap = self.gap_after(before, name, from);
+                        let evidence: Vec<String> =
+                            self.blocks("costs", [before, after]).into_iter().collect();
+                        missing.extend(numbers(name, from..number).map(|name| Missing {
+                            name,
                             key: None,
                             known_from: "the numbering",
                             before: gap,
-                            evidence: self.blocks("costs", [before, after]).into_iter().collect(),
-                        });
+                            evidence: evidence.clone(),
+                        }));
                     }
+                    if let Some(session) = numbered.get(&(*name, number)) {
+                        missing
+                            .extend(self.uncosted(session, self.gap_after(before, name, number)));
+                    }
+                    from = number.saturating_add(1);
                 }
             }
         }
@@ -675,10 +720,8 @@ impl<'a> Driver<'a> {
                     .collect();
                 let driver = dollars(row, "driver");
                 let own = sum_dollars(owners.iter().copied(), "cost");
-                // A session with no owner spent nothing on one.
-                let spent = if owners.is_empty() { Some(0.0) } else { own };
                 let both = driver
-                    .zip(spent)
+                    .zip(own)
                     .zip(count(row, "steps_finished").filter(|finished| *finished > 0))
                     .map(|((driver, own), finished)| (driver + own) / float(finished));
                 TableRow {
@@ -689,7 +732,7 @@ impl<'a> Driver<'a> {
                         Cell::text(cell(row, "steps_finished")),
                         Cell::text(known(both, money)),
                     ],
-                    evidence: self.costs(session),
+                    evidence: self.shown_by(session),
                 }
             })
             .collect();
@@ -703,6 +746,26 @@ impl<'a> Driver<'a> {
         page.table(&columns, &rows);
         page.text(BOTH);
     }
+}
+
+/// The names of the missing sessions `numbers` of the loop `name`: each one's,
+/// or one for them all past [`MANY`].
+fn numbers(name: &str, numbers: Range<u32>) -> impl Iterator<Item = Cell> {
+    let of_loop = if name == UNKNOWN {
+        String::new()
+    } else {
+        format!(" of loop {name}")
+    };
+    let Range { start, end } = numbers;
+    let (whole, each) = if end - start > MANY {
+        (Some(format!("sessions {start} to {}", end - 1)), 0..0)
+    } else {
+        (None, start..end)
+    };
+    whole
+        .into_iter()
+        .chain(each.map(|number| format!("session {number}")))
+        .map(move |text| Cell::text(text + &of_loop))
 }
 
 /// The *Agents*, *Rounds* and *Dollars* of the cost rows that name a question.

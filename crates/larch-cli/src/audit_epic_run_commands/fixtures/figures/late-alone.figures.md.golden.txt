@@ -203,4 +203,4 @@ No timeline in the epic, and no agent's work names a question: the questions are
 |---|---|---|---|---|---|
 | `20260105T090000Z-1a2b` | 1.25 | 4.30 | - | - | `costs:20260105T090000Z-1a2b` |
 
-*Both, a step*: the driver's dollars and the owners', over the steps the session finished.
+*Both, a step*: the driver's dollars and the owners', over the steps the session finished; - where either is unknown.
