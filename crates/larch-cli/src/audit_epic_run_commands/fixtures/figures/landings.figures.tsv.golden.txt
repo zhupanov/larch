@@ -221,6 +221,18 @@ Requests by context	fix	150k to 200k	2	20260105T080000Z-00a1	costs:20260105T0800
 Requests by context	fix	200k to 250k	1	20260105T080000Z-00a1	costs:20260105T080000Z-00a1
 Requests by context	fix	250k or more	0	20260105T080000Z-00a1	costs:20260105T080000Z-00a1
 Requests by context	fix	Past the limit	0.0%	20260105T080000Z-00a1	costs:20260105T080000Z-00a1
+Owners' contexts	s1 / s1 own	Step	s1	20260105T080000Z-00a1	costs:20260105T080000Z-00a1,timeline:20260105T080000Z-00a1
+Owners' contexts	s1 / s1 own	Owner	s1 own	20260105T080000Z-00a1	costs:20260105T080000Z-00a1,timeline:20260105T080000Z-00a1
+Owners' contexts	s1 / s1 own	At its first request	21000	20260105T080000Z-00a1	costs:20260105T080000Z-00a1,timeline:20260105T080000Z-00a1
+Owners' contexts	s1 / s1 own	At its risk line	-	20260105T080000Z-00a1	costs:20260105T080000Z-00a1,timeline:20260105T080000Z-00a1
+Owners' contexts	s1 / s1 own	Its last reading	go-on 98000	20260105T080000Z-00a1	costs:20260105T080000Z-00a1,timeline:20260105T080000Z-00a1
+Owners' contexts	s1 / s1 own	Its end	-	20260105T080000Z-00a1	costs:20260105T080000Z-00a1,timeline:20260105T080000Z-00a1
+Owners' contexts	s2 / s2 own	Step	s2	20260105T080000Z-00a1	costs:20260105T080000Z-00a1
+Owners' contexts	s2 / s2 own	Owner	s2 own	20260105T080000Z-00a1	costs:20260105T080000Z-00a1
+Owners' contexts	s2 / s2 own	At its first request	21000	20260105T080000Z-00a1	costs:20260105T080000Z-00a1
+Owners' contexts	s2 / s2 own	At its risk line	-	20260105T080000Z-00a1	costs:20260105T080000Z-00a1
+Owners' contexts	s2 / s2 own	Its last reading	-	20260105T080000Z-00a1	costs:20260105T080000Z-00a1
+Owners' contexts	s2 / s2 own	Its end	-	20260105T080000Z-00a1	costs:20260105T080000Z-00a1
 Steps	s1	Step	s1	20260105T080000Z-00a1	state,costs:20260105T080000Z-00a1
 Steps	s1	Kind	issue	20260105T080000Z-00a1	state,costs:20260105T080000Z-00a1
 Steps	s1	State	done	20260105T080000Z-00a1	state,costs:20260105T080000Z-00a1

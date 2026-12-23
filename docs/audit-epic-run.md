@@ -297,11 +297,11 @@ An agent's transcript is found by its id, as the session agent's is: `subagents/
 |---|---|---|
 | `larch` | `<family> <verb>` | a Bash command that runs `larch` or `larch.sh`, after any path |
 | `script` | `<name>.sh [<subcommand>]` | a Bash command that runs another script, with the next word when it is a lowercase subcommand |
-| `command` | `<word>` | any other Bash command, by its first word |
+| `command` | `<word>` | any other Bash command, by its first word past each leading `cd <dir>` that a `&&`, a `;` or a newline ends. A call that is only `cd <dir>` is `cd` |
 | `file` | `<name>` | a `Read`, by the file's base name with each run of digits as `<n>`, so `findings-3.md` is `findings-<n>.md` |
 | `tool` | `<name>` | any other tool |
 
-A command is read as a shell reads it. Quotes and escapes are taken off, and parts are split at `;`, `&`, `|`, newlines and parentheses. The commands of a `$(…)`, of backticks and of a `<(…)` are parts of their own, and the command around them goes on after them. Comments, an array's elements, here-documents and the files of redirections are left out. A command that names `larch.sh` only inside a quoted string therefore runs no larch. Variable assignments, `sh`, `bash`, `exec` and the shell's own keywords may come before the program, and a variable the same command set before is read as its value. When a command runs several programs, the first `larch` names it, else the first script, else its first word. A word that could be no command's name is `-`.
+A command is read as a shell reads it. Quotes and escapes are taken off, and parts are split at `;`, `&`, `|`, newlines and parentheses. The commands of a `$(…)`, of backticks and of a `<(…)` are parts of their own, and the command around them goes on after them. Comments, an array's elements, here-documents and the files of redirections are left out. A command that names `larch.sh` only inside a quoted string therefore runs no larch. Variable assignments, `sh`, `bash`, `exec` and the shell's own keywords may come before the program, and a variable the same command set before is read as its value; one set in a `(…)`, a `$(…)`, backticks or a `<(…)` has that value only until it ends. When a command runs several programs, the first `larch` names it, else the first script, else that first word. A word that could be no command's name is `-`.
 
 - **`owner-contexts.tsv`** has one row for each source of an owner's context. `kind` is `operator`, `agents`, `handbacks`, `text`, `calls` or `harness`, which count what they count for the drivers, or a tool result's kind. `times` is how many blocks or messages it added, and `characters` how long they were; an image has no characters. `reread` is the characters read again: each addition's, times the requests sent after it up to the next compaction or the end.
 - **`owner-gaps.tsv`** has one row for each request that was sent more than 300 seconds after the one before it, or that wrote its context again: at least 20,000 tokens written to the cache, with less read from it than half the context of the request before. That is the rule `rewrites` in `agents.tsv` counts by. `gap` is the seconds since the request before, `written` the tokens written again (`-` when it wrote none again), and `kind` and `name` the owner's last call before the request.
@@ -359,7 +359,7 @@ The first three rules also hold for the directory of `--beside`. Both files are 
 | `-` | unknown: nothing was recorded to compute it from |
 | `0` | it was counted, and there were none |
 | `none` | the record was read and holds nothing of the kind |
-| `?` | a forge was asked and couldn't answer |
+| `?` | a forge was asked and couldn't answer, or, in [the owners' tables](#the-owners-tables), a timeline would tell and the epic has none |
 
 A table that can't be computed at all is replaced by one fixed sentence that says what is missing. A sum adds the sessions that recorded the figure, and is `-` when none did.
 
@@ -371,7 +371,7 @@ Each table's last column, *Evidence*, holds the ids of `evidence.tsv` that the r
 |---|---|
 | `table` | the heading the table stands under, without its `#` marks |
 | `row` | the row's key cells, joined with ` / `, their tabs and line breaks as spaces; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies). A row whose key an earlier row of its table has, as version-58 agents without an id or [a step's later owner in one session](#work-redone-after-a-drain-or-a-broken-session) or two lines of one phase in one second, has a space and `(2)`, `(3)` and so on after it, passing over a number that would make another row's key. [*Quality*](#quality) has one row, `-` |
-| `column` | the column's name. The second *Its waiter*, *Asked* and *Waited* of [*Overtakes*](#overtakes) have `, the overtaker's` after it |
+| `column` | the column's name. The second *Its waiter*, *Asked* and *Waited* of [*Overtakes*](#overtakes) have `, the overtaker's` after it. In [*Owners' context by source*](#the-owners-tables) the two *Of all* columns are `Characters, of all` and `Read again, of all` |
 | `value` | the cell's text, without backticks around it or escapes in it |
 | `sessions` | the keys of the sessions the cell rests on, comma-separated, or `-` |
 | `evidence` | the row's evidence ids, comma-separated, or `-`; in a session's own column, that session's alone |
@@ -474,6 +474,43 @@ They stand under *Context* and read the same rows, and the timeline where a tabl
 
 Version 58 recorded no model, no bands, no tokens written again and no times for them. Its rows show `-` there and are in no row of the last two tables. Its peaks, requests, contexts written again, starts and notices count as recorded, and its loop driver is counted once, as in the cost tables.
 
+### The owners' tables
+
+They stand under *Owners*. An owner is a cost row of role `own` with an item, named by its description: `<step> own` for a step's first, `<step> own <n>` for its nth. The tables show the owners of the sessions covered. A successor, an owner of a step that had an earlier one, has as its predecessor the step's owner that started last before it, in any session. With no row in `agents.tsv`, each section says so in one sentence instead.
+
+- ***Owners' contexts***: how full each owner was, in tokens. A context reading is an owner's when it names the owner and is of the owner's session, since another session's owner can have the same name. *At its risk line* is its last context reading before its first `risk` line, where it chooses the panel, with that reading's verdict. *Its end* is the first word of its last `end` line. An owner with no opening context and no reading, as every version-58 owner is, isn't shown.
+- ***Successors' start***: what a successor spent before its first `review` line or `pushed` note, by its first context reading at that time or after. One recorded before its bands is counted and not shown.
+- ***Limit successors before the first review***: the successors started because their predecessor was past its context limit, before any review of the step. They show the steps that outgrew an owner before anyone reviewed them. *The predecessor's last note* is the last thing it logged as a `note` before the `end` line that says `more`, its context readings and the session agent's notes apart. A successor whose own start no `own <n>:` line explains is named after the table.
+- ***Steps with more than one owner***: a row for each owner after the step's first, with why it was started and its own dollars. *Owners* counts every session's.
+- ***Owners' context by source***: what filled the owners' contexts, in characters, from `owner-contexts.tsv`. *Read again* is each character times the requests its owner sent after it was added, up to its next compaction or its end. The first 20 sources have a row each, the others one row together.
+- ***Owners' gaps, by the call before***: the owners' requests sent more than 300 seconds after the one before, and those that wrote their context again, by the tool call before them, from `owner-gaps.tsv`. A gap's time alone doesn't show that the cache lapsed; a context written again does.
+
+**Why an owner was started.** The last reason logged between the previous owner's first request and its own decides, by its first word. A reason is a note `own <n>: <reason>`, or version 58's line of phase `own <n>`. The previous owner's own, a line of its session with its number, is passed over.
+
+| First word | *Why* |
+|---|---|
+| `more` | `limit` |
+| `stale` | `stall` |
+| `stuck`, `answered` | `escalation: <reason>` |
+| `conflict` | `conflict after agreed` |
+| `red` | `red after agreed` |
+| `session` | `earlier session` |
+| `other <words>` | `unknown: <words>` |
+| anything else | `unknown: <reason>` |
+
+With no reason logged, the line before the owner's `start` line tells it, or with no `start` line of its own the step's last line before its first request. `note`, `answer`, `wait` and `merged` lines are walked past.
+
+| That line | *Why* |
+|---|---|
+| `escalate` or `ask` | `escalation: <text>` |
+| an `end` that starts `escalate` | `escalation: <text of the escalate line before it>` |
+| `agreed`, or an `end` that starts `agreed`, with `conflict` in a note walked past or in the `start` line | `conflict after agreed` |
+| an `end` that starts `more` | `limit` |
+| any other | `unknown: <phase>: <text>` |
+| none | `unknown: no line` |
+
+**The last two tables are one machine's.** They have figures only where `read` ran on the machine that ran the sessions and found the owners' transcripts. Elsewhere an owner's figures are `-`, or one sentence says that no transcript was found. A transcript has no evidence id of its own: each figure rests on the costs comment of the owner's session, which recorded the agent id the transcript was found by.
+
 ### *Steps*
 
 What the run's dollars got for them: the steps, their reviews, and the bugs filed against them. Every figure but the dollars, the agents and the risk is the `state` block's, the run's latest. With no `state` block, or with one that can't be read, *Steps* is one sentence that says so, and the tables below it are left out, but for the two [by reviewer](#by-reviewer), which don't need it.
@@ -567,6 +604,52 @@ How each reviewer's command-line calls went, a row for each reviewer of the tabl
 A row cites the costs comments of the reviewer's calls, then the timelines of the records its reviews are looked up in. A reviewer that only the records name has no call: its counts are 0, its seconds are `-`, and its row cites the costs comment of every call read.
 
 A cost row whose `cli:` key has another form is counted in neither table by reviewer, and a sentence names it. `read` lists such a line as a [fault](#faults) and leaves it out, so only a run directory changed after `read` has one.
+
+### *Skill steps*
+
+What the steps of kind `skill`, which run another larch skill, cost and left behind. The targets and the hand-offs come from [the two tables](implement-epic.md#skill-steps) that a protocol-2 checkpoint keeps in each session's timeline comment, so they outlive the run's scratch directory. With no `state` block, with one that can't be read, or with no skill step in it, one sentence says so. Every table lists every skill step, with `-` for what nothing recorded.
+
+**What a skill can give to be counted here.** Each field is optional, and one that is not given shows `-`:
+
+| Field | Where the skill gives it | What it fills |
+|---|---|---|
+| `targets: <n>` | the hand-back | *Targets given* |
+| `follow-ups: <issue>=<kind>[,<issue>=<kind>...]` or `none` | the hand-back | *Kind* |
+| `fix: yes` or `fix: no` | a target's report | *Fix made* |
+| `follow-up: <issue> <kind>` | a target's report | *Kind* |
+
+#### Targets
+
+A row for each target a report row names, in byte order within its step. *Reports* counts the rows over the sessions covered, and *Last report* is the latest one's `report`: `gathered`, `relayed` or `none`. *Fix made* is `yes` where any report says so, `no` where they say only that, and `-` where none says.
+
+A second table has a row for each step. *Agents*, *Starts* and *Dollars* are those of the agents the skill started (role `skill/sub`), without CLI calls. They are `0` for a step whose skill agent started none, and `-` for a step with no cost row of a skill. *Targets given* is the `targets` of the step's latest hand-back. No report says which agent worked its target, so no table splits an agent's dollars by target.
+
+#### Hand-offs
+
+A row for each agent that ran the skill (role `skill`), a successor included, by its first request.
+
+- ***Finished*** is that of the hand-back recorded for the agent in its session, else what [its transcript](#the-owners-and-skill-steps-transcripts) says, else `-`.
+- ***Outstanding*** joins the `waiting`, `waiting_for` and `stopped` cells of a hand-back that did not finish. A cell the skill did not give is left out, and one it gave empty is `none`. Without such a hand-back it is what the transcript says, else `-`.
+- ***Notices*** is the cost row's count, `-` in a record from before that column.
+
+#### Notices by child
+
+The notices of `notices.tsv`, counted by the child that waits and the background call it had last made. The child's id stands after its description, since two children may have one description. An agent whose transcript was read and holds no notice has the row `none`, `-`, `0`. One whose transcript was not read has `unknown`, `unknown` and its cost row's count.
+
+#### Follow-up issues
+
+The rows of `followups.tsv` by the skill's own word for why it filed each issue, and `all` for each step.
+
+- ***Kind*** is `-` where the skill gave none, and for an issue [the forge couldn't read](#what-the-forge-knows).
+- ***Unknown*** counts the issues whose state or whose repository's archived flag the forge couldn't give. They count in no other column but *Issues*, so with any of them *Last closed* is a lower bound.
+- ***Won't do*** is `closed_as` `not-planned`: GitHub's reason, or GitLab's status.
+- ***Last closed*** is the latest closing day the forge gave, `-` when it gave none.
+
+The columns are `-` in a run directory with no `followups.tsv`, which `read` filled before it asked the forge, and with a `state` block that has no found list.
+
+A cell cites the costs comments of its agents and the timeline comments of its hand-back and report rows. What a transcript says rests on its agent's costs comment, and a follow-up row on `state`.
+
+With `--session`, the agents and the recorded rows are the named sessions' alone, and the issues those found in the steps their agents were charged to. A step with a hand-back or a report recorded there, and no agent charged to it, is listed with `-` for its issues.
 
 ### *Timelines*
 

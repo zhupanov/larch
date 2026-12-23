@@ -273,6 +273,49 @@ Each role's requests by the context they were sent with, the limits /implement-e
 
 None: no owner's context was written again.
 
+## Owners
+
+The owners of the sessions covered, each named as it was started: `<step> own`, and `<step> own <n>` for the step's nth. A successor's predecessor is found whichever session it worked in.
+
+### Owners' contexts
+
+How full each owner was, in tokens: at its first request, at its first `risk` line, where it chooses the panel (its last context reading before that line, with the reading's verdict), and at its last reading. *Its end* is the first word of its last `end` line. - is not recorded, and ? is what a timeline would tell in an epic that has none.
+
+| Step | Owner | At its first request | At its risk line | Its last reading | Its end | Evidence |
+|---|---|---|---|---|---|---|
+| s1 | s1 own | 21000 | - | - | - | `costs:20260201T080000Z-00a1` |
+| s1 | s1 own 2 | 21000 | - | - | - | `costs:20260203T090000Z-00d4` |
+
+### Successors' start
+
+What a successor, an owner of a step that had an earlier one, spent before it got going. *Its first commit or review* is its first `review` line or `pushed` note, and the requests and the context are those of its first context reading at that time or after.
+
+| Step | Successor | Requests | Its first commit or review | Requests to then | Its context then | Evidence |
+|---|---|---|---|---|---|---|
+| s1 | s1 own 2 | 12 | - | - | - | `costs:20260203T090000Z-00d4` |
+
+### Limit successors before the first review
+
+None: no successor started for its predecessor's limit before its step's first review.
+
+### Steps with more than one owner
+
+The owners covered that weren't their step's first, their predecessors counted in any session. *Why* is the last reason logged for an owner's start (a note `own <n>: <reason>`, or version 58's phase `own <n>`) between the previous owner's first request and its own, by the reason's first word: `more` is *limit*, `stale` is *stall*, `stuck` and `answered` are *escalation*, `conflict` and `red` are a conflict and a red pipeline after the step was agreed, and `session` is *earlier session*. With no reason logged it is read from the line before the owner's start, past notes, answers, waits and merges: a question or an escalation is *escalation*, an agreement with a conflict noted after it is *conflict after agreed*, and an end for `more` is *limit*. Anything else is *unknown*, with what was read.
+
+| Step | Owners | Successor | Agent | Started | Why | Dollars | Evidence |
+|---|---|---|---|---|---|---|---|
+| s1 | 2 | 2nd | `d2` | 2026-02-03T09:10:00Z | escalation: answered | 4.00 | `costs:20260203T090000Z-00d4`, `timeline:20260203T080000Z-00c3` |
+
+2 owners, 1 steps, 1 successors: 1 escalation (4.00).
+
+### Owners' context by source
+
+Unknown: no owner's transcript was found on the machine that read the epic (2 owners).
+
+### Owners' gaps, by the call before
+
+Unknown: no owner's transcript was found on the machine that read the epic (2 owners).
+
 ## Steps
 
 One row a step, in the state's order. *Dollars* and *Agents* are those of the cost rows charged to the step in the sessions covered, a reviewer's CLI call among them, a line each attempt; - with none. *Risk* is the level its timeline's last risk line names, - with none. *Rounds* to *Red after agreed* are the state's: its review rounds; the findings that block and those that don't; those that *Reached the cap* of rounds; those the owner *Decided alone*; and the times CI went red after agreement. They are - for a step not reviewed. A step is reviewed when the state has a review or a round of it, or has it in review, and some session of the epic charged a review agent or a reviewer's CLI review call to it.
@@ -336,6 +379,10 @@ The reviewers' command-line calls, a cost row each attempt. *Reviews*: the round
 | codex | 3 | 0 | 3 | 3 | 0 | 0 | 600 | 200 | `costs:20260201T080000Z-00a1` |
 | cursor | 1 | 0 | 1 | 1 | 0 | 0 | 300 | 300 | `costs:20260201T080000Z-00a1` |
 | all | 4 | 0 | 4 | 4 | 0 | 0 | 900 | 225 | `costs:20260201T080000Z-00a1` |
+
+## Skill steps
+
+No skill step in the state.
 
 ## Timelines
 

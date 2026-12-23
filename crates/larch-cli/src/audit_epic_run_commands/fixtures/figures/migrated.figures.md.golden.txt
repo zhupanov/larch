@@ -212,6 +212,38 @@ Each role's requests by the context they were sent with, the limits /implement-e
 
 None: no owner's context was written again.
 
+## Owners
+
+The owners of the sessions covered, each named as it was started: `<step> own`, and `<step> own <n>` for the step's nth. A successor's predecessor is found whichever session it worked in.
+
+### Owners' contexts
+
+How full each owner was, in tokens: at its first request, at its first `risk` line, where it chooses the panel (its last context reading before that line, with the reading's verdict), and at its last reading. *Its end* is the first word of its last `end` line. - is not recorded, and ? is what a timeline would tell in an epic that has none.
+
+| Step | Owner | At its first request | At its risk line | Its last reading | Its end | Evidence |
+|---|---|---|---|---|---|---|
+| s2 | s2 own | 21000 | - | - | - | `costs:20260112T080000Z-00d1`, `timeline:20260112T080000Z-00d1` |
+
+### Successors' start
+
+None: no step had a successor.
+
+### Limit successors before the first review
+
+None: no successor started for its predecessor's limit before its step's first review.
+
+### Steps with more than one owner
+
+None.
+
+### Owners' context by source
+
+Unknown: no owner's transcript was found on the machine that read the epic (2 owners).
+
+### Owners' gaps, by the call before
+
+Unknown: no owner's transcript was found on the machine that read the epic (2 owners).
+
 ## Steps
 
 One row a step, in the state's order. *Dollars* and *Agents* are those of the cost rows charged to the step in the sessions covered, a reviewer's CLI call among them, a line each attempt; - with none. *Risk* is the level its timeline's last risk line names, - with none. *Rounds* to *Red after agreed* are the state's: its review rounds; the findings that block and those that don't; those that *Reached the cap* of rounds; those the owner *Decided alone*; and the times CI went red after agreement. They are - for a step not reviewed. A step is reviewed when the state has a review or a round of it, or has it in review, and some session of the epic charged a review agent or a reviewer's CLI review call to it.
@@ -275,6 +307,10 @@ The reviewers' command-line calls, a cost row each attempt. *Reviews*: the round
 | codex | 1 | 0 | 1 | 3 | 1 | 0 | 720 | 240 | `costs:20260112T080000Z-00d1` |
 | cursor | 1 | 0 | 1 | 1 | 0 | 0 | 420 | 420 | `costs:20260112T080000Z-00d1` |
 | all | 2 | 0 | 2 | 4 | 1 | 0 | 1140 | 285 | `costs:20260112T080000Z-00d1` |
+
+## Skill steps
+
+No skill step in the state.
 
 ## Timelines
 

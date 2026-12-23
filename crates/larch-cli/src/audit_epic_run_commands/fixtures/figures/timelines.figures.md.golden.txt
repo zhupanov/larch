@@ -163,6 +163,52 @@ Each role's requests by the context they were sent with, the limits /implement-e
 
 None: no owner's context was written again.
 
+## Owners
+
+The owners of the sessions covered, each named as it was started: `<step> own`, and `<step> own <n>` for the step's nth. A successor's predecessor is found whichever session it worked in.
+
+### Owners' contexts
+
+How full each owner was, in tokens: at its first request, at its first `risk` line, where it chooses the panel (its last context reading before that line, with the reading's verdict), and at its last reading. *Its end* is the first word of its last `end` line. - is not recorded, and ? is what a timeline would tell in an epic that has none.
+
+| Step | Owner | At its first request | At its risk line | Its last reading | Its end | Evidence |
+|---|---|---|---|---|---|---|
+| p1 | p1 own | 21000 | - | go-on 98000 | - | `costs:20260105T080000Z-00a1`, `timeline:20260105T080000Z-00a1` |
+| p2 | p2 own | 21000 | - | - | - | `costs:20260105T080000Z-00a1` |
+| p3 | p3 own | 21000 | - | - | agreed | `costs:20260105T080000Z-00a1`, `timeline:20260105T080000Z-00a1` |
+| p3 | p3 own | 21000 | - | - | - | `costs:20260106T080000Z-00b2` |
+| p4 | p4 own | 21000 | - | go-on 70000 | - | `costs:20260106T080000Z-00b2`, `timeline:20260106T080000Z-00b2` |
+
+### Successors' start
+
+What a successor, an owner of a step that had an earlier one, spent before it got going. *Its first commit or review* is its first `review` line or `pushed` note, and the requests and the context are those of its first context reading at that time or after.
+
+| Step | Successor | Requests | Its first commit or review | Requests to then | Its context then | Evidence |
+|---|---|---|---|---|---|---|
+| p3 | p3 own | 5 | - | - | - | `costs:20260106T080000Z-00b2` |
+
+### Limit successors before the first review
+
+Unknown for 1 successor(s), whose start no note `own <n>:` in the timeline explains: p3 own at 2026-01-06T08:01:00Z.
+
+### Steps with more than one owner
+
+The owners covered that weren't their step's first, their predecessors counted in any session. *Why* is the last reason logged for an owner's start (a note `own <n>: <reason>`, or version 58's phase `own <n>`) between the previous owner's first request and its own, by the reason's first word: `more` is *limit*, `stale` is *stall*, `stuck` and `answered` are *escalation*, `conflict` and `red` are a conflict and a red pipeline after the step was agreed, and `session` is *earlier session*. With no reason logged it is read from the line before the owner's start, past notes, answers, waits and merges: a question or an escalation is *escalation*, an agreement with a conflict noted after it is *conflict after agreed*, and an end for `more` is *limit*. Anything else is *unknown*, with what was read.
+
+| Step | Owners | Successor | Agent | Started | Why | Dollars | Evidence |
+|---|---|---|---|---|---|---|---|
+| p3 | 2 | 2nd | `b21` | 2026-01-06T08:01:00Z | unknown: end: agreed | 2.00 | `costs:20260106T080000Z-00b2`, `timeline:20260105T080000Z-00a1` |
+
+2 owners, 1 steps, 1 successors: 1 unknown (2.00).
+
+### Owners' context by source
+
+Unknown: no owner's transcript was found on the machine that read the epic (5 owners).
+
+### Owners' gaps, by the call before
+
+Unknown: no owner's transcript was found on the machine that read the epic (5 owners).
+
 ## Steps
 
 One row a step, in the state's order. *Dollars* and *Agents* are those of the cost rows charged to the step in the sessions covered, a reviewer's CLI call among them, a line each attempt; - with none. *Risk* is the level its timeline's last risk line names, - with none. *Rounds* to *Red after agreed* are the state's: its review rounds; the findings that block and those that don't; those that *Reached the cap* of rounds; those the owner *Decided alone*; and the times CI went red after agreement. They are - for a step not reviewed. A step is reviewed when the state has a review or a round of it, or has it in review, and some session of the epic charged a review agent or a reviewer's CLI review call to it.
@@ -211,6 +257,10 @@ No reviewer of the panel: no review, check or discuss call named one, and no rou
 ### Calls by reviewer
 
 None: no call of a reviewer was recorded.
+
+## Skill steps
+
+No skill step in the state.
 
 ## Timelines
 

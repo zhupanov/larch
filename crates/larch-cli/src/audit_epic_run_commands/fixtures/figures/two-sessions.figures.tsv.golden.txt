@@ -310,6 +310,43 @@ Contexts written again, by the operation before	merged	Operation before	merged	2
 Contexts written again, by the operation before	merged	Written again	3	20260106T080000Z-00a1,20260107T080000Z-00b2	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,timeline:20260106T080000Z-00a1,timeline:20260107T080000Z-00b2
 Contexts written again, by the operation before	merged	Tokens	90000	20260106T080000Z-00a1,20260107T080000Z-00b2	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,timeline:20260106T080000Z-00a1,timeline:20260107T080000Z-00b2
 Contexts written again, by the operation before	merged	Owners	2	20260106T080000Z-00a1,20260107T080000Z-00b2	costs:20260106T080000Z-00a1,costs:20260107T080000Z-00b2,timeline:20260106T080000Z-00a1,timeline:20260107T080000Z-00b2
+Owners' contexts	s1 / s1 own	Step	s1	20260106T080000Z-00a1	costs:20260106T080000Z-00a1,timeline:20260106T080000Z-00a1
+Owners' contexts	s1 / s1 own	Owner	s1 own	20260106T080000Z-00a1	costs:20260106T080000Z-00a1,timeline:20260106T080000Z-00a1
+Owners' contexts	s1 / s1 own	At its first request	21000	20260106T080000Z-00a1	costs:20260106T080000Z-00a1,timeline:20260106T080000Z-00a1
+Owners' contexts	s1 / s1 own	At its risk line	-	20260106T080000Z-00a1	costs:20260106T080000Z-00a1,timeline:20260106T080000Z-00a1
+Owners' contexts	s1 / s1 own	Its last reading	go-on 98000	20260106T080000Z-00a1	costs:20260106T080000Z-00a1,timeline:20260106T080000Z-00a1
+Owners' contexts	s1 / s1 own	Its end	-	20260106T080000Z-00a1	costs:20260106T080000Z-00a1,timeline:20260106T080000Z-00a1
+Owners' contexts	s2 / s2 own	Step	s2	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Owners' contexts	s2 / s2 own	Owner	s2 own	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Owners' contexts	s2 / s2 own	At its first request	21000	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Owners' contexts	s2 / s2 own	At its risk line	-	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Owners' contexts	s2 / s2 own	Its last reading	-	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Owners' contexts	s2 / s2 own	Its end	-	20260106T080000Z-00a1	costs:20260106T080000Z-00a1
+Owners' contexts	s2 / s2 own 2	Step	s2	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Owners' contexts	s2 / s2 own 2	Owner	s2 own 2	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Owners' contexts	s2 / s2 own 2	At its first request	21000	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Owners' contexts	s2 / s2 own 2	At its risk line	-	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Owners' contexts	s2 / s2 own 2	Its last reading	-	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Owners' contexts	s2 / s2 own 2	Its end	-	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Successors' start	s2 / s2 own 2	Step	s2	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Successors' start	s2 / s2 own 2	Successor	s2 own 2	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Successors' start	s2 / s2 own 2	Requests	50	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Successors' start	s2 / s2 own 2	Its first commit or review	-	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Successors' start	s2 / s2 own 2	Requests to then	-	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Successors' start	s2 / s2 own 2	Its context then	-	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Limit successors before the first review	summary	Successors no note explains	1	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Steps with more than one owner	s2 / b5	Step	s2	20260106T080000Z-00a1,20260107T080000Z-00b2	costs:20260107T080000Z-00b2,timeline:20260106T080000Z-00a1,timeline:20260107T080000Z-00b2
+Steps with more than one owner	s2 / b5	Owners	2	20260106T080000Z-00a1,20260107T080000Z-00b2	costs:20260107T080000Z-00b2,timeline:20260106T080000Z-00a1,timeline:20260107T080000Z-00b2
+Steps with more than one owner	s2 / b5	Successor	2nd	20260106T080000Z-00a1,20260107T080000Z-00b2	costs:20260107T080000Z-00b2,timeline:20260106T080000Z-00a1,timeline:20260107T080000Z-00b2
+Steps with more than one owner	s2 / b5	Agent	b5	20260106T080000Z-00a1,20260107T080000Z-00b2	costs:20260107T080000Z-00b2,timeline:20260106T080000Z-00a1,timeline:20260107T080000Z-00b2
+Steps with more than one owner	s2 / b5	Started	2026-01-07T08:03:00Z	20260106T080000Z-00a1,20260107T080000Z-00b2	costs:20260107T080000Z-00b2,timeline:20260106T080000Z-00a1,timeline:20260107T080000Z-00b2
+Steps with more than one owner	s2 / b5	Why	unknown: start: s2 own	20260106T080000Z-00a1,20260107T080000Z-00b2	costs:20260107T080000Z-00b2,timeline:20260106T080000Z-00a1,timeline:20260107T080000Z-00b2
+Steps with more than one owner	s2 / b5	Dollars	6.40	20260106T080000Z-00a1,20260107T080000Z-00b2	costs:20260107T080000Z-00b2,timeline:20260106T080000Z-00a1,timeline:20260107T080000Z-00b2
+Steps with more than one owner	summary	Owners	2	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Steps with more than one owner	summary	Steps	1	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Steps with more than one owner	summary	Successors	1	20260107T080000Z-00b2	costs:20260107T080000Z-00b2
+Steps with more than one owner	summary	unknown	1	20260106T080000Z-00a1,20260107T080000Z-00b2	costs:20260107T080000Z-00b2,timeline:20260106T080000Z-00a1,timeline:20260107T080000Z-00b2
+Steps with more than one owner	summary	unknown, dollars	6.40	20260106T080000Z-00a1,20260107T080000Z-00b2	costs:20260107T080000Z-00b2,timeline:20260106T080000Z-00a1,timeline:20260107T080000Z-00b2
 Steps	s1	Step	s1	20260106T080000Z-00a1	state,costs:20260106T080000Z-00a1
 Steps	s1	Kind	issue	20260106T080000Z-00a1	state,costs:20260106T080000Z-00a1
 Steps	s1	State	done	20260106T080000Z-00a1	state,costs:20260106T080000Z-00a1

@@ -51,6 +51,7 @@ pub(super) mod audit_epic_run_figures_tests {
     pub const TIMELINES: Fixture = fixture!("timelines");
     pub const DRIVER: Fixture = fixture!("driver");
     pub const LANDINGS: Fixture = fixture!("landings");
+    pub const SKILL_STEPS: Fixture = fixture!("skill-steps");
 
     /// `TWO_SESSIONS`' keys.
     const FIRST: &str = "20260106T080000Z-00a1";
@@ -75,7 +76,13 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
 
     /// The fixture's epic on one fake forge, read into a run directory.
     pub fn world(kind: ForgeKind, fixture: Fixture) -> World {
+        world_with(kind, fixture, |_| {})
+    }
+
+    /// [`world`], whose forge `prepare` filled before it was read.
+    pub fn world_with(kind: ForgeKind, fixture: Fixture, prepare: impl FnOnce(&World)) -> World {
         let world = unread(kind, fixture);
+        prepare(&world);
         world.read();
         world
     }
@@ -182,19 +189,23 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
 
     fn matches_golden(fixture: Fixture) {
         on_each_forge(fixture, |world| {
-            let [_, figures, tsv] = fixture;
-            let shown = printed(&args(world));
-            let text = world.file("figures.md");
-            assert_eq!(shown, text);
-            let own = |golden: &str| world.own(golden).replace("<epic>", world.epic());
-            assert_eq!(text, own(figures), "{text}");
-            let cells = world.file("figures.tsv");
-            assert_eq!(cells, own(tsv), "{cells}");
+            shows_golden(world, fixture);
             assert_eq!(
                 world.file("faults.tsv").lines().count(),
                 1 + usize::from(fixture == LATE_ALONE) + 2 * usize::from(fixture == DRIVER)
             );
         });
+    }
+
+    /// The figures of `world` are the fixture's expected files.
+    pub fn shows_golden(world: &World, [_, figures, tsv]: Fixture) {
+        let shown = printed(&args(world));
+        let text = world.file("figures.md");
+        assert_eq!(shown, text);
+        let own = |golden: &str| world.own(golden).replace("<epic>", world.epic());
+        assert_eq!(text, own(figures), "{text}");
+        let cells = world.file("figures.tsv");
+        assert_eq!(cells, own(tsv), "{cells}");
     }
 
     #[test]
@@ -323,7 +334,13 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
             for ([table, row, _], [value, sessions, _]) in cells(world) {
                 // A step's lines are kept whole, whichever session wrote them.
                 // The gap before a session rests on both it lies between.
-                if ["By step", "Each line", "Between sessions"].contains(&table.as_str()) {
+                let whole = [
+                    "By step",
+                    "Each line",
+                    "Between sessions",
+                    "Steps with more than one owner",
+                ];
+                if whole.contains(&table.as_str()) {
                     continue;
                 }
                 // The loop driver's spend is unknown here, so it rests on none,

@@ -14,6 +14,9 @@ pub const STEP_KINDS: &str =
 pub const NO_STATE: &str = "No state block in the epic: no run of /implement-epic has written one, so there are no steps to charge, and no review figures.";
 pub const STATE_UNREAD: &str =
     "The epic's state block can't be read, so there are no steps to charge, and no review figures.";
+pub const NO_SKILL_STATE: &str = "No state in the epic: no skill step to read.";
+pub const SKILL_STATE_UNREAD: &str = "The epic's state block can't be read: no skill step to read.";
+pub const NO_SKILL_STEP: &str = "No skill step in the state.";
 pub const NO_FOUND: &str = "No found list: the state block has none, so the bugs are unknown.";
 pub const NO_TIMELINE: &str = "No timeline in the epic: no checkpoint has recorded a step owner's log, so the steps' phases and their durations are unknown.";
 pub const NO_WAITS: &str = "No wait line in the timeline: the pipelines' times are unknown.";
@@ -41,6 +44,14 @@ pub const NO_LOOP_REQUESTS: &str = "No table of the loop driver's turns or reque
 pub const NO_LOOP_TURNS: &str = "No table of the loop driver's turns or requests: read ran before it read the drivers' transcripts, so the operator's messages are unknown.";
 pub const NO_OPERATOR_TURN: &str = "None: no turn of the operator's in any loop driver's interval.";
 pub const NO_VERSIONS: &str = "No skills table: read ran before it read each session's skill version, so the versions are unknown.";
+
+/// `--session` left out every skill step of the state.
+#[must_use]
+pub fn no_selected_skill_step(keys: &str) -> String {
+    format!(
+        "None of the state's skill steps was worked in {keys}: no agent of theirs was charged to one, and they recorded no hand-back or report of one."
+    )
+}
 
 /// No step the agents of `keys` were charged to is in the timeline.
 #[must_use]

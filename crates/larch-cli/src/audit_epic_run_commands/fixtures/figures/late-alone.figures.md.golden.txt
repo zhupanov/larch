@@ -151,6 +151,38 @@ Each context an owner wrote again, by the operation it waited on: the phase of t
 |---|---|---|---|---|
 | unknown | 1 | 30000 | 1 | `costs:20260105T090000Z-1a2b` |
 
+## Owners
+
+The owners of the sessions covered, each named as it was started: `<step> own`, and `<step> own <n>` for the step's nth. A successor's predecessor is found whichever session it worked in.
+
+### Owners' contexts
+
+How full each owner was, in tokens: at its first request, at its first `risk` line, where it chooses the panel (its last context reading before that line, with the reading's verdict), and at its last reading. *Its end* is the first word of its last `end` line. - is not recorded, and ? is what a timeline would tell in an epic that has none.
+
+| Step | Owner | At its first request | At its risk line | Its last reading | Its end | Evidence |
+|---|---|---|---|---|---|---|
+| s1 | s1 own | 21000 | ? | ? | ? | `costs:20260105T090000Z-1a2b` |
+
+### Successors' start
+
+None: no step had a successor.
+
+### Limit successors before the first review
+
+Unknown: the run has no timeline, so no successor's reason can be read.
+
+### Steps with more than one owner
+
+No state block in the epic: no run of /implement-epic has written one, so there are no steps to charge, and no review figures.
+
+### Owners' context by source
+
+Unknown: no owner's transcript was found on the machine that read the epic (1 owners).
+
+### Owners' gaps, by the call before
+
+Unknown: no owner's transcript was found on the machine that read the epic (1 owners).
+
 ## Steps
 
 No state block in the epic: no run of /implement-epic has written one, so there are no steps to charge, and no review figures.
@@ -162,6 +194,10 @@ No reviewer of the panel: no review, check or discuss call named one, and no rou
 ### Calls by reviewer
 
 None: no call of a reviewer was recorded.
+
+## Skill steps
+
+No state in the epic: no skill step to read.
 
 ## Timelines
 

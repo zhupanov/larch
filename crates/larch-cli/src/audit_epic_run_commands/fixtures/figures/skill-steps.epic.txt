@@ -1,0 +1,88 @@
+=== body
+The epic.
+
+<!-- implement-epic:state:begin -->
+Protocol: 2
+
+Written by larch 58.1.2.
+
+```state.tsv
+step	kind	issue	blocked_by	merge_after	state	mr	head	review	rounds	blocking	other	capped	red_after	note	decided_alone
+s1	issue	acme/app#2	-	-	todo	-	-	-	0	0	0	0	0	-	0
+k1	skill	acme/app#3	-	-	doing	acme/app<pr>41,acme/web<pr>42	merged,open	-	0	0	0	0	0	skill: sweep	0
+k2	skill	acme/app#4	-	-	done	-	-	-	0	0	0	0	0	skill: tidy	0
+```
+
+```waiting.tsv
+kind	ref	holds	since	why
+```
+
+```found.tsv
+issue	found_in	against	filed	adopt
+acme/app#7	k1	none	2026-02-10	-
+acme/app#8	k1	none	2026-02-10	-
+acme/old#1	k1	none	2026-02-11	-
+acme/app#9	k1	none	2026-02-11	-
+acme/app#10	s1	none	2026-02-11	-
+```
+
+```moved.tsv
+issue	to
+```
+<!-- implement-epic:state:end -->
+=== costs:20260210T080000Z-00e1
+table agents
+key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
+20260210T080000Z-00e1.1	c1	1	session	claude-opus-5-6	10	0	60000	100	2000	500000	0	40000	0	0	1	2	2026-02-10T08:01:00Z	2026-02-10T11:00:00Z	2.0000	session 1	10	0	0	0	21000	-	req_c1a	req_c1b
+20260210T080000Z-00e1.1	c2	k1	skill	claude-opus-5-6	10	0	60000	100	2000	500000	0	40000	0	0	1	3	2026-02-10T08:05:00Z	2026-02-10T11:00:00Z	1.5000	k1 skill	10	0	0	0	21000	-	req_c2a	req_c2b
+20260210T080000Z-00e1.1	c3	k1	skill/sub	claude-opus-5-6	10	0	60000	100	2000	500000	0	40000	0	0	2	0	2026-02-10T08:10:00Z	2026-02-10T11:00:00Z	0.7500	acme/app sweep	10	0	0	0	21000	-	req_c3a	req_c3b
+20260210T080000Z-00e1.1	c4	k1	skill/sub	claude-opus-5-6	10	0	60000	100	2000	500000	0	40000	0	0	1	0	2026-02-10T08:11:00Z	2026-02-10T11:00:00Z	0.2500	acme/lib sweep	10	0	0	0	21000	-	req_c4a	req_c4b
+20260210T080000Z-00e1.1	c5	k2	skill	claude-opus-5-6	10	0	60000	100	2000	500000	0	40000	0	0	1	0	2026-02-10T08:30:00Z	2026-02-10T11:00:00Z	0.5000	k2 skill	10	0	0	0	21000	-	req_c5a	req_c5b
+
+table session
+session	first	last	skill	requests	over_200k	written_again	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_skills	note
+20260210T080000Z-00e1.1	2026-02-10T08:01:00Z	2026-02-10T11:00:00Z	58.1.2	50	0	0	2.0000	3.0000	5.0000	0	-	0	-	-	-	-
+
+table checkpoints
+session	time	requests	context	dollars	finished
+=== timeline:20260210T080000Z-00e1
+### k1
+- 2026-02-10T08:05:00Z start: k1 skill
+### k2
+- 2026-02-10T08:30:00Z start: k2 skill
+### skill steps
+```handbacks.tsv
+step	agent	finished	targets	merged	waiting	stopped	issues	waiting_for	follow_ups
+k1	k1 skill	no	3	acme/app<pr>41	acme/web<pr>42	acme/lib: no report	acme/app#7,acme/app#8	the review of acme/web	acme/app#7=follow-up,acme/app#8=follow-up
+```
+```reports.tsv
+step	target	report	fix	follow_ups
+k1	acme/web	gathered	no	-
+k1	acme/app	gathered	yes	acme/app#7=follow-up
+k1	acme/lib	none	-	-
+```
+=== costs:20260211T080000Z-00f2
+table agents
+key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
+20260211T080000Z-00f2.2	c6	2	session	claude-opus-5-6	10	0	60000	100	2000	500000	0	40000	0	0	1	1	2026-02-11T08:01:00Z	2026-02-11T11:00:00Z	1.0000	session 2	10	0	0	0	21000	-	req_c6a	req_c6b
+20260211T080000Z-00f2.2	c7	k1	skill	claude-opus-5-6	10	0	60000	100	2000	500000	0	40000	0	0	1	0	2026-02-11T08:05:00Z	2026-02-11T11:00:00Z	0.6000	k1 skill 2	10	0	0	0	21000	-	req_c7a	req_c7b
+20260211T080000Z-00f2.2	c8	k1	skill/sub	claude-opus-5-6	10	0	60000	100	2000	500000	0	40000	0	0	1	0	2026-02-11T08:07:00Z	2026-02-11T11:00:00Z	0.4000	acme/web sweep	10	0	0	0	21000	-	req_c8a	req_c8b
+
+table session
+session	first	last	skill	requests	over_200k	written_again	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_skills	note
+20260211T080000Z-00f2.2	2026-02-11T08:01:00Z	2026-02-11T11:00:00Z	58.1.2	50	0	0	1.0000	1.0000	2.0000	0	-	0	-	-	-	-
+
+table checkpoints
+session	time	requests	context	dollars	finished
+=== timeline:20260211T080000Z-00f2
+### k1
+- 2026-02-11T08:05:00Z start: k1 skill 2
+### skill steps
+```handbacks.tsv
+step	agent	finished	targets	merged	waiting	stopped	issues	waiting_for	follow_ups
+k1	k1 skill 2	yes	3	acme/app<pr>41	acme/web<pr>42	none	acme/old#1	-	acme/old#1=upstream
+```
+```reports.tsv
+step	target	report	fix	follow_ups
+k1	acme/app	relayed	-	-
+```
