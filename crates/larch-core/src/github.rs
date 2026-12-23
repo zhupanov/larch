@@ -976,6 +976,18 @@ impl GitHubTransportPolicy {
         policy
     }
 
+    /// Policy for uploading one release archive of tens of megabytes.
+    ///
+    /// The connection reads nothing until GitHub has the whole body, so the
+    /// read deadline must cover the full upload, like the overall one.
+    #[must_use]
+    pub const fn asset_upload() -> Self {
+        let mut policy = Self::github_com();
+        policy.read_timeout = Duration::from_mins(10);
+        policy.overall_timeout = Duration::from_mins(10);
+        policy
+    }
+
     /// Reviewed exhaustive-history policy for the migration audit.
     ///
     /// The aggregate must account for historical managed leaves, so its issue
