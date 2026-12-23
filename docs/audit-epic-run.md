@@ -1,6 +1,6 @@
 # `/audit-epic-run`
 
-`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the run directory every command works in, and five commands: `start`, `read` and `rounds`, which read the epic's records, `figures`, and `decisions`. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
+`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the run directory every command works in, and six commands: `start`, `read` and `rounds`, which read the epic's records, `figures`, `decisions`, and `panel`, which calls the reviewers. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
 
 The deterministic half is `larch audit-epic-run`, called through `scripts/larch.sh`. The skill is [`skills/audit-epic-run/SKILL.md`](../skills/audit-epic-run/SKILL.md).
 
@@ -925,9 +925,66 @@ GitLab keeps only the last editor of a comment, so an edited GitLab comment neve
 
 It says `None.` when nothing counts. `## Not counted` is there only when a section didn't count: the operator should be asked for that decision again. A `changes:` line adds `(changed by <audit id>, item <m>)` to the item it names, or, when no counted item has that id and number, `(names no counted decision)` to itself.
 
+## `panel`
+
+```text
+larch audit-epic-run panel --run <dir> --reviewer <codex|cursor|opus|fable> --role review --round 1
+```
+
+`panel` makes one reviewer's call. Four models, Codex, Cursor, Claude Opus and Claude Fable, each review `/implement-epic` and `/audit-epic-run` for bugs, quality and cost, beside the audit's proposal, figures and earlier decisions. The figures show what the runs cost and how their quality held; the reviews look for what no run has hit yet. A review's round is always 1. All four calls may run at once.
+
+The command makes no forge call, and tells the reviewers to make none, so it is the same on GitHub and GitLab. It prints one of these lines last:
+
+| Line | Exit | Meaning |
+|---|---|---|
+| `wrote <file>` | 0 | the review, `<run>/review-<reviewer>.md` |
+| `kept <file>` | 0 | the review was there already, and no CLI was called: the first answer wins |
+| `failed <why>` | 2 | the call failed, and `<why>` is a new line of `<run>/panel/<reviewer>/review-1.failed` |
+
+`unrecorded <why>` before it says that the call's usage could not be kept. The review stands.
+
+A refusal prints `refused <why>` on stderr and exits 1. These come before any CLI is called: a reviewer, role or round that is none of the above; a run directory with no `run.tsv`; a `proposal.md` or `decisions.md` that is missing or empty; a broken pins table, or one with no row for the reviewer; an effort given for Cursor, whose models take none; and a malformed time limit.
+
+### The reviewers
+
+The models and efforts are the `review` rows of `/implement-epic`'s [pins](implement-epic.md#reviewers), `skills/implement-epic/reviewers.tsv` or the file `LARCH_IMPLEMENT_EPIC_REVIEWERS` names, so the audit reviews with the models a step's review uses. The calls go through `/implement-epic`'s [reviewer transport](implement-epic.md#reviewer-calls-staging-a-step), which gives each CLI read-only tools.
+
+Before a reviewer's first call, `/implement-epic`'s probe checks that its CLI is installed and logged in and lists the pinned model. One that is down is not called: the line is `failed unavailable <why>`.
+
+A reviewer keeps one session for the whole audit, in `<run>/panel/session-<reviewer>`, so that a retry doesn't read both skills again. The session is kept as soon as the CLI answers, before the answer is checked. When the CLI says the session is gone, the file is removed and the next call starts a new one.
+
+What the CLI printed, and `usage.tsv` with a row for each call's tokens, times, outcome and billing mode, are in `<run>/panel/<reviewer>/`. The audit runs outside `/implement-epic`, so its spend is in no epic's costs comment.
+
+### The snapshot
+
+All four review one snapshot of larch's source: the commit the installed release was cut from. The audit's first call takes it and records it in `<run>/panel/snapshot`; every other call waits for that record and reads it.
+
+```text
+snapshot commit <sha> <checkout|upstream>[ dirty]
+snapshot shipped <version> <why>
+```
+
+- `checkout`: the commit came from a larch checkout, the one the audit runs in or the installed plugin itself. When the installed plugin is a development checkout, the commit is its `HEAD`. Uncommitted edits are never reviewed, and `dirty` says there were some.
+- `upstream`: the commit was fetched by its full id from the repository `LARCH_AUDIT_EPIC_RUN_UPSTREAM` names.
+- `shipped`: no commit was to be had, for the reason given. The reviewers read a copy of the installed plugin's `skills/` and `docs/` instead. Each review then has the line `read: the shipped skill text; the Rust was not read` after its first.
+
+Each reviewer has a clone of its own at `<run>/panel/<reviewer>/clone`, and every call checks that it is still at the snapshot. The snapshot is what is reviewed, not what the audited sessions ran: [*Skill since*](#skill-since) reports those.
+
+What a call reads is staged in the clone's `.git/scratch/review-1/`, inside the CLI's workspace and outside the work tree: `brief.md` ([`skills/audit-epic-run/references/review.md`](../skills/audit-epic-run/references/review.md)), `head`, `proposal.md`, `decisions.md`, and `figures.md` when the run has one. `head` is the commit, or `shipped:<version>:<sha256 of the tree>`.
+
+### The answer
+
+The brief gives the form: a block between two marker lines, with the staged head first, findings numbered 1, 2 and so on, each of one kind (`bug`, `quality` or `cost`), and the line `findings: <n>` last. With no finding it has the line `result: none`. The last such block counts. The review file holds the head line with the head whole, the `read:` line in the shipped case, and the findings.
+
+An answer that breaks the form is `failed malformed answer: <each fault>`.
+
+### Retry
+
+Each invocation is one attempt, and the command never retries by itself. A failed call is run once more. A reviewer whose `review-1.failed` has two lines is out of the review. One review is enough to go on; with none, the audit stops and reports each reviewer's reasons.
+
 ## Settings
 
-`read` also takes `/implement-epic`'s `LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT`, for a [drain](#the-drivers-transcripts) nothing recorded.
+`read` also takes `/implement-epic`'s `LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT`, for a [drain](#the-drivers-transcripts) nothing recorded. `panel` also takes its `LARCH_IMPLEMENT_EPIC_REVIEWERS`, `LARCH_IMPLEMENT_EPIC_PROBE_SECONDS` and `LARCH_IMPLEMENT_EPIC_GRACE_SECONDS`.
 
 A setting is an environment variable named `LARCH_AUDIT_EPIC_RUN_<NAME>`. Unset or blank keeps the default. A malformed value is refused with the variable's name.
 
@@ -935,4 +992,5 @@ A setting is an environment variable named `LARCH_AUDIT_EPIC_RUN_<NAME>`. Unset 
 |---|---|---|
 | `LARCH_AUDIT_EPIC_RUN_DECISION_PAGES` | 4 | how many pages of 50 audit items `decisions` reads at most; a whole number above 0 |
 | `LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES` | 20 | how many pages of 100 commits `read` reads at most for one GitHub repository's first-parent walk, upstream's included; a whole number above 0 |
-| `LARCH_AUDIT_EPIC_RUN_UPSTREAM` | `zhupanov/larch` | the GitHub repository, `owner/repo`, whose history `read` sets the sessions beside |
+| `LARCH_AUDIT_EPIC_RUN_UPSTREAM` | `zhupanov/larch` | the GitHub repository, `owner/repo`, whose history `read` sets the sessions beside, and which `panel` fetches the [snapshot](#the-snapshot) from |
+| `LARCH_AUDIT_EPIC_RUN_REVIEW_SECONDS` | 3600 | how long one reviewer's call may take, in seconds; a number above 0. It is four times a step's, because a review reads two skills whole and one that times out keeps no session |

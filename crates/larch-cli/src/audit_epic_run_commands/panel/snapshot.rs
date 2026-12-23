@@ -27,7 +27,7 @@ use larch_core::{
         read::skill_part,
         settings,
     },
-    implement_epic::version::UNKNOWN,
+    implement_epic::{read_optional, version::UNKNOWN},
 };
 use std::{
     env, fs, io,
@@ -104,13 +104,12 @@ pub async fn reviewer_tree(run: &Path, dir: &Path) -> Result<Tree, String> {
 /// The recorded snapshot, if one is.
 fn recorded(panel: &Path) -> Result<Option<Snapshot>, String> {
     let path = panel.join(SNAPSHOT_FILE);
-    match fs::read_to_string(&path) {
-        Ok(text) => Snapshot::parse(&text)
-            .map(Some)
-            .ok_or_else(|| format!("{} is no snapshot record", path.display())),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("{}: {error}", path.display())),
-    }
+    read_optional(&path)?
+        .map(|text| {
+            Snapshot::parse(&text)
+                .ok_or_else(|| format!("{} is no snapshot record", path.display()))
+        })
+        .transpose()
 }
 
 /// Take the audit's snapshot, or read the one another call took meanwhile.

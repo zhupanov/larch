@@ -49,4 +49,4 @@ findings: 1
 AUDIT-EPIC-RUN-ANSWER>>>
 ```
 
-Copy the line of `head` whole. Number the findings 1, 2 and so on, in turn, and name one kind each. Start no other line with `## `, a quoted one included. With no finding, write the line `result: none` in their place. The last line, `findings: <n>`, counts the headings: 0 with none.
+Copy the line of `head` whole. Number the findings 1, 2 and so on, in turn, and name one kind each. Start no other line with `##`, a quoted one included. With no finding, write the line `result: none` in their place. The last line, `findings: <n>`, counts the headings: 0 with none.

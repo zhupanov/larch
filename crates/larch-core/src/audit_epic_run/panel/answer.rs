@@ -23,6 +23,9 @@ pub fn review_text(answer: &str, head: &str, shipped: bool) -> Result<String, St
     let Some((last, body)) = lines[1..].split_last() else {
         return Err("no counts line: the answer ends at its head line".to_owned());
     };
+    let counts = last.trim_end().strip_prefix("findings:").map(str::trim);
+    // Without a counts line, the last line is the findings' own.
+    let body = if counts.is_some() { body } else { &lines[1..] };
     let mut faults = Vec::new();
     let headings: Vec<&str> = body
         .iter()
@@ -38,7 +41,7 @@ pub fn review_text(answer: &str, head: &str, shipped: bool) -> Result<String, St
     } else if !none && headings.is_empty() {
         faults.push(format!("no finding, and no line `{NONE}`"));
     }
-    match last.trim_end().strip_prefix("findings:").map(str::trim) {
+    match counts {
         Some(given) if count(given).is_some_and(|n| usize::try_from(n) == Ok(headings.len())) => {}
         Some(given) => faults.push(format!(
             "the counts line says {} findings, the headings {}",

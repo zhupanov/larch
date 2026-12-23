@@ -1,182 +1,187 @@
-use super::{Sources, Tree, resolve, take, tree_of};
-use larch_adapters::runtime::LarchRuntime;
-use larch_core::audit_epic_run::panel::{Origin, SNAPSHOT_FILE, Snapshot};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
+//! The snapshot and the reviewers' clones, on real git (#9237).
 
-/// Run git in `dir`, which must accept `args`, for its trimmed output.
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .current_dir(dir)
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-        .args(args)
-        .output()
-        .expect("git");
-    assert!(output.status.success(), "git {args:?}: {output:?}");
-    String::from_utf8(output.stdout)
-        .expect("text")
-        .trim()
-        .to_owned()
-}
+#[cfg(test)]
+mod snapshot_tests {
+    use super::super::{Sources, Tree, resolve, take, tree_of};
+    use larch_adapters::runtime::LarchRuntime;
+    use larch_core::audit_epic_run::panel::{Origin, SNAPSHOT_FILE, Snapshot};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        process::Command,
+    };
 
-fn write(root: &Path, name: &str, text: &str) {
-    let path = root.join(name);
-    fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
-    fs::write(path, text).expect("file");
-}
+    /// Run git in `dir`, which must accept `args`, for its trimmed output.
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
+            .current_dir(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout)
+            .expect("text")
+            .trim()
+            .to_owned()
+    }
 
-/// A larch development checkout at `checkout`, an installed release at
-/// `plugin`, a directory outside both at `cwd`, and a run's `panel`.
-struct World {
-    dir: tempfile::TempDir,
-    /// The checkout's first commit, which its `HEAD` is past.
-    first: String,
-}
+    fn write(root: &Path, name: &str, text: &str) {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        fs::write(path, text).expect("file");
+    }
 
-impl World {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().expect("world"); // lint-tempfile-dir: ok a disposable checkout and plugin per test
-        for name in ["checkout", "plugin", "cwd", "panel/codex", "panel/opus"] {
-            fs::create_dir_all(dir.path().join(name)).expect("dirs");
+    /// A larch development checkout at `checkout`, an installed release at
+    /// `plugin`, a directory outside both at `cwd`, and a run's `panel`.
+    struct World {
+        dir: tempfile::TempDir,
+        /// The checkout's first commit, which its `HEAD` is past.
+        first: String,
+    }
+
+    impl World {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("world"); // lint-tempfile-dir: ok a disposable checkout and plugin per test
+            for name in ["checkout", "plugin", "cwd", "panel/codex", "panel/opus"] {
+                fs::create_dir_all(dir.path().join(name)).expect("dirs");
+            }
+            let checkout = dir.path().join("checkout");
+            git(&checkout, &["init", "-q", "-b", "main"]);
+            write(&checkout, "crates/larch-core/Cargo.toml", "[package]\n");
+            let plugin = dir.path().join("plugin");
+            for root in [&checkout, &plugin] {
+                write(root, "skills/implement-epic/SKILL.md", "first\n");
+                write(root, "docs/implement-epic.md", "doc\n");
+            }
+            git(&checkout, &["add", "-A"]);
+            git(&checkout, &["commit", "-qm", "first"]);
+            let first = git(&checkout, &["rev-parse", "HEAD"]);
+            write(&checkout, "skills/implement-epic/SKILL.md", "second\n");
+            git(&checkout, &["commit", "-qam", "second"]);
+            Self { dir, first }
         }
-        let checkout = dir.path().join("checkout");
-        git(&checkout, &["init", "-q", "-b", "main"]);
-        write(&checkout, "crates/larch-core/Cargo.toml", "[package]\n");
-        let plugin = dir.path().join("plugin");
-        for root in [&checkout, &plugin] {
-            write(root, "skills/implement-epic/SKILL.md", "first\n");
-            write(root, "docs/implement-epic.md", "doc\n");
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.dir.path().join(name)
         }
-        git(&checkout, &["add", "-A"]);
-        git(&checkout, &["commit", "-qm", "first"]);
-        let first = git(&checkout, &["rev-parse", "HEAD"]);
-        write(&checkout, "skills/implement-epic/SKILL.md", "second\n");
-        git(&checkout, &["commit", "-qam", "second"]);
-        Self { dir, first }
-    }
 
-    fn path(&self, name: &str) -> PathBuf {
-        self.dir.path().join(name)
-    }
+        /// The installed release cut from `source`, run outside any checkout,
+        /// with the checkout standing in for upstream.
+        fn sources(&self, source: &str) -> Sources {
+            Sources {
+                root: self.path("plugin"),
+                cwd: self.path("cwd"),
+                version: "58.2.0".to_owned(),
+                source: source.to_owned(),
+                upstream: self.path("checkout").display().to_string(),
+            }
+        }
 
-    /// The installed release cut from `source`, run outside any checkout,
-    /// with the checkout standing in for upstream.
-    fn sources(&self, source: &str) -> Sources {
-        Sources {
-            root: self.path("plugin"),
-            cwd: self.path("cwd"),
-            version: "58.2.0".to_owned(),
-            source: source.to_owned(),
-            upstream: self.path("checkout").display().to_string(),
+        fn take(&self, sources: &Sources) -> Snapshot {
+            block_on(take(&self.path("panel"), sources)).expect("snapshot")
+        }
+
+        fn tree(&self, reviewer: &str, snapshot: &Snapshot) -> Result<Tree, String> {
+            let panel = self.path("panel");
+            block_on(tree_of(&panel, &panel.join(reviewer), snapshot))
         }
     }
 
-    fn take(&self, sources: &Sources) -> Snapshot {
-        block_on(take(&self.path("panel"), sources)).expect("snapshot")
+    fn block_on<T>(future: impl Future<Output = T>) -> T {
+        LarchRuntime::current_thread()
+            .expect("runtime")
+            .block_on(future)
     }
 
-    fn tree(&self, reviewer: &str, snapshot: &Snapshot) -> Result<Tree, String> {
-        let panel = self.path("panel");
-        block_on(tree_of(&panel, &panel.join(reviewer), snapshot))
+    fn commit(sha: &str, origin: Origin, dirty: bool) -> Snapshot {
+        Snapshot::Commit {
+            sha: sha.to_owned(),
+            origin,
+            dirty,
+        }
     }
-}
 
-fn block_on<T>(future: impl Future<Output = T>) -> T {
-    LarchRuntime::current_thread()
-        .expect("runtime")
-        .block_on(future)
-}
-
-fn commit(sha: &str, origin: Origin, dirty: bool) -> Snapshot {
-    Snapshot::Commit {
-        sha: sha.to_owned(),
-        origin,
-        dirty,
+    /// The text of the skill the reviewer reads.
+    fn skill(tree: &Tree) -> String {
+        fs::read_to_string(tree.clone.join("skills/implement-epic/SKILL.md")).expect("skill")
     }
-}
 
-/// The text of the skill the reviewer reads.
-fn skill(tree: &Tree) -> String {
-    fs::read_to_string(tree.clone.join("skills/implement-epic/SKILL.md")).expect("skill")
-}
-
-#[test]
-fn the_release_commit_is_read_from_the_checkout_the_audit_runs_in() {
-    let world = World::new();
-    let mut sources = world.sources(&world.first);
-    sources.cwd = world.path("checkout/skills");
-    sources.upstream = "/nowhere".to_owned();
-    let snapshot = world.take(&sources);
-    assert_eq!(snapshot, commit(&world.first, Origin::Checkout, false));
-    let tree = world.tree("codex", &snapshot).expect("tree");
-    assert_eq!((tree.head.as_str(), tree.shipped), (&*world.first, false));
-    assert_eq!(skill(&tree), "first\n");
-    // Another reviewer's clone is its own, and a later call takes the record.
-    let other = world.tree("opus", &snapshot).expect("tree");
-    assert_ne!(other.clone, tree.clone);
-    assert_eq!(world.take(&world.sources("-")), snapshot);
-}
-
-#[test]
-fn an_installed_checkout_is_reviewed_at_its_head_without_its_edits() {
-    let world = World::new();
-    let head = git(&world.path("checkout"), &["rev-parse", "HEAD"]);
-    write(&world.path("checkout"), "docs/new.md", "uncommitted\n");
-    let mut sources = world.sources("-");
-    sources.root = world.path("checkout");
-    let snapshot = world.take(&sources);
-    assert_eq!(snapshot, commit(&head, Origin::Checkout, true));
-    let tree = world.tree("codex", &snapshot).expect("tree");
-    assert_eq!(skill(&tree), "second\n");
-    assert!(!tree.clone.join("docs/new.md").exists());
-}
-
-#[test]
-fn the_release_commit_is_fetched_from_upstream_by_its_id() {
-    let world = World::new();
-    let snapshot = world.take(&world.sources(&world.first));
-    assert_eq!(snapshot, commit(&world.first, Origin::Upstream, false));
-    assert_eq!(
-        fs::read_to_string(world.path("panel").join(SNAPSHOT_FILE)).expect("record"),
-        format!("snapshot commit {} upstream\n", world.first)
-    );
-    let tree = world.tree("codex", &snapshot).expect("tree");
-    assert_eq!(skill(&tree), "first\n");
-    // A clone moved off the snapshot is refused, not read.
-    git(
-        &tree.clone,
-        &["commit", "-q", "--allow-empty", "-m", "moved"],
-    );
-    let why = world.tree("codex", &snapshot).err().expect("moved");
-    assert!(why.contains("not at the snapshot's"), "{why}");
-}
-
-#[test]
-fn with_no_commit_to_be_had_the_shipped_text_is_read() {
-    let world = World::new();
-    let checkout = world.path("checkout");
-    git(&checkout, &["tag", "-am", "t", "tagged", &world.first]);
-    let tag = git(&checkout, &["rev-parse", "tagged"]);
-    let absent = "1".repeat(40);
-    for (source, reason) in [
-        ("-", "no source commit is known"),
-        (absent.as_str(), "git cannot fetch"),
-        (tag.as_str(), "resolves to another commit"),
-    ] {
-        let _ = fs::remove_file(world.path("panel").join(SNAPSHOT_FILE));
-        let _ = fs::remove_dir_all(world.path("panel/codex/clone"));
-        let snapshot = world.take(&world.sources(source));
-        let Snapshot::Shipped { version, why } = &snapshot else {
-            panic!("{source}: {snapshot:?}");
-        };
-        assert_eq!(version, "58.2.0");
-        assert!(why.contains(reason), "{why:?} lacks {reason:?}");
+    #[test]
+    fn the_release_commit_is_read_from_the_checkout_the_audit_runs_in() {
+        let world = World::new();
+        let mut sources = world.sources(&world.first);
+        sources.cwd = world.path("checkout/skills");
+        sources.upstream = "/nowhere".to_owned();
+        let snapshot = world.take(&sources);
+        assert_eq!(snapshot, commit(&world.first, Origin::Checkout, false));
         let tree = world.tree("codex", &snapshot).expect("tree");
-        assert!(tree.shipped && tree.head.starts_with("shipped:58.2.0:"));
+        assert_eq!((tree.head.as_str(), tree.shipped), (&*world.first, false));
         assert_eq!(skill(&tree), "first\n");
-        assert!(resolve(&tree.clone, "HEAD").is_err());
+        // Another reviewer's clone is its own, and a later call takes the record.
+        let other = world.tree("opus", &snapshot).expect("tree");
+        assert_ne!(other.clone, tree.clone);
+        assert_eq!(world.take(&world.sources("-")), snapshot);
+    }
+
+    #[test]
+    fn an_installed_checkout_is_reviewed_at_its_head_without_its_edits() {
+        let world = World::new();
+        let head = git(&world.path("checkout"), &["rev-parse", "HEAD"]);
+        write(&world.path("checkout"), "docs/new.md", "uncommitted\n");
+        let mut sources = world.sources("-");
+        sources.root = world.path("checkout");
+        let snapshot = world.take(&sources);
+        assert_eq!(snapshot, commit(&head, Origin::Checkout, true));
+        let tree = world.tree("codex", &snapshot).expect("tree");
+        assert_eq!(skill(&tree), "second\n");
+        assert!(!tree.clone.join("docs/new.md").exists());
+    }
+
+    #[test]
+    fn the_release_commit_is_fetched_from_upstream_by_its_id() {
+        let world = World::new();
+        let snapshot = world.take(&world.sources(&world.first));
+        assert_eq!(snapshot, commit(&world.first, Origin::Upstream, false));
+        assert_eq!(
+            fs::read_to_string(world.path("panel").join(SNAPSHOT_FILE)).expect("record"),
+            format!("snapshot commit {} upstream\n", world.first)
+        );
+        let tree = world.tree("codex", &snapshot).expect("tree");
+        assert_eq!(skill(&tree), "first\n");
+        // A clone moved off the snapshot is refused, not read.
+        git(
+            &tree.clone,
+            &["commit", "-q", "--allow-empty", "-m", "moved"],
+        );
+        let why = world.tree("codex", &snapshot).err().expect("moved");
+        assert!(why.contains("not at the snapshot's"), "{why}");
+    }
+
+    #[test]
+    fn with_no_commit_to_be_had_the_shipped_text_is_read() {
+        let world = World::new();
+        let checkout = world.path("checkout");
+        git(&checkout, &["tag", "-am", "t", "tagged", &world.first]);
+        let tag = git(&checkout, &["rev-parse", "tagged"]);
+        let absent = "1".repeat(40);
+        for (source, reason) in [
+            ("-", "no source commit is known"),
+            (absent.as_str(), "git cannot fetch"),
+            (tag.as_str(), "resolves to another commit"),
+        ] {
+            let _ = fs::remove_file(world.path("panel").join(SNAPSHOT_FILE));
+            let _ = fs::remove_dir_all(world.path("panel/codex/clone"));
+            let snapshot = world.take(&world.sources(source));
+            let Snapshot::Shipped { version, why } = &snapshot else {
+                panic!("{source}: {snapshot:?}");
+            };
+            assert_eq!(version, "58.2.0");
+            assert!(why.contains(reason), "{why:?} lacks {reason:?}");
+            let tree = world.tree("codex", &snapshot).expect("tree");
+            assert!(tree.shipped && tree.head.starts_with("shipped:58.2.0:"));
+            assert_eq!(skill(&tree), "first\n");
+            assert!(resolve(&tree.clone, "HEAD").is_err());
+        }
     }
 }

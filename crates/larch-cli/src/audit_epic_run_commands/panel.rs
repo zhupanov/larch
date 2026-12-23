@@ -40,7 +40,7 @@ use larch_core::{
     implement_epic::{
         cost::cli::{baseline, total_line},
         panel_pins::{Cli, PanelPins, Pin, Role},
-        panel_sessions,
+        panel_sessions, read_optional,
         settings::{ProbeLimits, grace_setting, probe_limits, reviewers_setting},
         table::one_line,
     },
@@ -142,17 +142,17 @@ impl Request {
             (PROPOSAL_FILE, "the session writes it"),
             (DECISIONS_FILE, "run larch audit-epic-run decisions first"),
         ] {
-            let text = read_input(&run.join(name))?.filter(|text| !text.trim().is_empty());
+            let text = read_optional(&run.join(name))?.filter(|text| !text.trim().is_empty());
             let text = text.ok_or_else(|| {
                 format!("no {}, or it is empty: {writer}", run.join(name).display())
             })?;
             inputs.push((name, text));
         }
-        if let Some(figures) = read_input(&run.join(FIGURES_FILE))? {
+        if let Some(figures) = read_optional(&run.join(FIGURES_FILE))? {
             inputs.push((FIGURES_FILE, figures));
         }
         let kept = session_path(&run, cli);
-        let session = read_input(&kept)?
+        let session = read_optional(&kept)?
             .map(|text| {
                 let file = kept.display().to_string();
                 vendor_handle(cli, &file, &panel_sessions::session_id(&file, &text)?)
@@ -194,21 +194,11 @@ fn session_path(run: &Path, cli: Cli) -> PathBuf {
         .join(format!("session-{}", cli.as_str()))
 }
 
-/// The text of a file that may be missing.
-fn read_input(path: &Path) -> Result<Option<String>, String> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("{}: {error}", path.display())),
-    }
-}
-
 /// Append `line` to `path`, a new file starting with `header`.
 fn append(path: &Path, header: Option<&str>, line: &str) -> Result<(), String> {
-    let mut text = String::new();
-    if let Some(header) = header.filter(|_| !path.exists()) {
-        text = format!("{header}\n");
-    }
+    let mut text = header
+        .filter(|_| !path.exists())
+        .map_or_else(String::new, |header| format!("{header}\n"));
     text.push_str(line);
     text.push('\n');
     fs::OpenOptions::new()
@@ -287,7 +277,7 @@ async fn review(request: &Request, tree: &Tree) -> Verb {
     let dir = real_dir(&request.dir())?;
     let (environment, codex_env_key) = call_environment();
     let session = request.session.as_ref();
-    let totals = read_input(&dir.join(TOTALS_FILE))?.unwrap_or_default();
+    let totals = read_optional(&dir.join(TOTALS_FILE))?.unwrap_or_default();
     let mut stop = Stop::new(stop_signal());
     // The first look catches the signals: from here on one ends the call as
     // `stopped`, and its CLI with it.
