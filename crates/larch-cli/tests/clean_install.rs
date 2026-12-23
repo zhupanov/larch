@@ -236,16 +236,22 @@ impl CleanInstallCase {
             | "clean-install-render-plan-review"
             | "clean-install-render-voter"
             | "clean-install-mermaid-sanitize"
-            // Neither debate verb declares a `--help` action: the Rust owner
+            // No debate verb below declares a `--help` action: the Rust owner
             // treats the clean-install `--help` token as an unknown flag and
             // emits its validation envelope with the argparse usage exit code.
             | "clean-install-debate-abort"
+            | "clean-install-debate-abort-run"
             | "clean-install-debate-adjudicate"
             | "clean-install-debate-adjudication-preview"
             | "clean-install-debate-init"
+            | "clean-install-debate-init-run"
             | "clean-install-debate-issue-prepare"
+            | "clean-install-debate-publish-finish"
             | "clean-install-debate-publish-prepare"
+            | "clean-install-debate-publish-run"
             | "clean-install-debate-record-turn"
+            | "clean-install-debate-round-external"
+            | "clean-install-debate-round-ingest"
             | "clean-install-debate-round-prep"
             | "clean-install-debate-synthesize"
             | "clean-install-voting-write-tally"
