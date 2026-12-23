@@ -12,12 +12,14 @@
 //! * [`proposal`]: the check of a proposal against those numbers.
 //! * [`read`]: the tables `read` makes of the epic's records.
 //! * [`settings`]: the `LARCH_AUDIT_EPIC_RUN_<NAME>` environment variables.
+//! * [`vote`]: the merged list and the thread of each round of the vote.
 
 pub mod decisions;
 pub mod figures;
 pub mod proposal;
 pub mod read;
 pub mod settings;
+pub mod vote;
 
 use crate::{
     EPIC_GROUP_URL_FIELD, EPIC_REPO_FIELD, EPICS_TABLE, EpicHomes,

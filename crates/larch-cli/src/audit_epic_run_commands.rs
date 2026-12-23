@@ -12,7 +12,9 @@
 //! `rounds` copies one step's round files there (#9216). `figures` computes
 //! what a proposal may quote from those tables, and calls no forge (#9221).
 //! `check` checks a proposal against those figures and the evidence (#9235).
+//! `thread` checks the merged list and writes a round's thread (#9238).
 
+mod thread;
 mod transcripts;
 
 use crate::audit_implement_epic_commands::{EXIT_INVALID_PROPOSALS, round_ids};
@@ -82,6 +84,8 @@ pub enum AuditEpicRunCommand {
     Figures(FiguresArgs),
     /// Check a proposal against the run directory's figures and evidence.
     Check(CheckArgs),
+    /// Check the merged list and write the thread of one round of the vote.
+    Thread(thread::ThreadArgs),
 }
 
 #[derive(Args)]
@@ -152,18 +156,25 @@ pub struct FiguresArgs {
 }
 
 const FIGURES_USAGE: &str = "usage: larch audit-epic-run figures --run <dir> [--session <key>[,<key>...]] [--beside <other run directory>] [--path]";
+const THREAD_USAGE: &str = "usage: larch audit-epic-run thread --run <dir> --round <k>";
 
-/// The line that refuses a command line of `figures` clap could not read, for
-/// exit 1 like its other refusals; `None` for any other command, and for
-/// `--help`. `args` is the whole command line.
-pub fn figures_usage(args: &[OsString], error: &clap::Error) -> Option<String> {
-    let named = args.get(1).is_some_and(|domain| domain == "audit-epic-run")
-        && args.get(2).is_some_and(|verb| verb == "figures");
-    (named && error.use_stderr()).then(|| {
+/// The line that refuses a command line of `figures` or `thread` clap could
+/// not read, for exit 1 like their other refusals; `None` for any other
+/// command, and for `--help`. `args` is the whole command line.
+pub fn usage_refusal(args: &[OsString], error: &clap::Error) -> Option<String> {
+    if args.get(1)? != "audit-epic-run" {
+        return None;
+    }
+    let usage = match args.get(2)?.to_str()? {
+        "figures" => FIGURES_USAGE,
+        "thread" => THREAD_USAGE,
+        _ => return None,
+    };
+    error.use_stderr().then(|| {
         let text = error.to_string();
         let why = text.lines().next().unwrap_or_default();
         format!(
-            "refused {}: {FIGURES_USAGE}",
+            "refused {}: {usage}",
             why.trim_start_matches("error: ").trim_end_matches(':')
         )
     })
@@ -177,6 +188,7 @@ pub fn run(command: AuditEpicRunCommand) -> ExitCode {
         AuditEpicRunCommand::Read(args) => read(&args, |name| env::var(name).ok()),
         AuditEpicRunCommand::Rounds(args) => rounds(&args),
         AuditEpicRunCommand::Decisions(args) => read_decisions(&args, |name| env::var(name).ok()),
+        AuditEpicRunCommand::Thread(args) => thread::thread(&args, &mut io::stderr()),
         AuditEpicRunCommand::Figures(args) => {
             let lookup = |name: &str| env::var(name).ok();
             // Only the settings the figures use, so no other one refuses them.
@@ -719,6 +731,8 @@ mod figures_transcripts_tests;
 mod read_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod thread_tests;
 
 #[cfg(test)]
 mod decisions_tests;

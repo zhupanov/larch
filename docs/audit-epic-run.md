@@ -1,6 +1,6 @@
 # `/audit-epic-run`
 
-`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the run directory every command works in, and six commands: `start`, `read` and `rounds`, which read the epic's records, `figures`, `check`, and `decisions`. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
+`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the run directory every command works in, and seven commands: `start`, `read` and `rounds`, which read the epic's records, `figures`, `check`, `decisions`, and `thread`. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
 
 The deterministic half is `larch audit-epic-run`, called through `scripts/larch.sh`. The skill is [`skills/audit-epic-run/SKILL.md`](../skills/audit-epic-run/SKILL.md).
 
@@ -1075,6 +1075,92 @@ GitLab keeps only the last editor of a comment, so an edited GitLab comment neve
 ```
 
 It says `None.` when nothing counts. `## Not counted` is there only when a section didn't count: the operator should be asked for that decision again. A `changes:` line adds `(changed by <audit id>, item <m>)` to the item it names, or, when no counted item has that id and number, `(names no counted decision)` to itself.
+
+## The list
+
+`list.md` in the run directory is what the vote decides on. The session writes it: it merges the proposal's changes and the reviews' findings, as a step's owner merges a step's findings, and removes duplicates.
+
+```text
+## <m>. <the item, in a line>
+from: <id>, <id>, ...
+prior: none | <ref>: <the decision it meets, quoted>
+form a: <the item as it would be taken>
+form b (<who>, round <k>): <an amended form>
+```
+
+- Items are numbered 1, 2, and so on, in turn. Each `from:`, `prior:`, and form is one line.
+- `from:` names every source of the item. `proposal-<n>` is the `### <n>.` section under the proposal's `## Proposed changes`; one in a code fence or an HTML comment is no change, and a fence or comment marker inside either opens nothing. `<reviewer>-<i>` is the `## <i>.` finding of `review-<reviewer>.md`, for `codex`, `cursor`, `opus`, and `fable`.
+- `prior:` is `none`, or starts with the reference of an audit item that [`decisions.md`](#decisionsmd) lists with a counted section, `owner/repo#<n>` or `group&<iid>`.
+- The session writes `form a`. Later forms are lettered in turn and come from the tally, `form <letter> (<voter>[, <voter>...], round <k>): <text>`, or from the session when it combines some, `form <letter> (session, combining b and c, round <k>): <text>`. So nobody rewrites an item outside the vote.
+- Any other line is ignored, except a level-2 heading that is no item, which is a fault.
+
+Before the vote, the session checks each item against `decisions.md`. An item that a recorded decision rejects either says so on its `prior:` line, with what is new since, or is left out, with the reason given in the proposal. Whether `none` is right is for the session and the voters to judge; `thread` can't tell.
+
+## `thread`
+
+```text
+larch audit-epic-run thread --run <dir> --round <k>
+```
+
+`thread` checks the list and writes `thread-<k>.md`, which every voter of round `k` reads. It reads only the run directory, so it works the same for either forge. On success it exits 0 and prints:
+
+```text
+wrote <run>/thread-<k>.md
+items <n>
+```
+
+A refusal prints `refused <why>` on stderr, exits 1, and writes nothing.
+
+### What it needs
+
+- `proposal.md` with its `## Proposed changes` heading, and `decisions.md`.
+- In round 1, every review done: `review-<reviewer>.md` is there, or `panel/<reviewer>/review-1.failed` has two lines. At least one review must be there. So a list made while a review still runs never reaches a vote.
+- In a later round, the tally before it, `tally-<k-1>.md`, with an item still open.
+
+### The check of the list
+
+Every new thread is preceded by this check. Each fault is a line on stderr, before the refusal that counts them:
+
+- an item, or a form, numbered or lettered out of turn;
+- a form after `a` that is not `form <letter> (<who>, round <k>): <text>`, where `<who>` is voters, or `session, combining <letters>`;
+- a level-2 heading that is no item, or no item at all;
+- an item without exactly one `from:` and one `prior:` line, with an empty one, or with no `form a:`;
+- a `from:` id that is no change and no finding;
+- a change or a finding that is in two items, or in none;
+- a `prior:` that names no audit item `decisions.md` lists as counted.
+
+### The thread
+
+Round 1 holds every item. A later round holds the items the last tally marks `open`.
+
+```text
+# Round <k> of the vote
+
+## <m>. <the item>
+prior: <as in list.md>
+form a: <text>
+form b (<who>, round <j>): <text>
+ballots in round <j>:
+- <voter>: <the ballot's heading, after its number>
+  fix: <an amend's fix line>
+- <voter>: <why> (no vote)
+```
+
+After round 1, each item shows the ballots of every earlier round, in the order `codex`, `cursor`, `opus`, `fable`, `session`. `(no vote)` is a voter that was out, whose vote file is one `none: <why>` line.
+
+### A thread is frozen once its vote begins
+
+Until a `vote-<k>-<voter>.md` exists, `thread` writes the thread again from the list. After that it prints `kept <run>/thread-<k>.md` and `items <n>` and changes nothing, even when `list.md` was edited: the ballots are checked against the thread the voters read. With `list.md` gone or empty, it refuses.
+
+### Nothing to vote on
+
+When the proposal proposes no change, no review found anything, and the list has no item, round 1 needs no vote. `thread` writes `voted.md`, which says so, and no thread. It prints:
+
+```text
+wrote <run>/voted.md
+items 0
+done included 0 discarded 0 undecided 0
+```
 
 ## Settings
 
