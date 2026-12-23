@@ -1,0 +1,14 @@
+## 1. Cut the poll
+from: proposal-1, codex-1
+prior: none
+form a: Wait on the job alone
+
+## 2. Drain at 180k
+from: proposal-2, opus-1
+prior: <item>3: not taken: Drain at 180k; new since: a third session
+form a: Drain at 180k
+
+## 3. Rename the setting
+from: codex-2
+prior: none
+form a: Name the setting for what it sets

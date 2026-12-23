@@ -1,0 +1,84 @@
+<!-- larch:audit-epic-run-filing 19700112T134640Z-9f3a item -->
+# What the runs of `<epic>` say to change in the skills
+
+## What the runs show
+
+The first session cost `19.54` (Session against session; Total, dollars; 20260106T080000Z-00a1) and the second `16.00` (Session against session; Total, dollars; 20260107T080000Z-00b2).
+
+## Proposed changes
+
+### 1. Cut the poll
+
+- **The skill's text**: `skills/implement-epic/SKILL.md`: "the passage"
+- **The figures it rests on**: `19.54` (Session against session; Total, dollars; 20260106T080000Z-00a1), `16.00` (Session against session; Total, dollars; 20260107T080000Z-00b2)
+- **What it would have saved**: `19.54` (Session against session; Total, dollars; 20260106T080000Z-00a1) × 0.1 = 1.95
+- **What it would cost in quality**: nothing a check caught
+- **How to tell, in the next run**: *Total, dollars* falls, and *Findings* doesn't
+- **Scope**: trend
+
+### 2. Drain at 180k
+
+- **The skill's text**: `docs/implement-epic.md`: "the passage"
+- **The figures it rests on**: `costs:20260106T080000Z-00a1`, `round:s1:findings-2.md`
+- **What it would have saved**: `5.10` (Session against session; Driver, dollars; 20260106T080000Z-00a1) × 0.5 = 2.55
+- **What it would cost in quality**: nothing a check caught
+- **How to tell, in the next run**: *Total, dollars* falls, and *Findings* doesn't
+- **Scope**: single session
+
+## The anomalies
+
+- `20260106T080000Z-00a1` `A1`: fixed already: its issue is closed
+- `20260107T080000Z-00b2` `A1`: left: one stray owner cost little
+
+## What the audit couldn't see
+
+The third session's costs comment is cut off, so its totals are unknown.
+
+## What the figures can't tell
+
+None.
+
+## What not to change
+
+None.
+
+## For the next run
+
+None.
+
+# The voted list
+
+Voted by codex, cursor, opus, fable and the audit's session, through round 2 of 3 at most: included at every voter but one for a form (3 at least), discarded at 2 against.
+
+## Included
+### 1. Cut the poll
+included form a (round 1)
+from: proposal-1, codex-1
+prior: none
+form a: Wait on the job alone
+
+### 2. Drain at 180k
+included form b (round 2)
+from: proposal-2, opus-1
+prior: <item>3: not taken: Drain at 180k; new since: a third session
+form b (codex, cursor, session, round 1): Drain at 190k, once two sessions show it
+
+## Discarded
+### 3. Rename the setting
+discarded (round 1)
+from: codex-2
+prior: none
+form a: Name the setting for what it sets
+
+<!-- larch:audit-epic-run-decisions:start 19700112T134640Z-9f3a -->
+## The operator's decisions (1970-01-12)
+
+1. taken: Cut the poll
+   words: yes
+2. changed: Drain at 180k
+   to: drain at 190k, and say why in the note
+   changes: 20251201T101500Z-4c2e 1
+   words: three sessions\nare enough
+3. not taken: Rename the setting
+   words: -
+<!-- larch:audit-epic-run-decisions:end 19700112T134640Z-9f3a -->

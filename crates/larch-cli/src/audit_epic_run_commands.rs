@@ -756,6 +756,8 @@ mod tally_tests;
 mod tests;
 #[cfg(test)]
 mod thread_tests;
+#[cfg(all(test, unix))]
+mod whole_audit_tests;
 
 #[cfg(test)]
 mod decisions_tests;

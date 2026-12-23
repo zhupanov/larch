@@ -1,0 +1,4 @@
+item	disposition	to	changes	words
+1	taken	-	-	yes
+2	changed	drain at 190k, and say why in the note	20251201T101500Z-4c2e 1	three sessions\nare enough
+3	not taken	-	-	-

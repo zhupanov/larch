@@ -1,0 +1,12 @@
+table agents
+key	agent	item	role	model	requests	over_200k	peak	input	output	cache_read	write_5m	write_1h	rewrites	rewritten	starts	notices	first	last	cost	description	to_150k	to_200k	to_250k	past_250k	opening	written_at	first_id	last_id
+20260106T080000Z-00a1.1	b1	1	session	claude-opus-5-6	1	0	1000	100	2000	500000	0	40000	0	0	1	0	2026-01-06T08:01:00Z	2026-01-06T11:00:00Z	0.0100	session 1	1	0	0	0	21000	-	req_b1a	req_b1b
+
+table session
+session	first	last	skill	requests	over_200k	written_again	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_skills	note
+20260106T080000Z-00a1.1	2026-01-06T08:01:00Z	2026-01-06T11:00:00Z	58.1.2	1	0	0	0.0100	0.0000	0.0100	2	0.0050	2	0.0050	-	-	-
+
+table checkpoints
+session	time	requests	context	dollars	finished
+
+skill 58.1.2 a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2

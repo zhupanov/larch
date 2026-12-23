@@ -1417,3 +1417,12 @@ A setting is an environment variable named `LARCH_AUDIT_EPIC_RUN_<NAME>`. Unset 
 | `LARCH_AUDIT_EPIC_RUN_REVIEW_SECONDS` | 3600 | how long one reviewer's call may take, in seconds; a number above 0. It is four times a step's, because a review reads two skills whole and one that times out keeps no session |
 | `LARCH_AUDIT_EPIC_RUN_VOTE_SECONDS` | 900 | how long one reviewer's vote in a round may take, in seconds; a number above 0. It is a step's call limit, because a vote reads a thread |
 | `LARCH_AUDIT_EPIC_RUN_VOTE_ROUNDS` | 3 | the most rounds of a vote; a whole number above 0 |
+
+## The whole-audit tests
+
+`whole_audit_tests.rs`, beside the commands' own tests in `crates/larch-cli/src/audit_epic_run_commands/`, takes one epic through every command in the skill's order, on the fake GitHub forge and on the fake GitLab forge. The model's parts are fixture files, and the panel is the fake `codex`, `cursor` and `claude` programs that `panel`'s own tests use. They need no network and no real CLI.
+
+- The epic has a session that ended normally, one that drained, one whose record is broken, and comments by an account that may not write. The figures, the voted list and the filed body match golden files, the same ones on both forges.
+- The audit is filed, `file` runs again and sends nothing, and the next audit reads the decisions back.
+- A dry run and an audit with no destination go through the vote, and write nothing to the forge.
+- An epic that version 58 recorded is audited, voted and filed. One with no session comment, or with untrusted ones alone, ends before any reviewer is called.
