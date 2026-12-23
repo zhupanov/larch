@@ -10,8 +10,8 @@
 #[cfg(test)]
 pub(super) mod audit_epic_run_figures_tests {
     use super::super::{
-        FiguresArgs, figures_usage, read_tests::audit_epic_run_read_tests::World, stage,
-        write_figures,
+        FiguresArgs, read_tests::audit_epic_run_read_tests::World, stage, thread::ThreadArgs,
+        usage_refusal, write_figures,
     };
     use clap::{Parser, Subcommand};
     use larch_core::{
@@ -132,7 +132,7 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
             + "\n"
     }
 
-    fn refused(args: &FiguresArgs) -> String {
+    pub fn refused(args: &FiguresArgs) -> String {
         write_figures(args, |_| None, &prices(), stage).expect_err("a refusal")
     }
 
@@ -541,50 +541,52 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
 
     #[test]
     fn a_directory_read_did_not_fill_is_refused() {
-        let world = world(ForgeKind::GitHub, TWO_SESSIONS);
-        let other = tempfile::tempdir().expect("other"); // lint-tempfile-dir: ok a disposable run directory per test
-        let copy = |left_out: &str| {
-            for name in ["run.tsv", "sessions.tsv", "agents.tsv"] {
-                let _ = fs::remove_file(other.path().join(name));
-                if name != left_out {
-                    fs::write(other.path().join(name), world.file(name)).expect("copy");
+        on_each_forge(TWO_SESSIONS, |world| {
+            let other = tempfile::tempdir().expect("other"); // lint-tempfile-dir: ok a disposable run directory per test
+            let copy = |left_out: &str| {
+                for name in ["run.tsv", "sessions.tsv", "agents.tsv"] {
+                    let _ = fs::remove_file(other.path().join(name));
+                    if name != left_out {
+                        fs::write(other.path().join(name), world.file(name)).expect("copy");
+                    }
                 }
-            }
-        };
-        let missing = format!(
-            "no sessions.tsv, agents.tsv or run.tsv in {}: `read` writes them",
-            other.path().display()
-        );
-        for name in ["run.tsv", "sessions.tsv", "agents.tsv"] {
-            copy(name);
-            let alone = FiguresArgs {
-                run: other.path().to_path_buf(),
-                ..args(&world)
             };
-            assert_eq!(refused(&alone), missing, "{name}");
-            let beside = FiguresArgs {
-                beside: Some(other.path().to_path_buf()),
-                ..args(&world)
-            };
-            assert_eq!(
-                refused(&beside),
-                format!("--beside is no audit run: {missing}"),
-                "{name}"
+            let missing = format!(
+                "no sessions.tsv, agents.tsv or run.tsv in {}: `read` writes them",
+                other.path().display()
             );
-        }
+            for name in ["run.tsv", "sessions.tsv", "agents.tsv"] {
+                copy(name);
+                let alone = FiguresArgs {
+                    run: other.path().to_path_buf(),
+                    ..args(world)
+                };
+                assert_eq!(refused(&alone), missing, "{name}");
+                let beside = FiguresArgs {
+                    beside: Some(other.path().to_path_buf()),
+                    ..args(world)
+                };
+                assert_eq!(
+                    refused(&beside),
+                    format!("--beside is no audit run: {missing}"),
+                    "{name}"
+                );
+                wrote_nothing(world);
+            }
 
-        let timeline = world.path().join("timeline.tsv");
-        let text = world.file("timeline.tsv");
-        fs::write(&timeline, text.replacen("label", "step", 1)).expect("timeline");
-        assert_eq!(
-            refused(&args(&world)),
-            format!("{}'s first line is not read's header", timeline.display())
-        );
-        wrote_nothing(&world);
+            let timeline = world.path().join("timeline.tsv");
+            let text = world.file("timeline.tsv");
+            fs::write(&timeline, text.replacen("label", "step", 1)).expect("timeline");
+            assert_eq!(
+                refused(&args(world)),
+                format!("{}'s first line is not read's header", timeline.display())
+            );
+            wrote_nothing(world);
+        });
     }
 
     #[test]
-    fn a_run_beside_is_named_and_changes_no_figure() {
+    fn a_run_beside_is_named_and_changes_no_earlier_figure() {
         let other = world(ForgeKind::GitLab, LATE_ALONE);
         let world = world(ForgeKind::GitHub, TWO_SESSIONS);
         for session in [None, Some(SECOND.to_owned())] {
@@ -600,8 +602,20 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
             });
             let line = "\nBeside them (--beside): acme&1's sessions, `acme&1:20260105T090000Z-1a2b`, as columns of Session against session, and its lock requests in the Timelines' Overtakes.";
             assert!(after.contains(line), "{after}");
-            assert_eq!(after.replace(line, ""), before);
-            assert_eq!(world.file("figures.tsv"), tsv);
+            // Its sessions are columns of the last table alone.
+            let earlier = |text: &str| {
+                let table = "Session against session";
+                let (figures, _) = text.split_once(&format!("\n## {table}\n")).expect(table);
+                figures.to_owned()
+            };
+            assert_eq!(earlier(&after.replace(line, "")), earlier(&before));
+            let cells = |text: &str| -> Vec<String> {
+                text.lines()
+                    .filter(|line| !line.starts_with("Session against session\t"))
+                    .map(str::to_owned)
+                    .collect()
+            };
+            assert_eq!(cells(&world.file("figures.tsv")), cells(&tsv));
         }
     }
 
@@ -658,6 +672,7 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
         #[derive(Subcommand)]
         enum Verb {
             Figures(FiguresArgs),
+            Thread(ThreadArgs),
             Start,
         }
         let usage = |line: &[&str]| {
@@ -667,7 +682,7 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
                 .map(OsString::from)
                 .collect();
             let error = Cli::try_parse_from(&line).err().expect("a refusal");
-            figures_usage(&line, &error)
+            usage_refusal(&line, &error)
         };
         for extra in ["--steps", "--session", "--beside"] {
             let refusal = usage(&["figures", "--run", "x", extra]).expect("a line");
@@ -678,6 +693,17 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
             );
             assert_eq!(refusal.lines().count(), 1);
         }
+        for round in [&[][..], &["--round"], &["--round", "-1"]] {
+            let line = [&["thread", "--run", "x"], round].concat();
+            let refusal = usage(&line).expect("a line");
+            assert!(refusal.starts_with("refused "), "{refusal}");
+            assert!(
+                refusal.ends_with(": usage: larch audit-epic-run thread --run <dir> --round <k>"),
+                "{refusal}"
+            );
+            assert_eq!(refusal.lines().count(), 1);
+        }
+        assert_eq!(usage(&["thread", "--help"]), None);
         assert_eq!(usage(&["figures", "--help"]), None);
         assert_eq!(usage(&["start", "--steps"]), None);
     }

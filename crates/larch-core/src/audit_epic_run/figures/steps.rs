@@ -27,7 +27,7 @@ use crate::{
 use std::{collections::BTreeSet, fmt::Write as _};
 
 /// The evidence id of the epic's state block.
-const STATE_ID: &str = "state";
+pub(super) const STATE_ID: &str = "state";
 /// The found table's word for an issue filed as no merged step's bug.
 const NO_STEP: &str = "none";
 /// The found table's word, and *Against*'s, for a filing that named nothing.
@@ -99,15 +99,7 @@ impl<'a> Step<'a> {
         let sessions: BTreeSet<&str> = risks.iter().map(|line| line.session.as_str()).collect();
         Self {
             row,
-            // A step the session moved through review with no reviewer has
-            // review figures too, whichever sessions are selected.
-            reviewed: (cell(row, "state") == StepState::Review.as_str()
-                || cell(row, "review") != UNKNOWN
-                || count(row, "rounds").is_some_and(|rounds| rounds > 0))
-                && run
-                    .whole(AGENTS_FILE)
-                    .iter()
-                    .any(|row| item(row) == Some(step) && is_review(cell(row, "role"))),
+            reviewed: is_reviewed(run, row),
             risk: risks
                 .last()
                 .map_or(UNKNOWN, |line| level(&line.text))
@@ -156,10 +148,24 @@ impl<'a> Step<'a> {
     }
 }
 
+/// Whether the state's step `row` was reviewed.
+///
+/// A step the session moved through review with no reviewer has review figures
+/// too, so a review must have been charged to it, whichever sessions are
+/// selected.
+pub(super) fn is_reviewed(run: &Run, row: &Row) -> bool {
+    (cell(row, "state") == StepState::Review.as_str()
+        || cell(row, "review") != UNKNOWN
+        || count(row, "rounds").is_some_and(|rounds| rounds > 0))
+        && run.whole(AGENTS_FILE).iter().any(|charged| {
+            item(charged) == Some(cell(row, "step")) && is_review(cell(charged, "role"))
+        })
+}
+
 /// The item a cost row is charged to; `None` for a row of no item and for a
 /// driver's, since a session agent's item is its number, which a step may have
 /// as its name.
-fn item(row: &Row) -> Option<&str> {
+pub(super) fn item(row: &Row) -> Option<&str> {
     Some(cell(row, "item")).filter(|item| *item != UNKNOWN && !is_driver(row))
 }
 
@@ -180,7 +186,7 @@ fn level(text: &str) -> &str {
 
 /// How an issue the run filed stands to the step it is against.
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Against {
+pub(super) enum Against {
     /// The step it was found in: its own review saw it and left it.
     Own,
     /// A step whose review missed it.
@@ -192,7 +198,7 @@ enum Against {
 }
 
 impl Against {
-    fn of(row: &Row) -> Self {
+    pub(super) fn of(row: &Row) -> Self {
         match cell(row, "against") {
             NO_STEP => Self::Nothing,
             NOT_NAMED | UNKNOWN => Self::Unknown,

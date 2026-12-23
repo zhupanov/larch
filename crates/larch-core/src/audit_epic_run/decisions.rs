@@ -505,6 +505,18 @@ pub fn render_none(forge: &str, key: &str) -> String {
 
 const TITLE: &str = "# What the latest audits decided";
 
+/// The references of the audit items a `decisions.md` lists a counted section
+/// of: its `## <item ref>: <title> (<open|closed>)` headings.
+#[must_use]
+pub fn counted_items(text: &str) -> BTreeSet<&str> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("## "))
+        .filter(|line| line.ends_with(" (open)") || line.ends_with(" (closed)"))
+        .filter_map(|line| line.split_once(": "))
+        .map(|(reference, _)| reference)
+        .collect()
+}
+
 impl Decisions {
     fn sections(&self) -> impl Iterator<Item = &Section> {
         self.items

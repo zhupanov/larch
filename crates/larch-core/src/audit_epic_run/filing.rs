@@ -15,6 +15,7 @@ use super::{
         TITLE_PREFIX, item_number, sections, well_escaped,
     },
     value_of,
+    vote::VOTED_FILE,
 };
 use crate::{
     epic_parts::{GITHUB_DESCRIPTION_LIMIT, GITLAB_DESCRIPTION_LIMIT},
@@ -29,8 +30,6 @@ use crate::{
 };
 use std::{collections::BTreeSet, fmt::Write as _};
 
-/// The file of a run directory that holds the voted list.
-pub const VOTED_FILE: &str = "voted.md";
 /// The directory of a run directory that holds each write's intent and result.
 pub const FILING_DIR: &str = "filing";
 /// The dispositions file's columns.

@@ -1,6 +1,6 @@
 # `/audit-epic-run`
 
-`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the run directory every command works in, and six commands: `start`, `read` and `rounds`, which read the epic's records, `figures`, `decisions`, and `file`, the only one that writes to a forge. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
+`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the run directory every command works in, and seven commands: `start`, `read` and `rounds`, which read the epic's records, `figures`, `decisions`, `thread`, and `file`, the only one that writes to a forge. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
 
 The deterministic half is `larch audit-epic-run`, called through `scripts/larch.sh`. The skill is [`skills/audit-epic-run/SKILL.md`](../skills/audit-epic-run/SKILL.md).
 
@@ -904,6 +904,33 @@ An audit read before `read` wrote one of these tables has a sentence in its plac
 | `skill-commits.tsv` | `Unknown: the audit was read before the skill's commits were.` |
 | `skill-issues.tsv` | `Unknown: the audit was read before the issues' states were.` |
 
+### *Session against session*
+
+The last table: a row for each figure and a column for each session covered, so that two sessions can be compared cell by cell. With `--beside`, the other run's sessions follow this epic's, each named `<epic>:<session>`. The other epic may be on another forge. With only one column there is one sentence in place of the table.
+
+**A cell rests on its column's session alone**: on that session's costs comment and, for a figure of the steps, on its epic's `state` block, which holds the found list too. The row's *Evidence* names every column's, and its `Figure` cell in `figures.tsv` every column's session, one with no evidence included. So a proposal that quotes one cell can cite only that session, and calling a pattern a trend takes cells of two or more columns.
+
+A session with no cost row at all, as one whose costs comment or its agents table is missing, counts nothing: its agents, CLI calls, items and steps are `-`, not 0.
+
+| Row | What it holds |
+|---|---|
+| `Skill`, `Recorded`, `Started`, `Requests`, `Over 200k`, `Written again` | the session's own, as in [*Sessions*](#sessions) |
+| `Driver, dollars`, `Agents, dollars`, `Total, dollars` | the session row's; the agents' include the CLI calls |
+| `Driver's share` | the driver's dollars of the total |
+| `Agents, the driver apart` | its cost rows but the drivers' and the CLI calls' |
+| `Dollars an agent`, `Mean peak of an agent` | the means of those agents that recorded one |
+| `Agents past 150,000` | those whose peak passed the fixer limit |
+| `Agents started more than once` | those with more than one start |
+| `Paid CLI calls`, `Paid CLI calls, dollars` | the CLI calls that cost more than $0, and their sum |
+| `Items its agents were charged to` | the distinct items of its agents and CLI calls. A session agent's number is no item. `-` for a session recorded late that charged none |
+| `Steps finished`, `Average finished`, `Steps started`, `Average started` | the tripwire's, as the session recorded them |
+| `Steps its agents worked` | the state's steps among those items. A step that spans sessions counts in each |
+| `Of them reviewed` | those that [count as reviewed](#steps), whichever session of the epic was charged the review |
+| `Mean rounds a step`, `Findings that block`, `Findings that don't`, `Reached the cap`, `Decided alone`, `Red after agreed` | over the reviewed steps, `-` with none. `Decided alone` is also `-` in a state from version 58 |
+| `Bugs its own review left against them`, `Bugs found against them afterwards` | the two kinds of bug of [*Quality*](#quality) against the steps worked, `-` with no such step or no found list. An issue against no step, or against nothing named, is in neither |
+
+The rows from `Steps its agents worked` down are the state's latest, the run's, for the steps the session's agents worked, not what they were during that session. They are `-` where the epic has no state table, or where the items are unknown.
+
 ## `decisions`
 
 ```text
@@ -983,6 +1010,92 @@ GitLab keeps only the last editor of a comment, so an edited GitLab comment neve
 ```
 
 It says `None.` when nothing counts. `## Not counted` is there only when a section didn't count: the operator should be asked for that decision again. A `changes:` line adds `(changed by <audit id>, item <m>)` to the item it names, or, when no counted item has that id and number, `(names no counted decision)` to itself.
+
+## The list
+
+`list.md` in the run directory is what the vote decides on. The session writes it: it merges the proposal's changes and the reviews' findings, as a step's owner merges a step's findings, and removes duplicates.
+
+```text
+## <m>. <the item, in a line>
+from: <id>, <id>, ...
+prior: none | <ref>: <the decision it meets, quoted>
+form a: <the item as it would be taken>
+form b (<who>, round <k>): <an amended form>
+```
+
+- Items are numbered 1, 2, and so on, in turn. Each `from:`, `prior:`, and form is one line.
+- `from:` names every source of the item. `proposal-<n>` is the `### <n>.` section under the proposal's `## Proposed changes`; one in a code fence or an HTML comment is no change, and a fence or comment marker inside either opens nothing. `<reviewer>-<i>` is the `## <i>.` finding of `review-<reviewer>.md`, for `codex`, `cursor`, `opus`, and `fable`.
+- `prior:` is `none`, or starts with the reference of an audit item that [`decisions.md`](#decisionsmd) lists with a counted section, `owner/repo#<n>` or `group&<iid>`.
+- The session writes `form a`. Later forms are lettered in turn and come from the tally, `form <letter> (<voter>[, <voter>...], round <k>): <text>`, or from the session when it combines some, `form <letter> (session, combining b and c, round <k>): <text>`. So nobody rewrites an item outside the vote.
+- Any other line is ignored, except a level-2 heading that is no item, which is a fault.
+
+Before the vote, the session checks each item against `decisions.md`. An item that a recorded decision rejects either says so on its `prior:` line, with what is new since, or is left out, with the reason given in the proposal. Whether `none` is right is for the session and the voters to judge; `thread` can't tell.
+
+## `thread`
+
+```text
+larch audit-epic-run thread --run <dir> --round <k>
+```
+
+`thread` checks the list and writes `thread-<k>.md`, which every voter of round `k` reads. It reads only the run directory, so it works the same for either forge. On success it exits 0 and prints:
+
+```text
+wrote <run>/thread-<k>.md
+items <n>
+```
+
+A refusal prints `refused <why>` on stderr, exits 1, and writes nothing.
+
+### What it needs
+
+- `proposal.md` with its `## Proposed changes` heading, and `decisions.md`.
+- In round 1, every review done: `review-<reviewer>.md` is there, or `panel/<reviewer>/review-1.failed` has two lines. At least one review must be there. So a list made while a review still runs never reaches a vote.
+- In a later round, the tally before it, `tally-<k-1>.md`, with an item still open.
+
+### The check of the list
+
+Every new thread is preceded by this check. Each fault is a line on stderr, before the refusal that counts them:
+
+- an item, or a form, numbered or lettered out of turn;
+- a form after `a` that is not `form <letter> (<who>, round <k>): <text>`, where `<who>` is voters, or `session, combining <letters>`;
+- a level-2 heading that is no item, or no item at all;
+- an item without exactly one `from:` and one `prior:` line, with an empty one, or with no `form a:`;
+- a `from:` id that is no change and no finding;
+- a change or a finding that is in two items, or in none;
+- a `prior:` that names no audit item `decisions.md` lists as counted.
+
+### The thread
+
+Round 1 holds every item. A later round holds the items the last tally marks `open`.
+
+```text
+# Round <k> of the vote
+
+## <m>. <the item>
+prior: <as in list.md>
+form a: <text>
+form b (<who>, round <j>): <text>
+ballots in round <j>:
+- <voter>: <the ballot's heading, after its number>
+  fix: <an amend's fix line>
+- <voter>: <why> (no vote)
+```
+
+After round 1, each item shows the ballots of every earlier round, in the order `codex`, `cursor`, `opus`, `fable`, `session`. `(no vote)` is a voter that was out, whose vote file is one `none: <why>` line.
+
+### A thread is frozen once its vote begins
+
+Until a `vote-<k>-<voter>.md` exists, `thread` writes the thread again from the list. After that it prints `kept <run>/thread-<k>.md` and `items <n>` and changes nothing, even when `list.md` was edited: the ballots are checked against the thread the voters read. With `list.md` gone or empty, it refuses.
+
+### Nothing to vote on
+
+When the proposal proposes no change, no review found anything, and the list has no item, round 1 needs no vote. `thread` writes `voted.md`, which says so, and no thread. It prints:
+
+```text
+wrote <run>/voted.md
+items 0
+done included 0 discarded 0 undecided 0
+```
 
 ## `file`
 

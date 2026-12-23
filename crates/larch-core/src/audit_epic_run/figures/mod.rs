@@ -24,6 +24,7 @@
 //! * [`transcripts`]: what the transcripts say of the two drivers.
 //! * [`anomalies`]: the anomalies the sessions logged, and their issues.
 //! * [`skill_since`]: the skill each session ran, and what changed in it later.
+//! * [`against`]: the sessions' figures side by side, those of `--beside` too.
 //!
 //! A table is a module with one function that writes its section to the
 //! [`Page`], called from [`render`]. In every cell `-` is unknown, `0` was
@@ -32,6 +33,7 @@
 //! that has none.
 
 pub mod across;
+pub mod against;
 pub mod anomalies;
 pub mod conflicts;
 pub mod context;
@@ -93,6 +95,7 @@ pub fn render(
     driver::write(run, prices, &mut page);
     anomalies::write(run, &mut page);
     skill_since::write(run, &mut page);
+    against::write(run, beside, &mut page);
     page.finish()
 }
 
