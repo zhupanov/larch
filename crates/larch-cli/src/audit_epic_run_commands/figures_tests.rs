@@ -81,11 +81,15 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
     }
 
     /// [`world`], whose forge `prepare` filled before it was read.
-    pub fn world_with(
-        kind: ForgeKind,
-        [input, ..]: Fixture,
-        prepare: impl FnOnce(&World),
-    ) -> World {
+    pub fn world_with(kind: ForgeKind, fixture: Fixture, prepare: impl FnOnce(&World)) -> World {
+        let world = unread(kind, fixture);
+        prepare(&world);
+        world.read();
+        world
+    }
+
+    /// The fixture's epic on one fake forge, not read yet.
+    pub fn unread(kind: ForgeKind, [input, ..]: Fixture) -> World {
         let mut parts = input
             .strip_prefix("=== ")
             .expect("a first mark")
@@ -101,8 +105,6 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
                 &format!("{}\n", text.trim_end_matches('\n')),
             );
         }
-        prepare(&world);
-        world.read();
         world
     }
 

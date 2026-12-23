@@ -388,7 +388,7 @@ The tables are computed from a copy of the run directory's tables, cut to the na
 - the issues found in or against those steps;
 - the skill's history whole, which [*Later commits to the skill*](#later-commits-to-the-skill) cuts itself.
 
-[*Pipeline waits*](#pipeline-waits) reads every step's timeline lines instead and keeps those that fell in the named sessions, because a session can land a step none of its agents was charged to. [*The driver*](#the-driver) also reads every line, for the questions and for the steps held between sessions.
+[*Pipeline waits*](#pipeline-waits) reads every step's timeline lines instead and keeps those that fell in the named sessions, because a session can land a step none of its agents was charged to. [*The driver*](#the-driver) also reads every line, for the questions and for the steps held between sessions, and the messages and skill versions of the session before a named one.
 
 The merges of [*Merges into the default branch*](#merges-into-the-default-branch) are those of the steps kept.
 
@@ -735,7 +735,7 @@ Every step line in order, with the time until the next, so that a proposal can c
 
 ### *The driver*
 
-Seven tables show what the session agents spent around the owners, how long the run waited on the operator, and what lies between one session and the next. They read the epic's records alone, the same way on GitHub and GitLab. Times are UTC, durations `H:MM:SS`, and dollars to the cent. With no session in the epic, the sentence of [*Sessions*](#sessions) stands instead.
+Fourteen tables show what the session agents spent around the owners, how long the run waited on the operator, what lies between one session and the next, and what filled the two drivers' contexts. The first seven read the epic's records, and two cells of theirs [the drivers' transcripts](#the-drivers-transcripts). From [*Context by source*](#context-by-source) on, the tables read the transcripts, the cost rows and [the skill since each session](#the-skill-since-each-session). None reads the forge, so GitHub and GitLab epics give the same tables. Times are UTC, durations `H:MM:SS`, and dollars to the cent. With no session in the epic, the sentence of [*Sessions*](#sessions) stands instead.
 
 #### By interval
 
@@ -761,7 +761,7 @@ A row for each session with a costs comment but the first, against the one that 
 
 - ***Gap***: from the end of the one before to its start. It is `overlap` where it started first, and `-` where either time is unknown. *Held* and *Operator* are `-` for both.
 - ***Held***: `<step> since <time>` for each step held at any moment of the gap, `-` for none, `unknown` with no timeline. A hold begins at an `escalate` line, at an `end` that starts `escalate`, or at an `ask` that holds the step. It ends at the answer of the last question that still holds the step, at a note `own <n>: ...`, or at any other line of the step but a note. This cell also rests on the timelines its holds began in.
-- ***Operator*** is `unknown`: what the operator wrote is in the transcripts alone.
+- ***Operator***: the times of the operator's messages in the gap, from the transcripts of the two sessions' loop drivers. It is `none` where a transcript was read and holds none, `-` where neither was found, and `unknown` for a read made before `messages.tsv` existed. A time stands once for each message sent in that second. Messages of a transcript the two sessions share count once, and so do those of the same second where a costs comment names no transcript.
 - ***No costs row***: the sessions of the next table that fall in this gap. This cell also rests on what shows them. *Evidence* lists the ids of both cells; the row's others rest on its two sessions alone.
 
 With no row it says `None: fewer than two sessions ran the steps.` or, with `--session`, `None: these sessions are the first that ran the steps.`
@@ -772,8 +772,9 @@ A session agent that died before its first checkpoint leaves no costs comment. T
 
 | Known from | The session |
 |---|---|
+| `the transcript` | was started by the loop driver, as its transcript shows, and has no costs comment, whatever else records it |
 | `the anomalies` | has an anomalies comment and no costs comment |
-| `the timeline` | has a timeline comment and neither of the others |
+| `the timeline` | has a timeline comment and neither of the other two comments |
 | `the numbering` | its number lies between two its loop recorded, and no record of any kind has it |
 
 Sessions that name no loop, as every protocol-1 session, are taken as one loop. Protocol 1's numbers are those of its session agents. A loop can start past 1 when it resumed another driver's directory, so numbers below its lowest are not counted.
@@ -782,7 +783,9 @@ A session without a costs comment recorded neither its loop nor its number, so i
 
 More than 100 missing numbers in a row are one row, `sessions <first> to <last>`: only a malformed record leaves so many.
 
-*Started* is `-`. *Between* is `before <session>` for the gap the number falls in: after the nearest lower recorded session of its loop, when the next session to start is a later one of that loop and both times show a gap. With `--session`, the table keeps the named sessions and those that fall right before one. With no row it says `None.`
+A session the transcript shows has the number its call names. Its key is that of a session with no costs comment that began between the call before and its own, where there is one. A call made while a recorded session of its number ran is that session's. So is the last call right before a session whose key was issued a second past the clock, whether or not its end is known. From its key on, a session whose end is unknown has only the first call, and only when that call comes before the next recorded session's key. The conversation can hold several loops, so its loop is the one with room for the number then: that loop's recorded sessions before the call have lower numbers, and those after it higher ones. The loop of the recorded session nearest before the call is tried first. Where none has room, the row names no loop and comes after those that do.
+
+*Started* is the time of that call, and `-` for a session known from elsewhere. *Between* is `before <session>` for the gap the session falls in. For one the transcript shows, it is the gap that contains *Started*. For the others it is the gap after the nearest lower recorded session of their loop, when the next session to start is a later one of that loop and both times show a gap. With `--session`, the table keeps the named sessions and those that fall right before one. With no row it says `None.`
 
 #### By question
 
@@ -797,6 +800,62 @@ With `--session`, it shows the askings in the named sessions and those with work
 #### Both, a step
 
 What a finished step cost each session with the session agent counted in: *Driver* is the driver's dollars of `sessions.tsv`, *Own* the sum of its `own` cost rows (`-` with none), and *Both, a step* the two over the steps finished. It is `-` where either sum is unknown, as with no `own` row, or where the steps finished are no whole number above 0.
+
+#### Context by source
+
+What filled each session agent's context, a row for each of its spans in `contexts.tsv`. *Ends at* is `first checkpoint`, `compaction` or `end`. The seven sources from *Operator* to *Harness* are [the columns of that table](#the-drivers-transcripts), in characters, since tokens can't be split by source. *All* is their sum. Thinking, the system prompt and the tool definitions are in none: *Opening* below holds the last two. A session with no transcript is one row of `-`.
+
+#### Compactions
+
+A row for each compaction of the session agent: *Trigger* is `auto` or `manual`, and *Before* and *After* are tokens. Each is `-` where the transcript doesn't say. A transcript with no compaction is one row of `none`, and a session with no transcript one row of `-`.
+
+#### Opening and drain
+
+A row for each session, from the session agent's row of `drivers.tsv`. *Transcript* says whether it was found.
+
+- ***Opening***: the context at the first request, from the transcript, else from the cost row.
+- ***First checkpoint***: the context on the session's first checkpoint line, `-` with none.
+- ***Drained*** and ***Its context***: when the session agent began to drain, and at how many tokens. *Drained* is `none`, and *Its context* `-`, where every checkpoint it ran said its context was under the limit.
+- ***From***: `recorded`, `transcript` or `checkpoint`, as [`read` found it](#the-drivers-transcripts). `checkpoint` says only that the limit had been reached by then.
+
+#### The loop driver's model
+
+A row for each cost row of the loop driver. *The skill's* is `sonnet`, the model family `/implement-epic` names for its loop driver. *Same* compares each of the row's models with it by family: the model's name in lower case, without a leading `claude-`, up to its first `-`. It is `yes` where all match, `no` where none does, `mixed: <the matching models> of <n>` otherwise, and `unknown` with no model recorded. With no such row it says `None: no session ran under the loop driver.`
+
+#### The loop driver's requests by prompt
+
+The requests of the interval the loop driver's cost row priced for the session, by what began their turn. *Prompt* is the turn's `prompt` in [`loop-turns.tsv`](#the-drivers-transcripts). A session has a row for each prompt that has requests there, and an `all` row. The sessions' intervals don't overlap, so summing them counts the loop once.
+
+- ***Dollars***: each request at the prices `/implement-epic` prices by, the whole request times its model's factor when its context is past the model's threshold. It is `-` where no request had a price.
+- **A request whose model has no price** is counted in the requests and in no dollars. A line after the table lists them: ``With no price, counted in no dollars: `<session>`, <n>; … (<models>).``
+- **A session with no transcript or an empty interval** is one row of `-`.
+
+#### The operator's messages
+
+A row for each turn of the loop driver's that the operator began, in the same interval, by time. *Time* and *Prompt* list each message of the turn, `operator` or `answer`, comma-separated. *Purpose* is the turn's `purpose`, `-` for none. *Requests* and *Dollars* count as in the table above.
+
+**The operator's words are never shown.** A message can name a private project, so `read` copies none and the row has its time alone.
+
+Turns outside the interval are counted alone: ``Outside the interval, left out: `<session>`, <n>; ….`` A session with no transcript or an empty interval is one row of `-`. One whose interval has no turn of the operator's has no row, and with no row at all the table says `None: no turn of the operator's in any loop driver's interval.`
+
+#### Skill versions
+
+A row for each session. *Loop* is its loop's id. *Recorded* and *Source commit* are the release version and the source commit, by its first 8 characters, of the session's `skill` line. Each is `-` where none was recorded.
+
+*Changed* is `yes` where *Recorded* differs from that of the same loop's session before, and `no` where it is equal. It is `-` for a loop's first session and where either version or the loop is unknown. larch never updates itself, but the installed release can be refreshed between two sessions of one loop.
+
+#### A read from before a table
+
+A run directory that `read` filled before it wrote one of these tables has a sentence in that table's place:
+
+| Table | What it says |
+|---|---|
+| *Context by source* | `No contexts table: read ran before it read the drivers' transcripts, so what filled the contexts is unknown.` |
+| *Compactions* | `No compactions table: read ran before it read the drivers' transcripts, so the compactions are unknown.` |
+| *Opening and drain* | `No drivers table: read ran before it read the drivers' transcripts, so the openings and drains are unknown.` |
+| *The loop driver's requests by prompt* | `No table of the loop driver's turns or requests: read ran before it read the drivers' transcripts, so what they were spent on is unknown.` |
+| *The operator's messages* | `No table of the loop driver's turns or requests: read ran before it read the drivers' transcripts, so the operator's messages are unknown.` |
+| *Skill versions* | `No skills table: read ran before it read each session's skill version, so the versions are unknown.` |
 
 ### *Anomalies*
 
