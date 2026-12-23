@@ -352,88 +352,13 @@ fn makefile_process_hits(path: &str, source: &str) -> Result<Vec<ProcessHit>, Li
 
 fn yaml_process_hits(path: &str, source: &str) -> Result<Vec<ProcessHit>, LintError> {
     let mut hits = Vec::new();
-    for (line, command) in yaml_shell_blocks(source) {
+    for (line, command) in syntax::yaml_shell_blocks(source) {
         hits.extend(shell_process_hits(
             path,
             syntax::shell_commands(&command, line.saturating_sub(1))?,
         )?);
     }
     Ok(hits)
-}
-
-/// Return static shell-bearing YAML fields while retaining their source lines.
-///
-/// GitHub workflows and pre-commit configurations use simple `run`, `entry`,
-/// and `entrypoint` scalar or block values. Their shell content is always
-/// delegated to the maintained Bash parser; this small wrapper only selects
-/// the YAML field and preserves indentation-bounded literal blocks.
-fn yaml_shell_blocks(source: &str) -> Vec<(usize, String)> {
-    let lines: Vec<&str> = source.lines().collect();
-    let mut blocks = Vec::new();
-    let mut index = 0;
-    while index < lines.len() {
-        let raw = lines[index];
-        let Some((indent, payload)) = yaml_shell_payload(raw) else {
-            index += 1;
-            continue;
-        };
-        if matches!(payload, "|" | "|-" | "|+" | ">" | ">-" | ">+") {
-            let mut body = String::new();
-            let mut first_line = None;
-            index += 1;
-            while index < lines.len() {
-                let candidate = lines[index];
-                if !candidate.trim().is_empty() && leading_spaces(candidate) <= indent {
-                    break;
-                }
-                if !candidate.trim().is_empty() {
-                    first_line.get_or_insert(index + 1);
-                    body.push_str(candidate.trim_start());
-                }
-                body.push('\n');
-                index += 1;
-            }
-            if let Some(line) = first_line {
-                blocks.push((line, body));
-            }
-            continue;
-        }
-        if !payload.is_empty() {
-            blocks.push((index + 1, unquote_yaml_scalar(payload).to_owned()));
-        }
-        index += 1;
-    }
-    blocks
-}
-
-fn yaml_shell_payload(line: &str) -> Option<(usize, &str)> {
-    let indent = leading_spaces(line);
-    let mut trimmed = line[indent..].trim_start();
-    if let Some(rest) = trimmed.strip_prefix("- ") {
-        trimmed = rest;
-    }
-    for key in ["run", "entry", "entrypoint"] {
-        let prefix = format!("{key}:");
-        if let Some(payload) = trimmed.strip_prefix(&prefix) {
-            return Some((indent, payload.trim()));
-        }
-    }
-    None
-}
-
-fn leading_spaces(line: &str) -> usize {
-    line.len() - line.trim_start_matches(' ').len()
-}
-
-fn unquote_yaml_scalar(value: &str) -> &str {
-    if value.len() >= 2
-        && ((value.starts_with('"') && value.ends_with('"'))
-            || (value.starts_with('\'') && value.ends_with('\'')))
-    {
-        &value[1..value.len() - 1]
-    } else {
-        value
-    }
 }
 
 fn prohibited_program(words: &[String]) -> Option<String> {
@@ -490,7 +415,6 @@ mod tests {
     use super::{
         DeveloperTooling7685ClosureRule, executable_index, is_developer_tooling_surface,
         is_manifest_runtime_surface, prohibited_program, retained_module_closure_findings,
-        yaml_shell_blocks,
     };
     use crate::{GitCli, Repository, Rule};
     use std::{collections::BTreeSet, path::PathBuf};
@@ -562,7 +486,7 @@ mod tests {
     #[test]
     fn finds_scalar_and_block_yaml_commands() {
         assert_eq!(
-            yaml_shell_blocks("entry: gh api /user\nrun: |\n  git status\n"),
+            crate::syntax::yaml_shell_blocks("entry: gh api /user\nrun: |\n  git status\n"),
             vec![
                 (1, "gh api /user".to_owned()),
                 (3, "git status\n".to_owned()),

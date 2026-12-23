@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use crate::{
     Finding, LintError, RepoPath, Repository, Rule, RuleDispatchPriority, RuleMetadata, RuleOutput,
-    repository::AnalysisCache,
+    repository::AnalysisCache, syntax,
 };
 
 const NAME: &str = "command-registry";
@@ -26,6 +26,12 @@ const HOOKS_PATH: &str = "hooks/hooks.json";
 const IMPLEMENT_EPIC_DOMAIN: &str = "implement-epic";
 const IMPLEMENT_EPIC_COMMANDS_PATH: &str = "crates/larch-cli/src/implement_epic_commands.rs";
 const IMPLEMENT_EPIC_COMMAND_ENUM: &str = "ImplementEpicCommand";
+const LAUNCHER_MARKERS: &[&str] = &[
+    "bin/larch",
+    "scripts/larch.sh",
+    "target/release/larch",
+    "target/$TARGET/release/larch",
+];
 const SCHEMA_VERSION: u32 = 3;
 const CHIEF_MIGRATION_ISSUE: u64 = 7687;
 const MIGRATION_UMBRELLA_ISSUES: std::ops::RangeInclusive<u64> = 7673..=7687;
@@ -33,6 +39,10 @@ const MIGRATION_UMBRELLA_ISSUES: std::ops::RangeInclusive<u64> = 7673..=7687;
 static HOOK_PATH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"\$\{CLAUDE_PLUGIN_ROOT\}/(?P<path>[^\"\\\s]+)"#)
         .expect("hook command path expression is valid")
+});
+static SHELL_FUNCTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(?:function\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{")
+        .expect("shell function expression is valid")
 });
 static CLEAN_INSTALL_CASE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -71,7 +81,10 @@ impl Rule for CommandRegistryRule {
         let callers = analysis.callers(repository)?;
         let clean_install_cases = analysis.clean_install_cases(repository)?;
         let clap_verbs = analysis.clap_verbs(repository)?;
-        validate_ledger(&ledger, &callers, &clean_install_cases, &clap_verbs)
+        let validation = validate_ledger(&ledger, &callers, &clean_install_cases, &clap_verbs)?;
+        let mut findings = validation.findings().to_vec();
+        findings.extend(unregistered_caller_findings(repository, &ledger)?);
+        Ok(RuleOutput::from_findings(findings))
     }
 }
 
@@ -731,19 +744,9 @@ fn discover_callers(
             continue;
         };
         let content = repository.read_utf8(path)?;
-        let mut rust = filter_selectors(extract_selectors(&content, "bin/larch"), known);
-        for marker in [
-            "scripts/larch.sh",
-            "target/release/larch",
-            "target/$TARGET/release/larch",
-        ] {
-            for selector in filter_selectors(extract_selectors(&content, marker), known) {
-                if !rust.contains(&selector) {
-                    rust.push(selector);
-                }
-            }
-        }
-        rust.sort();
+        let mut selectors = launcher_selectors(&content);
+        selectors.extend(forwarded_selectors(path.as_str(), &content)?);
+        let rust = filter_selectors(selectors, known);
         if rust.is_empty() {
             continue;
         }
@@ -757,7 +760,56 @@ fn discover_callers(
     Ok(callers)
 }
 
-fn filter_selectors(selectors: Vec<String>, known: &BTreeSet<CommandKey>) -> Vec<String> {
+/// Every selector-shaped launcher invocation in one caller, sorted and unique.
+fn launcher_selectors(content: &str) -> BTreeSet<String> {
+    LAUNCHER_MARKERS
+        .iter()
+        .flat_map(|marker| extract_selectors(content, marker))
+        .collect()
+}
+
+/// Report launcher invocations whose command has no ownership row.
+///
+/// Caller discovery keeps only registered selectors, so without this check a
+/// live command that was never registered escapes every ownership, caller, and
+/// clean-install requirement.
+fn unregistered_caller_findings(
+    repository: &Repository,
+    ledger: &Ledger,
+) -> Result<Vec<Finding>, LintError> {
+    let known: BTreeSet<CommandKey> = ledger.commands.iter().map(CommandRecord::key).collect();
+    let hook_paths = discover_hook_paths(repository)?;
+    let mut findings = Vec::new();
+    for path in repository.paths() {
+        if classify_caller(path.as_str(), &hook_paths).is_none() {
+            continue;
+        }
+        let content = repository.read_utf8(path)?;
+        // A backtick ends a quoted command, so the words after it are prose.
+        let mut selectors = launcher_selectors(&content.replace('`', "|"));
+        selectors.extend(forwarded_selectors(path.as_str(), &content)?);
+        for selector in selectors {
+            let Ok((domain, verb)) = parse_selector(&selector) else {
+                continue;
+            };
+            // Comments quote exit codes after the launcher name, and `*` marks
+            // a dynamic verb that names no single command.
+            if !verb.starts_with(|first: char| first.is_ascii_lowercase())
+                || known.contains(&CommandKey::new(domain, verb))
+            {
+                continue;
+            }
+            findings.push(Finding::new(
+                path.as_str(),
+                1,
+                format!("live command {selector} has no ownership row in {LEDGER_PATH}"),
+            ));
+        }
+    }
+    Ok(findings)
+}
+
+fn filter_selectors(selectors: BTreeSet<String>, known: &BTreeSet<CommandKey>) -> Vec<String> {
     let domains: BTreeSet<&str> = known.iter().map(|key| key.domain.as_str()).collect();
     selectors
         .into_iter()
@@ -790,7 +842,7 @@ fn classify_caller(path: &str, hook_paths: &BTreeSet<String>) -> Option<CallerKi
     {
         return None;
     }
-    if path.starts_with("skills/") {
+    if path.starts_with("skills/") || path.starts_with(".claude/skills/") {
         Some(CallerKind::Skill)
     } else if (path.starts_with("agents/") || path.starts_with(".claude/agents/"))
         && Path::new(path)
@@ -805,6 +857,7 @@ fn classify_caller(path: &str, hook_paths: &BTreeSet<String>) -> Option<CallerKi
     {
         Some(CallerKind::Script)
     } else if path.starts_with(".github/workflows/")
+        || path.starts_with(".github/actions/")
         || matches!(path, "Makefile" | ".pre-commit-config.yaml")
     {
         Some(CallerKind::Ci)
@@ -873,6 +926,70 @@ fn extract_selectors(content: &str, marker: &str) -> Vec<String> {
         }
     }
     selectors.into_iter().collect()
+}
+
+/// Selectors that reach the launcher through a shell function forwarding them.
+fn forwarded_selectors(path: &str, content: &str) -> Result<BTreeSet<String>, LintError> {
+    let normalized = content.replace("\\\r\n", " ").replace("\\\n", " ");
+    let functions: BTreeSet<&str> = LAUNCHER_MARKERS
+        .iter()
+        .flat_map(|marker| forwarding_functions(&normalized, marker))
+        .collect();
+    let mut selectors = BTreeSet::new();
+    if functions.is_empty() {
+        return Ok(selectors);
+    }
+    let extension = Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str());
+    let blocks = match extension {
+        Some("md") => syntax::markdown_shell_blocks(content),
+        Some("yaml" | "yml") => syntax::yaml_shell_blocks(content),
+        _ => vec![(1, content.to_owned())],
+    };
+    for (_, block) in blocks {
+        for words in syntax::all_shell_command_words(&block)? {
+            // `time` is a shell keyword, so the function it times still runs.
+            let command = match words.as_slice() {
+                [keyword, timed @ ..] if keyword == "time" => timed,
+                command => command,
+            };
+            if let [name, domain, verb, ..] = command
+                && functions.contains(name.as_str())
+                && valid_token(domain)
+                && valid_token(verb)
+            {
+                let _ = selectors.insert(format!("{domain} {verb}"));
+            }
+        }
+    }
+    Ok(selectors)
+}
+
+/// Shell functions that pass all of their arguments straight to the launcher.
+fn forwarding_functions<'content>(content: &'content str, marker: &str) -> BTreeSet<&'content str> {
+    let mut functions = BTreeSet::new();
+    let mut enclosing = None;
+    for line in content.lines() {
+        if let Some(captures) = SHELL_FUNCTION.captures(line) {
+            enclosing = captures.name("name").map(|name| name.as_str());
+        }
+        if let Some(name) = enclosing
+            && line.split(marker).skip(1).any(|after| {
+                after
+                    .trim_start_matches(['"', '\''])
+                    .trim_start()
+                    .starts_with("\"$@\"")
+            })
+        {
+            let _ = functions.insert(name);
+        }
+        let trimmed = line.trim();
+        if trimmed.starts_with('}') || trimmed.ends_with("; }") {
+            enclosing = None;
+        }
+    }
+    functions
 }
 
 fn literal_words(text: &str) -> Vec<String> {
@@ -1279,6 +1396,16 @@ mod tests {
             .map(|captures| captures["path"].to_owned())
             .collect();
         assert_eq!(paths, ["scripts/hook.sh"]);
+    }
+
+    #[test]
+    fn forwarded_selectors_read_only_the_shell_of_each_caller_kind() {
+        let script = "run() {\n  scripts/larch.sh \"$@\"\n}\nrun fixture first\n";
+        let markdown = format!("Then run fixture prose.\n\n```bash\n{script}```\n");
+        for (path, content) in [("scripts/a.sh", script), ("skills/a/SKILL.md", &markdown)] {
+            let selectors = super::forwarded_selectors(path, content).expect("selectors");
+            assert_eq!(Vec::from_iter(selectors), ["fixture first"], "{path}");
+        }
     }
 
     #[test]

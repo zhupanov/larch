@@ -164,6 +164,13 @@ Tests and repository-only bootstrap code are not production exceptions.
 independent oracle. The lint bootstrap row above is confined to repository
 discovery and tracked-path enumeration because `larch-lint` cannot depend on
 product crates while it validates them. Production suppression cannot widen
-either exception. The rule also re-runs the command registry's syntax-aware
-Python retirement proof for every #7675 command and rejects the retired
-`push rebase` state-machine symbols.
+either exception.
+
+The matrix and the closed request families are current requirements: the rule
+fails on a missing, stale or duplicate row. The `issue` column is a historical
+record of the issue that settled each surface's owner. It assigns no open work,
+including on the `later-domain` rows, which are live prompts, scripts and
+configuration that run installed Git. The rule also pins the registry rows
+planned under #7675 to the exact command set that migration produced. That
+check is historical: a deliberate retirement of one of those commands changes
+the pinned set with it.

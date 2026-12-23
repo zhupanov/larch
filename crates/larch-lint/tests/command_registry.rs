@@ -162,6 +162,98 @@ fn caller_inventory_and_clean_install_coverage_are_enforced() {
 }
 
 #[test]
+fn live_caller_of_an_unregistered_command_is_rejected() {
+    let source: &[u8] = b"`scripts/larch.sh` owns every call. `scripts/larch.sh fixture` runs it.\n\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" fixture run\n\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" fixture orphan \\\n  --flag\n\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" missing domain\n";
+    for (path, kind) in [
+        ("skills/example/SKILL.md", "skill"),
+        (".claude/skills/example/SKILL.md", "skill"),
+        (".github/actions/example/action.yaml", "ci"),
+    ] {
+        let repository = TempRepo::new();
+        let command = command_row("rust", Some("clean-install-fixture-run"));
+        let registry = format!(
+            "{command}\n[[callers]]\npath = \"{path}\"\nkind = \"{kind}\"\nrust = [\"fixture run\"]\n"
+        );
+        prepare(&repository, &registry);
+        repository.write(path, source);
+        repository.commit_all();
+
+        TempRepo::command_from(repository.path())
+            .args(["rule", "command-registry"])
+            .assert()
+            .code(1)
+            .stdout(predicate::str::contains(format!(
+                "{path}:1: live command fixture orphan has no ownership row"
+            )))
+            .stdout(predicate::str::contains(
+                "live command missing domain has no ownership row",
+            ))
+            .stdout(predicate::str::contains("fixture runs").not())
+            .stdout(predicate::str::contains("owns every").not())
+            .stdout(predicate::str::contains("clean-install-coverage-missing").not());
+    }
+}
+
+#[test]
+fn rows_without_an_exact_migration_leaf_fail_closed() {
+    for leaf in ["0", "7685"] {
+        let repository = TempRepo::new();
+        let command = command_row("rust", None)
+            .replace("migration_issue = 7661", &format!("migration_issue = {leaf}"));
+        prepare(&repository, &command);
+        repository.commit_all();
+
+        TempRepo::command_from(repository.path())
+            .args(["rule", "command-registry"])
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains(
+                "fixture run lacks an exact non-umbrella migration leaf",
+            ));
+    }
+}
+
+#[test]
+fn calls_through_a_forwarding_function_are_live_callers() {
+    let path = ".github/actions/example/action.yaml";
+    let script = "  plugin_larch() {\n    LARCH_BINARY=\"$built\" \\\n      \"$GITHUB_WORKSPACE/scripts/larch.sh\" \"$@\"\n  }\n  # plugin_larch reads nothing here\n  echo plugin_larch reads nothing\n  true # plugin_larch reads nothing\n  echo \"; plugin_larch reads nothing\"\n  if plugin_larch --version \\\n    && plugin_larch fixture run --output out && time plugin_larch fixture orphan --root \"$(pwd)\"; then\n    other_larch fixture ignored\n  fi\n";
+    let source = format!("run: |\n{script}");
+    let commented = format!("run: | # plugin validation\n{script}");
+    for (source, callers, finding) in [
+        (
+            &source,
+            format!("[[callers]]\npath = \"{path}\"\nkind = \"ci\"\nrust = [\"fixture run\"]\n"),
+            "live command fixture orphan has no ownership row",
+        ),
+        (
+            &source,
+            String::new(),
+            "production caller .github/actions/example/action.yaml is missing from the ledger",
+        ),
+        (
+            &commented,
+            String::new(),
+            "production caller .github/actions/example/action.yaml is missing from the ledger",
+        ),
+    ] {
+        let repository = TempRepo::new();
+        let command = command_row("rust", Some("clean-install-fixture-run"));
+        prepare(&repository, &format!("{command}\n{callers}"));
+        repository.write(path, source.as_bytes());
+        repository.commit_all();
+
+        TempRepo::command_from(repository.path())
+            .args(["rule", "command-registry"])
+            .assert()
+            .code(1)
+            .stdout(predicate::str::contains(finding))
+            .stdout(predicate::str::contains("reads nothing").not())
+            .stdout(predicate::str::contains("fixture ignored").not())
+            .stdout(predicate::str::contains("stale kind or command selectors").not());
+    }
+}
+
+#[test]
 fn retired_commands_reject_live_callers() {
     let repository = TempRepo::new();
     let mut registry = command_row("retired", None);

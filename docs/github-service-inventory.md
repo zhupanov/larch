@@ -1,9 +1,24 @@
 # GitHub Service Inventory
 
-This inventory records every GitHub service operation, its adapter method, its
-current command owner, and the issues that established the boundary. Historical
-completion columns remain in the linted matrix for audit continuity. Exact
-command and implementation-leaf ownership lives in the command registry.
+This inventory records every GitHub service operation, its adapter method and
+the live commands that call it. Exact command ownership lives in the command
+registry.
+
+Two kinds of fact sit side by side here:
+
+- **Current requirements.** The `operation`, `adapter_owner`, `current_owner`
+  and `commands` columns describe the code as it runs. `service-ownership`
+  checks that the adapter is tracked and that each command exists with the
+  recorded owner. It does not discover a caller that has no row, so a change
+  that adds a service call adds its row.
+- **Historical record.** `planning_issues` and the three completion columns
+  record how the command reached Rust, as do the issue-by-issue notes in this
+  document. They assign no current work. The lint still requires the recorded
+  issues and completion states to agree with the registry, but they do not
+  require a command to stay: retiring one removes it from its row.
+
+A `domain *` selector covers a domain whose GitHub calls share one service
+seam. It does not claim that every verb in the domain reaches GitHub.
 
 ## Checked scope
 
@@ -211,7 +226,7 @@ actions	crates/larch-adapters/src/github_actions.rs	rust	#7676,#7685,#8362,#8862
 attestations	crates/larch-adapters/src/github/attestation.rs	rust	#7674	complete	complete	complete	release validate-assets
 comments	crates/larch-adapters/src/github_rest.rs	rust	#7680,#7682,#9112	complete	complete	complete	clarify *,epic mutate,epic reconcile-in-flight,epic wire
 dependency-consumers	crates/larch-adapters/src/github/operations.rs	rust	#7682	complete	complete	complete	deps *
-issue-dependencies	crates/larch-adapters/src/github/operations.rs	rust	#7682,#7685,#8946,#9112	complete	complete	complete	block-issue *,issue add-blocked-by,issue create-batch,issue migration-audit,epic wire,epic prepare,epic mutate
+issue-dependencies	crates/larch-adapters/src/github/operations.rs	rust	#7682,#7685,#8946,#9112	complete	complete	complete	block-issue *,issue add-blocked-by,issue create-batch,issue migration-audit,epic wire,epic prepare,epic mutate,combine-issues apply
 issue-sub-issues	crates/larch-adapters/src/github/operations.rs	rust	#7682,#9112	complete	complete	complete	issue add-sub-issue,epic wire,epic prepare,epic mutate
 issue-creation	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7682,#8946	complete	complete	complete	issue cleanup-failed,issue create-batch,issue create-one,issue write-sentinel
 issue-body-blocks	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7680,#7682	complete	complete	complete	named-block write,plan-block read,plan-block write
@@ -224,6 +239,7 @@ issue-backlog-comments	crates/larch-adapters/src/github_rest.rs	rust	#7682	compl
 issue-backlog-closure-references	crates/larch-adapters/src/github/operations.rs	rust	#7682	complete	complete	complete	analyze-issues fetch,analyze-issues run
 issues	crates/larch-adapters/src/github_rest.rs	rust	#7685,#7684	complete	complete	complete	issue migration-audit,rejected-analysis prepare
 audit-report-issues	crates/larch-adapters/src/github_rest.rs	rust	#7682	complete	complete	complete	audit-runs bugs-backlog-nudge,audit-runs close-priors
+audit-report-closure	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7682	complete	complete	complete	audit-runs close-priors
 audit-pull-requests	crates/larch-adapters/src/github/operations.rs	rust	#7682	complete	complete	complete	audit-runs map-runs,audit-runs preflight,audit-runs resolve-prs
 rebalance-pull-requests	crates/larch-adapters/src/github/operations.rs	rust	#7685	complete	complete	complete	issue migration-audit,rebalance-tests run
 combine-issues	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7682	complete	complete	complete	combine-issues *
@@ -248,9 +264,67 @@ tracking-issue-comment-reads	crates/larch-adapters/src/github_rest.rs	rust	#7680
 tracking-issue-comment-mutations	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7680,#7681,#7682,#8789,#8837	complete	complete	complete	diagrams upsert,tracking post-issue,tracking-issue append-comment,tracking-issue upsert-summary
 tracking-issue-lifecycle	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7680,#7682	complete	complete	complete	design init-runparams,tracking-issue create-issue,tracking-issue mark-false-positive,tracking-issue rename
 epic-conversion	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7682	complete	complete	complete	epic mutate
+admission-reads	crates/larch-adapters/src/github_rest.rs	rust	#7677	complete	complete	complete	admission gate
+governance-reads	crates/larch-adapters/src/github/operations.rs	rust	#7681,#8993	complete	complete	complete	issue governance-gate,plan-receipt refresh,ship governance-refresh
+plan-receipt-mutations	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7681,#8993	complete	complete	complete	plan-receipt refresh,ship governance-refresh
+open-blocker-reads	crates/larch-adapters/src/github/operations.rs	rust	#7677	complete	complete	complete	blocker all-open
+bug-analysis-reads	crates/larch-adapters/src/github/operations.rs	rust	#7682	complete	complete	complete	analyze-bugs prefetch
+bug-learning-reads	crates/larch-adapters/src/github_rest.rs	rust	#7682	complete	complete	complete	learn-from-bugs check-proposals,learn-from-bugs prepare
+audit-run-issue-reads	crates/larch-adapters/src/github_rest.rs	rust	#8673	complete	complete	complete	audit-runs fix-merge,audit-runs issue-search,audit-runs label-check
+audit-run-merged-history	crates/larch-adapters/src/github/operations.rs	rust	#8673	complete	complete	complete	audit-runs fix-merge
+audit-run-comments	crates/larch-adapters/src/github/issue_mutation.rs	rust	#8673	complete	complete	complete	audit-runs comment
+epic-audit-reads	crates/larch-adapters/src/github/operations.rs	rust	#8411	complete	complete	complete	audit-epic apply,audit-epic persist-proposal,audit-epic snapshot
+epic-audit-mutations	crates/larch-adapters/src/github/issue_mutation.rs	rust	#8411	complete	complete	complete	audit-epic apply
+epic-run-forge	crates/larch-adapters/src/github/operations.rs	rust	#9096,#9141,#9152,#9155,#9156,#9160,#9164,#9165,#9167,#9168,#9169,#9170,#9171,#9174,#9175,#9176,#9178,#9179,#9184,#9185,#9188,#9189,#9191,#9194,#9195,#9197,#9201,#9202,#9203,#9205,#9213,#9250	complete	complete	complete	audit-epic-run *,implement-epic *
+debate-issue-mutations	crates/larch-adapters/src/github/issue_mutation.rs	rust	#8032,#8653,#8654	complete	complete	complete	debate abort-run,debate init-run,debate publish-finish,debate title-transition
+debate-issue-reads	crates/larch-adapters/src/github/issue_mutation.rs	rust	#8032	complete	complete	complete	debate issue-prepare
+debate-comment-mutations	crates/larch-adapters/src/github/issue_mutation.rs	rust	#8032,#8653,#8654	complete	complete	complete	debate abort-run,debate publish-finish,debate round-ingest
+debate-comment-reads	crates/larch-adapters/src/github_rest.rs	rust	#8032,#8653,#8654	complete	complete	complete	debate abort-run,debate comment-verify,debate publish-finish,debate round-ingest
+decompose-dependencies	crates/larch-adapters/src/github/operations.rs	rust	#7680	complete	complete	complete	decompose migrate-deps
+decompose-closure	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7680	complete	complete	complete	decompose close-original
+difficulty-labels	crates/larch-adapters/src/github_rest.rs	rust	#7684	complete	complete	complete	difficulty sync-labels
+difficulty-label-mutations	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7684	complete	complete	complete	difficulty sync-labels
+oos-issue-mutations	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7680	complete	complete	complete	oos file
+oos-priority-label	crates/larch-adapters/src/github_rest.rs	rust	#7680	complete	complete	complete	oos file
+token-report-issue	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7683	complete	complete	complete	report-tokens analyze
+triage-mutations	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7682	complete	complete	complete	triage apply
 ```
 <!-- github-service-ownership:end -->
 <!-- markdownlint-enable MD010 -->
+
+### Outside writes with a narrow caller set
+
+These are the live callers of the writes that the maintenance removals in
+epic #9677 touch. A shared operation outlives any one caller in its row.
+
+| Write | Live callers | Shared owner |
+|---|---|---|
+| Migration report publication | `.github/workflows/migration-governance.yaml`, which runs `issue migration-audit` (reads only) and then `tracking-issue upsert-summary` | `tracking_issue_commands.rs`, the owner of every other summary comment |
+| Creating the combined issue | `combine-issues apply` | `create_with_rollback` in `issue_mutation_support.rs`, which closes the orphan a failed create leaves. Also used by issue filing, `tracking-issue create-issue`, `audit-epic apply`, `report-tokens analyze` and `stall-recovery file-report` |
+| Closing issue-combination sources | `combine-issues apply`, `close-sources` and `close-stale` | `IssueMutationOwner::close_with_comment`, also used by `audit-runs close-priors` and the design terminal commands |
+| Dependency edges of a combined issue | `combine-issues apply` writes the inherited edges itself. `skills/combine-issues/SKILL.md` also calls `block-issue add-blocked-by` for a blocked item, and `issue add-blocked-by` for remapped and audit edges | `OctocrabGitHubService::add_blocked_by` in `github/operations.rs`. In `issue_dependency_commands.rs`, `block-issue add-blocked-by` calls it from `mutate_block_issue`, and `issue add-blocked-by` from `apply_blocked_by_edge` |
+| Dependency edges from the dependency audit | `deps apply` | `apply_blocked_by` in `issue_dependency_commands.rs`, over the same adapter method. Also used by `oos file`; `issue create-batch` uses its policy variant, and `decompose migrate-deps` calls the adapter directly |
+| Rewriting and closing issues from the dependency audit | `deps apply` | `IssueMutationOwner::apply` and `close_not_planned`, also used by issue filing, `decompose` and `triage apply` |
+| Repository-specific label creation | `gh agnix-ensure-label`, called only by `.claude/skills/agnix-fix/SKILL.md` | the typed label service, also used by `clarify label`, `difficulty sync-labels` and `oos file` |
+
+The `combine-issues` writes and `issue add-blocked-by` pass the live-mutation
+gate with `--operator-invoked` or a run context. `block-issue add-blocked-by`
+requires `--operator-invoked` and has no run-context flags. `deps apply`
+rewrites bodies and adds edges with the operator's authorization built in,
+because the skill asks before it runs the command. Its closes go through
+`close_not_planned`, which takes no authorization.
+
+Two run-log writes go to object storage rather than GitHub:
+
+- **Final report publication.** `run-log migrate-layout verify` and `run-log
+  cleanup-old-prefixes verify` each upload one report, and each refuses without
+  `--authorize-report-publication`. Both call `publish_final_report` in
+  `run_log_migration_commands.rs`. It uses the shared create-only
+  `ObjectStore::upload_create`, then reads the object back. This is separate from
+  the migration governance summary in the table, which is a GitHub comment.
+- **Remote object deletion.** `run-log cleanup-old-prefixes` is the only
+  production command that performs it, through `ObjectDelete` in
+  `crates/larch-core/src/object_store.rs`.
 
 `crates/larch-lint/data/command-registry.toml` is the authoritative per-command
 ledger. Its required `planning_issue` records historical roadmap placement and
