@@ -11,7 +11,6 @@ use super::{
     watching::{agent_files, check_transcript, cli_costs, price_table, session_dir_of, step_names},
 };
 use larch_core::implement_epic::{
-    audit::{Costs, gather, is_session_key, parse_costs},
     bindings::transcript_id,
     blocks::{self, parts},
     cost::{
@@ -21,6 +20,7 @@ use larch_core::implement_epic::{
         render_session, session_rows, transcript_line,
     },
     forge::{Comment, RunForge},
+    records::{Costs, gather, is_session_key, parse_costs},
     settings::dollars,
     utc_now,
     version::parse_skill_line,

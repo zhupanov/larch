@@ -7,7 +7,7 @@
 #[cfg(test)]
 pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
     use super::super::{Names, Pace, World, block_on, lines, names};
-    use crate::audit_implement_epic_commands::{CollectArgs, collect};
+    use crate::audit_epic_run_commands::audited::audited;
     use crate::implement_epic_commands::{
         DraftArgs, Run, RunArgs, StartRunArgs,
         checkpoint::{checkpoint_with, start_run},
@@ -242,13 +242,10 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         .map(|outcome| outcome.lines)
     }
 
-    fn audit_summary(world: &World, name: &str) -> String {
-        let out = world.scratch().join(name);
-        lines(collect(&CollectArgs {
-            epic: epic(world),
-            out: out.clone(),
-        }));
-        fs::read_to_string(out.join("summary.md")).expect("summary")
+    fn audit_faults(world: &World, name: &str) -> String {
+        audited(&world.forge, &epic(world), &world.scratch().join(name))
+            .expect("audit")
+            .file("faults.tsv")
     }
 
     fn hash(text: &str) -> String {
@@ -551,12 +548,12 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
             assert_eq!(draft(&world), Err(message.clone()));
             assert_eq!(checkpoint(&world), Err(message.clone()));
             assert_eq!(body(&world), before);
-            let summary = audit_summary(&world, &format!("audit-{edit}"));
+            let faults = audit_faults(&world, &format!("audit-{edit}"));
             assert!(
-                summary.contains(&format!(
-                    "| - | state | the state block is unreadable: {message}"
+                faults.contains(&format!(
+                    "-\tstate\tyes\tthe state block is unreadable: {message}"
                 )),
-                "{summary}"
+                "{faults}"
             );
         }
     }

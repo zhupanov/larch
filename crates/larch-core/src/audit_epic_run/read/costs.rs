@@ -9,12 +9,12 @@
 
 use super::split_table;
 use crate::implement_epic::{
-    audit::{CostPart, Costs, cost_parts, named_rows, tagged_line},
     cost::{
         AGENTS_TABLE, CHECKPOINTS_TABLE, DRAINS_TABLE, LOOP_AGENT, ROWS_HEADER, SESSION_TABLE,
         cli::is_cli_key, driver::ROLE as LOOP_ROLE, parse_dollars4,
     },
     parse_utc,
+    records::{CostPart, Costs, cost_parts, named_rows, tagged_line},
     settings::{dollars, parse_dollars},
 };
 use std::collections::BTreeMap;

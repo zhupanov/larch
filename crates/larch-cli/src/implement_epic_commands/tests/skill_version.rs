@@ -5,8 +5,8 @@
 //! fake forges.
 #[cfg(test)]
 mod skill_version_tests {
-    use super::super::{World, block_on, lines, names};
-    use crate::audit_implement_epic_commands::{CollectArgs, collect};
+    use super::super::{World, block_on, names};
+    use crate::audit_epic_run_commands::audited::audited;
     use crate::implement_epic_commands::{
         Run,
         binding::Pace,
@@ -208,13 +208,8 @@ mod skill_version_tests {
             assert!(body(&world, epic).contains("\nWritten by larch 58.2.0.\n"));
             assert!(!body(&world, epic).contains("Written by larch 58.1.0."));
 
-            let out = world.scratch().join("audit");
-            lines(collect(&CollectArgs {
-                epic: epic.to_owned(),
-                out: out.clone(),
-            }));
-            let summary = fs::read_to_string(out.join("summary.md")).expect("summary");
-            assert!(!summary.contains("match no writer's grammar"), "{summary}");
+            let audit = audited(&world.forge, epic, &world.scratch().join("audit")).expect("audit");
+            assert_eq!(audit.faults("costs"), Vec::<String>::new());
             set_test_release(None);
         }
     }

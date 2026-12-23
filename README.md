@@ -16,7 +16,7 @@ Active development, issues, and releases are hosted at [zhupanov/larch](https://
 
 ## Support Skills
 
-- Manage issues and their dependencies: `/issue`, `/epic`, `/implement-epic`, `/audit-implement-epic`, `/audit-epic`, `/file-bug`, `/triage`, `/combine-issues`, `/block-issue`, `/deps`
+- Manage issues and their dependencies: `/issue`, `/epic`, `/implement-epic`, `/audit-epic-run`, `/audit-epic`, `/file-bug`, `/triage`, `/combine-issues`, `/block-issue`, `/deps`
 - Various analysis tools: `/report-tokens`, `/fluff-analysis`, `/difficulty-calibration`, `/rejected-analysis`, `/analyze-issues`, `/audit-runs`
 - `larch` management: `/status`, `/upgrade-larch`, `/larch-size`
 
@@ -169,13 +169,7 @@ larch ships **public skills** with the plugin (`skills/`); **private** skills li
       <td><a href="docs/skills.md#audit-epic-run"><code>/audit-epic-run</code></a></td>
       <td><code>&lt;epic&gt; [--dry-run]</code></td>
     </tr>
-    <tr><td colspan="2">Under construction: the successor of <code>/audit-implement-epic</code>. Today it resolves the epic and starts the audit's run directory; it reads no run and files nothing. See <a href="docs/audit-epic-run.md">docs/audit-epic-run.md</a>.</td></tr>
-    <tr><td colspan="2"><hr></td></tr>
-    <tr>
-      <td><a href="docs/skills.md#audit-implement-epic"><code>/audit-implement-epic</code></a></td>
-      <td><code>&lt;epic-issue-N | group&amp;iid&gt;</code></td>
-    </tr>
-    <tr><td colspan="2">Audit how <code>/implement-epic</code> ran on one epic, open or closed, on GitHub or GitLab. It reads every session's timeline, anomalies, and costs comments, trusting only accounts with write access (the run account on GitLab), and reports each session's duration, turns, cost by role, steps advanced, and how it ended. Across sessions it finds recurring anomalies, redone work, stalled steps, review and red-CI rounds, tripwire hits, and cost trends. It ends with ranked proposals for the <code>/implement-epic</code> skill, each citing the session comments it comes from. Report-only: it edits no file and changes nothing on the forge.</td></tr>
+    <tr><td colspan="2">Audit how <code>/implement-epic</code> ran on one epic, open or closed, on GitHub or GitLab. Commands read what every session recorded and compute the figures, cost beside quality. The model proposes changes to the skills; Opus, Fable, Codex and Cursor review them, and the four and the session vote on one merged list. It files the voted list only on your word, at the configured destination, and edits no skill. <code>--dry-run</code> files nothing. See <a href="docs/audit-epic-run.md">docs/audit-epic-run.md</a>.</td></tr>
     <tr><td colspan="2"><hr></td></tr>
     <tr>
       <td><a href="docs/skills.md#epic"><code>/epic</code></a></td>

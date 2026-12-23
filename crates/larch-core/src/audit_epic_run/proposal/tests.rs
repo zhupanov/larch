@@ -1,6 +1,8 @@
 #[cfg(test)]
 mod proposal_tests {
-    use super::super::{BULLETS, HEADINGS, Known, UNKNOWN_ANOMALIES, check};
+    use super::super::{
+        BULLETS, CHANGE_PATHS, HEADINGS, Known, UNKNOWN_ANOMALIES, check, names_path,
+    };
     use std::collections::BTreeSet;
 
     const ONE: &str = "20260102T030405Z-9f3a";
@@ -364,6 +366,33 @@ anomalies:20260102T030405Z-9f3a#A1\t20260102T030405Z-9f3a\t5
             let given = broken("skills/implement-epic/SKILL.md", refused);
             assert_eq!(given.len(), 1, "{given:?}");
             assert!(given[0].contains("names no path under"), "{given:?}");
+        }
+    }
+
+    #[test]
+    fn a_change_names_a_path_of_a_skill_whole() {
+        let named = |path: &str| names_path(path, &CHANGE_PATHS);
+        for path in [
+            "docs/implement-epic.md:12",
+            "`docs/implement-epic.md:12-20`.",
+            "the contract (docs/implement-epic.md).",
+            "\"docs/implement-epic.md#limits\", and its test",
+            "crates/larch-cli/src/implement_epic_commands.rs",
+            "crates/larch-cli/src/implement_epic_commands.rs::read",
+            "docs/implement-epic.md:L12",
+            "docs/implement-epic.md's table",
+            "docs/implement-epic.md’s table",
+            "`skills/implement-epic/`",
+            "skills/audit-epic-run/SKILL.md",
+        ] {
+            assert!(named(path), "{path}");
+        }
+        for path in [
+            "crates/larch-cli/src/implement_epic_commands_old.rs",
+            "docs/implement-epic.md.bak",
+            "`docs/implement-epic.md.bak:12`",
+        ] {
+            assert!(!named(path), "{path}");
         }
     }
 

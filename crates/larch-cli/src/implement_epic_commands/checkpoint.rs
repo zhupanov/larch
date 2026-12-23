@@ -216,7 +216,7 @@ pub(super) async fn carry_costs(
             return mark_partial(run, lines);
         }
     };
-    let gathered = larch_core::implement_epic::audit::gather(&comments);
+    let gathered = larch_core::implement_epic::records::gather(&comments);
     let mut lines = Vec::new();
     let mut rows = Vec::new();
     let mut sessions = 0;
@@ -250,7 +250,7 @@ pub(super) async fn carry_costs(
             }
             continue;
         };
-        let costs = match larch_core::implement_epic::audit::parse_costs(&joined.text) {
+        let costs = match larch_core::implement_epic::records::parse_costs(&joined.text) {
             Ok((costs, bad)) => {
                 if !bad.is_empty() {
                     lines.push(format!(
@@ -766,7 +766,7 @@ fn costs(
         history.push(driver_line);
     }
     // The session agent's context and the price lines stay on the epic, so
-    // `/audit-implement-epic` can tell a drain or a tripped tripwire later.
+    // `/audit-epic-run` can tell a drain or a tripped tripwire later.
     let mut tagged = history;
     tagged.push(context_line(tokens, over));
     tagged.extend(lines.iter().skip(1).cloned());

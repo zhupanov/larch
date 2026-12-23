@@ -7,7 +7,7 @@ use crate::{
         figures::{CELLS_FILE, page::CELLS_HEADER},
         read::costs::cell,
     },
-    implement_epic::{audit::named_rows, table::one_line},
+    implement_epic::{records::named_rows, table::one_line},
 };
 use std::collections::{BTreeMap, BTreeSet};
 

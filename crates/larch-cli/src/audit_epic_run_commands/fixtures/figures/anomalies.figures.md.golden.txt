@@ -22,10 +22,10 @@ Covers every session of the epic: `20260102T080000Z-00a1`, `20260102T100000Z-00b
 
 | Session | Ended | Why | Evidence |
 |---|---|---|---|
-| `20260102T080000Z-00a1` | broken | a block is missing or unreadable (see its faults) | `costs:20260102T080000Z-00a1` |
-| `20260102T100000Z-00b2` | broken | a block is missing or unreadable (see its faults) | `costs:20260102T100000Z-00b2` |
+| `20260102T080000Z-00a1` | blocked | it neither drained nor broke, and a later session ran | `costs:20260102T080000Z-00a1` |
+| `20260102T100000Z-00b2` | blocked | it neither drained nor broke, and a later session ran | `costs:20260102T100000Z-00b2` |
 | `20260102T110000Z-00c3` | broken | a block is missing or unreadable (see its faults) | - |
-| `20260102T120000Z-00d4` | broken | a block is missing or unreadable (see its faults) | `costs:20260102T120000Z-00d4` |
+| `20260102T120000Z-00d4` | blocked | the epic is open and no later session ran: blocked, denied, or still running | `costs:20260102T120000Z-00d4` |
 
 ### Recurring anomalies
 
@@ -45,8 +45,6 @@ Seen in a single session (not a trend):
 
 ### Work redone after a drain or a broken session
 
-- After `20260102T080000Z-00a1` (broken): cannot tell, its timeline is missing or unreadable (`timeline:20260102T080000Z-00a1`).
-- After `20260102T100000Z-00b2` (broken): cannot tell, its timeline is missing or unreadable (`timeline:20260102T100000Z-00b2`).
 - After `20260102T110000Z-00c3` (broken): cannot tell, its timeline is missing or unreadable (`timeline:20260102T110000Z-00c3`).
 
 ### Steps seen in 3 or more sessions

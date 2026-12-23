@@ -14,7 +14,7 @@ use crate::{
         anomalies::{filed_cells, filed_issue, free_words},
         evidence::{anomaly_id, block_id},
     },
-    implement_epic::audit::parse_anomalies,
+    implement_epic::records::parse_anomalies,
 };
 
 const FILE: &str = "anomalies.tsv";

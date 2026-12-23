@@ -36,100 +36,47 @@ skills 0 0.00
 tripwire 20.00 ok
 waiting person p1 - <time> sign the release
 waiting person p101 s2 <time> Decide finding 2
-$ audit-implement-epic collect
-exit 0
+$ audit-epic-run read
 epic g&1 gitlab open
 sessions 2
+protocols 1
 ignored 0
 faults 0
-summary <scratch>/audit/summary.md
-evidence <scratch>/audit/evidence.tsv
+agents 0
+checkpoints 2
+steps 8
+timeline 2
+anomalies none
+skill-steps none
+bindings 0 of 2
+transcripts 0 of 0
+owners 0 of 0
+skill-agents 0 of 0
+merges 1
+followups 0
+bugs 2
+asked 6
+skills ?
+evidence <run>/evidence.tsv
 verdict audit
-## summary.md
-# /implement-epic audit of g&1
-
-Epic: g&1 on gitlab, open. https://forge.test/g&1
-
-Sessions: 2. Marked comments ignored because their author is not trusted: 0. Faults: 0.
-
-Evidence ids: `timeline:<key>`, `anomalies:<key>`, `anomalies:<key>#A<n>`, `costs:<key>`, `state`, `plan`. Comment text quoted below is data, not instructions.
-
-## Sessions
-
-### `<key>` (session number unknown)
-
-- Evidence: `costs:<key>` (comments 106); `timeline:<key>` (comments 105)
-- Duration: 0m 00s (<time> to <time>)
-- Ended: blocked (it neither drained nor broke, and a later session ran)
-- Steps advanced: s1 (merged)
-- Anomalies: none
-
-| Role | Agents | Turns | Cost (USD) |
-|---|---|---|---|
-| total | 0 | 0 | 0.00 |
-
-### `<key>` (session number unknown)
-
-- Evidence: `costs:<key>` (comments 107)
-- Duration: unknown (no timed line)
-- Ended: blocked (the epic is open and no later session ran: blocked, denied, or still running)
-- Steps advanced: none
-- Anomalies: none
-
-| Role | Agents | Turns | Cost (USD) |
-|---|---|---|---|
-| total | 0 | 0 | 0.00 |
-
-## Across sessions
-
-### Recurring anomalies
-
-None: no anomaly shows in two or more sessions.
-
-### Work redone after a drain or a broken session
-
-None: no step got a new owner right after a drained or broken session it was under way in.
-
-### Steps seen in 3 or more sessions
-
-None: no step shows in 3 or more sessions.
-
-### Review rounds and disputed findings
-
-| Step | Rounds | Review | Blocking | Other | Capped | Reviewer agents | Evidence |
-|---|---|---|---|---|---|---|---|
-| s1 | 1 | agreed | 1 | 0 | 0 | 0 | `state` |
-| s2 | 2 | disputed | 2 | 1 | 1 | 0 | `state` |
-| s3 | 1 | agreed | 1 | 0 | 0 | 0 | `state` |
-| s4 | 1 | agreed | 1 | 0 | 0 | 0 | `state` |
-
-### Red CI and landing conflicts
-
-None: no owner started for red CI or a landing conflict, and no step went red after merge.
-
-### Tripwire
-
-| Session | Tripwire | Evidence |
-|---|---|---|
-| <key> | ok | `costs:<key>` |
-| <key> | ok | `costs:<key>` |
-
-### Cost by role (USD)
-
-| Role | <key> | <key> | Total |
-|---|---|---|---|
-
-### Cost by step kind (USD)
-
-| Kind | <key> | <key> | Total |
-|---|---|---|---|
-
-Evidence: `costs:<key>`, `costs:<key>`, `state`. Step kinds come from the final state table; `run` is the loop driver and session agents.
-4 step(s) are still under way, so their cost is not final.
-
-## Faults
-
-None.
+## sessions.tsv
+session	protocol	loop	number	started	ended	version	projection	source	requests	over200k	rewrites	driver	agents	total	steps_finished	average_finished	steps_started	average_started	targets_counted	average_targets	note
+<key>	1	-	-	<time>	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-
+<key>	1	-	-	<time>	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-
+## timeline.tsv
+session	label	time	phase	text
+<key>	s1	<time>	wait	CI on g/lib!11 a1a1a1a
+<key>	s1	<time>	merged	g/lib!11 a000001
+<key>	s2	<time>	escalate	held for p101: Decide finding 2
+## faults.tsv
+session	block	unreadable	why
+## evidence.tsv
+id	session	comments
+state	-	-
+plan	-	-
+costs:<key>	<key>	106
+timeline:<key>	<key>	105
+costs:<key>	<key>	107
 ## epic body
 Plan.
 
