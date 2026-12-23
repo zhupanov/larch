@@ -18,14 +18,9 @@ const NONE: &str = "result: none";
 /// # Errors
 /// Names every fault of the form, separated by `; `.
 pub fn review_text(answer: &str, head: &str, shipped: bool) -> Result<String, String> {
-    let lines = between(answer, OPEN, CLOSE)?;
-    check_head(lines[0], head, shipped)?;
-    let Some((last, body)) = lines[1..].split_last() else {
-        return Err("no counts line: the answer ends at its head line".to_owned());
-    };
-    let counts = last.trim_end().strip_prefix("findings:").map(str::trim);
-    // Without a counts line, the last line is the findings' own.
-    let body = if counts.is_some() { body } else { &lines[1..] };
+    let (body, last, counts) = split(answer, head, shipped, |last| {
+        last.trim_end().strip_prefix("findings:").map(str::trim)
+    })?;
     let mut faults = Vec::new();
     let headings: Vec<&str> = body
         .iter()
@@ -67,16 +62,33 @@ pub fn review_text(answer: &str, head: &str, shipped: bool) -> Result<String, St
     Ok(text)
 }
 
+/// The lines of `answer` after its head line and before its counts line, its
+/// last line, and what `counts` reads in that one. Without a counts line, the
+/// last line is the body's own.
+pub(in crate::audit_epic_run) fn split<'a, C>(
+    answer: &'a str,
+    head: &str,
+    shipped: bool,
+    counts: impl FnOnce(&'a str) -> Option<C>,
+) -> Result<(Vec<&'a str>, &'a str, Option<C>), String> {
+    let mut body = between(answer, OPEN, CLOSE)?;
+    check_head(body.remove(0), head, shipped)?;
+    let Some(last) = body.last().copied() else {
+        return Err("no counts line: the answer ends at its head line".to_owned());
+    };
+    let counts = counts(last);
+    if counts.is_some() {
+        body.pop();
+    }
+    Ok((body, last, counts))
+}
+
 /// A level-2 heading, which in an answer is always a finding's.
 pub(in crate::audit_epic_run) fn is_heading(line: &str) -> bool {
     line == "##" || line.starts_with("## ")
 }
 
-pub(in crate::audit_epic_run) fn check_head(
-    line: &str,
-    head: &str,
-    shipped: bool,
-) -> Result<(), String> {
+fn check_head(line: &str, head: &str, shipped: bool) -> Result<(), String> {
     let Some(given) = line.strip_prefix("head:").map(str::trim) else {
         return Err(format!(
             "no head line: the answer's first line is `{}`",

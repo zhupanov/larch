@@ -107,19 +107,20 @@ fn vote_begun(run: &Path, round: usize) -> Result<bool, String> {
     Ok(false)
 }
 
+/// The vote files of `round` there are.
+pub(super) fn round_votes(run: &Path, round: usize) -> Result<Votes, String> {
+    let mut files = Vec::new();
+    for voter in voters() {
+        if let Some(text) = read(&run.join(vote_file(round, voter)))? {
+            files.push((voter, text));
+        }
+    }
+    Ok(Votes { round, files })
+}
+
 /// The vote files of every round before `round`.
 fn earlier_votes(run: &Path, round: usize) -> Result<Vec<Votes>, String> {
-    (1..round)
-        .map(|round| {
-            let mut files = Vec::new();
-            for voter in voters() {
-                if let Some(text) = read(&run.join(vote_file(round, voter)))? {
-                    files.push((voter, text));
-                }
-            }
-            Ok(Votes { round, files })
-        })
-        .collect()
+    (1..round).map(|round| round_votes(run, round)).collect()
 }
 
 /// Write `text` whole to `name` of the run directory, through a temporary file

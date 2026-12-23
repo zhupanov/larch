@@ -17,8 +17,8 @@ use super::{
     thread::out,
 };
 use crate::{
-    audit_epic_run::panel::answer::{CLOSE, OPEN, check_head, is_heading},
-    implement_epic::panel_answer::{between, clip, count},
+    audit_epic_run::panel::answer::{is_heading, split},
+    implement_epic::panel_answer::{clip, count},
 };
 use std::collections::BTreeSet;
 
@@ -208,14 +208,7 @@ fn vote_counts(line: &str) -> Option<[u32; 3]> {
 /// Names every fault of the form, separated by `; `.
 pub fn vote_text(answer: &str, head: &str, shipped: bool, thread: &List) -> Result<String, String> {
     let answer = answer.replace('\r', " ");
-    let lines = between(&answer, OPEN, CLOSE)?;
-    check_head(lines[0], head, shipped)?;
-    let Some((last, body)) = lines[1..].split_last() else {
-        return Err("no counts line: the answer ends at its head line".to_owned());
-    };
-    let counts = vote_counts(last);
-    // Without a counts line, the last line is the ballots' own.
-    let body = if counts.is_some() { body } else { &lines[1..] };
+    let (body, last, counts) = split(&answer, head, shipped, vote_counts)?;
     let read = read(body.iter().copied());
     let kinds = |is: fn(Kind<'_>) -> bool| {
         let of_kind = read.0.iter().filter(|ballot| ballot.kind.is_some_and(is));
@@ -255,7 +248,8 @@ pub fn vote_text(answer: &str, head: &str, shipped: bool, thread: &List) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::{CLOSE, Choice, List, OPEN, Vote, vote, vote_text};
+    use super::{Choice, List, Vote, vote, vote_text};
+    use crate::audit_epic_run::panel::answer::{CLOSE, OPEN};
 
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 

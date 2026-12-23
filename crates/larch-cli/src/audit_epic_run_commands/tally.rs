@@ -3,7 +3,7 @@
 //!
 //! It reads and writes only the run directory and calls no forge.
 
-use super::thread::{publish, read, read_filled};
+use super::thread::{publish, read, read_filled, round_votes};
 use crate::implement_epic_commands::{Outcome, Verb};
 use clap::Args;
 use larch_core::audit_epic_run::{
@@ -80,20 +80,6 @@ fn read_shipped(run: &Path) -> Result<bool, String> {
     })
 }
 
-/// Each voter's file of `round` there is, and the voters with none.
-fn read_votes(run: &Path, round: usize) -> Result<(Files, Vec<&'static str>), String> {
-    let mut files = Vec::new();
-    let mut missing = Vec::new();
-    for voter in voters() {
-        if let Some(text) = read(&run.join(vote_file(round, voter)))? {
-            files.push((voter, text));
-        } else {
-            missing.push(voter);
-        }
-    }
-    Ok((files, missing))
-}
-
 /// The ballots of each voter that isn't out, or every fault of the files, each
 /// with its file's name.
 fn cast(round: usize, files: &Files, thread: &List) -> Result<Votes, Vec<String>> {
@@ -147,7 +133,10 @@ pub fn tally(
         ));
     }
 
-    let (files, missing) = read_votes(run, round)?;
+    let files = round_votes(run, round)?.files;
+    let missing: Vec<_> = voters()
+        .filter(|voter| !files.iter().any(|(given, _)| given == voter))
+        .collect();
     if !missing.is_empty() {
         let voters = missing.join(" ");
         return Ok(Outcome::ok(vec![format!("due vote {round} {voters}")]));
