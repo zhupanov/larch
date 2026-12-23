@@ -7159,7 +7159,7 @@ rust = ["gh resolve-repo", "issue resolve-repo", "run-log lifecycle-start", "ses
 [[callers]]
 path = "skills/audit-epic-run/SKILL.md"
 kind = "skill"
-rust = ["audit-epic-run start", "run-log lifecycle-start", "session setup"]
+rust = ["audit-epic-run check", "audit-epic-run decisions", "audit-epic-run figures", "audit-epic-run file", "audit-epic-run panel", "audit-epic-run read", "audit-epic-run rounds", "audit-epic-run start", "audit-epic-run tally", "audit-epic-run thread", "bgjob start", "bgjob wait", "run-log lifecycle-start", "session setup"]
 
 [[callers]]
 path = "skills/audit-implement-epic/SKILL.md"

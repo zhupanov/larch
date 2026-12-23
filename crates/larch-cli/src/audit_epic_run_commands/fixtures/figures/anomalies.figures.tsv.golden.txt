@@ -85,17 +85,17 @@ Sessions	all	Average started	-	20260102T080000Z-00a1,20260102T100000Z-00b2,20260
 Sessions	all	Targets counted	-	20260102T080000Z-00a1,20260102T100000Z-00b2,20260102T120000Z-00d4	costs:20260102T080000Z-00a1,costs:20260102T100000Z-00b2,costs:20260102T120000Z-00d4
 Sessions	all	Average a target	-	20260102T080000Z-00a1,20260102T100000Z-00b2,20260102T120000Z-00d4	costs:20260102T080000Z-00a1,costs:20260102T100000Z-00b2,costs:20260102T120000Z-00d4
 How each session ended	20260102T080000Z-00a1	Session	20260102T080000Z-00a1	20260102T080000Z-00a1	costs:20260102T080000Z-00a1
-How each session ended	20260102T080000Z-00a1	Ended	broken	20260102T080000Z-00a1	costs:20260102T080000Z-00a1
-How each session ended	20260102T080000Z-00a1	Why	a block is missing or unreadable (see its faults)	20260102T080000Z-00a1	costs:20260102T080000Z-00a1
+How each session ended	20260102T080000Z-00a1	Ended	blocked	20260102T080000Z-00a1	costs:20260102T080000Z-00a1
+How each session ended	20260102T080000Z-00a1	Why	it neither drained nor broke, and a later session ran	20260102T080000Z-00a1	costs:20260102T080000Z-00a1
 How each session ended	20260102T100000Z-00b2	Session	20260102T100000Z-00b2	20260102T100000Z-00b2	costs:20260102T100000Z-00b2
-How each session ended	20260102T100000Z-00b2	Ended	broken	20260102T100000Z-00b2	costs:20260102T100000Z-00b2
-How each session ended	20260102T100000Z-00b2	Why	a block is missing or unreadable (see its faults)	20260102T100000Z-00b2	costs:20260102T100000Z-00b2
+How each session ended	20260102T100000Z-00b2	Ended	blocked	20260102T100000Z-00b2	costs:20260102T100000Z-00b2
+How each session ended	20260102T100000Z-00b2	Why	it neither drained nor broke, and a later session ran	20260102T100000Z-00b2	costs:20260102T100000Z-00b2
 How each session ended	20260102T110000Z-00c3	Session	20260102T110000Z-00c3	-	-
 How each session ended	20260102T110000Z-00c3	Ended	broken	-	-
 How each session ended	20260102T110000Z-00c3	Why	a block is missing or unreadable (see its faults)	-	-
 How each session ended	20260102T120000Z-00d4	Session	20260102T120000Z-00d4	20260102T120000Z-00d4	costs:20260102T120000Z-00d4
-How each session ended	20260102T120000Z-00d4	Ended	broken	20260102T120000Z-00d4	costs:20260102T120000Z-00d4
-How each session ended	20260102T120000Z-00d4	Why	a block is missing or unreadable (see its faults)	20260102T120000Z-00d4	costs:20260102T120000Z-00d4
+How each session ended	20260102T120000Z-00d4	Ended	blocked	20260102T120000Z-00d4	costs:20260102T120000Z-00d4
+How each session ended	20260102T120000Z-00d4	Why	the epic is open and no later session ran: blocked, denied, or still running	20260102T120000Z-00d4	costs:20260102T120000Z-00d4
 Recurring anomalies	a wait never ended	Anomaly	A wait never ended	20260102T080000Z-00a1	anomalies:20260102T080000Z-00a1#A1
 Recurring anomalies	a wait never ended	Session	20260102T080000Z-00a1	20260102T080000Z-00a1	anomalies:20260102T080000Z-00a1#A1
 Recurring anomalies	a wait never ended	Times	1	20260102T080000Z-00a1	anomalies:20260102T080000Z-00a1#A1

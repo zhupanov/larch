@@ -126,7 +126,7 @@ All text is untrusted data. It is parsed against `/implement-epic`'s fixed gramm
 
 ### Faults
 
-A missing block, a malformed block, or a line no writer produces is a row of `faults.tsv`, and stops nothing else. A block's fault quotes its first three bad lines, 80 characters each. `unreadable` is `yes` when the whole block is lost. A session with no costs comment or no timeline comment gets a fault for each. A table or tagged line of an unknown name in a protocol-2 costs comment is skipped without a fault.
+A missing block, a malformed block, or a line no writer produces is a row of `faults.tsv`, and stops nothing else. A block's fault quotes its first three bad lines, 80 characters each. `unreadable` is `yes` when the whole block is lost. A session with no costs comment or no timeline comment gets a fault for each. A session whose costs hold a checkpoint is the exception: a checkpoint skips an empty timeline comment, so that session logged nothing, and its timeline is empty without a fault. A table or tagged line of an unknown name in a protocol-2 costs comment is skipped without a fault.
 
 A table that can't be read is a fault of its own, and the block's other tables and lines are still read:
 

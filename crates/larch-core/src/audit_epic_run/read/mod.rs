@@ -209,6 +209,12 @@ impl Session {
         }
         match blocks.get("timeline") {
             Some(joined) => session.read_timeline(&joined.text),
+            // A checkpoint skips an empty timeline comment, so a session whose
+            // costs hold one logged nothing (#9396). A timeline `gather` could
+            // not read stays unread.
+            None if session.checkpointed() && !session.has_unreadable("timeline") => {
+                session.timeline = Some(Vec::new());
+            }
             None => session.missing(
                 "timeline",
                 "no timeline comment: the session logged nothing or never checkpointed",
@@ -240,13 +246,24 @@ impl Session {
     /// A block with no comment at all; one `gather` could not join already
     /// has its fault.
     fn missing(&mut self, block: &str, why: &str) {
-        if !self
-            .faults
-            .iter()
-            .any(|fault| fault.block == block && fault.unreadable)
-        {
+        if !self.has_unreadable(block) {
             self.faults.push(Fault::new(&self.key, block, why, true));
         }
+    }
+
+    /// Whether its readable costs hold a checkpoint: `record-session` alone
+    /// may have written them.
+    fn checkpointed(&self) -> bool {
+        self.costs
+            .as_ref()
+            .is_some_and(|costs| !costs::checkpoint_rows(costs).is_empty())
+    }
+
+    /// Whether a comment of `block` is there and can't be read.
+    fn has_unreadable(&self, block: &str) -> bool {
+        self.faults
+            .iter()
+            .any(|fault| fault.block == block && fault.unreadable)
     }
 
     /// A fault of `block` for each table in it that can't be read.

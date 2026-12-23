@@ -1,11 +1,11 @@
 //! A bare epic argument resolved through the checkout's `[larch-epics]`
 //! table (#9139), through the verbs that print where it went: `start-run`'s
-//! `epic <ref> <forge>` line and `audit-implement-epic collect`.
+//! `epic <ref> <forge>` line and `audit-epic-run start`.
 #[cfg(test)]
 mod epic_homes_tests {
     use super::super::{World, lines};
     use crate::{
-        audit_implement_epic_commands::{CollectArgs, collect},
+        audit_epic_run_commands::audited::audited,
         gitlab_service::with_test_gitlab,
         implement_epic_commands::{
             StartRunArgs,
@@ -93,11 +93,7 @@ mod epic_homes_tests {
                 "{epic}"
             );
         }
-        let audited = collect(&CollectArgs {
-            epic: "42".to_owned(),
-            out: world.scratch().join("audit"),
-        })
-        .expect("collect");
+        let audited = audited(&world.forge, "42", &world.scratch().join("audit")).expect("audit");
         assert_eq!(
             audited.lines.last().map(String::as_str),
             Some("verdict nothing-to-audit")

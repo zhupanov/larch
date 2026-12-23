@@ -5,7 +5,7 @@
 #[cfg(test)]
 mod transcript_tests {
     use super::super::{World, block_on, lines, names};
-    use crate::audit_implement_epic_commands::{CollectArgs, collect};
+    use crate::audit_epic_run_commands::audited::audited;
     use crate::implement_epic_commands::{
         PriceArgs, StartRunArgs,
         bindings::{read_binding, set_test_var, write_binding},
@@ -352,13 +352,8 @@ mod transcript_tests {
             costs.lines().any(|line| line == format!("transcript {ID}")),
             "{costs}"
         );
-        let out = world.scratch().join("audit");
-        lines(collect(&CollectArgs {
-            epic: n.epic.to_owned(),
-            out: out.clone(),
-        }));
-        let summary = fs::read_to_string(out.join("summary.md")).expect("summary");
-        assert!(!summary.contains("| costs |"), "{summary}");
+        let audit = audited(&world.forge, n.epic, &world.scratch().join("audit")).expect("audit");
+        assert_eq!(audit.faults("costs"), Vec::<String>::new());
         costs
             .lines()
             .find(|line| line.starts_with("transcript "))

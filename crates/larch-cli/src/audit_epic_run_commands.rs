@@ -17,6 +17,8 @@
 //! `thread` checks the merged list and writes a round's thread (#9238), and
 //! `tally` counts the round (#9239).
 
+#[cfg(test)]
+pub mod audited;
 mod file;
 mod panel;
 mod tally;
@@ -750,6 +752,8 @@ mod figures_transcripts_tests;
 mod file_tests;
 #[cfg(test)]
 mod read_tests;
+#[cfg(test)]
+mod recorded_tests;
 #[cfg(test)]
 mod tally_tests;
 #[cfg(test)]

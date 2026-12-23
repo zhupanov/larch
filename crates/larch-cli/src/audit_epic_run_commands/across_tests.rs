@@ -179,8 +179,12 @@ pub(super) mod audit_epic_run_across_tests {
     }
 
     #[test]
-    fn a_session_with_costs_and_no_timeline_is_broken_and_its_work_cannot_be_told() {
-        let mut comments = vec![block("costs", K1, costs(K1, &["1 session 1.0000"], ""))];
+    fn a_session_with_an_unreadable_timeline_is_broken_and_its_work_cannot_be_told() {
+        let mut comments = vec![
+            block("costs", K1, costs(K1, &["1 session 1.0000"], "")),
+            // Its first part is gone.
+            block("timeline", &format!("{K1}:2"), timeline(&[])),
+        ];
         comments.extend(session(
             K2,
             costs(K2, &["s1 own 1.0000"], ""),
