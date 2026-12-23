@@ -273,18 +273,36 @@ both the selection and handoff boundaries.
 
 ### Release provenance and attestations
 
-The tag-triggered Rust asset workflow checks out the exact tagged projection
-commit. It requires the tag, `.claude-plugin/plugin.json`, and Cargo workspace
-version to agree. It builds and runs the only supported target,
-`aarch64-apple-darwin`, natively. The workflow packages only `larch` and
-`LICENSE` with normalized archive metadata.
+`larch release build-assets` compiles the release on the operator's Mac, and
+the Rust asset workflow signs it. The command checks out the exact tagged
+projection commit in a new temporary worktree. It requires the tag,
+`.claude-plugin/plugin.json`, and Cargo workspace version to agree, and it
+tests and builds the only supported target, `aarch64-apple-darwin`. The build
+gets a fixed environment: a short allowlist of ambient variables, with no
+credential, compiler flag, or larch variable. The command refuses an executable
+that has the wrong architecture, version, or minimum macOS version, or that
+embeds a local path. It packages only `larch` and `LICENSE` with normalized
+archive metadata and uploads the archive to the draft Release.
 
-Each matrix job attests its archive through GitHub artifact attestations. The
+The command then dispatches the workflow at the tag and passes the archive's
+metadata fragment, which names its SHA-256 digest. The workflow runs on a
+GitHub-hosted Linux runner, checks out the tagged commit, and repeats the
+version checks. It attests an archive only when the draft's copy matches that
+fragment exactly, so replacing the uploaded file alone cannot get it signed.
+
+An attestation therefore proves that larch's release workflow accepted this
+archive for this tag and commit. It does not prove that GitHub compiled it. The
+operator's Mac, its Rust toolchain, and its Cargo registry cache are trusted
+build inputs. So is any account that can dispatch the workflow at a release tag
+and write to the draft: it can get an archive of its choosing signed. Such an
+account could already push a tag whose workflow signs arbitrary content.
+
+The workflow attests the archive through GitHub artifact attestations. Its
 collector accepts only one archive and one metadata fragment for each required
 target. It rejects missing, duplicate, empty, unexpected, mismatched, or
 non-deterministic inputs. It recomputes archive sizes and SHA-256 digests,
-emits the schema-v1 manifest and checksum file, attests both, verifies all
-three attestations through the typed Rust GitHub attestation capability, and
+emits the schema-v1 manifest and checksum file, attests all three files,
+verifies those attestations through the typed Rust GitHub attestation capability, and
 revalidates the final three-file allowlist before upload.
 
 The attestation service verifies only `zhupanov/larch` artifact provenance

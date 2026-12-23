@@ -373,7 +373,7 @@ impl GitHubActionsService for OctocrabGitHubService {
                 repository_route(repository),
                 encode_path_segment(workflow)
             );
-            let body = serde_json::json!({"ref": git_reference});
+            let body = serde_json::json!({"ref": git_reference, "inputs": request.inputs});
             match self
                 .post_json_mutation(&route, &body, StatusCode::NO_CONTENT)
                 .await?
@@ -1361,6 +1361,7 @@ mod tests {
                 repository: r.clone(),
                 workflow: String::from("ci.yml"),
                 git_reference: String::from("main"),
+                inputs: std::collections::BTreeMap::new(),
             };
             assert_eq!(
                 s.dispatch_workflow(&dispatch, &c).await.expect("dispatch"),
@@ -1408,6 +1409,7 @@ mod tests {
                 repository,
                 workflow: "ci.yml".to_owned(),
                 git_reference: "main".to_owned(),
+                inputs: std::collections::BTreeMap::new(),
             };
             assert_eq!(
                 dispatch
@@ -1440,6 +1442,7 @@ mod tests {
                 repository: repository.clone(),
                 workflow: "ci.yml".to_owned(),
                 git_reference: "main\n".to_owned(),
+                inputs: std::collections::BTreeMap::new(),
             };
             assert_eq!(
                 empty
