@@ -304,7 +304,8 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
             );
             for ([table, row, _], [value, sessions, _]) in cells(world) {
                 // A step's lines are kept whole, whichever session wrote them.
-                if ["By step", "Each line"].contains(&table.as_str()) {
+                let whole = ["By step", "Each line", "Steps with more than one owner"];
+                if whole.contains(&table.as_str()) {
                     continue;
                 }
                 // The loop driver's spend is unknown here, so it rests on none,

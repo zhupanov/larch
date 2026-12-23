@@ -297,11 +297,11 @@ An agent's transcript is found by its id, as the session agent's is: `subagents/
 |---|---|---|
 | `larch` | `<family> <verb>` | a Bash command that runs `larch` or `larch.sh`, after any path |
 | `script` | `<name>.sh [<subcommand>]` | a Bash command that runs another script, with the next word when it is a lowercase subcommand |
-| `command` | `<word>` | any other Bash command, by its first word |
+| `command` | `<word>` | any other Bash command, by its first word past each leading `cd <dir>` that a `&&`, a `;` or a newline ends. A call that is only `cd <dir>` is `cd` |
 | `file` | `<name>` | a `Read`, by the file's base name with each run of digits as `<n>`, so `findings-3.md` is `findings-<n>.md` |
 | `tool` | `<name>` | any other tool |
 
-A command is read as a shell reads it. Quotes and escapes are taken off, and parts are split at `;`, `&`, `|`, newlines and parentheses. The commands of a `$(…)`, of backticks and of a `<(…)` are parts of their own, and the command around them goes on after them. Comments, an array's elements, here-documents and the files of redirections are left out. A command that names `larch.sh` only inside a quoted string therefore runs no larch. Variable assignments, `sh`, `bash`, `exec` and the shell's own keywords may come before the program, and a variable the same command set before is read as its value. When a command runs several programs, the first `larch` names it, else the first script, else its first word. A word that could be no command's name is `-`.
+A command is read as a shell reads it. Quotes and escapes are taken off, and parts are split at `;`, `&`, `|`, newlines and parentheses. The commands of a `$(…)`, of backticks and of a `<(…)` are parts of their own, and the command around them goes on after them. Comments, an array's elements, here-documents and the files of redirections are left out. A command that names `larch.sh` only inside a quoted string therefore runs no larch. Variable assignments, `sh`, `bash`, `exec` and the shell's own keywords may come before the program, and a variable the same command set before is read as its value; one set in a `(…)`, a `$(…)`, backticks or a `<(…)` has that value only until it ends. When a command runs several programs, the first `larch` names it, else the first script, else that first word. A word that could be no command's name is `-`.
 
 - **`owner-contexts.tsv`** has one row for each source of an owner's context. `kind` is `operator`, `agents`, `handbacks`, `text`, `calls` or `harness`, which count what they count for the drivers, or a tool result's kind. `times` is how many blocks or messages it added, and `characters` how long they were; an image has no characters. `reread` is the characters read again: each addition's, times the requests sent after it up to the next compaction or the end.
 - **`owner-gaps.tsv`** has one row for each request that was sent more than 300 seconds after the one before it, or that wrote its context again: at least 20,000 tokens written to the cache, with less read from it than half the context of the request before. That is the rule `rewrites` in `agents.tsv` counts by. `gap` is the seconds since the request before, `written` the tokens written again (`-` when it wrote none again), and `kind` and `name` the owner's last call before the request.
@@ -359,7 +359,7 @@ The first three rules also hold for the directory of `--beside`. Both files are 
 | `-` | unknown: nothing was recorded to compute it from |
 | `0` | it was counted, and there were none |
 | `none` | the record was read and holds nothing of the kind |
-| `?` | a forge was asked and couldn't answer |
+| `?` | a forge was asked and couldn't answer, or, in [the owners' tables](#the-owners-tables), a timeline would tell and the epic has none |
 
 A table that can't be computed at all is replaced by one fixed sentence that says what is missing. A sum adds the sessions that recorded the figure, and is `-` when none did.
 
@@ -371,7 +371,7 @@ Each table's last column, *Evidence*, holds the ids of `evidence.tsv` that the r
 |---|---|
 | `table` | the heading the table stands under, without its `#` marks |
 | `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies). A row whose key an earlier row of its table has, as version-58 agents without an id or [a step's later owner in one session](#work-redone-after-a-drain-or-a-broken-session) or two lines of one phase in one second, has a space and `(2)`, `(3)` and so on after it. [*Quality*](#quality) has one row, `-` |
-| `column` | the column's name |
+| `column` | the column's name. In [*Owners' context by source*](#the-owners-tables) the two *Of all* columns are `Characters, of all` and `Read again, of all` |
 | `value` | the cell's text, without backticks around it or escapes in it |
 | `sessions` | the keys of the sessions the cell rests on, comma-separated, or `-` |
 | `evidence` | the row's evidence ids, comma-separated, or `-`; in a session's own column, that session's alone |
@@ -471,6 +471,43 @@ They stand under *Context* and read the same rows, and the timeline where a tabl
 **What waiting awake would have cost.** *Waits, priced* takes the time after the timeline's `wait` lines and assumes one request every 150 seconds, each reading the owners' mean peak from the cache. An owner waits in the foreground by a command that returns after about 150 seconds, before the harness moves it to the background, and each return is a request. The 150 seconds is the audit's model of that wait, not a recorded figure. Set beside *Their cost, estimated*, it tells whether waiting in the background, whose price is a lapsed cache, would cost more or less.
 
 Version 58 recorded no model, no bands, no tokens written again and no times for them. Its rows show `-` there and are in no row of the last two tables. Its peaks, requests, contexts written again, starts and notices count as recorded, and its loop driver is counted once, as in the cost tables.
+
+### The owners' tables
+
+They stand under *Owners*. An owner is a cost row of role `own` with an item, named by its description: `<step> own` for a step's first, `<step> own <n>` for its nth. The tables show the owners of the sessions covered. A successor, an owner of a step that had an earlier one, has as its predecessor the step's owner that started last before it, in any session. With no row in `agents.tsv`, each section says so in one sentence instead.
+
+- ***Owners' contexts***: how full each owner was, in tokens. *At its risk line* is its last context reading before its first `risk` line, where it chooses the panel, with that reading's verdict. *Its end* is the first word of its last `end` line. An owner with no opening context and no reading, as every version-58 owner is, isn't shown.
+- ***Successors' start***: what a successor spent before its first `review` line or `pushed` note, by its first context reading at that time or after. One recorded before its bands is counted and not shown.
+- ***Limit successors before the first review***: the successors started because their predecessor was past its context limit, before any review of the step. They show the steps that outgrew an owner before anyone reviewed them. *The predecessor's last note* is the last thing it logged as a `note` before the `end` line that says `more`, its context readings and the session agent's notes apart. A successor whose own start no `own <n>:` line explains is named after the table.
+- ***Steps with more than one owner***: a row for each owner after the step's first, with why it was started and its own dollars. *Owners* counts every session's.
+- ***Owners' context by source***: what filled the owners' contexts, in characters, from `owner-contexts.tsv`. *Read again* is each character times the requests its owner sent after it was added, up to its next compaction or its end. The first 20 sources have a row each, the others one row together.
+- ***Owners' gaps, by the call before***: the owners' requests sent more than 300 seconds after the one before, and those that wrote their context again, by the tool call before them, from `owner-gaps.tsv`.
+
+**Why an owner was started.** The last reason logged between the previous owner's first request and its own decides, by its first word. A reason is a note `own <n>: <reason>`, or version 58's line of phase `own <n>`.
+
+| First word | *Why* |
+|---|---|
+| `more` | `limit` |
+| `stale` | `stall` |
+| `stuck`, `answered` | `escalation: <reason>` |
+| `conflict` | `conflict after agreed` |
+| `red` | `red after agreed` |
+| `session` | `earlier session` |
+| `other <words>` | `unknown: <words>` |
+| anything else | `unknown: <reason>` |
+
+With no reason logged, the line before the owner's `start` line tells it, or with no `start` line of its own the step's last line before its first request. `note`, `answer`, `wait` and `merged` lines are walked past.
+
+| That line | *Why* |
+|---|---|
+| `escalate` or `ask` | `escalation: <text>` |
+| an `end` that starts `escalate` | `escalation: <text of the escalate line before it>` |
+| `agreed`, or an `end` that starts `agreed`, with `conflict` in a note walked past or in the `start` line | `conflict after agreed` |
+| an `end` that starts `more` | `limit` |
+| any other | `unknown: <phase>: <text>` |
+| none | `unknown: no line` |
+
+**The last two tables are one machine's.** They have figures only where `read` ran on the machine that ran the sessions and found the owners' transcripts. Elsewhere an owner's figures are `-`, or one sentence says that no transcript was found. A transcript has no evidence id of its own: each figure rests on the costs comment of the owner's session, which recorded the agent id the transcript was found by.
 
 ### *Steps*
 

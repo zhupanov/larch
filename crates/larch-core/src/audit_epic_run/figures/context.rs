@@ -29,7 +29,7 @@ const FIXER_LIMIT: u64 = 150_000;
 /// An owner waiting in the foreground sends a request each this many seconds.
 const WAIT_SECONDS: f64 = 150.0;
 /// The role of a step's owner.
-const OWNER: &str = "own";
+pub(super) const OWNER: &str = "own";
 /// The operation of a context written again that no line tells.
 const UNTOLD: &str = "unknown";
 /// The columns of a row's requests by context, up to 150k first.
@@ -430,7 +430,7 @@ fn notice_turns(run: &Run, page: &mut Page<'_>, rows: &[&Row], once: &[&Row]) {
 }
 
 /// Whether the row's requests were recorded by context.
-fn has_bands(row: &Row) -> bool {
+pub(super) fn has_bands(row: &Row) -> bool {
     BANDS.iter().all(|band| count(row, band).is_some())
 }
 
@@ -478,7 +478,7 @@ fn by_context(run: &Run, page: &mut Page<'_>, once: &[&Row]) {
 
 /// Whether a step's line is its owner's own: no reading, and none that the
 /// operator, a session agent or a fixer's work wrote.
-fn is_owners(line: &Line) -> bool {
+pub(super) fn is_owners(line: &Line) -> bool {
     if line.is_reading() {
         return false;
     }

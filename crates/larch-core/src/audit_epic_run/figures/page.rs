@@ -22,6 +22,8 @@ pub struct Column {
     name: String,
     key: bool,
     session: Option<String>,
+    /// The name its cells are quoted by, where that isn't the one shown.
+    quoted: Option<String>,
 }
 
 impl Column {
@@ -32,6 +34,7 @@ impl Column {
             name: name.to_owned(),
             key: false,
             session: None,
+            quoted: None,
         }
     }
 
@@ -42,6 +45,14 @@ impl Column {
             key: true,
             ..Self::new(name)
         }
+    }
+
+    /// The name its cells have in `figures.tsv`, for a column shown under the
+    /// name of another of its table.
+    #[must_use]
+    pub fn quoted_as(mut self, name: &str) -> Self {
+        self.quoted = Some(name.to_owned());
+        self
     }
 
     /// A column that is one session's, its name in backticks: its cells rest on
@@ -221,7 +232,7 @@ impl<'a> Page<'a> {
             for (column, cell) in columns.iter().zip(&row.cells) {
                 self.cell(
                     &key,
-                    &column.name,
+                    column.quoted.as_ref().unwrap_or(&column.name),
                     &cell.value,
                     column.session.as_deref(),
                     cell.evidence.as_ref().unwrap_or(&row.evidence),

@@ -163,3 +163,9 @@ Contexts written again, by the operation before	unknown	Operation before	unknown
 Contexts written again, by the operation before	unknown	Written again	1	20260105T090000Z-1a2b	costs:20260105T090000Z-1a2b
 Contexts written again, by the operation before	unknown	Tokens	30000	20260105T090000Z-1a2b	costs:20260105T090000Z-1a2b
 Contexts written again, by the operation before	unknown	Owners	1	20260105T090000Z-1a2b	costs:20260105T090000Z-1a2b
+Owners' contexts	s1 / s1 own	Step	s1	20260105T090000Z-1a2b	costs:20260105T090000Z-1a2b
+Owners' contexts	s1 / s1 own	Owner	s1 own	20260105T090000Z-1a2b	costs:20260105T090000Z-1a2b
+Owners' contexts	s1 / s1 own	At its first request	21000	20260105T090000Z-1a2b	costs:20260105T090000Z-1a2b
+Owners' contexts	s1 / s1 own	At its risk line	?	20260105T090000Z-1a2b	costs:20260105T090000Z-1a2b
+Owners' contexts	s1 / s1 own	Its last reading	?	20260105T090000Z-1a2b	costs:20260105T090000Z-1a2b
+Owners' contexts	s1 / s1 own	Its end	?	20260105T090000Z-1a2b	costs:20260105T090000Z-1a2b

@@ -18,6 +18,12 @@ struct Read {
     start: usize,
     words: Vec<String>,
     ends: Vec<usize>,
+    /// How much of the command was left after the `;`, the `&&` or the newline
+    /// that ended it; `None` when something else did.
+    next: Option<usize>,
+    /// How much of the command was left where the innermost subshell it is in
+    /// ended; `None` in none.
+    subshell: Option<usize>,
 }
 
 /// The words before a command that leave it run.
@@ -62,7 +68,19 @@ impl Part {
                 start: part.start.unwrap_or(0),
                 words: part.words,
                 ends: part.ends,
+                next: None,
+                subshell: None,
             });
+        }
+    }
+
+    /// [`Self::end`], where the next command runs in the same shell: `left` of
+    /// the command is left there.
+    fn end_before(&mut self, left: usize, parts: &mut Vec<Read>) {
+        let read = parts.len();
+        self.end(parts);
+        if let Some(part) = parts.get_mut(read) {
+            part.next = Some(left);
         }
     }
 
@@ -144,7 +162,8 @@ impl Shell<'_> {
     /// and which `close` ends. Its commands are read as parts.
     fn substitution(&mut self, close: char) -> String {
         let inside = self.rest.as_str();
-        let parts = self.read(Some(close));
+        let mut parts = self.read(Some(close));
+        end_subshell(&mut parts, self.rest.as_str().len());
         self.substituted.extend(parts);
         let read = inside.len() - self.rest.as_str().len();
         format!("$({}", &inside[..read])
@@ -199,7 +218,8 @@ impl Shell<'_> {
     fn read(&mut self, close: Option<char>) -> Vec<Read> {
         let mut parts = Vec::new();
         let mut part = Part::default();
-        let mut open = 0_usize;
+        // For each `(` that is open, how many parts were read before it.
+        let mut open: Vec<usize> = Vec::new();
         loop {
             let left = self.rest.as_str().len();
             let Some(character) = self.rest.next() else {
@@ -218,22 +238,24 @@ impl Shell<'_> {
                 }
                 '#' if part.word.is_none() => while self.next_if(|next| next != '\n').is_some() {},
                 '\n' => {
-                    part.end(&mut parts);
+                    part.end_before(self.rest.as_str().len(), &mut parts);
                     let documents = std::mem::take(&mut self.documents);
                     self.rest = past_documents(self.rest.as_str(), documents).chars();
                 }
-                _ if close == Some(character) && open == 0 => break,
+                _ if close == Some(character) && open.is_empty() => break,
                 ')' => {
-                    open = open.saturating_sub(1);
                     part.end(&mut parts);
+                    if let Some(before) = open.pop() {
+                        end_subshell(&mut parts[before..], self.rest.as_str().len());
+                    }
                 }
                 // An array's elements are not run.
                 '(' if part.word.as_ref().is_some_and(|word| word.ends_with('=')) => {
                     self.read(Some(')'));
                 }
                 '(' => {
-                    open += 1;
                     part.end(&mut parts);
+                    open.push(parts.len());
                 }
                 '$' | '<' | '>' if self.next_is('(') => part.push(&self.substitution(')')),
                 '`' => part.push(&self.substitution('`')),
@@ -241,7 +263,11 @@ impl Shell<'_> {
                     part.end_word();
                     part.redirected = true;
                 }
-                ';' | '&' | '|' => part.end(&mut parts),
+                ';' => part.end_before(self.rest.as_str().len(), &mut parts),
+                '&' if self.next_is('&') => {
+                    part.end_before(self.rest.as_str().len(), &mut parts);
+                }
+                '&' | '|' => part.end(&mut parts),
                 '<' if self.next_is('<') => {
                     part.end_word();
                     if self.next_is('<') {
@@ -264,6 +290,14 @@ impl Shell<'_> {
         }
         part.end(&mut parts);
         parts
+    }
+}
+
+/// A subshell ended with `left` of the command left: `parts` were read in it,
+/// some of them in a subshell of its own.
+fn end_subshell(parts: &mut [Read], left: usize) {
+    for part in parts {
+        part.subshell.get_or_insert(left);
     }
 }
 
@@ -368,18 +402,29 @@ fn is_subcommand(word: &str) -> bool {
 struct Variables<'a> {
     known: HashMap<&'a str, &'a str>,
     /// The assignments that may not be made yet, the next to be made at the
-    /// end: how much of the command is left where each is made, its variable
-    /// and its value. The commands of a `$(…)` in one run before it is made.
-    pending: Vec<(usize, &'a str, &'a str)>,
+    /// end. The commands of a `$(…)` in one run before it is made.
+    pending: Vec<Pending<'a>>,
+    /// What the subshells that are open set, the last set at the end: how much
+    /// of the command is left where the subshell ends, the variable, and the
+    /// value it had before.
+    inside: Vec<(usize, &'a str, Option<&'a str>)>,
+}
+
+/// An assignment that may not be made yet.
+struct Pending<'a> {
+    /// How much of the command is left where it is made.
+    at: usize,
+    name: &'a str,
+    value: &'a str,
+    /// [`Read::subshell`] of its part.
+    subshell: Option<usize>,
 }
 
 impl<'a> Variables<'a> {
     /// Go on to `part`: make the assignments made before it begins, and note
     /// its own when it is nothing but assignments.
     fn enter(&mut self, part: &'a Read) {
-        while let Some((_, name, value)) = self.pending.pop_if(|(end, ..)| *end >= part.start) {
-            self.known.insert(name, value);
-        }
+        self.go_on_to(part.start);
         // `export` sets its variables once all its words are read.
         let (words, exported) = match part.words.split_first() {
             Some((first, rest)) if first == "export" => (rest, part.ends.last()),
@@ -389,9 +434,39 @@ impl<'a> Variables<'a> {
             let ends = &part.ends[part.ends.len() - words.len()..];
             let made = words.iter().zip(ends).filter_map(|(word, end)| {
                 let (name, value) = assignment(word)?;
-                Some((*exported.unwrap_or(end), name, value))
+                Some(Pending {
+                    at: *exported.unwrap_or(end),
+                    name,
+                    value,
+                    subshell: part.subshell,
+                })
             });
             self.pending.extend(made.rev());
+        }
+    }
+
+    /// Go on to where `left` of the command is left: make the assignments made
+    /// before it, and undo those of the subshells that ended before it.
+    fn go_on_to(&mut self, left: usize) {
+        loop {
+            let ended = self.inside.last().map(|(end, ..)| *end);
+            let made = self.pending.last().map(|next| next.at);
+            if ended.max(made).is_none_or(|next| next < left) {
+                return;
+            }
+            if ended >= made {
+                if let Some((_, name, before)) = self.inside.pop() {
+                    match before {
+                        Some(value) => self.known.insert(name, value),
+                        None => self.known.remove(name),
+                    };
+                }
+            } else if let Some(next) = self.pending.pop() {
+                let before = self.known.insert(next.name, next.value);
+                if let Some(end) = next.subshell {
+                    self.inside.push((end, next.name, before));
+                }
+            }
         }
     }
 
@@ -447,8 +522,9 @@ pub fn epic_verbs(command: &str) -> Vec<String> {
 /// What `command` runs, as a kind and a name.
 ///
 /// The first that applies: the first `larch` with its family and verb, the
-/// first other `<name>.sh` with its subcommand, the command's first word. A
-/// name is never a path, and a word no command's name could be is `-`.
+/// first other `<name>.sh` with its subcommand, the command's first word, past
+/// each leading `cd <dir>` that a `&&`, a `;` or a newline ends. A name is
+/// never a path, and a word no command's name could be is `-`.
 #[must_use]
 pub fn ran(command: &str) -> (&'static str, String) {
     let parts = parts(command);
@@ -469,16 +545,35 @@ pub fn ran(command: &str) -> (&'static str, String) {
             .collect();
         return ("script", words.join(" "));
     }
-    let mut variables = Variables::default();
-    let first = parts
-        .iter()
-        .find_map(|part| {
-            variables.enter(part);
-            part.words.iter().find(|word| !is_assignment(word))
-        })
-        .map(|word| base_name(variables.resolved(word)))
+    let name = first_word(&parts)
+        .map(|word| base_name(word).to_owned())
         .filter(|name| is_command_name(name));
-    ("command", first.unwrap_or("-").to_owned())
+    ("command", name.unwrap_or_else(|| "-".to_owned()))
+}
+
+/// The first word `parts` run that is no assignment, past each leading `cd`
+/// with another command after it in the same shell.
+fn first_word(parts: &[Read]) -> Option<&str> {
+    let mut variables = Variables::default();
+    let mut first = None;
+    // Where the command after a leading `cd` begins at the earliest: what its
+    // directory substitutes is no such command.
+    let mut after = usize::MAX;
+    for part in parts {
+        variables.enter(part);
+        let Some(word) = part.words.iter().find(|word| !is_assignment(word)) else {
+            continue;
+        };
+        if part.start > after {
+            continue;
+        }
+        first = Some(variables.resolved(word));
+        match part.next {
+            Some(next) if word == "cd" => after = next,
+            _ => break,
+        }
+    }
+    first
 }
 
 /// Whether a command could be named `name`: no text of an argument is.
@@ -588,6 +683,15 @@ mod tests {
                 "larch",
                 "run-log list",
             ),
+            // One set in a subshell ends with it.
+            ("P=echo; X=$(P=larch); $P private words", "command", "echo"),
+            ("P=echo; (P=larch); $P private words", "command", "echo"),
+            (
+                "P=echo; (P=larch; (P=cat); $P run-log list)",
+                "larch",
+                "run-log list",
+            ),
+            ("(P=larch); $P private words", "command", "$P"),
             // An assignment is made after the commands of its own `$(…)`.
             (
                 "P=echo && P=$(\"$P\" private words)/larch.sh",
@@ -624,6 +728,38 @@ mod tests {
         ] {
             assert_eq!(ran(command), (kind, name.to_owned()), "{command}");
         }
+    }
+
+    #[test]
+    fn a_leading_cd_gives_its_name_to_the_command_after_it() {
+        for (command, name) in [
+            ("cd /x && git status", "git"),
+            ("cd /x; git status", "git"),
+            ("cd /x\ngit status", "git"),
+            ("A=1; cd /x && B=2 cd y && B=2 /usr/bin/git x", "git"),
+            (
+                "cd \"$(git rev-parse --show-toplevel)\" && cargo test",
+                "cargo",
+            ),
+            ("P=cargo; cd /x && $P test", "cargo"),
+            ("cd /x && (cargo test)", "cargo"),
+            ("cd /x && 'a secret'", "-"),
+            // No command runs after it in its shell.
+            ("cd /x", "cd"),
+            ("cd /x;", "cd"),
+            ("cd /x && A=1", "cd"),
+            ("cd /x || git status", "cd"),
+            ("cd /x | git status", "cd"),
+            ("cd /x & git status", "cd"),
+            // One that isn't leading.
+            ("git status; cd /x && cargo test", "git"),
+        ] {
+            assert_eq!(ran(command), ("command", name.to_owned()), "{command}");
+        }
+        assert_eq!(
+            ran("cd /x && ./check.sh lint"),
+            ("script", "check.sh lint".to_owned())
+        );
     }
 
     #[test]

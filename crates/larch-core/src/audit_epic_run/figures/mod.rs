@@ -11,6 +11,7 @@
 //! * [`ending`]: how a session ended.
 //! * [`cost`]: the dollars by role, model and kind of token, and the dearest.
 //! * [`context`]: how large the contexts grew, and what was written again.
+//! * [`owners`]: the steps' owners, their successors, and what filled them.
 //! * [`steps`]: the steps, their reviews, and the bugs filed against them.
 //! * [`reviewers`]: what each reviewer of the panel found, and its calls.
 //! * [`timelines`]: how long each step was in each phase, and the CI waits.
@@ -18,13 +19,15 @@
 //! A table is a module with one function that writes its section to the
 //! [`Page`], called from [`render`]. In every cell `-` is unknown, `0` was
 //! counted, `none` was read and holds nothing of the kind, and `?` is what a
-//! forge could not answer.
+//! forge could not answer, or what an owner's timeline would tell in an epic
+//! that has none.
 
 pub mod across;
 pub mod context;
 pub mod cost;
 pub mod ending;
 pub mod helpers;
+pub mod owners;
 pub mod page;
 pub mod reviewers;
 pub mod run;
@@ -64,6 +67,7 @@ pub fn render(
     across::write(run, driver_context, &mut page);
     cost::write(run, prices, &mut page);
     context::write(run, prices, &mut page);
+    owners::write(run, &mut page);
     steps::write(run, &mut page);
     reviewers::write(run, &mut page);
     timelines::write(run, &mut page);
