@@ -100,6 +100,12 @@ impl Cell {
         }
     }
 
+    /// Its plain value.
+    #[must_use]
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+
     /// The Markdown a table shows for it, before the table's escapes.
     #[must_use]
     pub fn shown(&self) -> &str {

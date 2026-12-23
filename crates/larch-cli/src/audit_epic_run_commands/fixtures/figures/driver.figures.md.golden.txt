@@ -1,0 +1,456 @@
+# Figures: <epic>
+
+Read 1970-01-12T13:46:40Z. Sessions: 7, agents: 15, steps: 3. Dollars at list prices, as each session recorded them.
+
+Covers every session of the epic: `20260201T080000Z-00a1`, `20260202T080000Z-00b2`, `20260203T080000Z-00c3`, `20260203T090000Z-00d4`, `20260204T080000Z-00e5`, `20260205T080000Z-00f7`, `20260206T080000Z-00a9`.
+
+## Sessions
+
+| Session | Started | Ended | Skill | Recorded | Requests | Over 200k | Written again | Driver | Agents | Total | Steps finished | Average finished | Steps started | Average started | Targets counted | Average a target | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `20260201T080000Z-00a1` | 2026-02-01T08:01:00Z | 2026-02-01T12:00:00Z | `58.2.0` | in a run | 60 | 0 (0.0%) | 0 | 3.00 | 9.25 | 12.25 | 2 | - | - | - | - | - | `costs:20260201T080000Z-00a1` |
+| `20260202T080000Z-00b2` | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| `20260203T080000Z-00c3` | 2026-02-03T08:01:00Z | 2026-02-03T10:00:00Z | `58.2.0` | recorded late | 60 | 0 (0.0%) | 0 | 2.00 | 0.00 | 2.00 | 1 | - | - | - | - | - | `costs:20260203T080000Z-00c3` |
+| `20260203T090000Z-00d4` | 2026-02-03T09:00:00Z | 2026-02-03T11:00:00Z | `58.2.0` | in a run | 60 | 0 (0.0%) | 0 | 2.00 | 4.00 | 6.00 | 0 | - | - | - | - | - | `costs:20260203T090000Z-00d4` |
+| `20260204T080000Z-00e5` | - | - | `58.2.0` | in a run | 60 | 0 (0.0%) | 0 | 1.00 | 0.00 | 1.00 | 0 | - | - | - | - | - | `costs:20260204T080000Z-00e5` |
+| `20260205T080000Z-00f7` | 2026-02-05T08:01:00Z | 2026-02-05T10:00:00Z | `58.2.0` | in a run | 60 | 0 (0.0%) | 0 | 2.00 | 1.00 | 3.00 | 0 | - | - | - | - | - | `costs:20260205T080000Z-00f7` |
+| `20260206T080000Z-00a9` | 2026-02-06T08:01:00Z | 2026-02-06T09:00:00Z | `58.2.0` | in a run | 60 | 0 (0.0%) | 0 | 2.00 | 0.75 | 2.75 | 0 | - | - | - | - | - | `costs:20260206T080000Z-00a9` |
+| all | 2026-02-01T08:01:00Z | 2026-02-06T09:00:00Z | - | - | 360 | 0 (0.0%) | 0 | 12.00 | 15.00 | 27.00 | 3 | - | - | - | - | - | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+
+*Over 200k*: requests sent with more than 200,000 tokens of context, and their share. *Written again*: requests that wrote their context to the cache again after it lapsed. The averages are the tripwire's, dollars a step, as the session recorded them; *Targets counted*, the skill-step targets the tripwire set the skill steps' dollars against; *Average a target*, those dollars over them; both - with no skill step's spend and in a record from before the columns.
+
+*Recorded late*: written by record-session after the session ended without its last checkpoint, from its transcripts: its tripwire figures are those of its last checkpoint, - for a session no checkpoint recorded.
+
+## Across sessions
+
+### How each session ended
+
+| Session | Ended | Why | Evidence |
+|---|---|---|---|
+| `20260201T080000Z-00a1` | blocked | it neither drained nor broke, and a later session ran | `costs:20260201T080000Z-00a1`, `timeline:20260201T080000Z-00a1` |
+| `20260202T080000Z-00b2` | broken | a block is missing or unreadable (see its faults) | - |
+| `20260203T080000Z-00c3` | blocked | it neither drained nor broke, and a later session ran | `costs:20260203T080000Z-00c3`, `timeline:20260203T080000Z-00c3` |
+| `20260203T090000Z-00d4` | blocked | it neither drained nor broke, and a later session ran | `costs:20260203T090000Z-00d4`, `timeline:20260203T090000Z-00d4` |
+| `20260204T080000Z-00e5` | blocked | it neither drained nor broke, and a later session ran | `costs:20260204T080000Z-00e5`, `timeline:20260204T080000Z-00e5` |
+| `20260205T080000Z-00f7` | blocked | it neither drained nor broke, and a later session ran | `costs:20260205T080000Z-00f7`, `timeline:20260205T080000Z-00f7` |
+| `20260206T080000Z-00a9` | blocked | the epic is open and no later session ran: blocked, denied, or still running | `costs:20260206T080000Z-00a9`, `timeline:20260206T080000Z-00a9` |
+
+### Recurring anomalies
+
+None: no anomaly shows in two or more sessions.
+
+Seen in a single session (not a trend):
+
+| Anomaly | Session | Times | Evidence |
+|---|---|---|---|
+| The session agent died | `20260202T080000Z-00b2` | 1 | `anomalies:20260202T080000Z-00b2#A1` |
+
+### Work redone after a drain or a broken session
+
+- After `20260202T080000Z-00b2` (broken): cannot tell, its timeline is missing or unreadable (`timeline:20260202T080000Z-00b2`).
+
+### Steps seen in 3 or more sessions
+
+| Step | Sessions | Final state | Evidence |
+|---|---|---|---|
+| s1 | `20260201T080000Z-00a1`, `20260203T080000Z-00c3`, `20260205T080000Z-00f7` | doing | `timeline:20260201T080000Z-00a1`, `timeline:20260203T080000Z-00c3`, `timeline:20260205T080000Z-00f7`, `state` |
+| s3 | `20260201T080000Z-00a1`, `20260203T080000Z-00c3`, `20260203T090000Z-00d4` | doing | `timeline:20260201T080000Z-00a1`, `timeline:20260203T080000Z-00c3`, `timeline:20260203T090000Z-00d4`, `state` |
+
+### Tripwire
+
+| Session | Tripwire | Evidence |
+|---|---|---|
+| `20260201T080000Z-00a1` | not recorded | `costs:20260201T080000Z-00a1` |
+| `20260202T080000Z-00b2` | not recorded | - |
+| `20260203T080000Z-00c3` | not recorded | `costs:20260203T080000Z-00c3` |
+| `20260203T090000Z-00d4` | not recorded | `costs:20260203T090000Z-00d4` |
+| `20260204T080000Z-00e5` | not recorded | `costs:20260204T080000Z-00e5` |
+| `20260205T080000Z-00f7` | not recorded | `costs:20260205T080000Z-00f7` |
+| `20260206T080000Z-00a9` | not recorded | `costs:20260206T080000Z-00a9` |
+
+### Cost by step kind
+
+| Kind | `20260201T080000Z-00a1` | `20260202T080000Z-00b2` | `20260203T080000Z-00c3` | `20260203T090000Z-00d4` | `20260204T080000Z-00e5` | `20260205T080000Z-00f7` | `20260206T080000Z-00a9` | Total | Evidence |
+|---|---|---|---|---|---|---|---|---|---|
+| issue | 7.00 | - | 0.00 | 4.00 | 0.00 | 0.00 | 0.00 | 11.00 | `costs:20260201T080000Z-00a1`, `costs:20260203T090000Z-00d4`, `state` |
+| run | 3.00 | - | 2.00 | 2.00 | 1.00 | 2.25 | 2.00 | 12.25 | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+| unknown step | 2.25 | - | 0.00 | 0.00 | 0.00 | 0.75 | 0.75 | 3.75 | `costs:20260201T080000Z-00a1`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9`, `state` |
+
+Step kinds come from the final state table; `run` is the loop driver and session agents.
+
+3 step(s) are still under way, so their cost is not final.
+
+## By role
+
+| Session | Role | Agents | Requests | Dollars | Share of the session | Dollars an agent | Evidence |
+|---|---|---|---|---|---|---|---|
+| `20260201T080000Z-00a1` | own | 1 | 40 | 7.00 | 57.1% | 7.00 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | session | 1 | 12 | 3.00 | 24.5% | 3.00 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | draft | 1 | 5 | 1.00 | 8.2% | 1.00 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | review-codex | 2 | 6 | 1.00 | 8.2% | 0.50 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | review-cursor | 1 | 3 | 0.25 | 2.0% | 0.25 | `costs:20260201T080000Z-00a1` |
+| `20260203T080000Z-00c3` | session | 1 | 12 | 2.00 | 100.0% | 2.00 | `costs:20260203T080000Z-00c3` |
+| `20260203T090000Z-00d4` | own | 1 | 12 | 4.00 | 66.7% | 4.00 | `costs:20260203T090000Z-00d4` |
+| `20260203T090000Z-00d4` | session | 1 | 12 | 2.00 | 33.3% | 2.00 | `costs:20260203T090000Z-00d4` |
+| `20260204T080000Z-00e5` | session | 1 | 1 | 1.00 | 100.0% | 1.00 | `costs:20260204T080000Z-00e5` |
+| `20260205T080000Z-00f7` | session | 1 | 12 | 2.00 | 66.7% | 2.00 | `costs:20260205T080000Z-00f7` |
+| `20260205T080000Z-00f7` | scan | 1 | 5 | 0.75 | 25.0% | 0.75 | `costs:20260205T080000Z-00f7` |
+| `20260205T080000Z-00f7` | other | 1 | 5 | 0.25 | 8.3% | 0.25 | `costs:20260205T080000Z-00f7` |
+| `20260206T080000Z-00a9` | session | 1 | 12 | 2.00 | 72.7% | 2.00 | `costs:20260206T080000Z-00a9` |
+| `20260206T080000Z-00a9` | scan | 1 | 5 | 0.75 | 27.3% | 0.75 | `costs:20260206T080000Z-00a9` |
+| all | session | 6 | 61 | 12.00 | 44.4% | 2.00 | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+| all | own | 2 | 52 | 11.00 | 40.7% | 5.50 | `costs:20260201T080000Z-00a1`, `costs:20260203T090000Z-00d4` |
+| all | scan | 2 | 10 | 1.50 | 5.6% | 0.75 | `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+| all | draft | 1 | 5 | 1.00 | 3.7% | 1.00 | `costs:20260201T080000Z-00a1` |
+| all | review-codex | 2 | 6 | 1.00 | 3.7% | 0.50 | `costs:20260201T080000Z-00a1` |
+| all | other | 1 | 5 | 0.25 | 0.9% | 0.25 | `costs:20260205T080000Z-00f7` |
+| all | review-cursor | 1 | 3 | 0.25 | 0.9% | 0.25 | `costs:20260201T080000Z-00a1` |
+
+A role is what the agent's description named as it was started (own, the owner of a step; implement, review, fix, check, skill; */sub* for an agent another started that names no step); *other* is an agent whose description names none. The drivers: *session*, a session agent, and *loop*, the loop driver.
+
+The panel's roles: *review-*, *discuss-* and *check-*, then the reviewer's CLI. A CLI call is a line each attempt, a failed one among them, its tokens summed over the command's own turns and no context of its own: it is no agent in the agents' counts. A call billed by a subscription is counted at $0; a metered call at its model's price.
+
+What the reviews found, beside these dollars: Steps and its Quality, and each session's under Session against session.
+
+## By model
+
+| Session | Model | Agents | Requests | Dollars | Share of the session | Dollars an agent | Evidence |
+|---|---|---|---|---|---|---|---|
+| `20260201T080000Z-00a1` | claude-opus-5-6 | 3 | 57 | 11.00 | 89.8% | 3.67 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | gpt-5.6-sol | 2 | 6 | 1.00 | 8.2% | 0.50 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | grok-4.5 | 1 | 3 | 0.25 | 2.0% | 0.25 | `costs:20260201T080000Z-00a1` |
+| `20260203T080000Z-00c3` | claude-opus-5-6 | 1 | 12 | 2.00 | 100.0% | 2.00 | `costs:20260203T080000Z-00c3` |
+| `20260203T090000Z-00d4` | claude-opus-5-6 | 2 | 24 | 6.00 | 100.0% | 3.00 | `costs:20260203T090000Z-00d4` |
+| `20260204T080000Z-00e5` | claude-opus-5-6 | 1 | 1 | 1.00 | 100.0% | 1.00 | `costs:20260204T080000Z-00e5` |
+| `20260205T080000Z-00f7` | claude-opus-5-6 | 3 | 22 | 3.00 | 100.0% | 1.00 | `costs:20260205T080000Z-00f7` |
+| `20260206T080000Z-00a9` | claude-opus-5-6 | 2 | 17 | 2.75 | 100.0% | 1.38 | `costs:20260206T080000Z-00a9` |
+| all | claude-opus-5-6 | 12 | 133 | 25.75 | 95.4% | 2.15 | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+| all | gpt-5.6-sol | 2 | 6 | 1.00 | 3.7% | 0.50 | `costs:20260201T080000Z-00a1` |
+| all | grok-4.5 | 1 | 3 | 0.25 | 0.9% | 0.25 | `costs:20260201T080000Z-00a1` |
+
+## By token kind
+
+| Role | Lines | Input | Output | Cache reads | 5-minute writes | 1-hour writes | By kind | Recorded | Difference | Not exact | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| session | 6 | 0.00 | 0.24 | 0.60 | 0.00 | 1.92 | 2.76 | 12.00 | 9.24 | 0 | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+| own | 2 | 0.00 | 0.08 | 0.20 | 0.00 | 0.64 | 0.92 | 11.00 | 10.08 | 0 | `costs:20260201T080000Z-00a1`, `costs:20260203T090000Z-00d4` |
+| scan | 2 | 0.00 | 0.08 | 0.20 | 0.00 | 0.64 | 0.92 | 1.50 | 0.58 | 0 | `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+| draft | 1 | 0.00 | 0.04 | 0.10 | 0.00 | 0.32 | 0.46 | 1.00 | 0.54 | 0 | `costs:20260201T080000Z-00a1` |
+| review-codex | 2 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 1.00 | 1.00 | 2 | `costs:20260201T080000Z-00a1` |
+| other | 1 | 0.00 | 0.04 | 0.10 | 0.00 | 0.32 | 0.46 | 0.25 | -0.21 | 0 | `costs:20260205T080000Z-00f7` |
+| review-cursor | 1 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.25 | 0.25 | 1 | `costs:20260201T080000Z-00a1` |
+| all | 15 | 0.00 | 0.48 | 1.20 | 0.00 | 3.84 | 5.52 | 27.00 | 21.48 | 3 | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+
+Each line, an agent's or a CLI call's, is priced again from its tokens, at the row of the prices read 2026-01-01 for the first model it names, in its billing mode: a CLI call recorded at $0 is taken as billed by a subscription, and every other line as metered. A kind's dollars are its tokens times its price, over a million; *By kind* is their sum, *Recorded* what the sessions recorded, and *Difference* *Recorded* less *By kind*. A cell is rounded to the cent, and less than half a cent is 0.00. A line is past when its model has a size threshold and its peak exceeds it. It is priced at the model's factor, on every kind, when every request is known to be past: it has one request; or each of its requests is over 200k and the threshold is 200,000 or less; or the least any request could have had, input + cache reads + both writes - (requests - 1) x peak, exceeds the threshold. *Not exact* counts the lines priced by assumption: a line of more than one model (priced at the first's), a past line not known to be past on every request (priced at the base prices), and a line whose model has no price row in its mode, or that names no model, as no protocol-1 line does (nothing priced, its dollars all in *Difference*). A protocol-1 row's dollars are recorded to the cent, a protocol-2 row's to four places, so a protocol-1 role shows its rounding in *Difference*.
+
+## The dearest agents
+
+The ten dearest, the drivers apart (Sessions has theirs).
+
+| Session | Agent | Role | Item | Model | Requests | Peak | Dollars | Started as | Evidence |
+|---|---|---|---|---|---|---|---|---|---|
+| `20260201T080000Z-00a1` | `a2` | own | s1 | claude-opus-5-6 | 40 | 90000 | 7.00 | s1 own | `costs:20260201T080000Z-00a1` |
+| `20260203T090000Z-00d4` | `d2` | own | s1 | claude-opus-5-6 | 12 | 90000 | 4.00 | s1 own 2 | `costs:20260203T090000Z-00d4` |
+| `20260201T080000Z-00a1` | `a3` | draft | @q1 | claude-opus-5-6 | 5 | 90000 | 1.00 | q1 draft | `costs:20260201T080000Z-00a1` |
+| `20260205T080000Z-00f7` | `f2` | scan | @q1 | claude-opus-5-6 | 5 | 90000 | 0.75 | q1 scan | `costs:20260205T080000Z-00f7` |
+| `20260206T080000Z-00a9` | `g2` | scan | @q8 | claude-opus-5-6 | 5 | 90000 | 0.75 | q8 scan | `costs:20260206T080000Z-00a9` |
+| `20260205T080000Z-00f7` | `f3` | other | - | claude-opus-5-6 | 5 | 90000 | 0.25 | q2 look again | `costs:20260205T080000Z-00f7` |
+
+## The dearest paid CLI calls
+
+| Session | Call | Role | Item | Model | Tokens | Dollars | Started as | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| `20260201T080000Z-00a1` | `cli:@q1:review:1:codex:1:ok` | review-codex | @q1 | gpt-5.6-sol | 90000 | 0.50 | q1 review codex round 1 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | `cli:@q1:review:2:codex:1:ok` | review-codex | @q1 | gpt-5.6-sol | 90000 | 0.50 | q1 review codex round 2 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | `cli:@q1:review:1:cursor:1:ok` | review-cursor | @q1 | grok-4.5 | 90000 | 0.25 | q1 review cursor round 1 | `costs:20260201T080000Z-00a1` |
+
+All the paid CLI calls: 3, 1.25 dollars.
+
+## Charged to no step
+
+| Session | Agent | Started as | Role | Model | Requests | Dollars | Question | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| `20260201T080000Z-00a1` | `a3` | q1 draft | draft | claude-opus-5-6 | 5 | 1.00 | q1 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | `cli:@q1:review:1:codex:1:ok` | q1 review codex round 1 | review-codex | gpt-5.6-sol | 3 | 0.50 | q1 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | `cli:@q1:review:2:codex:1:ok` | q1 review codex round 2 | review-codex | gpt-5.6-sol | 3 | 0.50 | q1 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | `cli:@q1:review:1:cursor:1:ok` | q1 review cursor round 1 | review-cursor | grok-4.5 | 3 | 0.25 | q1 | `costs:20260201T080000Z-00a1` |
+| `20260205T080000Z-00f7` | `f2` | q1 scan | scan | claude-opus-5-6 | 5 | 0.75 | q1 | `costs:20260205T080000Z-00f7` |
+| `20260205T080000Z-00f7` | `f3` | q2 look again | other | claude-opus-5-6 | 5 | 0.25 | q2 | `costs:20260205T080000Z-00f7` |
+| `20260206T080000Z-00a9` | `g2` | q8 scan | scan | claude-opus-5-6 | 5 | 0.75 | q8 | `costs:20260206T080000Z-00a9` |
+| all | - | - | - | - | 29 | 4.00 | - | `costs:20260201T080000Z-00a1`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+
+### The drivers apart
+
+| Session | Role | Model | Requests | Dollars | Evidence |
+|---|---|---|---|---|---|
+| `20260201T080000Z-00a1` | session | claude-opus-5-6 | 12 | 3.00 | `costs:20260201T080000Z-00a1` |
+| `20260203T080000Z-00c3` | session | claude-opus-5-6 | 12 | 2.00 | `costs:20260203T080000Z-00c3` |
+| `20260203T090000Z-00d4` | session | claude-opus-5-6 | 12 | 2.00 | `costs:20260203T090000Z-00d4` |
+| `20260204T080000Z-00e5` | session | claude-opus-5-6 | 1 | 1.00 | `costs:20260204T080000Z-00e5` |
+| `20260205T080000Z-00f7` | session | claude-opus-5-6 | 12 | 2.00 | `costs:20260205T080000Z-00f7` |
+| `20260206T080000Z-00a9` | session | claude-opus-5-6 | 12 | 2.00 | `costs:20260206T080000Z-00a9` |
+| all | - | - | 61 | 12.00 | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+
+The loop driver's spend: - over 0 sessions.
+
+## Context
+
+How large the agents' contexts grew, a row a role over the sessions covered. *Over 200k*: requests sent with more than 200,000 tokens of context, and their share. A peak is the largest context an agent sent. *Past 150,000*: the agents whose peak passed the fixer limit, past which an owner calls in a fixer; - for the drivers, which it does not bind. A CLI call has no context of its own, so *Over 200k*, the peaks and *Past 150,000* are - for its role. *Written again*: requests that wrote their context to the cache again after it lapsed. A protocol-1 record has no tokens for them, so those are -, and a sum leaves them out. *Their cost, estimated*: those tokens at the write price of the first model the agent names, in the agent's own mix of 5-minute and 1-hour writes, or at the 1-hour price when it wrote nothing at 5 minutes (as a driver does), with no size factor; - for a role with an agent whose model has no price row. *Waits, priced*, for the owners alone: what waiting awake would have cost, to set beside *Their cost, estimated*, what waking from a lapsed cache cost. It is the seconds after the timeline's wait lines (each to its step's next line past the context readings after it, a wait with only readings after it not counted), divided by 150, times the owners' mean peak, times the mean cache-read price of their first models, over a million; then the time in parentheses. The 150 seconds is the audit's model of an owner waiting in the foreground: one request each 150 seconds, re-reading its context from the cache. It is - with no wait timed, for any other role, and when an owner's model has no price row. A loop driver row of a protocol-1 record that a later one of the same transcript holds is left out, as in the cost tables.
+
+| Role | Agents | Requests | Over 200k | Largest peak | Mean peak | Past 150,000 | Written again | Tokens written again | Their cost, estimated | Waits, priced | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| session | 6 | 61 | 0 (0.0%) | 90000 | 90000 | - | 0 | 0 | 0.00 | - | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+| own | 2 | 52 | 0 (0.0%) | 90000 | 90000 | 0 | 0 | 0 | 0.00 | - | `costs:20260201T080000Z-00a1`, `costs:20260203T090000Z-00d4` |
+| scan | 2 | 10 | 0 (0.0%) | 90000 | 90000 | 0 | 0 | 0 | 0.00 | - | `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+| review-codex | 2 | 6 | - | - | - | - | 0 | 0 | - | - | `costs:20260201T080000Z-00a1` |
+| draft | 1 | 5 | 0 (0.0%) | 90000 | 90000 | 0 | 0 | 0 | 0.00 | - | `costs:20260201T080000Z-00a1` |
+| other | 1 | 5 | 0 (0.0%) | 90000 | 90000 | 0 | 0 | 0 | 0.00 | - | `costs:20260205T080000Z-00f7` |
+| review-cursor | 1 | 3 | - | - | - | - | 0 | 0 | - | - | `costs:20260201T080000Z-00a1` |
+
+### Written again, by session
+
+None.
+
+### Agents past the fixer limit (150,000)
+
+None.
+
+### Agents started more than once
+
+An agent given more than one prompt was resumed, which /implement-epic forbids. The drivers apart: their prompts are the operator's, or a session agent's the loop driver's, an operator's message forwarded among them.
+
+None.
+
+### Notice turns
+
+The notices each role was sent that an agent it started is waiting on its own background work, each a turn on a message that carries no decision. Other messages that carry no decision look like those that do in a transcript, and are not counted. An agent recorded before the notices column is not counted either: a session with none counted has no row, which is no evidence that it had no notices.
+
+| Session | Role | Agents counted | Notices | Of their requests | Notices an agent | Evidence |
+|---|---|---|---|---|---|---|
+| `20260201T080000Z-00a1` | draft | 1 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | own | 1 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | review-codex | 2 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | review-cursor | 1 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | session | 1 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1` |
+| `20260203T080000Z-00c3` | session | 1 | 0 | 0.0% | 0.00 | `costs:20260203T080000Z-00c3` |
+| `20260203T090000Z-00d4` | own | 1 | 0 | 0.0% | 0.00 | `costs:20260203T090000Z-00d4` |
+| `20260203T090000Z-00d4` | session | 1 | 0 | 0.0% | 0.00 | `costs:20260203T090000Z-00d4` |
+| `20260204T080000Z-00e5` | session | 1 | 0 | 0.0% | 0.00 | `costs:20260204T080000Z-00e5` |
+| `20260205T080000Z-00f7` | other | 1 | 0 | 0.0% | 0.00 | `costs:20260205T080000Z-00f7` |
+| `20260205T080000Z-00f7` | scan | 1 | 0 | 0.0% | 0.00 | `costs:20260205T080000Z-00f7` |
+| `20260205T080000Z-00f7` | session | 1 | 0 | 0.0% | 0.00 | `costs:20260205T080000Z-00f7` |
+| `20260206T080000Z-00a9` | scan | 1 | 0 | 0.0% | 0.00 | `costs:20260206T080000Z-00a9` |
+| `20260206T080000Z-00a9` | session | 1 | 0 | 0.0% | 0.00 | `costs:20260206T080000Z-00a9` |
+| all | draft | 1 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1` |
+| all | other | 1 | 0 | 0.0% | 0.00 | `costs:20260205T080000Z-00f7` |
+| all | own | 2 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1`, `costs:20260203T090000Z-00d4` |
+| all | review-codex | 2 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1` |
+| all | review-cursor | 1 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1` |
+| all | scan | 2 | 0 | 0.0% | 0.00 | `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+| all | session | 6 | 0 | 0.0% | 0.00 | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+
+### Requests by context
+
+Each role's requests by the context they were sent with, the limits /implement-epic's defaults: 150,000 tokens, past which an owner calls in a fixer, and 250,000, past which an owner hands back. The bands are cut there whatever limits a run set, since no record holds a run's own. *Past the limit*: the share of requests at 250,000 or more. A CLI call has no context and no bands, and a protocol-1 record has none for any agent: neither is counted.
+
+| Role | Agents counted | Requests | Under 150k | 150k to 200k | 200k to 250k | 250k or more | Past the limit | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| session | 6 | 61 | 61 | 0 | 0 | 0 | 0.0% | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+| own | 2 | 52 | 52 | 0 | 0 | 0 | 0.0% | `costs:20260201T080000Z-00a1`, `costs:20260203T090000Z-00d4` |
+| draft | 1 | 5 | 5 | 0 | 0 | 0 | 0.0% | `costs:20260201T080000Z-00a1` |
+| review-codex | 2 | 6 | 6 | 0 | 0 | 0 | 0.0% | `costs:20260201T080000Z-00a1` |
+| review-cursor | 1 | 3 | 3 | 0 | 0 | 0 | 0.0% | `costs:20260201T080000Z-00a1` |
+| scan | 2 | 10 | 10 | 0 | 0 | 0 | 0.0% | `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+| other | 1 | 5 | 5 | 0 | 0 | 0 | 0.0% | `costs:20260205T080000Z-00f7` |
+
+### Contexts written again, by the operation before
+
+None: no owner's context was written again.
+
+## Steps
+
+One row a step, in the state's order. *Dollars* and *Agents* are those of the cost rows charged to the step in the sessions covered, a reviewer's CLI call among them, a line each attempt; - with none. *Risk* is the level its timeline's last risk line names, - with none. *Rounds* to *Red after agreed* are the state's: its review rounds; the findings that block and those that don't; those that *Reached the cap* of rounds; those the owner *Decided alone*; and the times CI went red after agreement. They are - for a step not reviewed. A step is reviewed when the state has a review or a round of it, or has it in review, and some session of the epic charged a review agent or a reviewer's CLI review call to it.
+
+| Step | Kind | State | Dollars | Agents | PRs | Risk | Rounds | Blocking | Other | Reached the cap | Decided alone | Red after agreed | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| s1 | issue | doing | 11.00 | own 2 | - | - | - | - | - | - | - | - | `state`, `costs:20260201T080000Z-00a1`, `costs:20260203T090000Z-00d4` |
+| s2 | issue | doing | - | - | - | - | - | - | - | - | - | - | `state` |
+| s3 | issue | doing | - | - | - | - | - | - | - | - | - | - | `state` |
+
+### By kind
+
+A reformat step runs no agent, so its near-zero dollars stand apart from the reviewed steps'; one that fell back to a full step is an issue step. *Dollars a step* is over every step of the kind.
+
+| Kind | Steps | Dollars | Dollars a step | Evidence |
+|---|---|---|---|---|
+| issue | 3 | 11.00 | 3.67 | `state`, `costs:20260201T080000Z-00a1`, `costs:20260203T090000Z-00d4` |
+
+Charged to no step: 12.25, 45.4% of all (the drivers 12.00, the other agents 0.25).
+
+Charged to items the state has no step for: @q1 (3.00), @q8 (0.75).
+
+### Quality
+
+| Steps reviewed | Mean rounds a step | Findings that block | Findings that don't | Reached the cap | Decided alone | Red after agreed | Filed during the run | A skill step's issues | Bugs left by a step's own review | Bugs found afterwards | Against no step | Against unknown | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | - | - | - | - | - | - | 0 | 0 | 0 | 0 | 0 | 0 | `state` |
+
+*Steps reviewed* to *Red after agreed* are over the reviewed steps (Steps). The others count the issues the run filed, by the state's found list. *Filed during the run*: those not found in a skill step. *A skill step's issues*: those found in one, kept apart because a skill step files follow-ups of its own work, not bugs of the run's steps. *Bugs left by a step's own review*: filed against the step they were found in, findings its review saw and left for later. *Bugs found afterwards*: filed against a step and found in another step or in none, which its review missed. *Against no step*: filed as no merged step's bug. *Against unknown*: the filing named nothing, as no filing of a protocol-1 list with no bug_of does. Neither of these two counts a skill step's issues.
+
+### Bugs filed during the run
+
+None.
+
+### By risk
+
+Each step once, under its *Risk* (Steps); - holds the steps with no risk line, a step not reviewed among them. *Dollars a step* is over every step of the level, *Mean rounds a step* and *Reached the cap* over its reviewed steps. *Bugs* are the issues filed against its steps, those left by a step's own review and those found afterwards.
+
+| Risk | Steps | Dollars | Dollars a step | Steps reviewed | Mean rounds a step | Reached the cap | Bugs | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| - | 3 | 11.00 | 3.67 | 0 | - | - | 0 | `state`, `costs:20260201T080000Z-00a1`, `costs:20260203T090000Z-00d4` |
+
+### By reviewer
+
+What each reviewer of the panel found, from the round records in the steps' timelines, and what its calls cost. *Findings raised*: the findings that name it, each one finding however many reviewers raised it; *Alone*: those that name it alone; *Kept*: those to be fixed or left for later, not dropped; *Blocking*: those kept that block. A finding a check raised new counts for the reviewer that raised it, and is kept or dropped as the first later record of its step settles it. *Dollars*: its review, check and discuss calls; a call billed by a subscription is $0. *all* counts each finding once.
+
+| Reviewer | Findings raised | Alone | Blocking | Kept | Dollars | Evidence |
+|---|---|---|---|---|---|---|
+| codex | - | - | - | - | 1.00 | `costs:20260201T080000Z-00a1` |
+| cursor | - | - | - | - | 0.25 | `costs:20260201T080000Z-00a1` |
+| all | - | - | - | - | 1.25 | `costs:20260201T080000Z-00a1` |
+
+Recorded: none, so the findings are unknown.
+
+### Calls by reviewer
+
+The reviewers' command-line calls, a cost row each attempt. *Reviews*: the rounds of a step it reviewed, by a review call that ran. *With no finding*: those whose round's record names it in no finding; *No record*: those whose round has none. *Calls*: every attempt of a review, a check or a discussion; *Failed*: those that failed or were stopped; *Late*: those that answered too late, which neither ran nor failed. *Seconds*: from a call's start to its end, summed.
+
+| Reviewer | Reviews | With no finding | No record | Calls | Failed | Late | Seconds | Seconds a call | Evidence |
+|---|---|---|---|---|---|---|---|---|---|
+| codex | 2 | 0 | 2 | 2 | 0 | 0 | 480 | 240 | `costs:20260201T080000Z-00a1` |
+| cursor | 1 | 0 | 1 | 1 | 0 | 0 | 300 | 300 | `costs:20260201T080000Z-00a1` |
+| all | 3 | 0 | 3 | 3 | 0 | 0 | 780 | 260 | `costs:20260201T080000Z-00a1` |
+
+## Timelines
+
+### By step
+
+The time after a line runs to the step's next line, whatever that is: after `start` an agent is at work, after `handback` the owner is deciding what comes next. A `wait` line is timed past the context readings logged as the wait begins, which carry the wait's time and get none of their own. A step's last line has no time. A gap between two sessions counts in the time. Times are `H:MM:SS`.
+
+| Step | First | Last | Elapsed | After start | After handback | After wait | After pipeline | After risk | After review | After triage | After discuss | After settled | After decided | After escalate | After agreed | After merged | After end | After note | After ask | After answer | Agreed to merged | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| s1 | 2026-02-01T08:10:00Z | 2026-02-05T09:00:00Z | 96:50:00 | 1, 1:00:00 | - | - | - | - | - | - | - | - | - | - | - | - | - | 1, 48:54:00 | 2, 46:55:00 | 1, 0:01:00 | - | `timeline:20260201T080000Z-00a1`, `timeline:20260203T080000Z-00c3`, `timeline:20260205T080000Z-00f7` |
+| s2 | 2026-02-01T11:30:00Z | 2026-02-05T08:10:00Z | 92:40:00 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1, 92:40:00 | 1, - | - | `timeline:20260201T080000Z-00a1`, `timeline:20260205T080000Z-00f7` |
+| s3 | 2026-02-01T08:20:00Z | 2026-02-03T10:55:00Z | 50:35:00 | 1, 3:30:00 | - | - | - | - | - | - | - | - | - | 1, 0:05:00 | - | - | 1, - | 2, 47:00:00 | - | - | - | `timeline:20260201T080000Z-00a1`, `timeline:20260203T080000Z-00c3`, `timeline:20260203T090000Z-00d4` |
+| all | 2026-02-01T08:10:00Z | 2026-02-05T09:00:00Z | 96:50:00 | 2, 4:30:00 | - | - | - | - | - | - | - | - | - | 1, 0:05:00 | - | - | 1, - | 3, 95:54:00 | 3, 139:35:00 | 2, 0:01:00 | - | `timeline:20260201T080000Z-00a1`, `timeline:20260203T080000Z-00c3`, `timeline:20260203T090000Z-00d4`, `timeline:20260205T080000Z-00f7` |
+
+*After* a phase: its lines and the time after them; `<lines>, -` when none of them has a time, and - with no line of the phase. An `own <n>` line, an owner start in version 58's log, counts as `start`; any other phase is in *Each line* alone. *Agreed to merged*: from the step's last agreement (an `agreed` line, a note starting `agreed `, or an `end` starting `agreed`) to its last `merged` line after it. *all*: the earliest and the latest line of any step and the time between, each phase summed over the steps, and in *Agreed to merged* the steps with one and their sum. The steps overlap, so the sums can exceed *Elapsed*.
+
+### Pipeline waits
+
+No wait line in the timeline: the pipelines' times are unknown.
+
+### Each line
+
+| Step | Time | Phase | Until the next | Text | Evidence |
+|---|---|---|---|---|---|
+| s1 | 2026-02-01T08:10:00Z | start | 1:00:00 | s1 own | `timeline:20260201T080000Z-00a1` |
+| s1 | 2026-02-01T09:10:00Z | ask | 46:55:00 | q1 holds s1,s2: Which key: a or b? | `timeline:20260201T080000Z-00a1`, `timeline:20260203T080000Z-00c3` |
+| s1 | 2026-02-03T08:05:00Z | answer | 0:01:00 | q1 holds s1,s2: key b, please | `timeline:20260203T080000Z-00c3` |
+| s1 | 2026-02-03T08:06:00Z | note | 48:54:00 | own 2: answered | `timeline:20260203T080000Z-00c3`, `timeline:20260205T080000Z-00f7` |
+| s1 | 2026-02-05T09:00:00Z | ask | - | q1 holds s1: And the second key? | `timeline:20260205T080000Z-00f7` |
+| s2 | 2026-02-01T11:30:00Z | ask | 92:40:00 | q2 holds s2: Lift acme/app<pr>11? | `timeline:20260201T080000Z-00a1`, `timeline:20260205T080000Z-00f7` |
+| s2 | 2026-02-05T08:10:00Z | answer | - | q2 holds s2; lifts acme/app<pr>11 at 1111111111111111111111111111111111111111: yes, this head | `timeline:20260205T080000Z-00f7` |
+| s3 | 2026-02-01T08:20:00Z | start | 3:30:00 | s3 own | `timeline:20260201T080000Z-00a1` |
+| s3 | 2026-02-01T11:50:00Z | escalate | 0:05:00 | infra acme/app is down | `timeline:20260201T080000Z-00a1` |
+| s3 | 2026-02-01T11:55:00Z | note | 44:35:00 | the forge is still down | `timeline:20260201T080000Z-00a1`, `timeline:20260203T080000Z-00c3` |
+| s3 | 2026-02-03T08:30:00Z | note | 2:25:00 | own 2: stuck | `timeline:20260203T080000Z-00c3`, `timeline:20260203T090000Z-00d4` |
+| s3 | 2026-02-03T10:55:00Z | end | - | escalate stuck: no right to merge | `timeline:20260203T090000Z-00d4` |
+
+## The driver
+
+### By interval
+
+| Session | From | To | Length | Requests | Context at the end | Dollars | Dollars a request | Steps finished | Evidence |
+|---|---|---|---|---|---|---|---|---|---|
+| `20260201T080000Z-00a1` | 2026-02-01T08:01:00Z | 2026-02-01T09:00:00Z | 0:59:00 | 10 | 60000 | 1.50 | 0.15 | 0 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | 2026-02-01T09:00:00Z | 2026-02-01T10:30:00Z | 1:30:00 | 2 | 80000 | 1.00 | 0.50 | 1 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | 2026-02-01T10:30:00Z | 2026-02-01T11:59:00Z | 1:29:00 | 0 | 80000 | 0.50 | - | 2 | `costs:20260201T080000Z-00a1` |
+| `20260202T080000Z-00b2` | - | - | - | - | - | - | - | - | - |
+| `20260203T080000Z-00c3` | - | - | - | - | - | - | - | - | `costs:20260203T080000Z-00c3` |
+| `20260203T090000Z-00d4` | 2026-02-03T09:00:00Z | 2026-02-03T10:59:00Z | 1:59:00 | 12 | 50000 | 2.00 | 0.17 | 0 | `costs:20260203T090000Z-00d4` |
+| `20260204T080000Z-00e5` | - | - | - | - | - | - | - | - | `costs:20260204T080000Z-00e5` |
+| `20260205T080000Z-00f7` | 2026-02-05T08:01:00Z | 2026-02-05T09:59:00Z | 1:58:00 | 12 | 50000 | 2.00 | 0.17 | 0 | `costs:20260205T080000Z-00f7` |
+| `20260206T080000Z-00a9` | 2026-02-06T08:01:00Z | 2026-02-06T08:59:00Z | 0:58:00 | 12 | 50000 | 2.00 | 0.17 | 0 | `costs:20260206T080000Z-00a9` |
+
+Each row runs from the session agent's previous checkpoint line, or the session's start, to this one. *Requests* and *Dollars* are what it added in between, *Context at the end* and *Steps finished* what the line records. A session keeps at most one line per 10 minutes, plus its last.
+
+### Pauses over an hour
+
+| Session | From | To | Length | Requests | Evidence |
+|---|---|---|---|---|---|
+| `20260201T080000Z-00a1` | 2026-02-01T09:00:00Z | 2026-02-01T10:30:00Z | 1:30:00 | 2 | `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | 2026-02-01T10:30:00Z | 2026-02-01T11:59:00Z | 1:29:00 | 0 | `costs:20260201T080000Z-00a1` |
+| `20260203T090000Z-00d4` | 2026-02-03T09:00:00Z | 2026-02-03T10:59:00Z | 1:59:00 | 12 | `costs:20260203T090000Z-00d4` |
+| `20260205T080000Z-00f7` | 2026-02-05T08:01:00Z | 2026-02-05T09:59:00Z | 1:58:00 | 12 | `costs:20260205T080000Z-00f7` |
+
+In an interval over an hour nothing was handed back, landed or put on the waiting list, since each of those writes a checkpoint, and the session agent's one-hour cache lapsed unless it sent a request (*Requests*).
+
+### Questions
+
+| Ref | Asked | Answered | Open for | Holds | Question | Answer | Evidence |
+|---|---|---|---|---|---|---|---|
+| q1 | 2026-02-01T09:10:00Z | 2026-02-03T08:05:00Z | 46:55:00 | s1, s2 | Which key: a or b? | key b, please | `timeline:20260201T080000Z-00a1`, `timeline:20260203T080000Z-00c3` |
+| q2 | 2026-02-01T11:30:00Z | 2026-02-05T08:10:00Z | 92:40:00 | s2 | Lift acme/app<pr>11? | yes, this head (lifts acme/app<pr>11 at 1111111111111111111111111111111111111111) | `timeline:20260201T080000Z-00a1`, `timeline:20260205T080000Z-00f7` |
+| q3 | 2026-02-01T11:40:00Z | - | - | - | Keep the old \| flag? | - | `timeline:20260201T080000Z-00a1` |
+| q1 | 2026-02-05T09:00:00Z | - | - | s1 | And the second key? | - | `timeline:20260205T080000Z-00f7` |
+
+An answer settles the latest open asking of its ref. *Answer*: the operator's words, then the PR whose approval the answer lifted; - while it is open, and where the record has no words.
+
+### Between sessions
+
+| Session | After | Ended | Started | Gap | Held | Operator | No costs row | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| `20260203T080000Z-00c3` | `20260201T080000Z-00a1` | 2026-02-01T12:00:00Z | 2026-02-03T08:01:00Z | 44:01:00 | s1 since 2026-02-01T09:10:00Z, s2 since 2026-02-01T09:10:00Z, s3 since 2026-02-01T11:50:00Z | unknown | 20260202T080000Z-00b2 | `costs:20260201T080000Z-00a1`, `costs:20260203T080000Z-00c3` |
+| `20260203T090000Z-00d4` | `20260203T080000Z-00c3` | 2026-02-03T10:00:00Z | 2026-02-03T09:00:00Z | overlap | - | - | - | `costs:20260203T080000Z-00c3`, `costs:20260203T090000Z-00d4` |
+| `20260204T080000Z-00e5` | `20260203T090000Z-00d4` | 2026-02-03T11:00:00Z | - | - | - | - | - | `costs:20260203T090000Z-00d4`, `costs:20260204T080000Z-00e5` |
+| `20260205T080000Z-00f7` | `20260204T080000Z-00e5` | - | 2026-02-05T08:01:00Z | - | - | - | - | `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7` |
+| `20260206T080000Z-00a9` | `20260205T080000Z-00f7` | 2026-02-05T10:00:00Z | 2026-02-06T08:01:00Z | 22:01:00 | s3 since 2026-02-03T10:55:00Z, s1 since 2026-02-05T09:00:00Z | unknown | session 8 of loop 20260201T075900Z-10ad | `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+
+*Gap*: from the end of the session before to this one's start. *Held*: each step an escalation or an open question held at any moment of the gap, and since when. *Operator* is unknown: what the operator wrote is in the transcripts alone.
+
+### Session numbers with no costs row
+
+| Session | Started | Known from | Between | Evidence |
+|---|---|---|---|---|
+| `20260202T080000Z-00b2` | - | the anomalies | before 20260203T080000Z-00c3 | `anomalies:20260202T080000Z-00b2` |
+| session 6 of loop 20260201T075900Z-10ad | - | the numbering | - | `costs:20260204T080000Z-00e5`, `costs:20260205T080000Z-00f7` |
+| session 8 of loop 20260201T075900Z-10ad | - | the numbering | before 20260206T080000Z-00a9 | `costs:20260205T080000Z-00f7`, `costs:20260206T080000Z-00a9` |
+
+A session agent that died before its first checkpoint leaves no costs comment: this table is where it shows. *The numbering*: the number lies between two its loop recorded, and no record of any kind has it. Numbers below a loop's lowest are not counted, since a loop can start past 1.
+
+### By question
+
+| Session | Ref | Asked | Answered | Holds | Agents | Rounds | Dollars | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| `20260201T080000Z-00a1` | q1 | 2026-02-01T09:10:00Z | 2026-02-03T08:05:00Z | s1, s2 | 1 | 2 | 2.25 | `timeline:20260201T080000Z-00a1`, `timeline:20260203T080000Z-00c3`, `costs:20260201T080000Z-00a1` |
+| `20260201T080000Z-00a1` | q2 | 2026-02-01T11:30:00Z | 2026-02-05T08:10:00Z | s2 | 1 | - | 0.25 | `timeline:20260201T080000Z-00a1`, `timeline:20260205T080000Z-00f7`, `costs:20260205T080000Z-00f7` |
+| `20260201T080000Z-00a1` | q3 | 2026-02-01T11:40:00Z | - | - | 0 | - | 0.00 | `timeline:20260201T080000Z-00a1` |
+| `20260205T080000Z-00f7` | q1 | 2026-02-05T09:00:00Z | - | s1 | 1 | - | 0.75 | `timeline:20260205T080000Z-00f7`, `costs:20260205T080000Z-00f7` |
+| `20260206T080000Z-00a9` | q8 | - | - | - | 1 | - | 0.75 | `costs:20260206T080000Z-00a9` |
+
+The agents and CLI calls whose cost row names the question, under its latest asking before the row's first request. *Agents* leaves out the CLI calls; *Rounds* are the rounds of those calls.
+
+### Both, a step
+
+| Session | Driver | Own | Steps finished | Both, a step | Evidence |
+|---|---|---|---|---|---|
+| `20260201T080000Z-00a1` | 3.00 | 7.00 | 2 | 5.00 | `costs:20260201T080000Z-00a1` |
+| `20260202T080000Z-00b2` | - | - | - | - | - |
+| `20260203T080000Z-00c3` | 2.00 | - | 1 | 2.00 | `costs:20260203T080000Z-00c3` |
+| `20260203T090000Z-00d4` | 2.00 | 4.00 | 0 | - | `costs:20260203T090000Z-00d4` |
+| `20260204T080000Z-00e5` | 1.00 | - | 0 | - | `costs:20260204T080000Z-00e5` |
+| `20260205T080000Z-00f7` | 2.00 | - | 0 | - | `costs:20260205T080000Z-00f7` |
+| `20260206T080000Z-00a9` | 2.00 | - | 0 | - | `costs:20260206T080000Z-00a9` |
+
+*Both, a step*: the driver's dollars and the owners', over the steps the session finished.

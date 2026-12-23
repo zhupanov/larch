@@ -17,6 +17,15 @@ pub const STATE_UNREAD: &str =
 pub const NO_FOUND: &str = "No found list: the state block has none, so the bugs are unknown.";
 pub const NO_TIMELINE: &str = "No timeline in the epic: no checkpoint has recorded a step owner's log, so the steps' phases and their durations are unknown.";
 pub const NO_WAITS: &str = "No wait line in the timeline: the pipelines' times are unknown.";
+pub const NO_CHECKPOINTS: &str = "No checkpoint lines: the pauses are unknown.";
+pub const NONE_ASKED: &str = "None asked.";
+pub const NO_QUESTIONS: &str =
+    "No timeline in the epic: the questions to the operator are unknown.";
+pub const ONE_SESSION: &str = "None: fewer than two sessions ran the steps.";
+pub const FIRST_SESSIONS: &str = "None: these sessions are the first that ran the steps.";
+pub const NO_WORK: &str = "None asked, and no agent's work names a question.";
+pub const NO_WORK_KNOWN: &str =
+    "No timeline in the epic, and no agent's work names a question: the questions are unknown.";
 
 /// No step the agents of `keys` were charged to is in the timeline.
 #[must_use]

@@ -14,6 +14,8 @@
 //! * [`steps`]: the steps, their reviews, and the bugs filed against them.
 //! * [`reviewers`]: what each reviewer of the panel found, and its calls.
 //! * [`timelines`]: how long each step was in each phase, and the CI waits.
+//! * [`questions`]: what was put to the operator, and which steps were held.
+//! * [`driver`]: the session agent, its questions, and the time between sessions.
 //!
 //! A table is a module with one function that writes its section to the
 //! [`Page`], called from [`render`]. In every cell `-` is unknown, `0` was
@@ -23,9 +25,11 @@
 pub mod across;
 pub mod context;
 pub mod cost;
+pub mod driver;
 pub mod ending;
 pub mod helpers;
 pub mod page;
+pub mod questions;
 pub mod reviewers;
 pub mod run;
 pub mod sentences;
@@ -67,6 +71,7 @@ pub fn render(
     steps::write(run, &mut page);
     reviewers::write(run, &mut page);
     timelines::write(run, &mut page);
+    driver::write(run, &mut page);
     page.finish()
 }
 

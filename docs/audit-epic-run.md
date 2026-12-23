@@ -387,7 +387,7 @@ The tables are computed from a copy of the run directory's tables, cut to the na
 - the timeline lines of those steps, whichever session wrote them, and the run's own lines. A step's rounds and phases are the step's, and cutting its lines at a session boundary would make up durations that never happened;
 - the issues found in or against those steps.
 
-[*Pipeline waits*](#pipeline-waits) reads every step's timeline lines instead and keeps those that fell in the named sessions, because a session can land a step none of its agents was charged to.
+[*Pipeline waits*](#pipeline-waits) reads every step's timeline lines instead and keeps those that fell in the named sessions, because a session can land a step none of its agents was charged to. [*The driver*](#the-driver) also reads every line, for the questions and for the steps held between sessions.
 
 `--session` always picks this epic's sessions, never those of `--beside`.
 
@@ -602,6 +602,69 @@ A line falls in the session that started last at or before it, by the time in ea
 #### Each line
 
 Every step line in order, with the time until the next, so that a proposal can cite the line behind a figure.
+
+### *The driver*
+
+Seven tables show what the session agents spent around the owners, how long the run waited on the operator, and what lies between one session and the next. They read the epic's records alone, the same way on GitHub and GitLab. Times are UTC, durations `H:MM:SS`, and dollars to the cent. With no session in the epic, the sentence of [*Sessions*](#sessions) stands instead.
+
+#### By interval
+
+A row for each checkpoint line of each session: *From* is the time of the line before, or the session's start, and *Requests* and *Dollars* are what was added since. *Context at the end* and *Steps finished* are the line's own. *Dollars a request* is `-` with no request. A checkpoint keeps at most one line per 10 minutes, plus the last. A session with no checkpoint line, such as one recorded late that no checkpoint had recorded, is one row of `-`.
+
+#### Pauses over an hour
+
+The intervals longer than 3,600 seconds. With no checkpoint in one, nothing was handed back, landed or put on the waiting list, and the session agent's one-hour cache lapsed unless it sent a request. With none it says `None.`, and with no checkpoint line at all `No checkpoint lines: the pauses are unknown.`
+
+#### Questions
+
+A row for each asking, from the timeline's `ask` and `answer` lines in time order. An answer settles the latest open `ask` of its ref.
+
+- ***Answered*** and ***Open for*** are `-` while it is open, and *Holds* is `-` for no step.
+- ***Answer*** is the operator's words. A PR whose approval the answer lifted follows them, as `(lifts <PR> at <head>)`. It is `-` while the question is open and where the line has no words, as under protocol 1.
+- **`--session`** keeps the questions asked from a named session's start to its end, whichever step's log has them. A named session with an unknown start or end keeps them all.
+
+With none it says `None asked.`, and with no timeline `No timeline in the epic: the questions to the operator are unknown.`
+
+#### Between sessions
+
+A row for each session with a costs comment but the first, against the one that started before it. A session with no known start keeps its place after the row before it in `sessions.tsv`. With `--session`, only the rows of the named sessions.
+
+- ***Gap***: from the end of the one before to its start. It is `overlap` where it started first, and `-` where either time is unknown. *Held* and *Operator* are `-` for both.
+- ***Held***: `<step> since <time>` for each step held at any moment of the gap, `-` for none, `unknown` with no timeline. A hold begins at an `escalate` line, at an `end` that starts `escalate`, or at an `ask` that holds the step. It ends at the answer of the last question that still holds the step, at a note `own <n>: ...`, or at any other line of the step but a note. This cell alone also rests on the timelines its holds began in.
+- ***Operator*** is `unknown`: what the operator wrote is in the transcripts alone.
+- ***No costs row***: the sessions of the next table that fall in this gap.
+
+With no row it says `None: fewer than two sessions ran the steps.` or, with `--session`, `None: these sessions are the first that ran the steps.`
+
+#### Session numbers with no costs row
+
+A session agent that died before its first checkpoint leaves no costs comment. This table shows it, in its loop's order of numbers.
+
+| Known from | The session |
+|---|---|
+| `the anomalies` | has an anomalies comment and no costs comment |
+| `the timeline` | has a timeline comment and neither of the others |
+| `the numbering` | its number lies between two its loop recorded, and no record of any kind has it |
+
+Sessions that name no loop, as every protocol-1 session, are taken as one loop. Protocol 1's numbers are those of its session agents. A loop can start past 1 when it resumed another driver's directory, so numbers below its lowest are not counted.
+
+A session without a costs comment recorded neither its loop nor its number, so its start tells them: it takes the lowest free number between the recorded session before it and that loop's next one. Where there is none, its number is unknown and *Between* is `-`.
+
+*Started* is `-`. *Between* is `before <session>` for the gap the number falls in: after the nearest lower recorded session of its loop, when the next session to start is a later one of that loop and both times show a gap. With `--session`, the table keeps the named sessions and those that fall right before one. With no row it says `None.`
+
+#### By question
+
+A row for each asking, under the session that started last at or before it by the time in its key, with the work the question caused. That is each cost row whose item names the question (`@q<n>`, or a `q<n>` that is no step's name), or whose item is `-` and whose description's first word is `q<n>`. A row counts under the latest asking of its ref at or before the row's first request. With no such asking, it counts under its own session, with *Asked* `-`.
+
+- ***Agents*** counts the rows that are no CLI calls.
+- ***Rounds*** counts the distinct rounds of the CLI calls, `<n>-<k>` as `<n>`, and is `-` with no call.
+- ***Dollars*** sums all the rows.
+
+With `--session`, it shows the askings in the named sessions and those with work charged in them, and counts the named sessions' cost rows alone. With no row it says `None asked, and no agent's work names a question.` or, with no timeline, `No timeline in the epic, and no agent's work names a question: the questions are unknown.`
+
+#### Both, a step
+
+What a finished step cost each session with the session agent counted in: *Driver* is the driver's dollars of `sessions.tsv`, *Own* the sum of its `own` cost rows (`-` with none), and *Both, a step* the two over the steps finished, `-` where that is no whole number above 0.
 
 ## `decisions`
 

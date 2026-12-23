@@ -12,9 +12,7 @@ use super::{
 use crate::{
     audit_epic_run::read::{TIMELINE_FILE, evidence::block_id},
     fluff_analysis::parse_ascii_digits,
-    implement_epic::{
-        blocks::key_started, parse_utc, table::project_of, timeline::PHASES_2, utc_seconds,
-    },
+    implement_epic::{table::project_of, timeline::PHASES_2, utc_seconds},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -310,13 +308,7 @@ impl<'a> Timelines<'a> {
             return;
         }
         // Every session's, so that no selection moves a line to another one.
-        let mut starts: Vec<(i64, &str)> = self
-            .run
-            .epic_sessions
-            .iter()
-            .filter_map(|key| Some((parse_utc(&key_started(key)?)?, key.as_str())))
-            .collect();
-        starts.sort_unstable();
+        let starts = self.run.starts();
         let mut waits = self.timed(&starts);
         let found = waits.len();
         if self.run.selected {
