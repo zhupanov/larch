@@ -4383,6 +4383,14 @@ clean_install_test = "clean-install-release-plugin-runtime"
 
 [[commands]]
 domain = "release"
+verb = "prebuild"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7674
+migration_issue = 7751
+
+[[commands]]
+domain = "release"
 verb = "prepare"
 machine_stdout = false
 owner = "rust"

@@ -1382,6 +1382,17 @@ fn release_stage_commands_enter_the_rust_service_boundary() {
 }
 
 #[test]
+fn release_prebuild_refuses_anything_but_a_full_commit() {
+    let repository = repository();
+    larch()
+        .current_dir(repository.path())
+        .args(["release", "prebuild", "--commit", "main"])
+        .assert()
+        .failure()
+        .stderr("ERROR=invalid commit\n");
+}
+
+#[test]
 fn release_publication_commands_enter_the_rust_service_boundary() {
     let repository = repository();
     let commands = [
