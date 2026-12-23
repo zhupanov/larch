@@ -78,11 +78,12 @@ fn named() -> BTreeSet<String> {
 }
 
 /// The most work ([`Harness::work`]) one run of every scenario on the fake
-/// GitHub forge may do. Almost all of a run's time goes to the programs it
-/// starts, so this holds acceptance 5's five minutes on CI. It is a count
-/// and not a time because a time also measures what else the machine runs:
-/// nine scenarios once went over a 100 s budget on a loaded one (#9491).
-/// One run does about 3,100.
+/// GitHub forge may do. It is a limit on work, with acceptance 5's five
+/// minutes on CI as the target: almost all of a run's time goes to the
+/// programs it starts, but a call that gets slower leaves the count as it
+/// was. It is not a time because a time also measures what else the machine
+/// runs: nine scenarios once went over a 100 s budget on a loaded one
+/// (#9491). One run does about 3,100.
 const ONE_RUN_WORK: usize = 3_500;
 
 /// What one scenario's run on one forge did.

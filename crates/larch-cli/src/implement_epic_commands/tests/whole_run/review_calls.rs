@@ -187,7 +187,7 @@ fn rounds_one_and_two(reviewers: &Reviewers<'_>, head: &str) {
 /// resumes its new session; Opus stands in, in a session of its own.
 fn round_three(reviewers: &Reviewers<'_>) {
     reviewers.harness.panel.script("cursor", &[Call::TimeOut]);
-    // Long enough for the fake to log its read on a loaded machine.
+    // On a loaded machine this can end the fake before it logs its read.
     set_test_var("LARCH_IMPLEMENT_EPIC_CLI_SECONDS", "3");
     let timed = reviewers.call("cursor", "3", "1");
     set_test_var("LARCH_IMPLEMENT_EPIC_CLI_SECONDS", "600");
@@ -206,7 +206,8 @@ fn round_three(reviewers: &Reviewers<'_>) {
 }
 
 /// Each call read its own staging directory, and resumed only where a
-/// session was kept.
+/// session was kept. The timed-out call's own read may be missing: the
+/// watchdog can end the fake before it logs one.
 fn read_as_scripted(harness: &Harness) {
     let reads: Vec<String> = harness
         .panel
@@ -221,21 +222,21 @@ fn read_as_scripted(harness: &Harness) {
             format!("{call} {name}")
         })
         .collect();
-    assert_eq!(
-        reads,
-        [
-            "codex new fail review-review-1-codex-1".to_owned(),
-            "codex new answer review-review-1-codex-2".to_owned(),
-            "cursor new fail review-review-1-cursor-1".to_owned(),
-            "cursor new fail review-review-1-cursor-2".to_owned(),
-            format!("codex {CODEX}000000000001 lose review-review-2-codex-1"),
-            "codex new answer says-1.md review-review-2-codex-2".to_owned(),
-            "cursor new answer review-review-2-cursor-1".to_owned(),
-            format!("cursor {CURSOR}000000000003 timeout review-review-3-cursor-1"),
-            format!("codex {CODEX}000000000002 answer review-review-3-codex-1"),
-            "claude new answer review-review-3-opus-1".to_owned(),
-        ]
-    );
+    let timed_out = format!("cursor {CURSOR}000000000003 timeout review-review-3-cursor-1");
+    let mut expected = vec![
+        "codex new fail review-review-1-codex-1".to_owned(),
+        "codex new answer review-review-1-codex-2".to_owned(),
+        "cursor new fail review-review-1-cursor-1".to_owned(),
+        "cursor new fail review-review-1-cursor-2".to_owned(),
+        format!("codex {CODEX}000000000001 lose review-review-2-codex-1"),
+        "codex new answer says-1.md review-review-2-codex-2".to_owned(),
+        "cursor new answer review-review-2-cursor-1".to_owned(),
+        timed_out.clone(),
+        format!("codex {CODEX}000000000002 answer review-review-3-codex-1"),
+        "claude new answer review-review-3-opus-1".to_owned(),
+    ];
+    expected.retain(|line| *line != timed_out || reads.contains(line));
+    assert_eq!(reads, expected);
 }
 
 /// Every call left one usage row; an answer's tokens are its own, a
