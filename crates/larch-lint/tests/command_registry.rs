@@ -164,21 +164,16 @@ fn caller_inventory_and_clean_install_coverage_are_enforced() {
 #[test]
 fn live_caller_of_an_unregistered_command_is_rejected() {
     let source: &[u8] = b"`scripts/larch.sh` owns every call. `scripts/larch.sh fixture` runs it.\n\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" fixture run\n\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" fixture orphan \\\n  --flag\n\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" missing domain\n";
-    for path in [
-        "skills/example/SKILL.md",
-        ".claude/skills/example/SKILL.md",
-        ".github/actions/example/action.yaml",
+    for (path, kind) in [
+        ("skills/example/SKILL.md", "skill"),
+        (".claude/skills/example/SKILL.md", "skill"),
+        (".github/actions/example/action.yaml", "ci"),
     ] {
         let repository = TempRepo::new();
-        let mut registry = command_row("rust", Some("clean-install-fixture-run"));
-        registry.push_str(&format!(
-            "\n[[callers]]\npath = \"{path}\"\nkind = \"{}\"\nrust = [\"fixture run\"]\n",
-            if path.ends_with(".yaml") {
-                "ci"
-            } else {
-                "skill"
-            },
-        ));
+        let command = command_row("rust", Some("clean-install-fixture-run"));
+        let registry = format!(
+            "{command}\n[[callers]]\npath = \"{path}\"\nkind = \"{kind}\"\nrust = [\"fixture run\"]\n"
+        );
         prepare(&repository, &registry);
         repository.write(path, source);
         repository.commit_all();
