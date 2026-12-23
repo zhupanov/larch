@@ -370,13 +370,13 @@ Each table's last column, *Evidence*, holds the ids of `evidence.tsv` that the r
 | Column | What it holds |
 |---|---|
 | `table` | the heading the table stands under, without its `#` marks |
-| `row` | the row's key cells, joined with ` / `; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies). A row whose key an earlier row of its table has, as version-58 agents without an id or [a step's later owner in one session](#work-redone-after-a-drain-or-a-broken-session) or two lines of one phase in one second, has a space and `(2)`, `(3)` and so on after it. [*Quality*](#quality) has one row, `-` |
-| `column` | the column's name |
+| `row` | the row's key cells, joined with ` / `, their tabs and line breaks as spaces; `summary` for a figure that a sentence gives. An anomaly's is its [normalized text](#recurring-anomalies). A row whose key an earlier row of its table has, as version-58 agents without an id or [a step's later owner in one session](#work-redone-after-a-drain-or-a-broken-session) or two lines of one phase in one second, has a space and `(2)`, `(3)` and so on after it, passing over a number that would make another row's key. [*Quality*](#quality) has one row, `-` |
+| `column` | the column's name. The second *Its waiter*, *Asked* and *Waited* of [*Overtakes*](#overtakes) have `, the overtaker's` after it |
 | `value` | the cell's text, without backticks around it or escapes in it |
 | `sessions` | the keys of the sessions the cell rests on, comma-separated, or `-` |
 | `evidence` | the row's evidence ids, comma-separated, or `-`; in a session's own column, that session's alone |
 
-A cell rests on the sessions of its row's evidence. In a table with a column for each session, it rests on its column's session alone. A figure that one session supports so never reads as a trend.
+A cell rests on the sessions of its row's evidence. A line of another epic's run (`--beside`) is cited as `<epic>:<id>`, and its session as `<epic>:<key>`. In a table with a column for each session, it rests on its column's session alone. A figure that one session supports so never reads as a trend.
 
 ### `--session`
 
@@ -388,6 +388,8 @@ The tables are computed from a copy of the run directory's tables, cut to the na
 - the issues found in or against those steps.
 
 [*Pipeline waits*](#pipeline-waits) reads every step's timeline lines instead and keeps those that fell in the named sessions, because a session can land a step none of its agents was charged to. [*The driver*](#the-driver) also reads every line, for the questions and for the steps held between sessions.
+
+The merges of [*Merges into the default branch*](#merges-into-the-default-branch) are those of the steps kept.
 
 `--session` always picks this epic's sessions, never those of `--beside`.
 
@@ -568,7 +570,7 @@ A cost row whose `cli:` key has another form is counted in neither table by revi
 
 ### *Timelines*
 
-Three tables show where the steps' time went, from the step owners' logs. The run's own lines are left out. With no step's line in the epic, or with `--session` none of the selected steps', one sentence stands instead. Times are `H:MM:SS`, and a row's evidence is the `timeline:<key>` of each session whose lines it read.
+These tables show where the steps' time went and how they landed, from the step owners' logs. The run's own lines, and those of no step (`-`), are left out. With no step's line in the epic, or with `--session` none of the selected steps', one sentence stands instead, and [*Overtakes*](#overtakes) after it with `--beside`. Times are `H:MM:SS`, and a row's evidence is the `timeline:<key>` of each session whose lines it read.
 
 **The time after a line** runs to the step's next line, whatever that is. So the time after `start` is an agent at work, and the time after `handback` is the owner deciding what comes next.
 
@@ -583,6 +585,50 @@ A row for each step: the state table's steps in its order, then any other by nam
 - ***After*** and a phase: `<lines>, <the time after them>`, `<lines>, -` when none of them has a time, and `-` with no line of the phase. Version 58's `own <n>` line counts as `start`. A phase that isn't one of protocol 2's 17 is in *Each line* alone.
 - ***Agreed to merged***: from the step's last agreement to its last `merged` line after it. An agreement is an `agreed` line, a note that starts with `agreed` and a space, or an `end` that starts `agreed`.
 - ***all***, with more than one step: the sums over the steps, and in *Agreed to merged* `<steps with one>, <sum>`. The steps overlap, so the sums can exceed *Elapsed*.
+
+#### Landings
+
+A row for each step whose log has a note about its request for a project's [landing lock](implement-epic.md#landing-locks), and `all` with more than one. The notes are those of protocol 2's `land`: `landing: asks for the lock of ...`, `takes the lock of ...` and `gives up the lock of ...`.
+
+- **A landing** runs from a `takes` note to the step's next line whose phase isn't `wait`, `pipeline`, `note` or `merged`, or to its next `takes` note. A wait after a landing's conflict counts as that landing's until the step is reviewed or agreed again.
+- ***Before the last*** is the time after each of a landing's waits but its last: the pipelines run again because the default branch moved.
+- ***Waited for the lock*** adds the seconds that the `takes` and `gives up` notes name. The next three columns split it by who waited: the step's owner (`owner`), the session agent landing a step itself (`driver`), and the session agent landing a reformat step (`reformat`).
+- ***The owners', priced*** prices the owners' wait as [*Waits, priced*](#the-context-tables) does. Only an owner waits inside its own context, so nobody else's wait has a price.
+
+#### Conflicts at landing
+
+A row for each `landing: ends conflict <PR>: <why>` note. It covers the step's lines up to the next `wait` or `merged` line of the same PR, or the next such note. Another PR's line, in a stack, ends nothing.
+
+*Paths* gives what the last `rows:` note there merged and left. With none, it gives the paths that the PR's `conflict <n> <PR>: ...` note names, all as left, and `unknown` with neither.
+
+*Resolved by* is the first of these that holds:
+
+| Shown | When | Dollars |
+|---|---|---|
+| `rows` | the `rows:` note left no path | `0.00` |
+| `git` | there is no `rows:` note, and the `conflict` note says `clean` | `0.00` |
+| `unknown: no wait or merge after it` | the step went on to no `wait` or `merged` line of the PR | the fixer's, or `unknown` |
+| `fixer <description>` | a fixer was started before the check after agreement, and its hand-back says it fixed something | the fixer's |
+| `unknown: fixer <description> ...` | that fixer `fixed none`, `ended with no file`, as a hand-back out of its form shows too, or `handed back nothing` | the fixer's |
+| `the owner, in line` | a note left paths, and no fixer was started | `unknown` |
+| `unknown` | nothing tells | `unknown` |
+
+The check after agreement starts at a `review` line or a `checked <m>:` note. A fixer's dollars are the cost rows of its description, however it ended, and `unknown` with none.
+
+A second table counts each path of the `rows:` notes over the conflicts, in the order the notes first name them. A sentence below them counts the owners started for a conflict (`own <n>: conflict`) in a step with no `ends conflict` note before that.
+
+#### Overtakes
+
+A row for each request for a landing lock that asked later than another for the same project, took the lock, and ended before the earlier one did. A request ends when its waiter takes the lock or gives up, by the seconds its note names. One with no such note is listed below the table and compared with none.
+
+With `--beside`, the other run's requests join these, each step named `<epic>:<step>`: two epics that land in one project share its lock.
+
+#### Merges into the default branch
+
+A row for each project the run merged into, from its first to its last `merged` line. *Others'* counts the commits of [`merges.tsv`](#what-the-forge-knows) in that span that no `merged` line of the run names. *Branch* and *Others'* are `-` where the forge couldn't answer, and in a run directory with no `merges.tsv`.
+
+- The two columns rest on slightly different spans at the first merge. A `merged` line is logged after its merge, so the run's first merge counts in *The run's* though its commit is usually just before the span. A commit of someone else between the two is in neither column.
+- In a project whose merges fast-forward, each commit of a PR but its head counts as another's, the run's own among them.
 
 #### Pipeline waits
 

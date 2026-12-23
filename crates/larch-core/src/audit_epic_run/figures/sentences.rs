@@ -17,6 +17,12 @@ pub const STATE_UNREAD: &str =
 pub const NO_FOUND: &str = "No found list: the state block has none, so the bugs are unknown.";
 pub const NO_TIMELINE: &str = "No timeline in the epic: no checkpoint has recorded a step owner's log, so the steps' phases and their durations are unknown.";
 pub const NO_WAITS: &str = "No wait line in the timeline: the pipelines' times are unknown.";
+pub const NO_LANDING: &str =
+    "No landing took a lock in the timeline: the pipelines a landing waited on are unknown.";
+pub const NO_CONFLICT: &str = "No note `landing: ends conflict <PR>: <why>` in the timeline: no landing ended in conflict, or each was logged before the note existed; paths and resolution unknown.";
+pub const NO_REQUEST: &str =
+    "No lock request by its waiter in the timeline: the overtakes are unknown.";
+pub const NO_MERGED: &str = "No merged line in the timeline: the run's merges into each default branch, and others' meanwhile, are unknown.";
 pub const NO_CHECKPOINTS: &str = "No checkpoint lines: the pauses are unknown.";
 pub const NONE_ASKED: &str = "None asked.";
 pub const NO_QUESTIONS: &str =
@@ -41,4 +47,26 @@ pub fn no_covered_wait(lines: usize) -> String {
     format!(
         "None of the timeline's {lines} wait lines and pipeline lines timed by the forge fell in the sessions covered: each fell in another session, or before any."
     )
+}
+
+/// None of the `requests` for a landing lock has a known end.
+#[must_use]
+pub fn no_ended_request(requests: usize) -> String {
+    format!(
+        "Unknown: none of the {requests} requests by their waiter has a known end, so none could be compared."
+    )
+}
+
+/// None of the `requests` with a known end overtook another.
+#[must_use]
+pub fn no_overtake(requests: usize) -> String {
+    format!(
+        "None: of the {requests} requests by their waiter with a known end, none took the lock before a request of its project that asked earlier."
+    )
+}
+
+/// What follows either when `requests` more have no known end.
+#[must_use]
+pub fn compared_with_none(requests: usize) -> String {
+    format!(" The {requests} below, with no known end, were compared with none.")
 }

@@ -15,6 +15,9 @@ mod conflict_round_tests {
             "%2C",
             "a%2Cb",
             ",",
+            "-,file",
+            "a,-",
+            "-,-",
             "docs/a.md",
         ] {
             assert_eq!(
@@ -33,6 +36,8 @@ mod conflict_round_tests {
             None,
             "only the canonical encoding"
         );
+        assert_eq!(decode_list_path("-"), None, "a lone dash is no path");
+        assert_eq!(decode_list_path("%2D%2Cfile"), None);
         assert_eq!(parse_path_list("a,,b"), None);
     }
 

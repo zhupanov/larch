@@ -1,6 +1,9 @@
 //! The steps' timeline lines in order, and the line each wait is timed to.
 
-use super::run::{RUN_LABEL, Row, Run, STATE_FILE, cell};
+use super::{
+    helpers::UNKNOWN,
+    run::{RUN_LABEL, Row, Run, STATE_FILE, cell},
+};
 use crate::{
     audit_epic_run::read::TIMELINE_FILE,
     implement_epic::{
@@ -49,9 +52,11 @@ impl Line {
     }
 }
 
-/// Every step's lines, the run's own left out: by the step's place in the
-/// state table, the steps it lacks after them by name, then by time. Lines of
-/// one second keep the order they were recorded in.
+/// Every step's lines, the run's own and those of no step (`-`) left out.
+///
+/// They stand by the step's place in the state table, the steps it lacks after
+/// them by name, then by time. Lines of one second keep the order they were
+/// recorded in.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Timeline {
     pub lines: Vec<Line>,
@@ -79,7 +84,7 @@ impl Timeline {
         };
         let mut lines: Vec<Line> = timeline
             .iter()
-            .filter(|row| cell(row, "label") != RUN_LABEL)
+            .filter(|row| ![RUN_LABEL, UNKNOWN].contains(&cell(row, "label")))
             .filter_map(|row| {
                 Some(Line {
                     session: cell(row, "session").to_owned(),

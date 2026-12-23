@@ -20,6 +20,9 @@ const SUMMARY: &str = "summary";
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Column {
     name: String,
+    /// Its name in `figures.tsv`, where another column of the table has its
+    /// own.
+    recorded: Option<String>,
     key: bool,
     session: Option<String>,
 }
@@ -30,6 +33,7 @@ impl Column {
     pub fn new(name: &str) -> Self {
         Self {
             name: name.to_owned(),
+            recorded: None,
             key: false,
             session: None,
         }
@@ -52,6 +56,13 @@ impl Column {
             session: Some(session.to_owned()),
             ..Self::new(name)
         }
+    }
+
+    /// The column, named `name` in `figures.tsv` alone.
+    #[must_use]
+    pub fn recorded_as(mut self, name: &str) -> Self {
+        self.recorded = Some(name.to_owned());
+        self
     }
 }
 
@@ -120,6 +131,14 @@ impl Cell {
         self
     }
 
+    /// `other` after the cell.
+    #[must_use]
+    pub fn and(mut self, other: &Self) -> Self {
+        self.value.push_str(&other.value);
+        self.shown.push_str(&other.shown);
+        self
+    }
+
     /// The text that tells its row apart, where that isn't the cell's own.
     #[must_use]
     pub fn told_by(mut self, key: String) -> Self {
@@ -146,6 +165,8 @@ pub struct TableRow {
 /// `figures.md` and `figures.tsv`, being written.
 pub struct Page<'a> {
     run: &'a Run,
+    /// The other epic's run, whose evidence ids stand after its epic and `:`.
+    beside: Option<&'a Run>,
     text: String,
     cells: String,
     heading: String,
@@ -153,9 +174,10 @@ pub struct Page<'a> {
 
 impl<'a> Page<'a> {
     #[must_use]
-    pub fn new(run: &'a Run) -> Self {
+    pub fn new(run: &'a Run, beside: Option<&'a Run>) -> Self {
         Self {
             run,
+            beside,
             text: String::new(),
             cells: CELLS_HEADER.to_owned(),
             heading: String::new(),
@@ -181,7 +203,8 @@ impl<'a> Page<'a> {
     ///
     /// A row whose key an earlier one has, as version 58's agents, recorded
     /// without an id, can, has its number after the key, so that every cell
-    /// can be told. The one row of a table with no key column has the key `-`.
+    /// can be told; a number that would make another row's key is passed over.
+    /// The one row of a table with no key column has the key `-`.
     pub fn table(&mut self, columns: &[Column], rows: &[TableRow]) {
         let names = columns.iter().map(|column| {
             escaped(&if column.session.is_some() {
@@ -194,9 +217,10 @@ impl<'a> Page<'a> {
             table_line(names.chain(["Evidence".to_owned()])),
             format!("|{}", "---|".repeat(columns.len() + 1)),
         ];
-        let mut keys: BTreeMap<String, usize> = BTreeMap::new();
-        let keyed = columns.iter().any(|column| column.key);
-        for row in rows {
+        let keys: Vec<String> = rows.iter().map(|row| row_key(columns, row)).collect();
+        let mut taken: BTreeSet<String> = keys.iter().cloned().collect();
+        let mut numbers: BTreeMap<&str, usize> = BTreeMap::new();
+        for (row, own) in rows.iter().zip(&keys) {
             let evidence = if row.evidence.is_empty() {
                 UNKNOWN.to_owned()
             } else {
@@ -209,25 +233,20 @@ impl<'a> Page<'a> {
                     .map(|cell| escaped(&cell.shown))
                     .chain([evidence]),
             ));
-            let mut key = columns
-                .iter()
-                .zip(&row.cells)
-                .filter(|(column, _)| column.key)
-                .map(|(_, cell)| cell.key.as_ref().unwrap_or(&cell.value).as_str())
-                .collect::<Vec<_>>()
-                .join(" / ");
-            if !keyed {
-                UNKNOWN.clone_into(&mut key);
-            }
-            let same = keys.entry(key.clone()).or_default();
-            *same += 1;
-            if *same > 1 {
-                let _ = write!(key, " ({same})");
+            let number = numbers.entry(own).or_default();
+            *number += 1;
+            let mut key = own.clone();
+            if *number > 1 {
+                key = format!("{own} ({number})");
+                while !taken.insert(key.clone()) {
+                    *number += 1;
+                    key = format!("{own} ({number})");
+                }
             }
             for (column, cell) in columns.iter().zip(&row.cells) {
                 self.cell(
                     &key,
-                    &column.name,
+                    column.recorded.as_ref().unwrap_or(&column.name),
                     &cell.value,
                     column.session.as_deref(),
                     cell.evidence.as_ref().unwrap_or(&row.evidence),
@@ -243,6 +262,20 @@ impl<'a> Page<'a> {
         self.cell(SUMMARY, column, value, None, evidence);
     }
 
+    /// The session an evidence id belongs to, an id of the run beside
+    /// included.
+    fn session_of(&self, id: &str) -> Option<String> {
+        self.run
+            .evidence_session(id)
+            .map(str::to_owned)
+            .or_else(|| {
+                let other = self.beside?;
+                let epic = &other.facts.epic;
+                let id = id.strip_prefix(epic.as_str())?.strip_prefix(':')?;
+                Some(format!("{epic}:{}", other.evidence_session(id)?))
+            })
+    }
+
     fn cell(
         &mut self,
         row: &str,
@@ -251,14 +284,14 @@ impl<'a> Page<'a> {
         session: Option<&str>,
         evidence: &[String],
     ) {
-        let sessions: BTreeSet<&str> = session.map_or_else(
+        let sessions: BTreeSet<String> = session.map_or_else(
             || {
                 evidence
                     .iter()
-                    .filter_map(|id| self.run.evidence_session(id))
+                    .filter_map(|id| self.session_of(id))
                     .collect()
             },
-            |session| BTreeSet::from([session]),
+            |session| BTreeSet::from([session.to_owned()]),
         );
         let joined = |items: Vec<&str>| {
             if items.is_empty() {
@@ -272,7 +305,7 @@ impl<'a> Page<'a> {
             row,
             column,
             value,
-            &joined(sessions.into_iter().collect()),
+            &joined(sessions.iter().map(String::as_str).collect()),
             &joined(evidence.iter().map(String::as_str).collect()),
         ]
         .map(fold);
@@ -284,6 +317,21 @@ impl<'a> Page<'a> {
     pub fn finish(self) -> (String, String) {
         (self.text, self.cells)
     }
+}
+
+/// The text of `row`'s key cells, as `figures.tsv` writes it, so that no two
+/// keys read the same there; `-` in a table with no key column.
+fn row_key(columns: &[Column], row: &TableRow) -> String {
+    if !columns.iter().any(|column| column.key) {
+        return UNKNOWN.to_owned();
+    }
+    let cells: Vec<&str> = columns
+        .iter()
+        .zip(&row.cells)
+        .filter(|(column, _)| column.key)
+        .map(|(_, cell)| cell.key.as_ref().unwrap_or(&cell.value).as_str())
+        .collect();
+    fold(&cells.join(" / "))
 }
 
 fn table_line(cells: impl Iterator<Item = String>) -> String {

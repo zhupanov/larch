@@ -50,6 +50,7 @@ pub(super) mod audit_epic_run_figures_tests {
     pub const MIGRATED: Fixture = fixture!("migrated");
     pub const TIMELINES: Fixture = fixture!("timelines");
     pub const DRIVER: Fixture = fixture!("driver");
+    pub const LANDINGS: Fixture = fixture!("landings");
 
     /// `TWO_SESSIONS`' keys.
     const FIRST: &str = "20260106T080000Z-00a1";
@@ -233,6 +234,11 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
     #[test]
     fn a_loop_that_asked_and_lost_sessions_matches_its_golden_files() {
         matches_golden(DRIVER);
+    }
+
+    #[test]
+    fn two_steps_landing_in_one_project_match_their_golden_files() {
+        matches_golden(LANDINGS);
     }
 
     #[test]

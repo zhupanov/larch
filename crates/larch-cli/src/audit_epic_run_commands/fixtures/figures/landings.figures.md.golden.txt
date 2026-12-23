@@ -1,0 +1,354 @@
+# Figures: <epic>
+
+Read 1970-01-12T13:46:40Z. Sessions: 1, agents: 4, steps: 2. Dollars at list prices, as each session recorded them.
+
+Covers every session of the epic: `20260105T080000Z-00a1`.
+
+## Sessions
+
+| Session | Started | Ended | Skill | Recorded | Requests | Over 200k | Written again | Driver | Agents | Total | Steps finished | Average finished | Steps started | Average started | Targets counted | Average a target | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `20260105T080000Z-00a1` | 2026-01-05T08:00:00Z | 2026-01-05T09:41:00Z | `58.1.2` | in a run | 20 | 2 (10.0%) | 0 | 2.00 | 13.50 | 15.50 | 2 | - | 2 | - | - | - | `costs:20260105T080000Z-00a1` |
+
+*Over 200k*: requests sent with more than 200,000 tokens of context, and their share. *Written again*: requests that wrote their context to the cache again after it lapsed. The averages are the tripwire's, dollars a step, as the session recorded them; *Targets counted*, the skill-step targets the tripwire set the skill steps' dollars against; *Average a target*, those dollars over them; both - with no skill step's spend and in a record from before the columns.
+
+## Across sessions
+
+### How each session ended
+
+| Session | Ended | Why | Evidence |
+|---|---|---|---|
+| `20260105T080000Z-00a1` | blocked | the epic is open and no later session ran: blocked, denied, or still running | `costs:20260105T080000Z-00a1`, `timeline:20260105T080000Z-00a1` |
+
+### Recurring anomalies
+
+None: no anomaly shows in two or more sessions.
+
+### Work redone after a drain or a broken session
+
+None: no step got a new owner right after a drained or broken session it was under way in.
+
+### Steps seen in 3 or more sessions
+
+None: no step shows in 3 or more sessions.
+
+### Tripwire
+
+| Session | Tripwire | Evidence |
+|---|---|---|
+| `20260105T080000Z-00a1` | not recorded | `costs:20260105T080000Z-00a1` |
+
+### Cost by step kind
+
+| Kind | `20260105T080000Z-00a1` | Total | Evidence |
+|---|---|---|---|
+| issue | 13.50 | 13.50 | `costs:20260105T080000Z-00a1`, `state` |
+| run | 2.00 | 2.00 | `costs:20260105T080000Z-00a1` |
+
+Step kinds come from the final state table; `run` is the loop driver and session agents.
+
+## By role
+
+| Session | Role | Agents | Requests | Dollars | Share of the session | Dollars an agent | Evidence |
+|---|---|---|---|---|---|---|---|
+| `20260105T080000Z-00a1` | own | 2 | 10 | 10.00 | 64.5% | 5.00 | `costs:20260105T080000Z-00a1` |
+| `20260105T080000Z-00a1` | fix | 1 | 5 | 3.50 | 22.6% | 3.50 | `costs:20260105T080000Z-00a1` |
+| `20260105T080000Z-00a1` | session | 1 | 5 | 2.00 | 12.9% | 2.00 | `costs:20260105T080000Z-00a1` |
+
+A role is what the agent's description named as it was started (own, the owner of a step; implement, review, fix, check, skill; */sub* for an agent another started that names no step); *other* is an agent whose description names none. The drivers: *session*, a session agent, and *loop*, the loop driver.
+
+What the reviews found, beside these dollars: Steps and its Quality, and each session's under Session against session.
+
+## By model
+
+| Session | Model | Agents | Requests | Dollars | Share of the session | Dollars an agent | Evidence |
+|---|---|---|---|---|---|---|---|
+| `20260105T080000Z-00a1` | claude-opus-5-6 | 4 | 20 | 15.50 | 100.0% | 3.88 | `costs:20260105T080000Z-00a1` |
+
+## By token kind
+
+| Role | Lines | Input | Output | Cache reads | 5-minute writes | 1-hour writes | By kind | Recorded | Difference | Not exact | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| own | 2 | 0.00 | 0.08 | 0.20 | 0.00 | 0.64 | 0.92 | 10.00 | 9.08 | 0 | `costs:20260105T080000Z-00a1` |
+| fix | 1 | 0.00 | 0.04 | 0.10 | 0.00 | 0.32 | 0.46 | 3.50 | 3.04 | 0 | `costs:20260105T080000Z-00a1` |
+| session | 1 | 0.00 | 0.04 | 0.10 | 0.00 | 0.32 | 0.46 | 2.00 | 1.54 | 0 | `costs:20260105T080000Z-00a1` |
+| all | 4 | 0.00 | 0.16 | 0.40 | 0.00 | 1.28 | 1.84 | 15.50 | 13.66 | 0 | `costs:20260105T080000Z-00a1` |
+
+Each line, an agent's or a CLI call's, is priced again from its tokens, at the row of the prices read 2026-01-01 for the first model it names, in its billing mode: a CLI call recorded at $0 is taken as billed by a subscription, and every other line as metered. A kind's dollars are its tokens times its price, over a million; *By kind* is their sum, *Recorded* what the sessions recorded, and *Difference* *Recorded* less *By kind*. A cell is rounded to the cent, and less than half a cent is 0.00. A line is past when its model has a size threshold and its peak exceeds it. It is priced at the model's factor, on every kind, when every request is known to be past: it has one request; or each of its requests is over 200k and the threshold is 200,000 or less; or the least any request could have had, input + cache reads + both writes - (requests - 1) x peak, exceeds the threshold. *Not exact* counts the lines priced by assumption: a line of more than one model (priced at the first's), a past line not known to be past on every request (priced at the base prices), and a line whose model has no price row in its mode, or that names no model, as no protocol-1 line does (nothing priced, its dollars all in *Difference*). A protocol-1 row's dollars are recorded to the cent, a protocol-2 row's to four places, so a protocol-1 role shows its rounding in *Difference*.
+
+## The dearest agents
+
+The ten dearest, the drivers apart (Sessions has theirs).
+
+| Session | Agent | Role | Item | Model | Requests | Peak | Dollars | Started as | Evidence |
+|---|---|---|---|---|---|---|---|---|---|
+| `20260105T080000Z-00a1` | `c11` | own | s1 | claude-opus-5-6 | 5 | 200000 | 6.00 | s1 own | `costs:20260105T080000Z-00a1` |
+| `20260105T080000Z-00a1` | `c12` | own | s2 | claude-opus-5-6 | 5 | 300000 | 4.00 | s2 own | `costs:20260105T080000Z-00a1` |
+| `20260105T080000Z-00a1` | `c13` | fix | s2 | claude-opus-5-6 | 5 | 90000 | 3.50 | s2 fix 2 | `costs:20260105T080000Z-00a1` |
+
+## The dearest paid CLI calls
+
+None: no CLI call was priced over $0.
+
+## Charged to no step
+
+None.
+
+### The drivers apart
+
+| Session | Role | Model | Requests | Dollars | Evidence |
+|---|---|---|---|---|---|
+| `20260105T080000Z-00a1` | session | claude-opus-5-6 | 5 | 2.00 | `costs:20260105T080000Z-00a1` |
+
+The loop driver's spend: - over 0 sessions.
+
+## Context
+
+How large the agents' contexts grew, a row a role over the sessions covered. *Over 200k*: requests sent with more than 200,000 tokens of context, and their share. A peak is the largest context an agent sent. *Past 150,000*: the agents whose peak passed the fixer limit, past which an owner calls in a fixer; - for the drivers, which it does not bind. A CLI call has no context of its own, so *Over 200k*, the peaks and *Past 150,000* are - for its role. *Written again*: requests that wrote their context to the cache again after it lapsed. A protocol-1 record has no tokens for them, so those are -, and a sum leaves them out. *Their cost, estimated*: those tokens at the write price of the first model the agent names, in the agent's own mix of 5-minute and 1-hour writes, or at the 1-hour price when it wrote nothing at 5 minutes (as a driver does), with no size factor; - for a role with an agent whose model has no price row. *Waits, priced*, for the owners alone: what waiting awake would have cost, to set beside *Their cost, estimated*, what waking from a lapsed cache cost. It is the seconds after the timeline's wait lines (each to its step's next line past the context readings after it, a wait with only readings after it not counted), divided by 150, times the owners' mean peak, times the mean cache-read price of their first models, over a million; then the time in parentheses. The 150 seconds is the audit's model of an owner waiting in the foreground: one request each 150 seconds, re-reading its context from the cache. It is - with no wait timed, for any other role, and when an owner's model has no price row. A loop driver row of a protocol-1 record that a later one of the same transcript holds is left out, as in the cost tables.
+
+| Role | Agents | Requests | Over 200k | Largest peak | Mean peak | Past 150,000 | Written again | Tokens written again | Their cost, estimated | Waits, priced | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| own | 2 | 10 | 1 (10.0%) | 300000 | 250000 | 2 | 0 | 0 | 0.00 | 1.11 (0:55:30) | `costs:20260105T080000Z-00a1`, `timeline:20260105T080000Z-00a1` |
+| fix | 1 | 5 | 0 (0.0%) | 90000 | 90000 | 0 | 0 | 0 | 0.00 | - | `costs:20260105T080000Z-00a1` |
+| session | 1 | 5 | 0 (0.0%) | 90000 | 90000 | - | 0 | 0 | 0.00 | - | `costs:20260105T080000Z-00a1` |
+
+### Written again, by session
+
+None.
+
+### Agents past the fixer limit (150,000)
+
+| Session | Agent | Role | Item | Peak | Dollars | Started as | Evidence |
+|---|---|---|---|---|---|---|---|
+| `20260105T080000Z-00a1` | `c12` | own | s2 | 300000 | 4.00 | s2 own | `costs:20260105T080000Z-00a1` |
+| `20260105T080000Z-00a1` | `c11` | own | s1 | 200000 | 6.00 | s1 own | `costs:20260105T080000Z-00a1` |
+
+### Agents started more than once
+
+An agent given more than one prompt was resumed, which /implement-epic forbids. The drivers apart: their prompts are the operator's, or a session agent's the loop driver's, an operator's message forwarded among them.
+
+None.
+
+### Notice turns
+
+The notices each role was sent that an agent it started is waiting on its own background work, each a turn on a message that carries no decision. Other messages that carry no decision look like those that do in a transcript, and are not counted. An agent recorded before the notices column is not counted either: a session with none counted has no row, which is no evidence that it had no notices.
+
+| Session | Role | Agents counted | Notices | Of their requests | Notices an agent | Evidence |
+|---|---|---|---|---|---|---|
+| `20260105T080000Z-00a1` | fix | 1 | 0 | 0.0% | 0.00 | `costs:20260105T080000Z-00a1` |
+| `20260105T080000Z-00a1` | own | 2 | 0 | 0.0% | 0.00 | `costs:20260105T080000Z-00a1` |
+| `20260105T080000Z-00a1` | session | 1 | 0 | 0.0% | 0.00 | `costs:20260105T080000Z-00a1` |
+
+### Requests by context
+
+Each role's requests by the context they were sent with, the limits /implement-epic's defaults: 150,000 tokens, past which an owner calls in a fixer, and 250,000, past which an owner hands back. The bands are cut there whatever limits a run set, since no record holds a run's own. *Past the limit*: the share of requests at 250,000 or more. A CLI call has no context and no bands, and a protocol-1 record has none for any agent: neither is counted.
+
+| Role | Agents counted | Requests | Under 150k | 150k to 200k | 200k to 250k | 250k or more | Past the limit | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| session | 1 | 5 | 2 | 2 | 1 | 0 | 0.0% | `costs:20260105T080000Z-00a1` |
+| own | 2 | 10 | 4 | 3 | 2 | 1 | 10.0% | `costs:20260105T080000Z-00a1` |
+| fix | 1 | 5 | 2 | 2 | 1 | 0 | 0.0% | `costs:20260105T080000Z-00a1` |
+
+### Contexts written again, by the operation before
+
+None: no owner's context was written again.
+
+## Steps
+
+One row a step, in the state's order. *Dollars* and *Agents* are those of the cost rows charged to the step in the sessions covered, a reviewer's CLI call among them, a line each attempt; - with none. *Risk* is the level its timeline's last risk line names, - with none. *Rounds* to *Red after agreed* are the state's: its review rounds; the findings that block and those that don't; those that *Reached the cap* of rounds; those the owner *Decided alone*; and the times CI went red after agreement. They are - for a step not reviewed. A step is reviewed when the state has a review or a round of it, or has it in review, and some session of the epic charged a review agent or a reviewer's CLI review call to it.
+
+| Step | Kind | State | Dollars | Agents | PRs | Risk | Rounds | Blocking | Other | Reached the cap | Decided alone | Red after agreed | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| s1 | issue | done | 6.00 | own 1 | acme/widgets<pr>1 | - | - | - | - | - | - | - | `state`, `costs:20260105T080000Z-00a1` |
+| s2 | issue | done | 7.50 | own 1, fix 1 | acme/widgets<pr>2 | - | - | - | - | - | - | - | `state`, `costs:20260105T080000Z-00a1` |
+
+### By kind
+
+A reformat step runs no agent, so its near-zero dollars stand apart from the reviewed steps'; one that fell back to a full step is an issue step. *Dollars a step* is over every step of the kind.
+
+| Kind | Steps | Dollars | Dollars a step | Evidence |
+|---|---|---|---|---|
+| issue | 2 | 13.50 | 6.75 | `state`, `costs:20260105T080000Z-00a1` |
+
+Charged to no step: 2.00, 12.9% of all (the drivers 2.00, the other agents 0.00).
+
+### Quality
+
+| Steps reviewed | Mean rounds a step | Findings that block | Findings that don't | Reached the cap | Decided alone | Red after agreed | Filed during the run | A skill step's issues | Bugs left by a step's own review | Bugs found afterwards | Against no step | Against unknown | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | - | - | - | - | - | - | - | - | - | - | - | - | `state` |
+
+*Steps reviewed* to *Red after agreed* are over the reviewed steps (Steps). The others count the issues the run filed, by the state's found list. *Filed during the run*: those not found in a skill step. *A skill step's issues*: those found in one, kept apart because a skill step files follow-ups of its own work, not bugs of the run's steps. *Bugs left by a step's own review*: filed against the step they were found in, findings its review saw and left for later. *Bugs found afterwards*: filed against a step and found in another step or in none, which its review missed. *Against no step*: filed as no merged step's bug. *Against unknown*: the filing named nothing, as no filing of a protocol-1 list with no bug_of does. Neither of these two counts a skill step's issues.
+
+### Bugs filed during the run
+
+No found list: the state block has none, so the bugs are unknown.
+
+### By risk
+
+Each step once, under its *Risk* (Steps); - holds the steps with no risk line, a step not reviewed among them. *Dollars a step* is over every step of the level, *Mean rounds a step* and *Reached the cap* over its reviewed steps. *Bugs* are the issues filed against its steps, those left by a step's own review and those found afterwards.
+
+| Risk | Steps | Dollars | Dollars a step | Steps reviewed | Mean rounds a step | Reached the cap | Bugs | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| - | 2 | 13.50 | 6.75 | 0 | - | - | - | `state`, `costs:20260105T080000Z-00a1` |
+
+### By reviewer
+
+No reviewer of the panel: no review, check or discuss call named one, and no round was recorded.
+
+### Calls by reviewer
+
+None: no call of a reviewer was recorded.
+
+## Timelines
+
+### By step
+
+The time after a line runs to the step's next line, whatever that is: after `start` an agent is at work, after `handback` the owner is deciding what comes next. A `wait` line is timed past the context readings logged as the wait begins, which carry the wait's time and get none of their own. A step's last line has no time. A gap between two sessions counts in the time. Times are `H:MM:SS`.
+
+| Step | First | Last | Elapsed | After start | After handback | After wait | After pipeline | After risk | After review | After triage | After discuss | After settled | After decided | After escalate | After agreed | After merged | After end | After note | After ask | After answer | Agreed to merged | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| s1 | 2026-01-05T08:00:00Z | 2026-01-05T08:57:00Z | 0:57:00 | 1, 0:10:00 | - | 4, 0:33:50 | 3, 0:02:59 | - | 1, 0:02:00 | - | - | - | - | - | 2, 0:00:02 | 1, - | - | 8, 0:08:09 | - | - | 0:07:00 | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T08:05:00Z | 2026-01-05T09:41:00Z | 1:36:00 | 2, 0:19:00 | 1, 0:01:00 | 3, 0:21:40 | 3, 0:03:00 | - | - | - | - | - | - | - | 2, 0:02:32 | 1, - | - | 8, 0:48:48 | - | - | 0:09:00 | `timeline:20260105T080000Z-00a1` |
+| all | 2026-01-05T08:00:00Z | 2026-01-05T09:41:00Z | 1:41:00 | 3, 0:29:00 | 1, 0:01:00 | 7, 0:55:30 | 6, 0:05:59 | - | 1, 0:02:00 | - | - | - | - | - | 4, 0:02:34 | 2, - | - | 16, 0:56:57 | - | - | 2, 0:16:00 | `timeline:20260105T080000Z-00a1` |
+
+*After* a phase: its lines and the time after them; `<lines>, -` when none of them has a time, and - with no line of the phase. An `own <n>` line, an owner start in version 58's log, counts as `start`; any other phase is in *Each line* alone. *Agreed to merged*: from the step's last agreement (an `agreed` line, a note starting `agreed `, or an `end` starting `agreed`) to its last `merged` line after it. *all*: the earliest and the latest line of any step and the time between, each phase summed over the steps, and in *Agreed to merged* the steps with one and their sum. The steps overlap, so the sums can exceed *Elapsed*.
+
+### Landings
+
+| Step | Landings | Waits | Waits a landing | Before the last | Waited for the lock | The owners' | The session agent's | Reformat's | Given up | The owners', priced | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| s1 | 2 | 3 | 1.5 | 0:10:00 | 0:06:00 | 0:06:00 | - | - | 0 | 0.12 | `timeline:20260105T080000Z-00a1`, `costs:20260105T080000Z-00a1` |
+| s2 | 2 | 2 | 1.0 | 0:00:00 | 0:46:30 | 0:01:00 | 0:45:00 | 0:00:30 | 1 | 0.02 | `timeline:20260105T080000Z-00a1`, `costs:20260105T080000Z-00a1` |
+| all | 4 | 5 | 1.2 | 0:10:00 | 0:52:30 | 0:07:00 | 0:45:00 | 0:00:30 | 1 | 0.14 | `timeline:20260105T080000Z-00a1`, `costs:20260105T080000Z-00a1` |
+
+A landing runs from a `landing: takes the lock` note to the step's next line whose phase isn't `wait`, `pipeline`, `note` or `merged`, or to its next `takes the lock` note. So a wait after a landing's conflict counts as that landing's until the step is reviewed or agreed again. *Before the last*: the time after each of a landing's waits but its last, spent taking in a default branch that had moved. *Waited for the lock*: the seconds the `takes` and `gives up` notes name, split by who waited: the step's owner, the session agent landing a step itself, or the session agent landing a reformat step. *Given up*: the requests given up, each counted in its waiter's wait and in no landing. *The owners', priced*: the owners' wait at one request each 150 seconds, reading the owners' mean peak from the cache at the mean cache-read price of their first models, as *Context* prices its waits; the others wait outside an owner's context. It is - with no owner's wait, and when an owner's model has no price row.
+
+### Conflicts at landing
+
+| Step | At | PR | Why | Paths | Resolved by | Dollars | Until the next | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| s1 | 2026-01-05T08:36:00Z | acme/widgets<pr>1 | the base does not merge cleanly | merged: `docs/a b.md`, `-`; left: - | rows | 0.00 | 0:04:00 | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T09:03:00Z | acme/widgets<pr>2 | src/a.rs | merged: -; left: `src/a.rs` | fixer `s2 fix 2` | 3.50 | 0:18:00 | `timeline:20260105T080000Z-00a1`, `costs:20260105T080000Z-00a1` |
+
+A row for each `landing: ends conflict` note, up to the step's next `wait` or `merged` line of the same PR, or its next such note. *Paths*: what the last `rows:` note by then merged and left; with none, the paths the PR's `conflict` note names. *Resolved by*: `rows` is `larch implement-epic rows`, and `git` a merge with nothing left to resolve; both cost nothing. A fixer counts when it was started before the check after agreement, and its *Dollars* are the cost rows of its description, however it ended.
+
+| Path | Conflicts | Merged by rows | Left | Evidence |
+|---|---|---|---|---|
+| `docs/a b.md` | 1 | 1 | 0 | `timeline:20260105T080000Z-00a1` |
+| `-` | 1 | 1 | 0 | `timeline:20260105T080000Z-00a1` |
+
+By path: the conflicts whose last `rows:` note names the path; 1 of the 2 conflicts with no rows note, their paths unknown. A path that a `conflict` note alone names is in *Paths* and not here.
+
+### Overtakes
+
+| Project | Overtaken | Its waiter | Asked | Waited | Ended | Overtook it | Its waiter | Asked | Waited | Evidence |
+|---|---|---|---|---|---|---|---|---|---|---|
+| acme/widgets | s2 | driver | 2026-01-05T08:12:00Z | 0:45:00 | taken | s1 | owner | 2026-01-05T08:50:00Z | 0:01:00 | `timeline:20260105T080000Z-00a1` |
+
+A request overtook another when it asked later for the lock of the same project, took it, and ended before the earlier one ended. A request ends when its waiter takes the lock or gives the request up, by the seconds its note names. Only what a waiter logged itself is a request here.
+
+1 overtakes, of the 5 requests by their waiter with a known end.
+
+### Merges into the default branch
+
+| Project | Branch | From | To | Span | The run's | Others' | Evidence |
+|---|---|---|---|---|---|---|---|
+| acme/widgets | - | 2026-01-05T08:57:00Z | 2026-01-05T09:41:00Z | 0:44:00 | 2 | - | `timeline:20260105T080000Z-00a1` |
+
+From the first to the last of the run's `merged` lines in each project. *Others'*: the commits on the branch's first-parent line in that span that no `merged` line of the run names; like *Branch*, - where the forge could not answer or was not asked. The two columns rest on slightly different spans at the first merge: larch logs a `merged` line after the merge, so the run's first merge counts in *The run's* though its commit usually stands just before the span, and so may another's commit between the two, which is in neither. In a project whose merges fast-forward, each commit of a PR but its head counts as another's, the run's own among them.
+
+### Pipeline waits
+
+| Project | Session | Pipelines | Median | Longest | Timed by the forge | Median, the forge's | Longest, the forge's | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| acme/widgets | `20260105T080000Z-00a1` | 7 | 0:09:00 | 0:10:00 | 6 | 0:04:50 | 0:04:50 | `timeline:20260105T080000Z-00a1` |
+
+*Pipelines* are the `wait` lines, with the median and the longest of the run's own waits. *Timed by the forge* are the `pipeline` lines with the CI's URL and its duration, as the forge reported it. GitLab gives the pipeline's duration, which leaves out the queue; on GitHub it is the span from the first check's start to the last one's end. The two measure differently, so compare them within a forge only. Each line falls in the session that started last at or before it, - before any. A pipeline that grew mid-run shows as a jump from one session to the next.
+
+### Each line
+
+| Step | Time | Phase | Until the next | Text | Evidence |
+|---|---|---|---|---|---|
+| s1 | 2026-01-05T08:00:00Z | start | 0:10:00 | s1 own | `timeline:20260105T080000Z-00a1` |
+| s1 | 2026-01-05T08:10:00Z | agreed | 0:00:01 | 1111111111111111111111111111111111111111 rounds 1 blocking 0 other 0 capped 0 decided_alone 0 | `timeline:20260105T080000Z-00a1` |
+| s1 | 2026-01-05T08:10:01Z | note | 0:04:59 | landing: asks for the lock of acme/widgets as owner, asked 2026-01-05T08:10:00Z, process 41 | `timeline:20260105T080000Z-00a1` |
+| s1 | 2026-01-05T08:15:00Z | note | 0:00:01 | landing: takes the lock of acme/widgets as owner, asked 2026-01-05T08:10:00Z, process 41, after 300s | `timeline:20260105T080000Z-00a1` |
+| s1 | 2026-01-05T08:15:01Z | wait | 0:10:00 | acme/widgets<pr>1 1111111111111111111111111111111111111111 | `timeline:20260105T080000Z-00a1` |
+| s1 | 2026-01-05T08:25:01Z | wait | 0:10:00 | acme/widgets<pr>1 3333333333333333333333333333333333333333 | `timeline:20260105T080000Z-00a1` |
+| s1 | 2026-01-05T08:25:07Z | note | - | context go-on 98000 41: s1 own | `timeline:20260105T080000Z-00a1` |
+| s1 | 2026-01-05T08:35:01Z | pipeline | 0:00:59 | green success https://forge.test/acme/widgets<pipelines>1 290 3333333333333333333333333333333333333333 | `timeline:20260105T080000Z-00a1` |
+| s1 | 2026-01-05T08:36:00Z | note | 0:01:00 | landing: ends conflict acme/widgets<pr>1: the base does not merge cleanly | `timeline:20260105T080000Z-00a1` |
+| s1 | 2026-01-05T08:37:00Z | note | 0:00:10 | rows: clean; merged docs/a%20b.md %2D | `timeline:20260105T080000Z-00a1` |
+| s1 | 2026-01-05T08:37:10Z | note | 0:00:50 | conflict 2 acme/widgets<pr>1: merged 4444444444444444444444444444444444444444, clean docs/a%20b.md,%2D | `timeline:20260105T080000Z-00a1` |
+| s1 | 2026-01-05T08:38:00Z | review | 0:02:00 | 2 ran codex failed - | `timeline:20260105T080000Z-00a1` |
+| s1 | 2026-01-05T08:40:00Z | wait | 0:09:00 | acme/widgets<pr>1 5555555555555555555555555555555555555555 | `timeline:20260105T080000Z-00a1` |
+| s1 | 2026-01-05T08:49:00Z | pipeline | 0:01:00 | green success https://forge.test/acme/widgets<pipelines>2 290 5555555555555555555555555555555555555555 | `timeline:20260105T080000Z-00a1` |
+| s1 | 2026-01-05T08:50:00Z | agreed | 0:00:01 | 5555555555555555555555555555555555555555 rounds 1 blocking 0 other 0 capped 0 decided_alone 0 | `timeline:20260105T080000Z-00a1` |
+| s1 | 2026-01-05T08:50:01Z | note | 0:00:59 | landing: asks for the lock of acme/widgets as owner, asked 2026-01-05T08:50:00Z, process 42 | `timeline:20260105T080000Z-00a1` |
+| s1 | 2026-01-05T08:51:00Z | note | 0:00:10 | landing: takes the lock of acme/widgets as owner, asked 2026-01-05T08:50:00Z, process 42, after 60s | `timeline:20260105T080000Z-00a1` |
+| s1 | 2026-01-05T08:51:10Z | wait | 0:04:50 | acme/widgets<pr>1 5555555555555555555555555555555555555555 | `timeline:20260105T080000Z-00a1` |
+| s1 | 2026-01-05T08:56:00Z | pipeline | 0:01:00 | green success https://forge.test/acme/widgets<pipelines>3 290 5555555555555555555555555555555555555555 | `timeline:20260105T080000Z-00a1` |
+| s1 | 2026-01-05T08:57:00Z | merged | - | acme/widgets<pr>1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T08:05:00Z | start | 0:04:00 | s2 own | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T08:09:00Z | agreed | 0:02:01 | 2222222222222222222222222222222222222222 rounds 1 blocking 0 other 0 capped 0 decided_alone 0 | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T08:11:01Z | note | 0:00:59 | landing: asks for the lock of acme/widgets as owner, asked 2026-01-05T08:11:00Z, process 52 | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T08:12:00Z | note | 0:00:01 | landing: gives up the lock of acme/widgets as owner, asked 2026-01-05T08:11:00Z, process 52, after 60s: stopped by TERM | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T08:12:01Z | note | 0:44:59 | landing: asks for the lock of acme/widgets as driver, asked 2026-01-05T08:12:00Z, process 53 | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T08:57:00Z | note | 0:00:10 | landing: takes the lock of acme/widgets as driver, asked 2026-01-05T08:12:00Z, process 53, after 2700s | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T08:57:10Z | wait | 0:04:50 | acme/widgets<pr>2 2222222222222222222222222222222222222222 | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T09:02:00Z | pipeline | 0:01:00 | green success https://forge.test/acme/widgets<pipelines>4 290 2222222222222222222222222222222222222222 | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T09:03:00Z | note | 0:01:00 | landing: ends conflict acme/widgets<pr>2: src/a.rs | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T09:04:00Z | note | 0:01:00 | conflict 2 acme/widgets<pr>2: merged 6666666666666666666666666666666666666666, conflicts src/a.rs | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T09:05:00Z | start | 0:15:00 | s2 fix 2 | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T09:20:00Z | handback | 0:01:00 | fix 2 7777777777777777777777777777777777777777 fixed 1 disputed 0 later 0 | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T09:21:00Z | wait | 0:10:00 | acme/widgets<pr>2 7777777777777777777777777777777777777777 | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T09:31:00Z | pipeline | 0:01:00 | green success https://forge.test/acme/widgets<pipelines>5 290 7777777777777777777777777777777777777777 | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T09:32:00Z | agreed | 0:00:31 | 7777777777777777777777777777777777777777 rounds 1 blocking 0 other 0 capped 0 decided_alone 0 | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T09:32:31Z | note | 0:00:29 | landing: asks for the lock of acme/widgets as reformat, asked 2026-01-05T09:32:30Z, process 54 | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T09:33:00Z | note | 0:00:10 | landing: takes the lock of acme/widgets as reformat, asked 2026-01-05T09:32:30Z, process 54, after 30s | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T09:33:10Z | wait | 0:06:50 | acme/widgets<pr>2 7777777777777777777777777777777777777777 | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T09:40:00Z | pipeline | 0:01:00 | green success https://forge.test/acme/widgets<pipelines>6 290 7777777777777777777777777777777777777777 | `timeline:20260105T080000Z-00a1` |
+| s2 | 2026-01-05T09:41:00Z | merged | - | acme/widgets<pr>2 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb | `timeline:20260105T080000Z-00a1` |
+
+## The driver
+
+### By interval
+
+| Session | From | To | Length | Requests | Context at the end | Dollars | Dollars a request | Steps finished | Evidence |
+|---|---|---|---|---|---|---|---|---|---|
+| `20260105T080000Z-00a1` | 2026-01-05T08:00:00Z | 2026-01-05T09:30:00Z | 1:30:00 | 20 | 90000 | 15.50 | 0.78 | 2 | `costs:20260105T080000Z-00a1` |
+
+Each row runs from the session agent's previous checkpoint line, or the session's start, to this one. *Requests* and *Dollars* are what it added in between, *Context at the end* and *Steps finished* what the line records. A session keeps at most one line per 10 minutes, plus its last.
+
+### Pauses over an hour
+
+| Session | From | To | Length | Requests | Evidence |
+|---|---|---|---|---|---|
+| `20260105T080000Z-00a1` | 2026-01-05T08:00:00Z | 2026-01-05T09:30:00Z | 1:30:00 | 20 | `costs:20260105T080000Z-00a1` |
+
+In an interval over an hour nothing was handed back, landed or put on the waiting list, since each of those writes a checkpoint, and the session agent's one-hour cache lapsed unless it sent a request (*Requests*).
+
+### Questions
+
+None asked.
+
+### Between sessions
+
+None: fewer than two sessions ran the steps.
+
+### Session numbers with no costs row
+
+None.
+
+### By question
+
+None asked, and no agent's work names a question.
+
+### Both, a step
+
+| Session | Driver | Own | Steps finished | Both, a step | Evidence |
+|---|---|---|---|---|---|
+| `20260105T080000Z-00a1` | 2.00 | 10.00 | 2 | 6.00 | `costs:20260105T080000Z-00a1` |
+
+*Both, a step*: the driver's dollars and the owners', over the steps the session finished.
