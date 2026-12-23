@@ -372,11 +372,10 @@ mod audit_epic_run_recorded_tests {
             );
             shows(&faults, &[K2, "costs", "\tyes\t"]);
             shows(&faults, &[K2, "timeline", "no timeline comment"]);
-            if verdict(&audit) == "verdict audit" {
-                let figures = audit.figures();
-                for key in [K1, K2] {
-                    shows(&figures, &[key, "broken"]);
-                }
+            assert_eq!(verdict(&audit), "verdict audit");
+            let figures = audit.figures();
+            for key in [K1, K2] {
+                shows(&figures, &[key, "broken"]);
             }
         }
     }

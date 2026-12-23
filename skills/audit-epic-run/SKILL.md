@@ -98,11 +98,25 @@ It prints `run <dir>`, `audit <id>`, `epic <ref> <github|gitlab> <open|closed>`,
 
 ## Step 1: Read
 
+`read` can take minutes, so it runs as a background job, as the calls of Steps 4, 6 and 8 do. Each attempt is a new job with a name of its own, here `read-<attempt>`:
+
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" audit-epic-run read --run "$RUN_DIR"
+LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob start \
+  --step "<job>" --tmpdir "$AUDIT_TMPDIR" --budget-s 7500 -- \
+  "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" audit-epic-run read --run "$RUN_DIR"
 ```
 
-It writes the epic's records into the run directory as tables. Go by its last line:
+Wait for a job by `${CLAUDE_PLUGIN_ROOT}/skills/shared/bgjob-wait.md`, one wait at a time, with a Bash timeout of 330000:
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob wait --step "<job>" --tmpdir "$AUDIT_TMPDIR" --max-wait-s 270
+```
+
+On `BGJOB_STATUS=WAIT`, repeat the same wait and do nothing in between. On `DONE`, read `$AUDIT_TMPDIR/bgjob/<job>.result.env`. What the command printed is in `$AUDIT_TMPDIR/bgjob/<job>.stdout.log`, and a refusal in `<job>.stderr.log` beside it. A job is **cut off** when it ends with neither, as on `DEAD`, `BGJOB_RC=timeout` or `BGJOB_RC=orphaned`.
+
+Run a `read` that was cut off once more; a second one cut off is a hard failure.
+
+`read` writes the epic's records into the run directory as tables. Go by its last line:
 
 - `verdict audit`: go on. Keep the `ignored` and `faults` counts for the report. A fault is a finding in its own right; never fill a gap with a guess.
 - `verdict nothing-to-audit`: the epic has no `/implement-epic` session comments.
@@ -121,7 +135,7 @@ It writes `figures.md` and prints its path. Add `--session <key>[,<key>...]` whe
 ## Step 3: The proposal
 
 1. Read `figures.md` whole.
-2. Read the skills' text by range, as the figures point: the loop driver's text (`skills/implement-epic/SKILL.md`), the briefs of the session agent, the owner and the reviewers (`skills/implement-epic/references/`), and this audit's own template.
+2. Read the skills' text by range, as the figures point: the loop driver's text (`${CLAUDE_PLUGIN_ROOT}/skills/implement-epic/SKILL.md`), the briefs of the session agent, the owner and the reviewers (`${CLAUDE_PLUGIN_ROOT}/skills/implement-epic/references/`), and this audit's own template.
 3. When a change rests on a step's round files, copy them and cite each as `round:<step>:<file>`:
 
    ```bash
@@ -150,7 +164,7 @@ First read what the person decided on earlier audits, which writes `decisions.md
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" audit-epic-run decisions --run "$RUN_DIR"
 ```
 
-Then have `opus`, `fable`, `codex` and `cursor` review both skills, all four at once. Each call is its own background job, `<job>` being `review-<reviewer>-<attempt>`:
+Then have `opus`, `fable`, `codex` and `cursor` review both skills, all four at once. Each call is its own background job, as in Step 1, named `review-<reviewer>-<attempt>`:
 
 ```bash
 LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob start \
@@ -159,18 +173,14 @@ LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob start \
   --run "$RUN_DIR" --reviewer "<reviewer>" --role review --round 1
 ```
 
-Wait for each job by `${CLAUDE_PLUGIN_ROOT}/skills/shared/bgjob-wait.md`, one wait at a time, with a Bash timeout of 330000:
-
-```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob wait --step "<job>" --tmpdir "$AUDIT_TMPDIR" --max-wait-s 270
-```
-
-On `BGJOB_STATUS=WAIT`, repeat the same wait and do nothing in between. On `DONE`, read `$AUDIT_TMPDIR/bgjob/<job>.result.env`, then the last line of `$AUDIT_TMPDIR/bgjob/<job>.stdout.log`:
+Wait for each as in Step 1, then go by the last line of its stdout log:
 
 - `BGJOB_RC=0` with `wrote <file>` or `kept <file>`: the answer is there.
-- `BGJOB_RC=2` with `failed <why>`: run that reviewer once more, as a new job. A reviewer that fails twice is out.
+- `BGJOB_RC=2` with `failed <why>`: run that reviewer once more, as a new job.
 - `BGJOB_RC=1`: a refusal.
-- `DEAD`, `BGJOB_RC=timeout` or `BGJOB_RC=orphaned`: the call ended without a line of its own. Run it again as a new job, once.
+- Cut off: the call recorded no failure. Run it again as a new job, at most twice more for each reviewer. Past that it is a hard failure that names the reviewer and how its job ended.
+
+A reviewer is out only once `$RUN_DIR/panel/<reviewer>/review-1.failed` has two lines: `thread` refuses the list while a reviewer has neither a review nor those two lines.
 
 With no review written, stop: a hard failure that reports each reviewer's reason. One review is enough to go on.
 
@@ -198,13 +208,22 @@ Run these for round `k`, from 1:
    ```
 
    `items 0` with `done included 0 discarded 0 undecided 0` means that there is nothing to vote on: go to Step 7.
-2. **Vote first yourself.** Read `thread-<k>.md`, and *How you vote* in `${CLAUDE_PLUGIN_ROOT}/skills/audit-epic-run/references/vote.md`. Write `$RUN_DIR/vote-<k>-session.md`, one ballot for each item and nothing else, before you read any other ballot of the round.
-3. Call `panel` for the four at once, as in Step 4, with `--role vote --round "$K"` and the job name `vote-<k>-<reviewer>-<attempt>`. Run a failed one once more. For a reviewer out after two failures, write `$RUN_DIR/vote-<k>-<reviewer>.md` with the one line `none: <why>`.
+2. **Vote first yourself.** Read `thread-<k>.md`, and *How you vote* in `${CLAUDE_PLUGIN_ROOT}/skills/audit-epic-run/references/vote.md`. Write `$RUN_DIR/vote-<k>-session.md` before you read any other ballot of the round. It holds one ballot for each item, each in one of these forms, and no marker line, `head:` line or counts:
+
+   ```text
+   ## <m>. for <form>: <reason>
+   ## <m>. against: <reason>
+   ## <m>. amend: <reason>
+   fix: <the item as amended, in a line>
+   ```
+3. Call `panel` for the four at once, as in Step 4, with `--role vote --round "$K"` and the job name `vote-<k>-<reviewer>-<attempt>`. Run a failed one once more, and one cut off at most twice more. A reviewer past either bound is out of the round: write `$RUN_DIR/vote-<k>-<reviewer>.md` with the one line `none: <why>`, the failure or how its job ended.
 4. Count the round:
 
    ```bash
    "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" audit-epic-run tally --run "$RUN_DIR" --round "$K"
    ```
+
+   A fault it names in `vote-<k>-session.md` is yours to mend: correct the form alone, change no vote, and run it again, at most 3 times.
 
 Go by the tally's last line:
 
@@ -234,16 +253,24 @@ Write `$RUN_DIR/dispositions.tsv`, tab-separated, with the header `item`, `dispo
 - `changes` is `<earlier audit id> <item number>` when the decision changes an earlier audit's.
 - `words` is the person's own words, a line break as `\n`, a tab as `\t` and a backslash as `\\`. An empty cell is `-`.
 
-An item the person gave no decision on has none: ask, and never decide for them. Then run:
+An item the person gave no decision on has none: ask, and never decide for them. Then run `file` as a background job, as in Step 1, named `file-<attempt>`:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" audit-epic-run file \
+LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" bgjob start \
+  --step "<job>" --tmpdir "$AUDIT_TMPDIR" --budget-s 7500 -- \
+  "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" audit-epic-run file \
   --run "$RUN_DIR" \
   --proposal "$RUN_DIR/proposal.md" \
   --dispositions "$RUN_DIR/dispositions.tsv"
 ```
 
-Report its lines: `filed` or `commented` with the item, and `linked` with the audited epic. On `failed <write> <why>`, run the same command again, at most 3 times in all; it never files twice. A refusal that names a fault of `dispositions.tsv` is yours to mend from the person's answer.
+Report its lines: `filed` or `commented` with the item, and `linked` with the audited epic. On `failed <write> <why>`, or when the job was cut off, run the same command again as a new job, at most 3 times in all; it never files twice. A refusal that names a fault of `dispositions.tsv` is yours to mend from the person's answer.
+
+A third attempt that fails or is cut off is a hard failure. Remove the Write sentinel, terminalize with `run-log lifecycle-failure`, and tell the person:
+
+- the write that failed and why, or how the job ended;
+- any write that was done, from the `.done` files in `$RUN_DIR/filing/`;
+- the run directory, and the `file` command above with its paths filled in, which finishes the filing.
 
 ## Finish
 

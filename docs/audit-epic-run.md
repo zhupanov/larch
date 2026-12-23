@@ -1132,7 +1132,7 @@ An answer that breaks the form is `failed malformed answer: <each fault>`.
 
 ### Retry
 
-Each invocation is one attempt, and the command never retries by itself. A failed call is run once more. A reviewer whose `review-1.failed` has two lines is out of the review. One review is enough to go on; with none, the audit stops and reports each reviewer's reasons.
+Each invocation is one attempt, and the command never retries by itself. A failed call is run once more. A call whose job is killed adds no line to `review-1.failed`, so the skill runs it again, at most twice more, and then stops. A reviewer whose `review-1.failed` has two lines is out of the review. One review is enough to go on; with none, the audit stops and reports each reviewer's reasons.
 
 ### A reviewer's vote
 
@@ -1142,7 +1142,7 @@ The call uses the review's snapshot and clone. Its files are staged in the clone
 
 The answer has the staged head first, then [ballots](#the-ballots), then the counts of all items together, `for: <a>   against: <b>   amend: <c>`. An answer with a ballot's fault, or with counts that aren't the ballots', is `failed malformed answer: <each fault>`. The vote file holds the head line and the ballots, with no counts.
 
-A failed vote is run once more. After two failures the voter is out of the round, and the session writes its file, `none: <why>`.
+A failed vote is run once more, and one whose job is killed at most twice more. Past either bound the voter is out of the round, and the session writes its file, `none: <why>`.
 
 ## The list
 
