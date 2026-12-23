@@ -973,7 +973,7 @@ A source is one of:
 
 The three parts are the `table`, `row` and `column` of one line of [`figures.tsv`](#the-evidence-of-a-figure), and the value is that line's `value`, all exactly. For example, `` `35.50` (Session against session; Total, dollars; 20260102T030405Z-9f3a) ``. A figure that a sentence gives has the row `summary`. A place that no line has, or more than one, is a fault, and so is a value that differs.
 
-Every quoted figure is looked up, in any section. A figure with only its table after it, as in `` `35.50` (Sessions) ``, is a fault, since it can't be looked up. A table with no row is known by its heading in `figures.md`. So is one whose value is not in backticks.
+Every quoted figure is looked up, in any section. A figure with only its table after it, as in `` `35.50` (Sessions) ``, is a fault, since it can't be looked up. So is one whose value is not in backticks. A table with no row is known by its heading in `figures.md`.
 
 ### Scope
 
