@@ -44,7 +44,7 @@ pub struct ThreadArgs {
 }
 
 /// The text of a file; `None` when there is none.
-fn read(path: &Path) -> Result<Option<String>, String> {
+pub(super) fn read(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -53,7 +53,7 @@ fn read(path: &Path) -> Result<Option<String>, String> {
 }
 
 /// The text of a file that must be there and hold something.
-fn read_filled(path: &Path) -> Result<String, String> {
+pub(super) fn read_filled(path: &Path) -> Result<String, String> {
     read(path)?
         .filter(|text| !text.trim().is_empty())
         .ok_or_else(|| format!("no {}, or it is empty", path.display()))
@@ -107,24 +107,25 @@ fn vote_begun(run: &Path, round: usize) -> Result<bool, String> {
     Ok(false)
 }
 
+/// The vote files of `round` there are.
+pub(super) fn round_votes(run: &Path, round: usize) -> Result<Votes, String> {
+    let mut files = Vec::new();
+    for voter in voters() {
+        if let Some(text) = read(&run.join(vote_file(round, voter)))? {
+            files.push((voter, text));
+        }
+    }
+    Ok(Votes { round, files })
+}
+
 /// The vote files of every round before `round`.
 fn earlier_votes(run: &Path, round: usize) -> Result<Vec<Votes>, String> {
-    (1..round)
-        .map(|round| {
-            let mut files = Vec::new();
-            for voter in voters() {
-                if let Some(text) = read(&run.join(vote_file(round, voter)))? {
-                    files.push((voter, text));
-                }
-            }
-            Ok(Votes { round, files })
-        })
-        .collect()
+    (1..round).map(|round| round_votes(run, round)).collect()
 }
 
 /// Write `text` whole to `name` of the run directory, through a temporary file
 /// no other can stand in for, and return its path.
-fn publish(run: &Path, name: &str, text: &str) -> Result<PathBuf, String> {
+pub(super) fn publish(run: &Path, name: &str, text: &str) -> Result<PathBuf, String> {
     let file = run.join(name);
     stage(run, text)?
         .persist(&file)

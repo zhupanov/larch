@@ -1,4 +1,5 @@
-//! `audit-epic-run panel`: one reviewer's call (#9237).
+//! `audit-epic-run panel`: one reviewer's call, its review (#9237) or its
+//! vote in one round, which resumes the review's session (#9239).
 //!
 //! Every refusal comes before a CLI is called. Then the reviewer is probed,
 //! unless it has a session already; the audit's one snapshot of larch's source
@@ -28,14 +29,20 @@ use larch_adapters::{runtime::LarchRuntime, vendor_reviewers::PanelCall};
 use larch_core::{
     VendorSessionHandle,
     audit_epic_run::{
-        decisions::DECISIONS_FILE,
+        decisions::{DECISIONS_FILE, above_zero},
         figures::FIGURES_FILE,
         panel::{
-            PANEL_DIR, PROPOSAL_FILE, REVIEW_BRIEF, REVIEW_SECONDS_SETTING, answer::review_text,
-            prompt, review_seconds,
+            PANEL_DIR, PROPOSAL_FILE, REVIEW_BRIEF, REVIEW_SECONDS_SETTING, VOTE_BRIEF,
+            VOTE_SECONDS_SETTING, answer::review_text, prompt, review_seconds, vote_seconds,
         },
         read_run,
         settings::ENV_PREFIX,
+        vote::{
+            LIST_FILE,
+            ballot::vote_text,
+            list::List,
+            thread::{thread_file, vote_file},
+        },
     },
     implement_epic::{
         cost::cli::{baseline, total_line},
@@ -78,25 +85,69 @@ pub struct PanelArgs {
     /// The reviewer: `codex`, `cursor`, `opus` or `fable`.
     #[arg(long)]
     pub reviewer: Option<String>,
-    /// The reviewer's role: `review`.
+    /// The reviewer's role: `review` or `vote`.
     #[arg(long)]
     pub role: Option<String>,
-    /// The round: 1 for a review.
+    /// The round: 1 for a review, the vote's for a vote.
     // A negative round is refused by the check, as every wrong one is.
     #[arg(long, allow_negative_numbers = true)]
     pub round: Option<String>,
 }
 
+/// What a call is staged with beside its brief and the head, by name.
+type Inputs = Vec<(&'static str, String)>;
+
+/// What the reviewer is called for.
+enum Task {
+    Review,
+    /// Its vote in round `round`, on the items of `thread`.
+    Vote {
+        round: usize,
+        thread: List,
+    },
+}
+
+impl Task {
+    const fn role(&self) -> &'static str {
+        match self {
+            Self::Review => "review",
+            Self::Vote { .. } => "vote",
+        }
+    }
+
+    const fn round(&self) -> usize {
+        match self {
+            Self::Review => 1,
+            Self::Vote { round, .. } => *round,
+        }
+    }
+
+    /// Its name in the reviewer's directory and the clone: `review-1`,
+    /// `vote-<k>`.
+    fn name(&self) -> String {
+        format!("{}-{}", self.role(), self.round())
+    }
+
+    /// The setting of its time limit.
+    const fn seconds_setting(&self) -> &'static str {
+        match self {
+            Self::Review => REVIEW_SECONDS_SETTING,
+            Self::Vote { .. } => VOTE_SECONDS_SETTING,
+        }
+    }
+}
+
 /// A call every refusal has passed.
 struct Request {
     run: PathBuf,
+    task: Task,
     cli: Cli,
     pins: PanelPins,
     pin: Pin,
     limits: ProbeLimits,
     probe_limits: ProbeLimits,
     /// What is staged beside the brief and the head, by name.
-    inputs: Vec<(&'static str, String)>,
+    inputs: Inputs,
     session: Option<VendorSessionHandle>,
 }
 
@@ -115,51 +166,58 @@ impl Request {
             )
         })?;
         let role = required(args.role.as_ref(), "role")?;
-        if role != "review" {
-            return Err(format!("--role `{}` is no role (review)", one_line(role)));
+        if !["review", "vote"].contains(&role.as_str()) {
+            return Err(format!(
+                "--role `{}` is no role (review, vote)",
+                one_line(role)
+            ));
         }
         let round = required(args.round.as_ref(), "round")?;
-        if round != "1" {
+        if role == "review" && round != "1" {
             return Err(format!(
                 "--round `{}`: a review's round is always 1",
                 one_line(round)
             ));
         }
+        let round = above_zero(round)
+            .ok_or_else(|| format!("--round `{}` is no whole number above 0", one_line(round)))?;
         let run = required(args.run.as_ref(), "run")?;
         let run =
             std::path::absolute(run).map_err(|error| format!("{}: {error}", run.display()))?;
         read_run(&run)?;
+        let (task, inputs) = if role == "review" {
+            (Task::Review, review_inputs(&run)?)
+        } else {
+            vote_inputs(&run, round)?
+        };
         let limits = ProbeLimits {
-            probe: review_seconds(env)?,
+            probe: match task {
+                Task::Review => review_seconds(env)?,
+                Task::Vote { .. } => vote_seconds(env)?,
+            },
             grace: grace_setting(env)?,
         };
         let probe_limits = probe_limits(env)?;
         let pins = read_pins(reviewers_setting(env))?;
-        let pin = pins
-            .pin(Role::Review, cli)
-            .cloned()
-            .ok_or_else(|| format!("reviewers.tsv pins no model for review {}", cli.as_str()))?;
+        let panel_role = match task {
+            Task::Review => Role::Review,
+            Task::Vote { .. } => Role::Discuss,
+        };
+        let pin = pins.pin(panel_role, cli).cloned().ok_or_else(|| {
+            format!(
+                "reviewers.tsv pins no model for {} {}",
+                panel_role.as_str(),
+                cli.as_str()
+            )
+        })?;
         check_request(cli, &pin.model, None).map_err(|error| error.to_string())?;
         if cli == Cli::Cursor
             && let Some(effort) = &pin.effort
         {
             return Err(format!(
-                "reviewers.tsv gives review cursor the effort {effort}: Cursor's models take none, so want -"
+                "reviewers.tsv gives {} cursor the effort {effort}: Cursor's models take none, so want -",
+                panel_role.as_str()
             ));
-        }
-        let mut inputs = Vec::new();
-        for (name, writer) in [
-            (PROPOSAL_FILE, "the session writes it"),
-            (DECISIONS_FILE, "run larch audit-epic-run decisions first"),
-        ] {
-            let text = read_optional(&run.join(name))?.filter(|text| !text.trim().is_empty());
-            let text = text.ok_or_else(|| {
-                format!("no {}, or it is empty: {writer}", run.join(name).display())
-            })?;
-            inputs.push((name, text));
-        }
-        if let Some(figures) = read_optional(&run.join(FIGURES_FILE))? {
-            inputs.push((FIGURES_FILE, figures));
         }
         let kept = session_path(&run, cli);
         let session = read_optional(&kept)?
@@ -170,6 +228,7 @@ impl Request {
             .transpose()?;
         Ok(Self {
             run,
+            task,
             cli,
             pins,
             pin,
@@ -213,16 +272,66 @@ impl Request {
     }
 
     fn output(&self) -> PathBuf {
-        self.run.join(format!("review-{}.md", self.cli.as_str()))
+        self.run.join(match self.task {
+            Task::Review => format!("review-{}.md", self.cli.as_str()),
+            Task::Vote { round, .. } => vote_file(round, self.cli.as_str()),
+        })
     }
 
-    /// Record a failed call: its reason a line of `review-1.failed`, exit 2.
+    /// Record a failed call: its reason a line of `<task>.failed`, exit 2.
     fn failed(&self, mut lines: Vec<String>, why: &str) -> Verb {
         let why = one_line(why);
-        append(&self.dir().join("review-1.failed"), None, &why)?;
+        append(
+            &self.dir().join(format!("{}.failed", self.task.name())),
+            None,
+            &why,
+        )?;
         lines.push(format!("failed {why}"));
         Ok(Outcome::with_code(lines, FAILED_EXIT))
     }
+}
+
+/// The file `name` of the run directory, which `writer` writes, not empty.
+fn filled(run: &Path, name: &str, writer: &str) -> Result<String, String> {
+    read_optional(&run.join(name))?
+        .filter(|text| !text.trim().is_empty())
+        .ok_or_else(|| format!("no {}, or it is empty: {writer}", run.join(name).display()))
+}
+
+/// What a review is staged with, by name.
+fn review_inputs(run: &Path) -> Result<Inputs, String> {
+    let mut inputs = Vec::new();
+    for (name, writer) in [
+        (PROPOSAL_FILE, "the session writes it"),
+        (DECISIONS_FILE, "run larch audit-epic-run decisions first"),
+    ] {
+        inputs.push((name, filled(run, name, writer)?));
+    }
+    if let Some(figures) = read_optional(&run.join(FIGURES_FILE))? {
+        inputs.push((FIGURES_FILE, figures));
+    }
+    Ok(inputs)
+}
+
+/// The vote of `round`, and what it is staged with, by name: the list, the
+/// thread, and what a review reads, for a voter with no session to resume.
+fn vote_inputs(run: &Path, round: usize) -> Result<(Task, Inputs), String> {
+    let text = filled(
+        run,
+        &thread_file(round),
+        "run larch audit-epic-run thread first",
+    )?;
+    let thread = List::parse(&text);
+    let mut inputs = vec![
+        (LIST_FILE, filled(run, LIST_FILE, "the session writes it")?),
+        ("thread.md", text),
+    ];
+    for name in [PROPOSAL_FILE, DECISIONS_FILE, FIGURES_FILE] {
+        if let Some(text) = read_optional(&run.join(name))? {
+            inputs.push((name, text));
+        }
+    }
+    Ok((Task::Vote { round, thread }, inputs))
 }
 
 /// The file a reviewer's session is kept in for the whole audit.
@@ -246,7 +355,7 @@ fn append(path: &Path, header: Option<&str>, line: &str) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// `panel`: one reviewer's review of the audit.
+/// `panel`: one reviewer's review of the audit, or its vote in one round.
 pub fn panel(args: &PanelArgs) -> Verb {
     let request = Request::read(args)?;
     let output = request.output();
@@ -266,7 +375,7 @@ pub fn panel(args: &PanelArgs) -> Verb {
     let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
     runtime.block_on(async {
         let tree = snapshot::reviewer_tree(&request.run, &dir).await?;
-        review(&request, &tree).await
+        call(&request, &tree).await
     })
 }
 
@@ -283,9 +392,9 @@ fn unavailable(request: &Request) -> Result<Option<String>, String> {
         .and_then(|probe| probe.unavailable))
 }
 
-/// Write what the reviewer reads into a fresh `<clone>/.git/scratch/review-1`.
+/// Write what the reviewer reads into a fresh `<clone>/.git/scratch/<task>`.
 fn stage(request: &Request, tree: &Tree, clone: &Path) -> Result<PathBuf, String> {
-    let stage = clone.join(".git/scratch/review-1");
+    let stage = clone.join(".git/scratch").join(request.task.name());
     let failed = |path: &Path, error: io::Error| format!("{}: {error}", path.display());
     match fs::remove_dir_all(&stage) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
@@ -295,7 +404,11 @@ fn stage(request: &Request, tree: &Tree, clone: &Path) -> Result<PathBuf, String
     }
     fs::create_dir_all(&stage).map_err(|error| failed(&stage, error))?;
     let head = format!("{}\n", tree.head);
-    let mut files = vec![("brief.md", REVIEW_BRIEF), ("head", head.as_str())];
+    let brief = match request.task {
+        Task::Review => REVIEW_BRIEF,
+        Task::Vote { .. } => VOTE_BRIEF,
+    };
+    let mut files = vec![("brief.md", brief), ("head", head.as_str())];
     files.extend(
         request
             .inputs
@@ -335,8 +448,8 @@ fn set_aside(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Call the reviewer in its clone and write its review.
-async fn review(request: &Request, tree: &Tree) -> Verb {
+/// Call the reviewer in its clone and write its review or its vote.
+async fn call(request: &Request, tree: &Tree) -> Verb {
     let clone = real_dir(&tree.clone)?;
     let stage = stage(request, tree, &clone)?;
     let dir = real_dir(&request.dir())?;
@@ -383,11 +496,16 @@ async fn review(request: &Request, tree: &Tree) -> Verb {
         lines.push(format!("unrecorded {}", one_line(&why)));
     }
     if *outcome != CallOutcome::Answered {
-        let setting = format!("{ENV_PREFIX}{REVIEW_SECONDS_SETTING}");
+        let setting = format!("{ENV_PREFIX}{}", request.task.seconds_setting());
         let why = transport_reason(outcome, request.cli, &setting);
         return request.failed(lines, &why);
     }
-    let text = match review_text(&called.result.answer, &tree.head, tree.shipped) {
+    let answer = &called.result.answer;
+    let checked = match &request.task {
+        Task::Review => review_text(answer, &tree.head, tree.shipped),
+        Task::Vote { thread, .. } => vote_text(answer, &tree.head, tree.shipped, thread),
+    };
+    let text = match checked {
         Ok(text) => text,
         Err(why) => return request.failed(lines, &format!("malformed answer: {why}")),
     };
@@ -408,8 +526,8 @@ fn record_usage(request: &Request, dir: &Path, called: &Called) -> Result<(), St
     let result = &called.result;
     let usage = &result.usage;
     let mut row = vec![
-        "review".to_owned(),
-        "1".to_owned(),
+        request.task.role().to_owned(),
+        request.task.round().to_string(),
         request.pin.model.clone(),
     ];
     row.extend(

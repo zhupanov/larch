@@ -1,6 +1,6 @@
 # `/audit-epic-run`
 
-`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the run directory every command works in, and nine commands: `start`, `read` and `rounds`, which read the epic's records, `figures`, `check`, `decisions`, `panel`, which calls the reviewers, `thread`, and `file`, the only one that writes to a forge. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
+`/audit-epic-run <epic> [--dry-run]` audits an epic's `/implement-epic` runs and proposes changes to the skills. It is being built step by step in epic #9213. Today it has the skill, the run directory every command works in, and ten commands: `start`, `read` and `rounds`, which read the epic's records, `figures`, `check`, `decisions`, `panel`, which calls the reviewers, `thread`, `tally`, and `file`, the only one that writes to a forge. [`/audit-implement-epic`](skills.md#audit-implement-epic) stays the audit to use until the last step replaces it.
 
 The deterministic half is `larch audit-epic-run`, called through `scripts/larch.sh`. The skill is [`skills/audit-epic-run/SKILL.md`](../skills/audit-epic-run/SKILL.md).
 
@@ -1080,29 +1080,30 @@ It says `None.` when nothing counts. `## Not counted` is there only when a secti
 
 ```text
 larch audit-epic-run panel --run <dir> --reviewer <codex|cursor|opus|fable> --role review --round 1
+larch audit-epic-run panel --run <dir> --reviewer <codex|cursor|opus|fable> --role vote --round <k>
 ```
 
-`panel` makes one reviewer's call. Four models, Codex, Cursor, Claude Opus and Claude Fable, each review `/implement-epic` and `/audit-epic-run` for bugs, quality and cost, beside the audit's proposal, figures and earlier decisions. The figures show what the runs cost and how their quality held; the reviews look for what no run has hit yet. A review's round is always 1. All four calls may run at once.
+`panel` makes one reviewer's call. Four models, Codex, Cursor, Claude Opus and Claude Fable, each review `/implement-epic` and `/audit-epic-run` for bugs, quality and cost, beside the audit's proposal, figures and earlier decisions. The figures show what the runs cost and how their quality held; the reviews look for what no run has hit yet. A review's round is always 1. With `--role vote` the same reviewer votes in one round, in [the session of its review](#a-reviewers-vote). All four calls may run at once.
 
 The command makes no forge call, and tells the reviewers to make none, so it is the same on GitHub and GitLab. It prints one of these lines last:
 
 | Line | Exit | Meaning |
 |---|---|---|
-| `wrote <file>` | 0 | the review, `<run>/review-<reviewer>.md` |
-| `kept <file>` | 0 | the review was there already, and no CLI was called: the first answer wins |
-| `failed <why>` | 2 | the call failed, and `<why>` is a new line of `<run>/panel/<reviewer>/review-1.failed` |
+| `wrote <file>` | 0 | the review, `<run>/review-<reviewer>.md`, or the vote, `<run>/vote-<k>-<reviewer>.md` |
+| `kept <file>` | 0 | the file was there already, and no CLI was called: the first answer wins |
+| `failed <why>` | 2 | the call failed, and `<why>` is a new line of `<run>/panel/<reviewer>/review-1.failed`, or `vote-<k>.failed` |
 
-`unrecorded <why>` before it says that the call's usage could not be kept. The review stands.
+`unrecorded <why>` before it says that the call's usage could not be kept. The answer stands.
 
-A refusal prints `refused <why>` on stderr and exits 1. These come before any CLI is called: a reviewer, role or round that is none of the above; a run directory with no `run.tsv`; a `proposal.md` or `decisions.md` that is missing or empty; a broken pins table, or one with no row for the reviewer; an effort given for Cursor, whose models take none; a malformed time limit; and a `<run>/panel` or `<run>/panel/<reviewer>` that is a symlink, which could lead a write or a removal out of the run directory.
+A refusal prints `refused <why>` on stderr and exits 1. These come before any CLI is called: a reviewer, role or round that is none of the above; a run directory with no `run.tsv`; for a review, a `proposal.md` or `decisions.md` that is missing or empty; for a vote, a `thread-<k>.md` or `list.md` that is missing or empty; a broken pins table, or one with no row for the reviewer; an effort given for Cursor, whose models take none; a malformed time limit; and a `<run>/panel` or `<run>/panel/<reviewer>` that is a symlink, which could lead a write or a removal out of the run directory.
 
 ### The reviewers
 
-The models and efforts are the `review` rows of `/implement-epic`'s [pins](implement-epic.md#reviewers), `skills/implement-epic/reviewers.tsv` or the file `LARCH_IMPLEMENT_EPIC_REVIEWERS` names, so the audit reviews with the models a step's review uses. The calls go through `/implement-epic`'s [reviewer transport](implement-epic.md#reviewer-calls-staging-a-step), which gives each CLI read-only tools.
+The models and efforts are the `review` rows, and for a vote the `discuss` rows, of `/implement-epic`'s [pins](implement-epic.md#reviewers), `skills/implement-epic/reviewers.tsv` or the file `LARCH_IMPLEMENT_EPIC_REVIEWERS` names, so the audit reviews with the models a step's review uses. The calls go through `/implement-epic`'s [reviewer transport](implement-epic.md#reviewer-calls-staging-a-step), which gives each CLI read-only tools.
 
 Before a reviewer's first call, `/implement-epic`'s probe checks that its CLI is installed and logged in and lists the review's pinned model. One that is down is not called: the line is `failed unavailable <why>`.
 
-A reviewer keeps one session for the whole audit, in `<run>/panel/session-<reviewer>`, so that a retry doesn't read both skills again. The session is kept as soon as the CLI answers, before the answer is checked. When the CLI says the session is gone, the file is removed and the next call starts a new one.
+A reviewer keeps one session for the whole audit, in `<run>/panel/session-<reviewer>`, so that a retry or a vote doesn't read both skills again. The session is kept as soon as the CLI answers, before the answer is checked. When the CLI says the session is gone, the file is removed and the next call starts a new one.
 
 What the CLI printed, and `usage.tsv` with a row for each call's tokens, times, outcome and billing mode, are in `<run>/panel/<reviewer>/`. The next call first moves what the last one printed to `attempt-<n>/` there, so every attempt can be read. The audit runs outside `/implement-epic`, so its spend is in no epic's costs comment.
 
@@ -1132,6 +1133,16 @@ An answer that breaks the form is `failed malformed answer: <each fault>`.
 ### Retry
 
 Each invocation is one attempt, and the command never retries by itself. A failed call is run once more. A reviewer whose `review-1.failed` has two lines is out of the review. One review is enough to go on; with none, the audit stops and reports each reviewer's reasons.
+
+### A reviewer's vote
+
+`--role vote --round <k>` asks the reviewer for its ballots on the items of `thread-<k>.md`. It resumes the session the review kept, so the reviewer votes with both skills already read. Where none was kept, because the review timed out, it starts one and keeps it in the same way.
+
+The call uses the review's snapshot and clone. Its files are staged in the clone's `.git/scratch/vote-<k>/`: `brief.md` ([`skills/audit-epic-run/references/vote.md`](../skills/audit-epic-run/references/vote.md)), `head`, `thread.md` (a copy of `thread-<k>.md`), `list.md`, and those of `proposal.md`, `decisions.md` and `figures.md` the run has, for a voter with no session to resume.
+
+The answer has the staged head first, then [ballots](#the-ballots), then the counts of all items together, `for: <a>   against: <b>   amend: <c>`. An answer with a ballot's fault, or with counts that aren't the ballots', is `failed malformed answer: <each fault>`. The vote file holds the head line and the ballots, with no counts.
+
+A failed vote is run once more. After two failures the voter is out of the round, and the session writes its file, `none: <why>`.
 
 ## The list
 
@@ -1199,6 +1210,7 @@ form a: <text>
 form b (<who>, round <j>): <text>
 ballots in round <j>:
 - <voter>: <the ballot's heading, after its number>
+  <each further line of its reason>
   fix: <an amend's fix line>
 - <voter>: <why> (no vote)
 ```
@@ -1218,6 +1230,102 @@ wrote <run>/voted.md
 items 0
 done included 0 discarded 0 undecided 0
 ```
+
+## The ballots
+
+Each voter of round `k` has one file, `vote-<k>-<voter>.md`. The voters are `codex`, `cursor`, `opus`, `fable` and `session`, in that order everywhere. The audit's session writes its own file first, before it reads another ballot, so its vote is its own. Then the four reviewers [vote](#a-reviewers-vote).
+
+```text
+## <m>. for <form>: <reason, with the figure, line or decision that shows it>
+## <m>. against: <reason>
+## <m>. amend: <reason>
+fix: <the item as amended, in a line>
+```
+
+There is one ballot for each item of the thread. It names one kind alone, and a form the thread gives the item. The forms are the thread's and not the list's, because the list may have gained or lost some since the voters read it. Only an `amend` has a `fix:` line, and it has exactly one. A `fix:` line with only blanks counts as none, and a carriage return is a blank. A level-2 heading that is no ballot is a fault, and any other line belongs to the reason above it.
+
+A voter that is out has a file whose only non-blank line is `none: <why>`. That is no vote. The session's own file is never one.
+
+`panel` checks a reviewer's answer and `tally` checks every file with the same code. It names each fault in a line of its own.
+
+## `tally`
+
+```text
+larch audit-epic-run tally --run <dir> --round <k>
+```
+
+`tally` counts round `k`, adds its amendments to `list.md`, and writes `tally-<k>.md` and `voted.md`. The session never counts. The command makes no forge call, so it is the same for either forge.
+
+### The rule
+
+With `n` voters, those whose file is not `none:`, an item is:
+
+- `included form <f>` when `n - 1` ballots or more, and at least 3, are for form `f`;
+- otherwise `discarded` when 2 ballots or more are against;
+- otherwise `open`, or `undecided` in the last round.
+
+The thresholds have reasons:
+
+- One dissent doesn't block an item, and two against sink it.
+- With a voter out the bar drops with the number of voters, but never below 3. So an outage neither passes an item on fewer voices nor stalls the vote.
+- A vote ends after 3 rounds (`LARCH_AUDIT_EPIC_RUN_VOTE_ROUNDS`), so two voters who hold out against each other can't keep it going for ever. What is still open then is for the person.
+
+### What it prints
+
+| Lines | Exit | Meaning |
+|---|---|---|
+| `<m> <outcome>` for each item of the thread, then `due vote <k+1>` | 0 | counted, and an item is open |
+| `<m> <outcome>` for each item of the thread, then `done included <a> discarded <b> undecided <c>` | 0 | counted, and the vote is over; the counts are of the whole list |
+| `due vote <k> <voter> ...` | 0 | these voters have no file yet; nothing is written |
+| `no quorum <k> <n> voter(s): <voter> ...` | 3 | fewer than 3 voters, so the round can't be counted; nothing is written, and the list is reported as not voted |
+| `refused <why>` on stderr | 1 | the input is wrong; nothing is written |
+
+It refuses:
+
+- a round past the most rounds, or a [setting](#settings) for that which is not a whole number above 0;
+- a round with no `thread-<k>.md`, a run with no `list.md`, and a round after the first with no `tally-<k-1>.md`;
+- an earlier tally without exactly one outcome for each item of its thread;
+- a round whose next round is already counted;
+- any ballot fault, each first printed on stderr as `vote-<k>-<voter>.md: <fault>`, the session's own `none:` among them;
+- a list whose items are not the ones the vote began with;
+- an amendment that would need a form after `z`.
+
+A second `tally` of the same files changes nothing.
+
+### Amendments become forms
+
+The `fix:` text of each `amend` on an item left open or undecided is added under that item in `list.md` as its next form, `form <letter> (<voter>[, <voter>...], round <k>): <text>`. It names every voter who proposed exactly that text. A text the item already has a form of isn't added. The next round's voters choose among all the forms, so nobody rewrites an item outside the vote. Before that round the session may add a form that combines compatible ones, as [the list](#the-list) describes.
+
+### `tally-<k>.md`
+
+```text
+# Round <k> of the vote: <n> voters (<voter>, ...), <need> for one form to include, 2 against to discard
+
+## <m>. <outcome>: <the item>
+for: <f> <count>, <f> <count>   against: <n>   amend: <n>
+```
+
+The forms are in the order first voted for, and `for: none` says that no ballot was for one.
+
+### `voted.md`
+
+```text
+# The voted list
+
+Voted by codex, cursor, opus, fable and the audit's session, through round <k> of <cap> at most: included at every voter but one for a form (3 at least), discarded at 2 against.
+
+## Included
+### <m>. <the item>
+included form <f> (round <j>)
+from: <as in list.md>
+prior: <as in list.md>
+form <f>...: <text>
+```
+
+Every tally writes it whole. `## Discarded`, `## Undecided: for the person` and `## Still open` follow in the same form, and a section with no item is left out. When the panel read the shipped skill text, `The panel read the shipped skill text: the Rust was not read.` follows the voter line.
+
+- A decided item is frozen. It has the heading, `prior:` line and forms that the thread of the round that decided it gives, whatever `list.md` says since. An included one shows its chosen form alone. The `from:` line is the list's, since a thread has none.
+- An open or undecided item is as `list.md` has it, the last round's amendments among its forms, so the person sees every form proposed.
 
 ## `file`
 
@@ -1307,3 +1415,5 @@ A setting is an environment variable named `LARCH_AUDIT_EPIC_RUN_<NAME>`. Unset 
 | `LARCH_AUDIT_EPIC_RUN_COMMIT_PAGES` | 20 | how many pages of 100 commits `read` reads at most for one GitHub repository's first-parent walk, upstream's included; a whole number above 0 |
 | `LARCH_AUDIT_EPIC_RUN_UPSTREAM` | `zhupanov/larch` | the GitHub repository, `owner/repo`, whose history `read` sets the sessions beside, and which `panel` fetches the [snapshot](#the-snapshot) from |
 | `LARCH_AUDIT_EPIC_RUN_REVIEW_SECONDS` | 3600 | how long one reviewer's call may take, in seconds; a number above 0. It is four times a step's, because a review reads two skills whole and one that times out keeps no session |
+| `LARCH_AUDIT_EPIC_RUN_VOTE_SECONDS` | 900 | how long one reviewer's vote in a round may take, in seconds; a number above 0. It is a step's call limit, because a vote reads a thread |
+| `LARCH_AUDIT_EPIC_RUN_VOTE_ROUNDS` | 3 | the most rounds of a vote; a whole number above 0 |

@@ -13,11 +13,13 @@
 //! what a proposal may quote from those tables, and calls no forge (#9221).
 //! `file` alone writes to the forge: the voted list and its link (#9240).
 //! `check` checks a proposal against those figures and the evidence (#9235).
-//! `panel` makes one reviewer's call (#9237).
-//! `thread` checks the merged list and writes a round's thread (#9238).
+//! `panel` makes one reviewer's call, a review (#9237) or a round's vote.
+//! `thread` checks the merged list and writes a round's thread (#9238), and
+//! `tally` counts the round (#9239).
 
 mod file;
 mod panel;
+mod tally;
 mod thread;
 mod transcripts;
 
@@ -94,6 +96,8 @@ pub enum AuditEpicRunCommand {
     Panel(panel::PanelArgs),
     /// Check the merged list and write the thread of one round of the vote.
     Thread(thread::ThreadArgs),
+    /// Count one round of the vote and write what it decided.
+    Tally(tally::TallyArgs),
 }
 
 #[derive(Args)]
@@ -165,9 +169,10 @@ pub struct FiguresArgs {
 
 const FIGURES_USAGE: &str = "usage: larch audit-epic-run figures --run <dir> [--session <key>[,<key>...]] [--beside <other run directory>] [--path]";
 const THREAD_USAGE: &str = "usage: larch audit-epic-run thread --run <dir> --round <k>";
+const TALLY_USAGE: &str = "usage: larch audit-epic-run tally --run <dir> --round <k>";
 
-/// The line that refuses a command line of `figures` or `thread` clap could
-/// not read, for exit 1 like their other refusals; `None` for any other
+/// The line that refuses a command line of `figures`, `thread` or `tally` clap
+/// could not read, for exit 1 like their other refusals; `None` for any other
 /// command, and for `--help`. `args` is the whole command line.
 pub fn usage_refusal(args: &[OsString], error: &clap::Error) -> Option<String> {
     if args.get(1)? != "audit-epic-run" {
@@ -176,6 +181,7 @@ pub fn usage_refusal(args: &[OsString], error: &clap::Error) -> Option<String> {
     let usage = match args.get(2)?.to_str()? {
         "figures" => FIGURES_USAGE,
         "thread" => THREAD_USAGE,
+        "tally" => TALLY_USAGE,
         _ => return None,
     };
     error.use_stderr().then(|| {
@@ -199,6 +205,9 @@ pub fn run(command: AuditEpicRunCommand) -> ExitCode {
         AuditEpicRunCommand::File(args) => file::file(&args),
         AuditEpicRunCommand::Panel(args) => panel::panel(&args),
         AuditEpicRunCommand::Thread(args) => thread::thread(&args, &mut io::stderr()),
+        AuditEpicRunCommand::Tally(args) => {
+            tally::tally(&args, |name| env::var(name).ok(), &mut io::stderr())
+        }
         AuditEpicRunCommand::Figures(args) => {
             let lookup = |name: &str| env::var(name).ok();
             // Only the settings the figures use, so no other one refuses them.
@@ -741,6 +750,8 @@ mod figures_transcripts_tests;
 mod file_tests;
 #[cfg(test)]
 mod read_tests;
+#[cfg(test)]
+mod tally_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

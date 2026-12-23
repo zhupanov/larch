@@ -61,7 +61,7 @@ pub struct Votes {
 }
 
 /// Why a voter is out: its file's only line that isn't blank is `none: <why>`.
-fn out(vote: &str) -> Option<&str> {
+pub(super) fn out(vote: &str) -> Option<&str> {
     let mut lines = vote.lines().map(str::trim).filter(|line| !line.is_empty());
     let why = lines.next()?.strip_prefix("none:")?.trim();
     lines.next().is_none().then_some(why)
@@ -79,14 +79,14 @@ fn ballot(voter: &str, vote: &str, item: u32) -> Vec<String> {
         return Vec::new();
     };
     let mut shown = vec![format!("- {voter}: {heading}")];
-    if heading.starts_with("amend:") {
-        shown.extend(
-            lines
-                .take_while(|line| !line.starts_with("## "))
-                .find(|line| line.starts_with("fix:"))
-                .map(|fix| format!("  {fix}")),
-        );
-    }
+    // The rest of the reason, and an amend's fix. Indented, no line can be read
+    // as the item's.
+    shown.extend(
+        lines
+            .take_while(|line| !line.starts_with("## "))
+            .filter(|line| !line.strip_prefix("fix:").unwrap_or(line).trim().is_empty())
+            .map(|line| format!("  {line}")),
+    );
     shown
 }
 
