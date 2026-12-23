@@ -57,6 +57,7 @@ use larch_core::{
         settings::MergeMethod,
         utc_seconds,
     },
+    redact_issue_text_outbound,
 };
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::OnceLock, time::Duration};
@@ -2705,6 +2706,26 @@ impl GitLabRunForge<'_> {
                 .collect(),
             next,
         })
+    }
+
+    async fn create_audit_item(
+        &self,
+        destination: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<(String, String), Failure> {
+        let group = GitLabNamespacePath::parse(destination).map_err(other)?;
+        let title = redact_issue_text_outbound(title).map_err(other)?;
+        let body = redact_issue_text_outbound(body).map_err(other)?;
+        let epic = self
+            .client
+            .create_group_epic(&group, &title, &body, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        Ok((
+            format!("{group}&{}", epic.iid),
+            format!("{}/groups/{group}/-/epics/{}", self.origin(), epic.iid),
+        ))
     }
 
     async fn comment_writers(

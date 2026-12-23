@@ -11,10 +11,12 @@
 //! `read` turns the epic's records into the run directory's tables, once, and
 //! `rounds` copies one step's round files there (#9216). `figures` computes
 //! what a proposal may quote from those tables, and calls no forge (#9221).
+//! `file` alone writes to the forge: the voted list and its link (#9240).
 //! `check` checks a proposal against those figures and the evidence (#9235).
 //! `panel` makes one reviewer's call (#9237).
 //! `thread` checks the merged list and writes a round's thread (#9238).
 
+mod file;
 mod panel;
 mod thread;
 mod transcripts;
@@ -82,6 +84,8 @@ pub enum AuditEpicRunCommand {
     Rounds(RoundsArgs),
     /// Read the operator's decisions on earlier audits into `decisions.md`.
     Decisions(DecisionsArgs),
+    /// File the voted list with the operator's decisions, and link it.
+    File(file::FileArgs),
     /// Compute the figures a proposal may quote from the tables `read` wrote.
     Figures(FiguresArgs),
     /// Check a proposal against the run directory's figures and evidence.
@@ -192,6 +196,7 @@ pub fn run(command: AuditEpicRunCommand) -> ExitCode {
         AuditEpicRunCommand::Read(args) => read(&args, |name| env::var(name).ok()),
         AuditEpicRunCommand::Rounds(args) => rounds(&args),
         AuditEpicRunCommand::Decisions(args) => read_decisions(&args, |name| env::var(name).ok()),
+        AuditEpicRunCommand::File(args) => file::file(&args),
         AuditEpicRunCommand::Panel(args) => panel::panel(&args),
         AuditEpicRunCommand::Thread(args) => thread::thread(&args, &mut io::stderr()),
         AuditEpicRunCommand::Figures(args) => {
@@ -732,6 +737,8 @@ mod figures_tests;
 mod figures_timelines_tests;
 #[cfg(test)]
 mod figures_transcripts_tests;
+#[cfg(test)]
+mod file_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]

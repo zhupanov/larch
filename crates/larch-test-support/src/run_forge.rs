@@ -16,7 +16,7 @@
 //! scripted; a collapsed file's patch is rebuilt by the installed Git with
 //! larch's isolated arguments.
 
-use larch_core::gitlab::GitLabCiConfigSource;
+use larch_core::gitlab::{GitLabCiConfigSource, unfenced_quick_action_line};
 use larch_core::implement_epic::{
     approvals::{
         self, GitHubBranch, GitHubChange, GitLabBranch, GitLabChange, MergeStatus, PrState,
@@ -305,7 +305,7 @@ pub struct FakeState {
     pub fail_times: BTreeMap<String, u32>,
     /// Operations named in `fail_times` first pass this many more times.
     pub pass_first: BTreeMap<String, u32>,
-    /// Comment posts that land and are refused all the same, as after a
+    /// Comment posts and filed items that land and are refused all the same, as after a
     /// read-back that failed, this many more times.
     pub landed_refusals: u32,
     /// Scripted refusals per operation name, of any kind (a child limit, a
@@ -571,6 +571,33 @@ impl FakeRunForge {
             return Err(Failure::new(
                 FailureKind::Other,
                 format!("{operation} returned 502"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Lose the answer of a write that landed, when one is scripted.
+    fn landed(&self) -> Result<(), Failure> {
+        let mut state = self.state();
+        if state.landed_refusals == 0 {
+            return Ok(());
+        }
+        state.landed_refusals -= 1;
+        drop(state);
+        Err(Failure::new(
+            FailureKind::Rejected,
+            "protected-issue-mutation:comment-read-back-failed",
+        ))
+    }
+
+    /// GitLab's binding posts no line GitLab would run as a quick action.
+    fn refuse_quick_action(&self, body: &str) -> Result<(), Failure> {
+        if self.kind == ForgeKind::GitLab
+            && let Some(line) = unfenced_quick_action_line(body)
+        {
+            return Err(Failure::new(
+                FailureKind::Rejected,
+                format!("line {line} starts a GitLab quick action"),
             ));
         }
         Ok(())
@@ -1498,6 +1525,7 @@ impl RunForge for FakeRunForge {
 
     fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> RunFuture<'a, String> {
         boxed(self.check("post_comment").and_then(|()| {
+            self.refuse_quick_action(body)?;
             // As the adapters do: GitHub's posts the text redacted, GitLab's
             // as written.
             let kept = match self.kind {
@@ -1519,15 +1547,8 @@ impl RunForge for FakeRunForge {
                 system: false,
             });
             state.calls.push(format!("comment {target}"));
-            let refused = state.landed_refusals > 0;
-            state.landed_refusals = state.landed_refusals.saturating_sub(1);
             drop(state);
-            if refused {
-                return Err(Failure::new(
-                    FailureKind::Rejected,
-                    "protected-issue-mutation:comment-read-back-failed",
-                ));
-            }
+            self.landed()?;
             Ok(id)
         }))
     }
@@ -2245,6 +2266,30 @@ impl RunForge for FakeRunForge {
         boxed(Ok(AuditPage {
             items,
             next: (listed.len() > end).then(|| end.to_string()),
+        }))
+    }
+
+    /// An epic on GitLab, and its text redacted as the bindings do.
+    fn create_audit_item<'a>(
+        &'a self,
+        destination: &'a str,
+        title: &'a str,
+        body: &'a str,
+    ) -> RunFuture<'a, (String, String)> {
+        boxed(self.check("create_audit_item").and_then(|()| {
+            self.refuse_quick_action(body)?;
+            let body = redact_issue_text_outbound(body)
+                .map_err(|error| Failure::new(FailureKind::Rejected, error.to_string()))?;
+            let mark = match self.kind {
+                ForgeKind::GitHub => '#',
+                ForgeKind::GitLab => '&',
+            };
+            let reference = format!("{destination}{mark}{}", self.new_number());
+            self.add_issue(&reference, title, &body);
+            self.state().calls.push(format!("create-item {reference}"));
+            self.landed()?;
+            let url = format!("https://forge.test/{reference}");
+            Ok((reference, url))
         }))
     }
 

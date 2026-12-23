@@ -1556,6 +1556,25 @@ mod github_run_forge_tests {
         issue
     }
 
+    #[tokio::test]
+    async fn an_audit_item_is_an_issue_with_its_page() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let mut issue = epic_issue();
+        issue["title"] = json!("T");
+        issue["labels"] = json!([]);
+        issue["assignees"] = json!([]);
+        let (service, log) = scripted(vec![
+            ("POST", "/repos/o/r/issues", 201, issue.clone()),
+            ("GET", "/repos/o/r/issues/7", 200, issue),
+        ]);
+        let filed = GitHubRunForge::new(&service, &cancellation)
+            .create_audit_item("o/r", "T", "B")
+            .await;
+        let page = "https://github.com/o/r/issues/7".to_owned();
+        assert_eq!(filed, Ok(("o/r#7".to_owned(), page)));
+        assert_eq!(log.lock().expect("log").len(), 2);
+    }
+
     #[test]
     fn a_lost_body_write_is_read_again_and_a_refused_one_is_denied() {
         crate::runtime::LarchRuntime::new()

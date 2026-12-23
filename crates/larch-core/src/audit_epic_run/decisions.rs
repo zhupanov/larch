@@ -164,7 +164,7 @@ impl Decision {
 
 /// Whether every tab, carriage return and backslash of the text is escaped:
 /// `\n`, `\t` and `\\` are the only escapes.
-fn well_escaped(text: &str) -> bool {
+pub(super) fn well_escaped(text: &str) -> bool {
     let mut characters = text.chars();
     while let Some(character) = characters.next() {
         let good = match character {
@@ -180,7 +180,7 @@ fn well_escaped(text: &str) -> bool {
 }
 
 /// An item's number: digits, above 0, with no leading zero.
-fn item_number(text: &str) -> Option<u32> {
+pub(super) fn item_number(text: &str) -> Option<u32> {
     let number = u32::try_from(above_zero(text)?).ok()?;
     (number.to_string() == text).then_some(number)
 }
