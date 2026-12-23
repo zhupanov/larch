@@ -71,6 +71,10 @@ mod whole_audit {
     const AUDIT: &str = "19700112T134640Z-9f3a";
     const NEXT: &str = "19700112T134640Z-00b7";
 
+    /// What the run directory holds after the vote: `run.tsv`, what `read`'s
+    /// documentation names, and each later step's files.
+    const RUN_FILES: &str = "accounts.tsv agents.tsv anomalies.md anomalies.tsv bugs.tsv checkpoints.tsv compactions.tsv contexts.tsv decisions.md drains.tsv drivers.tsv evidence.tsv faults.tsv figures.md figures.tsv followups.tsv found.tsv ignored.tsv list.md loop-requests.tsv loop-turns.tsv merges.tsv messages.tsv moved.tsv notices.tsv owner-contexts.tsv owner-gaps.tsv panel plan.md proposal.md review-codex.md review-cursor.md review-opus.md rounds run.tsv sessions sessions.tsv skill-commits.tsv skill-handoffs.tsv skill-issues.tsv skill-marks.tsv skill-reports.tsv skill-steps.tsv skills.tsv state.md state.tsv tally-1.md tally-2.md thread-1.md thread-2.md timeline.tsv vote-1-codex.md vote-1-cursor.md vote-1-fable.md vote-1-opus.md vote-1-session.md vote-2-codex.md vote-2-cursor.md vote-2-fable.md vote-2-opus.md vote-2-session.md voted.md waiting.tsv";
+
     /// What the model wrote for one epic.
     struct Script {
         epic: &'static str,
@@ -881,6 +885,18 @@ mod whole_audit {
             outside,
             "written outside the run directory"
         );
+        let mut names: Vec<String> = fs::read_dir(&world.run)
+            .expect("run")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .into_string()
+                    .expect("name")
+            })
+            .collect();
+        names.sort();
+        assert_eq!(names.join(" "), RUN_FILES);
         world
     }
 
