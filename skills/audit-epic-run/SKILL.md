@@ -178,7 +178,7 @@ Wait for each as in Step 1, then go by the last line of its stdout log:
 - `BGJOB_RC=0` with `wrote <file>` or `kept <file>`: the answer is there.
 - `BGJOB_RC=2` with `failed <why>`: run that reviewer once more, as a new job.
 - `BGJOB_RC=1`: a refusal.
-- Cut off: the call recorded no failure. Run it again as a new job, at most twice more for each reviewer. Past that it is a hard failure that names the reviewer and how its job ended.
+- Cut off: the call may have recorded its outcome before it ended, so look before you run it again. With `$RUN_DIR/review-<reviewer>.md` there, the answer is there. With a new line in `$RUN_DIR/panel/<reviewer>/review-1.failed`, it is a failed call. With neither, run it again as a new job, at most twice more for each reviewer. Past that it is a hard failure that names the reviewer and how its job ended.
 
 A reviewer is out only once `$RUN_DIR/panel/<reviewer>/review-1.failed` has two lines: `thread` refuses the list while a reviewer has neither a review nor those two lines.
 
@@ -216,7 +216,7 @@ Run these for round `k`, from 1:
    ## <m>. amend: <reason>
    fix: <the item as amended, in a line>
    ```
-3. Call `panel` for the four at once, as in Step 4, with `--role vote --round "$K"` and the job name `vote-<k>-<reviewer>-<attempt>`. Run a failed one once more, and one cut off at most twice more. A reviewer past either bound is out of the round: write `$RUN_DIR/vote-<k>-<reviewer>.md` with the one line `none: <why>`, the failure or how its job ended.
+3. Call `panel` for the four at once, as in Step 4, with `--role vote --round "$K"` and the job name `vote-<k>-<reviewer>-<attempt>`. Run a failed one once more. After one that was cut off, look first, as in Step 4, for `$RUN_DIR/vote-<k>-<reviewer>.md` and for a new line in `$RUN_DIR/panel/<reviewer>/vote-<k>.failed`; with neither, run it again, at most twice more. A vote file that is there is the reviewer's vote: never write over it. A reviewer with no vote file past either bound is out of the round: write `$RUN_DIR/vote-<k>-<reviewer>.md` with the one line `none: <why>`, the failure or how its job ended.
 4. Count the round:
 
    ```bash
