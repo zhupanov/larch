@@ -343,6 +343,10 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        # actions/setup-python exports PKG_CONFIG_PATH in the test shards only.
+        # aws-lc-sys tracks it, so a value that the cache publisher did not have
+        # rebuilds that crate and every dependency above it.
+        unset PKG_CONFIG_PATH
 
         run_timed() {
           phase="$1"
