@@ -10,8 +10,8 @@
 #[cfg(test)]
 pub(super) mod audit_epic_run_figures_tests {
     use super::super::{
-        FiguresArgs, figures_usage, read_tests::audit_epic_run_read_tests::World, stage,
-        write_figures,
+        FiguresArgs, read_tests::audit_epic_run_read_tests::World, stage, thread::ThreadArgs,
+        usage_refusal, write_figures,
     };
     use clap::{Parser, Subcommand};
     use larch_core::{
@@ -672,6 +672,7 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
         #[derive(Subcommand)]
         enum Verb {
             Figures(FiguresArgs),
+            Thread(ThreadArgs),
             Start,
         }
         let usage = |line: &[&str]| {
@@ -681,7 +682,7 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
                 .map(OsString::from)
                 .collect();
             let error = Cli::try_parse_from(&line).err().expect("a refusal");
-            figures_usage(&line, &error)
+            usage_refusal(&line, &error)
         };
         for extra in ["--steps", "--session", "--beside"] {
             let refusal = usage(&["figures", "--run", "x", extra]).expect("a line");
@@ -692,6 +693,17 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
             );
             assert_eq!(refusal.lines().count(), 1);
         }
+        for round in [&[][..], &["--round"], &["--round", "-1"]] {
+            let line = [&["thread", "--run", "x"], round].concat();
+            let refusal = usage(&line).expect("a line");
+            assert!(refusal.starts_with("refused "), "{refusal}");
+            assert!(
+                refusal.ends_with(": usage: larch audit-epic-run thread --run <dir> --round <k>"),
+                "{refusal}"
+            );
+            assert_eq!(refusal.lines().count(), 1);
+        }
+        assert_eq!(usage(&["thread", "--help"]), None);
         assert_eq!(usage(&["figures", "--help"]), None);
         assert_eq!(usage(&["start", "--steps"]), None);
     }
