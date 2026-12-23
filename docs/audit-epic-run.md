@@ -1210,7 +1210,7 @@ item    disposition    to    changes    words
 | `disposition` | `taken`, `not taken`, or `changed` |
 | `to` | the item as the operator changed it, for `changed` alone; else `-` |
 | `changes` | `<earlier audit id> <item number>` when this changes an earlier audit's decision; else `-` |
-| `words` | the person's own words, a line break as `\n`, a tab as `\t`, a backslash as `\\`; `-` when they gave none |
+| `words` | the person's own words, their leading spaces kept, a line break as `\n`, a tab as `\t`, a backslash as `\\`; `-` when they gave none |
 
 A missing item, two rows for one, an unknown item or disposition, a missing or misplaced `to`, a malformed `changes`, and empty words are faults. All of them are named in the refusal. With no item in `voted.md`, the file is the header alone.
 
@@ -1223,7 +1223,9 @@ A refusal prints `refused <why>` on stderr, exits 1, and sends nothing. Besides 
 - a missing or empty proposal, and a missing `voted.md`;
 - a proposal or a `voted.md` that holds a decisions mark, or leaves a code fence open, because a later audit could not read the decisions back;
 - a body over the forge's limit, 65,536 characters on GitHub and 1,048,576 bytes on GitLab. It is not split: shorten the proposal;
-- an account without [write access](#which-sections-count) at the destination, because no later audit would count its decisions.
+- an account without [write access](#which-sections-count) at the destination, because no later audit would count its decisions. It is checked on every call that may still write, a retry of the link alone included;
+- an intent in `<dir>/filing/` that isn't this run's: another write, title or marker, an item target other than the destination, a comment target outside it, or a link target other than the audited epic;
+- a call while another `file` works in the same run directory. The lock is the system's, on the directory itself, so it ends with its process.
 
 ### A lost reply
 

@@ -3,7 +3,8 @@
 //!
 //! Neither forge has a conditional write. So each write's intent is recorded
 //! before it is sent, and a rerun that finds an intent with no result looks
-//! for the write's marker on the forge before it sends again.
+//! for the write's marker on the forge before it sends again. A lock on the
+//! run directory keeps two calls from both finding no marker.
 
 use super::with_recorded_forge;
 use crate::implement_epic_commands::{Outcome, Verb, write_atomic};
@@ -98,6 +99,7 @@ pub fn file(args: &FileArgs) -> Verb {
         place,
         dir: args.run.join(FILING_DIR),
     };
+    let _held = hold(&args.run)?;
     let mut lines = Vec::new();
     let mut filed = filing.filed()?;
     if let Some((write, done)) = &filed {
@@ -107,7 +109,12 @@ pub fn file(args: &FileArgs) -> Verb {
             return Ok(Outcome::ok(lines));
         }
     }
+    // Each intent is checked before any write, the link's included.
+    for write in [Write::Item, Write::Comment, Write::Link] {
+        filing.intent(write)?;
+    }
     let stop = with_recorded_forge(&facts, async |forge, pace| {
+        filing.check_access(forge).await?;
         if filed.is_none() {
             let date = &utc_seconds(pace.now())[..10];
             let text = body(&facts, &proposal, &voted, &decisions, date)?;
@@ -150,6 +157,20 @@ fn line(write: Write, done: &Done) -> String {
     format!("{what}\t{}\t{}", done.reference, done.url)
 }
 
+/// Hold the run directory's filing until the file returned is dropped, or
+/// this process ends.
+fn hold(run: &Path) -> Result<fs::File, String> {
+    let held = fs::File::open(run).map_err(|error| format!("{}: {error}", run.display()))?;
+    match held.try_lock() {
+        Ok(()) => Ok(held),
+        Err(fs::TryLockError::WouldBlock) => Err(format!(
+            "another `file` of {} is at work: run this again once it ends",
+            run.display()
+        )),
+        Err(fs::TryLockError::Error(error)) => Err(format!("{}: {error}", run.display())),
+    }
+}
+
 fn text(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
 }
@@ -189,7 +210,8 @@ impl Filing<'_> {
         let path = self.path(write, "intent");
         read_optional(&path)?
             .map(|text| {
-                Intent::parse(write, &text).map_err(|why| format!("{} {why}", path.display()))
+                Intent::parse(write, &text, self.facts, self.place)
+                    .map_err(|why| format!("{} {why}", path.display()))
             })
             .transpose()
     }
@@ -231,7 +253,6 @@ impl Filing<'_> {
     /// lowest number. The choice is the intent's once there is one, so a
     /// rerun never comments on the item it made.
     async fn file(&self, forge: &dyn RunForge, body: &str) -> Result<(Write, Done), Stop> {
-        self.check_access(forge).await.map_err(Stop::Refused)?;
         let mut recorded = None;
         for write in [Write::Item, Write::Comment] {
             recorded = recorded.or(self.intent(write).map_err(Stop::Refused)?);

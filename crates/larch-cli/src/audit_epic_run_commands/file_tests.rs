@@ -12,7 +12,7 @@ mod file_verb_tests {
         audit_epic_run::{Destination, RUN_FILE, RunFacts},
         implement_epic::forge::{AccessTier, ForgeKind, RunForge},
     };
-    use larch_test_support::FakeRunForge;
+    use larch_test_support::{CallHook, FakeRunForge};
     use std::{fs, sync::Arc};
 
     const FORGES: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -397,6 +397,104 @@ mod file_verb_tests {
                 world.forge.state().fail_times.insert(failing, 1);
                 assert!(world.refused().contains("can't be read"), "{operation}");
             }
+        }
+    }
+
+    #[test]
+    fn a_link_alone_is_refused_once_write_access_is_lost() {
+        for kind in FORGES {
+            let world = World::new(kind);
+            let failing = "post_comment".to_owned();
+            world.forge.state().fail_times.insert(failing, 1);
+            assert_eq!(world.file().expect("link failed").1, 1);
+            let calls = world.calls();
+            let tier = |tier| {
+                let tiers = [("run-bot".to_owned(), tier)].into();
+                world.forge.state().tiers.insert(PLACE.to_owned(), tiers);
+            };
+            tier(AccessTier::Read);
+            let why = world.file().expect_err("refused");
+            assert!(why.contains("run-bot has no write access"), "{why}");
+            assert_eq!(world.calls(), calls);
+            tier(AccessTier::Write);
+            assert_eq!(world.file().expect("linked").1, 0);
+        }
+    }
+
+    #[test]
+    fn an_intent_that_is_not_the_runs_writes_nothing() {
+        for kind in FORGES {
+            for (operation, write, target) in [
+                ("create_audit_item", "item", PLACE),
+                ("post_comment", "link", "acme/widgets"),
+            ] {
+                let world = World::new(kind);
+                let failing = operation.to_owned();
+                world.forge.state().fail_times.insert(failing, 1);
+                assert_eq!(world.file().expect("failed").1, 1);
+                let calls = world.calls();
+                let name = format!("filing/{write}.intent");
+                let text = fs::read_to_string(world.run.path().join(&name)).expect("intent");
+                let stale = text.replace(&format!("target\t{target}"), "target\tacme/elsewhere");
+                assert_ne!(stale, text);
+                world.write(&name, &stale);
+                let why = world.file().expect_err("refused");
+                assert!(why.contains("is not this run's"), "{why}");
+                assert_eq!(world.calls(), calls);
+            }
+            // A stale link intent stops the first write too.
+            let world = World::new(kind);
+            fs::create_dir(world.run.path().join("filing")).expect("filing");
+            world.write("filing/link.intent", "target\tacme/widgets#13\nurl\tu\n");
+            assert!(
+                world
+                    .file()
+                    .expect_err("refused")
+                    .contains("not this run's")
+            );
+            assert_eq!(world.calls(), Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn a_retry_during_a_retrys_write_sends_nothing() {
+        for kind in FORGES {
+            let world = World::new(kind);
+            for operation in ["create_audit_item", "post_comment"] {
+                // An intent with no result, whose marker isn't there.
+                let failing = operation.to_owned();
+                world.forge.state().fail_times.insert(failing, 1);
+                assert_eq!(world.file().expect("failed").1, 1);
+                let sent = world.calls().len();
+                let run = world.run.path().to_path_buf();
+                let forge = world.forge.clone() as Arc<dyn RunForge>;
+                let overlap = move || {
+                    set_test_forge(Some(forge));
+                    let why = file(&FileArgs {
+                        proposal: run.join("proposal.md"),
+                        dispositions: run.join("dispositions.tsv"),
+                        run,
+                    })
+                    .map(|outcome| outcome.lines)
+                    .expect_err("refused");
+                    assert!(why.contains("is at work"), "{why}");
+                };
+                let hook = CallHook(Box::new(move || {
+                    std::thread::spawn(overlap).join().expect("overlap");
+                }));
+                let mut state = world.forge.state();
+                state.before.insert(operation.to_owned(), hook);
+                if operation == "create_audit_item" {
+                    // Stop before the link, which is the next round's.
+                    state.fail_times.insert("post_comment".to_owned(), 1);
+                }
+                drop(state);
+                world.file().expect("retried");
+                assert!(world.forge.state().before.is_empty(), "{operation}");
+                assert_eq!(world.calls().len(), sent + 1, "{operation}");
+            }
+            assert_eq!(world.file().expect("done").1, 0);
+            assert_eq!(world.calls().len(), 2);
         }
     }
 

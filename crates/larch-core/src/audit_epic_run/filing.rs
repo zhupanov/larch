@@ -24,6 +24,7 @@ use crate::{
         blocks::parts::comment_number,
         forge::{AuditItem, Failure, ForgeKind, RunForge},
         ledger::is_session_id,
+        rows::outside_fences,
         table::one_line,
     },
     redact,
@@ -109,17 +110,43 @@ impl Intent {
         )
     }
 
-    /// Read the file of the intent of `write`.
+    /// Read the file of the intent of `write` in the run of `facts`, which
+    /// files at `place`.
     ///
     /// # Errors
-    /// Names a missing key.
-    pub fn parse(write: Write, text: &str) -> Result<Self, String> {
-        Ok(Self {
+    /// Names a missing key, and refuses an intent this run didn't record: a
+    /// rerun would write where it says.
+    pub fn parse(write: Write, text: &str, facts: &RunFacts, place: &str) -> Result<Self, String> {
+        let intent = Self {
             write,
             target: value_of(text, "target")?,
             url: value_of(text, "url")?,
-        })
+        };
+        let aimed = match write {
+            Write::Item => intent.target == place && intent.url == "-",
+            Write::Comment => is_item_of(facts.forge, place, &intent.target),
+            Write::Link => (&intent.target, &intent.url) == (&facts.epic, &facts.url),
+        };
+        // The render holds the run's own write, title and marker.
+        if !aimed || intent.render(facts) != text {
+            return Err(
+                "is not this run's: it names another write, title, marker or target".into(),
+            );
+        }
+        Ok(intent)
     }
+}
+
+/// Whether `reference` is an item of `place`, in any case: a forge names its
+/// path as it was made, a setting as it was typed.
+fn is_item_of(forge: ForgeKind, place: &str, reference: &str) -> bool {
+    let mark = match forge {
+        ForgeKind::GitHub => '#',
+        ForgeKind::GitLab => '&',
+    };
+    reference.rsplit_once(mark).is_some_and(|(path, number)| {
+        path.eq_ignore_ascii_case(place) && item_number(number).is_some()
+    })
 }
 
 /// The items of `voted.md`, under any of its headings: each number and its
@@ -251,7 +278,6 @@ fn decision(
                 })?,
         ),
     };
-    let words = words.trim();
     if !well_escaped(words) {
         return Err("words with an escape other than \\n, \\t and \\\\".to_owned());
     }
@@ -290,6 +316,23 @@ pub fn body(
     decisions: &[Decision],
     date: &str,
 ) -> Result<String, String> {
+    let unreadable = || {
+        format!(
+            "a later audit could not read the decisions back: the proposal or {VOTED_FILE} holds a decisions mark, or a code fence it does not close"
+        )
+    };
+    // A section of the proposal's own would count as the operator's, and an
+    // open fence would hide the real one.
+    if [proposal, voted].iter().any(|part| {
+        let part = outbound(facts.forge, part);
+        let lines: Vec<String> = part
+            .lines()
+            .map(|line| line.trim_end().to_owned())
+            .collect();
+        !sections(&part).is_empty() || !outside_fences(&lines)
+    }) {
+        return Err(unreadable());
+    }
     let mut text = format!("{}\n\n{}", proposal.trim_end(), voted.trim_end());
     if !decisions.is_empty() {
         let audit = &facts.audit;
@@ -315,9 +358,7 @@ pub fn body(
         _ => false,
     };
     if !readable {
-        return Err(format!(
-            "a later audit could not read the decisions back: the proposal or {VOTED_FILE} holds a decisions mark, or a code fence it does not close"
-        ));
+        return Err(unreadable());
     }
     Ok(text)
 }

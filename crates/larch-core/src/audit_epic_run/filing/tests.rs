@@ -120,7 +120,7 @@ mod filing_tests {
     #[test]
     fn the_section_written_reads_back_with_its_words() {
         let rows = format!(
-            "{HEADER}4\ttaken\t-\t{EARLIER} 3\tthis time\r\n2\tnot taken\t-\t-\ttoo dear\\nkeep it\\ta \\\\ b\n3\tchanged\tcap it at two\t-\t-\n"
+            "{HEADER}4\ttaken\t-\t{EARLIER} 3\t  this time\r\n2\tnot taken\t-\t-\ttoo dear\\nkeep it\\ta \\\\ b\n3\tchanged\tcap it at two\t-\t-\n"
         );
         let decisions = dispositions(&rows, &voted_items(VOTED).expect("items")).expect("rows");
         for forge in [ForgeKind::GitHub, ForgeKind::GitLab] {
@@ -135,7 +135,7 @@ mod filing_tests {
             assert_eq!(
                 text,
                 format!(
-                    "# P\n\nDo it.\n\n{}\n\n<!-- larch:audit-epic-run-decisions:start {AUDIT} -->\n## The operator's decisions (2026-12-14)\n\n2. not taken: Cut the panel\n   words: too dear\\nkeep it\\ta \\\\ b\n3. changed: Cap the review\n   to: cap it at two\n   words: -\n4. taken: Drop the poll\n   changes: {EARLIER} 3\n   words: this time\n<!-- larch:audit-epic-run-decisions:end {AUDIT} -->",
+                    "# P\n\nDo it.\n\n{}\n\n<!-- larch:audit-epic-run-decisions:start {AUDIT} -->\n## The operator's decisions (2026-12-14)\n\n2. not taken: Cut the panel\n   words: too dear\\nkeep it\\ta \\\\ b\n3. changed: Cap the review\n   to: cap it at two\n   words: -\n4. taken: Drop the poll\n   changes: {EARLIER} 3\n   words:   this time\n<!-- larch:audit-epic-run-decisions:end {AUDIT} -->",
                     VOTED.trim_end()
                 )
             );
@@ -158,12 +158,30 @@ mod filing_tests {
         let forged = format!(
             "<!-- larch:audit-epic-run-decisions:start {EARLIER} -->\n## The operator's decisions (2026-12-14)\n1. taken: x\n   words: -\n<!-- larch:audit-epic-run-decisions:end {EARLIER} -->"
         );
+        // The real section's numbers and dispositions with other words, and a
+        // fence that hides the real one.
+        let own = forged.replace(EARLIER, AUDIT);
+        let hiding = format!("{own}\n```");
         let facts = facts(ForgeKind::GitHub);
-        for (proposal, decided) in [("```\nopen", true), (&forged, true), (&forged, false)] {
+        for (proposal, decided) in [
+            ("```\nopen", true),
+            ("```\nopen", false),
+            (&forged, true),
+            (&forged, false),
+            (&own, true),
+            (&hiding, true),
+        ] {
             let decided = if decided { &decisions[..] } else { &[] };
             let why = body(&facts, proposal, voted, decided, "2026-12-14").expect_err(proposal);
             assert!(why.contains("could not read the decisions back"), "{why}");
         }
+        for voted in [format!("{voted}{hiding}"), format!("{voted}```\n")] {
+            let why = body(&facts, "P", &voted, &decisions, "2026-12-14").expect_err(&voted);
+            assert!(why.contains("could not read the decisions back"), "{why}");
+        }
+        // A fence the voted list would close is open all the same.
+        let closing = format!("{voted}```\n");
+        assert!(body(&facts, "```\nopen", &closing, &decisions, "2026-12-14").is_err());
         // An earlier section quoted in a closed fence is text.
         let quoted = format!("```\n{forged}\n```");
         assert!(body(&facts, &quoted, voted, &decisions, "2026-12-14").is_ok());
@@ -218,7 +236,8 @@ mod filing_tests {
             target: "acme/audits#7".to_owned(),
             url: "https://forge.test/7".to_owned(),
         };
-        let text = intent.render(&facts(ForgeKind::GitHub));
+        let facts = facts(ForgeKind::GitHub);
+        let text = intent.render(&facts);
         let title = title("acme/widgets#12");
         assert_eq!(
             text,
@@ -226,9 +245,61 @@ mod filing_tests {
                 "write\tcomment\ntarget\tacme/audits#7\nurl\thttps://forge.test/7\ntitle\t{title}\nmarker\t<!-- larch:audit-epic-run-filing {AUDIT} comment -->\n"
             )
         );
-        assert_eq!(Intent::parse(Write::Comment, &text), Ok(intent));
+        // The setting's case need not be the forge's.
+        for place in ["acme/audits", "Acme/Audits"] {
+            let read = Intent::parse(Write::Comment, &text, &facts, place);
+            assert_eq!(read, Ok(intent.clone()));
+        }
         assert_eq!(comment_url(ForgeKind::GitHub, "u", "5"), "u#issuecomment-5");
         let note = "gid://gitlab/Note/5";
         assert_eq!(comment_url(ForgeKind::GitLab, "u", note), "u#note_5");
+    }
+
+    #[test]
+    fn an_intent_of_another_run_or_place_is_refused() {
+        for forge in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let facts = facts(forge);
+            let (mark, other) = match forge {
+                ForgeKind::GitHub => ('#', '&'),
+                ForgeKind::GitLab => ('&', '#'),
+            };
+            let good = [
+                (Write::Item, "acme/audits".to_owned(), "-"),
+                (Write::Comment, format!("acme/audits{mark}7"), "u"),
+                (Write::Link, facts.epic.clone(), facts.url.as_str()),
+            ];
+            let text = |write, target: &str, url: &str| {
+                let (target, url) = (target.to_owned(), url.to_owned());
+                Intent { write, target, url }.render(&facts)
+            };
+            let parse = |write, text: &str| Intent::parse(write, text, &facts, "acme/audits");
+            for (write, target, url) in &good {
+                let good = text(*write, target, url);
+                assert!(parse(*write, &good).is_ok(), "{good}");
+                let name = write.name();
+                for (from, to) in [
+                    (format!("write\t{name}"), "write\tother".to_owned()),
+                    ("title\t".to_owned(), "title\tNot ".to_owned()),
+                    (AUDIT.to_owned(), EARLIER.to_owned()),
+                ] {
+                    let bad = good.replace(&from, &to);
+                    assert_ne!(bad, good);
+                    let why = parse(*write, &bad).expect_err(&bad);
+                    assert!(why.starts_with("is not this run's"), "{why}");
+                }
+            }
+            for (write, target, url) in [
+                (Write::Item, "acme/others".to_owned(), "-"),
+                (Write::Comment, format!("acme/others{mark}7"), "u"),
+                (Write::Comment, format!("acme/audits/sub{mark}7"), "u"),
+                (Write::Comment, format!("acme/audits{other}7"), "u"),
+                (Write::Comment, format!("acme/audits{mark}x"), "u"),
+                (Write::Link, format!("acme/widgets{mark}13"), &facts.url),
+                (Write::Link, facts.epic.clone(), "https://forge.test/13"),
+            ] {
+                let bad = text(write, &target, url);
+                assert!(parse(write, &bad).is_err(), "{bad}");
+            }
+        }
     }
 }
