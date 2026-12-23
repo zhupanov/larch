@@ -195,7 +195,7 @@ mod audit_epic_run_figures_skill_steps_tests {
     }
 
     #[test]
-    fn an_unfinished_hand_back_leaves_what_it_names_and_none_when_that_is_nothing() {
+    fn an_unfinished_hand_back_leaves_each_cell_it_gave() {
         let [world, _] = worlds();
         let outstanding = || {
             printed(&args(&world));
@@ -206,9 +206,37 @@ mod audit_epic_run_figures_skill_steps_tests {
             "acme/web#42\tacme/lib: no report\tacme/app#7,acme/app#8\tthe review of acme/web";
         let some = "none\tacme/lib: no report\tacme/app#7,acme/app#8\t-";
         replace(&world, "skill-steps.tsv", given, some);
-        assert_eq!(outstanding(), "acme/lib: no report");
+        assert_eq!(outstanding(), "none; acme/lib: no report");
         replace(&world, "skill-steps.tsv", some, "none\t-\t-\tnone");
-        assert_eq!(outstanding(), "none");
+        assert_eq!(outstanding(), "none; none");
+        // It gave no cell, so what its transcript says stands.
+        replace(&world, "skill-steps.tsv", "none\t-\t-\tnone", "-\t-\t-\t-");
+        assert_eq!(outstanding(), "-");
+        write_transcripts(&world);
+        replace(
+            &world,
+            "skill-handoffs.tsv",
+            "k1 skill\tyes\tyes\t-",
+            "k1 skill\tyes\tno\tCI on acme/web#42",
+        );
+        assert_eq!(outstanding(), "CI on acme/web#42");
+    }
+
+    #[test]
+    fn a_finished_hand_back_keeps_what_the_transcript_left_outstanding() {
+        let [world, _] = worlds();
+        write_transcripts(&world);
+        replace(
+            &world,
+            "skill-handoffs.tsv",
+            "k1 skill 2\tno\t-\t-",
+            "k1 skill 2\tyes\tno\tCI on acme/app#41",
+        );
+        printed(&args(&world));
+        assert_eq!(
+            values(&world, "Hand-offs", "k1 / c7", HANDED)[3..],
+            ["yes", "CI on acme/app#41"]
+        );
     }
 
     #[test]
@@ -303,8 +331,13 @@ mod audit_epic_run_figures_skill_steps_tests {
             values(&world, "Follow-up issues", row, ISSUES)
         };
         replace(&world, "followups.tsv", closed, undated);
-        assert_eq!(kind("k1 / upstream")[6], "?");
+        assert_eq!(kind("k1 / upstream")[6], "-");
         assert_eq!(kind("k1 / all")[6], "2026-01-02");
+        // Of two known days the later one, which stands second.
+        let later = "acme/old#1\tk1\tupstream\tclosed\tdone\t2026-01-05\tyes";
+        replace(&world, "followups.tsv", undated, later);
+        assert_eq!(kind("k1 / all")[6], "2026-01-05");
+        replace(&world, "followups.tsv", later, undated);
         let unarchived = "acme/old#1\tk1\tall\tclosed\tdone\t2026-01-02\t?";
         replace(&world, "followups.tsv", undated, unarchived);
         // A skill may name a kind as the row of them all is.

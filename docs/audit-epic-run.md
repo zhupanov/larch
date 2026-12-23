@@ -592,7 +592,7 @@ A second table has a row for each step. *Agents*, *Starts* and *Dollars* are tho
 A row for each agent that ran the skill (role `skill`), a successor included, by its first request.
 
 - ***Finished*** is that of the hand-back recorded for the agent in its session, else what [its transcript](#the-owners-and-skill-steps-transcripts) says, else `-`.
-- ***Outstanding*** joins the `waiting`, `waiting_for` and `stopped` cells of a hand-back that did not finish. A cell that is `none` is left out, unless each one given is. Without such a hand-back it is what the transcript says, else `-`.
+- ***Outstanding*** joins the `waiting`, `waiting_for` and `stopped` cells of a hand-back that did not finish. A cell the skill did not give is left out, and one it gave empty is `none`. Without such a hand-back it is what the transcript says, else `-`.
 - ***Notices*** is the cost row's count, `-` in a record from before that column.
 
 #### Notices by child
@@ -606,7 +606,7 @@ The rows of `followups.tsv` by the skill's own word for why it filed each issue,
 - ***Kind*** is `-` where the skill gave none, and for an issue [the forge couldn't read](#what-the-forge-knows).
 - ***Unknown*** counts the issues whose state or whose repository's archived flag the forge couldn't give. They count in no other column but *Issues*, so with any of them *Last closed* is a lower bound.
 - ***Won't do*** is `closed_as` `not-planned`: GitHub's reason, or GitLab's status.
-- ***Last closed*** is the latest closing day, and `?` when the forge gave none for any closed issue.
+- ***Last closed*** is the latest closing day the forge gave, `-` when it gave none.
 
 The columns are `-` in a run directory with no `followups.tsv`, which `read` filled before it asked the forge, and with a `state` block that has no found list.
 

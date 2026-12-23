@@ -36,7 +36,7 @@ const UNREAD: &str = "unknown";
 
 const STEP: &str = "Skill step";
 const TARGETS: &str = "Each target a report named, with how often one was recorded, how the last one came (*gathered* from the agent's file, *relayed* by the loop driver, *none* when the target never reported), and whether any of them said a fix was made. A report names no agent, so no dollars are split by target. Below: the agents the skill started, and the count of targets the skill step's latest hand-back gave.";
-const HANDS: &str = "Each agent that ran the skill. *Finished* is its recorded hand-back's word, else what its transcript's hand-off says, *stopped* for one that names only what stopped. *Outstanding* is what an unfinished hand-back left: the PRs waiting, what it waited for, and the targets it stopped.";
+const HANDS: &str = "Each agent that ran the skill. *Finished* is its recorded hand-back's word, else what its transcript's hand-off says, *stopped* for one that names only what stopped. *Outstanding* is what an unfinished hand-back left: the PRs waiting, what it waited for, and the targets it stopped, *none* for each it said was empty; without such a hand-back, what the transcript's hand-off names.";
 const BY_CHILD: &str = "The notices a skill agent was sent that an agent it started waits on its own background work, by that child and by the background call it had last made by then. *unknown* is an agent whose transcript was not read, with the count its cost row recorded.";
 const FOLLOW_UPS: &str = "The issues found in each skill step, by the skill's own word for why it filed them, as the forge knew them when the audit was read. *Unknown*: those the forge could not answer for, the archived flag of their repository included. They count in no other column but *Issues*, so with any of them *Last closed* is a lower bound. *Kind* is - where the skill gave none, and for an issue the forge could not read. *Won't do* and *Archived* count open and closed issues again.";
 
@@ -255,11 +255,9 @@ fn handoffs(run: &Run, steps: &[SkillStep<'_>], page: &mut Page<'_>) {
             let finished = handback
                 .map(|row| cell(row, "finished"))
                 .filter(|finished| *finished != UNKNOWN);
-            let outstanding = match (handback, finished) {
-                (Some(row), Some("no")) => left(row),
-                (_, Some(_)) => Some(UNKNOWN.to_owned()),
-                (_, None) => None,
-            };
+            let outstanding = handback
+                .filter(|row| cell(row, "finished") == "no")
+                .and_then(left);
             let mut evidence = evidence(run, &[agent]);
             evidence.extend(timelines(run, handback.as_slice()));
             table.push(TableRow {
@@ -291,24 +289,15 @@ fn handoffs(run: &Run, steps: &[SkillStep<'_>], page: &mut Page<'_>) {
     );
 }
 
-/// What an unfinished hand-back left: its cells that name something, `none`
-/// where it gave them and each was empty, and `None` where it gave none.
+/// What an unfinished hand-back left: the cells it gave, and `None` where it
+/// gave none.
 fn left(handback: &Row) -> Option<String> {
     let given: Vec<&str> = ["waiting", "waiting_for", "stopped"]
         .into_iter()
         .map(|column| cell(handback, column))
         .filter(|value| *value != UNKNOWN)
         .collect();
-    let named: Vec<&str> = given
-        .iter()
-        .copied()
-        .filter(|value| *value != "none")
-        .collect();
-    if named.is_empty() {
-        given.first().map(|none| (*none).to_owned())
-    } else {
-        Some(named.join("; "))
-    }
+    (!given.is_empty()).then(|| given.join("; "))
 }
 
 fn notices(run: &Run, steps: &[SkillStep<'_>], page: &mut Page<'_>) {
@@ -428,16 +417,11 @@ fn standing(issues: &[&Row]) -> [Cell; 7] {
     let count =
         |column: &str, value: &str| figure(only(&answered, |row| cell(row, column) == value).len());
     // `?` is a day the forge did not give, which sorts after every digit.
-    let days = || {
-        answered
-            .iter()
-            .map(|row| cell(row, "closed"))
-            .filter(|day| *day != UNKNOWN)
-    };
-    let last = days()
-        .filter(|day| *day != "?")
-        .max()
-        .or_else(|| days().next());
+    let last = answered
+        .iter()
+        .map(|row| cell(row, "closed"))
+        .filter(|day| ![UNKNOWN, "?"].contains(day))
+        .max();
     [
         figure(issues.len()),
         count("state", "opened"),

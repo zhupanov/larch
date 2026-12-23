@@ -250,7 +250,7 @@ Each target a report named, with how often one was recorded, how the last one ca
 
 ### Hand-offs
 
-Each agent that ran the skill. *Finished* is its recorded hand-back's word, else what its transcript's hand-off says, *stopped* for one that names only what stopped. *Outstanding* is what an unfinished hand-back left: the PRs waiting, what it waited for, and the targets it stopped.
+Each agent that ran the skill. *Finished* is its recorded hand-back's word, else what its transcript's hand-off says, *stopped* for one that names only what stopped. *Outstanding* is what an unfinished hand-back left: the PRs waiting, what it waited for, and the targets it stopped, *none* for each it said was empty; without such a hand-back, what the transcript's hand-off names.
 
 | Skill step | Agent | Started as | Dollars | Notices | Finished | Outstanding | Evidence |
 |---|---|---|---|---|---|---|---|
