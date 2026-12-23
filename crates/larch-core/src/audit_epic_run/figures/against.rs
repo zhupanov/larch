@@ -56,13 +56,15 @@ pub fn write(run: &Run, beside: Option<&Run>, page: &mut Page<'_>) {
         )
         .collect();
     let figures: Vec<Vec<(&str, Cell)>> = covered.iter().map(Session::figures).collect();
+    // A session with no evidence of its own is still one of its row's.
+    let names: BTreeSet<String> = covered.iter().map(|session| session.name.clone()).collect();
     let mut of_state = false;
     let rows: Vec<TableRow> = figures[0]
         .iter()
         .enumerate()
         .map(|(index, (name, _))| {
             of_state |= *name == FIRST_OF_STATE;
-            let mut cells = vec![Cell::text(*name)];
+            let mut cells = vec![Cell::text(*name).of_sessions(names.clone())];
             let mut evidence = Vec::new();
             for (session, figures) in covered.iter().zip(&figures) {
                 let rests = session.evidence(of_state);
@@ -162,11 +164,10 @@ impl<'a> Session<'a> {
         ]
     }
 
-    /// The figures of its agents and CLI calls; all unknown where no costs
-    /// comment could be read, which counted none.
+    /// The figures of its agents and CLI calls; all unknown with no cost row at
+    /// all, since a session that ran has its session agent's.
     fn agents(&self) -> Vec<(&'static str, Cell)> {
-        let read = self.run.writer(self.key).is_some()
-            && !(self.rows.is_empty() && self.run.is_unreadable(self.key, Some("costs")));
+        let read = !self.rows.is_empty();
         let agents = only(&self.rows, |row| !is_driver(row) && !is_call(row));
         let peaks: Vec<u64> = agents.iter().filter_map(|row| count(row, "peak")).collect();
         let starts: Vec<u64> = agents
@@ -223,16 +224,14 @@ impl<'a> Session<'a> {
     }
 
     /// The items its agents were charged to; `None` where that is unknown:
-    /// with no costs comment, or in a late record that charged none.
+    /// with no cost row at all, or in a late record that charged none.
     fn items(&self) -> Option<BTreeSet<&'a str>> {
+        if self.rows.is_empty() {
+            return None;
+        }
         let items: BTreeSet<&str> = self.rows.iter().filter_map(|row| item(row)).collect();
         match self.run.writer(self.key)? {
             Writer::Late => Some(items).filter(|items| !items.is_empty()),
-            Writer::Checkpoint
-                if items.is_empty() && self.run.is_unreadable(self.key, Some("costs")) =>
-            {
-                None
-            }
             Writer::Checkpoint => Some(items),
         }
     }

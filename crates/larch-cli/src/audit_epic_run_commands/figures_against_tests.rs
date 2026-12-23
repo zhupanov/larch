@@ -211,6 +211,58 @@ mod audit_epic_run_figures_against_tests {
     }
 
     #[test]
+    fn a_costs_comment_with_no_agents_table_counts_none() {
+        let [input, ..] = AGAINST;
+        let (before, comment) = input
+            .split_once(&format!("=== costs:{K2}\n"))
+            .expect("the comment");
+        let (_, after) = comment.split_once("\ntable session\n").expect("a table");
+        let text: &'static str = format!("{before}=== costs:{K2}\ntable session\n{after}").leak();
+        on_each_forge([text, "", ""], |world| {
+            printed(&args(world));
+            // Its session row was read, and no agent's.
+            assert_eq!(
+                column(world, K2, ["Requests", "Total, dollars"]),
+                ["170", "24.50"]
+            );
+            let counted = [
+                "Agents, the driver apart",
+                "Paid CLI calls",
+                "Paid CLI calls, dollars",
+                "Items its agents were charged to",
+            ];
+            assert_eq!(column(world, K2, counted), ["-"; 4]);
+            assert_eq!(column(world, K2, WORKED), ["-"; 2]);
+            assert_eq!(column(world, K2, REVIEWS), ["-"; 6]);
+            assert_eq!(column(world, K2, BUGS), ["-"; 2]);
+            assert_eq!(column(world, K1, WORKED), ["1", "1"]);
+        });
+    }
+
+    #[test]
+    fn a_row_names_every_columns_session_whatever_its_evidence() {
+        let [input, ..] = AGAINST;
+        let (before, comment) = input
+            .split_once(&format!("=== costs:{K2}\n"))
+            .expect("the comment");
+        let (_, after) = comment.split_once("=== timeline:").expect("a timeline");
+        let text: &'static str = format!("{before}=== timeline:{after}").leak();
+        on_each_forge([text, "", ""], |world| {
+            printed(&args(world));
+            assert_eq!(columns(world), set(&[K1, K2, K3]));
+            let mut seen = 0;
+            for ([table, row, column], [_, sessions, evidence]) in cells(world) {
+                if table == TABLE && column == "Figure" {
+                    assert_eq!(sessions, format!("{K1},{K2},{K3}"), "{row}");
+                    assert!(!evidence.contains(K2), "{row}: {evidence}");
+                    seen += 1;
+                }
+            }
+            assert_eq!(seen, 32);
+        });
+    }
+
+    #[test]
     fn a_step_of_another_epic_keeps_its_own_state() {
         both_ways(|kind, others| {
             let (world, other) = (world(kind, AGAINST), world(others, PROTOCOL_1));

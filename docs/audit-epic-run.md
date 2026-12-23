@@ -849,7 +849,9 @@ An audit read before `read` wrote one of these tables has a sentence in its plac
 
 The last table: a row for each figure and a column for each session covered, so that two sessions can be compared cell by cell. With `--beside`, the other run's sessions follow this epic's, each named `<epic>:<session>`. The other epic may be on another forge. With only one column there is one sentence in place of the table.
 
-**A cell rests on its column's session alone**: on that session's costs comment and, for a figure of the steps, on its epic's `state` block, which holds the found list too. The row's *Evidence* names every column's. So a proposal that quotes one cell can cite only that session, and calling a pattern a trend takes cells of two or more columns.
+**A cell rests on its column's session alone**: on that session's costs comment and, for a figure of the steps, on its epic's `state` block, which holds the found list too. The row's *Evidence* names every column's, and its `Figure` cell in `figures.tsv` every column's session, one with no evidence included. So a proposal that quotes one cell can cite only that session, and calling a pattern a trend takes cells of two or more columns.
+
+A session with no cost row at all, as one whose costs comment or its agents table is missing, counts nothing: its agents, CLI calls, items and steps are `-`, not 0.
 
 | Row | What it holds |
 |---|---|

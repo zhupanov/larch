@@ -87,6 +87,7 @@ pub struct Cell {
     shown: String,
     key: Option<String>,
     evidence: Option<Vec<String>>,
+    sessions: Option<BTreeSet<String>>,
 }
 
 impl Cell {
@@ -98,6 +99,7 @@ impl Cell {
             value,
             key: None,
             evidence: None,
+            sessions: None,
         }
     }
 
@@ -163,6 +165,14 @@ impl Cell {
     #[must_use]
     pub fn resting_on(mut self, evidence: Vec<String>) -> Self {
         self.evidence = Some(evidence);
+        self
+    }
+
+    /// The sessions this cell rests on, where its evidence may not name them
+    /// all.
+    #[must_use]
+    pub fn of_sessions(mut self, sessions: BTreeSet<String>) -> Self {
+        self.sessions = Some(sessions);
         self
     }
 }
@@ -263,14 +273,15 @@ impl<'a> Page<'a> {
                 .map(|(_, cell)| cell.value.clone());
             for (column, cell) in columns.iter().zip(&row.cells) {
                 let evidence = cell.evidence.as_ref().unwrap_or(&row.evidence);
-                let sessions = column.session.as_ref().map_or_else(
-                    || {
-                        let mut sessions = self.sessions_of(evidence);
-                        sessions.extend(own_session.clone());
-                        sessions
-                    },
-                    |session| BTreeSet::from([session.clone()]),
-                );
+                let given = cell.sessions.clone().or_else(|| {
+                    let session = column.session.clone()?;
+                    Some(BTreeSet::from([session]))
+                });
+                let sessions = given.unwrap_or_else(|| {
+                    let mut sessions = self.sessions_of(evidence);
+                    sessions.extend(own_session.clone());
+                    sessions
+                });
                 self.cell(
                     &key,
                     column.recorded.as_ref().unwrap_or(&column.name),

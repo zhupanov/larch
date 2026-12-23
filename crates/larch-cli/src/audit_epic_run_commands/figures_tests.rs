@@ -539,46 +539,48 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
 
     #[test]
     fn a_directory_read_did_not_fill_is_refused() {
-        let world = world(ForgeKind::GitHub, TWO_SESSIONS);
-        let other = tempfile::tempdir().expect("other"); // lint-tempfile-dir: ok a disposable run directory per test
-        let copy = |left_out: &str| {
-            for name in ["run.tsv", "sessions.tsv", "agents.tsv"] {
-                let _ = fs::remove_file(other.path().join(name));
-                if name != left_out {
-                    fs::write(other.path().join(name), world.file(name)).expect("copy");
+        on_each_forge(TWO_SESSIONS, |world| {
+            let other = tempfile::tempdir().expect("other"); // lint-tempfile-dir: ok a disposable run directory per test
+            let copy = |left_out: &str| {
+                for name in ["run.tsv", "sessions.tsv", "agents.tsv"] {
+                    let _ = fs::remove_file(other.path().join(name));
+                    if name != left_out {
+                        fs::write(other.path().join(name), world.file(name)).expect("copy");
+                    }
                 }
-            }
-        };
-        let missing = format!(
-            "no sessions.tsv, agents.tsv or run.tsv in {}: `read` writes them",
-            other.path().display()
-        );
-        for name in ["run.tsv", "sessions.tsv", "agents.tsv"] {
-            copy(name);
-            let alone = FiguresArgs {
-                run: other.path().to_path_buf(),
-                ..args(&world)
             };
-            assert_eq!(refused(&alone), missing, "{name}");
-            let beside = FiguresArgs {
-                beside: Some(other.path().to_path_buf()),
-                ..args(&world)
-            };
-            assert_eq!(
-                refused(&beside),
-                format!("--beside is no audit run: {missing}"),
-                "{name}"
+            let missing = format!(
+                "no sessions.tsv, agents.tsv or run.tsv in {}: `read` writes them",
+                other.path().display()
             );
-        }
+            for name in ["run.tsv", "sessions.tsv", "agents.tsv"] {
+                copy(name);
+                let alone = FiguresArgs {
+                    run: other.path().to_path_buf(),
+                    ..args(world)
+                };
+                assert_eq!(refused(&alone), missing, "{name}");
+                let beside = FiguresArgs {
+                    beside: Some(other.path().to_path_buf()),
+                    ..args(world)
+                };
+                assert_eq!(
+                    refused(&beside),
+                    format!("--beside is no audit run: {missing}"),
+                    "{name}"
+                );
+                wrote_nothing(world);
+            }
 
-        let timeline = world.path().join("timeline.tsv");
-        let text = world.file("timeline.tsv");
-        fs::write(&timeline, text.replacen("label", "step", 1)).expect("timeline");
-        assert_eq!(
-            refused(&args(&world)),
-            format!("{}'s first line is not read's header", timeline.display())
-        );
-        wrote_nothing(&world);
+            let timeline = world.path().join("timeline.tsv");
+            let text = world.file("timeline.tsv");
+            fs::write(&timeline, text.replacen("label", "step", 1)).expect("timeline");
+            assert_eq!(
+                refused(&args(world)),
+                format!("{}'s first line is not read's header", timeline.display())
+            );
+            wrote_nothing(world);
+        });
     }
 
     #[test]
