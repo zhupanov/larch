@@ -245,3 +245,28 @@ fn rust_coverage_merges_every_report_with_a_prefetched_pinned_lcov_runtime() {
     assert!(!coverage.contains("apt-get install"));
     assert!(!coverage.contains("lcov --summary"));
 }
+
+#[test]
+fn release_signing_compiles_its_own_unoptimized_tool_without_a_cache() {
+    let workflow =
+        fs::read_to_string(repository_root().join(".github/workflows/rust-release-assets.yaml"))
+            .expect("read release asset workflow");
+    let sign = section(&workflow, "\n  sign:");
+    let step = |marker: &str| {
+        sign.split("\n      - ")
+            .find(|step| step.contains(marker))
+            .unwrap_or_else(|| panic!("missing step with {marker:?}"))
+    };
+
+    assert_contains_all(
+        step("cargo build"),
+        &[
+            "CARGO_PROFILE_RELEASE_OPT_LEVEL: \"0\"",
+            "cargo build --locked --release --package larch-cli",
+        ],
+    );
+    // Without a `ref`, checkout uses the tag that the run was dispatched at.
+    assert!(!step("actions/checkout@").contains("ref:"));
+    assert!(!workflow.contains("actions/cache"));
+    assert!(!workflow.contains("actions/download-artifact"));
+}
