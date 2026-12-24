@@ -806,6 +806,20 @@ fn required(attempt: &Attempt, why: String) -> Next {
     }))
 }
 
+/// Whether what authorizes a lift now is still `authorization`, else why not.
+fn still_by(now: Authorized, authorization: &Authorization) -> Result<(), String> {
+    match now {
+        Authorized::Yes(now) if now == *authorization => Ok(()),
+        Authorized::Yes(now) => Err(format!(
+            "now authorized by {} {} instead",
+            now.kind.as_str(),
+            now.reference
+        )),
+        Authorized::No(why) => Err(why),
+        Authorized::NotCarried(record) => Err(format!("not carried: {record}")),
+    }
+}
+
 /// The pass's end when `pr`, its base or its CI can't be read just before a
 /// merge: nothing shows that the head is still fresh.
 fn unread_again(pr: &str, why: &str) -> Next {
@@ -1688,13 +1702,7 @@ impl Lander<'_> {
             }
             Checked::Pipeline => {
                 let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
-                let allow_none = self
-                    .forge
-                    .settings(&project)
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .merge_without_checks;
-                if let Some(next) = self.ci_settled(attempt, allow_none).await? {
+                if let Some(next) = self.project_ci(attempt, &project).await? {
                     return Ok(next);
                 }
                 return Ok(Next::Again);
@@ -1792,16 +1800,7 @@ impl Lander<'_> {
                         *stopped.lock().unwrap_or_else(PoisonError::into_inner) = Some(next);
                         return Err(why);
                     }
-                    match authorize(forge, run, step, pr, head).await {
-                        Authorized::Yes(now) if now == *authorization => Ok(()),
-                        Authorized::Yes(now) => Err(format!(
-                            "now authorized by {} {} instead",
-                            now.kind.as_str(),
-                            now.reference
-                        )),
-                        Authorized::No(why) => Err(why),
-                        Authorized::NotCarried(record) => Err(format!("not carried: {record}")),
-                    }
+                    still_by(authorize(forge, run, step, pr, head).await, authorization)
                 })
             };
             let still: &StillAuthorized<'_> = &still;
@@ -1967,6 +1966,42 @@ impl Lander<'_> {
         }
     }
 
+    /// What each pass on an open PR checks first: the table, and under
+    /// protocol 2 the `reviewed` gate again for a target it hasn't passed.
+    async fn may_go_on(
+        &self,
+        attempt: &mut Attempt,
+        change: &ChangeRequest,
+    ) -> Result<Option<Landing>, String> {
+        attempt.stale_start.get_or_insert(change.behind);
+        if let Some(end) = held(self.run, self.row)? {
+            return Ok(Some(end));
+        }
+        if self.protocol == 2 && attempt.target.as_ref() != Some(&change.base) {
+            if let Some(end) = reviewed_gate(self.forge, self.run, &self.step).await {
+                return Ok(Some(end));
+            }
+            attempt.target = Some(change.base.clone());
+        }
+        Ok(None)
+    }
+
+    /// Wait for CI on the expected head, no CI allowed where `project` merges
+    /// without checks; `Some` ends the pass.
+    async fn project_ci(
+        &mut self,
+        attempt: &mut Attempt,
+        project: &str,
+    ) -> Result<Option<Next>, String> {
+        let allow_none = self
+            .forge
+            .settings(project)
+            .await
+            .map_err(|error| error.to_string())?
+            .merge_without_checks;
+        self.ci_settled(attempt, allow_none).await
+    }
+
     async fn attempt(&mut self, attempt: &mut Attempt) -> Result<Next, String> {
         let mut change = match self.read_settled(&attempt.pr, false).await? {
             Ok(change) => change,
@@ -1994,15 +2029,8 @@ impl Lander<'_> {
             }
             ChangeState::Open => {}
         }
-        attempt.stale_start.get_or_insert(change.behind);
-        if let Some(end) = held(self.run, self.row)? {
+        if let Some(end) = self.may_go_on(attempt, &change).await? {
             return Ok(Next::Done(Some(end)));
-        }
-        if self.protocol == 2 && attempt.target.as_ref() != Some(&change.base) {
-            if let Some(end) = reviewed_gate(self.forge, self.run, &self.step).await {
-                return Ok(Next::Done(Some(end)));
-            }
-            attempt.target = Some(change.base.clone());
         }
         let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
         if change.head != attempt.expected
@@ -2042,13 +2070,7 @@ impl Lander<'_> {
                     .await
             }
             Mergeability::Pending => {
-                let allow_none = self
-                    .forge
-                    .settings(&project)
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .merge_without_checks;
-                if let Some(next) = self.ci_settled(attempt, allow_none).await? {
+                if let Some(next) = self.project_ci(attempt, &project).await? {
                     return Ok(next);
                 }
                 // CI is green and GitHub still blocks the merge: a ruleset,
@@ -2068,16 +2090,10 @@ impl Lander<'_> {
                 // CI this landing saw go green at this head is not waited for
                 // again: `still` reads it once more before the merge.
                 let green = Some((attempt.expected.clone(), CiVerdict::Green));
-                if self.protocol != 2 || attempt.settled != green {
-                    let allow_none = self
-                        .forge
-                        .settings(&project)
-                        .await
-                        .map_err(|error| error.to_string())?
-                        .merge_without_checks;
-                    if let Some(next) = self.ci_settled(attempt, allow_none).await? {
-                        return Ok(next);
-                    }
+                if (self.protocol != 2 || attempt.settled != green)
+                    && let Some(next) = self.project_ci(attempt, &project).await?
+                {
+                    return Ok(next);
                 }
                 self.try_merge(attempt, change.queue).await
             }

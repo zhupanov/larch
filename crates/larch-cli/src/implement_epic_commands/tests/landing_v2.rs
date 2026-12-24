@@ -1047,7 +1047,7 @@ mod landing_v2_tests {
             // A new target has the `reviewed` gate asked again, which by now
             // finds no review.
             let landing = piped(kind);
-            let (forge, name) = (landing.world.forge.clone(), pr.clone());
+            let (forge, name) = (landing.world.forge.clone(), pr);
             let dir = landing.world.run.step_dir("s1").expect("dir");
             let retarget = move || {
                 "other".clone_into(&mut forge.state().changes.get_mut(&name).expect("pr").base);

@@ -384,7 +384,7 @@ fn unless_behind(requirement: Requirement, behind: Result<(), Kept>) -> Requirem
     }
 }
 
-fn status_behind(pr: &PrState) -> Result<(), Kept> {
+const fn status_behind(pr: &PrState) -> Result<(), Kept> {
     match pr.merge {
         Some(MergeStatus::Behind) => Err(Kept::Behind),
         _ => Ok(()),

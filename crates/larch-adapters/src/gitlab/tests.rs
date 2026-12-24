@@ -2261,6 +2261,8 @@ mod gitlab_tests {
     }
 
     #[test]
+    // One scripted conversation keeps the request order readable end to end.
+    #[allow(clippy::too_many_lines)]
     fn the_run_forge_reads_no_resolution_on_a_failed_lookup_and_flags_a_stale_base() {
         use larch_core::implement_epic::forge::{Mergeability, ReviewKind, RunForge};
         let approvals = format!("{P}/merge_requests/7/approvals");
