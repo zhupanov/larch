@@ -10,6 +10,7 @@ mod landing_rules_tests {
             UpdateResult,
         },
         landing::{Change, FileChange, MergeCall, SENT_SECONDS, SentMerge, settle_merge},
+        settings::limits,
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::CallHook;
@@ -777,15 +778,21 @@ mod landing_rules_tests {
         }
     }
 
-    /// After a refusal, a PR that reads merged with no full commit id is not
-    /// landed, by this landing or a later one, until the forge names it.
+    /// After a refusal, on the first try or the last, a PR that reads merged
+    /// with no full commit id is not landed, by this landing or a later one,
+    /// until the forge names it.
     #[test]
     fn a_refused_merge_then_read_merged_needs_a_full_revision() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            for shown in [None, Some("3e6".to_owned())] {
+            for (shown, tries) in [
+                (None, 1),
+                (Some("3e6".to_owned()), 1),
+                (None, limits::LANDING_TRIES),
+                (Some("3e6".to_owned()), limits::LANDING_TRIES),
+            ] {
                 let (world, pr) = agreed(kind, "unrevised");
                 let refused = MergeResult::Refused("no".to_owned());
-                merges_elsewhere(&world, &pr, false, refused);
+                merges_elsewhere(&world, &pr, false, refused.clone());
                 let hook = world.forge.state().before.remove("merge");
                 let (forge, reference) = (world.forge.clone(), pr.clone());
                 let revision = shown.clone();
@@ -797,12 +804,25 @@ mod landing_rules_tests {
                     change.merge_commit = revision;
                     drop(state);
                 };
-                let hook = CallHook(Box::new(merge));
+                // The tries before the last are refused with the PR open.
+                let mut hook = CallHook(Box::new(merge));
+                for _ in 1..tries {
+                    let forge = world.forge.clone();
+                    let next = move || {
+                        forge.state().before.insert("merge".to_owned(), hook);
+                    };
+                    hook = CallHook(Box::new(next));
+                }
+                let answers = (0..tries).map(|_| refused.clone()).collect();
+                world.forge.state().merges.insert(pr.clone(), answers);
                 world.forge.state().before.insert("merge".to_owned(), hook);
                 let blocked = format!("blocked merge outcome unknown {pr}");
                 for _ in 0..2 {
-                    assert_eq!(landed(&world).last(), Some(&blocked), "{shown:?}");
-                    assert!(sent_file(&world).exists(), "{shown:?}");
+                    assert_eq!(landed(&world).last(), Some(&blocked), "{shown:?} {tries}");
+                    assert!(sent_file(&world).exists(), "{shown:?} {tries}");
+                    // Every refusal was used, and nothing more was sent.
+                    assert!(world.forge.state().merges[&pr].is_empty(), "{tries}");
+                    assert!(world.forge.state().before.is_empty(), "{tries}");
                 }
                 let commit = "c".repeat(40);
                 let mut state = world.forge.state();

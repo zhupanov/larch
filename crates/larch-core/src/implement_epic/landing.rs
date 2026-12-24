@@ -404,7 +404,8 @@ pub enum MergeCall {
 /// a lifted merge the change owes its approval again whatever refused it, so
 /// a refusal that claimed no review stays a refusal. A queue lookup that fails
 /// is read again and never says the change is not queued. An unknown outcome
-/// the reads don't resolve stays unknown.
+/// the reads don't resolve stays unknown, and so does any answer once a read
+/// showed the change merged with no full revision.
 ///
 /// # Errors
 /// A failure that says the request was not taken: a missing right, or a
@@ -429,6 +430,7 @@ pub async fn settle_merge(
     ) {
         return Ok(answer);
     }
+    let mut unrevised = false;
     for tried in 0..approvals::TRIES {
         if tried > 0 {
             forge.read_pause().await;
@@ -441,6 +443,7 @@ pub async fn settle_merge(
         }
         // Merged with no revision shown yet is read again whatever the answer.
         if change.state == ChangeState::Merged {
+            unrevised = true;
             continue;
         }
         if call == MergeCall::Queue {
@@ -475,6 +478,11 @@ pub async fn settle_merge(
             }
             _ => {}
         }
+    }
+    if unrevised {
+        return Ok(MergeResult::Unknown(
+            "it is merged, but no full commit id is shown".to_owned(),
+        ));
     }
     // A refusal that no read could explain stays one; it is no approval hold.
     Ok(match answer {
