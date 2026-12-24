@@ -7,9 +7,10 @@ mod gating_tests {
         CiWaitArgs,
         gating::gated_wait,
         landing::{CiResult, CiStopKind, ci_wait_for, ci_wait_verb, land, land_given, patient},
-        scripted::{reformat_make, reformat_recheck},
+        scripted::{reformat_make, reformat_recheck, reformat_settle},
     };
     use larch_core::implement_epic::{
+        agreement::RECHECK_FILE,
         ci::{CheckState, CiVerdict, Conclusion},
         forge::{AccessTier, ChangeState, Failure, FailureKind, ForgeKind, Mergeability},
         settings::limits,
@@ -945,6 +946,48 @@ mod gating_tests {
             assert_eq!(starts(&world), 0, "a reformat starts no CI");
             lines.expect("lines").last().expect("verdict").clone()
         })
+    }
+
+    /// #9765: what exempts paths from review is written by the recheck that
+    /// found them, once a head, and never from a verdict a caller gives.
+    #[test]
+    fn only_the_recheck_writes_what_it_found() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (world, pr, _) = reformat(kind);
+            let kept = world.run.step_dir("s1").expect("dir").join(RECHECK_FILE);
+            let recheck = || {
+                let workspace = FakeWorkspace {
+                    differs: vec!["src/a.rs".to_owned()],
+                    ..FakeWorkspace::default()
+                };
+                let (forge, run) = (world.dyn_forge(), &world.run);
+                let lines = reformat_recheck(forge, &world.pace, run, &workspace, "s1");
+                block_on(lines).expect("recheck")
+            };
+            let given = format!("mr {pr} 2-reformat {HEAD}\ndiffers {pr} {HEAD} src/a.rs");
+            let forge = world.dyn_forge();
+            let settled = block_on(reformat_settle(forge, &world.run, "s1", &given));
+            assert!(
+                settled
+                    .expect("settled")
+                    .contains(&"fallback s1 check differs in src/a.rs".to_owned())
+            );
+            assert!(!kept.exists(), "a caller's verdict exempts nothing");
+            let line = format!("differs {pr} {HEAD} src/a.rs");
+            for _ in 0..2 {
+                assert_eq!(recheck().last(), Some(&line));
+                let text = std::fs::read_to_string(&kept).expect("kept");
+                assert_eq!(text, format!("{line}\n"));
+            }
+            let mut state = world.forge.state();
+            state.changes.get_mut(&pr).expect("change").head = TIP.to_owned();
+            drop(state);
+            recheck();
+            assert_eq!(
+                std::fs::read_to_string(&kept).expect("kept"),
+                format!("{line}\ndiffers {pr} {TIP} src/a.rs\n")
+            );
+        }
     }
 
     #[test]

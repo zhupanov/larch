@@ -301,8 +301,9 @@ pub fn reviewed_at(dir: &Path, heads: &str) {
     for (name, text) in [
         (
             "findings-1-codex.md",
-            format!("heads: {heads}\n\n## 1. not blocking: a nit\n\ntext\n"),
+            format!("heads: {heads}\n\nresult: none\n"),
         ),
+        ("triage-1.md", format!("heads: {heads}\nreviewers: codex\n")),
         ("findings-1.md", format!("heads: {heads}\n")),
         ("session-codex.md", "thread-0123456789\n".to_owned()),
     ] {

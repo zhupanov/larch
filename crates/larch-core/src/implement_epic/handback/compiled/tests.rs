@@ -142,7 +142,12 @@ mod compiled_tests {
     fn refuses_a_heading_of_neither_severity_or_another() {
         with(
             &list().replace("## 1. blocking:", "## 1. urgent:"),
-            "finding 1's heading is neither `blocking:` nor `not blocking:`",
+            "finding 1's heading is neither `blocking: ` nor `not blocking: `",
+        );
+        // The gate reads no finding in it, so it would hide a blocker.
+        with(
+            &list().replace("## 1. blocking: ", "## 1. blocking:"),
+            "finding 1's heading is neither `blocking: ` nor `not blocking: `",
         );
         with(
             &list().replace("## 3. not blocking:", "## 3. blocking:"),

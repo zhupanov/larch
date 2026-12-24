@@ -67,4 +67,4 @@ blocking: 1   not blocking: 1
 IMPLEMENT-EPIC-ANSWER>>>
 ```
 
-Give every finding checked in exactly one place: `settled:`, `later:` (never a blocking one), or open under its own number with its severity unchanged, its heading ending `(open after round 1)`. Write `none` for an empty list. Then each new finding, its heading ending `(new)`, all in ascending order. The last line counts the headings of each kind: `blocking: <b>   not blocking: <nb>`.
+Give every finding checked in exactly one place, or the round can't be merged: `settled:`, `later:` (never a blocking one), or open under its own number with its severity unchanged, its heading ending `(open after round 1)`. Write `none` for an empty list. Then each new finding, its heading ending `(new)`, all in ascending order. The last line counts the headings of each kind: `blocking: <b>   not blocking: <nb>`.

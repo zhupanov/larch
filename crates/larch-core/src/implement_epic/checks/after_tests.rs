@@ -36,6 +36,7 @@ mod checks_after_tests {
     fn capped() -> Files {
         files(&[
             ("findings-1-codex.md", "heads: a\n## 1. blocking: x\n"),
+            ("findings-1-cursor.md", "heads: a\nresult: none\n"),
             (
                 "findings-2.md",
                 "heads: a\nsettled: none\nlater: none\n## 1. blocking: x (open after round 1)\nraised by: codex\n",
@@ -118,6 +119,7 @@ mod checks_after_tests {
     fn within_the_cap_it_is_taken_and_counted_as_none() {
         let step = files(&[
             ("findings-1-codex.md", "heads: a\nresult: none\n"),
+            ("findings-1-cursor.md", "heads: a\nresult: none\n"),
             (
                 "findings-2.md",
                 "## 1. blocking: the job ci/test failed\nhttps://ci.example/1\n## 2. blocking: the job ci/lint failed\nhttps://ci.example/2\n",
