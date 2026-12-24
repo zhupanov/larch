@@ -222,7 +222,6 @@ operation	adapter_owner	current_owner	planning_issues	implementation_parity	cons
 actions	crates/larch-adapters/src/github_actions.rs	rust	#7676,#7685,#8362,#8862	complete	complete	complete	ci-timing harness,ci-timing jobs,ci-timing rust-jobs,ci-timing merge-group-source,gh run-logs,gh workflow-path,rebalance-tests run
 attestations	crates/larch-adapters/src/github/attestation.rs	rust	#7674	complete	complete	complete	release validate-assets
 comments	crates/larch-adapters/src/github_rest.rs	rust	#7680,#7682,#9112	complete	complete	complete	clarify *,epic mutate,epic reconcile-in-flight,epic wire
-dependency-consumers	crates/larch-adapters/src/github/operations.rs	rust	#7682	complete	complete	complete	deps *
 issue-dependencies	crates/larch-adapters/src/github/operations.rs	rust	#7682,#7685,#8946,#9112	complete	complete	complete	block-issue *,issue add-blocked-by,issue create-batch,epic wire,epic prepare,epic mutate
 issue-sub-issues	crates/larch-adapters/src/github/operations.rs	rust	#7682,#9112	complete	complete	complete	issue add-sub-issue,epic wire,epic prepare,epic mutate
 issue-creation	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7682,#8946	complete	complete	complete	issue cleanup-failed,issue create-batch,issue create-one,issue write-sentinel
@@ -294,25 +293,11 @@ epic #9677 touch. A shared operation outlives any one caller in its row.
 
 | Write | Live callers | Shared owner |
 |---|---|---|
-| Dependency edges from the dependency audit | `deps apply` | `apply_blocked_by` in `issue_dependency_commands.rs`, over `OctocrabGitHubService::add_blocked_by` in `github/operations.rs`. Also used by `oos file`; `issue create-batch` uses its policy variant, and `decompose migrate-deps` calls the adapter directly |
-| Rewriting and closing issues from the dependency audit | `deps apply` | `IssueMutationOwner::apply` and `close_not_planned`, also used by issue filing, `decompose` and `triage apply` |
+| Dependency edges | `block-issue add-blocked-by`, `decompose migrate-deps`, `issue add-blocked-by`, `issue create-batch` and `oos file`. `epic wire` and `audit-epic apply` reach it through the epic interface in `github/epic_forge.rs` | `OctocrabGitHubService::add_blocked_by` in `github/operations.rs`. `issue_dependency_commands.rs` wraps it for the other issue commands; `decompose migrate-deps` calls it directly |
 
 `issue add-blocked-by` passes the live-mutation gate with `--operator-invoked`
 or a run context. `block-issue add-blocked-by` requires
-`--operator-invoked` and has no run-context flags. `deps apply`
-rewrites bodies and adds edges with the operator's authorization built in,
-because the skill asks before it runs the command. Its closes go through
-`close_not_planned`, which takes no authorization.
-
-Two run-log writes go to object storage rather than GitHub:
-
-- **Final report publication.** `run-log cleanup-old-prefixes verify` uploads
-  one report and refuses without `--authorize-report-publication`. It calls
-  `publish_final_report` in `run_log_migration_commands.rs`, which uses the
-  shared create-only `ObjectStore::upload_create`, then reads the object back.
-- **Remote object deletion.** `run-log cleanup-old-prefixes` is the only
-  production command that performs it, through `ObjectDelete` in
-  `crates/larch-core/src/object_store.rs`.
+`--operator-invoked` and has no run-context flags.
 
 `crates/larch-lint/data/command-registry.toml` is the authoritative per-command
 ledger. Its required `planning_issue` records historical roadmap placement and

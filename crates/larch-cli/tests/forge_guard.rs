@@ -42,7 +42,6 @@ const FAMILIES: &[&[&str]] = &[
     &["clarify", "state"],
     &["debate", "init"],
     &["decompose", "prepare"],
-    &["deps", "fetch"],
     &["design", "step0-parse"],
     &["diagrams", "upsert"],
     &["difficulty", "sync-labels"],

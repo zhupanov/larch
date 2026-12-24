@@ -172,6 +172,9 @@ fn required_rust_checks_cover_each_execution_shape_without_a_serial_full_gate() 
             "PARTIAL_RESULT",
             "SELECTION_RESULT",
             "SKIP_RESULT",
+            "::error::rust-full shard result=%s",
+            "::error::rust-full policy result=%s",
+            "::error::rust-full LCOV tool result=%s",
             "case \"$mode\" in",
             "full)",
             "partial)",
@@ -186,6 +189,8 @@ fn required_rust_checks_cover_each_execution_shape_without_a_serial_full_gate() 
             "if: always()",
             "[ \"$lint_result\" = success ]",
             "[ \"$deny_result\" = success ]",
+            "\"rust-full shard $full_shards_result\" \"rust-full policy $full_policy_result\"",
+            "::error::${lane% *} result=failure",
             "success:success:skipped:skipped|skipped:skipped:success:skipped|skipped:skipped:skipped:success",
         ],
     );

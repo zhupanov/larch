@@ -8,6 +8,10 @@ Reference for every larch skill, split by distribution tier:
 
 The skill set documented here matches the skills in the repository. Each entry lists invocation arguments, the canonical `SKILL.md` source, and behavior.
 
+A skill cannot take the name of a command that Claude Code, Codex or Cursor
+already has. `/design`, `/review` and `/status` are temporary exceptions until
+they are renamed. See [Reserved skill names](linting.md#reserved-skill-names).
+
 Every listed public, forwarding, internal, and dev-only skill uses the shared run
 lifecycle under its declared name. A nested Skill-tool call creates a distinct
 child run whose manifest records the parent skill and run ID.
@@ -37,9 +41,8 @@ permissions or hooks only to silence the compatibility warning.
 - [`/audit-epic-run`](#audit-epic-run)
 - [`/block-issue`](#block-issue)
 - [`/file-bug`](#file-bug)
-- [`/cleanup`](#cleanup)
+- [`/clean-larch`](#clean-larch)
 - [`/debate`](#debate)
-- [`/deps`](#deps)
 - [`/design`](#design)
 - [`/difficulty-calibration`](#difficulty-calibration)
 - [`/epic`](#epic)
@@ -54,7 +57,7 @@ permissions or hooks only to silence the compatibility warning.
 - [`/research`](#research)
 - [`/review`](#review)
 - [`/review-and-fix`](#review-and-fix)
-- [`/set-up-forked-open-source-repo`](#set-up-forked-open-source-repo)
+- [`/set-up-fork`](#set-up-fork)
 - [`/status`](#status)
 - [`/triage`](#triage)
 - [`/upgrade-larch`](#upgrade-larch)
@@ -68,6 +71,12 @@ permissions or hooks only to silence the compatibility warning.
 
 Express a native GitHub blocked-by relationship between two issues using the `addBlockedBy` GraphQL mutation. ISSUE_A is marked as blocked by ISSUE_B. Repo is auto-detected from `gh repo view` when `--repo` is omitted. Live mutation requires `--operator-invoked`. Triage-controlled calls also require the target's expected timestamp, recheck security and protected lifecycle state immediately before mutation, verify the exact relation, and return a fresh timestamp. On a GitLab `origin`, ISSUE_A and ISSUE_B are issue iids of the `origin` project, the relationship is an `is_blocked_by` link, and a project without blocking links is refused; triage-controlled calls stay GitHub-only.
 
+No command scans the backlog for missing dependencies. They are found in three places:
+
+- **At filing.** [`/issue`](#issue) compares each new issue with the open ones in its snapshot of the 100 newest issues, and wires the edges it finds together with those the caller supplies.
+- **In the plan.** An approved [`/epic`](#epic) proposal or `/design` partition records the edges between its leaves. A plan names its own blockers on a `Native blockers:` line, which [admission compares with the live edges](issue-anchored-plan.md#plan-receipt-and-native-blocker-freshness-m4m5).
+- **By an explicit request.** `/block-issue` adds the one edge the operator names.
+
 ### `/file-bug`
 
 **Arguments**: `[--urgent] <bug description>`
@@ -76,11 +85,11 @@ Express a native GitHub blocked-by relationship between two issues using the `ad
 
 Investigate a user-described bug inline, compose a detailed issue body, then delegate creation to `/issue` with dedup enabled. The filed issue is assigned to the GitHub user authenticated in `gh`. This skill is for issue filing only: it reads the repo with `Read`/`Grep`/`Glob` and safe read-only `Bash`, never edits it, and writes scratch artifacts only under a `/tmp` `$BUG_TMPDIR`. The `--urgent` flag changes the title prefix to `[BUG] (URGENT)`. After `$BUG_TMPDIR` exists, `/bug` writes a fresh `bug-*` activation sentinel so the `Write` hook permits only scratch paths (canonical `/tmp` or the larch cache sessions root) while active. If the report looks like a **security vulnerability** (or might be), it aborts before filing and points at `SECURITY.md` responsible disclosure. The composed body uses a fixed ten-heading template (Summary, Original report, Reproduction scenario, Expected, Observed, Root cause analysis, Evidence, Affected files, Suggested fix(es), Open questions), starts Root cause analysis with one canonical `Origin:` line, and is sanitized before write.
 
-### `/cleanup`
+### `/clean-larch`
 
 **Arguments**: `[--run-id <ID>]`
 
-**Source**: [`skills/cleanup/SKILL.md`](../skills/cleanup/SKILL.md)
+**Source**: [`skills/clean-larch/SKILL.md`](../skills/clean-larch/SKILL.md)
 
 Remove stale larch session temp directories from `~/.cache/larch/sessions/`, `/tmp`, and the OS temp root `$TMPDIR` resolves to (a per-user path distinct from `/tmp` on macOS, and where bare `tempfile.mkdtemp()`/`mkstemp()` calls actually land) by age (`LARCH_CLEANUP_RETENTION_DAYS`, default 7). Directories are removed only when no file within the bounded five-level scan is newer than the cutoff; a directory with fresh deep activity (≤ 5 levels) is retained even when its top-level mtime is old. Live session directories named by current environment or session pointers are retained regardless of age. Matching loose top-level files under either temp root are removed by top-level age and pattern match. Reaps dangling `current-design-env-*.sh` symlinks. Always runnable — reports `SESSION_COUNT` for visibility but does not abort when multiple Claude sessions are active. The optional `--run-id <ID>` overrides the auto-generated run identifier.
 
@@ -113,20 +122,6 @@ An issue source moves from its original title to `[DEBATING]` only after all adm
 **Source**: [`skills/design/SKILL.md`](../skills/design/SKILL.md)
 
 Design an implementation plan with the mechanical plan-review panel. `/design` uses a single direct-drafting flow: Step 2a writes sentinel artifacts, Step 2b drafts the plan from direct codebase inspection, and Step 3 runs the full plan-review panel. `-p`/`--partition` requests the Step 2b.5 partition/break-up flow when no plan-size threshold trips. After one exact partition approval, `/design` delegates the prepared batch and dependency TSV to `/epic`; that child keeps semantic deduplication, converts the original issue in place, and returns a verified completion sentinel instead of closing the original. Optional `--brainstorm` runs Step 1d.5 ideation before the Step 1d.7 outline-approval gate (Gate A re-entry only post-plan); Gate B auto-applies accepted findings by default, `--per-round-approval` restores the explicit per-round prompt (the former manual flag is rejected), and `--skip-approve`/`-s` auto-approves the Step 1d.7 outline and Gate C final plan (no other prompts are skipped); see `skills/design/references/flags.md`. Internal-only flags also live there. `--difficulty <tier>` sets the starting plan-review tier. A bare feature description (no `<issue-N>`) creates an issue first. After final approval, **Step 5b** may file accepted non-security OOS items via `/larch:issue` (`[OOS]` prefix) before **Step 5c** writes the `larch:plan` block to the issue; **Step 6** removes the design tmpdir.
-
-### `/deps`
-
-**Arguments**: `[--repo owner/name] [--pair-cap N]`
-
-**Source**: [`skills/deps/SKILL.md`](../skills/deps/SKILL.md)
-
-Audit all open GitHub issues in one approval-gated flow. `/deps` displays issues as DESIGNING, DESIGNED, IMPLEMENTING, and REGULAR by title prefix, but only mutable REGULAR issues are eligible for body rewrites or `not planned` stale closes. Mutable REGULAR excludes in-flight prefixes, busy prefixes (`[STALLED]`, `[DONE]`, `[PLANNED]`, `[IN PROGRESS]`, `[LOCKED]`), and `[OOS]`.
-
-Code-based REGULAR refresh requires the checkout `origin` slug to match the effective `--repo` and requires a fresh `origin/main`; on mismatch or fetch failure, `/deps` skips rewrites and closes instead of comparing issue claims against the wrong code. Fetched issue titles, bodies, and comments are untrusted and are consumed through delimiter-wrapped artifacts from `deps fetch`; proposal endpoints are validated against that fetch snapshot before planning.
-
-Dependency inference runs on every open issue. It performs a deterministic explicit-reference pass over all fetched bodies and comments before latent semantic pairing. New blocked-by writes are REGULAR-client-only, use `/block-issue`, and never auto-flip a dependency when the proposed client is in flight. Both-in-flight pairs produce loud warnings and write no edge. `--pair-cap` bounds latent pairs only; when it skips latent pairs, the plan is marked partial and dependency writes are blocked unless the operator explicitly confirms partial-audit approval.
-
-All GitHub mutations are grouped behind one `AskUserQuestion` gate: approve all, apply rewrites and closes only, or cancel. Apply revalidates title state, open state, mutable REGULAR eligibility, duplicates, and cycles immediately before each write.
 
 ### `/fluff-analysis`
 
@@ -304,11 +299,11 @@ Code review with the specialist panel described in [Review Agents](review-agents
 
 Apply accepted review findings as code fixes. Internal sub-skill invoked by `/review` in diff mode and by `/implement` Step 5; not a standalone user entry point. It dispatches Codex, Cursor, then a Claude subagent fallback to apply voted-in suggestions directly, with pre-dispatch submodule finding scrubbing and post-dispatch submodule revert checks. The separate local lint-fix loop uses Claude/Opus, then Codex, then Cursor before `main-agent-required`. `--findings-file` is required; `--session-env` and `--review-tmpdir` are optional.
 
-### `/set-up-forked-open-source-repo`
+### `/set-up-fork`
 
 **Arguments**: `--upstream <owner/repo> --fork <owner/repo> [--mirror-confirmed] [--init-submodules]`
 
-**Source**: [`skills/set-up-forked-open-source-repo/SKILL.md`](../skills/set-up-forked-open-source-repo/SKILL.md)
+**Source**: [`skills/set-up-fork/SKILL.md`](../skills/set-up-fork/SKILL.md)
 
 Configure the current checkout for upstream/fork OSS contribution. The skill verifies that the fork exists on GitHub and that its immediate parent is the declared upstream, probes both repositories' `refs/heads/main`, optionally performs a destructive fork sync of branches and tags after explicit confirmation, then rewires local remotes so `origin` points at the fork and `upstream` points at upstream. It disables upstream pushes with an invalid-scheme push URL, fetches `origin`, sets `main` to track `origin/main`, and fast-forwards only from a clean `main` checkout.
 

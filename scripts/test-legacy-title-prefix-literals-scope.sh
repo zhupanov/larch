@@ -17,12 +17,10 @@ ALLOW=(
   docs/linting.md
   docs/skills.md
   crates/larch-core/src/admission.rs
-  crates/larch-core/src/issue/deps_audit.rs
   crates/larch-core/src/issue/title.rs
   crates/larch-core/tests/issue_wire.rs
   crates/larch-cli/src/admission_commands.rs
   scripts/test-legacy-title-prefix-literals-scope.sh
-  skills/deps/SKILL.md
 )
 
 fail() {

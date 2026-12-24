@@ -22,7 +22,8 @@ use larch_core::{
         },
         ci::{
             ChangedFile, Check, CheckState, Conclusion, github_action_build, github_checkout_error,
-            github_default_infra, github_infra, landed_change, wall_seconds,
+            github_default_infra, github_gate_step, github_infra, github_reported_needs,
+            inherit_infra, landed_change, wall_seconds,
         },
         first_parents::FirstParents,
         forge::{
@@ -178,6 +179,19 @@ fn repository(project: &str) -> Result<GitHubRepositoryRef, Failure> {
 
 fn route(repository: &GitHubRepositoryRef, rest: &str) -> String {
     format!("/repos/{}/{}/{rest}", repository.owner(), repository.name())
+}
+
+/// A ref name as a URL path: each part percent-encoded, `/` kept (#9755).
+fn ref_path(name: &str) -> String {
+    name.split('/')
+        .map(encode_path_segment)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// The path of the compare of two refs or commits.
+fn compare_path(base: &str, head: &str) -> String {
+    format!("compare/{}...{}", ref_path(base), ref_path(head))
 }
 
 /// The PRs of one page of a commit's pull requests, as references in their
@@ -1453,7 +1467,7 @@ impl<'a> GitHubRunForge<'a> {
         // branch may be gone, and being behind matters only while it is open.
         let (behind, merge_base) = if state == ChangeState::Open {
             let compare = self
-                .get(&route(&repository, &format!("compare/{base}...{head}")))
+                .get(&route(&repository, &compare_path(&base, &head)))
                 .await?;
             let behind = compare
                 .get("behind_by")
@@ -1518,6 +1532,7 @@ impl<'a> GitHubRunForge<'a> {
         repository: &GitHubRepositoryRef,
         branch: &str,
     ) -> BTreeSet<String> {
+        let branch = ref_path(branch);
         let mut required = BTreeSet::new();
         if let Ok(value) = self
             .get(&route(
@@ -1621,6 +1636,8 @@ impl<'a> GitHubRunForge<'a> {
             }
             let workflow = text(&run, "name");
             let id = run.get("id").and_then(Value::as_u64).unwrap_or(0);
+            let first = checks.len();
+            let mut gates = BTreeMap::new();
             if text(&run, "status") == "waiting" {
                 checks.push(job_check(&workflow, &json!({"id": id, "name": "approval", "status": "waiting", "html_url": text(&run, "html_url")}), &[]));
                 continue;
@@ -1657,8 +1674,15 @@ impl<'a> GitHubRunForge<'a> {
                 } else {
                     job_check(&workflow, &job, &messages)
                 };
+                if failed
+                    && check.infra.is_none()
+                    && let Some(needs) = self.reported_needs(&repository, &job).await
+                {
+                    gates.insert(check.job.clone(), needs);
+                }
                 checks.push(check);
             }
+            inherit_infra(&mut checks[first..], &gates);
         }
         for status in self
             .get(&route(&repository, &format!("commits/{sha}/status")))
@@ -1675,6 +1699,36 @@ impl<'a> GitHubRunForge<'a> {
         Ok((checks, retries))
     }
 
+    /// The jobs a failed `job` names, when it says only that jobs it needs
+    /// failed ([`github_reported_needs`]). Its annotations are all read, and
+    /// only for a gate's step; a failed or cut read gives none.
+    async fn reported_needs(
+        &self,
+        repository: &GitHubRepositoryRef,
+        job: &Value,
+    ) -> Option<Vec<String>> {
+        let steps: Vec<String> = job
+            .get("steps")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|step| text(step, "conclusion") == "failure")
+            .map(|step| text(step, "name"))
+            .collect();
+        if !steps.iter().any(|step| github_gate_step(step)) {
+            return None;
+        }
+        let id = job.get("id").and_then(Value::as_u64).unwrap_or(0);
+        let annotations = route(repository, &format!("check-runs/{id}/annotations"));
+        let annotations = self.pages_complete(&annotations, None).await.ok()?;
+        let messages: Vec<String> = annotations
+            .iter()
+            .filter(|annotation| text(annotation, "annotation_level") == "failure")
+            .map(|annotation| text(annotation, "message"))
+            .collect();
+        github_reported_needs(&steps, &messages)
+    }
+
     async fn durations(
         &self,
         project: &str,
@@ -1684,7 +1738,10 @@ impl<'a> GitHubRunForge<'a> {
         let runs = self
             .get(&route(
                 &repository,
-                &format!("actions/runs?branch={branch}&status=success&per_page=20"),
+                &format!(
+                    "actions/runs?branch={}&status=success&per_page=20",
+                    encode_path_segment(branch)
+                ),
             ))
             .await?;
         let mut seen = BTreeSet::new();
@@ -1807,11 +1864,7 @@ impl<'a> GitHubRunForge<'a> {
                 .ok_or_else(|| failure(FailureKind::Other, format!("the PR names no {pointer}")))
         };
         let (project, branch) = (part("/head/repo/full_name")?, part("/head/ref")?);
-        let branch = branch
-            .split('/')
-            .map(encode_path_segment)
-            .collect::<Vec<_>>()
-            .join("/");
+        let branch = ref_path(branch);
         self.get(&format!("/repos/{project}/git/ref/heads/{branch}"))
             .await?
             .pointer("/object/sha")
@@ -1861,7 +1914,10 @@ impl GitHubRunForge<'_> {
             return Ok(tree.clone());
         }
         let tree = self
-            .get(&format!("/repos/{project}/git/trees/{tree_ish}"))
+            .get(&format!(
+                "/repos/{project}/git/trees/{}",
+                ref_path(tree_ish)
+            ))
             .await?;
         if tree.get("truncated").and_then(Value::as_bool) == Some(true) {
             return Err(failure(
@@ -1956,7 +2012,10 @@ impl GitHubRunForge<'_> {
         branch: &str,
         login: &str,
     ) -> Result<Option<ClassicProtection>, Failure> {
-        let route = route(repository, &format!("branches/{branch}/protection"));
+        let route = route(
+            repository,
+            &format!("branches/{}/protection", ref_path(branch)),
+        );
         let (status, value) = self.exchange(Method::Get, &route, None).await?;
         if status == 404 && text(&value, "message") == "Branch not protected" {
             return Ok(None);
@@ -1982,7 +2041,7 @@ impl GitHubRunForge<'_> {
     ) -> Result<Vec<Ruleset>, Failure> {
         let rules = self
             .pages_complete(
-                &route(repository, &format!("rules/branches/{branch}")),
+                &route(repository, &format!("rules/branches/{}", ref_path(branch))),
                 None,
             )
             .await?;
@@ -2064,7 +2123,7 @@ impl GitHubRunForge<'_> {
     async fn behind_of(&self, project: &str, base: &str, head: &str) -> Result<bool, Failure> {
         let repository = repository(project)?;
         let compare = self
-            .get(&route(&repository, &format!("compare/{base}...{head}")))
+            .get(&route(&repository, &compare_path(base, head)))
             .await?;
         compare
             .get("behind_by")
@@ -2431,7 +2490,8 @@ impl GitHubRunForge<'_> {
         let owner = project.split('/').next().unwrap_or("");
         let pulls = self
             .get(&format!(
-                "/repos/{project}/pulls?state=open&head={owner}:{branch}"
+                "/repos/{project}/pulls?state=open&head={owner}:{}",
+                encode_path_segment(branch)
             ))
             .await?;
         let number = pulls
@@ -2479,7 +2539,7 @@ impl GitHubRunForge<'_> {
 
     async fn diff(&self, project: &str, base: &str, head: &str) -> Result<Change, Failure> {
         let compare = self
-            .get(&format!("/repos/{project}/compare/{base}...{head}"))
+            .get(&format!("/repos/{project}/{}", compare_path(base, head)))
             .await?;
         Ok(compare
             .get("files")
@@ -2498,7 +2558,7 @@ impl GitHubRunForge<'_> {
 
     async fn compare(&self, project: &str, from: &str, head: &str) -> Result<Comparison, Failure> {
         let compare = self
-            .get(&format!("/repos/{project}/compare/{from}...{head}"))
+            .get(&format!("/repos/{project}/{}", compare_path(from, head)))
             .await?;
         let listed = compare
             .get("files")
@@ -2589,7 +2649,7 @@ impl GitHubRunForge<'_> {
         right: &str,
     ) -> Result<Option<String>, Failure> {
         match self
-            .get(&format!("/repos/{project}/compare/{left}...{right}"))
+            .get(&format!("/repos/{project}/{}", compare_path(left, right)))
             .await
         {
             Ok(compare) => Ok(compare
@@ -2966,7 +3026,7 @@ impl GitHubRunForge<'_> {
         let (status, value) = self
             .exchange(
                 Method::Get,
-                &format!("/repos/{project}/branches/{name}"),
+                &format!("/repos/{project}/branches/{}", ref_path(name)),
                 None,
             )
             .await?;
@@ -2989,7 +3049,7 @@ impl GitHubRunForge<'_> {
     async fn delete_branch(&self, project: &str, name: &str) -> Result<(), Failure> {
         self.json(
             Method::Delete,
-            &format!("/repos/{project}/git/refs/heads/{name}"),
+            &format!("/repos/{project}/git/refs/heads/{}", ref_path(name)),
             None,
         )
         .await
@@ -3039,7 +3099,7 @@ impl GitHubRunForge<'_> {
         from: &str,
         to: &str,
     ) -> Result<Vec<String>, Failure> {
-        let route = format!("/repos/{project}/compare/{from}...{to}");
+        let route = format!("/repos/{project}/{}", compare_path(from, to));
         let mut ids = Vec::new();
         for page in 1..=PAGES {
             let value = self

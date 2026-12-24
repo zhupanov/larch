@@ -1553,60 +1553,6 @@ migration_issue = 8588
 clean_install_test = "clean-install-decompose-prepare"
 
 [[commands]]
-domain = "deps"
-verb = "apply"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8180
-clean_install_test = "clean-install-deps-apply"
-
-[[commands]]
-domain = "deps"
-verb = "explicit-refs"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8180
-clean_install_test = "clean-install-deps-explicit-refs"
-
-[[commands]]
-domain = "deps"
-verb = "fetch"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8180
-clean_install_test = "clean-install-deps-fetch"
-
-[[commands]]
-domain = "deps"
-verb = "plan"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8180
-clean_install_test = "clean-install-deps-plan"
-
-[[commands]]
-domain = "deps"
-verb = "resolve-repo"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8180
-clean_install_test = "clean-install-deps-resolve-repo"
-
-[[commands]]
-domain = "deps"
-verb = "write-proposals"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8180
-clean_install_test = "clean-install-deps-write-proposals"
-
-[[commands]]
 domain = "design"
 verb = "clarify"
 machine_stdout = true
@@ -4981,15 +4927,6 @@ clean_install_test = "clean-install-run-log-cleanup-implement-logs"
 
 [[commands]]
 domain = "run-log"
-verb = "cleanup-old-prefixes"
-machine_stdout = true
-owner = "rust"
-planning_issue = 7957
-migration_issue = 7957
-clean_install_test = "clean-install-run-log-cleanup-old-prefixes"
-
-[[commands]]
-domain = "run-log"
 verb = "exists"
 machine_stdout = false
 owner = "rust"
@@ -5121,24 +5058,6 @@ owner = "rust"
 planning_issue = 7683
 migration_issue = 8091
 clean_install_test = "clean-install-run-log-render-session-transcript"
-
-[[commands]]
-domain = "run-log"
-verb = "retro-fix-cursor"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7683
-migration_issue = 8081
-clean_install_test = "clean-install-run-log-retro-fix-cursor"
-
-[[commands]]
-domain = "run-log"
-verb = "retro-v3-sweep"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7683
-migration_issue = 8081
-clean_install_test = "clean-install-run-log-retro-v3-sweep"
 
 [[commands]]
 domain = "run-log"
@@ -7371,7 +7290,7 @@ kind = "skill"
 rust = ["block-issue add-blocked-by"]
 
 [[callers]]
-path = "skills/cleanup/SKILL.md"
+path = "skills/clean-larch/SKILL.md"
 kind = "skill"
 rust = ["cleanup run"]
 
@@ -7379,11 +7298,6 @@ rust = ["cleanup run"]
 path = "skills/debate/SKILL.md"
 kind = "skill"
 rust = ["debate abort-run", "debate adjudicate", "debate adjudication-preview", "debate init-run", "debate issue-prepare", "debate publish-finish", "debate publish-run", "debate round-external", "debate round-ingest", "issue create-one", "run-log lifecycle-start", "session setup", "untrusted file-block"]
-
-[[callers]]
-path = "skills/deps/SKILL.md"
-kind = "skill"
-rust = ["block-issue add-blocked-by", "deps apply", "deps explicit-refs", "deps fetch", "deps plan", "deps resolve-repo", "deps write-proposals", "kv get", "session setup", "untrusted file-block"]
 
 [[callers]]
 path = "skills/design/SKILL.md"
@@ -8011,7 +7925,7 @@ kind = "skill"
 rust = ["review emit-tally"]
 
 [[callers]]
-path = "skills/set-up-forked-open-source-repo/SKILL.md"
+path = "skills/set-up-fork/SKILL.md"
 kind = "skill"
 rust = ["forked-repo setup"]
 

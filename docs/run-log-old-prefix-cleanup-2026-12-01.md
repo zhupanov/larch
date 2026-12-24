@@ -1,7 +1,8 @@
 # Old run-log prefix cleanup: 2026-12-01
 
-This is the operational record for issue #7957 (originally
-`character-ai/larch#7967`). The cleanup used
+This historical record covers the completed cleanup of issue #7957 (originally
+`character-ai/larch#7967`). The cleanup command and its deletion authority have
+been removed, so nothing here is an instruction to run. The cleanup used
 `run-log cleanup-old-prefixes` at commit
 `e7c2b839453ea41d6dac03e7ba8a91ab56d418a4`. The client repositories ran larch
 `v57.0.22`.

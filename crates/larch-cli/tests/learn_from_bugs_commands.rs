@@ -849,6 +849,42 @@ fn filing_dependency_translation_is_ready_for_issue_without_repair() {
 }
 
 #[test]
+fn overlapping_file_scopes_order_the_filed_proposals() {
+    let fixture = Fixture::create();
+    fixture.write(
+        "out/batch-issues.md",
+        "### First issue\n\nupdate `src/shared.rs:1-10`\n\n### Second issue\n\nupdate `src/shared.rs:5-15`\n\n### Third issue\n\nupdate `src/other.rs:5-15`\n",
+    );
+    fixture.write(
+        "out/proposal-batch-map.tsv",
+        "first\t1\nsecond\t2\nthird\t3\n",
+    );
+    fixture.write("out/proposal-deps.tsv", "");
+    let output = fixture.path("out/intra-batch-deps.tsv");
+    let mut command = fixture.command();
+    command.args(["learn-from-bugs", "filing-deps"]);
+    for (option, path) in [
+        ("--input-file", fixture.path("out/batch-issues.md")),
+        (
+            "--proposal-map-file",
+            fixture.path("out/proposal-batch-map.tsv"),
+        ),
+        (
+            "--proposal-deps-file",
+            fixture.path("out/proposal-deps.tsv"),
+        ),
+        ("--output", output.clone()),
+    ] {
+        command.arg(option).arg(path);
+    }
+    command.assert().success();
+    assert_eq!(
+        fs::read_to_string(output).expect("dependency output"),
+        "1\t2\n"
+    );
+}
+
+#[test]
 fn filing_dependency_failure_retains_a_create_only_preview() {
     let fixture = Fixture::create();
     fixture.write(

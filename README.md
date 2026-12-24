@@ -16,7 +16,7 @@ Active development, issues, and releases are hosted at [zhupanov/larch](https://
 
 ## Support Skills
 
-- Manage issues and their dependencies: `/issue`, `/epic`, `/implement-epic`, `/audit-epic-run`, `/audit-epic`, `/file-bug`, `/triage`, `/block-issue`, `/deps`
+- Manage issues and their dependencies: `/issue`, `/epic`, `/implement-epic`, `/audit-epic-run`, `/audit-epic`, `/file-bug`, `/triage`, `/block-issue`
 - Various analysis tools: `/report-tokens`, `/fluff-analysis`, `/difficulty-calibration`, `/rejected-analysis`, `/analyze-issues`, `/audit-runs`
 - `larch` management: `/status`, `/upgrade-larch`
 
@@ -79,7 +79,7 @@ larch ships **public skills** with the plugin (`skills/`); **private** skills li
       <td><a href="docs/skills.md#block-issue"><code>/block-issue</code></a></td>
       <td><code>&lt;ISSUE_A&gt; &lt;ISSUE_B&gt; [--repo owner/name] --operator-invoked [--triage-controlled --expected-updated-at TIMESTAMP]</code></td>
     </tr>
-    <tr><td colspan="2">Express and verify a native blocked-by relationship between two issues: GitHub's <code>addBlockedBy</code> GraphQL mutation, or a GitLab <code>is_blocked_by</code> link on a GitLab <code>origin</code>. Live mutation requires explicit operator invocation. Triage-controlled calls add exact target freshness, protected-state, security, relation read-back, and fresh-timestamp checks.</td></tr>
+    <tr><td colspan="2">Express and verify a native blocked-by relationship between two issues: GitHub's <code>addBlockedBy</code> GraphQL mutation, or a GitLab <code>is_blocked_by</code> link on a GitLab <code>origin</code>. Live mutation requires explicit operator invocation. Triage-controlled calls add exact target freshness, protected-state, security, relation read-back, and fresh-timestamp checks. Dependencies are otherwise found when <code>/issue</code> files an issue and when a plan is made; no command scans the backlog for missing ones.</td></tr>
     <tr><td colspan="2"><hr></td></tr>
     <tr>
       <td><a href="docs/skills.md#file-bug"><code>/file-bug</code></a></td>
@@ -94,7 +94,7 @@ larch ships **public skills** with the plugin (`skills/`); **private** skills li
     <tr><td colspan="2">Verify and root-cause an eligible non-security issue against an immutable main snapshot before <code>/design</code>. Duplicate and dependency triage inspects open rows from at most the 100 newest issue records. A verified verdict may update or close the issue; <code>--report-only</code> and inconclusive results never mutate GitHub.</td></tr>
     <tr><td colspan="2"><hr></td></tr>
     <tr>
-      <td><a href="docs/skills.md#cleanup"><code>/cleanup</code></a></td>
+      <td><a href="docs/skills.md#clean-larch"><code>/clean-larch</code></a></td>
       <td><code>[--run-id &lt;ID&gt;]</code></td>
     </tr>
     <tr><td colspan="2">Remove stale larch session temp directories from <code>~/.cache/larch/sessions/</code>, <code>/tmp</code>, and the OS temp root <code>$TMPDIR</code> resolves to (a per-user path distinct from <code>/tmp</code> on macOS) by a bounded five-level nested-activity scan (<code>LARCH_CLEANUP_RETENTION_DAYS</code>, default 7): a directory is deleted only when the scan finds no file newer than the cutoff, so a directory with fresh deep activity is retained even when its top-level mtime is stale. Live session directories named by current environment or session pointers are retained regardless of age. Reaps dangling <code>current-design-env-*.sh</code> symlinks. Always runnable regardless of concurrent Claude sessions.</td></tr>
@@ -104,12 +104,6 @@ larch ships **public skills** with the plugin (`skills/`); **private** skills li
       <td><code>&lt;epic-issue-N&gt;</code></td>
     </tr>
     <tr><td colspan="2">Audit one open top-level managed epic at a fresh detached default-branch snapshot. It builds a complete evidence ledger inline, persists the full corrective batch before mutation, and limits exact leaf deduplication to the 100 most recent open issues. It files only exact new leaves, assigns every created leaf to the GitHub user authenticated in <code>gh</code>, reconciles native sub-issue and blocked-by relations, and reads the final graph back. It never implements leaves, closes, or retitles the epic.</td></tr>
-    <tr><td colspan="2"><hr></td></tr>
-    <tr>
-      <td><a href="docs/skills.md#deps"><code>/deps</code></a></td>
-      <td><code>[--repo owner/name] [--pair-cap N]</code></td>
-    </tr>
-    <tr><td colspan="2">Audit open issues by in-flight title prefix, conservatively refresh mutable REGULAR bodies, propose stale REGULAR closes, and infer dependencies with an explicit-ref scan plus latent semantic pass. Mutates only after <code>AskUserQuestion</code> approval. Dependency writes use <code>/block-issue</code>. <code>--pair-cap</code> is explicit partial-audit mode.</td></tr>
     <tr><td colspan="2"><hr></td></tr>
     <tr>
       <td><a href="docs/skills.md#debate"><code>/debate</code></a></td>
@@ -208,7 +202,7 @@ larch ships **public skills** with the plugin (`skills/`); **private** skills li
     <tr><td colspan="2">Apply accepted review findings as code fixes via Codex/Cursor/Claude-subagent dispatch. Internal sub-skill invoked by <code>/review</code> in diff mode and by <code>/implement</code> Step 5; not a standalone user entry point.</td></tr>
     <tr><td colspan="2"><hr></td></tr>
     <tr>
-      <td><a href="docs/skills.md#set-up-forked-open-source-repo"><code>/set-up-forked-open-source-repo</code></a></td>
+      <td><a href="docs/skills.md#set-up-fork"><code>/set-up-fork</code></a></td>
       <td><code>--upstream &lt;owner/repo&gt; --fork &lt;owner/repo&gt; [--mirror-confirmed] [--init-submodules]</code></td>
     </tr>
     <tr><td colspan="2">Configure the current checkout for upstream/fork OSS contribution: verify the fork, optionally sync it from upstream, rewire remotes, disable upstream pushes, and set <code>main</code> tracking.</td></tr>

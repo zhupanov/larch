@@ -997,7 +997,6 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "debate",
         "title-transition",
     ),
-    CleanInstallCase::new("clean-install-deps-apply", "deps", "apply"),
     CleanInstallCase::new("clean-install-decompose-prepare", "decompose", "prepare"),
     CleanInstallCase::new(
         "clean-install-decompose-panel-dispatch",
@@ -1125,11 +1124,6 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "design",
         "step-final-summary",
     ),
-    CleanInstallCase::new("clean-install-deps-explicit-refs", "deps", "explicit-refs"),
-    CleanInstallCase::new("clean-install-deps-fetch", "deps", "fetch"),
-    CleanInstallCase::new("clean-install-deps-plan", "deps", "plan"),
-    CleanInstallCase::new("clean-install-deps-resolve-repo", "deps", "resolve-repo"),
-    CleanInstallCase::new("clean-install-deps-write-proposals", "deps", "write-proposals"),
     CleanInstallCase::new("clean-install-generate-check", "generate", "check"),
     CleanInstallCase::new(
         "clean-install-generate-code-reviewer-agent",
@@ -2970,21 +2964,6 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clean-install-run-log-cleanup-implement-logs",
         "run-log",
         "cleanup-implement-logs",
-    ),
-    CleanInstallCase::new(
-        "clean-install-run-log-cleanup-old-prefixes",
-        "run-log",
-        "cleanup-old-prefixes",
-    ),
-    CleanInstallCase::new(
-        "clean-install-run-log-retro-fix-cursor",
-        "run-log",
-        "retro-fix-cursor",
-    ),
-    CleanInstallCase::new(
-        "clean-install-run-log-retro-v3-sweep",
-        "run-log",
-        "retro-v3-sweep",
     ),
     CleanInstallCase::new("clean-install-run-log-sync", "run-log", "sync"),
     CleanInstallCase::new(
