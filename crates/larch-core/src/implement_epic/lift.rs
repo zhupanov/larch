@@ -668,7 +668,7 @@ pub fn kept_note(why: &str) -> String {
     format!("{KEPT_OPENING}{why}).\n")
 }
 
-/// What `lift-section` prints for a requirement on `branch`: nothing for
+/// The text about a requirement on `branch`: nothing for
 /// `none`, the kept note, or the section.
 #[must_use]
 pub fn text_for(kind: ForgeKind, branch: &str, requirement: &Requirement) -> String {
@@ -687,76 +687,6 @@ pub fn filed_by(skill: &str, run: &str, key: &str) -> Option<String> {
     let token = |value: &str| !value.is_empty() && !value.chars().any(char::is_whitespace);
     (FILING_SKILLS.contains(&skill) && token(run) && token(key))
         .then(|| format!("<!-- larch:filed-by {skill} {run} {key} -->"))
-}
-
-/// What `/issue --approvals-lift` and `/epic --approvals-lift` add to each
-/// issue they file, read back from `lift-section`'s output: nothing for
-/// `none`, the one-line note for `kept`, the section for `lift`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Addition {
-    None,
-    Kept(String),
-    Lift(String),
-}
-
-impl Addition {
-    /// Read `lift-section`'s output.
-    ///
-    /// # Errors
-    /// Text that is none of the three outputs.
-    pub fn parse(text: &str) -> Result<Self, String> {
-        if text.trim().is_empty() {
-            return Ok(Self::None);
-        }
-        let text = text.trim_end_matches('\n');
-        if text.starts_with(HEADING)
-            && text.ends_with(LIFT_MARKER)
-            && text.matches(LIFT_MARKER).count() == 1
-        {
-            return Ok(Self::Lift(text.to_owned()));
-        }
-        if !text.contains('\n') && text.starts_with(KEPT_OPENING) && text.ends_with(").") {
-            return Ok(Self::Kept(text.to_owned()));
-        }
-        Err("the approvals-lift text is not `lift-section` output".to_owned())
-    }
-
-    /// The requirement it came from: `none`, `kept` or `lift`.
-    #[must_use]
-    pub const fn name(&self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Kept(_) => "kept",
-            Self::Lift(_) => "lift",
-        }
-    }
-
-    /// What follows a body that `skill`'s filing `run` files as item `key`:
-    /// the note, or the section and its filing marker; `None` for `none`.
-    ///
-    /// # Errors
-    /// A `run` or `key` that is not a single token.
-    pub fn tail(&self, skill: &str, run: &str, key: &str) -> Result<Option<String>, String> {
-        match self {
-            Self::None => Ok(None),
-            Self::Kept(note) => Ok(Some(note.clone())),
-            Self::Lift(section) => filed_by(skill, run, key)
-                .map(|marker| Some(format!("{section}\n{marker}")))
-                .ok_or_else(|| format!("`{run}` or `{key}` is no single token")),
-        }
-    }
-
-    /// `body`, then a blank line and the [`Addition::tail`], with no trailing
-    /// newline; `body` unchanged for `none`.
-    ///
-    /// # Errors
-    /// As [`Addition::tail`].
-    pub fn apply(&self, body: &str, skill: &str, run: &str, key: &str) -> Result<String, String> {
-        Ok(self.tail(skill, run, key)?.map_or_else(
-            || body.to_owned(),
-            |tail| format!("{}\n\n{tail}", body.trim_end_matches('\n')),
-        ))
-    }
 }
 
 /// Whether `line` is a filing marker.
@@ -788,6 +718,26 @@ pub fn markers_missing(issue: &str, body: &str) -> Option<String> {
             "{issue}'s approvals-lift section has no filing marker after it"
         ))
     }
+}
+
+/// Whether the reader would take `body` for one that carries a lift section.
+#[must_use]
+pub fn carries_lift_section(body: &str) -> bool {
+    markers_missing("", body).is_none()
+}
+
+/// `body` without the section and filing marker an earlier `/issue` or
+/// `/epic` put after it; `None` unless they end the body as written there.
+#[must_use]
+pub fn without_lift_section(body: &str) -> Option<&str> {
+    let start = body.rfind(&format!("\n\n{HEADING}\n"))?;
+    let (section, marker) = body[start..].trim_end().rsplit_once('\n')?;
+    let rest = &body[..start];
+    (section.ends_with(&format!("\n{LIFT_MARKER}"))
+        && section.matches(LIFT_MARKER).count() == 1
+        && is_filing_marker(marker)
+        && !carries_lift_section(rest))
+    .then_some(rest)
 }
 
 /// Whether an issue's lift section is honoured for a PR in `pr_project`.

@@ -11,6 +11,7 @@ use larch_core::{
     CandidateIssue, GitHubIssueBodyMode, GitHubIssueList, GitHubIssueListMode, GitHubIssueState,
     GitHubRepositoryRef, GitHubService, InputMode, LeafState, ProposalRecord,
     epic_forge::{EpicForge, ItemState},
+    epic_lift_removal::{remove_unfiled_lifts, unfiled_lift},
     epic_parts::{PartComments, Publication, StoredProposal, description_record},
     first_line_opens_leaf,
     forge::EpicRef,
@@ -266,7 +267,24 @@ pub(super) async fn staged_description(
     let comments = host.comments(epic).await?;
     let mut anchor =
         if let Some(text) = description_record(before)?.filter(|text| !text.trim().is_empty()) {
-            let old = StoredProposal::read(&text, &comments)?;
+            let mut old = StoredProposal::read(&text, &comments)?;
+            if !old.permits(record) && unfiled_lift(&old.record) {
+                // A renewed approval replaced unfiled bodies that carried a
+                // lift section. Settle the original filing first, so a leaf
+                // that did reach the forge is never replaced.
+                if old
+                    .record
+                    .leaves
+                    .iter()
+                    .any(|leaf| leaf.state == LeafState::InFlight)
+                {
+                    let window = host.recent(RECOVERY_WINDOW).await?;
+                    recover(&mut old.record, window, old.flight_anchor)?;
+                }
+                if let Some(removal) = remove_unfiled_lifts(&old.record)? {
+                    old.record = removal.record;
+                }
+            }
             if !old.permits(record) {
                 return Err("stale-proposal-record".into());
             }

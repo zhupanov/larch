@@ -19,6 +19,7 @@ mod epic_forge_scenarios {
     use larch_core::{
         EpicSnapshot, LeafState, ProcessCancellation, ProposalRecord, ResolvedLeaf,
         epic_forge::{EpicCapabilities, EpicForge, ForgeProject},
+        epic_lift_removal::pending_batch_digest,
         epic_parts::{
             DESCRIPTION_TOO_LARGE, GITHUB_DESCRIPTION_LIMIT, GITLAB_DESCRIPTION_LIMIT, PartComments,
         },
@@ -535,6 +536,127 @@ mod epic_forge_scenarios {
                 resume(&host, &epic).map_err(|e| e.reason),
                 Err("incomplete-in-flight-recovery")
             );
+        }
+    }
+
+    /// A batch an earlier `/epic --approvals-lift` approved: `First` is
+    /// filed with its section, the other two were handed to `/issue`, and
+    /// only `Second` reached the forge before the interruption.
+    #[test]
+    fn a_pending_lift_section_needs_a_new_approval_and_files_no_issue_twice() {
+        use larch_core::implement_epic::lift::{HEADING, LIFT_MARKER, carries_lift_section};
+        let tail = |key: u8| {
+            format!(
+                "{HEADING}\n\nMay merge.\n\n{LIFT_MARKER}\n<!-- larch:filed-by epic run-1 {key} -->"
+            )
+        };
+        let batch = format!(
+            "### First\n\nOne.\n\n{}\n\n### Second\n\nTwo.\n\n{}\n\n### Third\n\nThree.\n\n{}\n",
+            tail(1),
+            tail(2),
+            tail(3)
+        );
+        for github in [false, true] {
+            let (host, epic, record) = pending_proposal(github, &batch, "1\t3\n2\t3\n");
+            let mut flying = file_leaf(&host, &record, 0);
+            for leaf in &mut flying.leaves[1..] {
+                leaf.state = LeafState::InFlight;
+            }
+            checkpoint(&host, &epic, &flying).expect("in flight");
+            let second = host.file(&flying.leaves[1].title, &flying.leaves[1].body);
+            let published = host.epic_body(&epic);
+
+            let dir = tempfile::tempdir().expect("scratch");
+            let path = |name: &str| dir.path().join(name).to_str().expect("path").to_owned();
+            let publish = |approved: Option<&str>| {
+                let mut values = BTreeMap::from([
+                    ("--output".to_owned(), path("proposal.json")),
+                    ("--issue-input-output".to_owned(), path("issue-input.txt")),
+                ]);
+                if let Some(digest) = approved {
+                    let _ = values.insert("--approved-batch".to_owned(), digest.to_owned());
+                }
+                let recovered = resume(&host, &epic).expect("resume");
+                assert_eq!(recovered.leaves[1].number, second.to_string());
+                publish_resume(&values, Ok((epic.clone(), recovered)), "resume")
+            };
+            // Without the new approval nothing but the changed batch is
+            // written, and the epic keeps the original record.
+            let refused = std::process::ExitCode::from(2);
+            assert_eq!(publish(None), refused);
+            assert_eq!(publish(Some("0")), refused);
+            assert!(!std::path::Path::new(&path("proposal.json")).exists());
+            assert_eq!(host.epic_body(&epic), published);
+            let changed = std::fs::read_to_string(path("issue-input.txt")).expect("batch");
+            assert!(changed.starts_with("### Third\n") && changed.ends_with("Three.\n"));
+            assert!(!changed.contains(LIFT_MARKER));
+
+            let digest = pending_batch_digest(&changed);
+            assert_eq!(publish(Some(&digest)), std::process::ExitCode::SUCCESS);
+            let next = crate::epic_commands::load_record(&path("proposal.json")).expect("record");
+            assert_eq!(next.leaves[0], flying.leaves[0]);
+            assert_eq!(next.leaves[1].body, flying.leaves[1].body);
+            assert_ne!(next.leaves[2].identity, flying.leaves[2].identity);
+            let next = mark_leaf_in_flight(&next, &next.leaves[2].identity).expect("marked");
+            checkpoint(&host, &epic, &next).expect("the approved change is published");
+            // A crash here resumes the changed leaf without another question.
+            let (again, pending) = recover_to_fresh_scratch(&host, &epic);
+            assert_eq!(pending, changed);
+            let done = file_all(&host, &again);
+            assert!(!carries_lift_section(&done.leaves[2].body));
+            wire_and_prove(&host, &epic, &done);
+            // The source, the epic's own row on GitHub, and one issue a leaf.
+            let issues = host.issues.lock().expect("lock");
+            for leaf in &done.leaves {
+                assert_eq!(
+                    issues
+                        .values()
+                        .filter(|row| row.title == leaf.title)
+                        .count(),
+                    1
+                );
+            }
+            assert_eq!(issues[&second].body, flying.leaves[1].body);
+        }
+    }
+
+    /// An original leaf that reaches the forge after the resume read it as
+    /// missing is found again before the approved change replaces it, and
+    /// `mark-in-flight` never hands a lift section to `/issue`.
+    #[test]
+    fn a_late_original_leaf_stops_its_replacement() {
+        use larch_core::{
+            epic_lift_removal::remove_unfiled_lifts,
+            implement_epic::lift::{HEADING, LIFT_MARKER},
+        };
+        let tail = format!(
+            "{HEADING}\n\nMay merge.\n\n{LIFT_MARKER}\n<!-- larch:filed-by epic run-1 1 -->"
+        );
+        let batch = format!("### First\n\nOne.\n\n{tail}\n\n### Second\n\nTwo.\n");
+        for github in [false, true] {
+            let (host, epic, record) = pending_proposal(github, &batch, "");
+            let dir = tempfile::tempdir().expect("scratch");
+            let path = dir.path().join("proposal.json").display().to_string();
+            crate::epic_commands::persist_record(&path, &record).expect("saved");
+            let line = ["--proposal", &path, "--all-pending", "true"].map(std::ffi::OsString::from);
+            assert_eq!(
+                crate::epic_commands::mark_in_flight(&line),
+                std::process::ExitCode::from(2)
+            );
+            let flying = mark_leaf_in_flight(&record, &record.leaves[0].identity).expect("marked");
+            checkpoint(&host, &epic, &flying).expect("in flight");
+            let seen = resume(&host, &epic).expect("resume");
+            let next = remove_unfiled_lifts(&seen)
+                .expect("removable")
+                .expect("changed")
+                .record;
+            let _ = host.file(&flying.leaves[0].title, &flying.leaves[0].body);
+            let published = host.epic_body(&epic);
+            assert_eq!(
+                checkpoint(&host, &epic, &next),
+                Err(Refusal::new("stale-proposal-record"))
+            );
+            assert_eq!(host.epic_body(&epic), published);
         }
     }
 
