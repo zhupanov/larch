@@ -6,8 +6,8 @@
 //! protocol 1 is refused as removed and stops the driver; a bound lift
 //! question records `--grant lift` only for
 //! the answer "lift", mid-session too, where a refused `loop-answer` is
-//! relayed and the loop goes on; a grant naming no project gets one
-//! follow-up; and a tripwire, limit, limited stop and done end are relayed
+//! relayed and the loop goes on; a grant in other words than the instruction
+//! is asked for again; and a tripwire, limit, limited stop and done end are relayed
 //! whole.
 #[cfg(test)]
 mod scripted_driver_tests {
@@ -149,16 +149,6 @@ mod scripted_driver_tests {
     /// choice "lift" alone.
     fn grant_of(answer: &str) -> &'static str {
         if answer == "lift" { "lift" } else { "hold" }
-    }
-
-    /// Whether the operator's words name `project`: its path, or its last
-    /// part as a word.
-    fn names_project(words: &str, project: &str) -> bool {
-        let last = project.rsplit('/').next().unwrap_or(project);
-        words.contains(project)
-            || words
-                .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
-                .any(|word| word.eq_ignore_ascii_case(last))
     }
 
     /// What step 3 relays of a `loop-end` that ends the loop: every line of a
@@ -415,49 +405,45 @@ mod scripted_driver_tests {
 
     // ---- acceptance 4 ----------------------------------------------------
 
-    /// A grant whose words name no project gets one follow-up question, and
-    /// `loop-grant` records `<grant> / <answer>` as its words.
+    /// A grant in any other words is refused, and the driver asks the
+    /// operator to type the instruction, which it never writes for them
+    /// (#9523).
     #[test]
-    fn a_grant_naming_no_project_gets_one_follow_up() {
-        let rule = bullet("Where their words name no project, ask once which");
-        assert!(rule.contains("`<grant> / <answer>`"), "{rule}");
-        assert!(rule.contains("quotes their words whole"), "{rule}");
+    fn a_grant_in_other_words_gets_the_operators_own_instruction() {
+        let rule = bullet("Only their message `lift approvals for <projects>` gives one");
+        for says in [
+            "ask them to type that instruction",
+            "Never fill in its projects yourself, in the question or an option",
+            "record none until they do",
+        ] {
+            assert!(rule.contains(says), "{says}: {rule}");
+        }
         for kind in KINDS {
             let looped = Loop::new(kind);
             looped.start();
             let project = names(kind).app;
-            let words = "Lift every approval this run needs";
-            let mut asked = 0;
-            let recorded = if names_project(words, project) {
-                words.to_owned()
-            } else {
-                asked += 1;
-                let answer = project;
-                format!("{words} / {answer}")
-            };
-            assert_eq!(asked, 1);
-            // The words alone name no project: `loop-grant` refuses them.
-            let refused = give(&looped.dir(), project, words, &Pace::fake(0)).expect_err("refused");
-            assert!(refused.contains("nothing granted"), "{refused}");
-            let input = |id: &str, asked: Option<String>, text: &str| Input {
+            let (dir, pace) = (looped.dir(), Pace::fake(0));
+            let input = |id: &str, asked: Option<&str>, text: &str| Input {
                 id: id.to_owned(),
-                asked,
+                asked: asked.map(str::to_owned),
                 text: text.to_owned(),
             };
-            let quoting = format!("For which projects is \"{words}\"?");
-            let message = input("1", None, words);
-            let answer = input("2", Some(quoting), project);
-            let other = input("2", Some("Which project is s3 in?".to_owned()), project);
-            let (dir, pace) = (looped.dir(), Pace::fake(0));
-            let give = |inputs: &[Input]| give_from(&dir, project, &recorded, inputs, &pace);
-            // A wrong order, and an answer to an unrelated question.
-            give(&[answer.clone(), message.clone()]).expect_err("the answer came first");
-            give(&[message.clone(), other]).expect_err("an unrelated answer");
-            // No other verb takes two turns for one.
-            let turns = [message, answer];
-            record_word(&dir, &recorded, &turns, &pace).expect_err("loop-word");
-            end_all_from(&dir, &recorded, &turns, &pace).expect_err("loop-hold");
-            assert_eq!(give(&turns), Ok(vec![format!("granted g1 {project}")]));
+            let words = "Lift every approval this run needs";
+            let mut inputs = vec![input("1", None, words)];
+            let give =
+                |words: &str, inputs: &[Input]| give_from(&dir, project, words, inputs, &pace);
+            let refused = give(words, &inputs).expect_err("other words");
+            assert!(refused.contains("ask the operator to type"), "{refused}");
+            // The driver's own instruction, which the operator never typed.
+            let explicit = format!("lift approvals for {project}");
+            give(&explicit, &inputs).expect_err("the driver's words");
+            // A bare project answers no more than the words did.
+            inputs.push(input("2", Some("For which projects?"), project));
+            give(&explicit, &inputs).expect_err("two messages");
+            give(&format!("{words} / {project}"), &inputs).expect_err("two messages");
+            inputs.push(input("3", None, &explicit));
+            let granted = give(&explicit, &inputs);
+            assert_eq!(granted, Ok(vec![format!("granted g1 {project}")]));
         }
     }
 
@@ -928,7 +914,7 @@ mod scripted_driver_tests {
                 record_answer_from(&dir, "q1", "lift", Some("lift"), &inputs, &pace)
                     .expect_err("no operator's lift");
             }
-            let words = format!("lift {app}");
+            let words = format!("lift approvals for {app}");
             give_from(&dir, app, &words, &[], &pace).expect_err("no operator's grant");
             end_all_from(&dir, "hold", &[], &pace).expect_err("no operator's hold");
             record_word(&dir, "raise to $40", &[], &pace).expect_err("no operator's limit");

@@ -1,5 +1,5 @@
 //! The operator's standing grant (#9203), on both fake forges: `loop-grant`
-//! and its naming rule, the settle on a grant, a `hold` answer and
+//! and its explicit instruction, the settle on a grant, a `hold` answer and
 //! `loop-hold` ending grants, the loop's end, a retried settle, and
 //! protocol 1 refusing both verbs.
 #[cfg(test)]
@@ -89,6 +89,11 @@ mod grants_tests {
         grant(looped, projects, &format!("lift approvals for {projects}"))
     }
 
+    /// Grant `projects` once more, in a later message.
+    fn again(looped: &Loop, projects: &str) -> Result<Vec<String>, String> {
+        grant(looped, projects, &format!("Lift approvals for {projects}"))
+    }
+
     fn grant(looped: &Loop, projects: &str, words: &str) -> Result<Vec<String>, String> {
         give(&looped.dir(), projects, words, &Pace::fake(0))
     }
@@ -141,41 +146,51 @@ mod grants_tests {
         assert!(!run.join("lifts").exists(), "{why}");
     }
 
-    /// Acceptance 1, 2 and 9: a grant naming its project is recorded; one
-    /// that does not, a malformed path, empty words, no loop id and the
-    /// loop's end are refused, writing nothing.
+    /// #9523: a grant is recorded only for the operator's explicit
+    /// instruction with exactly the supplied projects; other words, a
+    /// malformed path, no loop id and the loop's end are refused, writing
+    /// nothing.
     #[test]
-    fn a_grant_is_recorded_only_for_projects_its_words_name() {
+    fn a_grant_is_recorded_only_for_the_explicit_instruction() {
         for kind in KINDS {
             let (looped, run) = running(kind);
-            let project = format!("{}/widgets", names(kind).app.split('/').next().expect("o"));
+            let (app, lib) = (names(kind).app, names(kind).lib);
+            let both = format!("{app},{lib}");
+            let except = format!("Lift approvals for {app}, never for {lib}");
+            let named = format!("lift approvals for {app}");
+            let last = app.rsplit('/').next().expect("last part");
             for (projects, words, why) in [
-                (project.as_str(), "lift widgets-api", "part of a token"),
-                (project.as_str(), "lift gadgets", "not named"),
-                (project.as_str(), "   ", "empty words"),
-                ("widgets", "lift widgets", "malformed"),
-                ("acme/api,other/api", "lift api", "a shared last part"),
+                (app, except.as_str(), "an exclusion"),
+                (both.as_str(), &except, "an exclusion, both supplied"),
+                (app, &format!("{named} please"), "a qualification"),
+                (app, &format!("lift {app}"), "other words"),
+                (app, &format!("lift approvals for {last}"), "a basename"),
+                (last, &format!("lift approvals for {last}"), "no path"),
+                (&both, &named, "an extra project supplied"),
+                (app, &format!("{named},{lib}"), "an extra project named"),
+                (app, "   ", "empty words"),
             ] {
                 let error = grant(&looped, projects, words).expect_err(why);
                 assert!(error.contains("nothing granted"), "{why}: {error}");
             }
+            // An agent's report holds the words, and the operator none.
+            give_from(&looped.dir(), app, &named, &[], &Pace::fake(0)).expect_err("a report");
             assert!(!looped.dir().join(GRANTS).exists());
+            assert!(!looped.dir().join("inputs.tsv").exists());
+            assert_eq!(allow(&looped, app), Ok(vec![format!("granted g1 {app}")]));
+            let words = format!(" LIFT  approvals for {app} , {lib} ");
             assert_eq!(
-                grant(&looped, &project, "Lift WIDGETS, don't ask me"),
-                Ok(vec![format!("granted g1 {project}")])
-            );
-            assert_eq!(
-                grant(&looped, "acme/api,other/api", "lift acme/api and other/api"),
-                Ok(vec!["granted g2 acme/api,other/api".to_owned()])
+                grant(&looped, &both, &words),
+                Ok(vec![format!("granted g2 {both}")])
             );
             let rows = grants(&looped);
             let loop_id = file(&looped.dir().join("loop")).trim().to_owned();
             assert_eq!(rows[0].loop_id, loop_id);
-            assert_eq!(rows[0].words, "Lift WIDGETS, don't ask me");
+            assert_eq!(rows[0].words, named);
             assert_eq!((rows[0].ended.as_str(), rows[0].by.as_str()), ("-", "-"));
             assert!(!looped.dir().join("answers.md").exists(), "mid-session");
-            // A subgroup path: GitLab's form, named by its last part.
-            let deep = grant(&looped, "grp/sub/widgets", "lift widgets");
+            // A subgroup path is GitLab's form alone.
+            let deep = allow(&looped, "grp/sub/widgets");
             match kind {
                 ForgeKind::GitLab => {
                     assert_eq!(deep, Ok(vec!["granted g3 grp/sub/widgets".to_owned()]));
@@ -185,12 +200,57 @@ mod grants_tests {
             // No loop id.
             let id = file(&looped.dir().join("loop"));
             fs::remove_file(looped.dir().join("loop")).expect("lose the loop id");
-            assert!(grant(&looped, &project, "lift widgets").is_err());
+            assert!(allow(&looped, lib).is_err());
             fs::write(looped.dir().join("loop"), id).expect("loop id back");
             // After the loop's end.
             end_session(&looped, 1, "done", &run);
-            let error = grant(&looped, &project, "lift widgets").expect_err("ended");
+            let error = allow(&looped, lib).expect_err("ended");
             assert!(error.contains("no loop is under way"), "{error}");
+        }
+    }
+
+    /// #9523: a resume with an earlier grant in ambiguous words settles
+    /// nothing on it, whose record stays, until the operator gives it again;
+    /// a lift by answer, a hold and the used records go on as before.
+    #[test]
+    fn an_earlier_ambiguous_grant_needs_the_instruction() {
+        for (kind, by_answer) in KINDS
+            .into_iter()
+            .flat_map(|kind| [(kind, false), (kind, true)])
+        {
+            let (looped, first) = running(kind);
+            add(&first, kind).expect("bound");
+            let dir = looped.dir();
+            allow(&looped, app(kind)).expect("g1");
+            // As a release before #9523 recorded it.
+            let explicit = format!("lift approvals for {}\t-", app(kind));
+            let earlier = format!("lift {}, not the rest\t-", app(kind));
+            let ledger = file(&dir.join(GRANTS)).replace(&explicit, &earlier);
+            assert!(ledger.contains(&earlier));
+            fs::write(dir.join(GRANTS), &ledger).expect("earlier");
+            end_session(&looped, 1, "next", &first);
+            let id = value(&looped.start(), "id").to_owned();
+            let run = looped.run(2, &id);
+            table(&run, kind, &head('a'));
+            fs::copy(first.join("waiting.tsv"), run.join("waiting.tsv")).expect("restored");
+            let bound = file(&dir.join("bound.tsv"));
+            assert_refused(&run, kind, "earlier words", "must give it again");
+            assert_eq!(file(&dir.join(GRANTS)), ledger);
+            assert_eq!(file(&dir.join("bound.tsv")), bound);
+            assert!(!dir.join("granted.tsv").exists());
+            if by_answer {
+                record_answer(&dir, "q1", "lift", Some("lift"), &Pace::fake(0)).expect("answer");
+                let lines = settle(&run, kind).expect("on the answer");
+                assert_eq!(lines.len(), 2, "no grant: {lines:?}");
+                assert_eq!(file(&dir.join(GRANTS)), ledger);
+                continue;
+            }
+            again(&looped, app(kind)).expect("g2");
+            let lines = settle(&run, kind).expect("on g2");
+            assert!(lines.contains(&"grant\tg2".to_owned()), "{lines:?}");
+            assert!(grants(&looped)[0].open(), "g1 stays on record");
+            assert_eq!(hold(&looped, "wait"), ["ended g1", "ended g2"]);
+            assert_eq!(file(&dir.join("granted.tsv")).lines().count(), 2);
         }
     }
 
@@ -226,8 +286,9 @@ mod grants_tests {
             let log = file(&run.join("steps/s1/log.md"));
             assert!(
                 log.ends_with(&format!(
-                    " answer: q1 holds s1; lifts {five} at {}: by the operator's standing grant g1: lift app, stop asking\n",
-                    head('a')
+                    " answer: q1 holds s1; lifts {five} at {}: by the operator's standing grant g1: lift approvals for {}\n",
+                    head('a'),
+                    app(kind)
                 )),
                 "{log}"
             );
@@ -583,7 +644,7 @@ mod grants_tests {
             fs::write(&answered, &before).expect("lose the answer");
             assert_eq!(answer("not yet"), Ok(expected));
             // A grant given after the hold does not beat it.
-            allow(&looped, app(kind)).expect("g3");
+            again(&looped, app(kind)).expect("g3");
             let error = settle(&run, kind).expect_err("a hold");
             assert!(error.contains("a hold"), "{error}");
             assert!(!run.join("lifts").exists());
@@ -605,7 +666,7 @@ mod grants_tests {
             let text = file(&answers);
             assert!(
                 text.contains(&format!(
-                    "#### grant g1\n\nProjects: {}\n\nWords: lift app\n\n",
+                    "#### grant g1\n\nProjects: {0}\n\nWords: lift approvals for {0}\n\n",
                     app(kind)
                 )),
                 "{text}"
@@ -644,7 +705,7 @@ mod grants_tests {
             let (looped, run) = running(kind);
             let dir = looped.dir();
             let pace = Pace::fake(0);
-            let words = format!("lift any approval {} owes", app(kind));
+            let words = format!("lift approvals for {}", app(kind));
             let mut inputs = vec![typed("a", &words), typed("b", "hold it all")];
             let give = |inputs: &[Input]| give_from(&dir, app(kind), &words, inputs, &pace);
             let hold = |inputs: &[Input]| end_all_from(&dir, "hold it all", inputs, &pace);
@@ -671,39 +732,6 @@ mod grants_tests {
             assert!(error.contains("gave a hold already"), "{error}");
             assert_eq!(state(), granted);
             assert!(grants(&looped)[1].open());
-        }
-    }
-
-    /// One message that two questions quote gives one grant (#9734): after a
-    /// hold, the other answer does not reopen it.
-    #[test]
-    fn a_message_clarified_twice_gives_one_grant() {
-        for kind in KINDS {
-            let (looped, _run) = running(kind);
-            let dir = looped.dir();
-            let pace = Pace::fake(0);
-            let quoting = "For which project is \"lift them all\"?";
-            let answer = |id: &str, project: &str| Input {
-                id: id.to_owned(),
-                asked: Some(quoting.to_owned()),
-                text: project.to_owned(),
-            };
-            let inputs = [
-                typed("m", "lift them all"),
-                answer("a", app(kind)),
-                answer("b", names(kind).lib),
-                typed("h", "hold it all"),
-            ];
-            let give = |project: &str| {
-                let words = format!("lift them all / {project}");
-                give_from(&dir, project, &words, &inputs, &pace)
-            };
-            give(app(kind)).expect("g1");
-            end_all_from(&dir, "hold it all", &inputs, &pace).expect("hold");
-            let before = file(&dir.join(GRANTS));
-            let error = give(names(kind).lib).expect_err("a copied message");
-            assert!(error.contains("gave grant g1 already"), "{error}");
-            assert_eq!(file(&dir.join(GRANTS)), before);
         }
     }
 
@@ -788,7 +816,7 @@ mod grants_tests {
             let between = !mid && granted;
             let kept = if between { "answers.md" } else { "words.tsv" };
             cut_hold_after(&looped, cut, kept, granted);
-            allow(&looped, app(kind)).expect("a later grant");
+            again(&looped, app(kind)).expect("a later grant");
             // A retry that can't read a ledger claims nothing.
             let ledger = file(&dir.join(GRANTS));
             fs::write(dir.join(GRANTS), "junk\n").expect("junk");
@@ -1033,7 +1061,7 @@ mod grants_tests {
         std::fs::write(dir.join("protocol"), "1\n").expect("pin");
         std::fs::write(dir.join("epic"), format!("{}\n", looped.epic)).expect("epic");
         for result in [
-            give(&dir, "a/app", "lift app", &Pace::fake(0)),
+            give(&dir, "a/app", "lift approvals for a/app", &Pace::fake(0)),
             end_all(&dir, "hold", &Pace::fake(0)),
         ] {
             let error = result.expect_err("protocol 1");
