@@ -36,11 +36,12 @@ const SCHEMA_VERSION: u32 = 3;
 /// Domains whose every Rust command needs an installed case, called or not.
 /// Agents, state, background jobs, releases, and upgrades reach these commands
 /// from Rust, which caller discovery does not read.
-const INSTALLED_CASE_DOMAINS: [&str; 15] = [
+const INSTALLED_CASE_DOMAINS: [&str; 16] = [
     "admission",
     "agent",
     "bgjob",
     "blocker",
+    "bootstrap",
     "cleanup",
     "dirty-tree",
     "external-defaults",
@@ -53,6 +54,9 @@ const INSTALLED_CASE_DOMAINS: [&str; 15] = [
     "status",
     "upgrade-larch",
 ];
+/// The launcher runs this command to verify the executable before every
+/// installed case, so it has no case of its own.
+const LAUNCHER_SELF_CHECK: (&str, &str) = ("bootstrap", "self-check");
 const CHIEF_MIGRATION_ISSUE: u64 = 7687;
 const MIGRATION_UMBRELLA_ISSUES: std::ops::RangeInclusive<u64> = 7673..=7687;
 
@@ -582,8 +586,9 @@ fn validate_clean_install_coverage(
     cases: &BTreeMap<String, CommandKey>,
     findings: &mut Vec<Finding>,
 ) {
-    let required = INSTALLED_CASE_DOMAINS.contains(&key.domain.as_str())
-        || !matching_callers(key, callers).is_empty();
+    let in_installed_domain = INSTALLED_CASE_DOMAINS.contains(&key.domain.as_str())
+        && (key.domain.as_str(), key.verb.as_str()) != LAUNCHER_SELF_CHECK;
+    let required = in_installed_domain || !matching_callers(key, callers).is_empty();
     if record.owner != Owner::Rust || !required {
         return;
     }

@@ -42,11 +42,9 @@ const RETIRED_PATH_PREFIXES: [&str; 7] = [
 ];
 /// Dispatcher calls whose former domains must stay out of development tooling
 /// even when the command registry has no row for the selector.
-const RETIRED_DISPATCHER_CALLS: [&str; 3] = [
-    "python/cli.py agent ",
-    "python/cli.py external-defaults ",
-    "python/cli.py slack issue-announce",
-];
+const RETIRED_DISPATCHER_CALLS: [&str; 3] =
+    ["agent ", "external-defaults ", "slack issue-announce"];
+const PYTHON_DISPATCHER: &str = "python/cli.py";
 const PROCESS_NAME: &str = "developer-tooling-crate-process";
 const PROCESS_DESCRIPTION: &str =
     "Reject developer-tooling child processes for crate-owned capabilities";
@@ -127,7 +125,7 @@ impl Rule for DeveloperToolingRustOwnedPythonRule {
             .collect();
         for path in developer_tooling_paths(repository, &residual) {
             let source = repository.read_utf8(path)?;
-            for selector in command_registry::python_cli_selectors(&source) {
+            for (line, selector) in dispatcher_selectors(&source) {
                 let matched = if let Some((domain, "*")) = selector.split_once(' ') {
                     rust_domains.contains(domain)
                 } else {
@@ -136,10 +134,9 @@ impl Rule for DeveloperToolingRustOwnedPythonRule {
                 if !matched {
                     continue;
                 }
-                let line = first_selector_line(&source, &selector).unwrap_or(1);
                 findings.push(Finding::new(
                     path.as_str(),
-                    line,
+                    line_u32(path.as_str(), line)?,
                     format!(
                         "developer tooling invokes python/cli.py {selector}; command registry marks it Rust-owned"
                     ),
@@ -246,21 +243,48 @@ fn retired_surface_findings(repository: &Repository) -> Result<Vec<Finding>, Lin
             continue;
         }
         let source = repository.read_utf8(path)?;
-        for (index, line) in source.lines().enumerate() {
-            if RETIRED_DISPATCHER_CALLS
-                .iter()
-                .chain(&RETIRED_PACKAGE_TOKENS)
-                .any(|token| line.contains(token))
-            {
-                findings.push(Finding::new(
-                    path_text,
-                    line_u32(path_text, index + 1)?,
-                    "developer tooling references the retired agent dispatcher or package",
-                ));
-            }
+        let mut lines: BTreeSet<usize> = source
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| {
+                RETIRED_PACKAGE_TOKENS.iter().any(|token| line.contains(token))
+                    || names_retired_dispatcher_call(line)
+            })
+            .map(|(index, _)| index + 1)
+            .collect();
+        lines.extend(
+            dispatcher_selectors(&source)
+                .into_iter()
+                .filter(|(_, selector)| is_retired_dispatcher_call(selector))
+                .map(|(line, _)| line),
+        );
+        for line in lines {
+            findings.push(Finding::new(
+                path_text,
+                line_u32(path_text, line)?,
+                "developer tooling references a retired Python dispatcher, package, or test path",
+            ));
         }
     }
     Ok(findings)
+}
+
+fn is_retired_dispatcher_call(selector: &str) -> bool {
+    let call = format!("{selector} ");
+    RETIRED_DISPATCHER_CALLS
+        .iter()
+        .any(|retired| call.starts_with(retired))
+}
+
+/// Whether a line calls a retired domain even when its verb is not a literal
+/// word, which the selector reader needs.
+fn names_retired_dispatcher_call(line: &str) -> bool {
+    line.split(PYTHON_DISPATCHER).skip(1).any(|rest| {
+        let call = rest.trim_start_matches(['"', '\'', ' ', '\t']);
+        RETIRED_DISPATCHER_CALLS
+            .iter()
+            .any(|retired| call.starts_with(retired))
+    })
 }
 
 /// Development sources outside the installed plugin. `larch-runtime-entrypoint`
@@ -450,16 +474,40 @@ fn documented_process_exception(path: &str, program: &str, residual: &BTreeSet<S
     ) && (matches!(path, RELEASE_WORKFLOW_PATH | GITHUB_AUTH_CONFIG_PATH) || manifest_backed)
 }
 
-fn first_selector_line(source: &str, selector: &str) -> Option<u32> {
-    let mut parts = selector.split_whitespace();
-    let domain = parts.next()?;
-    let verb = parts.next()?;
+/// Return each `python/cli.py` selector with the line of its call, reading a
+/// continued call as one. A call through a variable takes the line that first
+/// names the dispatcher.
+fn dispatcher_selectors(source: &str) -> BTreeSet<(usize, String)> {
+    let mut calls = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut logical = String::new();
+    let mut marker_line = None;
+    let mut first_marker_line = None;
     for (index, line) in source.lines().enumerate() {
-        if line.contains("python/cli.py") && line.contains(domain) && line.contains(verb) {
-            return u32::try_from(index + 1).ok();
+        if line.contains(PYTHON_DISPATCHER) {
+            let _ = marker_line.get_or_insert(index + 1);
+            let _ = first_marker_line.get_or_insert(index + 1);
+        }
+        if let Some(continued) = line.strip_suffix('\\') {
+            logical.push_str(continued);
+            logical.push(' ');
+            continue;
+        }
+        logical.push_str(line);
+        if let Some(line) = marker_line.take() {
+            for selector in command_registry::python_cli_selectors(&logical) {
+                let _ = seen.insert(selector.clone());
+                let _ = calls.insert((line, selector));
+            }
+        }
+        logical.clear();
+    }
+    for selector in command_registry::python_cli_selectors(source) {
+        if !seen.contains(&selector) {
+            let _ = calls.insert((first_marker_line.unwrap_or(1), selector));
         }
     }
-    None
+    calls
 }
 
 fn line_u32(path: &str, line: usize) -> Result<u32, LintError> {

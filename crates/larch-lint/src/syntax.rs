@@ -107,12 +107,31 @@ fn contains_nested_bash_command(node: tree_sitter::Node<'_>) -> bool {
 ///
 /// Returns an error when the Bash parser cannot parse the source.
 pub fn all_shell_command_words(source: &str) -> Result<Vec<Vec<String>>, LintError> {
+    Ok(all_shell_commands(source, 0)?
+        .into_iter()
+        .map(|command| command.words)
+        .collect())
+}
+
+/// Return every Bash command with its source line, including a command whose
+/// arguments run commands of their own.
+///
+/// # Errors
+///
+/// Returns an error when the Bash parser cannot parse the source.
+pub fn all_shell_commands(
+    source: &str,
+    line_offset: usize,
+) -> Result<Vec<ShellCommand>, LintError> {
     let tree = parse_bash(source)?;
     let mut commands = Vec::new();
     let mut pending = vec![tree.root_node()];
     while let Some(node) = pending.pop() {
         if node.kind() == "command" {
-            commands.push(shell_command_words(node, source));
+            commands.push(ShellCommand {
+                line: node.start_position().row + line_offset + 1,
+                words: shell_command_words(node, source),
+            });
         }
         let mut cursor = node.walk();
         pending.extend(node.named_children(&mut cursor));

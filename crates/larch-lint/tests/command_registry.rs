@@ -343,6 +343,7 @@ fn installed_domains_need_a_case_without_a_discovered_caller() {
     let selectors = [
         ("agent", "classify-diff"),
         ("bgjob", "reap"),
+        ("bootstrap", "parse-routing"),
         ("plugin", "read-version"),
         ("release", "package-asset"),
         ("session", "entry-gate"),
@@ -356,6 +357,9 @@ fn installed_domains_need_a_case_without_a_discovered_caller() {
     };
     let fixture = |with_cases: bool| {
         let mut registry = command_row("rust", None);
+        // The launcher runs this one before every case, so it needs none.
+        registry.push('\n');
+        registry.push_str(&row("bootstrap", "self-check", None));
         let mut cases = String::from("const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[\n");
         for (domain, verb) in selectors {
             let id = format!("clean-install-{domain}-{verb}");
@@ -381,7 +385,8 @@ fn installed_domains_need_a_case_without_a_discovered_caller() {
         .args(["rule", "command-registry"])
         .assert()
         .code(1)
-        .stdout(predicate::str::contains("fixture run").not());
+        .stdout(predicate::str::contains("fixture run").not())
+        .stdout(predicate::str::contains("bootstrap self-check").not());
     for (domain, verb) in selectors {
         assertion = assertion.stdout(predicate::str::contains(format!(
             "clean-install-coverage-missing {domain} {verb}"

@@ -28,7 +28,10 @@ use crate::{
     syntax::{FenceState, MarkdownDocument, RustSyntax, parse_bash},
 };
 
-use super::{larch_runtime_entrypoint::is_production_surface, syn_helpers};
+use super::{
+    larch_runtime_entrypoint::is_production_surface,
+    syn_helpers::{self, TestCode, string_literals},
+};
 
 const NAME: &str = "service-ownership";
 const DESCRIPTION: &str =
@@ -687,8 +690,8 @@ fn check_non_adapter_rust(
     Ok(())
 }
 
-/// Reject a `gh` program name in the release and upgrade code, commands and
-/// adapters alike. The literal is the evidence, so naming the program through a
+/// Reject a `gh` program name in the release and upgrade code: commands, their
+/// dispatch in `main.rs`, and adapters. The literal is the evidence, so naming the program through a
 /// constant or a wrapper does not hide it.
 fn check_release_gh_processes(
     repository: &Repository,
@@ -696,6 +699,7 @@ fn check_release_gh_processes(
 ) -> Result<(), LintError> {
     let selector = PathSelector::new(
         &[
+            "crates/larch-cli/src/main.rs",
             "crates/larch-cli/src/release*.rs",
             "crates/larch-cli/src/release*/**",
             "crates/larch-cli/src/upgrade*.rs",
@@ -713,44 +717,18 @@ fn check_release_gh_processes(
         }
         let source = repository.read_utf8(path)?;
         let syntax = RustSyntax::parse(path.as_str(), &source)?;
-        let mut visitor = GhProgramVisitor::default();
-        visit::Visit::visit_file(&mut visitor, syntax.file());
-        for line in visitor.lines {
+        // Only the whole literal counts: a longer string that opens with `gh`
+        // is usually a diagnostic.
+        let lines: BTreeSet<usize> = string_literals(syntax.file(), TestCode::Include)
+            .into_iter()
+            .filter(|(_, value)| value == "gh" || value.ends_with("/gh"))
+            .map(|(line, _)| line)
+            .collect();
+        for line in lines {
             findings.push(Finding::new(path.as_str(), to_u32(line), RELEASE_GH_MESSAGE));
         }
     }
     Ok(())
-}
-
-#[derive(Default)]
-struct GhProgramVisitor {
-    lines: BTreeSet<usize>,
-}
-
-impl GhProgramVisitor {
-    fn check(&mut self, line: usize, value: &str) {
-        // A shell string (`gh release view`) starts with the program too.
-        let program = value.split_whitespace().next().unwrap_or_default();
-        if program_basename(program) == "gh" {
-            let _ = self.lines.insert(line);
-        }
-    }
-}
-
-impl<'ast> visit::Visit<'ast> for GhProgramVisitor {
-    fn visit_attribute(&mut self, _attribute: &'ast Attribute) {}
-
-    fn visit_lit_str(&mut self, literal: &'ast LitStr) {
-        self.check(literal.span().start().line, &literal.value());
-    }
-
-    fn visit_macro(&mut self, macro_call: &'ast Macro) {
-        let mut strings = Vec::new();
-        scan_macro_tokens(&macro_call.tokens, &mut strings, &mut Vec::new());
-        for (line, value) in strings {
-            self.check(line, &value);
-        }
-    }
 }
 
 #[derive(Default)]

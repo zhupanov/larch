@@ -33,7 +33,8 @@ clean_install_test = "clean-install-agent-model-args"
   `crates/larch-cli/tests/clean_install.rs`. Every Rust-owned command with a
   production caller, development skills included, requires one unique matching
   case. So does every Rust-owned agent, state, background-job, release,
-  upgrade, and plugin command, called or not.
+  upgrade, and plugin command, called or not, except `bootstrap self-check`,
+  which the launcher runs before every case.
 
 The registry also contains one `[[callers]]` row per production path:
 
@@ -123,7 +124,7 @@ other protections of those domains belong to these rules:
 |---|---|
 | No former source file returns | `no-tracked-python-source` |
 | No retired directory, or reference from development tooling, returns | `developer-tooling-rust-owned-python` |
-| Launcher use, no Python fallback, no packaged reference to the retired dispatcher | `larch-runtime-entrypoint` |
+| Launcher use, no Python fallback, no packaged or production Rust reference to the retired dispatcher | `larch-runtime-entrypoint` |
 | No `gh` process in release or upgrade code | `service-ownership` |
 
 The closure rules `issue-python-free`, `reporting-python-free`, and

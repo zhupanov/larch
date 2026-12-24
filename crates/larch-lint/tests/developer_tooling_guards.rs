@@ -93,15 +93,53 @@ fn rust_owned_python_rejects_retired_directories_and_references() {
         .assert()
         .code(1)
         .stdout(
-            "Makefile:2: developer tooling references the retired agent dispatcher or package\n\
-             Makefile:3: developer tooling references the retired agent dispatcher or package\n\
-             agent-lint.toml:1: developer tooling references the retired agent dispatcher or package\n\
+            "Makefile:2: developer tooling references a retired Python dispatcher, package, or test path\n\
+             Makefile:3: developer tooling references a retired Python dispatcher, package, or test path\n\
+             agent-lint.toml:1: developer tooling references a retired Python dispatcher, package, or test path\n\
              python/larch/agents/README.md:1: retired runtime or test path returned\n\
              python/larch/core/external_defaults.json:1: retired runtime or test path returned\n\
              python/tests/bgjob/fixture.txt:1: retired runtime or test path returned\n\
              python/tests/state/fixture.json:1: retired runtime or test path returned\n\
              python/tests/test_conftest_session_isolation.txt:1: retired runtime or test path returned\n",
         )
+        .stderr(predicate::str::is_empty());
+}
+
+#[test]
+fn rust_owned_python_reads_quoted_and_continued_retired_calls() {
+    let repository = TempRepo::new();
+    repository.write(
+        ".claude/skills/release/SKILL.md",
+        b"```bash\npython3 \"$root/python/cli.py\" agent check-reviewers\npython3 \\\n  \"$root/python/cli.py\" \\\n  external-defaults read\npython3 \"$root/python/cli.py\" lint keyword-only\n```\n",
+    );
+    repository.write(
+        ".claude/skills/release/scripts/variable.sh",
+        b"#!/usr/bin/env bash\nCLI=\"$root/python/cli.py\"\npython3 \"$CLI\" slack issue-announce\n",
+    );
+    repository.write(
+        "Makefile",
+        b"tests:\n\tls python/tests/state\n\tls python/tests/bgjob\n\t$(PYTHON) \"python/cli.py\" agent $(VERB)\n",
+    );
+    repository.commit_all();
+
+    let expected: Vec<String> = [
+        ".claude/skills/release/SKILL.md:2",
+        ".claude/skills/release/SKILL.md:4",
+        ".claude/skills/release/scripts/variable.sh:2",
+        "Makefile:2",
+        "Makefile:3",
+        "Makefile:4",
+    ]
+    .iter()
+    .map(|location| {
+        format!("{location}: developer tooling references a retired Python dispatcher, package, or test path")
+    })
+    .collect();
+    TempRepo::command_from(repository.path())
+        .args(["rule", "developer-tooling-rust-owned-python"])
+        .assert()
+        .code(1)
+        .stdout(expected.join("\n") + "\n")
         .stderr(predicate::str::is_empty());
 }
 

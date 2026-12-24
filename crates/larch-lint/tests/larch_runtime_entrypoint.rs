@@ -64,7 +64,7 @@ fn larch_runtime_entrypoint_rejects_retired_python_bridge_in_rust() {
     let repository = TempRepo::new();
     repository.write(
         "crates/example/src/bridge.rs",
-        b"let program = PythonVerbProgram::new(root)?;\nlet child = ExternalProgram::PythonVerb(program);\nrun_python_verb(args)?;\nlet dispatcher = root.join(\"python/cli.py\");\nlet alternate = root.join(\"python\").join(\"cli.py\");\n",
+        b"fn bridge() { let program = PythonVerbProgram::new(root)?;\nlet child = ExternalProgram::PythonVerb(program);\nrun_python_verb(args)?;\nlet dispatcher = root.join(\"python/cli.py\");\nlet alternate = root.join(\"python\").join(\"cli.py\"); }\n",
     );
     repository.commit_all();
 
@@ -155,7 +155,7 @@ fn larch_runtime_entrypoint_rejects_python_fallbacks_and_segmented_binaries() {
     );
     repository.write(
         ".github/workflows/rust-release-assets.yaml",
-        b"jobs:\n  build:\n    steps:\n      # python is gone\n      - run: ./target/release/larch release asset-candidate\n      - run: |\n          scripts/larch.sh release finish || \\\n            python3 \\\n            -m retired release finish\n      - run: ./bin/larch release finish\n",
+        b"jobs:\n  build:\n    steps:\n      # python is gone\n      - run: |\n          scripts/larch.sh release finish || \\\n            python3 \\\n            -m retired release finish\n      - run: ./bin/larch release finish\n",
     );
     repository.write(
         "skills/example/SKILL.md",
@@ -164,8 +164,8 @@ fn larch_runtime_entrypoint_rejects_python_fallbacks_and_segmented_binaries() {
 
     assert_eq!(
         entrypoint_findings(&repository),
-        ".github/workflows/rust-release-assets.yaml:8: .github/workflows/rust-release-assets.yaml contains a Python selector or fallback\n\
-         .github/workflows/rust-release-assets.yaml:10: direct bin/larch production entrypoint; invoke ${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\n\
+        ".github/workflows/rust-release-assets.yaml:7: .github/workflows/rust-release-assets.yaml contains a Python selector or fallback\n\
+         .github/workflows/rust-release-assets.yaml:9: direct bin/larch production entrypoint; invoke ${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\n\
          scripts/larch.sh:3: scripts/larch.sh contains a Python selector or fallback\n\
          skills/example/SKILL.md:1: direct bin/larch production entrypoint; invoke ${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\n"
     );
@@ -183,7 +183,92 @@ fn larch_runtime_entrypoint_rejects_the_retired_dispatcher_and_packages() {
 
     assert_eq!(
         entrypoint_findings(&repository),
-        "hooks/notes.txt:1: packaged source references the retired Python dispatcher or agent package\n\
-         scripts/legacy.sh:2: packaged source references the retired Python dispatcher or agent package\n"
+        "hooks/notes.txt:1: packaged source references a retired Python dispatcher, package, or test path\n\
+         scripts/legacy.sh:2: packaged source references a retired Python dispatcher, package, or test path\n"
+    );
+}
+
+#[test]
+fn larch_runtime_entrypoint_requires_the_launcher_in_the_release_workflow() {
+    let repository = TempRepo::new();
+    write_release_registry(&repository);
+    repository.write(
+        ".github/workflows/rust-release-assets.yaml",
+        b"jobs:\n  build:\n    steps:\n      - run: |\n          LARCH_BINARY=\"$GITHUB_WORKSPACE/target/release/larch\" \\\n            \"$GITHUB_WORKSPACE/scripts/larch.sh\" release finish\n      - run: ./target/release/larch release finish\n      - run: |\n          set -euo pipefail\n          \"$release_larch\" release finish --notes \"$(cat notes.md)\"\n",
+    );
+
+    assert_eq!(
+        entrypoint_findings(&repository),
+        ".github/workflows/rust-release-assets.yaml:7: command caller bypasses scripts/larch.sh: release finish\n\
+         .github/workflows/rust-release-assets.yaml:10: command caller bypasses scripts/larch.sh: release finish\n"
+    );
+}
+
+#[test]
+fn larch_runtime_entrypoint_rejects_a_lookalike_launcher() {
+    let repository = TempRepo::new();
+    write_release_registry(&repository);
+    repository.write(
+        "scripts/finish.sh",
+        b"#!/usr/bin/env bash\nscripts/larch.sh release finish\n./scripts/larch.sh release finish\n./other-scripts/larch.sh release finish\n",
+    );
+
+    assert_eq!(
+        entrypoint_findings(&repository),
+        "scripts/finish.sh:4: command caller bypasses scripts/larch.sh: release finish\n"
+    );
+}
+
+#[test]
+fn larch_runtime_entrypoint_rejects_a_binary_path_quoted_in_parts() {
+    let repository = TempRepo::new();
+    repository.write(
+        "scripts/parts.sh",
+        b"#!/usr/bin/env bash\n\"${CLAUDE_PLUGIN_ROOT}/bin\"/\"larch\" agent check-reviewers\nexec \"$root\"/bin/'larch' agent run --out \"$(mktemp)\"\n\"$root/sbin\"/\"larch\" agent run\n",
+    );
+    repository.write(
+        "skills/example/SKILL.md",
+        b"```bash\n\"${CLAUDE_PLUGIN_ROOT}/bin\"/\"larch\" agent check-reviewers\n```\n",
+    );
+    repository.write(
+        "hooks/hooks.json",
+        br#"{"command": "\"${CLAUDE_PLUGIN_ROOT}/bin\"/\"larch\" hook run"}
+"#,
+    );
+
+    let expected: Vec<String> = [
+        "hooks/hooks.json:1",
+        "scripts/parts.sh:2",
+        "scripts/parts.sh:3",
+        "skills/example/SKILL.md:2",
+    ]
+    .iter()
+    .map(|location| {
+        format!("{location}: direct bin/larch production entrypoint; invoke ${{CLAUDE_PLUGIN_ROOT}}/scripts/larch.sh")
+    })
+    .collect();
+    assert_eq!(
+        entrypoint_findings(&repository),
+        expected.join("\n") + "\n"
+    );
+}
+
+#[test]
+fn larch_runtime_entrypoint_rejects_retired_python_names_in_production_rust() {
+    let repository = TempRepo::new();
+    let source: &[u8] = b"/// Replaces `python/cli.py`.\nconst MODULE: &str = \"larch.agents\";\nfn run() {\n    let _ = shell(\"python/cli.py agent check-reviewers\");\n    let _ = format!(\"{root}/python/tests/state\");\n}\n#[cfg(test)]\nmod tests {\n    const HISTORY: &str = \"python/cli.py plan-review run\";\n}\n";
+    repository.write("crates/example/src/lib.rs", source);
+    repository.write("crates/larch-lint/src/lib.rs", source);
+    repository.write("crates/example/tests/history.rs", source);
+
+    let expected: Vec<String> = [2, 4, 5]
+        .iter()
+        .map(|line| {
+            format!("crates/example/src/lib.rs:{line}: production Rust references a retired Python dispatcher, package, or test path")
+        })
+        .collect();
+    assert_eq!(
+        entrypoint_findings(&repository),
+        expected.join("\n") + "\n"
     );
 }

@@ -584,17 +584,18 @@ pub fn build_latest() -> Octocrab {
 fn rejects_gh_processes_in_release_and_upgrade_implementations() {
     let repository = TempRepo::new();
     for path in [
+        "crates/larch-cli/src/main.rs",
         "crates/larch-cli/src/release_bad.rs",
         "crates/larch-adapters/src/upgrade/apply.rs",
     ] {
         repository.write(
             path,
-            b"const PROGRAM: &str = \"gh\";\nfn run() {\n    let _ = Command::new(\n        \"/usr/bin/gh\",\n    );\n    let _ = shell(&[\"gh release view\"]);\n    let _ = format!(\"gh {}\", \"release\");\n}\n",
+            b"const PROGRAM: &str = \"gh\";\nfn run() {\n    let _ = Command::new(\n        \"/usr/bin/gh\",\n    );\n    let _ = vec![\"gh\", \"release\"];\n    let _ = format!(\"gh {}\", \"release\");\n}\n",
         );
     }
     repository.write(
         "crates/larch-cli/src/release_good.rs",
-        b"/// Replaces `gh`.\nasync fn run(service: &GitHubReleaseService) {\n    let _ = service.release_by_tag(\"v1\").await.context(\"the gh credential\");\n}\n",
+        b"/// Replaces `gh`.\nasync fn run(service: &GitHubReleaseService) {\n    let _ = service.release_by_tag(\"v1\").await.context(\"gh authentication failed\");\n}\n",
     );
     repository.write(
         "crates/larch-cli/src/other.rs",
@@ -616,11 +617,12 @@ fn rejects_gh_processes_in_release_and_upgrade_implementations() {
         .collect();
     let expected: Vec<String> = [
         "crates/larch-adapters/src/upgrade/apply.rs",
+        "crates/larch-cli/src/main.rs",
         "crates/larch-cli/src/release_bad.rs",
     ]
     .iter()
     .flat_map(|path| {
-        [1, 4, 6, 7].map(|line| {
+        [1, 4, 6].map(|line| {
             format!("{path}:{line}: release implementation invokes gh directly; use the typed GitHub service")
         })
     })

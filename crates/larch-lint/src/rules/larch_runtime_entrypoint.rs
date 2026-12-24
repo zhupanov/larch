@@ -6,10 +6,16 @@ use regex::Regex;
 
 use crate::{
     Finding, LintError, Repository, Rule, RuleMetadata, RuleOutput, command_registry,
-    syntax::{markdown_shell_commands, shell_commands},
+    syntax::{
+        RustSyntax, ShellCommand, all_shell_commands, json_shell_commands, markdown_shell_blocks,
+        markdown_shell_commands, yaml_shell_blocks,
+    },
 };
 
-use super::production_cargo_run::executable_index;
+use super::{
+    production_cargo_run::executable_index,
+    syn_helpers::{TestCode, string_literals},
+};
 
 const NAME: &str = "larch-runtime-entrypoint";
 const DESCRIPTION: &str = "Reject bypassed or retired production runtime entrypoints";
@@ -25,15 +31,21 @@ const RETIRED_PYTHON_TOKENS: [&str; 5] = [
     "join(\"python\").join(\"cli.py\")",
 ];
 const LAUNCHER_PATH: &str = "scripts/larch.sh";
+const BINARY_PATH: &str = "bin/larch";
+const LINT_CRATE_PREFIX: &str = "crates/larch-lint/";
 const RELEASE_WORKFLOW_PATH: &str = ".github/workflows/rust-release-assets.yaml";
 const RETIRED_DISPATCHER: &str = "python/cli.py";
 const RETIRED_PACKAGE_MESSAGE: &str =
-    "packaged source references the retired Python dispatcher or agent package";
-/// Names of the retired agent package, its helpers, and their tests.
-pub(super) const RETIRED_PACKAGE_TOKENS: [&str; 7] = [
+    "packaged source references a retired Python dispatcher, package, or test path";
+const RETIRED_RUST_REFERENCE_MESSAGE: &str =
+    "production Rust references a retired Python dispatcher, package, or test path";
+/// Names of the retired agent package, its helpers, and the retired tests.
+pub(super) const RETIRED_PACKAGE_TOKENS: [&str; 9] = [
     "larch.agents",
     "python/larch/agents",
     "python/tests/agents",
+    "python/tests/bgjob",
+    "python/tests/state",
     "larch.core.external_defaults",
     "python/larch/core/external_defaults",
     "test_external_role_defaults",
@@ -91,6 +103,9 @@ impl Rule for LarchRuntimeEntrypointRule {
                         ));
                     }
                 }
+                if !path_text.starts_with(LINT_CRATE_PREFIX) {
+                    check_retired_rust_literals(path_text, &source, &mut findings)?;
+                }
             }
             let is_workflow = path_text == RELEASE_WORKFLOW_PATH;
             if !is_packaged_source(path_text) && !is_production_surface(path_text) && !is_workflow {
@@ -106,16 +121,26 @@ impl Rule for LarchRuntimeEntrypointRule {
             if path_text == LAUNCHER_PATH || !(is_production_surface(path_text) || is_workflow) {
                 continue;
             }
-            check_release_callers(path_text, &source, &release_selectors, &mut findings)?;
-            for (index, line) in source.lines().enumerate() {
-                if DIRECT_BINARY.is_match(line) || SEGMENTED_PATH.is_match(line) {
-                    findings.push(Finding::new(
-                        path_text,
-                        u32::try_from(index + 1).unwrap_or(u32::MAX),
-                        MESSAGE,
-                    ));
-                }
-            }
+            let commands = production_commands(path_text, &source)?;
+            check_release_callers(path_text, &commands, &release_selectors, &mut findings);
+            let mut direct_lines: BTreeSet<usize> = source
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| DIRECT_BINARY.is_match(line) || SEGMENTED_PATH.is_match(line))
+                .map(|(index, _)| index + 1)
+                .collect();
+            // The parsed word joins a path quoted in parts.
+            direct_lines.extend(
+                commands
+                    .iter()
+                    .filter(|command| runs_program(command, BINARY_PATH))
+                    .map(ShellCommand::line),
+            );
+            findings.extend(
+                direct_lines
+                    .into_iter()
+                    .map(|line| Finding::new(path_text, line_number(line), MESSAGE)),
+            );
         }
         Ok(RuleOutput::from_findings(findings))
     }
@@ -142,12 +167,38 @@ fn is_packaged_source(path: &str) -> bool {
 
 fn check_retired_packages(path: &str, source: &str, findings: &mut Vec<Finding>) {
     for (index, line) in source.lines().enumerate() {
-        if line.contains(RETIRED_DISPATCHER)
-            || RETIRED_PACKAGE_TOKENS.iter().any(|token| line.contains(token))
-        {
+        if names_retired_python(line) {
             findings.push(Finding::new(path, line_number(index + 1), RETIRED_PACKAGE_MESSAGE));
         }
     }
+}
+
+fn names_retired_python(text: &str) -> bool {
+    text.contains(RETIRED_DISPATCHER)
+        || RETIRED_PACKAGE_TOKENS.iter().any(|token| text.contains(token))
+}
+
+/// Reject retired names in string literals that production code can run.
+fn check_retired_rust_literals(
+    path: &str,
+    source: &str,
+    findings: &mut Vec<Finding>,
+) -> Result<(), LintError> {
+    if !names_retired_python(source) {
+        return Ok(());
+    }
+    let syntax = RustSyntax::parse(path, source)?;
+    let lines: BTreeSet<usize> = string_literals(syntax.file(), TestCode::Skip)
+        .into_iter()
+        .filter(|(_, value)| names_retired_python(value))
+        .map(|(line, _)| line)
+        .collect();
+    findings.extend(
+        lines
+            .into_iter()
+            .map(|line| Finding::new(path, line_number(line), RETIRED_RUST_REFERENCE_MESSAGE)),
+    );
+    Ok(())
 }
 
 /// The launcher and the release workflow run no Python at all. Reading each
@@ -166,19 +217,43 @@ fn check_python_fallback(path: &str, source: &str, findings: &mut Vec<Finding>) 
     }
 }
 
+/// Every shell command a production surface runs, in line order.
+fn production_commands(path: &str, source: &str) -> Result<Vec<ShellCommand>, LintError> {
+    let (mut commands, blocks) = if has_extension(path, "md") {
+        (markdown_shell_commands(source)?, markdown_shell_blocks(source))
+    } else if has_extension(path, "sh") {
+        (Vec::new(), vec![(1, source.to_owned())])
+    } else if has_extension(path, "json") {
+        (json_shell_commands(path, source)?, Vec::new())
+    } else {
+        (Vec::new(), yaml_shell_blocks(source))
+    };
+    for (line, block) in blocks {
+        for command in all_shell_commands(&block, line.saturating_sub(1))? {
+            // Markdown lists the plain commands of its fences already.
+            if !commands.contains(&command) {
+                commands.push(command);
+            }
+        }
+    }
+    commands.sort_by_key(ShellCommand::line);
+    Ok(commands)
+}
+
+/// Whether the command's executable is `program`, bare or below a directory.
+fn runs_program(command: &ShellCommand, program: &str) -> bool {
+    executable_index(command.words())
+        .and_then(|index| command.words().get(index))
+        .and_then(|word| word.strip_suffix(program))
+        .is_some_and(|directory| directory.is_empty() || directory.ends_with('/'))
+}
+
 fn check_release_callers(
     path: &str,
-    source: &str,
+    commands: &[ShellCommand],
     selectors: &BTreeSet<String>,
     findings: &mut Vec<Finding>,
-) -> Result<(), LintError> {
-    let commands = if has_extension(path, "md") {
-        markdown_shell_commands(source)?
-    } else if has_extension(path, "sh") {
-        shell_commands(source, 0)?
-    } else {
-        return Ok(());
-    };
+) {
     for command in commands {
         let words = command.words();
         let Some(selector) = words
@@ -188,10 +263,7 @@ fn check_release_callers(
         else {
             continue;
         };
-        let through_launcher = executable_index(words)
-            .and_then(|index| words.get(index))
-            .is_some_and(|program| program.ends_with(LAUNCHER_PATH));
-        if !through_launcher {
+        if !runs_program(command, LAUNCHER_PATH) {
             findings.push(Finding::new(
                 path,
                 line_number(command.line()),
@@ -199,7 +271,6 @@ fn check_release_callers(
             ));
         }
     }
-    Ok(())
 }
 
 fn line_number(line: usize) -> u32 {
