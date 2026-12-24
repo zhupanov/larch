@@ -27,7 +27,8 @@ configuration. It excludes documentation, fixtures, historical run logs, and the
 release-generated `plugin/` projection, which is absent from `main`.
 `service-ownership` in `crates/larch-lint` mechanically holds the boundary this
 inventory records: concrete clients, service request surfaces, and `gcloud`
-stay inside `crates/larch-adapters`.
+stay inside `crates/larch-adapters`. The rule also fails when this matrix is
+missing or an operation has no finished current owner.
 The #7843 refresh ran after the Actions-log, pull-request merge,
 issue-dependency, and credential-contract repairs. It explicitly covered `gh`,
 `gh api`, `gh auth token --hostname github.com`, GitHub and Google service

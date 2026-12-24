@@ -167,3 +167,43 @@ fn skill_structure_evaluates_regex_proximity_cross_file_and_path_contracts() {
             "forbidden prefix: line-prefix contract is not satisfied",
         ));
 }
+
+#[test]
+fn analyzer_skills_must_run_their_rust_command_while_they_exist() {
+    const RUN: &str = "\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" fluff-analysis analyze [flags]";
+    const OLD: &str = "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/fluff-analysis/scripts/fluff-analysis.py\"";
+    const MISSING: &str = "skills/fluff-analysis/SKILL.md:1: analyzer skill does not run scripts/larch.sh fluff-analysis analyze\n";
+    const OBSOLETE: &str = "skills/fluff-analysis/SKILL.md:3: analyzer skill calls the obsolete script fluff-analysis.py\n";
+    for (body, expected) in [
+        (None, String::new()),
+        (Some(RUN.to_owned()), String::new()),
+        (Some("echo done".to_owned()), MISSING.to_owned()),
+        (Some(format!("echo {RUN}")), MISSING.to_owned()),
+        (
+            Some("scripts/larch.sh --help scripts/larch.sh fluff-analysis analyze".to_owned()),
+            MISSING.to_owned(),
+        ),
+        (Some(format!("{OLD}\n{RUN}")), OBSOLETE.to_owned()),
+        (Some(OLD.to_owned()), format!("{MISSING}{OBSOLETE}")),
+    ] {
+        let repository = TempRepo::new();
+        repository.write(
+            "crates/larch-lint/config/skill-structure-pins.jsonl",
+            br#"{"id":"demo","path":"skills/demo/SKILL.md","kind":"contains","needle":"alpha"}
+"#,
+        );
+        repository.write("skills/demo/SKILL.md", b"alpha\n");
+        if let Some(body) = body {
+            repository.write(
+                "skills/fluff-analysis/SKILL.md",
+                format!("# Fluff\n```bash\n{body}\n```\n").as_bytes(),
+            );
+        }
+        repository.commit_all();
+        TempRepo::command_from(repository.path())
+            .args(["rule", "skill-structure"])
+            .assert()
+            .code(i32::from(!expected.is_empty()))
+            .stdout(expected);
+    }
+}

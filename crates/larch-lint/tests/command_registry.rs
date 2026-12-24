@@ -342,12 +342,17 @@ fn every_implement_epic_clap_verb_needs_a_registry_row() {
 fn installed_domains_need_a_case_without_a_discovered_caller() {
     let selectors = [
         ("agent", "classify-diff"),
+        ("analyze-issues", "render-chart"),
         ("bgjob", "reap"),
         ("bootstrap", "parse-routing"),
+        ("issue", "context"),
         ("plugin", "read-version"),
         ("release", "package-asset"),
+        ("run-log", "manifest"),
         ("session", "entry-gate"),
+        ("tracking", "post-issue"),
         ("upgrade-larch", "sparse-dirs"),
+        ("voting", "ballot-parse"),
     ];
     let row = |domain: &str, verb: &str, case: Option<&str>| {
         command_row("rust", case)
@@ -391,5 +396,108 @@ fn installed_domains_need_a_case_without_a_discovered_caller() {
         assertion = assertion.stdout(predicate::str::contains(format!(
             "clean-install-coverage-missing {domain} {verb}"
         )));
+    }
+}
+
+#[test]
+fn an_installed_case_needs_a_current_owner() {
+    let fixture = |owner: &str, cases: &str| {
+        let repository = TempRepo::new();
+        let live = command_row("rust", Some("clean-install-fixture-walk"))
+            .replace("schema_version = 3\n\n", "")
+            .replace("\"run\"", "\"walk\"");
+        prepare(&repository, &(command_row(owner, None) + "\n" + &live));
+        repository.write(
+            "crates/larch-cli/tests/clean_install.rs",
+            format!(
+                "const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[CleanInstallCase::new(\"clean-install-fixture-walk\", \"fixture\", \"walk\"), {cases}];\n"
+            )
+            .as_bytes(),
+        );
+        repository.commit_all();
+        repository
+    };
+    let case = r#"CleanInstallCase::new("clean-install-fixture-run", "fixture", "run")"#;
+    let unowned = r#"CleanInstallCase::new("clean-install-issue-info", "issue", "info")"#;
+
+    // Retiring a command with its case needs no list of former commands.
+    TempRepo::command_from(fixture("retired", "").path())
+        .args(["rule", "command-registry"])
+        .assert()
+        .success()
+        .stdout("");
+    for (owner, cases, message) in [
+        (
+            "retired",
+            case,
+            "retired command fixture run still has installed case clean-install-fixture-run",
+        ),
+        (
+            "rust",
+            unowned,
+            "installed case clean-install-issue-info runs issue info, which has no registry row",
+        ),
+    ] {
+        TempRepo::command_from(fixture(owner, cases).path())
+            .args(["rule", "command-registry"])
+            .assert()
+            .code(1)
+            .stdout(predicate::str::contains(message));
+    }
+}
+
+#[test]
+fn a_row_cannot_hand_its_command_to_another_commands_case() {
+    let repository = TempRepo::new();
+    let other = command_row("rust", Some("clean-install-fixture-run"))
+        .replace("schema_version = 3\n\n", "")
+        .replace("\"run\"", "\"walk\"");
+    prepare(&repository, &(command_row("rust", None) + "\n" + &other));
+    repository.commit_all();
+
+    TempRepo::command_from(repository.path())
+        .args(["rule", "command-registry"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "conflicting handoff: fixture walk names installed case clean-install-fixture-run, which runs fixture run",
+        ));
+}
+
+#[test]
+fn only_compiled_installed_cases_count_as_coverage() {
+    let walk = r#"CleanInstallCase::new("clean-install-fixture-walk", "fixture", "walk")"#;
+    let run = r#"CleanInstallCase::new("clean-install-fixture-run", "fixture", "run")"#;
+    let unknown = "references unknown clean_install_test \"clean-install-fixture-run\"";
+    let refused = "clean-install fixture row 2 is not a plain CleanInstallCase::new(id, domain, verb)";
+    for (second, expected) in [
+        (format!("{run},"), None),
+        (format!("// {run},"), Some(unknown)),
+        (format!("/* {run}, */"), Some(unknown)),
+        (format!("#[cfg(any())] {run},"), Some(refused)),
+    ] {
+        let repository = TempRepo::new();
+        let other = command_row("rust", Some("clean-install-fixture-walk"))
+            .replace("schema_version = 3\n\n", "")
+            .replace("\"run\"", "\"walk\"");
+        prepare(
+            &repository,
+            &(command_row("rust", Some("clean-install-fixture-run")) + "\n" + &other),
+        );
+        repository.write(
+            "crates/larch-cli/tests/clean_install.rs",
+            format!(
+                "const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[\n    {walk},\n    {second}\n];\n"
+            )
+            .as_bytes(),
+        );
+        repository.commit_all();
+        let assertion = TempRepo::command_from(repository.path())
+            .args(["rule", "command-registry"])
+            .assert();
+        match expected {
+            None => assertion.success().stdout(""),
+            Some(message) => assertion.code(2).stderr(predicate::str::contains(message)),
+        };
     }
 }

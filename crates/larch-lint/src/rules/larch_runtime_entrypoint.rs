@@ -30,7 +30,7 @@ const RETIRED_PYTHON_TOKENS: [&str; 5] = [
     "join(\"python/cli.py\")",
     "join(\"python\").join(\"cli.py\")",
 ];
-const LAUNCHER_PATH: &str = "scripts/larch.sh";
+pub(super) const LAUNCHER_PATH: &str = "scripts/larch.sh";
 const BINARY_PATH: &str = "bin/larch";
 const LINT_CRATE_PREFIX: &str = "crates/larch-lint/";
 const RELEASE_WORKFLOW_PATH: &str = ".github/workflows/rust-release-assets.yaml";
@@ -39,9 +39,16 @@ const RETIRED_PACKAGE_MESSAGE: &str =
     "packaged source references a retired Python dispatcher, package, or test path";
 const RETIRED_RUST_REFERENCE_MESSAGE: &str =
     "production Rust references a retired Python dispatcher, package, or test path";
-/// Names of the retired agent package, its helpers, and the retired tests.
-pub(super) const RETIRED_PACKAGE_TOKENS: [&str; 9] = [
+/// Names of the retired agent, issue, and review packages, their helpers, and
+/// the retired tests. A reference fails even when its target is absent.
+pub(super) const RETIRED_PACKAGE_TOKENS: [&str; 15] = [
     "larch.agents",
+    "larch.issue",
+    "larch.review",
+    "python/larch/issue",
+    "python/larch/review",
+    "python/tests/issue",
+    "python/tests/review",
     "python/larch/agents",
     "python/tests/agents",
     "python/tests/bgjob",
@@ -237,7 +244,7 @@ fn production_commands(path: &str, source: &str) -> Result<Vec<ShellCommand>, Li
 }
 
 /// Whether the command's executable is `program`, bare or below a directory.
-fn runs_program(command: &ShellCommand, program: &str) -> bool {
+pub(super) fn runs_program(command: &ShellCommand, program: &str) -> bool {
     executable_index(command.words())
         .and_then(|index| command.words().get(index))
         .and_then(|word| word.strip_suffix(program))

@@ -34,25 +34,69 @@ const LAUNCHER_MARKERS: &[&str] = &[
 ];
 const SCHEMA_VERSION: u32 = 3;
 /// Domains whose every Rust command needs an installed case, called or not.
-/// Agents, state, background jobs, releases, and upgrades reach these commands
-/// from Rust, which caller discovery does not read.
-const INSTALLED_CASE_DOMAINS: [&str; 16] = [
+/// Rust code reaches many of these commands, and caller discovery does not read
+/// Rust. A domain with no command left needs no entry change here.
+const INSTALLED_CASE_DOMAINS: [&str; 60] = [
     "admission",
     "agent",
+    "analyze-bugs",
+    "analyze-issues",
+    "architectural-assessment",
+    "architectural-guidelines",
+    "architectural-invariants",
+    "audit-epic",
+    "audit-epic-run",
+    "audit-runs",
     "bgjob",
+    "block-issue",
     "blocker",
     "bootstrap",
+    "calibration-replay",
     "cleanup",
+    "combine-issues",
+    "deps",
+    "difficulty",
+    "difficulty-calibration",
     "dirty-tree",
+    "epic",
+    "eval",
+    "execution-issues",
     "external-defaults",
+    "final-report",
+    "fluff-analysis",
+    "gantt",
+    "issue",
     "kv",
+    "learn-from-bugs",
+    "named-block",
+    "oos",
+    "plan",
+    "plan-block",
+    "plan-review",
     "plugin",
+    "progress",
+    "rejected-analysis",
     "release",
+    "render",
+    "report-tokens",
+    "research",
+    "review",
+    "review-and-fix",
+    "run-log",
     "session",
     "slack",
     "stall-recovery",
     "status",
+    "timing",
+    "token",
+    "tracking",
+    "tracking-issue",
+    "triage",
+    "untrusted",
     "upgrade-larch",
+    "validate-merged",
+    "voter-calibration",
+    "voting",
 ];
 /// The launcher runs this command to verify the executable before every
 /// installed case, so it has no case of its own.
@@ -67,12 +111,6 @@ static HOOK_PATH: LazyLock<Regex> = LazyLock::new(|| {
 static SHELL_FUNCTION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(?:function\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{")
         .expect("shell function expression is valid")
-});
-static CLEAN_INSTALL_CASE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"CleanInstallCase::new\(\s*\"(?P<id>[a-z0-9-]+)\"\s*,\s*\"(?P<domain>[a-z0-9-]+)\"\s*,\s*\"(?P<verb>[a-z0-9-]+)\"\s*,?\s*\)"#,
-    )
-    .expect("clean-install case expression is valid")
 });
 
 pub static METADATA: RuleMetadata = RuleMetadata::new(
@@ -311,27 +349,27 @@ fn parse_ledger(content: &str) -> Result<Ledger, LintError> {
     Ok(ledger)
 }
 
+/// Read the cases the compiled matrix runs. A commented-out case is no element
+/// of the array, and an element of any other shape is an error.
 fn read_clean_install_cases(
     repository: &Repository,
 ) -> Result<BTreeMap<String, CommandKey>, LintError> {
     let source = required_utf8(repository, CLEAN_INSTALL_CASES_PATH)?;
-    let table_start = source.find("const CLEAN_INSTALL_CASES:").ok_or_else(|| {
+    let file = syn::parse_file(&source).map_err(|error| {
         LintError::new(format!(
-            "{CLEAN_INSTALL_CASES_PATH}: missing CLEAN_INSTALL_CASES table"
+            "{CLEAN_INSTALL_CASES_PATH}: invalid Rust syntax: {error}"
         ))
     })?;
-    let table_tail = &source[table_start..];
-    let table_end = table_tail.find("];").ok_or_else(|| {
-        LintError::new(format!(
-            "{CLEAN_INSTALL_CASES_PATH}: unterminated CLEAN_INSTALL_CASES table"
-        ))
-    })?;
-    let table = &table_tail[..table_end + 2];
     let mut by_id = BTreeMap::new();
     let mut by_selector = BTreeMap::new();
-    for captures in CLEAN_INSTALL_CASE.captures_iter(table) {
-        let id = captures["id"].to_owned();
-        let key = CommandKey::new(&captures["domain"], &captures["verb"]);
+    for (index, element) in clean_install_elements(&file)?.iter().enumerate() {
+        let [id, domain, verb] = clean_install_case(element).ok_or_else(|| {
+            LintError::new(format!(
+                "{CLEAN_INSTALL_CASES_PATH}: clean-install fixture row {} is not a plain CleanInstallCase::new(id, domain, verb)",
+                index + 1
+            ))
+        })?;
+        let key = CommandKey::new(&domain, &verb);
         if by_id.insert(id.clone(), key.clone()).is_some() {
             return Err(LintError::new(format!(
                 "{CLEAN_INSTALL_CASES_PATH}: duplicate clean-install fixture id {id}"
@@ -344,19 +382,65 @@ fn read_clean_install_cases(
             )));
         }
     }
-    let syntactic_rows = table.matches("CleanInstallCase::new(").count();
-    if syntactic_rows != by_id.len() {
-        return Err(LintError::new(format!(
-            "{CLEAN_INSTALL_CASES_PATH}: parsed {} of {syntactic_rows} clean-install fixture rows",
-            by_id.len()
-        )));
-    }
     if by_id.is_empty() {
         return Err(LintError::new(format!(
             "{CLEAN_INSTALL_CASES_PATH}: clean-install fixture table is empty"
         )));
     }
     Ok(by_id)
+}
+
+/// Return the array elements of the one `CLEAN_INSTALL_CASES` constant.
+fn clean_install_elements(
+    file: &syn::File,
+) -> Result<&syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>, LintError> {
+    let mut tables = file.items.iter().filter_map(|item| match item {
+        syn::Item::Const(item) if item.ident == "CLEAN_INSTALL_CASES" => Some(item),
+        _ => None,
+    });
+    let (Some(table), None) = (tables.next(), tables.next()) else {
+        return Err(LintError::new(format!(
+            "{CLEAN_INSTALL_CASES_PATH}: expected exactly one CLEAN_INSTALL_CASES table"
+        )));
+    };
+    if let syn::Expr::Reference(reference) = &*table.expr
+        && let syn::Expr::Array(array) = &*reference.expr
+    {
+        return Ok(&array.elems);
+    }
+    Err(LintError::new(format!(
+        "{CLEAN_INSTALL_CASES_PATH}: CLEAN_INSTALL_CASES is not an array literal"
+    )))
+}
+
+/// Return the id, domain, and verb of one case. An attribute, such as `cfg`,
+/// can remove the case from the build, so a case with one is refused.
+fn clean_install_case(element: &syn::Expr) -> Option<[String; 3]> {
+    let syn::Expr::Call(call) = element else {
+        return None;
+    };
+    let syn::Expr::Path(function) = &*call.func else {
+        return None;
+    };
+    let mut segments = function.path.segments.iter();
+    let named = segments.next()?.ident == "CleanInstallCase"
+        && segments.next()?.ident == "new"
+        && segments.next().is_none();
+    if !named || !call.attrs.is_empty() || !function.attrs.is_empty() {
+        return None;
+    }
+    let tokens = call
+        .args
+        .iter()
+        .map(|argument| match argument {
+            syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(value),
+                ..
+            }) => Some(value.value()).filter(|token| valid_token(token)),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    tokens.try_into().ok()
 }
 
 /// Read the `implement-epic` verbs from the clap command tree. A repository
@@ -483,6 +567,7 @@ fn validate_ledger(
             &mut findings,
         );
     }
+    validate_case_owners(&commands, clean_install_cases, &mut findings);
     compare_callers(&callers, &live_callers, &mut findings);
     validate_clap_rows(&commands, clap_verbs, &mut findings);
     Ok(RuleOutput::from_findings(findings))
@@ -602,6 +687,40 @@ fn validate_clean_install_coverage(
             "clean-install-coverage-missing {}",
             key.selector()
         )));
+    }
+}
+
+/// Require a current Rust owner for the command each installed case runs, and
+/// reject a row that hands its command off to another command's case.
+fn validate_case_owners(
+    commands: &BTreeMap<CommandKey, &CommandRecord>,
+    cases: &BTreeMap<String, CommandKey>,
+    findings: &mut Vec<Finding>,
+) {
+    for (fixture, key) in cases {
+        match commands.get(key).map(|record| record.owner) {
+            Some(Owner::Rust) => {}
+            Some(Owner::Retired) => findings.push(finding(format!(
+                "retired command {} still has installed case {fixture}",
+                key.selector()
+            ))),
+            None => findings.push(finding(format!(
+                "installed case {fixture} runs {}, which has no registry row",
+                key.selector()
+            ))),
+        }
+    }
+    for (key, record) in commands {
+        let Some(fixture) = &record.clean_install_test else {
+            continue;
+        };
+        if let Some(target) = cases.get(fixture).filter(|target| *target != key) {
+            findings.push(finding(format!(
+                "conflicting handoff: {} names installed case {fixture}, which runs {}",
+                key.selector(),
+                target.selector()
+            )));
+        }
     }
 }
 
@@ -1120,49 +1239,6 @@ pub fn rust_owned_selectors(repository: &Repository) -> Result<BTreeSet<String>,
         .collect())
 }
 
-/// Prove that one planning umbrella contains only final Rust-owned commands.
-pub fn planning_issue_closure_findings(
-    repository: &Repository,
-    planning_issue: u64,
-) -> Result<Vec<Finding>, LintError> {
-    let ledger = repository.command_registry_analysis().ledger(repository)?;
-    let mut findings = Vec::new();
-    for record in ledger
-        .commands
-        .iter()
-        .filter(|record| record.planning_issue == planning_issue)
-    {
-        let selector = record.key().selector();
-        if record.owner != Owner::Rust {
-            findings.push(finding(format!(
-                "planning issue #{planning_issue} command {selector} is not Rust-owned"
-            )));
-        }
-        if record.migration_issue == 0
-            || MIGRATION_UMBRELLA_ISSUES.contains(&record.migration_issue)
-        {
-            findings.push(finding(format!(
-                "planning issue #{planning_issue} command {selector} lacks an exact non-umbrella migration leaf"
-            )));
-        }
-    }
-    findings.sort();
-    findings.dedup();
-    Ok(findings)
-}
-
-/// Return whether the registry has at least one row for one planning issue.
-pub fn planning_issue_has_command_rows(
-    repository: &Repository,
-    planning_issue: u64,
-) -> Result<bool, LintError> {
-    let ledger = repository.command_registry_analysis().ledger(repository)?;
-    Ok(ledger
-        .commands
-        .iter()
-        .any(|record| record.planning_issue == planning_issue))
-}
-
 /// Extract selectors that follow a retired `python/cli.py` marker.
 pub fn python_cli_selectors(content: &str) -> Vec<String> {
     extract_selectors(content, "python/cli.py")
@@ -1403,7 +1479,7 @@ pub fn render_command_progress(repository: &Repository) -> Result<String, LintEr
 
 #[cfg(test)]
 mod tests {
-    use super::{CommandRegistryRule, planning_issue_closure_findings};
+    use super::CommandRegistryRule;
     use crate::{GitCli, Repository, Rule};
     use std::{path::PathBuf, sync::Arc};
 
@@ -1456,10 +1532,6 @@ mod tests {
             .check(&repository)
             .expect("reused command-registry output");
         assert_eq!(first, second);
-        assert_eq!(
-            planning_issue_closure_findings(&repository, 7685).expect("closure proof"),
-            [] as [crate::runner::Finding; 0]
-        );
     }
 }
 

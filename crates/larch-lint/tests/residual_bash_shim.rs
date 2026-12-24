@@ -118,3 +118,58 @@ fn residual_bash_shim_fails_closed_on_invalid_inventory() {
             "missing residual bash path: scripts/missing.sh",
         ));
 }
+
+#[test]
+fn refresh_wrapper_must_exist_and_only_delegate() {
+    const WRAPPER: &str = "skills/implement/scripts/refresh-execution-issues.sh";
+    const REFUSED: &str = "execution-issues refresh wrapper must only exec scripts/larch.sh execution-issues refresh \"$@\"";
+    let shim = |tail: &str| {
+        format!("#!/usr/bin/env bash\nexec env LARCH_MODE=x \"$PLUGIN_ROOT/scripts/larch.sh\" {tail}\n")
+    };
+    let exact = shim("execution-issues refresh \"$@\"");
+    let with_set = |set: &str| Some(exact.replace("exec env", &format!("{set}\nexec env")));
+    let cases = [
+        (Some(exact.clone()), None),
+        (with_set("set -euo pipefail"), None),
+        (with_set("set -e -o pipefail +x"), None),
+        (with_set("set --"), Some(REFUSED)),
+        (with_set("set -"), Some(REFUSED)),
+        (with_set("set -- \"$(pwd)\""), Some(REFUSED)),
+        (with_set("set -e --"), Some(REFUSED)),
+        (with_set("set other"), Some(REFUSED)),
+        (with_set("set -euo pipefail other"), Some(REFUSED)),
+        (None, Some("missing execution-issues refresh delegation wrapper")),
+        (Some(shim("execution-issues refresh")), Some(REFUSED)),
+        (Some(shim("execution-issues refresh $@")), Some(REFUSED)),
+        (Some(shim("execution-issues append \"$@\"")), Some(REFUSED)),
+        (
+            Some(exact.replace("exec env", "gh issue comment 1 --body-file x\nexec env")),
+            Some(REFUSED),
+        ),
+        (
+            Some(exact.replace("exec env", "# tracking-issue read\nexec env")),
+            Some(REFUSED),
+        ),
+    ];
+    for (wrapper, expected) in cases {
+        let repository = TempRepo::new();
+        // Listing the wrapper as a residual script does not exempt it.
+        repository.write("scripts/residual-bash-paths.txt", WRAPPER.as_bytes());
+        repository.write("skills/implement/SKILL.md", b"# Implement\n");
+        if let Some(source) = &wrapper {
+            repository.write(WRAPPER, source.as_bytes());
+        } else {
+            repository.write("scripts/residual-bash-paths.txt", b"# none\n");
+        }
+        repository.commit_all();
+        let assertion = TempRepo::command_from(repository.path())
+            .args(["rule", "residual-bash-shim"])
+            .assert();
+        match expected {
+            None => assertion.success().stdout(""),
+            Some(message) => assertion
+                .code(1)
+                .stdout(format!("{WRAPPER}:1: {message}\n")),
+        };
+    }
+}

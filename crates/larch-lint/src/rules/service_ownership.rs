@@ -204,6 +204,19 @@ fn check_github_operation_inventory(
 ) -> Result<(), LintError> {
     let inventory_path = RepoPath::from_trusted(GITHUB_INVENTORY);
     if repository.paths().binary_search(&inventory_path).is_err() {
+        // Every tree with typed adapters needs the matrix, even while no
+        // concrete client owner is detected.
+        if repository
+            .paths()
+            .iter()
+            .any(|path| path.as_str().starts_with(ADAPTERS_PREFIX))
+        {
+            findings.push(Finding::new(
+                GITHUB_INVENTORY,
+                1,
+                "GitHub service ownership matrix is missing",
+            ));
+        }
         return Ok(());
     }
     let content = repository.read_utf8(&inventory_path)?;
@@ -286,92 +299,6 @@ fn check_github_operation_inventory(
         }
     }
     Ok(())
-}
-
-/// Return GitHub-service rows that still leave one planning issue incomplete.
-///
-/// Sibling closure guards consume this bounded projection instead of scanning
-/// Markdown substrings. The matrix markers, header, tab grammar, and phase
-/// columns remain defined by this module's canonical service-inventory owner.
-pub(super) fn unresolved_github_service_operations_for_issue(
-    repository: &Repository,
-    issue: u64,
-) -> Result<Vec<(String, u32)>, LintError> {
-    let inventory_path = RepoPath::from_trusted(GITHUB_INVENTORY);
-    if repository.paths().binary_search(&inventory_path).is_err() {
-        return Err(LintError::new(format!(
-            "{GITHUB_INVENTORY}: required GitHub service ownership matrix is missing"
-        )));
-    }
-    let content = repository.read_utf8(&inventory_path)?;
-    let lines: Vec<&str> = content.lines().collect();
-    let start = lines
-        .iter()
-        .position(|line| line.trim() == INVENTORY_START)
-        .ok_or_else(|| LintError::new(format!("{GITHUB_INVENTORY}: missing {INVENTORY_START}")))?;
-    let relative_end = lines[start + 1..]
-        .iter()
-        .position(|line| line.trim() == INVENTORY_END)
-        .ok_or_else(|| LintError::new(format!("{GITHUB_INVENTORY}: missing {INVENTORY_END}")))?;
-    let end = start + 1 + relative_end;
-    let mut header_seen = false;
-    let mut unresolved = Vec::new();
-    for (index, raw) in lines[start + 1..end].iter().enumerate() {
-        let line_number = start + index + 2;
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with("```") {
-            continue;
-        }
-        if !header_seen {
-            header_seen = true;
-            if line != INVENTORY_HEADER {
-                return Err(LintError::new(format!(
-                    "{GITHUB_INVENTORY}: invalid GitHub service ownership header"
-                )));
-            }
-            continue;
-        }
-        let columns: Vec<&str> = raw.split('\t').collect();
-        if columns.len() != 8 {
-            return Err(LintError::new(format!(
-                "{GITHUB_INVENTORY}:{line_number}: GitHub service ownership row must contain exactly eight tab-separated fields"
-            )));
-        }
-        let planning_issues = columns[3]
-            .split(',')
-            .map(|value| {
-                value
-                    .trim()
-                    .strip_prefix('#')
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .ok_or_else(|| {
-                        LintError::new(format!(
-                            "{GITHUB_INVENTORY}:{line_number}: invalid planning issue reference"
-                        ))
-                    })
-            })
-            .collect::<Result<BTreeSet<_>, _>>()?;
-        if !planning_issues.contains(&issue) {
-            continue;
-        }
-        let complete = (columns[2].trim() == "rust"
-            && columns[4].trim() == "complete"
-            && columns[5].trim() == "complete"
-            && columns[6].trim() == "complete")
-            || (columns[2].trim() == "retired"
-                && columns[4].trim() == "not-applicable"
-                && columns[5].trim() == "complete"
-                && columns[6].trim() == "complete");
-        if !complete {
-            unresolved.push((columns[0].trim().to_owned(), to_u32(line_number)));
-        }
-    }
-    if !header_seen {
-        return Err(LintError::new(format!(
-            "{GITHUB_INVENTORY}: GitHub service ownership matrix is empty"
-        )));
-    }
-    Ok(unresolved)
 }
 
 fn read_ownership_commands(
@@ -1308,10 +1235,9 @@ fn to_u32(line: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        GITHUB_INVENTORY, GITLAB_INVENTORY, GITLAB_INVENTORY_END, GITLAB_INVENTORY_HEADER,
-        GITLAB_INVENTORY_START, GITLAB_TESTS, INVENTORY_END, INVENTORY_HEADER, INVENTORY_START,
-        REQUIRED_GITLAB_OPERATIONS, RULE, check_gitlab_operation_inventory, client_crate,
-        is_graphql_document, program_basename, unresolved_github_service_operations_for_issue,
+        GITLAB_INVENTORY, GITLAB_INVENTORY_END, GITLAB_INVENTORY_HEADER, GITLAB_INVENTORY_START,
+        GITLAB_TESTS, REQUIRED_GITLAB_OPERATIONS, RULE, check_gitlab_operation_inventory,
+        client_crate, is_graphql_document, program_basename,
     };
     use crate::{Git, LintError, Repository, Rule};
     use std::path::{Path, PathBuf};
@@ -1362,10 +1288,6 @@ mod tests {
         }
     }
 
-    fn inventory(rows: &str) -> String {
-        format!("{INVENTORY_START}\n{INVENTORY_HEADER}\n{rows}{INVENTORY_END}\n")
-    }
-
     #[test]
     fn client_crate_matches_concrete_clients_and_google_families() {
         assert_eq!(client_crate("octocrab").as_deref(), Some("octocrab"));
@@ -1404,66 +1326,6 @@ mod tests {
         assert_eq!(program_basename("/usr/bin/gcloud"), "gcloud");
         assert_eq!(program_basename("\"gcloud\""), "gcloud");
         assert_eq!(program_basename("gh"), "gh");
-    }
-
-    #[test]
-    fn planning_issue_service_closure_accepts_complete_rust_and_retired_rows() {
-        let contents = inventory(
-            "issues\tadapter\trust\t#7685\tcomplete\tcomplete\tcomplete\tissue migration-audit\n\
-             legacy\tadapter\tretired\t#7685\tnot-applicable\tcomplete\tcomplete\t-\n\
-             pull-requests\tadapter\trust\t#7687\tpending\tpending\tpending\tissue lifecycle\n",
-        );
-        let fixture = repository_with(&[(GITHUB_INVENTORY, &contents)]);
-
-        assert_eq!(
-            unresolved_github_service_operations_for_issue(&fixture.repository, 7685)
-                .expect("closure proof"), [] as [(std::string::String, u32); 0]
-        );
-    }
-
-    #[test]
-    fn planning_issue_service_closure_reports_incomplete_matching_rows() {
-        let contents = inventory(
-            "issues\tadapter\tpython\t#7685\tpending\tcomplete\tcomplete\tissue migration-audit\n",
-        );
-        let fixture = repository_with(&[(GITHUB_INVENTORY, &contents)]);
-
-        assert_eq!(
-            unresolved_github_service_operations_for_issue(&fixture.repository, 7685)
-                .expect("closure proof"),
-            vec![("issues".to_owned(), 3)]
-        );
-    }
-
-    #[test]
-    fn planning_issue_service_closure_rejects_untrustworthy_matrix_evidence() {
-        let missing = repository_with(&[]);
-        assert!(
-            unresolved_github_service_operations_for_issue(&missing.repository, 7685)
-                .expect_err("missing inventory must fail closed")
-                .to_string()
-                .contains("required GitHub service ownership matrix is missing")
-        );
-
-        let bad_header = format!("{INVENTORY_START}\nwrong\n{INVENTORY_END}\n");
-        let bad_header = repository_with(&[(GITHUB_INVENTORY, &bad_header)]);
-        assert!(
-            unresolved_github_service_operations_for_issue(&bad_header.repository, 7685)
-                .expect_err("invalid header must fail closed")
-                .to_string()
-                .contains("invalid GitHub service ownership header")
-        );
-
-        let invalid_issue = inventory(
-            "issues\tadapter\trust\t7685\tcomplete\tcomplete\tcomplete\tissue migration-audit\n",
-        );
-        let invalid_issue = repository_with(&[(GITHUB_INVENTORY, &invalid_issue)]);
-        assert!(
-            unresolved_github_service_operations_for_issue(&invalid_issue.repository, 7685)
-                .expect_err("invalid issue reference must fail closed")
-                .to_string()
-                .contains("invalid planning issue reference")
-        );
     }
 
     const GITLAB_OWNER: &str = "crates/larch-adapters/src/gitlab/mod.rs";

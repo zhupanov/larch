@@ -33,8 +33,9 @@ clean_install_test = "clean-install-agent-model-args"
   `crates/larch-cli/tests/clean_install.rs`. Every Rust-owned command with a
   production caller, development skills included, requires one unique matching
   case. So does every Rust-owned agent, state, background-job, release,
-  upgrade, and plugin command, called or not, except `bootstrap self-check`,
-  which the launcher runs before every case.
+  upgrade, plugin, issue, tracking, review, reporting, and analysis command,
+  called or not, except `bootstrap self-check`, which the launcher runs before
+  every case. `INSTALLED_CASE_DOMAINS` lists the exact domains.
 
 The registry also contains one `[[callers]]` row per production path:
 
@@ -58,7 +59,8 @@ Use one workflow for a command or caller change:
    `bin/larch`, Cargo, or a target-directory binary.
 2. Add or update the affected `[[commands]]` row. New live commands use
    `owner = "rust"`, a concrete planning issue, and an exact implementation
-   leaf. Add a clean-install case when the command has a production caller.
+   leaf. Add a clean-install case when the command has a production caller or
+   its domain is in `INSTALLED_CASE_DOMAINS`.
 3. Refresh the caller projection through the verified entrypoint:
 
    ```bash
@@ -102,8 +104,11 @@ The `command-registry` rule fails on:
 - a Rust-owned command in one of the `INSTALLED_CASE_DOMAINS` of
   `crates/larch-lint/src/command_registry.rs` with no matching clean-install
   case. Those domains hold the agent, state, background-job, release, upgrade,
-  and plugin commands, which Rust code often reaches without a discovered
-  caller.
+  plugin, issue, tracking, review, reporting, and analysis commands, which Rust
+  code often reaches without a discovered caller;
+- a clean-install case whose command has no row or a retired row;
+- a row that names a clean-install case which runs another command
+  (`conflicting handoff`).
 
 `dispatcher_and_command_registry_name_the_same_commands` in the clean-install
 tests compares the executable's own help with the registry in both directions,
@@ -116,24 +121,29 @@ binary version and target through `scripts/larch.sh`, and reaches the named
 selector. The missing-coverage diagnostic is
 `clean-install-coverage-missing <domain> <verb>`.
 
-No rule pins the agent, state, or release command sets. To retire such a
-command, remove its implementation, row, callers, and clean-install case. The
-other protections of those domains belong to these rules:
+No rule pins the command set of any domain, with one exception: `git-ownership`
+pins the `git` and `push` commands migrated under #7675. To retire a command,
+remove its implementation, row, callers, and clean-install case. Retiring one of
+those `git` or `push` commands also changes `GIT_UMBRELLA_COMMANDS` in
+`crates/larch-lint/src/rules/git_ownership.rs`. The other protections of those
+domains belong to these rules:
 
 | Protection | Owner |
 |---|---|
 | No former source file returns | `no-tracked-python-source` |
 | No retired directory, or reference from development tooling, returns | `developer-tooling-rust-owned-python` |
 | Launcher use, no Python fallback, no packaged or production Rust reference to the retired dispatcher | `larch-runtime-entrypoint` |
-| No `gh` process in release or upgrade code | `service-ownership` |
+| No reference to the retired agent, issue, or review package | `larch-runtime-entrypoint` |
+| No `gh` process in release or upgrade code; every GitHub operation has a finished owner | `service-ownership` |
+| Every Git surface is in the matrix; none is left in analysis or developer tooling | `git-ownership` |
+| The execution-issue refresh wrapper only delegates | `residual-bash-shim` |
+| The analyzer skills run their Rust commands | `skill-structure` |
 
-The closure rules `issue-python-free`, `reporting-python-free`, and
-`review-python-free` retain their historical names. They are Rust rules that
-prevent restoration of retired runtime packages, registrations, command
-implementations, or callers in their completed domains. They do not describe a
-second live runtime. Each also pins the command set its migration produced.
-That part is a historical record rather than a requirement on current
-commands.
+The registry's `planning_issue` and `migration_issue` fields stay required, and
+the issue audit below still checks them independently. No rule compares them
+with a fixed list of assignments, with one exception: `git-ownership` pins the
+`git` and `push` commands migrated under #7675, by the migration issues in
+`GIT_UMBRELLA_ISSUES`, so retiring one also changes `GIT_UMBRELLA_COMMANDS`.
 
 ## Issue audit
 

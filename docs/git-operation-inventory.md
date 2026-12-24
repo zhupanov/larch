@@ -5,7 +5,8 @@ execute installed Git. The `gix-read` owner means the typed `RepositoryRead`
 port implemented only by `crates/larch-adapters/src/git/repository.rs`.
 The `git-cli` owner means a closed method on `GitCli`; it never means arbitrary
 Git arguments. `later-domain` rows identify residual non-Rust production
-surfaces.
+surfaces. `git-ownership` requires this file and rejects such a row for an
+analysis or developer-tooling surface, whose operations all have a typed owner.
 
 Issue #8629 reuses the closed `ExactDiffRequest` and `PushRequest` families for
 the standalone leaf driver's fixed `--numstat -z -M50%` measurement and remote
