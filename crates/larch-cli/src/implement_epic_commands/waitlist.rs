@@ -5,6 +5,7 @@
 use super::{
     Outcome, Run, RunArgs, Verb, WaitingAddArgs,
     binding::Pace,
+    operator_answers::{drop_marks, settling},
     recording::StateLock,
     steps::{dashed, keep_count, park, parked, questions_given, step_local, step_status},
 };
@@ -35,24 +36,33 @@ fn record_add(run: &Run, reference: &str) -> Result<(), String> {
     keep_count(run, reference)
 }
 
-/// A step's `log.md`, or the run's own for `-`.
-pub(super) fn log_text(run: &Run, step: &str) -> String {
+/// A step's `log.md`, or the run's own for `-`: empty when there is none.
+///
+/// # Errors
+/// Names the file when it is there but can't be read.
+pub(super) fn log_text(run: &Run, step: &str) -> Result<String, String> {
     let path = if step == "-" {
         run.dir.join("log.md")
     } else {
         run.dir.join("steps").join(step).join("log.md")
     };
-    fs::read_to_string(path).unwrap_or_default()
+    match fs::read(&path) {
+        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
 }
 
 /// Read the run files a protocol-2 add rewrites after its first write,
-/// `adds` and `questions`, and `parked`: the steps parked so far.
+/// `adds`, `questions` and the loop's `settling`, and `parked`: the steps
+/// parked so far.
 ///
 /// # Errors
 /// Names the file that can't be read.
 pub(super) fn add_reads(run: &Run) -> Result<Vec<String>, String> {
     run.read_kept(ADDS)?;
     questions_given(run)?;
+    settling(run)?;
     parked(run)
 }
 
@@ -193,17 +203,19 @@ pub(super) fn person_intent(
     };
     let record = waiting::person_holds(&step.note);
     let released = record.as_ref().is_some_and(Vec::is_empty);
-    let recorded = record.map_or_else(
-        || {
-            table
-                .steps
-                .iter()
-                .filter(|held| waiting::logged_held_for(&log_text(run, &held.name), name))
-                .map(|held| held.name.clone())
-                .collect::<Vec<_>>()
-        },
-        |held| held.into_iter().map(str::to_owned).collect(),
-    );
+    let recorded: Vec<String> = if let Some(held) = record {
+        held.into_iter().map(str::to_owned).collect()
+    } else {
+        // Every timeline is read before the note is saved: a note that left
+        // one out would keep the next pass from reading it.
+        let mut held = Vec::new();
+        for step in &table.steps {
+            if waiting::logged_held_for(&log_text(run, &step.name)?, name) {
+                held.push(step.name.clone());
+            }
+        }
+        held
+    };
     let rows = run.waiting()?;
     let listed = rows
         .iter()
@@ -257,18 +269,29 @@ pub(super) fn add_row_locked(
         recorded: &recorded,
     };
     let added = waiting::add_two(&mut rows, &request, &|step| table.get(step).is_some())?;
+    // The lines this asking lacks: for a new row, all of them.
+    let mut missing = Vec::new();
+    for log in &added.logs {
+        if added.change == Change::Added
+            || !waiting::logged_asking(
+                &log_text(run, &log.step)?,
+                &added.row.since,
+                &added.reference,
+                &log.line,
+            )
+        {
+            missing.push(log);
+        }
+    }
     match added.change {
         Change::Kept if kind != WaitingKind::Person => return Ok(added),
         // The `ask` is written last, so nothing of that add is missing.
-        Change::Retried
-            if added.logs.iter().all(|log| {
-                waiting::logged_since_answer(&log_text(run, &log.step), &added.reference, &log.line)
-            }) =>
-        {
-            return Ok(added);
-        }
+        Change::Retried if missing.is_empty() => return Ok(added),
         Change::Kept | Change::Retried => {}
         Change::Added | Change::Changed => {
+            if added.change == Change::Added {
+                drop_marks(run, &added.reference)?;
+            }
             if added.change == Change::Added && kind == WaitingKind::Question {
                 record_add(run, &added.reference)?;
             }
@@ -276,13 +299,7 @@ pub(super) fn add_row_locked(
         }
     }
     park_new(run, &mut already, &added.row.holds)?;
-    for log in &added.logs {
-        if kind == WaitingKind::Person
-            && added.change != Change::Added
-            && waiting::logged_since_answer(&log_text(run, &log.step), &added.reference, &log.line)
-        {
-            continue;
-        }
+    for log in missing {
         run.log(&log.step, &log.line)?;
     }
     Ok(added)
@@ -488,6 +505,7 @@ fn author_closed(run: &Run, rows: &mut Vec<WaitingRow>, index: usize) -> Result<
     if let Some(question) = rows.pop() {
         rows.insert(index, question);
     }
+    drop_marks(run, &added.reference)?;
     record_add(run, &added.reference)?;
     run.save_waiting(rows)?;
     for log in &added.logs {

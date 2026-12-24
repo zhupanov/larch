@@ -11,7 +11,7 @@ use super::{
     binding::Pace,
     granting::{read_ledger, rewrite},
     ledger::{RUN_TSV, read_pairs},
-    operator_answers::{LedgerLock, hold_ledger, hold_ledger_async},
+    operator_answers::{LedgerLock, hold_ledger, hold_ledger_async, pending},
     recording::StateLock,
     steps::{dashed, keep_count, park, settle_reads, write_logs},
     waitlist::{add_row_locked, approved_at, held_table},
@@ -230,6 +230,14 @@ pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
     let table = run.table()?;
     let (step, head) = agreed_head(&table, &row.holds, pr).map_err(refused)?;
     let answered = Evidence::<Answered>::read(&dir)?;
+    if pending(&dir, &answered, reference, &row.why)
+        .map_err(refused)?
+        .is_some()
+    {
+        return Err(refused(format!(
+            "a settle of {reference} was cut short after it used the answer: finish it without --lift"
+        )));
+    }
     let Some(answer) = answered.to(reference, &row.why) else {
         let settling = Settling {
             run,
@@ -288,8 +296,8 @@ pub(super) struct Obsolete {
 
 /// Whether the question `row` asks for a lift that nothing needs any more.
 /// That is a question bound to a PR of a step it holds, at that step's head
-/// for the PR; no answer to it is recorded that a settle must still take,
-/// and no lift was taken on it; and the forge, read now, says the PR merged,
+/// for the PR; no answer to it is recorded that a settle must still take or,
+/// cut short, finish with, and no lift was taken on it; and the forge, read now, says the PR merged,
 /// or is open at that head, not blocked, with no approval owed. An approval
 /// that can't be read keeps the question.
 ///
@@ -353,7 +361,10 @@ fn still_asked(
     let lifted = lifts
         .of(&binding.pr)
         .is_ok_and(|lift| (&lift.question, &lift.head) == (&binding.reference, &binding.head));
-    if lifted || answered.to(&row.reference, &row.why).is_some() {
+    if lifted
+        || answered.to(&row.reference, &row.why).is_some()
+        || pending(dir, &answered, &row.reference, &row.why)?.is_some()
+    {
         return Ok(None);
     }
     Ok(Some((binding.pr.clone(), binding.head.clone())))
@@ -406,7 +417,7 @@ impl Obsolete {
             line: larch_core::implement_epic::timeline::line(&now, "note", &text),
         });
         for log in &logs {
-            let written = super::waitlist::log_text(run, &log.step);
+            let written = super::waitlist::log_text(run, &log.step)?;
             if !waiting::has_logged(&written, &log.line) {
                 run.log(&log.step, &log.line)?;
             }

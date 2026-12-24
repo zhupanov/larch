@@ -2040,7 +2040,10 @@ pub fn settle_two(
         let mut rows = run.waiting()?;
         let mut parked = settle_reads(run)?;
         let read = |now: &&WaitingRow| {
-            now.reference == reference && now.kind == row.kind && now.why == row.why
+            now.reference == reference
+                && now.kind == row.kind
+                && now.why == row.why
+                && now.since == row.since
         };
         if !rows.iter().any(|now| read(&now)) {
             return Err(format!(
@@ -2071,7 +2074,7 @@ pub fn settle_two(
         // The row leaves last, right after its answer is used: a settle cut
         // short is made again, and writes only what is missing.
         for log in &logs {
-            let written = super::waitlist::log_text(run, &log.step);
+            let written = super::waitlist::log_text(run, &log.step)?;
             if !waiting::logged_since(&written, &row.since, &log.line) {
                 run.log(&log.step, &log.line)?;
             }
@@ -2080,6 +2083,7 @@ pub fn settle_two(
         super::waitlist::park_new(run, &mut parked, &row.holds)?;
         used()?;
         run.save_waiting(&rows)?;
+        super::operator_answers::drop_marks(run, reference)?;
         Ok(row)
     };
     if given.is_some() {

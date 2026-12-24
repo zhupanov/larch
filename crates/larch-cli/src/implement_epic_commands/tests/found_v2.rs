@@ -556,6 +556,22 @@ mod found_v2_tests {
             person.blocked_by = None;
             person.holds = Some("s7".to_owned());
             found(&person).expect_err("decide waits for s7");
+            // So do they on a retry that names no step.
+            let issue = world.run.table().expect("table");
+            let issue = issue.get("decide").expect("step").issue.clone();
+            let issue = issue.expect("issue");
+            let number = issue.rsplit('#').next().and_then(|n| n.parse().ok());
+            let comments = || world.forge.state().issues[&issue].comments.len();
+            let posted = comments();
+            person.name = None;
+            for issue in [None, number] {
+                person.issue = issue;
+                let why = found(&person).expect_err("decide waits for s7");
+                assert!(why.contains("`--holds` names `s7`"), "{why}");
+            }
+            assert_eq!(comments(), posted, "nothing is posted");
+            person.issue = None;
+            person.name = Some("decide".to_owned());
             person.holds = Some("s2".to_owned());
             std::fs::remove_file(world.run.dir.join("waiting.tsv")).expect("cut");
             std::fs::remove_file(world.run.dir.join("steps/s2/log.md")).expect("cut log");

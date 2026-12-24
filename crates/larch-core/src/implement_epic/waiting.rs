@@ -297,7 +297,7 @@ pub struct AddedTwo {
     /// The row as listed afterwards.
     pub row: WaitingRow,
     /// The lines to log; a retry's `ask` is logged only where the log lacks
-    /// it (see [`logged_since_answer`]).
+    /// it (see [`logged_asking`]).
     pub logs: Vec<LogLine>,
 }
 
@@ -474,23 +474,17 @@ pub fn logged_since(log: &str, since: &str, line: &str) -> bool {
     })
 }
 
-/// Whether `log` already has `line`'s `<phase>: <text>` after its last
-/// `answer:` line for `reference`, as a retried question's `ask` checks.
+/// Whether a retried add of the row listed as `reference` since `since` owes
+/// `log` no `line`: the log has it since then, or has the `answer` of a
+/// settle under way, which no `ask` may follow.
 #[must_use]
-pub fn logged_since_answer(log: &str, reference: &str, line: &str) -> bool {
-    let Some(wanted) = logged(line) else {
-        return false;
-    };
+pub fn logged_asking(log: &str, since: &str, reference: &str, line: &str) -> bool {
     let answer = format!("answer: {reference} holds ");
-    let mut found = false;
-    for text in log.lines().filter_map(logged) {
-        if text.starts_with(&answer) {
-            found = false;
-        } else if text == wanted {
-            found = true;
-        }
-    }
-    found
+    logged_since(log, since, line)
+        || log
+            .lines()
+            .filter_map(|line| line.strip_prefix("- ")?.split_once(' '))
+            .any(|(time, text)| time >= since && text.starts_with(&answer))
 }
 
 /// Protocol 2's one-line summary of the list: `waitlist <rows> <refs>`,
@@ -700,7 +694,8 @@ mod tests {
         assert_eq!(first.logs[0].line, "- t ask: q4 holds s2: which way?");
 
         // The add failed after its row: the retry under the recorded ref
-        // logs the ask again unless the log has it since the last answer.
+        // logs the ask again unless the log has it since the row was added,
+        // or a settle under way logged its answer.
         let recorded = vec!["q4".to_owned()];
         let retry = add_two(
             &mut rows,
@@ -710,11 +705,15 @@ mod tests {
         .expect("retry");
         assert_eq!((retry.change, rows.len()), (Change::Retried, 1));
         assert_eq!(retry.logs[0].line, "- t ask: q4 holds s2: which way?");
-        let log = "- a ask: q4 holds s2: which way?\n";
-        assert!(logged_since_answer(log, "q4", &retry.logs[0].line));
-        let answered = format!("{log}- b answer: q4 holds s2: yes\n");
-        assert!(!logged_since_answer(&answered, "q4", &retry.logs[0].line));
-        assert!(!logged_since_answer("", "q4", &retry.logs[0].line));
+        let ask = "- b ask: q4 holds s2: which way?\n";
+        let answer = "- c answer: q4 holds s2: yes\n";
+        let owed = |log: &str, since| !logged_asking(log, since, "q4", &retry.logs[0].line);
+        assert!(!owed(ask, "b"));
+        assert!(!owed(&format!("{ask}{answer}"), "b"));
+        assert!(!owed(answer, "b"));
+        assert!(owed("", "b"));
+        assert!(owed("- c answer: q40 holds s2: yes\n", "b"));
+        assert!(owed(&format!("{ask}{answer}"), "d"), "an earlier asking");
 
         // Another why, an unrecorded add, or other holds keep the row.
         for (why, recorded, held) in [

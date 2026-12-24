@@ -622,6 +622,26 @@ mod waitlist_v2_tests {
         }
     }
 
+    /// #9773: while one timeline can't be read, `next` refuses and records
+    /// nothing, so the next pass still finds every hold.
+    #[test]
+    fn next_records_no_holds_while_a_timeline_is_unreadable() {
+        let world = person_world(ForgeKind::GitHub);
+        let log = |step: &str| world.run.dir.join("steps").join(step).join("log.md");
+        let held = b"- 2026-01-01T00:00:00Z note: \xff\n- 2026-01-01T00:00:00Z escalate: held for s6: Sign it.\n";
+        fs::create_dir_all(log("s1").parent().expect("dir")).expect("step");
+        fs::write(log("s1"), held).expect("log");
+        fs::create_dir_all(log("s2")).expect("a log that can't be read");
+        let why = steps::next(&world.run).expect_err("refused");
+        assert!(why.contains("steps/s2/log.md"), "{why}");
+        try_add(&world, "person", "s6", "s3", "Sign it.").expect_err("refused");
+        assert_eq!(note(&world), "");
+        fs::remove_dir(log("s2")).expect("readable");
+        fs::write(log("s2"), held).expect("log");
+        assert!(!starts(&world, "s1") && !starts(&world, "s2"));
+        assert_eq!(note(&world), "holds: s1,s2");
+    }
+
     /// #9773: `holds: -` lets the steps go for good: the next note keeps it,
     /// and neither the timelines nor the listed row bring them back.
     #[test]

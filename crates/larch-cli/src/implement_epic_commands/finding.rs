@@ -23,7 +23,8 @@ use larch_core::implement_epic::{
 struct Checked {
     against: String,
     new: NewStep,
-    /// The issue to comment on: `--issue`, or a retry's step's issue.
+    /// The issue to comment on: `--issue`, a retry's step's issue, or an open
+    /// issue of `--project` titled exactly `--title`.
     target: Option<String>,
 }
 
@@ -54,10 +55,7 @@ pub async fn file_found(
     if let Some(step) = table.sharing(&issue).first() {
         lines.push(format!("already\t{}\t{}", step.name, step.state));
         // A retry puts back what an earlier `found` meant its step to hold.
-        let person = table
-            .sharing(&issue)
-            .into_iter()
-            .find(|step| step.kind == StepKind::Person && !step.state.is_finished());
+        let person = unfinished_person(&table, &issue);
         if let Some(step) = person.filter(|_| kind == FoundKind::Person) {
             hold(run, &lock, &step.name, args)?;
         }
@@ -87,6 +85,14 @@ pub async fn file_found(
     drop(lock);
     lines.extend(adopt(forge, run, &issue, &args.step).await?);
     Ok(Outcome::ok(lines))
+}
+
+/// The unfinished person step on `issue`, whose row a retry puts back.
+fn unfinished_person<'a>(table: &'a StateTable, issue: &str) -> Option<&'a Step> {
+    table
+        .sharing(issue)
+        .into_iter()
+        .find(|step| step.kind == StepKind::Person && !step.state.is_finished())
 }
 
 /// The checks before anything is filed, each a refusal that files nothing.
@@ -125,17 +131,6 @@ async fn check(
         merge_after: list(args.merge_after.as_deref().unwrap_or("-")),
     };
     check_new_step(kind, &new, table)?;
-    if kind == FoundKind::Person {
-        // A retry's step also waits for what its first `found` named.
-        let there = args.name.as_deref().and_then(|name| table.get(name));
-        let mut blockers = new.blocked_by.clone();
-        blockers.extend(there.into_iter().flat_map(|step| step.blocked_by.clone()));
-        if let Some(step) = held_blocker(table, &blockers, &held_steps(args)) {
-            return Err(format!(
-                "`--holds` names `{step}`, which the step's `--blocked-by` waits for"
-            ));
-        }
-    }
     let mut target = match args.issue {
         Some(number) => Some(named_issue(forge, args, number).await?),
         None => None,
@@ -154,6 +149,25 @@ async fn check(
             ));
         }
         target = Some(retried);
+    }
+    if target.is_none() {
+        target = forge
+            .find_open_issue(&args.project, &args.title)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    if kind == FoundKind::Person {
+        // A retry's step also waits for what its first `found` named.
+        let there = target
+            .as_deref()
+            .and_then(|issue| unfinished_person(table, issue));
+        let mut blockers = new.blocked_by.clone();
+        blockers.extend(there.into_iter().flat_map(|step| step.blocked_by.clone()));
+        if let Some(step) = held_blocker(table, &blockers, &held_steps(args)) {
+            return Err(format!(
+                "`--holds` names `{step}`, which the step's `--blocked-by` waits for"
+            ));
+        }
     }
     Ok(Checked {
         against,
@@ -203,9 +217,8 @@ async fn retried_issue(
     Ok((issue.open && issue.title == args.title).then(|| reference.to_owned()))
 }
 
-/// Comment on `target`, or on an open issue of `--project` titled exactly
-/// `--title`, else file a new issue with the labels. Returns the first line
-/// and the issue.
+/// Comment on `target`, else file a new issue with the labels. Returns the
+/// first line and the issue.
 async fn file(
     forge: &dyn RunForge,
     args: &FoundArgs,
@@ -213,25 +226,18 @@ async fn file(
     body: &str,
     target: Option<&str>,
 ) -> Result<(String, String), String> {
-    let target = match target {
-        Some(issue) => Some(issue.to_owned()),
-        None => forge
-            .find_open_issue(&args.project, &args.title)
-            .await
-            .map_err(|error| error.to_string())?,
-    };
     if let Some(issue) = target {
         let id = forge
-            .post_comment(&issue, body)
+            .post_comment(issue, body)
             .await
             .map_err(|error| error.to_string())?;
         let anchor = match forge.kind() {
             ForgeKind::GitHub => format!("#issuecomment-{id}"),
             ForgeKind::GitLab => format!("#note_{id}"),
         };
-        let url = issue_url(forge, &issue).await;
+        let url = issue_url(forge, issue).await;
         let url = if url == "-" { url } else { url + &anchor };
-        return Ok((format!("commented\t{issue}\t{url}"), issue));
+        return Ok((format!("commented\t{issue}\t{url}"), issue.to_owned()));
     }
     let labels = labels_for(kind, &list(args.labels.as_deref().unwrap_or("-")));
     let issue = forge

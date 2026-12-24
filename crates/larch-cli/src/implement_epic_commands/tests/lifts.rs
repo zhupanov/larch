@@ -16,11 +16,12 @@ mod lifts_tests {
         looping::record_answer,
         operator_answers::settle_question,
         steps::{waiting_add, waiting_settle},
+        waitlist,
     };
     use larch_core::implement_epic::{
         forge::{ChangeState, ForgeKind, Mergeability},
         operator_answers::{BOUND, BOUND_HEADER},
-        table::{StateTable, Step, StepKind, StepState},
+        table::{StateTable, Step, StepKind, StepState, WaitingKind},
     };
     use larch_test_support::CallHook;
     use std::{
@@ -739,6 +740,128 @@ mod lifts_tests {
             fs::write(&log, asked).expect("log");
             assert_eq!(settle(&run, "q1", None), Ok(vec!["settled\tq1".to_owned()]));
             assert_eq!(file(&log).matches(" answer: q1 holds s1: Left.").count(), 1);
+        }
+    }
+
+    /// #9773: a settle stopped after its row left, before its mark did,
+    /// gives nothing to the same words asked again in the same second.
+    #[test]
+    fn a_new_row_takes_no_answer_from_an_earlier_settle() {
+        for kind in KINDS {
+            let (looped, run) = running(kind);
+            let (dir, opened) = (looped.dir(), Run::open(&run).expect("run"));
+            let mut table = opened.table().expect("table");
+            table.steps.push(Step::new("p", StepKind::Person, None));
+            opened.save_table(&table).expect("person");
+            let holds = ["s2".to_owned()];
+            let ask = || {
+                waitlist::add_row(&opened, WaitingKind::Person, "p", &holds, "Sign it.")
+                    .expect("asked")
+            };
+            ask();
+            record_answer(&dir, "p", "done", None, &Pace::fake(0)).expect("answer");
+            let row = opened.waiting().expect("rows")[0].clone();
+            let now = "2026-01-01T00:00:00Z";
+            settle_question(&Pace::fake(0), Some(&dir), &row, now, |_, used| {
+                used()?;
+                opened.save_waiting(&[])?;
+                Err::<(), String>("cut".to_owned())
+            })
+            .expect_err("cut short");
+            assert!(file(&dir.join("settling")).starts_with("p\t"));
+            ask();
+            let mut rows = opened.waiting().expect("rows");
+            rows[0].since.clone_from(&row.since);
+            opened.save_waiting(&rows).expect("the same second");
+            settle(&run, "p", None).expect_err("no answer yet");
+            record_answer(&dir, "p", "not yet", None, &Pace::fake(0)).expect("a new answer");
+            assert_eq!(settle(&run, "p", None), Ok(vec!["settled\tp".to_owned()]));
+            assert_eq!(file(&dir.join("settling")), "");
+        }
+    }
+
+    /// #9773: while a settle that used its answer is unfinished, the asking
+    /// takes no other answer, no lift and no retirement; a loop end carries
+    /// the used words, and the retry finishes with them.
+    #[test]
+    fn an_unfinished_settle_keeps_its_answer() {
+        for kind in KINDS {
+            let (looped, run) = running(kind);
+            let (dir, opened) = (looped.dir(), Run::open(&run).expect("run"));
+            let five = pr(kind, 5);
+            let world = World::new(kind, names(kind).epic);
+            world.forge.add_change(&five, "b", &head('a'));
+            add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
+            grant(&looped, "q1", "Not now.", "hold");
+            let row = opened.waiting().expect("rows")[0].clone();
+            let now = "2026-01-01T00:00:00Z";
+            settle_question(&Pace::fake(0), Some(&dir), &row, now, |_, used| {
+                used()?;
+                Err::<(), String>("cut".to_owned())
+            })
+            .expect_err("cut short");
+
+            let recorded = file(&dir.join("answered.tsv"));
+            let refuse = || {
+                let why = record_answer(&dir, "q1", "lift", Some("lift"), &Pace::fake(0))
+                    .expect_err("a second answer");
+                assert!(why.starts_with("q1 is answered already"), "{why}");
+                assert_eq!(file(&dir.join("answered.tsv")), recorded);
+            };
+            refuse();
+            let why = settle(&run, "q1", Some(&five)).expect_err("no lift");
+            assert!(why.contains("was cut short"), "{why}");
+            let checked = block_on(check_waiting(world.dyn_forge(), &opened)).expect("check");
+            assert_eq!(checked, ["waitlist 1 q1"]);
+
+            let next = run.join("continuation.md");
+            fs::write(&next, CONTINUATION).expect("continuation");
+            looped.hand_back(1, "next", &run, &next.display().to_string(), "-");
+            looped.end();
+            assert_eq!(file(&dir.join("answers.md")).matches("Not now.").count(), 1);
+            refuse();
+
+            assert_eq!(settle(&run, "q1", None), Ok(vec!["settled\tq1".to_owned()]));
+            let log = file(&run.join("steps/s1/log.md"));
+            assert_eq!(log.matches(" answer: q1 ").count(), 1, "{log}");
+            assert!(log.contains(" answer: q1 holds s1: Not now."), "{log}");
+        }
+    }
+
+    /// #9773: larch asking its question again while a settle that logged the
+    /// answer is unfinished logs no second ask.
+    #[test]
+    fn a_question_asked_again_during_its_settle_is_logged_once() {
+        for kind in KINDS {
+            for asked in [true, false] {
+                let (looped, run) = running(kind);
+                let opened = Run::open(&run).expect("run");
+                let holds = ["s1".to_owned()];
+                let ask = || waitlist::ask_once(&opened, &holds, "Which way?").expect("asked");
+                assert_eq!(ask(), "q1");
+                record_answer(&looped.dir(), "q1", "Left.", None, &Pace::fake(0)).expect("answer");
+                let log = run.join("steps/s1/log.md");
+                if !asked {
+                    // The add itself was cut short before its log line.
+                    fs::remove_file(&log).expect("no ask");
+                }
+                // Stopped right after the answer's log line.
+                let kept = [run.join("waiting.tsv"), looped.dir().join("answered.tsv")];
+                let before = kept.each_ref().map(|path| file(path));
+                settle(&run, "q1", None).expect("settled");
+                for (path, text) in kept.iter().zip(&before) {
+                    fs::write(path, text).expect("as before");
+                }
+                assert_eq!(ask(), "q1");
+                assert_eq!(settle(&run, "q1", None), Ok(vec!["settled\tq1".to_owned()]));
+                let text = file(&log);
+                assert_eq!(
+                    text.matches(" ask: q1 ").count(),
+                    usize::from(asked),
+                    "{text}"
+                );
+                assert_eq!(text.matches(" answer: q1 ").count(), 1, "{text}");
+            }
         }
     }
 }
