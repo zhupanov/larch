@@ -298,6 +298,11 @@ mod reviewed_gate_tests {
                 (&b"findings-1.m"[..], "cut short"),
                 (b"../findings-1.md\n", "no path"),
                 (b"\xff\n", "UTF-8"),
+                (b"/generation invalid\n", "no generation id"),
+                (
+                    b"/generation 0123456789ABCDEF0123456789ABCDEF\n",
+                    "no generation id",
+                ),
             ] {
                 let head = sha('a');
                 let gate = Gate::new(kind, StepState::Review, &head);

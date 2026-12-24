@@ -172,11 +172,22 @@ pub(super) fn listable(rel: &str) -> bool {
             .all(|part| !matches!(part, "" | "." | "..") && !part.contains('\0'))
 }
 
+/// Whether `line` is a list's first line as [`write_carried`] writes it: 32
+/// lowercase hex digits after [`GENERATION`].
+fn is_generation(line: &str) -> bool {
+    line.strip_prefix(GENERATION).is_some_and(|id| {
+        id.len() == 32
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+    })
+}
+
 /// The files the continuation carried into `dir` and no fetch verified. No
 /// `carried` file lists none.
 ///
 /// # Errors
-/// Names a `carried` file that can't be read, or that no writer finished:
+/// Names a `carried` file that can't be read, or that no writer wrote whole:
 /// then which files are copies is unknown.
 pub(super) fn read_carried(dir: &Path) -> Result<Carried, String> {
     let path = dir.join(CARRIED);
@@ -200,6 +211,12 @@ pub(super) fn read_carried(dir: &Path) -> Result<Carried, String> {
     let generation = lines
         .next_if(|line| line.starts_with(GENERATION))
         .map(str::to_owned);
+    if generation
+        .as_deref()
+        .is_some_and(|line| !is_generation(line))
+    {
+        return Err(bad("its first line holds no generation id"));
+    }
     let names: Vec<String> = lines.map(str::to_owned).collect();
     if let Some(line) = names.iter().find(|line| !listable(line)) {
         return Err(bad(&format!("`{}` is no path in the step", line.trim())));
