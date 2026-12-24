@@ -44,8 +44,10 @@ pub struct RecoveryRequest<'a> {
     pub caller: &'a str,
     pub context: &'a str,
     /// When the caller's time ends, on the host's monotonic clock. Every probe
-    /// ends by then and nothing is signaled past it. The row then stays for a
-    /// later attempt, which for an epic job goes on with the same grace.
+    /// ends by then and nothing is signaled past it, but for the KILL that
+    /// follows an ordinary job's TERM: its probes have about a second more. The
+    /// row then stays for a later attempt, which for an epic job goes on with
+    /// the same grace.
     pub until: Option<Duration>,
 }
 

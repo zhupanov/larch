@@ -230,6 +230,11 @@ impl<'a> JobGroups<'a> {
         let mut worker = validate_process_identity_with_policy(host, self.worker, self.policy);
         if worker.ok && !self.asked.contains(&self.worker.pgid) {
             worker = self.ask_worker(host, request)?;
+            if worker.ok && !self.asked.contains(&self.worker.pgid) {
+                // The TERM was not delivered: the next look may ask again.
+                host.sleep(JOB_GROUPS_POLL);
+                look = self.look(host);
+            }
         }
         if !worker.ok && !worker.proves_gone(self.worker) {
             return Err(worker.reason);
@@ -360,7 +365,7 @@ impl<'a> JobGroups<'a> {
         Ok(())
     }
 
-    /// Note a TERM that was just sent. The first one starts the grace. One
+    /// Note a TERM that was just delivered. The first one starts the grace. One
     /// that cannot be stored is a later stop's to send again.
     fn note_term(&mut self, host: &dyn ProcessIdentityHost, pgid: i32, grace: Duration) {
         self.asked.insert(pgid);
@@ -370,7 +375,8 @@ impl<'a> JobGroups<'a> {
         let _ = self.evidence.store(&StopRecord::Term { pgid, at_ms });
     }
 
-    /// TERM to the worker's group, bound to the worker's own identity.
+    /// TERM to the worker's group, bound to the worker's own identity. One that
+    /// was not delivered is not noted, so the group is still to be asked.
     fn ask_worker(
         &mut self,
         host: &dyn ProcessIdentityHost,
@@ -379,7 +385,7 @@ impl<'a> JobGroups<'a> {
         let descendants = collect_descendants(host, self.worker.pid);
         request.in_time(host)?;
         self.store_asking(self.worker.pgid)?;
-        let validation = signal_group_and_descendants(
+        let signaled = signal_group_and_descendants(
             host,
             &SignalRequest {
                 log_path: request.log_path,
@@ -389,17 +395,19 @@ impl<'a> JobGroups<'a> {
                 signal: TerminateSignal::Term,
                 caller: request.caller,
                 reason: request.reason,
+                until: None,
             },
             self.policy,
         );
-        if validation.ok {
+        if signaled.delivered {
             self.note_term(host, self.worker.pgid, request.grace);
         }
-        Ok(validation)
+        Ok(signaled.validation)
     }
 
     /// Send `signal` to each group of `live` that has not had it, or to `only`
-    /// that one, when a recorded member still proves the group is the job's.
+    /// that one, when a recorded member still proves the group is the job's. A
+    /// TERM that was not delivered leaves its group to be asked at a later look.
     /// Whether any was sent.
     fn signal_groups(
         &mut self,
@@ -427,21 +435,22 @@ impl<'a> JobGroups<'a> {
             if signal == TerminateSignal::Term {
                 self.store_asking(pgid)?;
             }
-            if signal_group_from_anchor(
+            let Some(signaled) = signal_group_from_anchor(
                 host,
                 &self.groups[index].anchors,
                 signal,
                 request.log_path,
                 request.caller,
                 request.reason,
-            )
-            .is_none()
-            {
+            ) else {
                 continue;
-            }
+            };
             sent = true;
             match signal {
-                TerminateSignal::Term => self.note_term(host, pgid, request.grace),
+                TerminateSignal::Term if signaled.delivered => {
+                    self.note_term(host, pgid, request.grace);
+                }
+                TerminateSignal::Term => {}
                 TerminateSignal::Kill => self.groups[index].killed = true,
             }
         }
@@ -467,8 +476,13 @@ impl<'a> JobGroups<'a> {
             .iter()
             .filter(|row| owned.contains(&row.pid) && !self.is_recorded(host, row))
             .collect();
-        if !new.is_empty() {
-            self.record(host, &new)?;
+        if !new.is_empty()
+            && let Err(reason) = self.record(host, &new)
+        {
+            // This may be the stop's last look, and a later stop has no other
+            // trace of a group whose leader and parent are gone by then.
+            let _ = self.save();
+            return Err(reason);
         }
         let proven = self.session_is_the_jobs(host, &rows);
         let mut live: Vec<LiveGroup> = self
@@ -753,6 +767,13 @@ mod tests {
         /// Whether the worker's next probe after its coming TERM was stored
         /// fails, once.
         fail_before_term: Cell<bool>,
+        /// The looks at the table up to one that takes a time and fails, once.
+        failing_look: Cell<Option<(usize, Duration)>>,
+        /// A signal that is not delivered before a time.
+        undeliverable: Cell<Option<(TerminateSignal, Duration)>>,
+        /// What one `ps` probe takes.
+        probe_takes: Cell<Duration>,
+        probes_until: Cell<Option<Duration>>,
         /// When the evidence can be stored, or from the start.
         storable_from: Cell<Duration>,
         evidence: OnceCell<tempfile::TempDir>,
@@ -908,6 +929,13 @@ mod tests {
                 self.fail_before_term.set(false);
                 return IdentityProbeOutput::Error;
             }
+            let end = self.now.get() + self.probe_takes.get();
+            let until = self.probes_until.get().unwrap_or(Duration::MAX);
+            if end > until {
+                self.now.set(until.max(self.now.get()));
+                return IdentityProbeOutput::Timeout;
+            }
+            self.now.set(end);
             self.row(pid).map_or(IdentityProbeOutput::Missing, |_| {
                 IdentityProbeOutput::Stdout(format!("Fri Jul  3 17:01:02 2026 job {pid}\n"))
             })
@@ -942,6 +970,13 @@ mod tests {
         }
         fn signal_group(&self, pgid: i32, signal: TerminateSignal) -> bool {
             let now = self.now.get();
+            if self
+                .undeliverable
+                .get()
+                .is_some_and(|(refused, until)| refused == signal && now < until)
+            {
+                return false;
+            }
             self.look_takes.set(Duration::ZERO);
             self.signals
                 .borrow_mut()
@@ -976,6 +1011,9 @@ mod tests {
         fn monotonic_now(&self) -> Duration {
             self.now.get()
         }
+        fn bound_probes(&self, until: Option<Duration>) -> Option<Duration> {
+            self.probes_until.replace(until)
+        }
         fn wall_time_secs(&self) -> f64 {
             self.now.get().as_secs_f64()
         }
@@ -990,6 +1028,13 @@ mod tests {
         }
         fn process_table(&self) -> Option<Vec<ProcessRow>> {
             self.now.set(self.now.get() + self.look_takes.get());
+            if let Some((looks, takes)) = self.failing_look.take() {
+                if looks == 1 {
+                    self.now.set(self.now.get() + takes);
+                    return None;
+                }
+                self.failing_look.set(Some((looks - 1, takes)));
+            }
             (!self.unreadable.get()).then(|| {
                 self.processes
                     .borrow()
@@ -1148,6 +1193,24 @@ mod tests {
     }
 
     #[test]
+    fn a_group_seen_as_the_time_ran_out_is_known_to_a_later_stop() {
+        let table = job(Some(0), Some(0));
+        let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+        table.processes.borrow_mut().extend([
+            process(32, WRAPPER, 32, 32, None),
+            process(33, 32, 32, 32, None),
+        ]);
+        // The second table of the first look uses up the caller's time.
+        table.failing_look.set(Some((2, Duration::from_secs(3))));
+        let cut = Some(Duration::from_secs(2));
+        assert_eq!(table.stop_within(&worker, &daemon, cut), STOP_TIME_LIMIT);
+        assert_eq!(table.signaled(), []);
+        table.remove(&[32, WRAPPER]);
+        assert_eq!(table.stop(&worker, &daemon), "process-group-unverified:32");
+        assert!(table.signaled().iter().all(|(pgid, _)| *pgid != 32));
+    }
+
+    #[test]
     fn no_term_is_sent_before_every_known_member_is_stored() {
         let table = job(Some(0), Some(0));
         let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
@@ -1205,6 +1268,82 @@ mod tests {
         let signals = table.signals.borrow();
         assert_eq!(signals[0], (WORKER, Term, 500));
         assert!(signals.contains(&(WORKER, Kill, 500 + GRACE.as_secs())));
+    }
+
+    #[test]
+    fn a_term_that_was_not_delivered_is_sent_again_with_the_full_grace() {
+        let stop = |cut: Option<Duration>| {
+            let table = job(None, Some(0));
+            let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+            table
+                .undeliverable
+                .set(Some((Term, Duration::from_secs(5))));
+            if cut.is_some() {
+                assert_eq!(table.stop_within(&worker, &daemon, cut), STOP_TIME_LIMIT);
+                assert_eq!(table.signaled(), []);
+                assert_eq!((table.stored("asking"), table.stored("term")), (1, 0));
+                table.now.set(Duration::from_secs(500));
+            }
+            assert_eq!(table.stop(&worker, &daemon), "terminated");
+            assert_eq!(table.stored("asking"), 1);
+            table.signals.take()
+        };
+        // By the same stop, and by a later one.
+        for (cut, sent) in [(None, 5), (Some(Duration::from_secs(3)), 500)] {
+            let signals = stop(cut);
+            assert_eq!(signals[0], (WORKER, Term, sent));
+            let killed = signals.iter().find(|(_, signal, _)| *signal == Kill);
+            assert_eq!(killed.expect("KILL").2, sent + GRACE.as_secs());
+        }
+    }
+
+    /// End the worker's group as an ordinary job's, by `until`.
+    fn terminate(table: &Table, until: Option<Duration>) -> crate::TerminationResult {
+        let worker = table.identity(WORKER);
+        table.probe_takes.set(Duration::from_millis(100));
+        table.probes_until.set(until);
+        let result = crate::terminate_validated_process_group_and_confirm_by(
+            table,
+            &worker,
+            ProcessIdentityValidationPolicy::ExactCommand,
+            None,
+            "test",
+            "timeout",
+            until,
+        );
+        assert_eq!(table.probes_until.get(), until, "the caller's own bound");
+        result
+    }
+
+    #[test]
+    fn an_ordinary_term_is_sent_only_when_its_kill_fits_and_is_then_followed_up() {
+        // The wrapper ignores TERM. Two probes of 100 ms come before the first
+        // look at the time, and the two of the final validations after it.
+        let table = job(None, None);
+        let result = terminate(&table, Some(Duration::from_millis(2_300)));
+        assert_eq!(
+            (result.terminated, result.reason.as_str()),
+            (false, STOP_TIME_LIMIT)
+        );
+        assert_eq!(table.signaled(), []);
+        assert_eq!(table.now.get(), Duration::from_millis(400));
+
+        // The KILL's own two probes end past the caller's time.
+        let table = job(None, None);
+        let result = terminate(&table, Some(Duration::from_millis(2_450)));
+        assert!(result.terminated, "{result:?}");
+        assert_eq!(table.signaled(), [(WORKER, Term), (WORKER, Kill)]);
+        assert!(table.row(WRAPPER).is_none());
+    }
+
+    #[test]
+    fn an_ordinary_kill_that_is_refused_still_goes_on_to_the_confirmation() {
+        // The wrapper ends by itself after the KILL that was not delivered.
+        let table = job(Some(3), None);
+        table.undeliverable.set(Some((Kill, Duration::MAX)));
+        let result = terminate(&table, None);
+        assert!(result.terminated, "{result:?}");
+        assert_eq!(table.signaled(), [(WORKER, Term)]);
     }
 
     #[test]

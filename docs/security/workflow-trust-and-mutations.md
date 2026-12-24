@@ -700,7 +700,10 @@ wrapper can exit while its descendants remain owned. During TERM-to-KILL
 escalation, larch captures and revalidates a live non-leader group member before
 using it as a one-call escalation anchor. If neither the leader nor such a
 validated anchor remains, larch retains the record instead of signaling a bare,
-possibly recycled numeric group.
+possibly recycled numeric group. A caller with a time limit gets no TERM unless
+the two seconds to the KILL end within it. Once the TERM is sent, the
+escalation is finished while its anchors are known, up to a second past that
+limit.
 
 An `implement-epic land` or `review-cli` job that larch's own entry point runs,
 and every job an explicit `implement-epic` sweep stops, is accounted for by all
@@ -724,7 +727,7 @@ TERM the stop appends these identities to an owner-only file beside the
 registry row, `.<row>.stop.jsonl`, bound to the job by its daemon's PID, start
 time and birth identity. While any of them could not be stored, nothing is
 signaled. The file also holds each TERM twice: the intent before the signal and
-the time after it. Only the second counts as a TERM to a later stop. A later
+the time after its delivery. Only the second counts as a TERM to a later stop. A later
 stop loads the file and revalidates each identity before it signals. A file
 that is there but unreadable, or a symlink, proves nothing. The file goes with
 the row.
