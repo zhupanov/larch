@@ -589,27 +589,35 @@ mod round_files_tests {
         for kind in KINDS {
             let (world, pr, _) = world(kind);
             let step_dir = dir(&world);
-            own(
-                &world,
-                &pr,
-                "findings-2-codex.md",
-                "## 1. blocking: first\n",
-            );
-            fs::write(
-                step_dir.join("findings-2-codex.md"),
-                "## 1. blocking: twin\n",
-            )
-            .expect("local");
+            let heads = format!("heads: {}\n", "a".repeat(40));
+            let of = |text: &str| format!("{heads}## 1. blocking: {text}\n");
+            own(&world, &pr, "findings-2-codex.md", &of("first"));
+            fs::write(step_dir.join("findings-2-codex.md"), of("twin")).expect("local");
             let adopted = lines(adopt(&world, &pr, "findings-2-codex.md"));
             assert_eq!(adopted, vec!["adopted findings-2-codex.md".to_owned()]);
             assert_eq!(
                 fs::read_to_string(step_dir.join("findings-2-codex.md")).expect("file"),
-                "## 1. blocking: first\n"
+                of("first")
             );
             assert_eq!(
                 lines(adopt(&world, &pr, "findings-2-codex.md")),
                 vec!["same findings-2-codex.md".to_owned()]
             );
+            for (reviewer, text) in [
+                ("cursor", format!("{heads}{}", of("two lines"))),
+                ("opus", of("short").replace(&"a".repeat(40), "abc1234")),
+                ("fable", "## 1. blocking: none\n".to_owned()),
+            ] {
+                let file = format!("findings-2-{reviewer}.md");
+                own(&world, &pr, &file, &text);
+                fs::write(step_dir.join(&file), "result: none\n").expect("local");
+                let error = adopt(&world, &pr, &file).expect_err("refused");
+                assert!(error.starts_with(&format!("{file} has no one")), "{error}");
+                // The same text here already is no better.
+                fs::write(step_dir.join(&file), &text).expect("local");
+                let error = adopt(&world, &pr, &file).expect_err("refused");
+                assert!(error.starts_with(&format!("{file} has no one")), "{error}");
+            }
             fs::write(step_dir.join("session-codex.md"), "019ae1c2-session\n").expect("session");
             assert_eq!(
                 lines(adopt(&world, &pr, "session-codex.md")),
@@ -627,17 +635,8 @@ mod round_files_tests {
                 vec!["kept vote-2-1-codex.md".to_owned()]
             );
             // A late call: a successor reserved round 3 past this call's round 2.
-            fs::write(
-                step_dir.join("findings-2-claude.md"),
-                "## 1. blocking: late\n",
-            )
-            .expect("late");
-            own(
-                &world,
-                &pr,
-                "findings-2-claude.md",
-                "## 1. blocking: counted\n",
-            );
+            fs::write(step_dir.join("findings-2-claude.md"), of("late")).expect("late");
+            own(&world, &pr, "findings-2-claude.md", &of("counted"));
             fs::write(step_dir.join("round-3"), "").expect("reservation");
             assert_eq!(
                 lines(adopt(&world, &pr, "findings-2-claude.md")),
@@ -645,7 +644,7 @@ mod round_files_tests {
             );
             assert_eq!(
                 fs::read_to_string(step_dir.join("findings-2-claude.md")).expect("file"),
-                "## 1. blocking: late\n"
+                of("late")
             );
             assert!(adopt(&world, &pr, "findings-2.md").is_err());
             assert!(adopt(&world, &pr, "findings-9-codex.md").is_err());

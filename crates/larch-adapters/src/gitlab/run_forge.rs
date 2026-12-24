@@ -2928,6 +2928,7 @@ impl GitLabRunForge<'_> {
                     .await
                     .map_err(|error| failure(&error))?;
                 Ok(Some(Branch {
+                    head: branch.commit.id,
                     protected: branch.protected,
                     default: settings.default_branch.as_deref() == Some(name),
                 }))

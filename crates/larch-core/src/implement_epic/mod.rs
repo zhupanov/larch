@@ -33,6 +33,7 @@
 //! * [`found`]: what a run files (section 3, What a run finds).
 //! * [`cost`]: context measurement, pricing, and the tripwire (section 1, Context limits; section 3, Cost accounting and the tripwire).
 //! * [`panel_pins`]: protocol 2's reviewer pins and the reviewer probe's results (#9176).
+//! * [`inputs`]: what a review round was asked and what it read.
 //! * [`panel_sessions`]: a reviewer's one session in a step, and which
 //!   answers are posted or set aside (#9181).
 //! * [`risk`]: a step's risk level and the review panel it picks (#9171).
@@ -86,6 +87,7 @@ pub mod found;
 pub mod grants;
 pub mod handback;
 pub mod identity;
+pub mod inputs;
 pub mod installation;
 pub mod landing;
 pub mod ledger;

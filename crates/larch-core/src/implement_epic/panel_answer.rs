@@ -9,6 +9,7 @@
 use super::{
     is_token,
     panel_pins::Role,
+    reviewed::two_heads_lines,
     settle::{Choice, choice, sections, severity, value},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -64,7 +65,8 @@ pub fn file_name(role: Role, round: &str, reviewer: &str) -> String {
 ///
 /// # Errors
 /// Names every fault of the markers, the heads, the counts and the role's
-/// grammar, the grammar's faults separated by `; `.
+/// grammar, the grammar's faults separated by `; `, and a second `heads:` line
+/// before a review's or check's first finding.
 pub fn file_text(
     answer: &str,
     heads: &[Option<String>],
@@ -94,6 +96,9 @@ pub fn file_text(
     }
     let mut text = file.join("\n");
     text.push('\n');
+    if !matches!(grammar, Grammar::Vote(_)) && two_heads_lines(&text) {
+        return Err("two `heads:` lines before the first finding".to_owned());
+    }
     Ok(text)
 }
 

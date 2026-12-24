@@ -184,7 +184,10 @@ mod timeline_tests {
             for entry in entries.iter().filter(|entry| entry.phase == "wait") {
                 assert!(matches!(entry.form(), Ok(Some(Text::Wait(_)))), "{entry:?}");
             }
-            for entry in entries.iter().filter(|entry| entry.phase == "note") {
+            // These steps' rounds have no record, which the gate notes in words.
+            for entry in entries.iter().filter(|entry| {
+                entry.phase == "note" && !entry.text.starts_with("its rounds have no inputs-")
+            }) {
                 assert!(
                     matches!(entry.form(), Ok(Some(Text::Landing(_)))),
                     "{entry:?}"

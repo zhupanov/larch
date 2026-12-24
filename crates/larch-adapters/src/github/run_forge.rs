@@ -3015,7 +3015,9 @@ impl GitHubRunForge<'_> {
             return Err(status_failure(status, &value, "branch"));
         }
         let (_, repo) = self.repo(project).await?;
+        let head = value.pointer("/commit/sha").and_then(Value::as_str);
         Ok(Some(Branch {
+            head: head.unwrap_or_default().to_owned(),
             protected: value
                 .get("protected")
                 .and_then(Value::as_bool)
