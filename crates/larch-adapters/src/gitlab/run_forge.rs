@@ -1026,6 +1026,16 @@ impl<'a> GitLabRunForge<'a> {
                 })
                 .collect());
         }
+        let project = issue_parts(target)?.0;
+        let mut comments = self.unjudged_comments(target).await?;
+        for comment in &mut comments {
+            let author = comment.author_id.parse().map_err(other)?;
+            comment.trusted = self.trusted(&project, author).await;
+        }
+        Ok(comments)
+    }
+
+    async fn unjudged_comments(&self, target: &str) -> Result<Vec<Comment>, Failure> {
         let (project, iid) = issue_parts(target)?;
         let notes = if target.contains('!') {
             self.client
@@ -1037,20 +1047,19 @@ impl<'a> GitLabRunForge<'a> {
                 .await
         }
         .map_err(|error| failure(&error))?;
-        let mut comments = Vec::new();
-        for note in notes.into_iter().filter(|note| !note.system) {
-            let trusted = self.trusted(&project, note.author.id).await;
-            comments.push(Comment {
+        Ok(notes
+            .into_iter()
+            .filter(|note| !note.system)
+            .map(|note| Comment {
                 id: note.id.to_string(),
                 author: note.author.username,
                 author_id: note.author.id.to_string(),
-                trusted,
+                trusted: false,
                 body: note.body,
                 created_at: note.created_at,
                 system: false,
-            });
-        }
-        Ok(comments)
+            })
+            .collect())
     }
 
     async fn pipeline_checks(

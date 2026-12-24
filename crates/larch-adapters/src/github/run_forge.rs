@@ -2489,6 +2489,14 @@ impl GitHubRunForge<'_> {
         Ok(comments.iter().map(comment_view).collect())
     }
 
+    async fn unjudged_comments(&self, target: &str) -> Result<Vec<Comment>, Failure> {
+        let mut comments = self.comments(target).await?;
+        for comment in &mut comments {
+            comment.trusted = false;
+        }
+        Ok(comments)
+    }
+
     async fn post_comment(&self, target: &str, body: &str) -> Result<String, Failure> {
         let (repository, number) = parts(target)?;
         let comment = self

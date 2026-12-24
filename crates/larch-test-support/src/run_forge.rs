@@ -1413,6 +1413,9 @@ impl RunForge for FakeRunForge {
     }
 
     fn read_issue<'a>(&'a self, issue: &'a str) -> RunFuture<'a, Issue> {
+        if let Err(failure) = self.check("read_issue") {
+            return boxed(Err(failure));
+        }
         let state = self.state();
         boxed(
             state
@@ -1517,6 +1520,16 @@ impl RunForge for FakeRunForge {
                 })
                 .ok_or_else(|| not_found(target)),
         )
+    }
+
+    fn unjudged_comments<'a>(&'a self, target: &'a str) -> RunFuture<'a, Vec<Comment>> {
+        Box::pin(async move {
+            let mut comments = self.comments(target).await?;
+            for comment in &mut comments {
+                comment.trusted = false;
+            }
+            Ok(comments)
+        })
     }
 
     fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> RunFuture<'a, String> {

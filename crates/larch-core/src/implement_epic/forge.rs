@@ -1174,6 +1174,10 @@ pub trait RunForge: Send + Sync {
     ) -> RunFuture<'a, Option<String>>;
     /// Comments of an epic, issue, or change, oldest first.
     fn comments<'a>(&'a self, target: &'a str) -> RunFuture<'a, Vec<Comment>>;
+    /// The comments of an issue or a change, with no read about their
+    /// authors: [`Comment::trusted`] is always false. For a caller that reads
+    /// [`RunForge::access_level`] of the authors it needs.
+    fn unjudged_comments<'a>(&'a self, target: &'a str) -> RunFuture<'a, Vec<Comment>>;
     fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> RunFuture<'a, String>;
     fn edit_comment<'a>(&'a self, target: &'a str, id: &'a str, body: &'a str)
     -> RunFuture<'a, ()>;
@@ -1500,6 +1504,10 @@ macro_rules! impl_run_forge {
 
             fn comments<'a>(&'a self, target: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::Comment>> {
                 Box::pin(self.comments(target))
+            }
+
+            fn unjudged_comments<'a>(&'a self, target: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::Comment>> {
+                Box::pin(self.unjudged_comments(target))
             }
 
             fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, String> {

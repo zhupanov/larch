@@ -430,6 +430,47 @@ mod gitlab_tests {
     }
 
     #[test]
+    fn unjudged_comments_read_no_membership() {
+        use larch_core::implement_epic::forge::RunForge;
+        let notes = format!("{P}/issues/3/notes?sort=asc&per_page=100");
+        let two = format!("[{},{}]", note_json(1, "one"), note_json(2, "two"));
+        let member = || {
+            Exchange::new(
+                "GET",
+                &format!("{P}/members/all/1"),
+                200,
+                r#"{"id":1,"username":"ann","access_level":30}"#,
+            )
+        };
+        // The harness takes these requests and no other: the unjudged read
+        // makes one, and the judged one a membership read for each note.
+        let harness = Harness::new(
+            vec![
+                Exchange::new("GET", &notes, 200, &two),
+                Exchange::new("GET", &notes, 200, &two),
+                member(),
+                member(),
+            ],
+            &["glpat-one"],
+        );
+        let forge = GitLabRunForge::new(
+            &harness.client,
+            larch_core::gitlab::GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let forge: &dyn RunForge = &forge;
+        let unjudged = harness.run(forge.unjudged_comments("group/sub/project#3"));
+        let mut unjudged = unjudged.expect("unjudged");
+        assert!(unjudged.iter().all(|comment| !comment.trusted));
+        let judged = harness.run(forge.comments("group/sub/project#3"));
+        for comment in &mut unjudged {
+            comment.trusted = true;
+        }
+        assert_eq!(judged.expect("judged"), unjudged);
+        harness.finish();
+    }
+
+    #[test]
     fn paged_reads_follow_link_and_next_page_headers_on_one_origin() {
         let notes = format!("{P}/issues/3/notes");
         let first = format!("{notes}?sort=asc&per_page=100");

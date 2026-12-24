@@ -852,6 +852,12 @@ pub async fn reformat_make(
                 Verdict::Full("the branch exists with no open PR".to_owned()).line(),
             ]);
         }
+        // Read before the push: a read that failed after it would leave a
+        // branch with no PR.
+        let item = forge
+            .read_issue(&issue)
+            .await
+            .map_err(|error| error.to_string())?;
         let formatted = match workspace
             .format_branch(
                 &settings.clone_url,
@@ -872,10 +878,6 @@ pub async fn reformat_make(
             return Ok(vec![Verdict::Full("nothing changed".to_owned()).line()]);
         }
         lines.push(format!("counts {} {}", formatted.files, formatted.lines));
-        let item = forge
-            .read_issue(&issue)
-            .await
-            .map_err(|error| error.to_string())?;
         let title = format!("Reformat: {}", item.title);
         let body = format!(
             "Formatter output only, made by script.\n\n{}\n",
@@ -1131,9 +1133,9 @@ async fn fact(forge: &dyn RunForge, action: &Action) -> Result<Fact, String> {
 }
 
 /// The numbers of the actions already done: those a marker by an account with
-/// write access to the issue's project records. An access that can't be read
-/// is an error, unless another marker records the same action: that action
-/// may be done or not.
+/// write access to the issue's project records. An author the forge does not
+/// name, or an access that can't be read, is an error, unless another marker
+/// records the same action: that action may be done or not.
 async fn done_numbers(
     preflight: &mut Preflight<'_>,
     project: &str,
@@ -1143,7 +1145,15 @@ async fn done_numbers(
     let mut done = Vec::new();
     let mut unread = Vec::new();
     for (number, comment) in chore::done_markers(comments, actions) {
-        if done.contains(&number) || comment.author_id.is_empty() {
+        if done.contains(&number) {
+            continue;
+        }
+        if comment.author_id.is_empty() {
+            let why = format!(
+                "the forge names no account for the author of action {number}'s done comment {}",
+                comment.id
+            );
+            unread.push((number, why));
             continue;
         }
         let author = Account {
@@ -1191,7 +1201,7 @@ pub async fn run_chore(forge: &dyn RunForge, run: &Run, name: &str) -> Result<Ou
     let actions = parsed?;
     let closing = chore::closing_prs(&actions);
     let comments = forge
-        .comments(&issue)
+        .unjudged_comments(&issue)
         .await
         .map_err(|error| error.to_string())?;
     let done = match done_numbers(&mut preflight, &source, &comments, &actions).await {

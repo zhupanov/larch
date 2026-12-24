@@ -14,6 +14,7 @@ mod scripted_access_tests {
         forge::{AccessTier, Account, Branch, Comment, ForgeKind},
         table::{StateTable, Step, StepKind},
     };
+    use std::sync::atomic::Ordering;
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
 
@@ -223,6 +224,21 @@ mod scripted_access_tests {
             let why = held(&world, &chore_run(&world).0);
             assert!(why.contains("done comment 41, by `mel`"), "{why}");
             world.forge.state().login_holders.clear();
+            world.run.save_waiting(&[]).expect("waiting");
+            // So is one by an account the forge does not name.
+            let author_of = |id: &str| {
+                let mut state = world.forge.state();
+                let issue = state.issues.get_mut(&issue).expect("issue");
+                id.clone_into(&mut issue.comments[0].author_id);
+                drop(state);
+            };
+            author_of("");
+            let why = held(&world, &chore_run(&world).0);
+            assert!(
+                why.contains("no account for the author of action 1's done comment 41"),
+                "{why}"
+            );
+            author_of("id-mel");
 
             for tier in [AccessTier::Write, AccessTier::Read] {
                 world.forge.set_tier(n.app, "mel", tier);
@@ -259,6 +275,27 @@ mod scripted_access_tests {
                 .expect("make")
             };
             assert_eq!(make(), ["full nothing changed"]);
+            // The title and labels are read before the branch is pushed.
+            let failing = |set: bool| {
+                let mut state = world.forge.state();
+                if set {
+                    state.failing.insert("read_issue".to_owned());
+                } else {
+                    state.failing.remove("read_issue");
+                }
+            };
+            let pushed = workspace.pushed.load(Ordering::Relaxed);
+            failing(true);
+            block_on(reformat_make(
+                world.dyn_forge(),
+                &world.pace,
+                &world.run,
+                &workspace,
+                "s1",
+            ))
+            .expect_err("no title");
+            failing(false);
+            assert_eq!(workspace.pushed.load(Ordering::Relaxed), pushed);
             world.forge.set_tier(n.app, "ann", AccessTier::Read);
             let why = held(&world, &make());
             assert!(why.contains("has read access only to"), "{why}");
