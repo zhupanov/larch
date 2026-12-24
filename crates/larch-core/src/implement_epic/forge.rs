@@ -717,8 +717,6 @@ pub trait ApprovalLift: Send + Sync {
 /// What authorizes a lift (#9198, #9199), as its first note names it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LiftKind {
-    /// The approvals-lift section of the step's issue.
-    Section,
     /// The operator's answer `lift` to a question.
     Answer,
     /// The operator's standing grant.
@@ -729,7 +727,6 @@ impl LiftKind {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Section => "section",
             Self::Answer => "answer",
             Self::Grant => "grant",
         }
@@ -743,8 +740,7 @@ impl LiftKind {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Authorization {
     pub kind: LiftKind,
-    /// The issue for a section (`acme/widgets#7`), the question id for an
-    /// answer (`q3`), the grant's id for a grant (`g1`).
+    /// The question id for an answer (`q3`), the grant's id for a grant (`g1`).
     pub reference: String,
     /// The operator's own words, never published.
     pub words: String,
@@ -756,7 +752,6 @@ impl Authorization {
     pub fn text(&self) -> String {
         let reference = &self.reference;
         match self.kind {
-            LiftKind::Section => format!("the approvals-lift section of {reference}"),
             LiftKind::Answer => format!("the operator's answer \"lift\" to {reference}"),
             LiftKind::Grant => format!("the operator's standing grant {reference}"),
         }
@@ -775,7 +770,7 @@ pub struct LiftMerge {
 }
 
 /// The caller's check that a lift is still authorized: `Ok` while it is,
-/// else why not (a hold, a revoked section, an ended grant).
+/// else why not (a hold, an ended grant).
 pub type StillAuthorized<'a> =
     dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> + Send + Sync + 'a;
 

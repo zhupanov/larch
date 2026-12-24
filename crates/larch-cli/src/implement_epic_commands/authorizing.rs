@@ -2,13 +2,12 @@
 //! live each time the landing asks: before the project's lock, again under
 //! it after `land --check`, and last just before the privileged call.
 //!
-//! Two authorizations, tried in this order: (a) the step's issue carries a
-//! lift section honoured for the PR's project; (b) the run's `lifts` row for
-//! the PR, with the record behind it still valid: the operator's used
-//! `lift` answer, or an open standing grant and its `granted.tsv` entry. The
-//! row covers the PR at its head, at a head that makes the same change, or
-//! at a head `lift-carry` carries it to. Nothing else authorizes a lift: no
-//! epic row, no hand-written file, no agent's word.
+//! One authorization: the run's `lifts` row for the PR, with the record
+//! behind it still valid: the operator's used `lift` answer, or an open
+//! standing grant and its `granted.tsv` entry. The row covers the PR at its
+//! head, at a head that makes the same change, or at a head `lift-carry`
+//! carries it to. Nothing else authorizes a lift: no issue text, whoever
+//! wrote it (#9524), no epic row, no hand-written file, no agent's word.
 
 use super::{
     Run,
@@ -20,9 +19,8 @@ use larch_core::implement_epic::{
     evidence::{Checked, Evidence, granted_holds},
     forge::{Authorization, LiftKind, RunForge},
     identity::same_change,
-    lift::{Honoured, lift_section_honoured},
     operator_answers::Lift,
-    table::{Step, project_of},
+    table::Step,
 };
 use std::path::Path;
 
@@ -38,7 +36,7 @@ pub(super) enum Authorized {
     NotCarried(String),
 }
 
-/// Why the operator's lift (b) authorizes nothing.
+/// Why the operator's lift authorizes nothing.
 enum Refused {
     No(String),
     NotCarried(String),
@@ -52,28 +50,14 @@ pub(super) async fn authorize(
     pr: &str,
     head: &str,
 ) -> Authorized {
-    let project = project_of(pr).unwrap_or_default();
-    let section = match &step.issue {
-        Some(issue) => match lift_section_honoured(forge, issue, project).await {
-            Honoured::Honoured => {
-                return Authorized::Yes(Authorization {
-                    kind: LiftKind::Section,
-                    reference: issue.clone(),
-                    words: String::new(),
-                });
-            }
-            Honoured::NotHonoured(why) => why,
-        },
-        None => format!("{} has no issue", step.name),
-    };
     match operator(forge, run, step, pr, head).await {
         Ok(authorization) => Authorized::Yes(authorization),
         Err(Refused::NotCarried(record)) => Authorized::NotCarried(record),
-        Err(Refused::No(why)) => Authorized::No(format!("{section}; {why}")),
+        Err(Refused::No(why)) => Authorized::No(why),
     }
 }
 
-/// (b): the run's `lifts` row for `pr`, valid and covering `head`.
+/// The run's `lifts` row for `pr`, valid and covering `head`.
 async fn operator(
     forge: &dyn RunForge,
     run: &Run,

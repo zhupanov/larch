@@ -2,16 +2,13 @@
 //! step or `none`, with labels, blockers, a merge order and a step name; its
 //! found row records the date, and a child-limit refusal is marked once.
 
-use super::{
-    FoundArgs, Outcome, Run, Verb, approvals::lift_text, checkpoint::unadopt, steps::question_reads,
-};
+use super::{FoundArgs, Outcome, Run, Verb, checkpoint::unadopt, steps::question_reads};
 use larch_core::implement_epic::{
     forge::{FailureKind, ForgeKind, RunForge},
     found::{
         FoundKind, NewStep, check_against, check_cell, check_new_step, filed_row, labels_for,
         new_step, step_name,
     },
-    lift::{Honoured, LIFT_MARKER, filed_by, lift_section_honoured},
     ops::add_step,
     sync::NotChild,
     table::{ADOPT_CHILD_LIMIT, StateTable, Step, WaitingKind, list, project_of},
@@ -45,7 +42,7 @@ pub async fn file_found(
     if kind == FoundKind::Person {
         question_reads(run)?;
     }
-    let (line, issue) = file(forge, run, args, kind, body, checked.target.as_deref()).await?;
+    let (line, issue) = file(forge, args, kind, body, checked.target.as_deref()).await?;
     let mut lines = vec![line];
     if let Some(step) = table.sharing(&issue).first() {
         lines.push(format!("already\t{}\t{}", step.name, step.state));
@@ -183,7 +180,6 @@ async fn retried_issue(
 /// and the issue.
 async fn file(
     forge: &dyn RunForge,
-    run: &Run,
     args: &FoundArgs,
     kind: FoundKind,
     body: &str,
@@ -210,62 +206,12 @@ async fn file(
         return Ok((format!("commented\t{issue}\t{url}"), issue));
     }
     let labels = labels_for(kind, &list(args.labels.as_deref().unwrap_or("-")));
-    let (body, note) = lift_body(forge, &run.epic(), &args.step, &args.project, body).await;
-    if let Some(note) = note {
-        eprintln!("{note}");
-    }
     let issue = forge
-        .create_issue(&args.project, &args.title, &body, &labels)
+        .create_issue(&args.project, &args.title, body, &labels)
         .await
         .map_err(|error| error.to_string())?;
     let url = issue_url(forge, &issue).await;
     Ok((format!("filed\t{issue}\t{url}"), issue))
-}
-
-/// The body of a new issue `found` files in `project` (#9201): `body`, a
-/// blank line, the approvals-lift section and its filing marker, when the
-/// project's requirement is `lift` and some child of `epic` in `project` is
-/// honoured for a PR there; else `body` as given. The note is the stderr
-/// line for a body filed as given when the requirement is neither `none`
-/// nor `kept`: no honoured child, or a failed read.
-pub(super) async fn lift_body(
-    forge: &dyn RunForge,
-    epic: &str,
-    step: &str,
-    project: &str,
-    body: &str,
-) -> (String, Option<String>) {
-    let as_given = |why: String| {
-        (
-            body.to_owned(),
-            Some(format!(
-                "found: no approvals-lift section in the new issue: {why}"
-            )),
-        )
-    };
-    let section = match lift_text(forge, project).await {
-        Ok(text) if text.contains(LIFT_MARKER) => text,
-        Ok(_) => return (body.to_owned(), None),
-        Err(why) => return as_given(why),
-    };
-    let Some(marker) = filed_by("implement-epic", epic, step) else {
-        return as_given(format!("`{epic}` or `{step}` is no single token"));
-    };
-    let Ok(children) = forge.epic_children(epic).await else {
-        return as_given(format!("can't read {epic}'s children"));
-    };
-    for child in children
-        .iter()
-        .filter(|child| project_of(&child.reference) == Some(project))
-    {
-        if lift_section_honoured(forge, &child.reference, project).await == Honoured::Honoured {
-            let body = format!("{}\n\n{section}{marker}\n", body.trim_end_matches('\n'));
-            return (body, None);
-        }
-    }
-    as_given(format!(
-        "no child of {epic} in {project} carries an honoured approvals-lift section"
-    ))
 }
 
 /// The issue's page, or `-` when it cannot be read: the issue is filed, so a

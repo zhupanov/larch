@@ -47,7 +47,7 @@ use larch_adapters::{
     gitlab::GitLabIssueCreateRequest,
     runtime::Cancellation,
 };
-use larch_core::implement_epic::lift::Addition;
+use larch_core::implement_epic::lift::carries_lift_section;
 use larch_core::{
     CreatedIssue, GitHubRepositoryRef, GitHubService, GitHubTransportPolicy, IssueCreateRequest,
     emit_kv, normalize_title_prefix, redact_issue_text_outbound, timestamp, unsigned_integer,
@@ -83,26 +83,7 @@ pub fn create_one(arguments: &[OsString]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let lift = match approvals_lift(&request) {
-        Ok(lift) => lift,
-        Err(message) => {
-            eprintln!("{message}");
-            return ExitCode::from(1);
-        }
-    };
-    // A dry run reads no body, so only a live create composes the lifted one.
-    let lifted = match (&lift, request.dry_run) {
-        (Some((addition, run)), false) => match read_body(&request.body_file).and_then(|body| {
-            addition
-                .apply(&body, "issue", run, "1")
-                .map_err(|why| CreateFailure::new(&why, 1))
-        }) {
-            Ok(body) => Some(body),
-            Err(failure) => return failure.report(),
-        },
-        _ => None,
-    };
-    match plan_create_with_body(&request, lifted.as_deref()) {
+    match plan_create(&request) {
         Err(failure) => failure.report(),
         Ok(CreatePlan::DryRun { title, labels }) => {
             emit_kv("DRY_RUN", "true");
@@ -110,12 +91,6 @@ pub fn create_one(arguments: &[OsString]) -> ExitCode {
             emit_kv("ISSUE_TITLE", &title);
             if !labels.is_empty() {
                 emit_kv("DRY_RUN_LABELS", &labels.join(","));
-            }
-            if let Some((addition, run)) = &lift {
-                emit_kv("DRY_RUN_APPROVALS_LIFT", addition.name());
-                if let Ok(Some(tail)) = addition.tail("issue", run, "1") {
-                    eprintln!("... /issue --approvals-lift: the issue would end with:\n{tail}");
-                }
             }
             ExitCode::SUCCESS
         }
@@ -126,38 +101,21 @@ pub fn create_one(arguments: &[OsString]) -> ExitCode {
                 emit_kv("ISSUE_URL", &created.url);
                 emit_kv("ISSUE_ID", &created.id.to_string());
                 emit_kv("ISSUE_TITLE", &create.title);
-                if let Some((addition, _)) = &lift {
-                    emit_kv("APPROVALS_LIFT", addition.name());
-                }
                 ExitCode::SUCCESS
             }
         },
     }
 }
 
-/// The `--approvals-lift FILE --approvals-lift-run RUN` pair (#9201): the
-/// addition read from `FILE`, which holds `implement-epic lift-section`'s
-/// output, and the filing run's id; `None` when neither is given.
-///
-/// # Errors
-/// One flag without the other, an unreadable file, text that is not
-/// `lift-section` output, or a run id that is not a single token.
-pub fn read_approvals_lift(file: &str, run: &str) -> Result<Option<(Addition, String)>, String> {
-    if file.is_empty() && run.is_empty() {
-        return Ok(None);
-    }
-    if file.is_empty() || run.is_empty() {
-        return Err("--approvals-lift and --approvals-lift-run must appear together".to_owned());
-    }
-    let text = fs::read_to_string(file)
-        .map_err(|error| format!("--approvals-lift file is unreadable: {error}"))?;
-    let addition = Addition::parse(&text)?;
-    addition.tail("issue", run, "1")?;
-    Ok(Some((addition, run.to_owned())))
-}
+/// Why `/issue` and `/epic` refuse the options that once lifted an approval.
+pub const NO_LIFT_AT_FILING: &str = "--approvals-lift and --approvals-lift-run were removed: filing an issue gives no authority over a merge";
+/// Why a body that carries a lift section is not filed.
+pub const NO_LIFT_SECTION: &str = "the body carries an approvals-lift section: filing an issue gives no authority over a merge, so take the section out and approve the changed body";
 
-fn approvals_lift(request: &CreateArguments) -> Result<Option<(Addition, String)>, String> {
-    read_approvals_lift(&request.approvals_lift_file, &request.approvals_lift_run)
+/// Whether `token` spells one of the removed options.
+pub fn is_removed_lift_option(token: &str) -> bool {
+    let name = token.split_once('=').map_or(token, |(name, _)| name);
+    ["--approvals-lift", "--approvals-lift-run"].contains(&name)
 }
 
 /// One usable `create-one` command line.
@@ -174,8 +132,6 @@ struct CreateArguments {
     dry_run: bool,
     operator_invoked: bool,
     assign_authenticated_user: bool,
-    approvals_lift_file: String,
-    approvals_lift_run: String,
 }
 
 /// What `create-one` decided to do once its inputs were resolved.
@@ -293,8 +249,6 @@ fn parse_create_arguments(arguments: &[OsString]) -> Result<CreateArguments, Str
             "--context-file" => &mut parsed.context_file,
             "--run-id" => &mut parsed.run_id,
             "--trusted-root" => &mut parsed.trusted_root,
-            "--approvals-lift" => &mut parsed.approvals_lift_file,
-            "--approvals-lift-run" => &mut parsed.approvals_lift_run,
             "--label" => {
                 let Some(value) = arguments.get(index + 1) else {
                     return Err(format!("{token} requires a value"));
@@ -303,6 +257,7 @@ fn parse_create_arguments(arguments: &[OsString]) -> Result<CreateArguments, Str
                 index += 2;
                 continue;
             }
+            other if is_removed_lift_option(other) => return Err(NO_LIFT_AT_FILING.to_owned()),
             other => return Err(format!("Unknown option: {other}")),
         };
         let Some(value) = arguments.get(index + 1) else {
@@ -348,6 +303,9 @@ fn plan_create_with_body(
                 .map_err(|error| CreateFailure::new(&format!("redaction:{}", error.reason()), 3))
         },
     )?;
+    if carries_lift_section(&body) {
+        return Err(CreateFailure::new(NO_LIFT_SECTION, 2));
+    }
     // A caller that files an OOS body without naming a prefix still gets one,
     // so the `[OOS]` identity every consumer filters on cannot be forgotten.
     if arguments.title_prefix.is_empty() && is_oos_issue_body(&body) {
@@ -620,7 +578,6 @@ pub fn create_issue(spec: &CreateSpec<'_>) -> Result<CreatedIssue, String> {
         dry_run: false,
         operator_invoked: false,
         assign_authenticated_user: spec.assign_authenticated_user,
-        ..CreateArguments::default()
     };
     match plan_create(&arguments).map_err(|failure| failure.error)? {
         CreatePlan::DryRun { .. } => Err("create refused: unexpected dry run".to_owned()),
@@ -645,7 +602,6 @@ pub fn create_issue_text(spec: &CreateTextSpec<'_>) -> Result<CreateIssueOutcome
         dry_run: spec.dry_run,
         operator_invoked: spec.operator_invoked,
         assign_authenticated_user: spec.assign_authenticated_user,
-        ..CreateArguments::default()
     };
     match plan_create_with_body(&arguments, Some(spec.body)).map_err(|failure| failure.error)? {
         CreatePlan::DryRun { title, .. } => Ok(CreateIssueOutcome::DryRun { title }),

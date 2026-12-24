@@ -35,7 +35,6 @@ mod landing_rules;
 mod landing_v2;
 mod left_jobs;
 mod lift_carry;
-mod lift_honoured;
 mod lift_section;
 mod lifts;
 mod lifts_landing;

@@ -1169,8 +1169,7 @@ mod github_run_forge_tests {
             forge.access_level("o/r", &ann).await.expect("tier"),
             AccessTier::Maintain
         );
-        // A `write` collaborator is below Maintain, so no lift section they
-        // wrote or edited is honoured (#9201).
+        // A `write` collaborator is below Maintain.
         assert_eq!(
             forge.access_level("o/r", &ann).await.expect("tier"),
             AccessTier::Write

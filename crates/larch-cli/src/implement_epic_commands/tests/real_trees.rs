@@ -139,9 +139,9 @@ mod real_trees_tests {
     }
 
     /// A step reviewed at `reviewed` whose one PR stands at `head`, its
-    /// approval lifted by the issue's section.
+    /// approval lifted at that head.
     fn moved(repo: &Repo, kind: ForgeKind, reviewed: &str, head: &str) -> Lifting {
-        let step = lifting(repo, kind, By::Section, reviewed, head);
+        let step = lifting(repo, kind, reviewed, head, head);
         let mut table = step.world.run.table().expect("table");
         table.get_mut("s1").expect("s1").head = vec![reviewed.to_owned()];
         step.world.run.save_table(&table).expect("table");
@@ -149,9 +149,9 @@ mod real_trees_tests {
         step
     }
 
-    fn lifting(repo: &Repo, kind: ForgeKind, by: By, lifted: &str, head: &str) -> Lifting {
-        let step = Lifting::at(kind, StepKind::Issue, by, head, lifted);
-        let source = repo.source(kind, lifted, head);
+    fn lifting(repo: &Repo, kind: ForgeKind, reviewed: &str, lifted: &str, head: &str) -> Lifting {
+        let step = Lifting::at(kind, StepKind::Issue, By::Answer, head, lifted);
+        let source = repo.source(kind, reviewed, head);
         let mut state = step.world.forge.state();
         let settings = state.settings.get_mut(names(kind).lib);
         settings.expect("project").clone_url = source.url;
@@ -256,7 +256,7 @@ mod real_trees_tests {
             assert!(line.starts_with(&expected), "{kind:?}: land: {line}");
 
             // Only an equal tree reuses the lift with no `lift-carry`.
-            let step = lifting(repo, kind, By::Answer, reviewed, head);
+            let step = lifting(repo, kind, reviewed, reviewed, head);
             let line = last(&step.land());
             let record = step.world.run.dir.join("steps/s1/carry-1.txt");
             if want == Want::Same {

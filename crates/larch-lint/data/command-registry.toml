@@ -6689,15 +6689,6 @@ clean_install_test = "clean-install-implement-epic-approvals"
 
 [[commands]]
 domain = "implement-epic"
-verb = "lift-section"
-machine_stdout = false
-owner = "rust"
-planning_issue = 9201
-migration_issue = 9201
-clean_install_test = "clean-install-implement-epic-lift-section"
-
-[[commands]]
-domain = "implement-epic"
 verb = "land"
 machine_stdout = false
 owner = "rust"
@@ -7514,7 +7505,7 @@ rust = ["difficulty-calibration analyze"]
 [[callers]]
 path = "skills/epic/SKILL.md"
 kind = "skill"
-rust = ["epic gitlab-create", "epic gitlab-finish", "epic gitlab-prepare", "epic gitlab-resume", "epic gitlab-sync", "epic mark-in-flight", "epic mutate", "epic persist-proposal", "epic prepare", "epic reconcile-in-flight", "epic record-resolved", "epic verify", "epic wire", "implement-epic lift-section", "session setup", "verify skill-called"]
+rust = ["epic gitlab-create", "epic gitlab-finish", "epic gitlab-prepare", "epic gitlab-resume", "epic gitlab-sync", "epic mark-in-flight", "epic mutate", "epic persist-proposal", "epic prepare", "epic reconcile-in-flight", "epic record-resolved", "epic verify", "epic wire", "session setup", "verify skill-called"]
 
 [[callers]]
 path = "skills/file-bug/SKILL.md"
@@ -7874,7 +7865,7 @@ rust = ["final-report write"]
 [[callers]]
 path = "skills/issue/SKILL.md"
 kind = "skill"
-rust = ["implement-epic lift-section", "issue add-blocked-by", "issue allocate-candidates", "issue cleanup-failed", "issue create-batch", "issue create-one", "issue fetch-issue-details", "issue list-issues", "issue parse-input", "issue probe-blocker", "issue resolve-repo", "issue write-sentinel", "oos file-conflict-deps", "session setup", "verify skill-called"]
+rust = ["issue add-blocked-by", "issue allocate-candidates", "issue cleanup-failed", "issue create-batch", "issue create-one", "issue fetch-issue-details", "issue list-issues", "issue parse-input", "issue probe-blocker", "issue resolve-repo", "issue write-sentinel", "oos file-conflict-deps", "session setup", "verify skill-called"]
 
 [[callers]]
 path = "skills/learn-from-bugs/SKILL.md"
