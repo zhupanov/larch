@@ -62,6 +62,7 @@ mod scripted_access_tests {
         world.forge.state().branches.insert(
             format!("{lib}:old"),
             Branch {
+                head: String::new(),
                 protected: false,
                 default: false,
             },
