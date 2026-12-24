@@ -8,8 +8,8 @@ mod lift_refusal_tests {
     use super::super::create_batch;
     use crate::issue_batch_create_commands::forge_scenarios::issue_forge_scenarios::FORGES;
     use crate::issue_create_commands::{create_one, is_removed_lift_option};
-    use larch_core::implement_epic::lift::{HEADING, LIFT_MARKER, filed_by};
-    use larch_test_support::IssueTracker;
+    use larch_core::implement_epic::{forge::ForgeKind, lift::LIFT_MARKER};
+    use larch_test_support::{IssueTracker, legacy_lift_section};
     use std::{ffi::OsString, fs, process::ExitCode};
     use tempfile::TempDir;
 
@@ -31,8 +31,8 @@ mod lift_refusal_tests {
 
     #[test]
     fn a_removed_option_or_a_lift_section_files_nothing_on_either_forge() {
-        let marker = filed_by("issue", "run-1", "1").expect("marker");
-        let lifted = format!("A body.\n\n{HEADING}\n\nMay merge.\n\n{LIFT_MARKER}\n{marker}\n");
+        let section = legacy_lift_section(ForgeKind::GitHub, "code owners on main", 1);
+        let lifted = format!("A body.\n\n{section}\n");
         for forge in FORGES {
             let directory = TempDir::new().expect("directory");
             let root = fs::canonicalize(directory.path()).expect("root");

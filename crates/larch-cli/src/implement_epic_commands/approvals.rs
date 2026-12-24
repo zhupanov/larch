@@ -15,7 +15,6 @@ use larch_core::implement_epic::{
     ci::full_sha,
     forge::{ApprovalTarget, ForgeKind, Kept, MergeMethod, Requirement, RunForge},
     landing::admin_merge_method,
-    lift::text_for,
     table::{Step, one_line, project_of},
 };
 use std::path::{Path, PathBuf};
@@ -97,47 +96,6 @@ fn methods_for(
         }
     }
     methods
-}
-
-/// What `found` reads about `project`'s approval requirement on the default
-/// branch (#9201): empty for `none`, a one-line note for `kept`, the lift
-/// section for `lift`, each ending in a newline.
-///
-/// # Errors
-/// Names the read that failed, or a GitLab lift of `project` left
-/// unrestored.
-pub async fn lift_text(forge: &dyn RunForge, project: &str) -> Result<String, String> {
-    let kind = forge.kind();
-    let settings = forge
-        .settings(project)
-        .await
-        .map_err(|_| format!("can't read {project}'s settings"))?;
-    let methods = if kind == ForgeKind::GitLab {
-        Vec::new()
-    } else {
-        let order = Run::settings()
-            .map_err(|why| format!("can't read the run's settings: {why}"))?
-            .merge_method;
-        methods_for(kind, &order, &settings.methods, None)
-    };
-    let target = ApprovalTarget::Branch {
-        project,
-        branch: &settings.default_branch,
-        methods: &methods,
-    };
-    let requirement = forge
-        .approval_requirement(target)
-        .await
-        .map_err(|_| format!("can't read {project}'s approval requirement"))?;
-    // A GitLab lift left unrestored is a passing machine state, not the
-    // project's policy, and its state file is a local path: it fails the
-    // read rather than becoming a `kept` note in an issue body.
-    if matches!(requirement, Requirement::Kept(Kept::LeftLifted(_))) {
-        return Err(format!(
-            "a GitLab approval lift of {project} was left unrestored: run `larch implement-epic approvals restore` first"
-        ));
-    }
-    Ok(text_for(kind, &settings.default_branch, &requirement))
 }
 
 /// A restore line's detail: the settings left, or what was left lifted.

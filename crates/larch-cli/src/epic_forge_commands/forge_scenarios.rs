@@ -29,13 +29,15 @@ mod epic_forge_scenarios {
         gitlab::{GitLabNamespacePath, GitLabProjectPath},
         implement_epic::{
             blocks,
-            forge::{ForgeKind, Owed},
-            lift::{LIFT_MARKER, carries_lift_section, filed_by, section},
+            forge::ForgeKind,
+            lift::{LIFT_MARKER, carries_lift_section},
         },
         mark_leaf_in_flight, prepare_gitlab_proposal, prepare_proposal_from_batch,
         record_leaf_resolved,
     };
-    use larch_test_support::{EpicScenarioWorld, FakeEpicForge, NeverCancelled};
+    use larch_test_support::{
+        EpicScenarioWorld, FakeEpicForge, NeverCancelled, legacy_lift_section,
+    };
     use std::{
         collections::BTreeMap,
         future::{Future, ready},
@@ -410,13 +412,11 @@ mod epic_forge_scenarios {
     /// The end an earlier `/epic --approvals-lift` gave leaf `key`'s body.
     fn lift_tail(github: bool, key: u8) -> String {
         let (kind, owed) = if github {
-            let name = "main".to_owned();
-            (ForgeKind::GitHub, Owed::RulesetReviews { name, reviews: 1 })
+            (ForgeKind::GitHub, "ruleset main: 1 approving review(s)")
         } else {
-            (ForgeKind::GitLab, Owed::ApprovalsBeforeMerge(1))
+            (ForgeKind::GitLab, "approvals before merge (1)")
         };
-        let marker = filed_by("epic", "run-1", &key.to_string()).expect("marker");
-        format!("{}{marker}", section(kind, "main", &[owed]))
+        legacy_lift_section(kind, owed, key)
     }
 
     /// An epic an earlier `/epic` published. It is seeded in place, since no

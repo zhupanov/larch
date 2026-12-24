@@ -87,11 +87,11 @@ mod approvals_lift_tests {
         }
     }
 
-    fn section() -> Authorization {
+    fn answer() -> Authorization {
         Authorization {
-            kind: LiftKind::Section,
-            reference: "acme/widgets#7".to_owned(),
-            words: String::new(),
+            kind: LiftKind::Answer,
+            reference: "q3".to_owned(),
+            words: "lift".to_owned(),
         }
     }
 
@@ -125,7 +125,7 @@ mod approvals_lift_tests {
     }
 
     fn lift(world: &World) -> LiftReport {
-        lift_with(world, &section(), None)
+        lift_with(world, &answer(), None)
     }
 
     fn calls(world: &World) -> Vec<String> {
@@ -185,7 +185,7 @@ mod approvals_lift_tests {
         let notes = comments(&world);
         assert!(
             notes[0].starts_with(&format!(
-                "<!-- larch:approval-lift section acme/widgets#7 {PR} {} -->\nlarch merges this PR without its approval, at `{}`, authorized by the approvals-lift section of acme/widgets#7.\n",
+                "<!-- larch:approval-lift answer q3 {PR} {} -->\nlarch merges this PR without its approval, at `{}`, authorized by the operator's answer \"lift\" to q3.\n",
                 head(),
                 head()
             )),
@@ -272,7 +272,7 @@ mod approvals_lift_tests {
     #[test]
     fn a_withdrawn_authorization_or_a_refused_note_lifts_nothing() {
         let world = owed_world();
-        let report = lift_with(&world, &section(), Some("a hold on q4"));
+        let report = lift_with(&world, &answer(), Some("a hold on q4"));
         lifted_none(&world, &report, "no longer authorized: a hold on q4");
         assert_eq!(comments(&world), Vec::<String>::new());
 
@@ -343,25 +343,7 @@ mod approvals_lift_tests {
     }
 
     #[test]
-    fn the_note_names_an_answer_and_never_a_grant_s_words() {
-        let world = owed_world();
-        let answer = Authorization {
-            kind: LiftKind::Answer,
-            reference: "q3".to_owned(),
-            words: "lift".to_owned(),
-        };
-        lift_with(&world, &answer, None);
-        let notes = comments(&world);
-        assert!(
-            notes[0].starts_with(&format!(
-                "<!-- larch:approval-lift answer q3 {PR} {} -->\n",
-                head()
-            )),
-            "{}",
-            notes[0]
-        );
-        assert!(notes[0].contains("authorized by the operator's answer \"lift\" to q3."));
-
+    fn a_note_never_carries_a_grant_s_words() {
         let world = owed_world();
         let grant = Authorization {
             kind: LiftKind::Grant,

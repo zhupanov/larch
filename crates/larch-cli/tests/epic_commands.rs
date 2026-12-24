@@ -236,13 +236,9 @@ fn composer_snapshot(verb: &str) -> String {
 /// sections against its forge, in the forge scenarios.
 #[test]
 fn the_proposal_composers_refuse_a_lift_before_any_effect() {
-    use larch_core::implement_epic::{
-        forge::{ForgeKind, Owed},
-        lift::{filed_by, section},
-    };
-    let marker = filed_by("epic", "run-1", "1").expect("marker");
-    let owed = [Owed::ApprovalsBeforeMerge(1)];
-    let lift = format!("{}{marker}", section(ForgeKind::GitLab, "main", &owed));
+    use larch_core::implement_epic::forge::ForgeKind;
+    let owed = "approvals before merge (1)";
+    let lift = larch_test_support::legacy_lift_section(ForgeKind::GitLab, owed, 1);
     let plain = "### A\n\nA.\n\n### B\n\nB.\n".to_owned();
     let lifted = format!("### A\n\nA.\n\n### B\n\nB.\n\n{lift}\n");
     let options = [["--approvals-lift", "value"], ["--approvals-lift-run", "value"]];

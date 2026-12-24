@@ -2173,49 +2173,6 @@ mod gitlab_tests {
     }
 
     #[test]
-    fn an_author_at_maintain_through_a_parent_group_is_honoured() {
-        use larch_core::implement_epic::lift::{Honoured, lift_section_honoured};
-        // bob is no member of the project itself: his Maintain comes from the
-        // parent group `group`. `members/all`, the only membership route the
-        // forge reads, answers for inherited members too (#9201).
-        let issue = r#"{"id":1003,"iid":3,"project_id":42,"title":"Issue 3",
-            "description":"Do it.\n\n<!-- larch:approvals-lift -->\n<!-- larch:filed-by issue run-1 1 -->",
-            "state":"closed","labels":[],"author":{"id":2,"username":"bob"},
-            "web_url":"https://gitlab.example.com/group/sub/project/-/issues/3"}"#;
-        let inherited = r#"{"id":2,"username":"bob","access_level":40}"#;
-        let harness = Harness::new(
-            vec![
-                Exchange::new("GET", &format!("{P}/issues/3"), 200, issue),
-                Exchange::new("GET", &format!("{P}/members/all/2"), 200, inherited),
-                Exchange::new("POST", GQL, 200, r#"{"errors":[{"message":"no access"}]}"#),
-                Exchange::new("POST", GQL, 200, r#"{"errors":[{"message":"no access"}]}"#),
-                Exchange::new("GET", &format!("{P}/members/all/2"), 200, inherited),
-                Exchange::new(
-                    "GET",
-                    &format!("{P}/issues/3/notes?sort=asc&per_page=100"),
-                    200,
-                    "[]",
-                ),
-            ],
-            &["glpat-one"],
-        );
-        let forge = GitLabRunForge::new(
-            &harness.client,
-            larch_core::gitlab::GitLabLifecycleConfig::default(),
-            &NeverCancelled,
-        );
-        assert_eq!(
-            harness.run(lift_section_honoured(
-                &forge,
-                "group/sub/project#3",
-                "group/sub/project"
-            )),
-            Honoured::Honoured
-        );
-        harness.finish();
-    }
-
-    #[test]
     // One scripted conversation keeps the request order readable end to end.
     #[allow(clippy::too_many_lines)]
     fn the_run_forge_reads_accounts_tiers_editors_sources_and_sizes() {
@@ -2322,8 +2279,7 @@ mod gitlab_tests {
             login: "bob".to_owned(),
         };
         // `members/all` counts inherited membership, so bob at Maintain
-        // through the parent group `group` reads Maintain, and a lift
-        // section he wrote is honoured (#9201).
+        // through the parent group `group` reads Maintain.
         assert_eq!(
             harness
                 .run(forge.access_level("group/sub/project", &bob))

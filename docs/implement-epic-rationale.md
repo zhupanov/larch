@@ -52,9 +52,9 @@ Round files posted on a PR are read back only when the run's own forge account p
 
 ## Why a lift needs the operator's recorded word
 
-A required approval is lifted only on a lift section already in an issue, or on the operator's own recorded answer or standing grant. A lift lets code merge without the review the repository's rules demand, so only the person accountable for that may allow it, in words that are recorded and can be audited. An agent's reading of other words is never enough.
+A required approval is lifted only on the operator's own recorded answer or standing grant, never on the text of an issue: a decision made when the issue was filed would cover a change nobody had seen yet. A lift lets code merge without the review the repository's rules demand, so only the person accountable for that may allow it, in words that are recorded and can be audited. An agent's reading of other words is never enough.
 
-`/issue` and `/epic` never write that section. At filing, nobody knows the change, its review or the approval it will need, so consent given then covers something no one has seen. Sections already filed, and the copies `found` makes of them, keep their effect for now.
+`/issue` and `/epic` never write a section that lifts an approval. At filing, nobody knows the change, its review or the approval it will need, so consent given then covers something no one has seen. A section an earlier larch filed authorizes nothing, and `found` copies none.
 
 ## Why a protocol is pinned per loop
 
