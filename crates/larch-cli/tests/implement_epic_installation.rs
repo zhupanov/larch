@@ -11,6 +11,8 @@ use std::{
 };
 use tempfile::TempDir;
 
+/// The name of the loop directory of `a/app#1`.
+const LOOP: &str = "loop-github.com_2fa_2fapp_231";
 const BRIEF: &str = "skills/implement-epic/references/v2/own.md";
 
 fn put(path: &Path, bytes: &[u8]) {
@@ -36,7 +38,15 @@ fn run(sandbox: &Path, binary: &Path, root: &Path, verb: &[&str]) -> (bool, Stri
 
 /// [`run`] for a verb that names no `--run`.
 fn run_alone(sandbox: &Path, binary: &Path, root: &Path, verb: &[&str]) -> (bool, String) {
-    let output = Command::new(binary)
+    let output = output(sandbox, binary, root, verb);
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+fn output(sandbox: &Path, binary: &Path, root: &Path, verb: &[&str]) -> std::process::Output {
+    Command::new(binary)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", sandbox)
@@ -46,11 +56,7 @@ fn run_alone(sandbox: &Path, binary: &Path, root: &Path, verb: &[&str]) -> (bool
         .arg("implement-epic")
         .args(verb)
         .output()
-        .expect("run larch");
-    (
-        output.status.success(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    )
+        .expect("run larch")
 }
 
 fn executable(path: &Path, script: &str) {
@@ -111,13 +117,19 @@ fn keep(sandbox: &Path, text: &str) {
     }
 }
 
-/// The record `loop-start` leaves on this machine of the pin `text` of
-/// `a/app#1`'s loop `key`: its directory, or its id.
+/// [`record_of`] for `a/app#1`.
 fn record(sandbox: &Path, key: &str, text: &str) {
+    record_of(sandbox, "a/app#1", key, text);
+}
+
+/// The record `loop-start` leaves on this machine of the pin `text` of
+/// `epic`'s loop `key`: its directory, or its id.
+fn record_of(sandbox: &Path, epic: &str, key: &str, text: &str) {
     let hex = |text: &str| larch_core::hex_lower(&Sha256::digest(text));
     let dir = sandbox.join(".local/state/larch/implement-epic/installations");
-    let line = format!("{key}\t{}\n", hex(text));
-    put(&dir.join(hex("a/app#1")), line.as_bytes());
+    let kept = fs::read_to_string(dir.join(hex(epic))).unwrap_or_default();
+    let line = format!("{kept}{key}\t{}\n", hex(text));
+    put(&dir.join(hex(epic)), line.as_bytes());
 }
 
 #[test]
@@ -237,7 +249,7 @@ fn the_script_compares_the_executable_before_it_runs_or_installs_one() {
     let looped = format!("--loop={}", sandbox.join("loop").display());
     let start = |epic: &str, extra: &[&str]| start_loop(&sandbox, &root, epic, extra);
     // The loop of `loop-start`, its session under way, and an earlier run.
-    let own = sandbox.join("scratch/implement-epic/loop-x");
+    let own = sandbox.join("scratch/implement-epic").join(LOOP);
     let earlier = sandbox.join("scratch/implement-epic/earlier");
     let pairs = format!("epic\ta/app#1\nloop\t{}\n", own.display());
     put(&earlier.join("run.tsv"), pairs.as_bytes());
@@ -277,14 +289,14 @@ fn the_script_compares_the_executable_before_it_runs_or_installs_one() {
             "a/app#1",
             "1",
             "#1",
-            "https://forge.test/A/App/issues/1",
-            "https://forge.test/a/app/issues/1/?tab=x#note_2",
+            "https://github.com/A/App/issues/1",
+            "https://github.com/a/app/issues/1/?tab=x#note_2",
         ] {
             let (done, why) = start(epic, &[]);
             // The session under way is ended first, by the kept larch.
             let end = format!("implement-epic loop-end --loop \"{}\"` first", own.display());
             assert!(why.contains("session 1 is not concluded") && why.contains(&end), "{why}");
-            assert_eq!(why.contains("Its number matched"), !epic.contains('/'), "{why}");
+            assert_eq!(why.contains("does not say whose epic"), !epic.contains('/'), "{why}");
             refused(epic, (done, why));
         }
         // A stopped run resumes with what its last `loop-end` printed.
@@ -293,7 +305,9 @@ fn the_script_compares_the_executable_before_it_runs_or_installs_one() {
         let (_, why) = start("a/app#1", &[]);
         assert!(why.contains("and `/implement-epic a/app#1 /c.md --limit 2`"), "{why}");
         let (_, why) = start("a/app#1", &["--limit", "5"]);
-        assert!(why.contains("and `/implement-epic a/app#1 --limit 5`"), "{why}");
+        assert!(why.contains("and `/implement-epic a/app#1 /c.md --limit 5`"), "{why}");
+        let (_, why) = start("a/app#1", &["--continuation", "/d.md"]);
+        assert!(why.contains("and `/implement-epic a/app#1 /d.md --limit 2`"), "{why}");
         put(&own.join("sessions.tsv"), row("done").as_bytes());
         refused("continuation", start("a/app#1", &["--continuation", &continuation]));
     }
@@ -303,7 +317,7 @@ fn the_script_compares_the_executable_before_it_runs_or_installs_one() {
     assert!(mark.exists(), "a fresh run may take the replacement");
     fs::remove_file(&mark).expect("mark");
     put(&own.join("sessions.tsv"), row("-").as_bytes());
-    for epic in ["a/app#11", "a/app2#1", "https://forge.test/a/app2/issues/1"] {
+    for epic in ["a/app#11", "a/app2#1", "https://github.com/a/app2/issues/1"] {
         start(epic, &[]);
         assert!(mark.exists(), "{epic} is another epic");
         fs::remove_file(&mark).expect("mark");
@@ -315,16 +329,15 @@ fn the_script_compares_the_executable_before_it_runs_or_installs_one() {
     assert!(done, "{why}");
 }
 
-/// The kept executable alone is no reason to install another, and a bare
-/// number is no other project's epic.
+/// The kept executable alone is no reason to install another.
 #[test]
-fn the_script_tells_a_broken_installation_and_another_project() {
+fn the_script_tells_a_broken_installation() {
     let temp = TempDir::new().expect("sandbox");
     let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
     let (root, script, binary) = plugin_here(&sandbox);
     make_run(&sandbox);
     let files = [".claude-plugin/plugin.json", "scripts/larch.sh"];
-    let own = sandbox.join("scratch/implement-epic/loop-x");
+    let own = sandbox.join("scratch/implement-epic").join(LOOP);
     put(&own.join("epic"), b"a/app#1\n");
     put(&own.join("sessions.tsv"), b"session\n1\ti\tl\tt\tepic\t-\t-\n");
     let held = pin(&root, VERSION, &sha(&binary), &files);
@@ -333,17 +346,6 @@ fn the_script_tells_a_broken_installation_and_another_project() {
     let start = |epic: &str, extra: &[&str]| start_loop(&sandbox, &root, epic, extra);
     let replacement = format!("#!/bin/sh\nprintf x >> \"{}\"\n", mark.display());
     executable(&binary, &replacement);
-    // A bare number is of the checkout's project alone.
-    let git = |args: &[&str]| {
-        let done = Command::new("git").current_dir(&sandbox).args(args).ok();
-        assert!(done.is_ok(), "{args:?}");
-    };
-    git(&["init", "-q"]);
-    git(&["remote", "add", "origin", "git@forge.test:b/app.git"]);
-    start("1", &[]);
-    assert!(mark.exists(), "another project's epic 1");
-    fs::remove_file(&mark).expect("mark");
-    git(&["remote", "set-url", "origin", "https://forge.test/A/app"]);
     assert!(!start("#1", &[]).0 && !mark.exists());
 
     // The kept executable that fails its checks is never installed over, and
@@ -360,38 +362,101 @@ fn the_script_tells_a_broken_installation_and_another_project() {
     assert!(why.contains("refused the run of a/app#1"), "{why}");
 }
 
+/// What a pin of an installation [`two_installed`] makes lists.
+const FILES: [&str; 3] = [".claude-plugin/plugin.json", BRIEF, "scripts/larch.sh"];
+
+/// Larch 60.0.0 and 61.0.0 in one plugin cache, each with this script. Their
+/// executables check nothing: they note that they ran, print the sandbox's
+/// `say` and exit with its `code`.
+fn two_installed(sandbox: &Path) -> [PathBuf; 2] {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/larch.sh");
+    let source = fs::read_to_string(source).expect("script");
+    ["60.0.0", "61.0.0"].map(|version| {
+        let root = sandbox.join("cache").join(version);
+        let plugin = format!("{{\n  \"version\": \"{version}\"\n}}\n");
+        put(&root.join(".claude-plugin/plugin.json"), plugin.as_bytes());
+        put(&root.join(BRIEF), version.as_bytes());
+        let target = r#"$(uname -m | sed s/arm64/aarch64/)-$([ "$(uname)" = Darwin ] && echo apple-darwin || echo unknown-linux-gnu)"#;
+        let at = sandbox.display();
+        let binary = format!(
+            "#!/bin/sh\ncase \"$1\" in --version) echo 'larch {version}'; exit;; bootstrap) printf '{{\"schema_version\":1,\"version\":\"{version}\",\"target\":\"%s\"}}\\n' \"{target}\"; exit;; esac\nprintf '%s\\n' \"{version} $CLAUDE_PLUGIN_ROOT $*\" >> \"{at}/ran\"\n[ ! -f \"{at}/say\" ] || cat \"{at}/say\"\n[ ! -f \"{at}/code\" ] || exit \"$(cat \"{at}/code\")\"\n"
+        );
+        executable(&root.join("bin/larch"), &binary);
+        executable(&root.join("scripts/larch.sh"), &source);
+        root
+    })
+}
+
+/// The pin of one of [`two_installed`].
+fn pin_two(root: &Path) -> String {
+    let version = root.file_name().and_then(|name| name.to_str()).expect("version");
+    pin(root, version, &sha(&root.join("bin/larch")), &FILES)
+}
+
+/// What the executables noted since the last call.
+fn ran(sandbox: &Path) -> String {
+    let mark = sandbox.join("ran");
+    let text = fs::read_to_string(&mark).unwrap_or_default();
+    let _ = fs::remove_file(mark);
+    text
+}
+
+/// The loop directory `name` of `epic` under the scratch directory, pinned to
+/// `root` as `loop-start` does, its last session ended with `verdict`.
+fn looped(sandbox: &Path, name: &str, epic: &str, root: &Path, verdict: &str) -> PathBuf {
+    let dir = sandbox.join("scratch/implement-epic").join(name);
+    let text = pin_two(root);
+    for (file, text) in [
+        ("epic", format!("{epic}\n")),
+        ("loop", "l\n".to_owned()),
+        ("installation.tsv", text.clone()),
+        ("sessions.tsv", format!("session\n1\ti\tl\tt\tepic\t{verdict}\t-\n")),
+    ] {
+        put(&dir.join(file), text.as_bytes());
+    }
+    record_of(sandbox, epic, &dir.display().to_string(), &text);
+    dir
+}
+
+/// The run `name` of `epic` that `of`, a loop [`looped`] made, began, with
+/// its copy of the pin; its continuation file.
+fn run_of(of: &Path, name: &str, epic: &str) -> String {
+    let run = of.with_file_name(name);
+    let pairs = format!("epic\t{epic}\nid\ti\nloop\t{}\nloop_id\tl\n", of.display());
+    put(&run.join("epic"), format!("{epic}\n").as_bytes());
+    put(&run.join("run.tsv"), pairs.as_bytes());
+    put(&run.join("continue.md"), b"x\n");
+    fs::copy(of.join("installation.tsv"), run.join("installation.tsv")).expect("copy");
+    run.join("continue.md").display().to_string()
+}
+
+/// The `installation` line that names `root`.
+fn handover(root: &Path) -> String {
+    let root = root.display();
+    format!("installation\t{root}\t{root}/skills/implement-epic/SKILL.md\n")
+}
+
+/// [`start_loop`], its stdout and its stderr.
+fn start_said(sandbox: &Path, root: &Path, epic: &str, extra: &[&str]) -> (String, String) {
+    let scratch = sandbox.join("scratch").display().to_string();
+    let verb = ["loop-start", "--scratch", &scratch, "--epic", epic];
+    let said = output(sandbox, &root.join("scripts/larch.sh"), root, &[&verb, extra].concat());
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (text(&said.stdout), text(&said.stderr))
+}
+
 /// After an upgrade, the upgrade's script runs the kept installation alone,
 /// one that checks nothing itself included, once it has compared all of it.
 #[test]
 fn the_script_runs_only_the_kept_installation() {
     let temp = TempDir::new().expect("sandbox");
     let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/larch.sh");
-    let mark = sandbox.join("ran");
-    let [old, new] = ["60.0.0", "61.0.0"].map(|version| {
-        let root = sandbox.join("cache").join(version);
-        let plugin = format!("{{\n  \"version\": \"{version}\"\n}}\n");
-        put(&root.join(".claude-plugin/plugin.json"), plugin.as_bytes());
-        put(&root.join(BRIEF), version.as_bytes());
-        let target = r#"$(uname -m | sed s/arm64/aarch64/)-$([ "$(uname)" = Darwin ] && echo apple-darwin || echo unknown-linux-gnu)"#;
-        let binary = format!(
-            "#!/bin/sh\ncase \"$1\" in --version) echo 'larch {version}'; exit;; bootstrap) printf '{{\"schema_version\":1,\"version\":\"{version}\",\"target\":\"%s\"}}\\n' \"{target}\"; exit;; esac\nprintf '%s\\n' \"{version} $CLAUDE_PLUGIN_ROOT $*\" >> \"{}\"\n",
-            mark.display()
-        );
-        executable(&root.join("bin/larch"), &binary);
-        root
-    });
+    let [old, new] = two_installed(&sandbox);
     let script = new.join("scripts/larch.sh");
-    executable(&script, &fs::read_to_string(source).expect("script"));
     make_run(&sandbox);
-    let files = [".claude-plugin/plugin.json", BRIEF];
-    let pinned = pin(&old, "60.0.0", &sha(&old.join("bin/larch")), &files);
+    let pinned = pin_two(&old);
     keep(&sandbox, &pinned);
-    let ran = || {
-        let text = fs::read_to_string(&mark).unwrap_or_default();
-        let _ = fs::remove_file(&mark);
-        text
-    };
+    let ran = || ran(&sandbox);
     let looped = sandbox.join("loop").display().to_string();
     let end = ["loop-end", "--loop", &looped];
     let (done, why) = run_alone(&sandbox, &script, &new, &end);
@@ -431,4 +496,244 @@ fn the_script_runs_only_the_kept_installation() {
     put(&sandbox.join("loop/sessions.tsv"), b"session\n1\ti\tl\tt\tepic\tdone\t-\n");
     let (done, why) = log(&sandbox, &script, &new, "an earlier run");
     assert!(done && ran().starts_with("60.0.0 "), "{why}");
+}
+
+/// A run's copy that names the running installation itself needs the record
+/// of its loop's id as well.
+#[test]
+fn an_unrecorded_copy_never_chooses_the_running_installation() {
+    let temp = TempDir::new().expect("sandbox");
+    let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
+    let [old, new] = two_installed(&sandbox);
+    let own = looped(&sandbox, LOOP, "a/app#1", &new, "-");
+    run_of(&own, "earlier", "a/app#1");
+    let run = own.with_file_name("earlier");
+    let pinned = pin_two(&old);
+    put(&run.join("installation.tsv"), pinned.as_bytes());
+    put(&own.join("loop"), b"later\n");
+    let run = run.display().to_string();
+    let show = || run_alone(&sandbox, &old.join("scripts/larch.sh"), &old, &["show", "--run", &run]);
+    let (done, why) = show();
+    assert!(!done && why.contains("no record that `loop-start` wrote"), "{why}");
+    assert_eq!(ran(&sandbox), "");
+    record(&sandbox, "l", &pinned);
+    let (done, why) = show();
+    assert!(done && ran(&sandbox).starts_with("60.0.0 "), "{why}");
+}
+
+/// A limit whose continuation the epic never got goes on with the
+/// installation of the continuation's run, with no argument that names it.
+#[test]
+fn a_limit_with_an_unwritten_continuation_keeps_its_installation() {
+    let temp = TempDir::new().expect("sandbox");
+    let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
+    let [old, new] = two_installed(&sandbox);
+    let own = looped(&sandbox, LOOP, "a/app#1", &old, "limit");
+    let file = run_of(&own, "earlier", "a/app#1");
+    let start = |root: &Path| start_said(&sandbox, root, "a/app#1", &[]);
+    put(&own.join("resume"), format!("/implement-epic a/app#1 {file}\n").as_bytes());
+    assert_eq!(start(&new).0, handover(&old));
+    let binary = old.join("bin/larch");
+    let build = fs::read_to_string(&binary).expect("build");
+    executable(&binary, &format!("{build}# replaced\n"));
+    for replaced in [true, false] {
+        if !replaced {
+            fs::remove_file(&binary).expect("removed");
+        }
+        for root in [&old, &new] {
+            let (said, why) = start(root);
+            assert!(said.is_empty() && why.contains("needs larch 60.0.0"), "{said}{why}");
+            assert!(why.contains(&format!("`/implement-epic a/app#1 {file}`")), "{why}");
+            assert_eq!(ran(&sandbox), "", "nothing ran");
+            assert_eq!(binary.exists(), replaced, "nothing is installed");
+        }
+    }
+    // With the continuation on the epic, the run is over.
+    put(&own.join("resume"), b"/implement-epic a/app#1\n");
+    let (_, why) = start(&new);
+    assert!(ran(&sandbox).starts_with("61.0.0 "), "{why}");
+}
+
+/// The `resume` line of a release that keeps none is kept by this script.
+#[test]
+fn the_script_keeps_the_resume_line_of_an_earlier_release() {
+    let temp = TempDir::new().expect("sandbox");
+    let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
+    let [old, new] = two_installed(&sandbox);
+    let own = looped(&sandbox, LOOP, "a/app#1", &old, "-");
+    let at = own.display().to_string();
+    let resume = own.join("resume");
+    let kept = || fs::read_to_string(&resume).unwrap_or_default();
+    // Handed over from the upgrade, or guarded by its script.
+    for root in [&new, &old] {
+        let end = || output(&sandbox, &new.join("scripts/larch.sh"), root, &["loop-end", "--loop", &at]);
+        let command = "/implement-epic a/app#1 /c d.md --limit 2";
+        let said = format!("stop\ttripwire\tx\nresume\t{command}\ntable\n\n\n");
+        put(&sandbox.join("say"), said.as_bytes());
+        let ended = end();
+        assert!(ended.status.success(), "{ended:?}");
+        assert_eq!(ended.stdout, said.as_bytes());
+        assert_eq!(kept(), format!("{command}\n"));
+        assert!(ran(&sandbox).starts_with("60.0.0 "));
+        // A failed one keeps no command of an earlier stop.
+        put(&sandbox.join("code"), b"7");
+        let ended = end();
+        assert_eq!(ended.status.code(), Some(7), "{ended:?}");
+        assert_eq!(ended.stdout, said.as_bytes());
+        assert_eq!(kept(), "");
+        fs::remove_file(sandbox.join("code")).expect("code");
+        end();
+        put(&sandbox.join("say"), b"start\t/next.md\n");
+        assert!(end().status.success());
+        assert_eq!(fs::read_to_string(&resume).expect("resume"), "", "no command");
+        // One that can't be kept is still printed.
+        fs::remove_file(&resume).expect("resume");
+        fs::create_dir(&resume).expect("unwritable");
+        put(&sandbox.join("say"), said.as_bytes());
+        let ended = end();
+        assert!(ended.status.success() && ended.stdout == said.as_bytes(), "{ended:?}");
+        assert!(String::from_utf8_lossy(&ended.stderr).contains("cannot be written"), "{ended:?}");
+        fs::remove_dir(&resume).expect("resume");
+        end();
+        ran(&sandbox);
+    }
+    // The run it stopped resumes with what it printed.
+    looped(&sandbox, LOOP, "a/app#1", &old, "tripwire");
+    put(&old.join(BRIEF), b"changed");
+    for (given, tail) in [
+        (&[][..], "/c d.md --limit 2"),
+        (&["--limit", "5"], "/c d.md --limit 5"),
+        (&["--continuation", "/e.md"], "/e.md --limit 2"),
+    ] {
+        let (_, why) = start_said(&sandbox, &new, "a/app#1", given);
+        assert!(why.contains(&format!("`/implement-epic a/app#1 {tail}`")), "{why}");
+    }
+}
+
+/// The restoration a refusal names runs in the shell that got the refusal.
+#[test]
+fn the_restoration_command_names_its_installation() {
+    let temp = TempDir::new().expect("sandbox");
+    let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
+    let [old, new] = two_installed(&sandbox);
+    looped(&sandbox, LOOP, "a/app#1", &old, "tripwire");
+    let rejected = old.join("bin/larch");
+    let mark = sandbox.join("rejected");
+    executable(&rejected, &format!("#!/bin/sh\nprintf x >> \"{}\"\n", mark.display()));
+    let refused = || start_said(&sandbox, &old, "a/app#1", &[]).1;
+    let why = refused();
+    let at = new.display();
+    let command = format!(
+        "CLAUDE_PLUGIN_ROOT=\"{at}\" env -u LARCH_BINARY \"{at}/scripts/larch.sh\" implement-epic approvals restore"
+    );
+    assert!(why.contains(&format!("`{command}`")), "{why}");
+    Command::new("/bin/sh")
+        .env("CLAUDE_PLUGIN_ROOT", &old)
+        .env("LARCH_BINARY", &rejected)
+        .args(["-c", &command])
+        .assert()
+        .success();
+    assert_eq!(ran(&sandbox), format!("61.0.0 {at} implement-epic approvals restore\n"));
+    assert!(!mark.exists(), "the rejected executable ran");
+    // One with no script or no executable that may run is not named.
+    for file in ["scripts/larch.sh", "bin/larch"] {
+        let bytes = fs::read_to_string(new.join(file)).expect("file");
+        fs::remove_file(new.join(file)).expect("file");
+        put(&new.join(file), bytes.as_bytes());
+        let why = refused();
+        assert!(why.contains("`implement-epic approvals restore` with any larch"), "{why}");
+        executable(&new.join(file), &bytes);
+    }
+}
+
+/// The run of a continuation, its `run.tsv` and its loop are of the epic, or
+/// its loop's pin chooses nothing.
+#[test]
+fn a_continuation_follows_its_own_epics_loop_alone() {
+    let temp = TempDir::new().expect("sandbox");
+    let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
+    let [old, new] = two_installed(&sandbox);
+    let one = looped(&sandbox, LOOP, "a/app#1", &new, "done");
+    let two = looped(&sandbox, "loop-github.com_2fb_2fapp_232", "b/app#2", &old, "done");
+    let mine = run_of(&one, "one", "a/app#1");
+    let theirs = run_of(&two, "two", "b/app#2");
+    let start = |epic: &str, file: &str| start_said(&sandbox, &new, epic, &["--continuation", file]);
+    assert_eq!(start("b/app#2", &theirs).0, handover(&old));
+    assert_eq!(ran(&sandbox), "");
+    // Another epic's run is larch's to refuse, by the running installation.
+    for (epic, file) in [("a/app#1", &mine), ("a/app#1", &theirs), ("b/app#2", &mine)] {
+        let (said, why) = start(epic, file);
+        assert_eq!(said, "", "{why}");
+        assert!(ran(&sandbox).starts_with("61.0.0 "), "{epic} {file}: {why}");
+    }
+    let run = one.with_file_name("one");
+    let pairs = fs::read_to_string(run.join("run.tsv")).expect("run.tsv");
+    for (from, to) in [
+        (one.display().to_string(), two.display().to_string()),
+        ("a/app#1".to_owned(), "b/app#2".to_owned()),
+        (format!("loop\t{}\n", one.display()), String::new()),
+    ] {
+        put(&run.join("run.tsv"), pairs.replace(&from, &to).as_bytes());
+        let (said, why) = start("a/app#1", &mine);
+        assert_eq!(said, "");
+        assert!(why.contains("do not name the same epic"), "{why}");
+        assert_eq!(ran(&sandbox), "", "nothing ran");
+    }
+}
+
+/// A full reference or a URL is matched with its host, and a number, whose
+/// project this script does not resolve, never chooses an installation.
+#[test]
+fn a_number_never_chooses_an_installation() {
+    let temp = TempDir::new().expect("sandbox");
+    let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
+    let [old, new] = two_installed(&sandbox);
+    let other = looped(&sandbox, "loop-github.com_2fb_2fapp_231", "b/app#1", &old, "tripwire");
+    let start = |epic: &str| start_said(&sandbox, &new, epic, &[]);
+    let refused = |epic: &str, named: &str| {
+        let (said, why) = start(epic);
+        assert_eq!(said, "", "{why}");
+        assert!(why.starts_with(&format!("refused the run of {named} ")), "{why}");
+        assert!(why.contains("the full reference or the URL"), "{why}");
+        assert_eq!(ran(&sandbox), "", "nothing ran");
+    };
+    let git = sandbox.join(".git");
+    let table = sandbox.join("tools-config.toml");
+    for own_loop in [false, true] {
+        if own_loop {
+            looped(&sandbox, LOOP, "a/app#1", &new, "tripwire");
+        }
+        // No origin, an origin, a table of epic homes, a linked worktree.
+        refused("1", "b/app#1");
+        put(&git.join("config"), b"[remote \"origin\"]\n\turl = git@github.com:a/app.git\n");
+        refused("#1", "b/app#1");
+        put(&table, b"[larch-epics]\nepic_repo = \"a/app\"\n");
+        refused("01", "b/app#1");
+        fs::remove_dir_all(&git).expect("git");
+        put(&git, b"gitdir: /elsewhere/.git/worktrees/x\n");
+        refused("1", "b/app#1");
+        fs::remove_file(&git).expect("git");
+        fs::remove_file(&table).expect("table");
+        // The full reference says which.
+        for epic in ["a/app#1", "https://github.com/a/app/issues/1", "2", "&1"] {
+            let (_, why) = start(epic);
+            assert!(ran(&sandbox).starts_with("61.0.0 "), "{epic}: {why}");
+        }
+        assert_eq!(start("b/app#1").0, handover(&old));
+    }
+    // A number goes on with the running installation when that is the one.
+    fs::remove_dir_all(other).expect("other");
+    let (_, why) = start("1");
+    assert!(ran(&sandbox).starts_with("61.0.0 "), "{why}");
+
+    // One reference on two hosts.
+    looped(&sandbox, "loop-one.test_2fg_2fsub_261", "g/sub&1", &old, "tripwire");
+    looped(&sandbox, "loop-two.test_3a8443_2fg_2fsub_261", "g/sub&1", &new, "tripwire");
+    refused("g/sub&1", "g/sub&1");
+    refused("&1", "g/sub&1");
+    assert_eq!(start("https://one.test/groups/g/sub/-/epics/1").0, handover(&old));
+    for url in ["https://Two.test:8443/groups/g/sub/-/work_items/1/", "https://three.test/groups/g/sub/-/epics/1"] {
+        let (_, why) = start(url);
+        assert!(ran(&sandbox).starts_with("61.0.0 "), "{url}: {why}");
+    }
 }

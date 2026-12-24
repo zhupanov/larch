@@ -11,7 +11,9 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         bindings::bindings_dir,
         checkpoint::start_run,
         ledger::{self, RUN_TSV, read_pairs, v2_loop_dir},
-        looping::{ENDED_FILE, LoopPlace, Stops, end_loop, loop_dir, record_answer, start_loop},
+        looping::{
+            ENDED_FILE, LoopPlace, Stops, end_loop, epic_locks, loop_dir, record_answer, start_loop,
+        },
         steps::{settle_two, waiting_settle},
     };
     use larch_core::implement_epic::{
@@ -1322,6 +1324,30 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 assert!(!looped.dir().join("asked.tsv").exists(), "{name}");
                 assert_eq!(looped.ledger()[0].1, "-", "{name}");
             }
+        }
+    }
+
+    /// A `resume` file that can't be written leaves the verdict, the printed
+    /// lines and the loop's lock as any other stop does.
+    #[test]
+    fn an_unwritable_resume_file_leaves_no_lock() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            session_with(&looped, 1, "tripwire", &[]);
+            let resume = looped.dir().join("resume");
+            fs::create_dir(&resume).expect("unwritable");
+            let locks =
+                epic_locks(looped.epic, &looped.scratch(), &|_| None).expect("the epic's locks");
+            assert!(locks.looping.exists(), "held by the loop");
+            let printed = looped.end();
+            assert!(printed[0].starts_with("stop\ttripwire\t"), "{printed:?}");
+            assert!(
+                printed.iter().any(|line| line.starts_with("resume\t")),
+                "{printed:?}"
+            );
+            assert_eq!(looped.ledger()[0].1, "tripwire");
+            assert!(!locks.looping.exists(), "let go");
+            fs::remove_dir(&resume).expect("resume");
         }
     }
 

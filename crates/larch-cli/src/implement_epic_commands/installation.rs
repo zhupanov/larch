@@ -325,13 +325,13 @@ pub fn keep(dir: &Path, epic: &str, pin: &Installation) -> Result<(), String> {
     write_atomic(&dir.join(INSTALLATION_FILE), &pin.render()?)
 }
 
-/// Record `pin` for the id of the loop in `dir` once it has one: what proves
-/// a run's copy when the directory has begun a later loop.
+/// Record `pin` for the loop id `id`: what proves a run's copy when the
+/// directory has begun a later loop. An id no ledger holds proves nothing.
 ///
 /// # Errors
 /// Fails when the record can't be written.
-pub fn keep_id(dir: &Path, epic: &str, pin: &Installation) -> Result<(), String> {
-    record(epic, super::looping::read(dir, "loop").trim(), pin)
+pub fn keep_id(epic: &str, id: &str, pin: &Installation) -> Result<(), String> {
+    record(epic, id, pin)
 }
 
 /// Keep the running installation at `root` in `epic`'s loop `dir`, as
@@ -748,13 +748,18 @@ fn released_digest(_: &Path, _: &str) -> Result<String, String> {
         .ok_or_else(|| "there is none".to_owned())
 }
 
-/// Whether the loop in `dir` issued the session `args` names, for its epic.
+/// Whether the session `args` names is the one the loop now in `dir` issued
+/// last, for its epic, and is not concluded.
 fn issued(args: &super::StartRunArgs, dir: &Path) -> bool {
     let epic = super::looping::read(dir, "epic");
     super::binding::normalize_epic(&args.epic).is_ok_and(|named| named == epic.trim())
         && ledger(dir).is_ok_and(|rows| {
-            rows.iter()
-                .any(|row| row.session == args.session && Some(&row.id) == args.session_id.as_ref())
+            rows.last().is_some_and(|row| {
+                row.session == args.session
+                    && Some(&row.id) == args.session_id.as_ref()
+                    && row.loop_id == super::looping::read(dir, "loop").trim()
+                    && row.verdict == "-"
+            })
         })
 }
 

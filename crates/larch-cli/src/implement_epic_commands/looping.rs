@@ -499,13 +499,13 @@ fn start_two(
                 template: &template,
                 panel,
                 skill: &|first| skill_line(site, two.dir, body, first),
+                keep: &|id| installation::keep_id(site.epic, id, two.pin),
                 stopped: &|| stops.stopped(),
                 limit: two.limit,
             },
             pace,
             &locks,
         )?;
-        installation::keep_id(two.dir, site.epic, two.pin)?;
         if let Some(done) = &migrated {
             let mut printed = vec![done.summary()];
             printed.extend(done.warnings());
@@ -720,10 +720,14 @@ pub fn end_loop(
     // What `scripts/larch.sh`, which reads no ledger for it, tells an
     // operator to resume a refused run with.
     let resume = lines.iter().find_map(|line| line.strip_prefix("resume\t"));
-    write_atomic(
-        &dir.join("resume"),
-        &resume.map_or_default(|command| format!("{command}\n")),
-    )?;
+    let file = dir.join("resume");
+    let text = resume.map_or_default(|command| format!("{command}\n"));
+    // The verdict is in the ledger: the lines are printed and the lock is let
+    // go of all the same, and no earlier stop's command stays.
+    if let Err(why) = write_atomic(&file, &text) {
+        let _ = fs::remove_file(&file);
+        eprintln!("{why}: keep the resume line of this loop-end");
+    }
     let goes_on = lines
         .first()
         .and_then(|line| line.split_whitespace().next())

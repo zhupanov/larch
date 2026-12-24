@@ -532,7 +532,10 @@ run, and then runs only the pinned one. A path is executed from a pin only when
 the state directory records that `loop-start` wrote that pin for that epic and
 loop, the loop's pin and the run's copy agree, the path is a plain directory
 beside the running installation, its `bin/larch` is a plain file, and every
-digest matches. A path
+digest matches. An epic given by a number, or by a GitLab group with no host,
+never chooses an installation: a pin it matches is met by the running one or the
+command is refused. A continuation chooses one only when its run's records and
+loop name the requested epic. A path
 from an issue, a comment, a continuation or an agent is never executed or
 downloaded, and a brief's template from another installation is refused. An
 installation that holds a symbolic link among the files a run reads is refused.

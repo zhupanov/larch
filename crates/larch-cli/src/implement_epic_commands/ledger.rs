@@ -161,18 +161,19 @@ pub fn ledger(dir: &Path) -> Result<Vec<LedgerRow>, String> {
 }
 
 /// What the command that goes on with the stopped loop in `dir` names after
-/// the epic, as `loop-end`'s `resume` line did: the last session's
-/// continuation when the epic doesn't hold it, and what is left of the
-/// `--limit`. Empty while the loop goes on, since it keeps both itself.
+/// the epic, as `loop-end`'s `resume` line did: ` <file>`, the last session's
+/// continuation when the epic doesn't hold it, and ` --limit <n>`, what is
+/// left of the limit. Both empty while the loop goes on, since it keeps both
+/// itself.
 /// `body` is the epic's description, else it is read here, or taken as the
 /// session's run left it when it can't be.
-pub fn resume_tail(dir: &Path, epic: &str, body: Option<&str>) -> String {
+pub fn resume_tail(dir: &Path, epic: &str, body: Option<&str>) -> [String; 2] {
     let rows = ledger(dir).unwrap_or_default();
     let Some(last) = rows
         .last()
         .filter(|_| !ledger_running(&rows, answered(dir)))
     else {
-        return String::new();
+        return [String::new(), String::new()];
     };
     let own = handback_run(dir, last.session);
     let run = session_run(dir, own.as_deref(), epic, last.session, &last.id);
@@ -191,7 +192,7 @@ pub fn resume_tail(dir: &Path, epic: &str, body: Option<&str>) -> String {
         let limit = loop_limit(dir);
         left_suffix(limit.as_ref(), run.as_deref(), epic, last.session, &last.id)
     };
-    format!("{file}{left}")
+    [file, left]
 }
 
 /// Find the loop of `epic`, whose forge is on `host`, under `scratch`:
@@ -535,6 +536,9 @@ pub struct SessionStart<'a> {
     pub template: &'a str,
     pub panel: (Vec<String>, String),
     pub skill: &'a dyn Fn(bool) -> Result<String, String>,
+    /// Records the installation of the loop id it is given, before the
+    /// session is in the ledger.
+    pub keep: &'a dyn Fn(&str) -> Result<(), String>,
     /// Whether a signal asks the start to stop.
     pub stopped: &'a dyn Fn() -> bool,
     /// `--limit <n>`: a new limited run starts at this session (#9161).
@@ -680,6 +684,7 @@ pub fn start_session(
             );
         }
         keep_limit(dir, start, session, issued.limit.as_ref())?;
+        (start.keep)(&issued.loop_id)?;
         rows.push(LedgerRow {
             session,
             id: issued.id.clone(),

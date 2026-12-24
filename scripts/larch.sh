@@ -25,7 +25,7 @@ lock_held=false
 sha_command=""
 # What `check_run_pins` reads and finds of an `implement-epic` command.
 epic_run="" epic_loop="" epic_scratch="" epic_epic="" epic_continuation="" epic_limit=""
-held_dir="" held_loop="" kept_root=""
+held_dir="" held_loop="" held_how="" kept_root=""
 
 retry_hint() {
     printf '%s\n' "Retry the command after correcting the reported problem. No existing larch binary was changed before verified installation." >&2
@@ -614,8 +614,37 @@ run_binary() {
     shift
     cleanup
     trap - EXIT ERR
+    if [ "${1:-}" = implement-epic ] && [ "${2:-}" = loop-end ] && [ -f "$epic_loop/sessions.tsv" ] \
+        && [ "$(real_directory "$CLAUDE_PLUGIN_ROOT")" != "$(resolve_plugin_root_from_script)" ]; then
+        run_loop_end "$candidate" "$@"
+    fi
     exec "$candidate" "$@"
     die "verified larch executable could not be started"
+}
+
+# Run `loop-end` of another installation than this script's, whose larch may
+# not keep its `resume` line in the loop's `resume` file, and keep it there.
+# Its output and its exit code pass through unchanged.
+run_loop_end() {
+    local output="" status=0 kept="" file="$epic_loop/resume"
+    # The last stop's command is no longer the loop's once this one is judged.
+    if [ "$(last_verdict "$epic_loop")" = - ]; then
+        rm -f -- "$file" 2>/dev/null || true
+    fi
+    if output="$(if "$@"; then status=0; else status=$?; fi; printf x; exit "$status")"; then
+        status=0
+    else
+        status=$?
+    fi
+    printf '%s' "${output%x}" || true
+    [ "$status" -eq 0 ] || exit "$status"
+    kept="$(printf '%s' "${output%x}" | awk -F '\t' '$1 == "resume" && !found++ { print $2 }')" || kept=""
+    if [ -d "$file" ] || ! { printf '%s' "${kept:+$kept
+}" > "$file.$$" && mv -f -- "$file.$$" "$file"; } 2>/dev/null; then
+        rm -f -- "$file.$$" "$file" 2>/dev/null || true
+        printf 'larch bootstrap: %s cannot be written: keep the resume line above\n' "$file" >&2
+    fi
+    exit 0
 }
 
 # The value of the first `key<TAB>value` line of a file; empty without one.
@@ -637,71 +666,92 @@ real_directory() {
     (CDPATH='' cd -- "$1" 2>/dev/null && pwd -P) || true
 }
 
-# The project a bare `<n>` or `#<n>` epic is of, in lower case: the origin's
-# path. Empty when this script cannot tell, as larch resolves it by the
-# checkout's `[larch-epics]` table, and a `&<n>` by that table alone.
-checkout_project() {
-    local top="" url=""
-    top="$PWD"
-    while [ ! -e "$top/.git" ]; do
-        [ -n "$top" ] || return 0
-        top="${top%/*}"
-    done
-    if [ -f "$top/tools-config.toml" ] && (command grep -q 'larch-epics' "$top/tools-config.toml"); then
-        return 0
-    fi
-    # A linked worktree's `.git` is a file: it cannot tell.
-    url="$(awk '
-        /^\[/ { origin = ($0 == "[remote \"origin\"]") }
-        origin && $1 == "url" && $2 == "=" { print $3; exit }
-    ' "$top/.git/config" 2>/dev/null || true)"
-    url="${url%/}"
-    url="${url%.git}"
-    case "$url" in
-        *://*) url="${url#*://}"; url="${url#*/}" ;;
-        *:*) url="${url#*:}" ;;
+# What the command `loop-end` kept in the loop $1's `resume` file names after
+# the epic: its $2, `continuation` or `limit`. Empty when it names none.
+resumed() {
+    local rest="" limit=""
+    rest="$(first_line "$1/resume")"
+    case "$rest" in
+        "/implement-epic "*" "*) rest="${rest#/implement-epic }"; rest=" ${rest#* }" ;;
         *) return 0 ;;
     esac
-    printf '%s\n' "$url" | tr '[:upper:]' '[:lower:]'
+    case "$rest" in *" --limit "*) limit="${rest##* --limit }"; rest="${rest% --limit *}" ;; esac
+    if [ "$2" = limit ]; then
+        printf '%s\n' "$limit"
+    else
+        printf '%s\n' "${rest# }"
+    fi
 }
 
-# Whether the epic argument $1 names the epic $2: it may be the reference,
-# its number alone, or its URL.
-names_epic() {
-    local epic="" named="" number="" project=""
-    epic="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
-    named="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
-    case "$epic" in *://*) epic="${epic%%[?#]*}" ;; esac
-    epic="${epic%/}"
-    number="${named##*[!0-9]}"
+# How the epic argument $1 names the epic $2, whose loop directory is $3:
+# `sure` for a full GitHub reference, which is github.com's, or a URL, when
+# the host in the directory's name is its host too; `unsure` for a number or a
+# `<group>&<n>`, whose project or host larch alone resolves; nothing when it
+# names another. An empty $3 leaves the host out.
+epic_match() {
+    local epic="" named="" number="" host="" sign=""
+    epic="$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+    named="$(printf '%s' "$2" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+    [ -n "$named" ] || return 0
     case "$epic" in
-        "$named"|*://*"/${named%[!0-9]*}/"*[!0-9]"$number") return 0 ;;
-        "$number"|"#$number")
-            project="$(checkout_project)"
-            [ -z "$project" ] || [ "$project" = "${named%[!0-9]*}" ]
-            return
+        https://*/*)
+            epic="${epic#https://}"
+            epic="$(printf '%s' "${epic%%[?#]*}" | LC_ALL=C sed -E 's,/+$,,')"
+            host="${epic%%/*}"
+            host="${host%:443}"
+            epic="${epic#*/}"
+            case "$epic" in
+                groups/*/-/epics/*|groups/*/-/work_items/*)
+                    epic="${epic#groups/}"
+                    epic="${epic%%/-/*}&${epic##*/}"
+                    ;;
+                */issues/*) epic="${epic%/issues/*}#${epic##*/}" ;;
+                *) return 0 ;;
+            esac
             ;;
-        "&$number") case "$named" in *"&$number") return 0 ;; esac ;;
+        ?*"#"*) host="github.com" ;;
     esac
-    return 1
+    epic="$(printf '%s' "$epic" | LC_ALL=C sed -E 's,(^|[#&])0+([0-9]+)$,\1\2,')"
+    if [ -n "$host" ]; then
+        [ "$epic" = "$named" ] || return 0
+        case "$3" in
+            ''|*/"loop-$(printf '%s' "$host" | sed 's/:/_3a/')_2f"*) printf 'sure\n' ;;
+        esac
+        return 0
+    fi
+    number="${named##*[!0-9]}"
+    sign="${named%"$number"}"
+    sign="${sign##*[!#&]}"
+    case "$epic" in "$named"|"$number"|"$sign$number") printf 'unsure\n' ;; esac
 }
 
 # The loop directories under a scratch directory that a `loop-start` of the
-# epic goes on with: a loop whose last session ended `done` or at its limit,
-# or that never had one, starts afresh on any installation.
+# epic goes on with, one `<how it is matched> <directory> <file>` line each: a
+# loop whose last session ended `done`, or that never had one, starts afresh
+# on any installation. So does one that ended at its limit, unless the
+# command `loop-end` kept names a continuation the epic does not hold: that is
+# the `<file>`, else `-`.
 loops_going_on() {
-    local dir="" entry=""
+    local dir="" entry="" how="" file=""
     for dir in "$1"/implement-epic/loop-*; do
         [ -f "$dir/epic" ] || continue
-        names_epic "$2" "$(first_line "$dir/epic")" || continue
+        how="$(epic_match "$2" "$(first_line "$dir/epic")" "$dir")"
+        [ -n "$how" ] || continue
+        file=-
         if [ -s "$dir/sessions.tsv" ]; then
-            case "$(last_verdict "$dir")" in done|limit) continue ;; esac
-            printf '%s\n' "$dir"
+            case "$(last_verdict "$dir")" in
+                done) continue ;;
+                limit)
+                    file="$(resumed "$dir" continuation)"
+                    [ -n "$file" ] || continue
+                    ;;
+            esac
+            printf '%s\t%s\t%s\n' "$how" "$dir" "$file"
             continue
         fi
         for entry in "$dir"/session-*; do
             [ -e "$entry" ] || continue
-            printf '%s\n' "$dir"
+            printf '%s\t%s\t%s\n' "$how" "$dir" "$file"
             break
         done
     done
@@ -750,6 +800,32 @@ pins_of() {
     [ -z "$run" ] || printf '%s\t-\t%s\n' "$run" "${real:--}"
 }
 
+# The pins of the run that holds the continuation file $1, as `pins_of` prints
+# them, each with how the requested epic is matched. A run of another epic has
+# none: larch refuses it. A run that keeps a pin, whose `run.tsv` or loop is
+# not of its epic, is held by its own copy alone, with the key `!`.
+pins_of_continuation() {
+    local run="" epic="" loop="" how=""
+    run="$(run_of_continuation "$epic_scratch" "$1")"
+    epic="$(first_line "$run/epic")"
+    [ -n "$run" ] && [ -n "$epic" ] || return 0
+    how="$(epic_match "$epic_epic" "$epic" "")"
+    [ -n "$how" ] || return 0
+    loop="$(tab_value "$run/run.tsv" loop)"
+    if [ -n "$loop" ] && [ "$(tab_value "$run/run.tsv" epic)" = "$epic" ] \
+        && [ "$(first_line "$loop/epic")" = "$epic" ] \
+        && [ -n "$(epic_match "$epic_epic" "$epic" "$loop")" ]; then
+        pins_of "$run" "" | matched_as "$how"
+    elif [ -e "$run/installation.tsv" ]; then
+        printf '%s\t!\t%s\t%s\n' "$run" "${loop:--}" "$how"
+    fi
+}
+
+# Each line of stdin with the cell $1 added.
+matched_as() {
+    awk -v how="$1" '{ print $0 "\t" how }'
+}
+
 # The options of an `implement-epic` command this script reads, each into the
 # variable `epic_<option>`.
 read_epic_options() {
@@ -776,55 +852,66 @@ read_epic_options() {
     done
 }
 
-# The pins an `implement-epic` command is held to, as `pins_of` prints them.
-# The verbs that work with any installed larch have none.
+# The pins an `implement-epic` command is held to, as `pins_of` prints them,
+# each with `sure` or `unsure`, how its epic is matched. The verbs that work
+# with any installed larch have none.
 pins_of_command() {
     local verb="$1"
-    local loops="" loop="" run=""
+    local loops="" how="" loop="" file=""
     case "$verb" in stop-jobs|loop-hold|migrate) return 0 ;; esac
     if [ "$verb" = approvals ] && [ "${2:-}" = restore ]; then
         return 0
     fi
     if [ "$verb" != loop-start ]; then
-        [ -z "$epic_run$epic_loop" ] || pins_of "$epic_run" "$epic_loop"
+        [ -z "$epic_run$epic_loop" ] || pins_of "$epic_run" "$epic_loop" | matched_as sure
         return 0
     fi
     [ -n "$epic_scratch" ] && [ -n "$epic_epic" ] || return 0
     loops="$(loops_going_on "$epic_scratch" "$epic_epic")"
-    while IFS= read -r loop; do
-        [ -z "$loop" ] || pins_of "" "$loop"
+    while IFS="$(printf '\t')" read -r how loop file; do
+        if [ "$file" = - ]; then
+            pins_of "" "$loop" | matched_as "$how"
+        elif [ -n "$file" ] && [ -z "$epic_continuation" ]; then
+            pins_of_continuation "$file"
+        fi
     done <<EOF_LOOPS
 $loops
 EOF_LOOPS
-    if [ -n "$epic_continuation" ]; then
-        run="$(run_of_continuation "$epic_scratch" "$epic_continuation")"
-        # A loop that goes on is judged with the continuation by larch.
-        if [ -n "$run" ] && [ -z "$loops" ] && names_epic "$epic_epic" "$(first_line "$run/epic")"; then
-            pins_of "$run" "" | head -n 1
-        fi
-    fi
+    [ -z "$epic_continuation" ] || pins_of_continuation "$epic_continuation"
 }
 
-# An installed larch that can restore approvals: this one unless its
-# executable is the one refused, else another in the same plugin cache.
+# Whether the plugin at $1 can restore approvals: its script and its
+# executable are there and may run.
+can_restore() {
+    local file=""
+    for file in scripts/larch.sh bin/larch; do
+        [ -f "$1/$file" ] && [ ! -L "$1/$file" ] && [ -x "$1/$file" ] || return 1
+    done
+    [ -d "$1/skills/implement-epic/references/v2" ] \
+        && (read_plugin_version "$1/.claude-plugin/plugin.json") >/dev/null 2>&1
+}
+
+# An installed larch that can restore approvals: this plugin unless its
+# executable $1 is the one refused, else this script's own, else another in
+# the same plugin cache, never the one at $3 that the refused run needs.
 restoring_root() {
     local candidate="$1"
     local rejected="$2"
     local dir="" found=""
-    if [ "$rejected" = false ] && [ -f "$candidate" ] && [ ! -L "$candidate" ]; then
-        printf '%s\n' "$plugin_root"
-        return 0
-    fi
-    for dir in "$(dirname -- "$plugin_root")"/*; do
-        [ "$dir" != "$plugin_root" ] && [ -f "$dir/bin/larch" ] && [ ! -L "$dir/bin/larch" ] \
-            && [ -f "$dir/.claude-plugin/plugin.json" ] \
-            && [ -d "$dir/skills/implement-epic/references/v2" ] && found="$dir"
+    # The last one that can is taken.
+    for dir in "$(dirname -- "$plugin_root")"/* "$(resolve_plugin_root_from_script)" "$plugin_root"; do
+        [ "$dir" = "$plugin_root" ] || [ "$(real_directory "$dir")" != "$3" ] || continue
+        if [ "$rejected" = true ] && [ "$candidate" -ef "$dir/bin/larch" ]; then
+            continue
+        fi
+        ! can_restore "$dir" || found="$dir"
     done
     [ -z "$found" ] || printf '%s\n' "$found"
 }
 
 # Refuse a command whose pin in the directory $1, of the loop $2, the
 # executable $3 does not meet; $5 is whether that executable is itself wrong.
+# The commands it gives name their installation, whatever the environment.
 refuse_pinned() {
     local dir="$1"
     local loop="$2"
@@ -832,31 +919,33 @@ refuse_pinned() {
     local why="$4"
     local rejected="${5:-true}"
     local pin="$dir/installation.tsv"
-    local root="" epic="" start="" resume="" restore="" session="" matched=""
+    local root="" epic="" start="" resume="" restore="" session="" matched="" file="$epic_continuation" limit="$epic_limit"
     root="$(tab_value "$pin" root)"
-    root="${root:-<its directory>}"
     epic="$(first_line "$dir/epic")"
     epic="${epic:-<epic>}"
-    restore="$(restoring_root "$candidate" "$rejected")"
+    restore="$(restoring_root "$candidate" "$rejected" "$root")"
+    root="${root:-<its directory>}"
     if [ -n "$restore" ]; then
-        restore="run \`\"$restore/scripts/larch.sh\" implement-epic approvals restore\`, which works with any installed larch"
+        restore="run \`CLAUDE_PLUGIN_ROOT=\"$restore\" env -u LARCH_BINARY \"$restore/scripts/larch.sh\" implement-epic approvals restore\`, which works with any installed larch"
     else
         restore="run \`implement-epic approvals restore\` with any larch that works, before anything else of the run"
     fi
-    start="$(first_line "$loop/resume")"
-    if [ -n "$epic_continuation$epic_limit" ] || [ -z "$start" ]; then
-        start="/implement-epic $epic${epic_continuation:+ $epic_continuation}${epic_limit:+ --limit $epic_limit}"
+    session="$(last_verdict "$loop")"
+    if [ "$session" != - ]; then
+        file="${file:-$(resumed "$loop" continuation)}"
+        limit="${limit:-$(resumed "$loop" limit)}"
     fi
+    start="/implement-epic $epic${file:+ $file}${limit:+ --limit $limit}"
     resume="resume with \`claude --plugin-dir $root\`"
-    if [ "$(last_verdict "$loop")" = - ]; then
+    if [ "$session" = - ]; then
         session="$(awk -F '\t' 'END { print $1 }' "$loop/sessions.tsv")"
-        resume="$resume: session $session is not concluded, so once its agent has ended run \`CLAUDE_PLUGIN_ROOT=\"$root\" \"$root/scripts/larch.sh\" implement-epic loop-end --loop \"$loop\"\` first and settle what it asks, then the command of its \`resume\` line, or \`/implement-epic $epic\` when it prints none"
+        resume="$resume: session $session is not concluded, so once its agent has ended run \`CLAUDE_PLUGIN_ROOT=\"$root\" env -u LARCH_BINARY \"$root/scripts/larch.sh\" implement-epic loop-end --loop \"$loop\"\` first and settle what it asks, then the command of its \`resume\` line, or \`$start\` when it prints none"
     else
         resume="$resume and \`$start\`"
     fi
-    case "$epic_epic" in
-        [0-9]*|[\#\&][0-9]*) matched=" Its number matched $epic_epic: start another project's epic by its full reference." ;;
-    esac
+    if [ "$held_how" = unsure ]; then
+        matched=" \`$epic_epic\` alone does not say whose epic it is, and it matched $epic: give the full reference or the URL of the epic you mean."
+    fi
     printf 'refused the run of %s keeps the installation it started with: it needs larch %s (executable %s) at %s, as %s records; found %s (%s). First, in case an approval restoration is outstanding, %s. Restore the required installation, unchanged, then %s.%s Nothing was run, installed or changed.\n' \
         "$epic" "$(tab_value "$pin" version)" "$(tab_value "$pin" executable)" "$root" "$pin" \
         "$candidate" "$why" "$restore" "$resume" "$matched" >&2
@@ -924,8 +1013,9 @@ installation_fault() {
 # script finds the run's pin. With a pin of this plugin root, only that very
 # executable runs. With a pin of another root in the same plugin cache, whose
 # record `loop-start` left here, only that installation runs, once every file
-# of it is compared: `kept_root` is its root. Else nothing runs. `held_dir`
-# and `held_loop` are the pin's, for a later refusal.
+# of it is compared: `kept_root` is its root. An epic argument that does not
+# say whose epic it is never chooses one. Else nothing runs. `held_dir`,
+# `held_loop` and `held_how` are the pin's, for a later refusal.
 check_run_pins() {
     local candidate="$1"
     local here="" pins="" dir="" key="" loop="" pin="" root="" digest="" epic="" why=""
@@ -937,7 +1027,7 @@ check_run_pins() {
     [ -n "$pins" ] || return 0
     here="$(real_directory "$plugin_root")"
     find_sha_command
-    while IFS="$(printf '\t')" read -r dir key loop; do
+    while IFS="$(printf '\t')" read -r dir key loop held_how; do
         pin="$dir/installation.tsv"
         root="$(tab_value "$pin" root)"
         digest="$(tab_value "$pin" executable)"
@@ -951,6 +1041,18 @@ check_run_pins() {
         fi
         held_dir="$dir"
         held_loop="$loop"
+        if [ "$key" = "!" ]; then
+            refuse_pinned "$dir" "$loop" "$candidate" "the run, its run.tsv and its loop do not name the same epic" false
+        fi
+        # shellcheck disable=SC2016 # the backquotes are the message's own
+        case "$key" in
+            /*) ;;
+            # A run's copy is no authority, whichever root it names.
+            *)
+                is_recorded "$epic" "$key" "$pin" \
+                    || refuse_pinned "$dir" "$loop" "$candidate" 'this machine has no record that `loop-start` wrote this installation record' false
+                ;;
+        esac
         if [ "$root" = "$here" ]; then
             if [ ! -f "$candidate" ] || [ -L "$candidate" ]; then
                 refuse_pinned "$dir" "$loop" "$candidate" "no plain executable is there"
@@ -965,6 +1067,9 @@ check_run_pins() {
                 [ -z "$why" ] || refuse_pinned "$dir" "$loop" "$candidate" "$why"
             fi
             continue
+        fi
+        if [ "$held_how" = unsure ]; then
+            refuse_pinned "$dir" "$loop" "$candidate" "it is another installation" false
         fi
         if [ "$(dirname -- "$root")" != "$(dirname -- "$here")" ]; then
             refuse_pinned "$dir" "$loop" "$candidate" "it is installed at another place" false

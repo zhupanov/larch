@@ -7,7 +7,11 @@ use larch_core::implement_epic::{
     installation::{INSTALLATION_FILE, Installation},
     lift::{disk, lift_settings},
 };
-use std::{fs, io, path::Path};
+use std::{
+    fs, io,
+    os::unix::fs::PermissionsExt as _,
+    path::{Path, PathBuf},
+};
 
 /// The run a refusal is of, and what its next command must keep.
 #[derive(Clone, Copy)]
@@ -24,12 +28,44 @@ pub struct Recovery<'a> {
     pub body: Option<&'a str>,
 }
 
+/// `verb` by the script of the installation at `root`, whatever the
+/// environment names.
+fn by(root: &str, verb: &str) -> String {
+    format!(
+        "`CLAUDE_PLUGIN_ROOT=\"{root}\" env -u LARCH_BINARY \"{root}/scripts/larch.sh\" implement-epic {verb}`"
+    )
+}
+
+/// Whether the plugin at `root` can restore approvals: its script and its
+/// executable are there and may run.
+fn can_restore(root: &Path) -> bool {
+    let runs = |file: &str| {
+        fs::symlink_metadata(root.join(file))
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    };
+    runs("scripts/larch.sh")
+        && runs("bin/larch")
+        && root.join(".claude-plugin/plugin.json").is_file()
+        && root.join("skills/implement-epic/references/v2").is_dir()
+}
+
+/// The installation that restores approvals: the running plugin's at `root`,
+/// else another in its plugin cache.
+fn restoring(root: &Path) -> Option<PathBuf> {
+    if can_restore(root) {
+        return Some(root.to_owned());
+    }
+    let beside = fs::read_dir(root.parent()?).ok()?;
+    let others = beside.flatten().map(|entry| entry.path());
+    others.filter(|other| can_restore(other)).max()
+}
+
 /// The command that restores approvals a lift left off, when there are any
 /// or larch cannot tell, as the first thing a refusal asks for.
 fn restoration(root: &Path) -> String {
-    let command = format!(
-        "`\"{}/scripts/larch.sh\" implement-epic approvals restore`",
-        root.display()
+    let command = restoring(root).map_or_else(
+        || "`implement-epic approvals restore` with any larch that works".to_owned(),
+        |root| by(&root.display().to_string(), "approvals restore"),
     );
     let settings = lift_settings(super::bindings::env);
     let left = settings.map(|settings| match fs::read_dir(&settings.state_dir) {
@@ -39,7 +75,7 @@ fn restoration(root: &Path) -> String {
     match left {
         Ok(Some(0)) => String::new(),
         Ok(Some(count)) => format!(
-            "First restore the approvals {count} interrupted lift(s) left off: {command}, which works with this larch. "
+            "First restore the approvals {count} interrupted lift(s) left off: {command}, which works with any installed larch. "
         ),
         _ => format!(
             "Larch cannot tell whether an approval restoration is outstanding: first run {command}. "
@@ -72,22 +108,24 @@ impl Recovery<'_> {
     /// that is not concluded first, then the epic with the continuation and
     /// the limit it must keep.
     fn resume(&self, plugin: &str) -> String {
-        let given = self.given.map(|file| format!(" {}", file.display()));
-        let limit = self.limit.map(|n| format!(" --limit {n}"));
-        let tail = if given.is_none() && limit.is_none() {
-            resume_tail(self.dir, self.epic, self.body)
-        } else {
-            given.unwrap_or_default() + &limit.unwrap_or_default()
-        };
-        let start = format!("`/implement-epic {}{tail}`", self.epic);
+        // Each one not given is the stopped run's own.
+        let [file, left] = resume_tail(self.dir, self.epic, self.body);
+        let file = self
+            .given
+            .map_or(file, |file| format!(" {}", file.display()));
+        let left = self.limit.map_or(left, |n| format!(" --limit {n}"));
+        let start = format!("`/implement-epic {}{file}{left}`", self.epic);
         let rows = ledger(self.dir).unwrap_or_default();
         let Some(row) = rows.last().filter(|row| row.verdict == "-") else {
             return format!("resume with `claude --plugin-dir {plugin}` and {start}");
         };
         format!(
-            "resume with `claude --plugin-dir {plugin}`: session {} is not concluded, so once its agent has ended run `CLAUDE_PLUGIN_ROOT=\"{plugin}\" \"{plugin}/scripts/larch.sh\" implement-epic loop-end --loop \"{}\"` first and settle what it asks, then the command of its `resume` line, or {start} when it prints none",
+            "resume with `claude --plugin-dir {plugin}`: session {} is not concluded, so once its agent has ended run {} first and settle what it asks, then the command of its `resume` line, or {start} when it prints none",
             row.session,
-            self.dir.display()
+            by(
+                plugin,
+                &format!("loop-end --loop \"{}\"", self.dir.display())
+            )
         )
     }
 

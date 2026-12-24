@@ -26,6 +26,7 @@ mod kept_installation_tests {
     use std::{
         collections::BTreeMap,
         fs,
+        os::unix::fs::PermissionsExt as _,
         path::{Path, PathBuf},
     };
 
@@ -96,6 +97,16 @@ mod kept_installation_tests {
             given: Option<&Path>,
             limit: Option<&str>,
         ) -> Result<Vec<String>, String> {
+            self.start_by(root, given, limit, &NoStops)
+        }
+
+        fn start_by(
+            &self,
+            root: &Path,
+            given: Option<&Path>,
+            limit: Option<&str>,
+            stops: &dyn Stops,
+        ) -> Result<Vec<String>, String> {
             Self::run_from(root);
             let scratch = self.world.scratch();
             let pid = std::process::id().to_string();
@@ -111,7 +122,7 @@ mod kept_installation_tests {
                 &|| Ok(scratch.join("driver.jsonl")),
                 &|name: &str| (name == "LARCH_IMPLEMENT_EPIC_LOOP_PID").then(|| pid.clone()),
                 &Pace::fake(0),
-                &NoStops,
+                stops,
                 &|| Ok(panel(&[])),
             )
         }
@@ -222,6 +233,7 @@ mod kept_installation_tests {
         let root = scratch.join("cache").join(version);
         for (path, text) in [
             (BRIEF, "Session {{session}}.\n".to_owned()),
+            ("scripts/larch.sh", "x\n".to_owned()),
             (PRICES, "defaults\n".to_owned()),
             ("bin/larch", build.to_owned()),
             (
@@ -230,6 +242,10 @@ mod kept_installation_tests {
             ),
         ] {
             put(&root, path, &text);
+        }
+        for path in ["scripts/larch.sh", "bin/larch"] {
+            let mode = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(root.join(path), mode).expect("mode");
         }
         root
     }
@@ -438,7 +454,7 @@ mod kept_installation_tests {
             assert!(!why.contains("${CLAUDE_PLUGIN_ROOT}"), "{why}");
             let first = why
                 .find(&format!(
-                    "`\"{root}/scripts/larch.sh\" implement-epic approvals restore`"
+                    "`CLAUDE_PLUGIN_ROOT=\"{root}\" env -u LARCH_BINARY \"{root}/scripts/larch.sh\" implement-epic approvals restore`"
                 ))
                 .expect("the restoration");
             let then = why.find("claude --plugin-dir").expect("the resume command");
@@ -455,7 +471,15 @@ mod kept_installation_tests {
         let why = kept.refused(&kept.root);
         assert!(why.contains("it cannot be read"), "{why}");
         assert!(why.contains("needs larch 60.0.0"), "{why}");
-        assert!(why.contains("approvals restore`"), "{why}");
+        assert!(
+            why.contains("`implement-epic approvals restore` with any larch"),
+            "{why}"
+        );
+        // One beside it that can is named.
+        let cache = kept.root.parent().and_then(Path::parent).expect("cache");
+        let new = install(cache, "61.0.0", "new build");
+        let named = format!("CLAUDE_PLUGIN_ROOT=\"{}\" env", new.display());
+        assert!(kept.refused(&kept.root).contains(&named));
         set_test_env(Some(BTreeMap::new()));
     }
 
@@ -750,6 +774,7 @@ mod kept_installation_tests {
         assert!(why(&start).contains("no intact record"));
         // A pin is not enough: the loop is the epic's and issued the session.
         fs::write(&loops, &text).expect("pin");
+        put(&kept.root, BRIEF, "Session {{session}}.\n");
         let at = kept.dir().display().to_string();
         let id = kept.sessions();
         let id = id.lines().last().and_then(|line| line.split('\t').nth(1));
@@ -767,6 +792,99 @@ mod kept_installation_tests {
             let start = [start.as_slice(), &["--session-id", id, "--loop", looped]].concat();
             assert!(why(&start).contains("no intact record"), "{start:?}");
         }
+    }
+
+    #[test]
+    fn a_run_starts_only_for_the_loops_pending_session() {
+        let kept = Kept::new(ForgeKind::GitHub);
+        let id = |printed: &[String]| {
+            let line = printed.iter().find_map(|line| line.strip_prefix("id\t"));
+            line.expect("id").to_owned()
+        };
+        let [scratch, at] = [kept.world.scratch().to_owned(), kept.dir()];
+        let [scratch, at] = [scratch, at].map(|path| path.display().to_string());
+        let projects = kept.world.scratch().join("home/.claude/projects/x");
+        put(&projects, "driver.jsonl", "{}\n");
+        let transcript = projects.join("driver.jsonl").display().to_string();
+        let start = |n: &str, id: &str| {
+            let argv = [
+                "implement-epic",
+                "start-run",
+                "--scratch",
+                &scratch,
+                "--epic",
+                kept.epic,
+                "--session",
+                n,
+                "--protocol",
+                "2",
+                "--session-id",
+                id,
+                "--loop",
+                &at,
+                "--transcript",
+                &transcript,
+            ];
+            dispatch(Line::try_parse_from(argv).expect("a verb").verb).map(|done| done.lines)
+        };
+        let refused = |n: &str, id: &str| {
+            let why = start(n, id).expect_err("refused");
+            assert!(why.contains("no intact record"), "{why}");
+        };
+        let first = id(&kept.start(&kept.root).expect("first"));
+        kept.ended("done");
+        refused("1", &first);
+        // The directory begins another loop.
+        let second = id(&kept.start(&kept.root).expect("a new loop"));
+        refused("1", &first);
+        let own = fs::read_to_string(kept.dir().join("loop")).expect("loop");
+        put(&kept.dir(), "loop", &format!("{first}\n"));
+        refused("2", &second);
+        put(&kept.dir(), "loop", &own);
+        start("2", &second).expect("the pending session");
+    }
+
+    #[test]
+    fn a_failed_record_of_the_loop_id_issues_no_session() {
+        /// Makes the record unwritable once the session's brief is there.
+        struct Spoils(PathBuf, PathBuf);
+
+        impl Stops for Spoils {
+            fn watch(&self) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn stopped(&self) -> bool {
+                if self.0.exists() {
+                    fs::remove_file(&self.1).expect("record");
+                    fs::create_dir(&self.1).expect("unwritable");
+                }
+                false
+            }
+        }
+
+        let kept = Kept::new(ForgeKind::GitHub);
+        kept.start(&kept.root).expect("first");
+        kept.ended("next");
+        put(&kept.dir(), "answers.md", "## q1\ngo\n");
+        let before = kept.sessions();
+        let record = kept
+            .world
+            .scratch()
+            .join("larch/implement-epic/installations")
+            .join(larch_core::hex_lower(&Sha256::digest(kept.epic)));
+        let brief = kept.dir().join("session-2-brief.md");
+        let spoils = Spoils(brief.clone(), record.clone());
+        let why = kept
+            .start_by(&kept.root, None, None, &spoils)
+            .expect_err("no record");
+        assert!(why.contains(&record.display().to_string()), "{why}");
+        assert_eq!(kept.sessions(), before, "no session is issued");
+        let answers = fs::read_to_string(kept.dir().join("answers.md")).expect("answers");
+        assert_eq!(answers, "## q1\ngo\n");
+        assert!(!brief.exists());
+        fs::remove_dir(&record).expect("record");
+        assert!(is_session(&kept.start(&kept.root).expect("again"), 2));
     }
 
     #[test]
@@ -843,6 +961,18 @@ mod kept_installation_tests {
                 given.contains(&resume.replace("--limit 2", "--limit 5")),
                 "{given}"
             );
+            // One alone keeps the other.
+            let other = run.join("notes/later/continue.md");
+            for (file, limit, tail) in [
+                (Some(&other), None, format!("{} --limit 2", other.display())),
+                (None, Some("5"), format!("{} --limit 5", file.display())),
+            ] {
+                let why = kept
+                    .start_with(&kept.root, file.map(PathBuf::as_path), limit)
+                    .expect_err("refused");
+                let resume = format!("`/implement-epic {} {tail}`", kept.epic);
+                assert!(why.contains(&resume), "{why}");
+            }
         }
     }
 }
