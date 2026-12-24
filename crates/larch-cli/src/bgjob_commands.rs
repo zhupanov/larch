@@ -2125,6 +2125,31 @@ pub enum JobStop {
     Unanswered(i32),
 }
 
+/// The registered jobs whose tmpdir is `tmpdir` and which are not proven gone.
+fn left_under(tmpdir: &Path, registry_root: &Path) -> Vec<(PathBuf, RegistryEntry)> {
+    let target = fs::canonicalize(tmpdir).unwrap_or_else(|_| tmpdir.to_path_buf());
+    let host = SystemProcessIdentityHost::new();
+    iter_entries_at(registry_root)
+        .into_iter()
+        .filter_map(|(path, entry)| Some((path, entry?)))
+        .filter(|(_, entry)| {
+            fs::canonicalize(&entry.tmpdir).unwrap_or_else(|_| entry.tmpdir.clone()) == target
+        })
+        .filter(|(path, entry)| {
+            !child_liveness(&host, entry).gone || job_groups(entry, path).may_survive(&host)
+        })
+        .collect()
+}
+
+/// Each job left under `tmpdir`, by its bgjob step and pid; signals nothing.
+#[must_use]
+pub fn jobs_left_under(tmpdir: &Path, registry_root: &Path) -> Vec<(String, i32)> {
+    left_under(tmpdir, registry_root)
+        .into_iter()
+        .map(|(_, entry)| (entry.step, entry.child.pid))
+        .collect()
+}
+
 /// Stop every registered job whose tmpdir is `tmpdir` and which is not proven
 /// gone, by its registry entry alone, never by a name or a pattern: TERM to
 /// the job's process group, then to a group it leaves behind, KILL to what is
@@ -2143,18 +2168,7 @@ pub fn stop_jobs_under(
     caller: &str,
     reason: &str,
 ) -> Vec<(String, JobStop)> {
-    let target = fs::canonicalize(tmpdir).unwrap_or_else(|_| tmpdir.to_path_buf());
-    let host = SystemProcessIdentityHost::new();
-    let running: Vec<(PathBuf, RegistryEntry)> = iter_entries_at(registry_root)
-        .into_iter()
-        .filter_map(|(path, entry)| Some((path, entry?)))
-        .filter(|(_, entry)| {
-            fs::canonicalize(&entry.tmpdir).unwrap_or_else(|_| entry.tmpdir.clone()) == target
-        })
-        .filter(|(path, entry)| {
-            !child_liveness(&host, entry).gone || job_groups(entry, path).may_survive(&host)
-        })
-        .collect();
+    let running = left_under(tmpdir, registry_root);
     thread::scope(|scope| {
         let stops: Vec<_> = running
             .iter()

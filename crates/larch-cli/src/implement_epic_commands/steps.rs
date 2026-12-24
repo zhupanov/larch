@@ -519,7 +519,10 @@ pub fn next(run: &Run) -> Verb {
         None
     };
     let counted = run.counted();
-    let lines = scheduler::next(scheduler::Inputs {
+    let (recovering, held) = super::recovering::held(run)?;
+    let recovering: Vec<String> = recovering.into_iter().collect();
+    let mut lines = scheduler::next(scheduler::Inputs {
+        recovering: &recovering,
         table: &table,
         waiting: &waiting,
         running: &running,
@@ -534,6 +537,9 @@ pub fn next(run: &Run) -> Verb {
             counted: &counted,
         }),
     })?;
+    // The verdict stays last.
+    let verdict = lines.len().saturating_sub(1);
+    lines.splice(verdict..verdict, held);
     Ok(Outcome::ok(lines))
 }
 

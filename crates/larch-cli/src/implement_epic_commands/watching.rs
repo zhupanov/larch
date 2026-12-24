@@ -663,6 +663,88 @@ pub fn fixers_ended(
     }
 }
 
+/// What the files of an agent say of its end.
+pub enum AgentEnd {
+    Ended,
+    Running,
+    /// They can't tell, and why.
+    Unread(String),
+}
+
+/// A session agent, or an agent it or one of its own started.
+pub struct SessionAgent {
+    pub stem: String,
+    /// Its description, then those of the agents above it, nearest first,
+    /// without the session agent's unless it is that agent.
+    pub chain: Vec<String>,
+    pub end: AgentEnd,
+}
+
+/// The agent described `session <session>` under the session directory `dir`
+/// and every agent below it (#9777): none when the transcript is there and
+/// shows no such agent. An unread `.meta.json` may be any of them, unless its
+/// transcript started before the session agent's.
+///
+/// # Errors
+/// Names an unreadable `subagents/`, or a session agent that can't be found.
+pub fn agents_of_session(dir: &Path, session: u32) -> Result<Vec<SessionAgent>, String> {
+    if !dir.join("subagents").exists() && dir.with_extension("jsonl").is_file() {
+        return Ok(Vec::new());
+    }
+    let (metas, unread) = agent_metas(dir)?;
+    let wanted = format!("session {session}");
+    if unread.is_empty() && !metas.iter().any(|meta| meta.description == wanted) {
+        return Ok(Vec::new());
+    }
+    let root = newest_described(dir, &metas, &wanted)?;
+    let now = jiff::Timestamp::now().as_second();
+    let mut agents = Vec::new();
+    for meta in &metas {
+        let mut chain = vec![meta.description.clone()];
+        let mut at = meta;
+        while at.id != root.id && chain.len() <= metas.len() {
+            let Some(parent) = at
+                .parent
+                .as_ref()
+                .and_then(|id| metas.iter().find(|meta| &meta.id == id))
+            else {
+                break;
+            };
+            at = parent;
+            if at.id != root.id {
+                chain.push(at.description.clone());
+            }
+        }
+        if at.id != root.id {
+            continue;
+        }
+        let end = if meta.finished == Finished::Ended {
+            AgentEnd::Ended
+        } else {
+            unmarked_end(dir, meta, now).map_or(AgentEnd::Running, AgentEnd::Unread)
+        };
+        agents.push(SessionAgent {
+            stem: meta.stem.clone(),
+            chain,
+            end,
+        });
+    }
+    for meta in unread {
+        let older = matches!(
+            (started_at(dir, &meta.stem), started_at(dir, &root.stem)),
+            (Ok(own), Ok(root)) if own < root
+        );
+        if !older {
+            agents.push(SessionAgent {
+                stem: meta.stem,
+                chain: vec!["an agent larch can't name".to_owned()],
+                end: AgentEnd::Unread(meta.error),
+            });
+        }
+    }
+    Ok(agents)
+}
+
 /// The descriptions of every agent under a session directory, read from
 /// their `.meta.json` files alone.
 #[must_use]

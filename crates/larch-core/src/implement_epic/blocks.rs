@@ -1061,6 +1061,18 @@ pub fn summary_two(
     format!("{header}Summary: {}\n", text.trim())
 }
 
+/// Whether `text` is a summary as `finish` writes it (#9777): its header, then
+/// a `Summary: ` line.
+#[must_use]
+pub fn is_done_summary(text: &str) -> bool {
+    text.starts_with(SUMMARY_OPENING)
+        && text
+            .lines()
+            .nth(2)
+            .is_some_and(|line| line.starts_with("Child Issues: "))
+        && text.lines().any(|line| line.starts_with("Summary: "))
+}
+
 /// A header line after the title: a count, a list's opening line, or a URL.
 fn header_line(line: &str) -> bool {
     let line = line.trim();

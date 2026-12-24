@@ -29,6 +29,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 /// Everything the scheduler reads.
 #[derive(Clone, Copy, Debug)]
 pub struct Inputs<'a> {
+    /// The steps held while a broken session's work may still act (#9777).
+    pub recovering: &'a [String],
     pub table: &'a StateTable,
     pub waiting: &'a [WaitingRow],
     /// Steps with an agent or a scripted command under way.
@@ -296,7 +298,15 @@ fn walk<'a>(table: &'a StateTable, lender: &'a Step) -> Vec<&'a Step> {
 pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
     let table = inputs.table;
     let v2 = table.protocol == 2;
-    let held = held(table, inputs.waiting);
+    let waiting = held(table, inputs.waiting);
+    let mut held = waiting.clone();
+    held.extend(inputs.recovering.iter().map(String::as_str));
+    // Earlier work no question asks about: the session waits for its end.
+    let recovering = inputs
+        .recovering
+        .iter()
+        .filter(|name| !waiting.contains(name.as_str()))
+        .count();
     let running: BTreeSet<&str> = inputs.running.iter().map(String::as_str).collect();
     let with_agent = table
         .steps
@@ -380,10 +390,13 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
     let limited = room.as_ref().and_then(|room| {
         let reached =
             (room.spare() == 0 || room.held) && !drain_held && room.paid_finished() && !room.busy();
-        inputs.limit.filter(|_| reached).map(|limit| limit.n)
+        inputs
+            .limit
+            .filter(|_| reached && recovering == 0)
+            .map(|limit| limit.n)
     });
     lines.push(if v2 {
-        verdict_v2(inputs, &running, &held, acted, limited)
+        verdict_v2(inputs, &running, &held, acted, limited, recovering)
     } else {
         verdict(inputs, &running, acted)
     });
@@ -527,6 +540,7 @@ fn verdict_v2(
     held: &BTreeSet<&str>,
     acted: bool,
     limited: Option<usize>,
+    recovering: usize,
 ) -> String {
     if inputs
         .table
@@ -549,7 +563,7 @@ fn verdict_v2(
         format!("drain {under_way}")
     } else if acted {
         "go".to_owned()
-    } else if under_way > 0 {
+    } else if under_way + recovering > 0 {
         "wait".to_owned()
     } else {
         "blocked".to_owned()
@@ -604,6 +618,7 @@ mod tests {
     ) -> Vec<String> {
         let running: Vec<String> = running.iter().map(|s| (*s).to_owned()).collect();
         next(Inputs {
+            recovering: &[],
             table,
             waiting,
             running: &running,
@@ -721,6 +736,7 @@ mod tests {
         );
         let running = vec!["x".to_owned()];
         let drained = next(Inputs {
+            recovering: &[],
             table: &table,
             waiting: &[],
             running: &running,
@@ -740,6 +756,7 @@ mod tests {
     fn a_run_without_skill_steps_fails_on_one() {
         let table = StateTable::new(vec![step("s", StepKind::Skill, StepState::Todo, "-")]);
         let result = next(Inputs {
+            recovering: &[],
             table: &table,
             waiting: &[],
             running: &[],
@@ -762,6 +779,7 @@ mod tests {
         ]);
         table.protocol = 2;
         let result = next(Inputs {
+            recovering: &[],
             table: &table,
             waiting: &[],
             running: &[],
@@ -865,6 +883,7 @@ mod tests {
         let owned =
             |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_owned()).collect() };
         next(Inputs {
+            recovering: &[],
             table,
             waiting,
             running: &owned(running),
@@ -1225,6 +1244,7 @@ mod tests {
             .map(|(project, n)| ((*project).to_owned(), *n))
             .collect();
         next(Inputs {
+            recovering: &[],
             table,
             waiting: &[],
             running: &running,
@@ -1288,6 +1308,7 @@ mod tests {
         );
         // The slot limit still applies on top of the cap.
         let one_slot = next(Inputs {
+            recovering: &[],
             table: &table,
             waiting: &[],
             running: &[],
