@@ -185,6 +185,33 @@ fn session_two(harness: &Harness, question: &str, answer: &str, head: &str, pr: 
     let answers = fs::read_to_string(input(&brief, "Operator answers")).expect("answers");
     assert!(answers.contains(answer), "{answers}");
     let session = Session { harness, run };
+    // The driver records an agent's report and the operator's words apart.
+    let loop_dir = harness.loop_dir().display().to_string();
+    harness.operator_types("keep g3 small");
+    let word = ["loop-word", "--loop", &loop_dir, "--words", "keep g3 small"];
+    assert_eq!(harness.ok(&word), ["word w1"]);
+    let report = [
+        "loop-report",
+        "--loop",
+        &loop_dir,
+        "--agent",
+        "zz",
+        "--report",
+        answer,
+    ];
+    assert_eq!(harness.ok(&report), ["report r1 unknown"]);
+    assert_eq!(
+        session.verb("inbox", &[]),
+        [
+            format!("answer\t{question}\t{answer}"),
+            "word\tw1\tword\tkeep g3 small".to_owned(),
+            format!("report\tr1\tunknown\t{loop_dir}/reports/r1.md"),
+        ]
+    );
+    assert_eq!(
+        session.verb("inbox", &["--done", "w1,r1"]),
+        [format!("answer\t{question}\t{answer}")]
+    );
     session.verb("waiting-check", &[]);
     session.verb("continuation-read", &[]);
     session.verb(
@@ -261,6 +288,7 @@ fn answered(harness: &Harness, question: &str, answer: &str) {
         ],
         "{ended:?}"
     );
+    harness.operator_answers(&format!("{question}: {STOP_G3}"), answer);
     let loop_dir = harness.loop_dir().display().to_string();
     assert_eq!(
         harness.ok(&[

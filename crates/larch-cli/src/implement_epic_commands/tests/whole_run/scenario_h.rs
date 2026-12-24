@@ -155,7 +155,10 @@ pub fn scenario_h(kind: ForgeKind) -> Harness {
             ],
         ]
     );
-    session.verb("waiting-settle", &["--reference", &agreed]);
+    session.verb(
+        "waiting-settle",
+        &["--reference", &agreed, "--withdrawn", "agreed 2"],
+    );
     session.checkpoint();
 
     let capped = ask(
@@ -185,7 +188,10 @@ pub fn scenario_h(kind: ForgeKind) -> Harness {
     }
 
     // The work ended into the cap's question: its own row is settled.
-    session.verb("waiting-settle", &["--reference", &capped]);
+    session.verb(
+        "waiting-settle",
+        &["--reference", &capped, "--withdrawn", "asked anew"],
+    );
     session.checkpoint();
 
     let mut issues = BTreeMap::new();

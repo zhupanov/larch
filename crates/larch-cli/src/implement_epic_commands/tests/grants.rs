@@ -77,6 +77,7 @@ mod grants_tests {
             reference: "q1".to_owned(),
             answer: None,
             lift: Some(pr(kind, 5)),
+            withdrawn: None,
         })
         .map(|outcome| outcome.lines)
     }

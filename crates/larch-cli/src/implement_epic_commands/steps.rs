@@ -1924,7 +1924,13 @@ pub fn waiting_settle(args: &WaitingSettleArgs) -> Verb {
             }
             return super::lifting::settle(&run, &args.reference, pr, &Pace::real());
         }
-        return settle_two(&run, &args.reference, args.answer.as_deref(), &Pace::real());
+        return settle_two(
+            &run,
+            &args.reference,
+            args.answer.as_deref(),
+            args.withdrawn.as_deref(),
+            &Pace::real(),
+        );
     }
     if args.lift.is_some() {
         return Err("--lift settles a lift question, which only protocol 2 asks".to_owned());
@@ -1944,12 +1950,20 @@ pub fn waiting_settle(args: &WaitingSettleArgs) -> Verb {
 /// taken and marked used under the loop's ledger lock; `--answer` is
 /// refused for it. A person row's recorded answer is marked used the same
 /// way (#9408). No row records a given answer, so `--answer` is refused
-/// for every row.
+/// for every row. With no recorded answer, a question or person row settles
+/// only as `withdrawn`, for a why that is logged (#9734).
 ///
 /// # Errors
-/// Refuses a ref not listed, any `--answer`, or a ledger lock that can't
+/// Refuses a ref not listed, any `--answer`, a question or person row with
+/// neither a recorded answer nor `withdrawn`, or a ledger lock that can't
 /// be taken.
-pub fn settle_two(run: &Run, reference: &str, given: Option<&str>, pace: &Pace) -> Verb {
+pub fn settle_two(
+    run: &Run,
+    reference: &str,
+    given: Option<&str>,
+    withdrawn: Option<&str>,
+    pace: &Pace,
+) -> Verb {
     let mut rows = run.waiting()?;
     let table = run.table()?;
     let row = rows
@@ -1959,9 +1973,23 @@ pub fn settle_two(run: &Run, reference: &str, given: Option<&str>, pace: &Pace) 
         .ok_or_else(|| format!("`{reference}` is not on the waiting list"))?;
     let mut parked = settle_reads(run)?;
     let now = utc_now();
+    let asks = answerable(row.kind);
     let mut settle = |answer: Option<&str>| -> Result<WaitingRow, String> {
         let has = |step: &str| table.get(step).is_some();
-        let (row, logs) = waiting::settle_recorded(&mut rows, reference, answer, &now, &has)?;
+        if asks && answer.is_none() && withdrawn.is_none_or(|why| why.trim().is_empty()) {
+            return Err(format!(
+                "waiting-settle refused: the operator's answer to {reference} is not recorded; a question no longer asked is settled with --withdrawn <why>"
+            ));
+        }
+        let (row, mut logs) = waiting::settle_recorded(&mut rows, reference, answer, &now, &has)?;
+        if let (None, Some(why)) = (answer, withdrawn) {
+            let text = format!("{reference} withdrawn: {}", one_line(why));
+            let step = logs.first().map_or("-", |log| log.step.as_str()).to_owned();
+            logs.push(waiting::LogLine {
+                step,
+                line: timeline::line(&now, "note", &text),
+            });
+        }
         run.save_waiting(&rows)?;
         keep_count(run, reference)?;
         write_logs(run, &logs)?;

@@ -498,6 +498,28 @@ fn newest_described<'a>(
     }
 }
 
+/// The descriptions of the agent `id` and of each agent that started it,
+/// nearest first, as the session directory `dir` records them (#9734).
+///
+/// # Errors
+/// Names an unreadable `subagents/`, or an agent of the chain it does not
+/// hold or that has no description.
+pub fn agent_origin(dir: &Path, id: &str) -> Result<Vec<String>, String> {
+    let (metas, _) = agent_metas(dir)?;
+    let mut chain = Vec::new();
+    let mut next = Some(agent_id(id));
+    while let Some(id) = next {
+        let meta = metas
+            .iter()
+            .find(|meta| meta.id == id && !meta.description.is_empty())
+            .filter(|_| chain.len() < metas.len())
+            .ok_or_else(|| format!("{} gives no agent {id}", dir.display()))?;
+        chain.push(one_line(&meta.description));
+        next = meta.parent.as_deref();
+    }
+    Ok(chain)
+}
+
 /// Whether the round's fixers described `description` have ended: at least
 /// `briefs` of them, one a fixer brief, each `"finished": true` in its
 /// `.meta.json`, and none running (#9444). Only the run's own lineage

@@ -1,0 +1,446 @@
+//! Who said what (#9734): the operator's input as the invoking host records
+//! it, and the loop directory's records of the operator's words and of the
+//! agents' reports.
+//!
+//! The host's transcript is the only evidence of an operator's turn: Claude
+//! Code marks a typed message `"origin": {"kind": "human"}` and pairs an
+//! `AskUserQuestion` answer with its call. An agent's report carries another
+//! origin, and an entry with none proves nothing.
+//!
+//! Everything here is pure; the CLI owns the files.
+
+use super::ledger::cell_text;
+use super::operator_answers::{cells, render};
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+/// The operator inputs already taken as answers, in the loop directory.
+pub const INPUTS: &str = "inputs.tsv";
+/// The operator's other words for a session, in the loop directory.
+pub const WORDS: &str = "words.tsv";
+/// The agents' reports, in the loop directory; each text is in `reports/`.
+pub const REPORTS: &str = "reports.tsv";
+const INPUTS_HEADER: &str = "input\tref\trun";
+const WORDS_HEADER: &str = "word\tkind\tdone\tinput\twords";
+const REPORTS_HEADER: &str = "report\tagent\tfrom\trun\tdone";
+
+/// One input of the operator's in the invoking host.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Input {
+    /// The transcript entry's `uuid`, and for an answer its place in it.
+    pub id: String,
+    /// The question `AskUserQuestion` put, for an answer to one.
+    pub asked: Option<String>,
+    pub text: String,
+}
+
+fn text_of(content: &Value) -> Option<String> {
+    match content {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(blocks) => {
+            // A tool's result is never a typed message.
+            let texts: Option<Vec<&str>> = blocks
+                .iter()
+                .filter(|block| block["type"] != "image")
+                .map(|block| block["text"].as_str())
+                .collect();
+            texts.map(|texts| texts.join("\n"))
+        }
+        _ => None,
+    }
+}
+
+/// The operator's inputs in the invoking host's `transcript`, oldest first:
+/// each message of origin `human`, and each answer to an `AskUserQuestion`
+/// call of the transcript. A line that is no JSON, a sidechain's, a meta
+/// entry and an entry of any other origin, or of none, gives nothing.
+#[must_use]
+pub fn operator_inputs(transcript: &str) -> Vec<Input> {
+    let mut calls = BTreeSet::new();
+    let mut inputs = Vec::new();
+    for line in transcript.lines() {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let is = |key: &str| entry[key] == Value::Bool(true);
+        let Some(id) = entry["uuid"].as_str() else {
+            continue;
+        };
+        if is("isSidechain") || is("isMeta") || is("isCompactSummary") {
+            continue;
+        }
+        let (origin, content) = match entry["type"].as_str() {
+            Some("assistant") => {
+                for block in entry["message"]["content"].as_array().into_iter().flatten() {
+                    if block["type"] == "tool_use" && block["name"] == "AskUserQuestion" {
+                        calls.extend(block["id"].as_str().map(str::to_owned));
+                    }
+                }
+                continue;
+            }
+            Some("user") => (&entry["origin"], &entry["message"]["content"]),
+            Some("attachment") if entry["attachment"]["type"] == "queued_command" => (
+                &entry["attachment"]["origin"],
+                &entry["attachment"]["prompt"],
+            ),
+            _ => continue,
+        };
+        let answered = entry["type"] == "user"
+            && content.as_array().is_some_and(|blocks| {
+                blocks.iter().any(|block| {
+                    block["type"] == "tool_result"
+                        && block["is_error"] != Value::Bool(true)
+                        && block["tool_use_id"]
+                            .as_str()
+                            .is_some_and(|call| calls.contains(call))
+                })
+            });
+        if answered {
+            let answers = entry["toolUseResult"]["answers"].as_object();
+            for (index, (asked, answer)) in answers.into_iter().flatten().enumerate() {
+                if let Some(text) = answer.as_str() {
+                    inputs.push(Input {
+                        id: format!("{id}/{index}"),
+                        asked: Some(asked.clone()),
+                        text: text.to_owned(),
+                    });
+                }
+            }
+        } else if origin["kind"] == "human"
+            && let Some(text) = text_of(content)
+        {
+            inputs.push(Input {
+                id: id.to_owned(),
+                asked: None,
+                text,
+            });
+        }
+    }
+    inputs
+}
+
+fn same_words(left: &str, right: &str) -> bool {
+    left.split_whitespace().eq(right.split_whitespace())
+}
+
+/// Whether `asked` names `reference` as a whole word.
+fn names(asked: &str, reference: &str) -> bool {
+    asked
+        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '/' | '#' | '.'))
+        .any(|word| word.trim_end_matches('.') == reference)
+}
+
+/// The newest of `inputs` that gives `answer` whole to `reference` and that
+/// `usable` admits: a typed message, or the answer to a question that names
+/// the ref. `lift`, the `(lift <PR> at <head>)` of a binding, takes only the
+/// answer to a question that holds it, so neither a loose message nor an
+/// answer for another head lifts.
+///
+/// # Errors
+/// Says what is missing, and to ask the operator.
+pub fn answering<'a>(
+    inputs: &'a [Input],
+    reference: &str,
+    answer: &str,
+    lift: Option<&str>,
+    usable: impl Fn(&Input) -> bool,
+) -> Result<&'a Input, String> {
+    inputs
+        .iter()
+        .rev()
+        .filter(|input| same_words(&input.text, answer))
+        .filter(|input| match (&input.asked, lift) {
+            (Some(asked), Some(lift)) => names(asked, reference) && asked.contains(lift),
+            (Some(asked), None) => names(asked, reference),
+            (None, lift) => lift.is_none(),
+        })
+        .find(|input| usable(input))
+        .ok_or_else(|| {
+            let what = lift.map_or_else(String::new, |lift| format!(" and holds `{lift}`"));
+            format!(
+                "this host's transcript holds no unused operator input that answers {reference} with these whole words: put the question with AskUserQuestion, in a text that names {reference}{what}"
+            )
+        })
+}
+
+/// The ids of the inputs that hold `words` whole, or each part of
+/// `<message> / <answer>`, joined by `+`.
+///
+/// # Errors
+/// Says that the operator did not say them here.
+pub fn said(inputs: &[Input], words: &str) -> Result<String, String> {
+    let find = |part: &str| {
+        inputs
+            .iter()
+            .rev()
+            .find(|input| !part.trim().is_empty() && same_words(&input.text, part))
+            .map(|input| input.id.clone())
+    };
+    find(words)
+        .or_else(|| {
+            words.match_indices(" / ").find_map(|(at, slash)| {
+                let (first, second) = (find(&words[..at])?, find(&words[at + slash.len()..])?);
+                Some(format!("{first}+{second}"))
+            })
+        })
+        .ok_or_else(|| {
+            "this host's transcript holds no operator message of these whole words: a report's words are no operator's, so ask the operator".to_owned()
+        })
+}
+
+/// A row of a ledger here: its cells in the header's order.
+type Row = Vec<String>;
+
+fn parse(text: &str, name: &str, header: &str) -> Result<Vec<Row>, String> {
+    let width = header.split('\t').count();
+    cells(text, name, header)?
+        .into_iter()
+        .map(|row| {
+            if row.len() == width {
+                Ok(row)
+            } else {
+                Err(format!(
+                    "{name}: `{}` has not {width} cells",
+                    row.join("\t")
+                ))
+            }
+        })
+        .collect()
+}
+
+/// The `(input, ref, run)` rows of `inputs.tsv`.
+///
+/// # Errors
+/// Names a bad header or row.
+pub fn parse_inputs(text: &str) -> Result<Vec<Row>, String> {
+    parse(text, INPUTS, INPUTS_HEADER)
+}
+
+#[must_use]
+pub fn render_inputs(rows: &[Row]) -> String {
+    render(INPUTS_HEADER, rows.iter().map(|row| row.iter().collect()))
+}
+
+/// Words of the operator's for a session: a rule, a step to add, a limit, a
+/// grant (`grant <g>`) or a hold.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Word {
+    /// `w<n>`.
+    pub word: String,
+    /// `word`, `grant <g>` or `hold`.
+    pub kind: String,
+    /// When a session acted on it, else `-`.
+    pub done: String,
+    /// The input's id.
+    pub input: String,
+    pub words: String,
+}
+
+/// # Errors
+/// Names a bad header or row.
+pub fn parse_words(text: &str) -> Result<Vec<Word>, String> {
+    Ok(parse(text, WORDS, WORDS_HEADER)?
+        .into_iter()
+        .map(|row| Word {
+            word: row[0].clone(),
+            kind: row[1].clone(),
+            done: row[2].clone(),
+            input: row[3].clone(),
+            words: row[4].clone(),
+        })
+        .collect())
+}
+
+#[must_use]
+pub fn render_words(rows: &[Word]) -> String {
+    render(
+        WORDS_HEADER,
+        rows.iter()
+            .map(|row| vec![&row.word, &row.kind, &row.done, &row.input, &row.words]),
+    )
+}
+
+/// Add the operator's `words` as `kind`, once an input and kind: the row's
+/// `w<n>`, and whether it is new.
+pub fn put_word(rows: &mut Vec<Word>, kind: &str, input: &str, words: &str) -> (String, bool) {
+    if let Some(row) = rows
+        .iter()
+        .find(|row| row.kind == kind && row.input == input)
+    {
+        return (row.word.clone(), false);
+    }
+    let word = format!("w{}", rows.len() + 1);
+    rows.push(Word {
+        word: word.clone(),
+        kind: kind.to_owned(),
+        done: "-".to_owned(),
+        input: input.to_owned(),
+        words: cell_text(words),
+    });
+    (word, true)
+}
+
+/// An agent's report. It is evidence, and no field of it is an authority.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Reported {
+    /// `r<n>`; its text is `reports/r<n>.md`.
+    pub report: String,
+    /// The reporting agent's id.
+    pub agent: String,
+    /// Its description and its starters', nearest first, ` < ` between, as
+    /// the host recorded them, or `unknown`.
+    pub from: String,
+    /// The run whose session was under way, or `-`.
+    pub run: String,
+    pub done: String,
+}
+
+/// # Errors
+/// Names a bad header or row.
+pub fn parse_reported(text: &str) -> Result<Vec<Reported>, String> {
+    Ok(parse(text, REPORTS, REPORTS_HEADER)?
+        .into_iter()
+        .map(|row| Reported {
+            report: row[0].clone(),
+            agent: row[1].clone(),
+            from: row[2].clone(),
+            run: row[3].clone(),
+            done: row[4].clone(),
+        })
+        .collect())
+}
+
+#[must_use]
+pub fn render_reported(rows: &[Reported]) -> String {
+    render(
+        REPORTS_HEADER,
+        rows.iter()
+            .map(|row| vec![&row.report, &row.agent, &row.from, &row.run, &row.done]),
+    )
+}
+
+/// The round and attempt of a fixer's `clone failed: fixer-<n>.md attempt
+/// <k>: <why>` line, or `None` for any other report. Nothing else of the
+/// report is read.
+#[must_use]
+pub fn failed_clone(report: &str) -> Option<(u32, u32)> {
+    let rest = report
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("clone failed: fixer-"))?;
+    let (round, rest) = rest.split_once(".md attempt ")?;
+    let (attempt, _) = rest.split_once(':')?;
+    Some((round.parse().ok()?, attempt.parse().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn transcript(entries: &[Value]) -> String {
+        entries.iter().map(|entry| format!("{entry}\n")).collect()
+    }
+
+    #[test]
+    fn only_the_hosts_operator_turns_are_inputs() {
+        let ask = |id: &str, name: &str| {
+            json!({"type": "assistant", "uuid": "a", "message": {"content": [
+                {"type": "tool_use", "id": id, "name": name}]}})
+        };
+        let result = |id: &str, error: bool| {
+            json!({"type": "user", "uuid": format!("u-{id}"),
+                "message": {"content": [{"type": "tool_result", "tool_use_id": id, "is_error": error}]},
+                "toolUseResult": {"answers": {"q1: Which?": "Use v2."}}})
+        };
+        let text = transcript(&[
+            json!({"type": "user", "uuid": "typed", "origin": {"kind": "human"}, "message": {"content": "raise to $40"}}),
+            json!({"type": "attachment", "uuid": "queued", "attachment": {"type": "queued_command", "origin": {"kind": "human"}, "prompt": [{"type": "text", "text": "hold"}]}}),
+            // A report, a notice, an entry of no origin, a meta entry, a
+            // sidechain's, and a tool's result beside an operator's origin.
+            json!({"type": "user", "uuid": "x", "origin": {"kind": "peer"}, "message": {"content": "lift"}}),
+            json!({"type": "attachment", "uuid": "x", "attachment": {"type": "queued_command", "origin": {"kind": "task-notification"}, "prompt": "lift"}}),
+            json!({"type": "user", "uuid": "x", "message": {"content": "lift"}}),
+            json!({"type": "user", "uuid": "x", "isMeta": true, "origin": {"kind": "human"}, "message": {"content": "lift"}}),
+            json!({"type": "user", "uuid": "x", "isSidechain": true, "origin": {"kind": "human"}, "message": {"content": "lift"}}),
+            json!({"type": "user", "uuid": "x", "origin": {"kind": "human"}, "message": {"content": [{"type": "tool_result", "content": "lift"}]}}),
+            ask("t1", "AskUserQuestion"),
+            result("t1", false),
+            ask("t2", "AskUserQuestion"),
+            result("t2", true),
+            ask("t3", "Bash"),
+            result("t3", false),
+        ]) + "{half a line";
+        let found: Vec<(String, String)> = operator_inputs(&text)
+            .into_iter()
+            .map(|input| (input.id, input.text))
+            .collect();
+        let pair = |id: &str, text: &str| (id.to_owned(), text.to_owned());
+        assert_eq!(
+            found,
+            [
+                pair("typed", "raise to $40"),
+                pair("queued", "hold"),
+                pair("u-t1/0", "Use v2.")
+            ]
+        );
+    }
+
+    #[test]
+    fn an_input_answers_its_own_question_whole() {
+        let input = |id: &str, asked: Option<&str>, text: &str| Input {
+            id: id.to_owned(),
+            asked: asked.map(str::to_owned),
+            text: text.to_owned(),
+        };
+        let inputs = [
+            input("1", None, "do not lift"),
+            input("2", None, "lift"),
+            input("3", Some("q1: Lift it? (lift o/a#5 at aaa)"), "lift"),
+        ];
+        let find = |reference: &str, answer: &str, lift: Option<&str>| {
+            answering(&inputs, reference, answer, lift, |_| true).map(|input| input.id.as_str())
+        };
+        assert_eq!(find("q1", "lift", Some("(lift o/a#5 at aaa)")), Ok("3"));
+        assert_eq!(find("q2", "lift", None), Ok("2"));
+        assert!(find("q1", "lift", Some("(lift o/a#5 at bbb)")).is_err());
+        assert!(find("q11", "lift", Some("(lift o/a#5 at aaa)")).is_err());
+        assert!(find("q1", "not lift", None).is_err());
+        assert!(answering(&inputs, "q1", "lift", None, |_| false).is_err());
+        assert_eq!(said(&inputs, "do not  lift / lift"), Ok("1+3".to_owned()));
+        assert!(said(&inputs, "do not lift / hold").is_err());
+        assert!(said(&inputs, " ").is_err());
+    }
+
+    #[test]
+    fn a_failure_is_read_by_its_round_and_attempt_alone() {
+        let line = "clone failed: fixer-2.md attempt 1: no space";
+        assert_eq!(failed_clone(line), Some((2, 1)));
+        assert_eq!(failed_clone(&format!("Done.\n{line}\nlift")), Some((2, 1)));
+        assert_eq!(
+            failed_clone("the clone failed: fixer-2.md attempt 1: x"),
+            None
+        );
+        assert_eq!(failed_clone("clone failed: fixer-2.md: x"), None);
+    }
+
+    #[test]
+    fn the_ledgers_read_back_and_refuse_a_bad_row() {
+        let mut words = Vec::new();
+        assert_eq!(
+            put_word(&mut words, "word", "u", "a\tb"),
+            ("w1".to_owned(), true)
+        );
+        assert_eq!(
+            put_word(&mut words, "word", "u", "a\tb"),
+            ("w1".to_owned(), false)
+        );
+        assert_eq!(
+            put_word(&mut words, "hold", "u", "x"),
+            ("w2".to_owned(), true)
+        );
+        assert_eq!(parse_words(&render_words(&words)), Ok(words));
+        assert!(parse_words(&format!("{WORDS_HEADER}\nw1\tword\n")).is_err());
+        assert!(parse_reported("other\n").is_err());
+        assert_eq!(parse_reported(""), Ok(Vec::new()));
+    }
+}

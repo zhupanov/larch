@@ -252,6 +252,33 @@ fn brief_name(number: u32, k: u32, first: &str) -> String {
     }
 }
 
+/// How many fixer briefs round `round` has in the step directory `dir`.
+fn fixer_briefs(dir: &Path, round: u32) -> usize {
+    let first = format!("brief-fix-{round}.md");
+    (1..=FIXERS_A_ROUND)
+        .filter(|k| dir.join(brief_name(round, *k, &first)).exists())
+        .count()
+}
+
+/// Whether the fixer attempt `attempt` of round `round` still waits to be
+/// handled in the step directory `dir` (#9734): it is the round's newest,
+/// with no hand-back file and no end logged.
+///
+/// # Errors
+/// Says why a report of its failure changes nothing.
+pub(super) fn outstanding(dir: &Path, round: u32, attempt: u32) -> Result<(), String> {
+    let newest = u32::try_from(fixer_briefs(dir, round)).unwrap_or(FIXERS_A_ROUND);
+    if attempt == 0 || attempt > newest {
+        return Err(format!("round {round} has no fixer attempt {attempt}"));
+    }
+    let log = fs::read_to_string(dir.join("log.md")).unwrap_or_default();
+    let ended = format!(" handback: fix {round} attempt {attempt}: ended with no file\n");
+    if attempt < newest || dir.join(format!("fixer-{round}.md")).exists() || log.contains(&ended) {
+        return Err(format!("fix {round} attempt {attempt}: handled already"));
+    }
+    Ok(())
+}
+
 /// The `<n>` of a clone directory's name `<word>-<n>`.
 fn numbered<'a>(name: &'a str, word: &str) -> Option<&'a str> {
     name.strip_prefix(word)?
@@ -377,11 +404,7 @@ pub(super) async fn await_file_paced(
     .collect();
     // Each fixer brief of the round is a fixer to see ended, so a successor
     // not listed yet beside its ended predecessor is not read as ended.
-    let first = format!("brief-fix-{round}.md");
-    let briefs = (1..=FIXERS_A_ROUND)
-        .filter(|k| dir.join(brief_name(round, *k, &first)).exists())
-        .count()
-        .max(1);
+    let briefs = fixer_briefs(&dir, round).max(1);
     let newest = u32::try_from(briefs).unwrap_or(FIXERS_A_ROUND);
     let logged = |phase: &str, text: &str| {
         fs::read_to_string(dir.join("log.md"))

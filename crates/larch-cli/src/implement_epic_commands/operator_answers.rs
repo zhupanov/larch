@@ -9,6 +9,7 @@ use super::{
     granting::read_ledger,
     ledger::{self, questions, session_run},
     locks::{try_lock, unlock},
+    origins::take_input,
     write_atomic,
 };
 use larch_adapters::runtime::LarchRuntime;
@@ -17,8 +18,10 @@ use larch_core::implement_epic::{
     looping::recorded_entry,
     operator_answers::{
         ANSWERED, ASKED, Answered, BOUND, LEDGER_LOCK, answer_for, answered_already, binding_of,
-        grant_of, in_answers_md, parse_answered, parse_asked, parse_bound, render_answered,
+        grant_of, in_answers_md, lift_suffix, parse_answered, parse_asked, parse_bound,
+        render_answered,
     },
+    origins::Input,
 };
 use std::{
     fs,
@@ -141,7 +144,8 @@ fn find_question(dir: &Path, reference: &str) -> Result<Found, String> {
 ///
 /// # Errors
 /// Refuses a blank answer, a ref not asked, a second open answer, a
-/// `grant` on an unbound question or none on a bound one, an
+/// `grant` on an unbound question or none on a bound one, an answer that
+/// none of `inputs`, the host's operator inputs, gives (#9734), an
 /// `answered.tsv`, `answers.md` or `bound.tsv` that is there but can't be
 /// read, and a ledger lock that can't be taken; each leaves both files
 /// unchanged.
@@ -150,6 +154,7 @@ pub fn record(
     reference: &str,
     answer: &str,
     grant: Option<&str>,
+    inputs: &[Input],
     pace: &Pace,
 ) -> Result<Vec<String>, String> {
     if answer.trim().is_empty() {
@@ -169,7 +174,24 @@ pub fn record(
     let mut row = Answered::new(&found.run, reference, answer, &found.question);
     let mut lines = vec![format!("answered\t{reference}")];
     let mut ended = Vec::new();
-    match (binding_of(&bindings, reference, &found.question), grant) {
+    let binding = binding_of(&bindings, reference, &found.question);
+    if binding.is_some() == grant.is_some() {
+        let lift = binding
+            .filter(|_| grant_of(grant == Some("lift"), answer) == "lift")
+            .map(|bound| lift_suffix(&bound.pr, &bound.head));
+        let recorded = rows
+            .iter()
+            .any(|row| row.run == found.run && row.reference == reference);
+        take_input(
+            dir,
+            inputs,
+            (&found.run, reference, answer),
+            lift.as_deref().map(str::trim),
+            recorded,
+        )
+        .map_err(|why| format!("{why}: nothing recorded"))?;
+    }
+    match (binding, grant) {
         (Some(bound), Some(grant)) => {
             grant_of(grant == "lift", answer).clone_into(&mut row.grant);
             row.pr.clone_from(&bound.pr);
