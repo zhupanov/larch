@@ -1401,7 +1401,11 @@ fn an_older_epic_row_is_recovered_only_once_its_nested_child_is_gone() {
     )
     .expect("kill the worker");
     assert_group_gone(entry.child.pgid, "older worker");
-    fs::write(&result, published).expect("older result");
+    fs::write(&result, &published).expect("older result");
+    let out = wait_once(&sandbox, step, &tmpdir, "3");
+    assert!(out.contains("BGJOB_STATUS=WAIT"), "{out}");
+    assert!(out.contains("BGJOB_RECOVERY=retryable"), "{out}");
+    assert!(row.exists() && group_is_live(nested));
     for _ in 0..2 {
         sandbox
             .larch()
@@ -1425,12 +1429,10 @@ fn an_older_epic_row_is_recovered_only_once_its_nested_child_is_gone() {
     )
     .expect("kill the child");
     assert_group_gone(nested, "older child");
-    sandbox
-        .larch()
-        .args(["bgjob", "reap"])
-        .assert()
-        .success()
-        .stdout("BGJOB_REAPED=1\n");
+    fs::write(&result, &published).expect("older result");
+    let out = wait_once(&sandbox, step, &tmpdir, "30");
+    assert!(out.contains("BGJOB_STATUS=DONE"), "{out}");
+    assert!(!row.exists(), "a proven end retained the registry row");
 }
 
 /// The session start's reap is held a few seconds at most, and a later one

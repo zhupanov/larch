@@ -40,6 +40,8 @@ pub struct FakeProcessHost {
     answered: RefCell<BTreeSet<i32>>,
     signals: RefCell<Vec<(i32, TerminateSignal)>>,
     now: Cell<Duration>,
+    probe_takes: Cell<Duration>,
+    probes_until: Cell<Option<Duration>>,
 }
 
 impl FakeProcessHost {
@@ -53,7 +55,14 @@ impl FakeProcessHost {
             answered: RefCell::default(),
             signals: RefCell::default(),
             now: Cell::default(),
+            probe_takes: Cell::default(),
+            probes_until: Cell::default(),
         }
+    }
+
+    /// Have each `ps` probe take `duration`.
+    pub fn slow_probes(&self, duration: Duration) {
+        self.probe_takes.set(duration);
     }
 
     /// The identity recorded for `pid` while it ran.
@@ -129,6 +138,12 @@ impl ProcessIdentityHost for FakeProcessHost {
     }
 
     fn probe_ps_identity(&self, pid: i32) -> IdentityProbeOutput {
+        let end = self.now.get() + self.probe_takes.get();
+        let until = self.probes_until.get().unwrap_or(Duration::MAX);
+        self.now.set(end.min(until.max(self.now.get())));
+        if end > until {
+            return IdentityProbeOutput::Timeout;
+        }
         match self.process(pid) {
             None => IdentityProbeOutput::Missing,
             Some(FakeProcess::Unanswered) => IdentityProbeOutput::Timeout,
@@ -180,6 +195,10 @@ impl ProcessIdentityHost for FakeProcessHost {
 
     fn wall_time_secs(&self) -> f64 {
         self.now.get().as_secs_f64()
+    }
+
+    fn bound_probes(&self, until: Option<Duration>) -> Option<Duration> {
+        self.probes_until.replace(until)
     }
 
     fn current_pid(&self) -> i32 {

@@ -1,8 +1,10 @@
 //! What the stops of one job learned, kept beside its registry row (#9775).
 //!
 //! The first TERM can end the very processes that tie a job's other groups to
-//! it. A stop therefore stores each member's identity and each TERM before the
-//! signal, and a later stop goes on from there when the first was cut short.
+//! it. A stop therefore stores each member's identity before the signal, and a
+//! later stop goes on from there when the first was cut short. It stores that a
+//! group is about to be asked, and once the TERM is sent, when that was: only
+//! the second is a TERM to a later stop.
 //!
 //! The file is only appended to, one JSON line a record, so the job's daemon
 //! and a sweep can store into it at once. Each line names the daemon of its
@@ -30,7 +32,10 @@ pub(super) enum StopRecord {
         sid: i32,
         identity: Option<RecordedProcessIdentity>,
     },
-    /// The TERM to a group, by the wall clock in milliseconds.
+    /// A group is about to have its TERM. Alone it does not show that the
+    /// group had it.
+    Asking { pgid: i32 },
+    /// A group had its TERM, by the wall clock in milliseconds.
     Term { pgid: i32, at_ms: u64 },
 }
 
@@ -147,8 +152,9 @@ mod tests {
         let mut text = fs::read_to_string(&path).expect("evidence");
         text.push_str(&text.clone()[..20]);
         fs::write(&path, text).expect("a line cut short");
-        assert!(evidence.store(&term));
-        assert_eq!(evidence.load(), Ok(vec![member, term]));
+        let asking = StopRecord::Asking { pgid: 7 };
+        assert!(evidence.store(&asking) && evidence.store(&term));
+        assert_eq!(evidence.load(), Ok(vec![member, asking, term]));
         // A later job with the same row path.
         assert_eq!(StopEvidence::new(path, &identity(2)).load(), Ok(Vec::new()));
     }

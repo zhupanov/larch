@@ -717,13 +717,17 @@ parent exited before any look is not found.
 
 An identity captured during a stop is kept only when a second process table,
 read after the capture, still proves that process to be the job's, so a PID
-reused in between authorizes nothing. Before the first TERM the stop appends
-these identities, and the time of each TERM, to an owner-only file beside the
+reused in between authorizes nothing. One known by its parent alone must still
+have that parent. A group that is still there without such a proof stays known
+and unverified, even when only another member of it is left. Before the first
+TERM the stop appends these identities to an owner-only file beside the
 registry row, `.<row>.stop.jsonl`, bound to the job by its daemon's PID, start
-time and birth identity. An identity that could not be stored authorizes no
-signal. A later stop loads the file and revalidates each identity before it
-signals. A file that is there but unreadable, or a symlink, proves nothing.
-The file goes with the row.
+time and birth identity. While any of them could not be stored, nothing is
+signaled. The file also holds each TERM twice: the intent before the signal and
+the time after it. Only the second counts as a TERM to a later stop. A later
+stop loads the file and revalidates each identity before it signals. A file
+that is there but unreadable, or a symlink, proves nothing. The file goes with
+the row.
 
 A recorded process is proven gone only when no process has its PID, or when the
 PID now has another kernel birth identity. For a record without a birth

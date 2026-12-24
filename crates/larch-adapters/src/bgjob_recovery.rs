@@ -3,12 +3,12 @@
 use larch_core::{
     BgjobError, JobStopRequest, ParseOptions, ProcessIdentityHost, RecoveryClaim, RegistryEntry,
     STOP_TIME_LIMIT, child_identity_policy, claim_recovery, clear_completion_residue,
-    completion_result_is_visible, confirm_process_group_absent, ensure_under, entry_stop_grace,
+    completion_result_is_visible, confirm_process_group_absent_by, ensure_under, entry_stop_grace,
     epoch_now, finish_completion_transaction, job_groups, merge_rows, ordered_rows,
     parse_single_kv_row, phase_barrier, prepare_completion_transaction,
     read_completion_transaction, read_confined_regular_tail, read_confined_result_env, read_entry,
     read_merge_result_env, recovery_claim_entry_path, release_recovery_claim, render_rows,
-    result_rows, startup_env_path, terminate_validated_process_group_and_confirm, unlink_entry,
+    result_rows, startup_env_path, terminate_validated_process_group_and_confirm_by, unlink_entry,
     worker_status_path,
 };
 use std::{
@@ -38,20 +38,50 @@ pub enum BgjobRecoveryOutcome {
     Failed(String),
 }
 
-/// Who recovers a row, why, and how long the caller can wait.
+/// Who recovers a row, why, and until when the caller can wait.
 #[derive(Clone, Copy)]
 pub struct RecoveryRequest<'a> {
     pub caller: &'a str,
     pub context: &'a str,
-    /// The longest the stop of an epic job may hold the caller. Past it the
-    /// row stays for a later attempt, which goes on with the same grace.
-    /// Every other job keeps its own limits.
-    pub limit: Option<Duration>,
+    /// When the caller's time ends, on the host's monotonic clock. Every probe
+    /// ends by then and nothing is signaled past it. The row then stays for a
+    /// later attempt, which for an epic job goes on with the same grace.
+    pub until: Option<Duration>,
 }
 
 /// Claim and recover a row, rereading it after the claim before any teardown.
+///
+/// It fails with [`STOP_TIME_LIMIT`] when the caller's time ran out first.
 #[must_use]
 pub fn recover_abandoned_entry(
+    host: &dyn ProcessIdentityHost,
+    registry: &Path,
+    observed: &RegistryEntry,
+    request: RecoveryRequest<'_>,
+) -> BgjobRecoveryOutcome {
+    let Some(until) = request.until else {
+        return recover_entry(host, registry, observed, request);
+    };
+    let out_of_time = || BgjobRecoveryOutcome::Failed(STOP_TIME_LIMIT.to_owned());
+    if host.monotonic_now() >= until {
+        return out_of_time();
+    }
+    let earlier = host.bound_probes(Some(until));
+    let outcome = recover_entry(host, registry, observed, request);
+    host.bound_probes(earlier);
+    match outcome {
+        // A probe, the claim's own among them, failed as the time was over.
+        BgjobRecoveryOutcome::Failed(reason) | BgjobRecoveryOutcome::Unverified(reason)
+            if (reason.contains("-probe-") || reason.starts_with("recovery-claim-"))
+                && host.monotonic_now() >= until =>
+        {
+            out_of_time()
+        }
+        outcome => outcome,
+    }
+}
+
+fn recover_entry(
     host: &dyn ProcessIdentityHost,
     registry: &Path,
     observed: &RegistryEntry,
@@ -84,9 +114,14 @@ pub fn recover_abandoned_entry(
         // A result is terminal only after group absence is independently proven.
         let absence = entry_stop_grace(&entry).and_then(|grace| {
             let confirmation = if grace.is_some() {
-                job_groups(&entry, registry).confirm_absent(host, request.limit)
+                job_groups(&entry, registry).confirm_absent(host, request.until)
             } else {
-                confirm_process_group_absent(host, &entry.child, child_identity_policy(&entry))
+                confirm_process_group_absent_by(
+                    host,
+                    &entry.child,
+                    child_identity_policy(&entry),
+                    request.until,
+                )
             };
             if confirmation.terminated {
                 Ok(())
@@ -171,10 +206,9 @@ fn end_job(
     let RecoveryRequest {
         caller,
         context,
-        limit,
+        until,
     } = request;
     let termination = if let Some(grace) = entry_stop_grace(entry)? {
-        let started = host.monotonic_now();
         let mut job = job_groups(entry, registry);
         let stop = job.stop(
             host,
@@ -183,7 +217,7 @@ fn end_job(
                 caller,
                 reason: context,
                 grace,
-                limit,
+                until,
             },
             &mut || {},
         );
@@ -191,17 +225,16 @@ fn end_job(
             return stop;
         }
         // A worker that could not be signaled is not absent here either.
-        let left =
-            limit.map(|limit| limit.saturating_sub(host.monotonic_now().saturating_sub(started)));
-        job.confirm_absent(host, left)
+        job.confirm_absent(host, until)
     } else {
-        terminate_validated_process_group_and_confirm(
+        terminate_validated_process_group_and_confirm_by(
             host,
             &entry.child,
             child_identity_policy(entry),
             Some(&kill_log),
             caller,
             context,
+            until,
         )
     };
     if termination.terminated {
@@ -605,7 +638,7 @@ mod tests {
             RecoveryRequest {
                 caller: "test",
                 context: "test",
-                limit: None,
+                until: None,
             },
         );
         (outcome, row.exists(), host.signals())

@@ -19,6 +19,7 @@ use nix::{
     unistd::{Pid, getpgid, getppid, getsid},
 };
 use std::{
+    cell::Cell,
     env, fs,
     io::{self, Write as _},
     num::NonZeroUsize,
@@ -44,6 +45,8 @@ pub struct SystemProcessIdentityHost {
     runner: TokioProcessRunner,
     working_directory: PathBuf,
     started: Instant,
+    /// When every probe ends, on the clock of `started`.
+    probes_until: Cell<Option<Duration>>,
 }
 
 impl SystemProcessIdentityHost {
@@ -59,6 +62,7 @@ impl SystemProcessIdentityHost {
             runner: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
             working_directory: env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
             started: Instant::now(),
+            probes_until: Cell::new(None),
         }
     }
 
@@ -78,6 +82,14 @@ impl SystemProcessIdentityHost {
         arguments: &[&str],
         timeout: Duration,
     ) -> Result<ProcessOutput, ProcessErrorKind> {
+        let left = self
+            .probes_until
+            .get()
+            .map_or(timeout, |until| until.saturating_sub(self.monotonic_now()));
+        if left.is_zero() {
+            return Err(ProcessErrorKind::TimedOut);
+        }
+        let timeout = timeout.min(left);
         let request = ProcessRequest::new(
             ExternalProgram::HostUtility(program),
             arguments.iter().map(|argument| (*argument).to_owned()),
@@ -202,6 +214,10 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0.0, |duration| duration.as_secs_f64())
+    }
+
+    fn bound_probes(&self, until: Option<Duration>) -> Option<Duration> {
+        self.probes_until.replace(until)
     }
 
     fn current_pid(&self) -> i32 {
@@ -875,11 +891,12 @@ fn linux_process_state(process_id: i32) -> Option<char> {
 
 #[cfg(test)]
 mod tests {
-    use super::{exit_code_and_stdout, ps_probe_output};
+    use super::{SystemProcessIdentityHost, exit_code_and_stdout, ps_probe_output};
     use larch_core::{
         IdentityProbeOutput, ProcessBirthIdentity, ProcessBirthIdentityProbeOutput,
-        ProcessErrorKind, ProcessOutput, ProcessStatus,
+        ProcessErrorKind, ProcessIdentityHost as _, ProcessOutput, ProcessStatus,
     };
+    use std::time::Duration;
 
     #[test]
     fn a_failed_search_is_not_taken_for_a_refused_signal() {
@@ -978,6 +995,18 @@ mod tests {
             exit_code_and_stdout(&finished(None)),
             Err(ProcessErrorKind::Wait)
         );
+    }
+
+    #[test]
+    fn a_probe_past_its_bound_has_failed_and_proves_nothing() {
+        let host = SystemProcessIdentityHost::new();
+        let own = host.current_pid();
+        assert_eq!(host.bound_probes(Some(Duration::ZERO)), None);
+        assert_eq!(host.probe_ps_identity(own), IdentityProbeOutput::Timeout);
+        assert_eq!(host.process_table(), None);
+        assert_eq!(host.pgrep_group_checked(own), None);
+        assert_eq!(host.bound_probes(None), Some(Duration::ZERO));
+        assert!(host.process_table().is_some());
     }
 
     #[test]

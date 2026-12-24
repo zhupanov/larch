@@ -2144,7 +2144,7 @@ fn clear_abandoned_checks_registry(tmpdir: &Path) -> Result<(), StateMutationErr
         let request = RecoveryRequest {
             caller: "stall-clear",
             context: "clear-stall",
-            limit: None,
+            until: None,
         };
         match recover_abandoned_entry(&host, &path, &entry, request) {
             BgjobRecoveryOutcome::Recovered | BgjobRecoveryOutcome::Gone => {}

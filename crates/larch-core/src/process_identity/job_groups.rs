@@ -10,14 +10,16 @@
 //! session is found through its parent while that parent lives.
 //!
 //! What a stop learns is stored before it signals ([`StopEvidence`]), so a
-//! later stop can finish one that was cut short.
+//! later stop can finish one that was cut short. A look whose finds cannot be
+//! stored has failed, and nothing is signaled after a failed look.
 
 use super::stop_evidence::{StopEvidence, StopRecord};
 use super::{
     ProcessIdentityHost, ProcessIdentityValidationPolicy, RecordedProcessIdentity, SignalRequest,
     TERMINATE_CONFIRM_TIMEOUT, TerminateSignal, TerminationResult, ValidationResult,
-    collect_descendants, confirm_process_group_absent_within, read_process_identity,
-    signal_group_and_descendants, signal_group_from_anchor, validate_process_identity_with_policy,
+    collect_descendants, confirm_process_group_absent_by, confirmation_deadline,
+    read_process_identity, signal_group_and_descendants, signal_group_from_anchor,
+    validate_process_identity_with_policy,
 };
 use std::{
     collections::BTreeSet,
@@ -34,6 +36,10 @@ const KILL_ROUNDS: usize = 3;
 const UNVERIFIED_LOOKS: usize = 3;
 /// Why a stop its caller's time limit cut short is not over.
 pub const STOP_TIME_LIMIT: &str = "stop-time-limit";
+/// Why a look failed: the process table could not be read, or what the look
+/// learned could not be stored.
+const TABLE_UNREADABLE: &str = "process-table-probe-error";
+const EVIDENCE_NOT_STORED: &str = "stop-evidence-not-stored";
 
 /// One live process, as one `ps` answer and the kernel's session id give it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -72,9 +78,24 @@ pub struct JobStopRequest<'a> {
     /// The time from the first TERM to the KILL of whatever is left, once for
     /// the whole job, an earlier stop's TERM included.
     pub grace: Duration,
-    /// The longest this call may take. Past it the stop returns
-    /// [`STOP_TIME_LIMIT`], for a later one to go on.
-    pub limit: Option<Duration>,
+    /// When the caller's time ends, on the host's monotonic clock. Nothing is
+    /// signaled past it: the stop returns [`STOP_TIME_LIMIT`], for a later one
+    /// to go on. The caller bounds the host's probes by the same time
+    /// ([`ProcessIdentityHost::bound_probes`]).
+    pub until: Option<Duration>,
+}
+
+impl JobStopRequest<'_> {
+    /// Refuse to go on past the caller's time.
+    fn in_time(&self, host: &dyn ProcessIdentityHost) -> Result<(), String> {
+        if self
+            .until
+            .is_some_and(|until| host.monotonic_now() >= until)
+        {
+            return Err(STOP_TIME_LIMIT.to_owned());
+        }
+        Ok(())
+    }
 }
 
 /// The process groups of one job, from its recorded worker and daemon and
@@ -87,9 +108,13 @@ pub struct JobGroups<'a> {
     /// Whether the stored evidence could not be read, so nothing is proven.
     unreadable: bool,
     groups: Vec<JobGroup>,
+    /// What the looks learned and could not store yet.
+    unsaved: Vec<StopRecord>,
+    /// The groups whose coming TERM is stored, by number.
+    asking: BTreeSet<i32>,
     /// The groups that had their TERM, by number.
     asked: BTreeSet<i32>,
-    /// The wall clock of the first TERM an earlier stop stored, in
+    /// The wall clock of the first TERM an earlier stop sent, in
     /// milliseconds.
     earlier_term_ms: Option<u64>,
     /// When the one grace ends, once it runs.
@@ -116,6 +141,8 @@ impl<'a> JobGroups<'a> {
             evidence,
             unreadable: stored.is_err(),
             groups: Vec::new(),
+            unsaved: Vec::new(),
+            asking: BTreeSet::new(),
             asked: BTreeSet::new(),
             earlier_term_ms: None,
             deadline: None,
@@ -123,6 +150,9 @@ impl<'a> JobGroups<'a> {
         };
         for record in stored.unwrap_or_default() {
             match record {
+                StopRecord::Asking { pgid } => {
+                    job.asking.insert(pgid);
+                }
                 StopRecord::Term { pgid, at_ms } => {
                     job.asked.insert(pgid);
                     job.earlier_term_ms =
@@ -147,7 +177,7 @@ impl<'a> JobGroups<'a> {
     /// Whether any group of the job may still have a member. A failed look
     /// counts as yes.
     pub fn may_survive(&mut self, host: &dyn ProcessIdentityHost) -> bool {
-        self.unreadable || self.look(host).is_none_or(|live| !live.is_empty())
+        self.unreadable || self.look(host).map_or(true, |live| !live.is_empty())
     }
 
     /// Ask the job to stop, give all of it one grace, and kill what is left.
@@ -176,23 +206,22 @@ impl<'a> JobGroups<'a> {
             return Err("stop-evidence-unreadable".to_owned());
         }
         let started = host.monotonic_now();
-        let past_limit = |now: Duration| {
-            request
-                .limit
-                .is_some_and(|limit| now >= started.saturating_add(limit))
-        };
         // Look before the TERM: a wrapper that dies of it takes with it the
         // only link to a child that left the session.
-        let mut live = loop {
-            if let Some(live) = self.look(host) {
-                break Some(live);
+        let mut look = loop {
+            request.in_time(host)?;
+            match self.look(host) {
+                Err(reason)
+                    if host.monotonic_now()
+                        >= started.saturating_add(TERMINATE_CONFIRM_TIMEOUT) =>
+                {
+                    return Err(reason);
+                }
+                Err(_) => host.sleep(JOB_GROUPS_POLL),
+                live => break live,
             }
-            let now = host.monotonic_now();
-            if past_limit(now) || now >= started.saturating_add(TERMINATE_CONFIRM_TIMEOUT) {
-                return Err("process-table-probe-error".to_owned());
-            }
-            host.sleep(JOB_GROUPS_POLL);
         };
+        request.in_time(host)?;
         self.deadline = self.earlier_term_ms.map(|first| {
             let spent = Duration::from_millis(wall_ms(host).saturating_sub(first));
             host.monotonic_now()
@@ -200,10 +229,7 @@ impl<'a> JobGroups<'a> {
         });
         let mut worker = validate_process_identity_with_policy(host, self.worker, self.policy);
         if worker.ok && !self.asked.contains(&self.worker.pgid) {
-            if !self.store_term(host, self.worker.pgid) {
-                return Err("stop-evidence-not-stored".to_owned());
-            }
-            worker = self.ask_worker(host, request);
+            worker = self.ask_worker(host, request)?;
         }
         if !worker.ok && !worker.proves_gone(self.worker) {
             return Err(worker.reason);
@@ -212,7 +238,7 @@ impl<'a> JobGroups<'a> {
         let mut unverified = 0;
         loop {
             tick();
-            if let Some(live) = &live {
+            if let Ok(live) = &look {
                 if live.is_empty() {
                     return Ok(());
                 }
@@ -228,48 +254,56 @@ impl<'a> JobGroups<'a> {
                     .iter()
                     .map(|group| group.pgid)
                     .find(|pgid| *pgid == self.worker.pgid);
-                self.signal_groups(host, request, TerminateSignal::Term, first);
+                if let Err(reason) =
+                    self.signal_groups(host, request, TerminateSignal::Term, live, first)
+                {
+                    look = Err(reason);
+                }
             }
+            request.in_time(host)?;
             let now = host.monotonic_now();
             let deadline = self
                 .deadline
                 .unwrap_or_else(|| asking.saturating_add(request.grace));
             if now >= deadline {
-                break;
-            }
-            if past_limit(now) {
-                return Err(STOP_TIME_LIMIT.to_owned());
+                match look {
+                    Ok(_) => break,
+                    // What the KILL would leave behind is not known.
+                    Err(reason) if now >= deadline.saturating_add(TERMINATE_CONFIRM_TIMEOUT) => {
+                        return Err(reason);
+                    }
+                    Err(_) => {}
+                }
             }
             host.sleep(JOB_GROUPS_POLL);
-            live = self.look(host);
+            look = self.look(host);
         }
         if self.deadline.is_none() {
             // No group could be asked, so none has had its time.
             return Err("no-group-signaled".to_owned());
         }
         for _ in 0..KILL_ROUNDS {
-            if !self.signal_groups(host, request, TerminateSignal::Kill, None) {
+            let Ok(live) = &look else { break };
+            if !self.signal_groups(host, request, TerminateSignal::Kill, live, None)? {
                 break;
             }
-            let _ = self.look(host);
+            request.in_time(host)?;
+            look = self.look(host);
         }
         Ok(())
     }
 
     /// Prove that no group of the job has a member left, within the usual
-    /// confirmation time, or within `limit` when that is less.
+    /// confirmation time, or before `until` when that is sooner.
     ///
     /// A direct parent reaps the worker first. A failed look, a live group and
     /// a group whose owner cannot be told are each a reason, never absence.
     pub fn confirm_absent(
         &mut self,
         host: &dyn ProcessIdentityHost,
-        limit: Option<Duration>,
+        until: Option<Duration>,
     ) -> TerminationResult {
-        let timeout = limit.map_or(TERMINATE_CONFIRM_TIMEOUT, |limit| {
-            limit.min(TERMINATE_CONFIRM_TIMEOUT)
-        });
-        let deadline = host.monotonic_now().saturating_add(timeout);
+        let deadline = confirmation_deadline(host, until);
         let validation = validate_process_identity_with_policy(host, self.worker, self.policy);
         let mut result =
             if validation.reason != "missing-pid" && validation.proves_gone(self.worker) {
@@ -281,7 +315,7 @@ impl<'a> JobGroups<'a> {
                     validation,
                 }
             } else {
-                confirm_process_group_absent_within(host, self.worker, self.policy, timeout)
+                confirm_process_group_absent_by(host, self.worker, self.policy, Some(deadline))
             };
         if !result.terminated {
             self.survivor = Some(self.worker.pgid);
@@ -292,10 +326,12 @@ impl<'a> JobGroups<'a> {
             "stop-evidence-unreadable".clone_into(&mut result.reason);
             return result;
         }
+        // The last group found alive says more than a last look that failed.
+        let mut found = None;
         loop {
             let reason = match self.look(host) {
-                None => "process-table-probe-error".to_owned(),
-                Some(live) => match live.first() {
+                Err(reason) => found.clone().unwrap_or(reason),
+                Ok(live) => match live.first() {
                     None => return result,
                     Some(group) if group.verified => {
                         format!("process-group-still-live:{}", group.pgid)
@@ -303,6 +339,9 @@ impl<'a> JobGroups<'a> {
                     Some(group) => format!("process-group-unverified:{}", group.pgid),
                 },
             };
+            if reason.starts_with("process-group-") {
+                found = Some(reason.clone());
+            }
             if host.monotonic_now() >= deadline {
                 result.terminated = false;
                 result.reason = reason;
@@ -312,19 +351,23 @@ impl<'a> JobGroups<'a> {
         }
     }
 
-    /// Store that the group `pgid` is about to have its TERM.
-    fn store_term(&self, host: &dyn ProcessIdentityHost, pgid: i32) -> bool {
-        self.evidence.store(&StopRecord::Term {
-            pgid,
-            at_ms: wall_ms(host),
-        })
+    /// Store, once, that the group `pgid` is about to have its TERM.
+    fn store_asking(&mut self, pgid: i32) -> Result<(), String> {
+        if self.asking.insert(pgid) && !self.evidence.store(&StopRecord::Asking { pgid }) {
+            self.asking.remove(&pgid);
+            return Err(EVIDENCE_NOT_STORED.to_owned());
+        }
+        Ok(())
     }
 
-    /// Note a TERM that was sent. The first one starts the grace.
+    /// Note a TERM that was just sent. The first one starts the grace. One
+    /// that cannot be stored is a later stop's to send again.
     fn note_term(&mut self, host: &dyn ProcessIdentityHost, pgid: i32, grace: Duration) {
         self.asked.insert(pgid);
         self.deadline
             .get_or_insert_with(|| host.monotonic_now().saturating_add(grace));
+        let at_ms = wall_ms(host);
+        let _ = self.evidence.store(&StopRecord::Term { pgid, at_ms });
     }
 
     /// TERM to the worker's group, bound to the worker's own identity.
@@ -332,8 +375,10 @@ impl<'a> JobGroups<'a> {
         &mut self,
         host: &dyn ProcessIdentityHost,
         request: &JobStopRequest<'_>,
-    ) -> ValidationResult {
+    ) -> Result<ValidationResult, String> {
         let descendants = collect_descendants(host, self.worker.pid);
+        request.in_time(host)?;
+        self.store_asking(self.worker.pgid)?;
         let validation = signal_group_and_descendants(
             host,
             &SignalRequest {
@@ -350,10 +395,10 @@ impl<'a> JobGroups<'a> {
         if validation.ok {
             self.note_term(host, self.worker.pgid, request.grace);
         }
-        validation
+        Ok(validation)
     }
 
-    /// Send `signal` to each known group that has not had it, or to `only`
+    /// Send `signal` to each group of `live` that has not had it, or to `only`
     /// that one, when a recorded member still proves the group is the job's.
     /// Whether any was sent.
     fn signal_groups(
@@ -361,25 +406,30 @@ impl<'a> JobGroups<'a> {
         host: &dyn ProcessIdentityHost,
         request: &JobStopRequest<'_>,
         signal: TerminateSignal,
+        live: &[LiveGroup],
         only: Option<i32>,
-    ) -> bool {
+    ) -> Result<bool, String> {
         let mut sent = false;
         for index in 0..self.groups.len() {
+            request.in_time(host)?;
             let group = &self.groups[index];
             let pgid = group.pgid;
             let had = match signal {
                 TerminateSignal::Term => self.asked.contains(&pgid),
                 TerminateSignal::Kill => group.killed,
             };
-            if had || group.anchors.is_empty() || only.is_some_and(|only| only != pgid) {
+            if had
+                || !live.iter().any(|live| live.pgid == pgid && live.verified)
+                || only.is_some_and(|only| only != pgid)
+            {
                 continue;
             }
-            if signal == TerminateSignal::Term && !self.store_term(host, pgid) {
-                continue;
+            if signal == TerminateSignal::Term {
+                self.store_asking(pgid)?;
             }
             if signal_group_from_anchor(
                 host,
-                &group.anchors,
+                &self.groups[index].anchors,
                 signal,
                 request.log_path,
                 request.caller,
@@ -395,13 +445,17 @@ impl<'a> JobGroups<'a> {
                 TerminateSignal::Kill => self.groups[index].killed = true,
             }
         }
-        sent
+        Ok(sent)
     }
 
     /// Take one look at the process table: learn the job's groups and give
-    /// those with a member. `None` when the table cannot be read.
-    fn look(&mut self, host: &dyn ProcessIdentityHost) -> Option<Vec<LiveGroup>> {
-        let rows = host.process_table()?;
+    /// those with a member.
+    ///
+    /// # Errors
+    ///
+    /// The table cannot be read, or what was learned cannot be stored.
+    fn look(&mut self, host: &dyn ProcessIdentityHost) -> Result<Vec<LiveGroup>, String> {
+        let rows = host.process_table().ok_or(TABLE_UNREADABLE)?;
         if let Some(row) = rows.iter().find(|row| is_alive(host, self.worker, row))
             && !self.is_recorded(host, row)
         {
@@ -442,27 +496,29 @@ impl<'a> JobGroups<'a> {
             }
         }
         self.survivor = live.first().map(|group| group.pgid);
-        Some(live)
+        self.save()?;
+        Ok(live)
+    }
+
+    /// Store what the looks learned, for a later stop to know.
+    fn save(&mut self) -> Result<(), String> {
+        let stored = self
+            .unsaved
+            .iter()
+            .take_while(|record| self.evidence.store(record))
+            .count();
+        self.unsaved.drain(..stored);
+        if self.unsaved.is_empty() {
+            Ok(())
+        } else {
+            Err(EVIDENCE_NOT_STORED.to_owned())
+        }
     }
 
     /// The PIDs in `rows` that recorded processes prove to be the job's work:
-    /// those in its session, those in a verified group, and the descendants of
-    /// both.
+    /// those [`Self::held`] and their descendants.
     fn owned(&self, host: &dyn ProcessIdentityHost, rows: &[ProcessRow]) -> BTreeSet<i32> {
-        let proven = self.session_is_the_jobs(host, rows);
-        let verified: Vec<&JobGroup> = self
-            .groups
-            .iter()
-            .filter(|group| group.is_verified(host, rows))
-            .collect();
-        let mut owned: BTreeSet<i32> = rows
-            .iter()
-            .filter(|row| {
-                proven && row.sid == self.daemon.pgid && self.is_of_the_work(row)
-                    || verified.iter().any(|group| group.holds(row))
-            })
-            .map(|row| row.pid)
-            .collect();
+        let mut owned = self.held(host, rows);
         loop {
             let before = owned.len();
             for row in rows {
@@ -474,6 +530,24 @@ impl<'a> JobGroups<'a> {
                 return owned;
             }
         }
+    }
+
+    /// The PIDs in `rows` that are the job's work whoever their parent is:
+    /// those in its session and those in a verified group.
+    fn held(&self, host: &dyn ProcessIdentityHost, rows: &[ProcessRow]) -> BTreeSet<i32> {
+        let proven = self.session_is_the_jobs(host, rows);
+        let verified: Vec<&JobGroup> = self
+            .groups
+            .iter()
+            .filter(|group| group.is_verified(host, rows))
+            .collect();
+        rows.iter()
+            .filter(|row| {
+                proven && row.sid == self.daemon.pgid && self.is_of_the_work(row)
+                    || verified.iter().any(|group| group.holds(row))
+            })
+            .map(|row| row.pid)
+            .collect()
     }
 
     /// Whether a recorded process of the job is still in the daemon's session.
@@ -506,15 +580,24 @@ impl<'a> JobGroups<'a> {
             .any(|anchor| is_alive(host, anchor, row))
     }
 
-    /// Keep and store the identities of the owned processes `new`. `None` when
-    /// the process table cannot be read again.
+    /// Learn the identities of the owned processes `new`.
     ///
     /// A PID can pass to another process between the look and the capture of
     /// its identity. So the table is read again after the capture, and an
     /// identity is kept only when what was recorded before still proves that
-    /// process, alive before and after, to be the job's. A process that is
-    /// still there without that proof leaves its group known and unverified.
-    fn record(&mut self, host: &dyn ProcessIdentityHost, new: &[&ProcessRow]) -> Option<()> {
+    /// process, alive before and after, to be the job's: one that only its
+    /// parent ties to the job must still have that parent. A group that is
+    /// still there without such a proof stays known and unverified, also when
+    /// the process first seen in it has left another member behind.
+    ///
+    /// # Errors
+    ///
+    /// The table cannot be read again. The groups are then known all the same.
+    fn record(
+        &mut self,
+        host: &dyn ProcessIdentityHost,
+        new: &[&ProcessRow],
+    ) -> Result<(), String> {
         let captured: Vec<Option<RecordedProcessIdentity>> = new
             .iter()
             .map(|row| {
@@ -522,30 +605,47 @@ impl<'a> JobGroups<'a> {
                     .filter(|identity| identity.pgid == row.pgid)
             })
             .collect();
-        let rows = host.process_table()?;
+        let Some(rows) = host.process_table() else {
+            for row in new {
+                self.learn(row, None);
+            }
+            return Err(TABLE_UNREADABLE.to_owned());
+        };
+        let held = self.held(host, &rows);
         let owned = self.owned(host, &rows);
         for (row, identity) in new.iter().zip(captured) {
-            let Some(current) = rows.iter().find(|current| {
-                current.pid == row.pid && current.pgid == row.pgid && current.sid == row.sid
-            }) else {
-                continue;
-            };
-            let bound = identity
-                .filter(|identity| owned.contains(&row.pid) && is_alive(host, identity, current));
-            let known = self.groups.iter().any(|group| group.holds(row));
-            if bound.is_none() && known {
+            let mut group = rows
+                .iter()
+                .filter(|current| current.pgid == row.pgid && current.sid == row.sid)
+                .peekable();
+            if group.peek().is_none() {
                 continue;
             }
-            // An identity that is not stored must not authorize a signal: a
-            // later stop would not know what this one ended.
-            let stored = self.evidence.store(&StopRecord::Member {
-                pgid: row.pgid,
-                sid: row.sid,
-                identity: bound.clone(),
+            let current = group.find(|current| current.pid == row.pid);
+            let bound = identity.filter(|identity| {
+                current.is_some_and(|current| {
+                    (held.contains(&row.pid)
+                        || owned.contains(&row.pid) && current.ppid == row.ppid)
+                        && is_alive(host, identity, current)
+                })
             });
-            self.keep(row.pgid, row.sid, bound.filter(|_| stored));
+            self.learn(row, bound);
         }
-        Some(())
+        Ok(())
+    }
+
+    /// Know the group of `row`, with `identity` as proof when there is one,
+    /// and have it stored.
+    fn learn(&mut self, row: &ProcessRow, identity: Option<RecordedProcessIdentity>) {
+        if identity.is_none() && self.groups.iter().any(|group| group.holds(row)) {
+            return;
+        }
+        self.unsaved.push(StopRecord::Member {
+            pgid: row.pgid,
+            sid: row.sid,
+            identity: identity.clone(),
+        });
+        self.keep(row.pgid, row.sid, identity);
     }
 
     /// Know the group, with `identity` as proof when there is one.
@@ -612,7 +712,7 @@ mod tests {
     };
     use std::{
         cell::{Cell, OnceCell, RefCell},
-        path::Path,
+        path::{Path, PathBuf},
         time::Duration,
     };
 
@@ -645,9 +745,16 @@ mod tests {
         unreadable: Cell<bool>,
         /// What one look at the table takes until the first signal.
         look_takes: Cell<Duration>,
-        /// A process that gets its PID as soon as that PID's identity is
-        /// probed, once.
-        reuse: RefCell<Option<Process>>,
+        /// A process that takes the place of the one with this PID just before
+        /// that PID's birth identity is first probed, once.
+        replace: RefCell<Option<(i32, Process)>>,
+        /// What the enumeration of the worker's descendants takes.
+        enumeration_takes: Cell<Duration>,
+        /// Whether the worker's next probe after its coming TERM was stored
+        /// fails, once.
+        fail_before_term: Cell<bool>,
+        /// When the evidence can be stored, or from the start.
+        storable_from: Cell<Duration>,
         evidence: OnceCell<tempfile::TempDir>,
     }
 
@@ -726,15 +833,33 @@ mod tests {
             worker: &'a RecordedProcessIdentity,
             daemon: &'a RecordedProcessIdentity,
         ) -> JobGroups<'a> {
-            let directory = self
-                .evidence
-                .get_or_init(|| tempfile::tempdir().expect("evidence"));
             JobGroups::new(
                 worker,
                 ProcessIdentityValidationPolicy::ExactCommand,
                 daemon,
-                directory.path().join("stop.jsonl"),
+                self.evidence_path(),
             )
+        }
+
+        /// Where the stops store: in a directory made once they can.
+        fn evidence_path(&self) -> PathBuf {
+            let directory = self
+                .evidence
+                .get_or_init(|| tempfile::tempdir().expect("evidence"))
+                .path()
+                .join("registry");
+            if self.now.get() >= self.storable_from.get() {
+                std::fs::create_dir_all(&directory).expect("registry");
+            }
+            directory.join("stop.jsonl")
+        }
+
+        /// How many records of `kind` the stops stored.
+        fn stored(&self, kind: &str) -> usize {
+            std::fs::read_to_string(self.evidence_path())
+                .unwrap_or_default()
+                .matches(&format!("\"record\":\"{kind}\""))
+                .count()
         }
 
         /// Stop the job, for at most `limit`, and confirm it: the outcome's
@@ -753,7 +878,7 @@ mod tests {
                     caller: "test",
                     reason: "timeout",
                     grace: GRACE,
-                    limit,
+                    until: limit.map(|limit| self.now.get() + limit),
                 },
                 &mut || {},
             );
@@ -779,15 +904,19 @@ mod tests {
             self.row(pid).map(|process| process.row.pgid)
         }
         fn probe_ps_identity(&self, pid: i32) -> IdentityProbeOutput {
-            if let Some(next) = self.reuse.borrow_mut().take_if(|next| next.row.pid == pid) {
-                self.remove(&[pid]);
-                self.processes.borrow_mut().push(next);
+            if pid == WORKER && self.fail_before_term.get() && self.stored("asking") > 0 {
+                self.fail_before_term.set(false);
+                return IdentityProbeOutput::Error;
             }
             self.row(pid).map_or(IdentityProbeOutput::Missing, |_| {
                 IdentityProbeOutput::Stdout(format!("Fri Jul  3 17:01:02 2026 job {pid}\n"))
             })
         }
         fn probe_process_birth_identity(&self, pid: i32) -> ProcessBirthIdentityProbeOutput {
+            if let Some((_, next)) = self.replace.borrow_mut().take_if(|(old, _)| *old == pid) {
+                self.remove(&[pid]);
+                self.processes.borrow_mut().push(next);
+            }
             self.row(pid)
                 .map_or(ProcessBirthIdentityProbeOutput::Missing, |process| {
                     ProcessBirthIdentityProbeOutput::Identity(ProcessBirthIdentity::Darwin {
@@ -797,6 +926,7 @@ mod tests {
                 })
         }
         fn pgrep_children(&self, _pid: i32) -> Vec<i32> {
+            self.now.set(self.now.get() + self.enumeration_takes.get());
             Vec::new()
         }
         fn pgrep_group(&self, pgid: i32) -> Vec<i32> {
@@ -841,6 +971,7 @@ mod tests {
                 *at > now
             });
             self.end(|process| process.ends_at.is_some_and(|end| end <= now));
+            self.evidence_path();
         }
         fn monotonic_now(&self) -> Duration {
             self.now.get()
@@ -977,7 +1108,7 @@ mod tests {
         let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
         let mut stranger = process(CLI, 1, CLI, CLI, None);
         stranger.birth = 999;
-        *table.reuse.borrow_mut() = Some(stranger);
+        *table.replace.borrow_mut() = Some((CLI, stranger));
         assert_eq!(table.stop(&worker, &daemon), "terminated");
         assert_eq!(table.signaled(), [(WORKER, Term)]);
         assert!(table.row(CLI).is_some());
@@ -992,10 +1123,122 @@ mod tests {
             .push(process(32, WRAPPER, 32, 32, None));
         let mut stranger = process(32, 1, 32, 32, None);
         stranger.birth = 999;
-        *table.reuse.borrow_mut() = Some(stranger);
+        *table.replace.borrow_mut() = Some((32, stranger));
         assert_eq!(table.stop(&worker, &daemon), "process-group-unverified:32");
         assert!(table.signaled().iter().all(|(pgid, _)| *pgid != 32));
         assert!(table.row(32).is_some());
+    }
+
+    #[test]
+    fn a_group_whose_leader_left_a_member_between_two_looks_stays_known() {
+        let table = job(Some(0), Some(0));
+        let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+        table
+            .processes
+            .borrow_mut()
+            .push(process(32, WRAPPER, 32, 32, None));
+        // The leader ends and leaves a member that no later look can tie to
+        // the job.
+        *table.replace.borrow_mut() = Some((32, process(33, 1, 32, 32, None)));
+        assert_eq!(table.stop(&worker, &daemon), "process-group-unverified:32");
+        assert!(table.signaled().iter().all(|(pgid, _)| *pgid != 32));
+        assert!(table.row(33).is_some());
+        // A later stop knows it too.
+        assert_eq!(table.stop(&worker, &daemon), "process-group-unverified:32");
+    }
+
+    #[test]
+    fn no_term_is_sent_before_every_known_member_is_stored() {
+        let table = job(Some(0), Some(0));
+        let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+        table
+            .processes
+            .borrow_mut()
+            .push(process(32, WRAPPER, 32, 32, None));
+        table.storable_from.set(Duration::from_secs(2));
+        // The first looks cannot store what they learn. The stop ends right
+        // after the first TERM, which ends the wrapper of the other session.
+        let cut = Some(Duration::from_millis(2050));
+        assert_eq!(table.stop_within(&worker, &daemon, cut), STOP_TIME_LIMIT);
+        assert_eq!(table.signaled(), [(WORKER, Term)]);
+        assert_eq!(table.signals.borrow()[0].2, 2);
+        assert!(table.row(WRAPPER).is_none() && table.row(32).is_some());
+        assert_eq!(table.stop(&worker, &daemon), "terminated");
+        assert!(table.signaled().contains(&(32, Kill)));
+
+        // Evidence that can never be stored lets no TERM out.
+        let table = job(Some(0), Some(0));
+        table.storable_from.set(Duration::MAX);
+        assert_eq!(table.stop(&worker, &daemon), "process-group-still-live");
+        assert_eq!(table.signaled(), []);
+    }
+
+    #[test]
+    fn a_resumed_stop_counts_the_grace_from_the_signal() {
+        let table = job(None, Some(0));
+        let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+        table.enumeration_takes.set(Duration::from_secs(40));
+        // Cut short before the signal: the next stop still asks the worker.
+        let cut = Some(Duration::from_secs(30));
+        assert_eq!(table.stop_within(&worker, &daemon, cut), STOP_TIME_LIMIT);
+        assert_eq!(table.signaled(), []);
+        // Cut short after it: the enumeration took nothing from the grace.
+        let cut = Some(Duration::from_secs(45));
+        assert_eq!(table.stop_within(&worker, &daemon, cut), STOP_TIME_LIMIT);
+        assert_eq!(table.signaled(), [(WORKER, Term)]);
+        assert_eq!(table.stop(&worker, &daemon), "terminated");
+        let signals = table.signals.borrow();
+        assert_eq!((signals[0].2, signals[1].0), (80, WORKER));
+        assert_eq!(signals.last().expect("KILL").1, Kill);
+        assert_eq!(signals.last().expect("KILL").2, 80 + GRACE.as_secs());
+    }
+
+    #[test]
+    fn a_term_that_was_stored_and_not_sent_is_sent_by_the_next_stop() {
+        let table = job(None, Some(0));
+        let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+        table.fail_before_term.set(true);
+        assert_eq!(table.stop(&worker, &daemon), "process-group-still-live");
+        assert_eq!((table.signaled(), table.stored("asking")), (vec![], 1));
+        table.now.set(Duration::from_secs(500));
+        assert_eq!(table.stop(&worker, &daemon), "terminated");
+        let signals = table.signals.borrow();
+        assert_eq!(signals[0], (WORKER, Term, 500));
+        assert!(signals.contains(&(WORKER, Kill, 500 + GRACE.as_secs())));
+    }
+
+    #[test]
+    fn a_group_that_ended_before_its_term_is_not_asked() {
+        let table = job(Some(3), None);
+        let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+        let mut brief = process(31, WRAPPER, 31, SESSION, None);
+        brief.ends_at = Some(Duration::from_secs(1));
+        table.processes.borrow_mut().push(brief);
+        assert_eq!(table.stop(&worker, &daemon), "terminated");
+        assert_eq!(table.signaled(), [(WORKER, Term), (CLI, Term), (CLI, Kill)]);
+        assert_eq!((table.stored("asking"), table.stored("term")), (2, 2));
+    }
+
+    #[test]
+    fn nothing_is_signaled_past_the_callers_time() {
+        let table = job(Some(0), None);
+        let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+        // The first look alone takes longer.
+        table.look_takes.set(Duration::from_secs(20));
+        let cut = Some(Duration::from_secs(10));
+        assert_eq!(table.stop_within(&worker, &daemon, cut), STOP_TIME_LIMIT);
+        assert_eq!(table.signaled(), []);
+
+        // Nor is the KILL sent, though the grace is over.
+        table.look_takes.set(Duration::ZERO);
+        assert_eq!(table.stop_within(&worker, &daemon, cut), STOP_TIME_LIMIT);
+        table.now.set(Duration::from_secs(500));
+        table.look_takes.set(Duration::from_secs(20));
+        let asked = [(WORKER, Term), (CLI, Term)];
+        assert_eq!(table.stop_within(&worker, &daemon, cut), STOP_TIME_LIMIT);
+        assert_eq!(table.signaled(), asked);
+        assert_eq!(table.stop(&worker, &daemon), "terminated");
+        assert_eq!(table.signaled()[2..], [(CLI, Kill)]);
     }
 
     #[test]
@@ -1032,10 +1275,7 @@ mod tests {
     fn evidence_that_cannot_be_kept_or_read_ends_no_job() {
         let table = job(Some(0), Some(0));
         let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
-        let directory = tempfile::tempdir().expect("directory");
-        let path = directory.path().join("stop.jsonl");
-        std::fs::create_dir(&path).expect("unusable evidence");
-        table.evidence.set(directory).expect("evidence");
+        std::fs::create_dir(table.evidence_path()).expect("unusable evidence");
         assert!(table.groups(&worker, &daemon).may_survive(&table));
         assert_eq!(table.stop(&worker, &daemon), "process-group-still-live");
         assert_eq!(table.signaled(), []);

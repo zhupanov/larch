@@ -327,6 +327,14 @@ pub trait ProcessIdentityHost {
     fn monotonic_now(&self) -> Duration;
     /// Wall-clock seconds for kill-log timestamps.
     fn wall_time_secs(&self) -> f64;
+    /// Bound every later probe by `until`, a time of [`Self::monotonic_now`],
+    /// besides its own timeout, or lift the bound: the bound before. A probe
+    /// cut short has failed, so it is never proof of an absence.
+    ///
+    /// The default is for hosts whose probes take no time.
+    fn bound_probes(&self, _until: Option<Duration>) -> Option<Duration> {
+        None
+    }
     /// Current process id.
     fn current_pid(&self) -> i32;
     /// Parent process id.
@@ -971,6 +979,7 @@ pub fn terminate_validated_process_group_with_policy(
             log_path,
             caller,
             reason,
+            until: None,
         },
     )
 }
@@ -979,6 +988,8 @@ struct TerminateRequest<'a> {
     log_path: Option<&'a Path>,
     caller: &'a str,
     reason: &'a str,
+    /// No TERM is sent when the time to the KILL would not fit before it.
+    until: Option<Duration>,
 }
 
 fn terminate_group(
@@ -991,6 +1002,7 @@ fn terminate_group(
         log_path,
         caller,
         reason,
+        until,
     } = *request;
     let validation = validate_process_identity_with_policy(host, recorded, policy);
     if !validation.ok && validation.reason != "missing-pid" {
@@ -1008,6 +1020,16 @@ fn terminate_group(
     // the numeric PGID still names this exact group instead of stranding it.
     let escalation_anchors = capture_group_escalation_anchors(host, recorded);
     let descendants = collect_descendants(host, recorded.pid);
+    let kill_at = host
+        .monotonic_now()
+        .saturating_add(TERMINATE_ESCALATION_SLEEP);
+    if until.is_some_and(|until| kill_at >= until) {
+        return ValidationResult {
+            ok: false,
+            reason: STOP_TIME_LIMIT.to_owned(),
+            current: validation.current,
+        };
+    }
     let current = validation.current.unwrap_or_else(|| recorded.clone());
     let validation = signal_group_and_descendants(
         host,
@@ -1097,8 +1119,34 @@ pub fn terminate_validated_process_group_and_confirm(
     caller: &str,
     reason: &str,
 ) -> TerminationResult {
-    let initial = terminate_validated_process_group_with_policy(
-        host, recorded, policy, log_path, caller, reason,
+    terminate_validated_process_group_and_confirm_by(
+        host, recorded, policy, log_path, caller, reason, None,
+    )
+}
+
+/// [`terminate_validated_process_group_and_confirm`] for a caller whose time
+/// ends at `until` on the host's monotonic clock. With too little left for the
+/// time to the KILL, nothing is signaled: [`STOP_TIME_LIMIT`].
+#[must_use]
+pub fn terminate_validated_process_group_and_confirm_by(
+    host: &dyn ProcessIdentityHost,
+    recorded: &RecordedProcessIdentity,
+    policy: ProcessIdentityValidationPolicy,
+    log_path: Option<&Path>,
+    caller: &str,
+    reason: &str,
+    until: Option<Duration>,
+) -> TerminationResult {
+    let initial = terminate_group(
+        host,
+        recorded,
+        policy,
+        &TerminateRequest {
+            log_path,
+            caller,
+            reason,
+            until,
+        },
     );
     if !initial.ok && initial.reason != "missing-pid" {
         return TerminationResult {
@@ -1108,7 +1156,7 @@ pub fn terminate_validated_process_group_and_confirm(
         };
     }
 
-    confirm_process_group_absent(host, recorded, policy)
+    confirm_process_group_absent_by(host, recorded, policy, until)
 }
 
 /// Prove that a persisted process group has no remaining member.
@@ -1121,17 +1169,27 @@ pub fn confirm_process_group_absent(
     recorded: &RecordedProcessIdentity,
     policy: ProcessIdentityValidationPolicy,
 ) -> TerminationResult {
-    confirm_process_group_absent_within(host, recorded, policy, TERMINATE_CONFIRM_TIMEOUT)
+    confirm_process_group_absent_by(host, recorded, policy, None)
 }
 
-/// [`confirm_process_group_absent`] within `timeout`.
-fn confirm_process_group_absent_within(
+/// When a confirmation that starts now ends: after the usual time, or at
+/// `until` when that is sooner.
+fn confirmation_deadline(host: &dyn ProcessIdentityHost, until: Option<Duration>) -> Duration {
+    let usual = host
+        .monotonic_now()
+        .saturating_add(TERMINATE_CONFIRM_TIMEOUT);
+    until.map_or(usual, |until| until.min(usual))
+}
+
+/// [`confirm_process_group_absent`], ending at `until` at the latest.
+#[must_use]
+pub fn confirm_process_group_absent_by(
     host: &dyn ProcessIdentityHost,
     recorded: &RecordedProcessIdentity,
     policy: ProcessIdentityValidationPolicy,
-    timeout: Duration,
+    until: Option<Duration>,
 ) -> TerminationResult {
-    let deadline = host.monotonic_now().saturating_add(timeout);
+    let deadline = confirmation_deadline(host, until);
     let mut last = validate_process_identity_with_policy(host, recorded, policy);
     loop {
         if last.ok {
