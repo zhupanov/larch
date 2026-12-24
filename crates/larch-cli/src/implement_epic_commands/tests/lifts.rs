@@ -13,15 +13,16 @@ mod lifts_tests {
         Outcome, Run, WaitingAddArgs, WaitingSettleArgs,
         binding::Pace,
         checkpoint::check_waiting,
+        granting::give,
         looping::record_answer,
         operator_answers::settle_question,
-        steps::{waiting_add, waiting_settle},
+        steps::{settle_two, waiting_add, waiting_settle},
         waitlist,
     };
     use larch_core::implement_epic::{
         forge::{ChangeState, ForgeKind, Mergeability},
-        operator_answers::{BOUND, BOUND_HEADER},
-        table::{StateTable, Step, StepKind, StepState, WaitingKind},
+        operator_answers::{ANSWERED_HEADER, BOUND, BOUND_HEADER},
+        table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow},
     };
     use larch_test_support::CallHook;
     use std::{
@@ -829,7 +830,8 @@ mod lifts_tests {
     }
 
     /// #9773: larch asking its question again while a settle that logged the
-    /// answer is unfinished logs no second ask.
+    /// answer is unfinished logs no second ask, and an ask its add left out is
+    /// logged before the answer.
     #[test]
     fn a_question_asked_again_during_its_settle_is_logged_once() {
         for kind in KINDS {
@@ -855,12 +857,151 @@ mod lifts_tests {
                 assert_eq!(ask(), "q1");
                 assert_eq!(settle(&run, "q1", None), Ok(vec!["settled\tq1".to_owned()]));
                 let text = file(&log);
-                assert_eq!(
-                    text.matches(" ask: q1 ").count(),
-                    usize::from(asked),
-                    "{text}"
-                );
-                assert_eq!(text.matches(" answer: q1 ").count(), 1, "{text}");
+                assert_one_ask_then_answer(&text);
+            }
+        }
+    }
+
+    /// `log` has one ask of `q1` and, after it, one answer.
+    fn assert_one_ask_then_answer(log: &str) {
+        let of_q1: Vec<&str> = log
+            .lines()
+            .filter_map(|line| {
+                [" ask: q1 ", " answer: q1 "]
+                    .into_iter()
+                    .find(|part| line.contains(part))
+            })
+            .collect();
+        assert_eq!(of_q1, [" ask: q1 ", " answer: q1 "], "{log}");
+    }
+
+    /// #9773: whatever settles a lift question, the ask that its add left out
+    /// is logged first.
+    #[test]
+    fn every_settle_logs_a_missing_ask_before_its_answer() {
+        for kind in KINDS {
+            for how in ["lift", "grant", "approved", "withdrawn"] {
+                let (looped, run) = running(kind);
+                let opened = Run::open(&run).expect("run");
+                let five = pr(kind, 5);
+                add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
+                let log = run.join("steps/s1/log.md");
+                fs::remove_file(&log).expect("no ask");
+                fs::remove_file(run.join("parked")).expect("not parked");
+                match how {
+                    "lift" => {
+                        grant(&looped, "q1", "lift", "lift");
+                        settle(&run, "q1", Some(&five)).expect("lifted");
+                    }
+                    "grant" => {
+                        let app = names(kind).app;
+                        let words = format!("lift approvals for {app}");
+                        give(&looped.dir(), app, &words, &Pace::fake(0)).expect("grant");
+                        settle(&run, "q1", Some(&five)).expect("granted");
+                    }
+                    "approved" => {
+                        let world = World::new(kind, names(kind).epic);
+                        world.forge.add_change(&five, "b", &head('a'));
+                        let checked =
+                            block_on(check_waiting(world.dyn_forge(), &opened)).expect("check");
+                        assert_eq!(checked[0], "settled question q1 approved s1");
+                    }
+                    _ => {
+                        settle_two(&opened, "q1", None, Some("moot"), &Pace::fake(0))
+                            .expect("withdrawn");
+                    }
+                }
+                assert_one_ask_then_answer(&file(&log));
+                assert!(opened.waiting().expect("rows").is_empty(), "{how}");
+                assert!(file(&run.join("parked")).contains("s1"), "{how}");
+            }
+        }
+    }
+
+    /// #9773: two runs of one loop, each under its own state lock, change the
+    /// loop's marks at once: neither loses the other's.
+    #[test]
+    fn runs_of_one_loop_keep_each_others_marks() {
+        const ROWS: usize = 40;
+        let (looped, first) = running(ForgeKind::GitHub);
+        let id = value(&looped.start(), "id").to_owned();
+        let second = looped.run(2, &id);
+        table(&second, ForgeKind::GitHub, &head('a'));
+        assert_ne!(first, second);
+        let dir = looped.dir();
+        let since = "2026-01-01T00:00:00Z";
+        let mut answered = format!("{ANSWERED_HEADER}\n");
+        let mut marks = String::new();
+        for n in 0..ROWS {
+            writeln!(
+                answered,
+                "{}\ta{n}\t-\t-\t-\t-\tyes\tSign?",
+                first.display()
+            )
+            .expect("answer");
+            writeln!(marks, "b{n}\t{since}\tSign?\t{since}").expect("mark");
+        }
+        fs::write(dir.join("answered.tsv"), answered).expect("answers");
+        fs::write(dir.join("settling"), marks).expect("marks");
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for n in 0..ROWS {
+                    let row = WaitingRow {
+                        kind: WaitingKind::Person,
+                        reference: format!("a{n}"),
+                        holds: Vec::new(),
+                        since: since.to_owned(),
+                        why: "Sign?".to_owned(),
+                    };
+                    settle_question(&Pace::fake(0), Some(&dir), &row, since, |_, used| {
+                        used()?;
+                        Err::<(), String>("cut".to_owned())
+                    })
+                    .expect_err("cut short");
+                }
+            });
+            scope.spawn(|| {
+                let run = Run::open(&second).expect("run");
+                for n in 0..ROWS {
+                    waitlist::add_row(&run, WaitingKind::Person, &format!("b{n}"), &[], "Sign?")
+                        .expect("asked");
+                }
+            });
+        });
+        let left = file(&dir.join("settling"));
+        let refs: Vec<&str> = left
+            .lines()
+            .filter_map(|line| line.split('\t').next())
+            .collect();
+        let expected: Vec<String> = (0..ROWS).map(|n| format!("a{n}")).collect();
+        assert_eq!(refs, expected);
+        assert!(!dir.join("settling.lock").exists());
+    }
+
+    /// #9773: a `settling` that can't be read stops no approval's settle,
+    /// which has no mark there, and refuses a question's before any write.
+    #[test]
+    fn an_unreadable_settling_stops_only_a_settle_that_uses_it() {
+        for kind in KINDS {
+            let (looped, run) = running(kind);
+            let (dir, five) = (looped.dir(), pr(kind, 5));
+            add(&run, "-", "s1", "Which way?", None).expect("question");
+            record_answer(&dir, "q1", "Left.", None, &Pace::fake(0)).expect("answer");
+            approval(&run, &five, "s3");
+            fs::create_dir(dir.join("settling")).expect("unreadable");
+            assert_eq!(
+                settle(&run, &five, None),
+                Ok(vec![format!("settled\t{five}")])
+            );
+            let kept = ["waiting.tsv", "parked", "steps/s1/log.md"].map(|name| run.join(name));
+            let before = kept.each_ref().map(|path| file(path));
+            assert!(before[0].contains("q1") && !before[0].contains(&five));
+            let opened = Run::open(&run).expect("run");
+            for withdrawn in [None, Some("moot")] {
+                let why = settle_two(&opened, "q1", None, withdrawn, &Pace::fake(0))
+                    .expect_err("refused");
+                assert!(why.contains("settling"), "{why}");
+                assert_eq!(kept.each_ref().map(|path| file(path)), before);
             }
         }
     }

@@ -12,6 +12,7 @@ use super::{
     lifting::loop_dir,
     locks::{try_lock, unlock},
     origins::take_input,
+    recording::RecordLock,
     write_atomic,
 };
 use larch_adapters::runtime::LarchRuntime;
@@ -35,9 +36,14 @@ const LEDGER_LOCK_WAIT_SECONDS: u64 = 30;
 
 /// The loop directory's marks of settles under way: `<ref>\t<since>\t<why>`
 /// of the row and the time its answer was used, a line each. It is written
-/// under the run's state lock. A line outlives only a settle cut short after
+/// under [`SETTLING_LOCK`]. A line outlives only a settle cut short after
 /// it used the answer, and never the next add of its ref.
 const SETTLING: &str = "settling";
+
+/// The lock around each read and rewrite of `settling`, which the loop's runs
+/// share while each holds only its own state lock. It is taken last, after
+/// the ledger lock and the state lock, and held for that one change.
+const SETTLING_LOCK: &str = "settling.lock";
 
 fn read(dir: &Path, name: &str) -> String {
     fs::read_to_string(dir.join(name)).unwrap_or_default()
@@ -61,16 +67,23 @@ pub(super) fn settling(run: &Run) -> Result<Option<(PathBuf, String)>, String> {
 /// settle. The caller holds the run's state lock.
 ///
 /// # Errors
-/// Names `settling` when it can't be read or written.
+/// Names `settling` or its lock when it can't be read, written or taken.
 pub(super) fn drop_marks(run: &Run, reference: &str) -> Result<(), String> {
-    let Some((path, text)) = settling(run)? else {
-        return Ok(());
-    };
-    let kept = without(&text, reference);
-    if kept.lines().count() == text.lines().count() {
+    loop_dir(run).map_or(Ok(()), |dir| replace_marks(&dir, reference, ""))
+}
+
+/// Put `mark`, a whole line or nothing, in the place of every mark of
+/// `reference` in the loop directory `dir`, under [`SETTLING_LOCK`]. The
+/// marks of other refs stay.
+fn replace_marks(dir: &Path, reference: &str, mark: &str) -> Result<(), String> {
+    let _lock = RecordLock::take(dir.join(SETTLING_LOCK), "settling", reference)?;
+    let path = dir.join(SETTLING);
+    let text = read_ledger(&path)?;
+    let next = without(&text, reference) + mark;
+    if next == text {
         return Ok(());
     }
-    write_atomic(&path, &kept)
+    write_atomic(&path, &next)
 }
 
 /// The marks in `text` of other refs than `reference`.
@@ -351,9 +364,8 @@ pub fn settle_question<T>(
     };
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing settled"))?;
     let answered = Evidence::<Answered>::read(dir)?;
-    let marks = dir.join(SETTLING);
     let (reference, question) = (row.reference.as_str(), row.why.as_str());
-    let text = read_ledger(&marks)?;
+    let text = read_ledger(&dir.join(SETTLING))?;
     let cut_short = marked(&text, reference, Some(&row.since), question)
         .and_then(|used| answered.behind(reference, question, used));
     let Some(answer) = cut_short.or_else(|| answered.to(reference, question)) else {
@@ -363,10 +375,8 @@ pub fn settle_question<T>(
         if !answer.open() {
             return Ok(());
         }
-        // Read again: an add may have dropped a mark before the state lock.
-        let others = without(&read_ledger(&marks)?, reference);
         let mark = format!("{reference}\t{}\t{question}\t{now}\n", row.since);
-        write_atomic(&marks, &format!("{others}{mark}"))?;
+        replace_marks(dir, reference, &mark)?;
         rewrite(&answered.using(&answer, now))
     };
     settle(Some(&answer.answer), &using)

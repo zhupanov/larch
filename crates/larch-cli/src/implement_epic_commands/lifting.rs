@@ -14,7 +14,7 @@ use super::{
     operator_answers::{LedgerLock, hold_ledger, hold_ledger_async, pending},
     recording::StateLock,
     steps::{dashed, keep_count, park, settle_reads, write_logs},
-    waitlist::{add_row_locked, approved_at, held_table},
+    waitlist::{add_row_locked, approved_at, finish_ask, held_table},
     write_atomic,
 };
 use larch_core::implement_epic::{
@@ -216,7 +216,7 @@ pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
         Some(dir) => Some(hold_ledger(pace, dir).map_err(refused)?),
         None => None,
     };
-    let _lock = StateLock::take(run, reference).map_err(refused)?;
+    let lock = StateLock::take(run, reference).map_err(refused)?;
     let mut rows = run.waiting()?;
     let row = rows
         .iter()
@@ -248,7 +248,7 @@ pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
             step: &step,
             head: &head,
         };
-        return settle_on_grant(&settling, rows, &row).map_err(refused);
+        return settle_on_grant(&settling, &lock, rows, &row).map_err(refused);
     };
     let bound = Evidence::<Bound>::read(&dir)?;
     let binding = bound
@@ -272,6 +272,7 @@ pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
     let mut parked = settled.holds;
     release(&mut rows, pr, &step, &mut lines, &mut parked);
     lines.push(format!("lift\t{pr}\t{head}"));
+    finish_ask(run, &lock, &row).map_err(refused)?;
     rewrite(&lift)?;
     run.save_waiting(&rows)?;
     keep_count(run, reference)?;
@@ -391,6 +392,7 @@ impl Obsolete {
     pub(super) fn retire(
         &self,
         run: &Run,
+        lock: &StateLock,
         table: &StateTable,
         rows: &mut Vec<WaitingRow>,
         row: &WaitingRow,
@@ -400,6 +402,7 @@ impl Obsolete {
         if still_asked(run, dir, row)? != Some((pr.clone(), head.clone())) {
             return Ok(Vec::new());
         }
+        finish_ask(run, lock, row)?;
         let reference = row.reference.as_str();
         let now = utc_now();
         let bound = Evidence::<Bound>::read(dir)?;
@@ -530,7 +533,12 @@ struct Settling<'a> {
 ///
 /// # Errors
 /// Says why, writing nothing, when it can't take a grant.
-fn settle_on_grant(place: &Settling, mut rows: Vec<WaitingRow>, row: &WaitingRow) -> Verb {
+fn settle_on_grant(
+    place: &Settling,
+    lock: &StateLock,
+    mut rows: Vec<WaitingRow>,
+    row: &WaitingRow,
+) -> Verb {
     let Settling {
         run,
         dir,
@@ -565,6 +573,7 @@ fn settle_on_grant(place: &Settling, mut rows: Vec<WaitingRow>, row: &WaitingRow
     let grant = grants
         .taking(&loop_id, project, earlier)
         .map_err(|why| format!("{no_answer}, and {why}"))?;
+    finish_ask(run, lock, row)?;
     let now = utc_now();
     rewrite(&lifts.by_grant(&grant, &binding))?;
     if let Some(next) = bound.using(&binding, &now) {

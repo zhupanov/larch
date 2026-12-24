@@ -305,6 +305,20 @@ pub(super) fn add_row_locked(
     Ok(added)
 }
 
+/// Log the `ask` that the add of the question `row`, cut short, still owes,
+/// before a settle logs its answer: no `ask` may follow the answer. Any other
+/// row, and a question whose add this run did not record, owes none. The
+/// steps it parks are the row's, which the settle parks as well.
+///
+/// # Errors
+/// As [`add_row`].
+pub(super) fn finish_ask(run: &Run, lock: &StateLock, row: &WaitingRow) -> Result<(), String> {
+    if row.kind != WaitingKind::Question {
+        return Ok(());
+    }
+    add_row_locked(run, lock, row.kind, &row.reference, &row.holds, &row.why).map(drop)
+}
+
 /// The run's table, once every step `holds` names is in it.
 ///
 /// # Errors
@@ -600,7 +614,7 @@ pub async fn check(forge: &dyn RunForge, run: &Run) -> Result<Vec<String>, Strin
         match found {
             Checked::Keep => {}
             Checked::Retire(obsolete) => {
-                lines.extend(obsolete.retire(run, &table, &mut rows, &row, &mut parked)?);
+                lines.extend(obsolete.retire(run, &lock, &table, &mut rows, &row, &mut parked)?);
             }
             Checked::Release(released) => {
                 rows[index].holds.retain(|step| !released.contains(step));

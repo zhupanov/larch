@@ -58,16 +58,20 @@ const STATE_LOCK: &str = "state.lock";
 /// any step for the run's state.
 const RECORD_LOCK_SECONDS: u64 = 120;
 
-/// A step's record lock or the run's state lock, let go when dropped.
-struct RecordLock {
+/// A step's record lock, the run's state lock or the lock of the loop's
+/// `settling`, let go when dropped.
+pub(super) struct RecordLock {
     path: PathBuf,
     line: String,
 }
 
 impl RecordLock {
-    /// Take the lock at `path` for `kind` (`record` or `state`), waiting
-    /// while a live process holds it.
-    fn take(path: PathBuf, kind: &str, step: &str) -> Result<Self, String> {
+    /// Take the lock at `path` for `kind` (`record`, `state` or `settling`),
+    /// waiting while a live process holds it.
+    ///
+    /// # Errors
+    /// Names the lock and its holder when it can't be had.
+    pub(super) fn take(path: PathBuf, kind: &str, step: &str) -> Result<Self, String> {
         let line = format!(
             "{} {kind} {step} {}\n",
             std::process::id(),

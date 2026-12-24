@@ -2060,6 +2060,7 @@ pub fn settle_two(
             // of what it holds.
             super::waitlist::person_intent(run, &lock, reference, &[])?;
         }
+        super::waitlist::finish_ask(run, &lock, &row)?;
         let table = run.table()?;
         let has = |step: &str| table.get(step).is_some();
         let (row, mut logs) = waiting::settle_recorded(&mut rows, reference, answer, &now, &has)?;
@@ -2083,7 +2084,9 @@ pub fn settle_two(
         super::waitlist::park_new(run, &mut parked, &row.holds)?;
         used()?;
         run.save_waiting(&rows)?;
-        super::operator_answers::drop_marks(run, reference)?;
+        if asks {
+            super::operator_answers::drop_marks(run, reference)?;
+        }
         Ok(row)
     };
     if given.is_some() {
