@@ -1,0 +1,190 @@
+# Command names each supported coding tool already owns, and the larch skills
+# still waiting for a rename away from one. `larch lint rule reserved-skill-names`
+# reads this file offline. docs/linting.md, "Reserved skill names", says how to
+# refresh it.
+#
+# commands: built into the tool. bundled: skills and workflows shipped with it.
+# aliases: alternative name = the command or bundled entry it runs.
+# matching: how the tool compares a typed name, exact or ignore-ascii-case.
+
+schema_version = 1
+
+[[hosts]]
+id = "claude-code"
+scope = "Claude Code 2.1.357, every plan and platform, without the commands its page marks as removed"
+checked = 2026-12-23
+sources = ["https://code.claude.com/docs/en/commands"]
+matching = "exact"
+commands = [
+  "access", "add-dir", "advisor", "agents", "artifacts", "auto-mode-setup", "autocompact",
+  "autofix-pr", "background", "big-bets", "branch", "btw", "buddy", "bug", "cd", "changelog",
+  "chrome", "clear", "color", "compact", "config", "context", "copy", "desktop", "diff",
+  "effort", "exit", "export", "fast", "feedback", "focus", "fork", "goal", "heapdump", "help",
+  "hooks", "ide", "import", "init", "insights", "install-github-app", "install-slack-app",
+  "keybindings", "list-agents", "login", "logout", "mcp", "memory", "mobile", "model",
+  "notifications", "output-style", "passes", "permissions", "plan", "plugin",
+  "plugin-authoring", "powerup", "privacy-settings", "project", "radio", "rate-limit-options",
+  "recap", "reload-plugins", "reload-skills", "remote-control", "remote-env", "rename",
+  "restart", "resume", "rewind", "sandbox", "schedule", "scroll-speed", "security-review",
+  "setup-bedrock", "setup-vertex", "skill-doctor", "skills", "status", "statusline", "stickers",
+  "stop", "subtask", "tags", "tasks", "team-onboarding", "teleport", "terminal-setup", "theme",
+  "tui", "ultrareview", "upgrade", "usage", "usage-credits", "voice", "web-setup", "workflows",
+]
+bundled = [
+  "artifact-capabilities", "artifact-diagramming", "batch", "claude-api", "claude-approvals",
+  "claude-in-chrome", "code-review", "dataviz", "debug", "deep-research", "design",
+  "design-sync", "doctor", "eval-builder", "fewer-permission-prompts", "loop", "motion", "run",
+  "run-skill-generator", "ship", "simplify", "slides", "steward", "update-config", "verify",
+  "whiteboard", "workflow-authoring",
+]
+
+[hosts.aliases]
+allowed-tools = "permissions"
+android = "mobile"
+app = "desktop"
+bashes = "tasks"
+bg = "background"
+checkpoint = "rewind"
+checkup = "doctor"
+continue = "resume"
+cost = "usage"
+ios = "mobile"
+new = "clear"
+peers = "list-agents"
+proactive = "loop"
+quit = "exit"
+rc = "remote-control"
+release-notes = "changelog"
+reset = "clear"
+review = "code-review"
+routines = "schedule"
+settings = "config"
+share = "bug"
+"ship:review" = "code-review"
+"ship:steward" = "steward"
+stats = "usage"
+tp = "teleport"
+undo = "rewind"
+update = "restart"
+
+[[hosts]]
+id = "codex"
+scope = "Codex CLI 0.177.4, with feature-gated and debugging commands, the Fast service tier and the system skills"
+checked = 2026-12-23
+sources = [
+  "https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/tui/src/slash_command.rs",
+  "https://learn.chatgpt.com/docs/developer-commands",
+  "directory names under ~/.codex/skills/.system written by Codex CLI 0.177.4",
+]
+matching = "exact"
+commands = [
+  "agents", "app", "approve", "apps", "archive", "btw", "cd", "clear", "compact", "config",
+  "copy", "daemon", "daybreak", "debug-config", "debug-m-drop", "debug-m-update", "delete",
+  "diff", "dot", "exit", "experimental", "export", "fast", "feedback", "fork", "goal", "hooks",
+  "ide", "import", "init", "keymap", "logout", "mcp", "memories", "mention", "model", "new",
+  "permissions", "pets", "plan", "plugins", "presets", "ps", "pwd", "quit", "raw", "rc",
+  "recap", "rename", "resume", "review", "rollout", "setup-default-sandbox", "side", "skills",
+  "status", "statusline", "stop", "subagents", "test-approval", "theme", "title", "tui",
+  "usage", "vim", "voice", "warnings", "worktree",
+]
+bundled = [
+  "create-statusline", "imagegen", "match-settings-to-the-task", "openai-docs", "review-agent",
+  "skill-creator", "skill-installer",
+]
+
+[hosts.aliases]
+clean = "stop"
+cwd = "pwd"
+pet = "pets"
+remote = "rc"
+
+[[hosts]]
+id = "cursor"
+scope = "Cursor CLI 2026.12.23-045d656, with developer commands, and the built-in skills"
+checked = 2026-12-23
+sources = [
+  "command objects (id, title, boostedAlts) in the *.js bundle of cursor-agent 2026.12.23-045d656",
+  "directory names under ~/.cursor/skills-cursor written by cursor-agent",
+  "https://cursor.com/docs/skills",
+]
+matching = "ignore-ascii-case"
+commands = [
+  "about", "add-dir", "ask", "auto-review", "bedrock", "btw", "changes", "clear", "command",
+  "commit", "config", "context", "copy", "copy-conversation-id", "copy-request-id", "debug",
+  "debug-test", "detach", "dev:classify-conversation", "dev:score-commit",
+  "dev:score-recent-commits", "exit", "fast", "feedback", "fork", "full-conversation", "goal",
+  "help", "jobs", "line-numbers", "load-workspace", "logout", "logs", "max-mode", "mcp",
+  "model", "open", "open-in-prompt-quality", "plan", "plugin", "pq", "quit", "rename", "resume",
+  "rewind", "rule", "run-everything", "sandbox", "save-workspace", "setup-terminal", "shell",
+  "show-thinking", "skills", "static-indicator", "status-indicators", "summarize", "sync-theme",
+  "team", "throw", "update", "usage", "vim", "zen-mode",
+]
+bundled = [
+  "agent-sdk-create-agent", "automate", "autopilot", "canvas", "create-hook", "create-rule",
+  "create-skill", "create-subagent", "cursor-blame", "loop", "migrate-to-skills", "new-repo",
+  "origin", "rename-chat", "review", "review-bugbot", "review-security", "sdk", "share",
+  "split-to-prs", "statusline", "update-cli-config", "update-cursor-settings",
+]
+
+[hosts.aliases]
+account = "about"
+auto-run = "run-everything"
+branch = "fork"
+cli-config = "config"
+clipboard = "copy"
+clone = "fork"
+commands = "command"
+compact = "summarize"
+compress = "summarize"
+continue = "resume"
+cursor = "open"
+duplicate = "fork"
+history = "resume"
+lines = "line-numbers"
+name = "rename"
+new = "clear"
+new-chat = "clear"
+newchat = "clear"
+numbers = "line-numbers"
+paste = "copy"
+preferences = "config"
+recent = "resume"
+restore = "rewind"
+run = "shell"
+settings = "config"
+sh = "shell"
+smart-auto = "auto-review"
+thinking = "show-thinking"
+thinking-blocks = "show-thinking"
+thoughts = "show-thinking"
+title = "rename"
+undo = "rewind"
+whoami = "about"
+zen = "zen-mode"
+
+# Conflicts older than this list, each waiting for its agreed rename. The rule
+# accepts no other skill here. Delete a row in the pull request that renames it.
+
+[[exceptions]]
+skill = "design"
+path = "skills/design/SKILL.md"
+replacement = "design-it"
+epic = 9590
+recorded = 2026-12-23
+removal_condition = "#9621 renames /design to /design-it"
+
+[[exceptions]]
+skill = "review"
+path = "skills/review/SKILL.md"
+replacement = "review-it"
+epic = 9590
+recorded = 2026-12-23
+removal_condition = "#9604 renames /review to /review-it"
+
+[[exceptions]]
+skill = "status"
+path = "skills/status/SKILL.md"
+replacement = "larch-status"
+epic = 9634
+recorded = 2026-12-23
+removal_condition = "a leaf of #9634 renames /status to /larch-status"
