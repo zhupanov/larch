@@ -527,6 +527,8 @@ pub enum ChildEnvironment {
     GitConfigNoSystem,
     /// Points the global Git configuration away from the user's.
     GitConfigGlobal,
+    /// Names the repository, so that Git discovers none.
+    GitDir,
     AnthropicApiKey,
     /// AWS named-profile selector forwarded to nested larch storage children.
     AwsProfile,
@@ -721,6 +723,7 @@ impl ChildEnvironment {
             Self::GitEditor => "GIT_EDITOR",
             Self::GitConfigNoSystem => "GIT_CONFIG_NOSYSTEM",
             Self::GitConfigGlobal => "GIT_CONFIG_GLOBAL",
+            Self::GitDir => "GIT_DIR",
             Self::AnthropicApiKey => env::ANTHROPIC_API_KEY,
             Self::AwsProfile => env::AWS_PROFILE,
             Self::AwsConfigFile => env::AWS_CONFIG_FILE,

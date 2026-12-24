@@ -19,7 +19,7 @@ use larch_core::implement_epic::{
         LiftMerge, LiftRequest, MergeResult, Mergeability, RebaseWait, Review, ReviewKind,
         RunForge, RunFuture, StillAuthorized, UpdateResult,
     },
-    identity::{StackResult, StepPr, stack_change},
+    identity::{StackResult, stack_change, step_prs},
     landing::{
         AfterRebase, BringUp, Checked, KeptSquash, Outcome as Landing, SETTLE_POLL_SECONDS, Settle,
         Ticket, after_rebase, ahead, bring_up, check_given, kept_commit_merged,
@@ -688,8 +688,6 @@ struct Lander<'a> {
     red: Vec<String>,
     /// The run's protocol: 2 takes the protocol-2 forge calls (rule 11).
     protocol: u8,
-    /// The merge commit of each PR of the step merged in this landing.
-    merged: BTreeMap<String, String>,
     /// Whether an owed approval may be lifted (#9204): protocol 2, and an
     /// `issue` or `reformat` step.
     lifts: bool,
@@ -1069,22 +1067,12 @@ impl Lander<'_> {
         })
     }
 
-    /// Judge a head that moved by its change's identity (rule 11): taken
-    /// when it makes the reviewed change, or, in a stack, the reviewed change
-    /// of an upper PR merged into it. `Some` ends the landing.
+    /// Judge a head that moved on its complete tree (rule 11): taken when it
+    /// makes the reviewed change, or, in a stack, the reviewed change of an
+    /// upper PR merged into it. `Some` ends the landing.
     async fn judge(&self, attempt: &Attempt, head: &str) -> Option<Landing> {
-        let step: Vec<StepPr> = self
-            .step
-            .mr
-            .iter()
-            .zip(&self.step.head)
-            .map(|(pr, reviewed)| StepPr {
-                change: pr.clone(),
-                reviewed: reviewed.clone(),
-                merge_commit: self.merged.get(pr).cloned(),
-            })
-            .collect();
-        match stack_change(self.forge, &step, &attempt.pr, &attempt.agreed, head, None).await {
+        let step = step_prs(&self.step.mr, &self.step.head);
+        match stack_change(self.forge, &step, &attempt.pr, &attempt.agreed, head).await {
             Ok(StackResult::Same | StackResult::Stacked(_)) => None,
             Ok(StackResult::Differs) => Some(conflict(
                 attempt,
@@ -1784,8 +1772,7 @@ pub(super) async fn open_project(forge: &dyn RunForge, prs: &[String]) -> Result
 /// when reviewed, else the landing's `blocked` outcome. A gate that cannot
 /// read is `blocked its review unread: <why>`.
 async fn reviewed_gate(forge: &dyn RunForge, run: &Run, step: &Step) -> Option<Landing> {
-    let merged = vec![None; step.mr.len()];
-    match super::reviewing::gate(forge, run, step, &step.mr, &step.head, &merged, true).await {
+    match super::reviewing::gate(forge, run, step, &step.mr, &step.head, true).await {
         Ok(Verdict::Reviewed(_)) => None,
         Ok(Verdict::Blocked { head, why }) => {
             Some(Landing::Blocked(format!("no review of {head}: {why}")))
@@ -1899,7 +1886,6 @@ async fn land_held(
         settings,
         red: Vec::new(),
         protocol: table.protocol,
-        merged: BTreeMap::new(),
         lifts: table.protocol == 2 && may_lift(step.kind),
         pre,
         approvals: Vec::new(),
@@ -1921,9 +1907,6 @@ async fn land_held(
             .state;
         let end = lander.land_one(&mut attempt).await?;
         merged_any |= before != ChangeState::Merged && attempt.merge_commit.is_some();
-        if let Some(commit) = &attempt.merge_commit {
-            lander.merged.insert(pr.clone(), commit.clone());
-        }
         heads.push(format!(
             "head {pr} {} {}",
             attempt.expected,
@@ -1998,10 +1981,11 @@ fn hold_for_approval(run: &Run, name: &str, pr: &str, why: &str) -> Result<(), S
 }
 
 /// The `head` lines of a landing's output whose head differs from the
-/// step's agreed head for that PR but makes the same change: each as
-/// `(pr, head)`.
+/// step's agreed head for that PR but makes the same change, under protocol 2
+/// as the landing judged it (`stack_change`): each as `(pr, head)`.
 async fn same_change_heads(
     forge: &dyn RunForge,
+    protocol: u8,
     step: &Step,
     output: &str,
 ) -> Result<Vec<(String, String)>, String> {
@@ -2014,6 +1998,17 @@ async fn same_change_heads(
         let index = step.mr.iter().position(|item| item == pr);
         let agreed = index.and_then(|index| step.head.get(index));
         if let (Some(agreed), Some(project)) = (agreed, project_of(pr)) {
+            if protocol == 2 {
+                if !agreed.eq_ignore_ascii_case(head)
+                    && stack_change(forge, &step_prs(&step.mr, &step.head), pr, agreed, head)
+                        .await
+                        .map_err(|error| format!("{pr} {head} can't be compared: {error}"))?
+                        != StackResult::Differs
+                {
+                    heads.push(((*pr).to_owned(), (*head).to_owned()));
+                }
+                continue;
+            }
             let base = forge
                 .read_change(pr)
                 .await
@@ -2057,7 +2052,7 @@ pub async fn record_landing(
         .get(name)
         .ok_or_else(|| format!("no step `{name}`"))?
         .clone();
-    let heads = same_change_heads(forge, &step, output).await?;
+    let heads = same_change_heads(forge, run.protocol()?, &step, output).await?;
     if let Ok(step) = table.get_mut(name) {
         write_heads(step, &heads)?;
         // A lift that bypassed the review rules says so in the note (#9199),

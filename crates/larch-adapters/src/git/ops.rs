@@ -5,7 +5,7 @@
 
 use std::ffi::OsString;
 
-use larch_core::{GitCliOperation, implement_epic::identity::REBUILD_ARGUMENTS};
+use larch_core::GitCliOperation;
 
 use super::{
     GitCliInputError, GitCliInputErrorKind, GitConfigKey, GitFilePath, GitPath, GitRef, GitRefspec,
@@ -78,9 +78,6 @@ git_op!(VersionRequest, Version);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExactDiffRequest {
-    /// Emit `/implement-epic`'s fixed `--no-index` rebuild arguments; run it
-    /// with [`super::GitCliPolicy::with_isolated_config`].
-    pub no_index: bool,
     pub cached: bool,
     /// Emit `--binary` so binary hunks survive a byte-exact patch capture.
     pub binary: bool,
@@ -107,9 +104,6 @@ impl ExactDiffRequest {
             ));
         }
         let mut a: Vec<OsString> = Vec::new();
-        if self.no_index {
-            a.extend(REBUILD_ARGUMENTS.iter().map(OsString::from));
-        }
         if self.cached {
             a.push("--cached".into());
         }
@@ -1231,7 +1225,6 @@ mod tests {
             cached: false,
             binary: false,
             no_ext_diff: true,
-            no_index: false,
             numstat_z_rename_50: true,
             unified_context: None,
             name_only: false,

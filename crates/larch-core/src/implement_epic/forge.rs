@@ -8,7 +8,7 @@
 //! for a GitLab merge request, `group&iid` for a GitLab epic.
 
 pub use super::ci::{ChangedFile, Check};
-pub use super::identity::{Comparison, Identity};
+use super::identity::ObjectSource;
 pub use super::landing::Change;
 pub use super::ops::ChildStatus;
 pub use super::settings::MergeMethod;
@@ -1083,6 +1083,19 @@ impl From<crate::epic_forge::ItemCloser> for Closer {
     }
 }
 
+/// Decode a forge's base64 file content, which may carry line breaks.
+#[must_use]
+pub fn base64_content(content: &str) -> Option<Vec<u8>> {
+    let compact: String = content
+        .chars()
+        .filter(|character| !character.is_ascii_whitespace())
+        .collect();
+    if compact.is_empty() {
+        return Some(Vec::new());
+    }
+    crate::debate::prompt::base64_decode(&compact)
+}
+
 /// The run's forge.
 pub trait RunForge: Send + Sync {
     fn kind(&self) -> ForgeKind;
@@ -1149,14 +1162,13 @@ pub trait RunForge: Send + Sync {
     ) -> RunFuture<'a, ChangeRequest>;
     /// The diff of `head` against the merge base with `base`, by path.
     fn diff<'a>(&'a self, project: &'a str, base: &'a str, head: &'a str) -> RunFuture<'a, Change>;
-    /// `head` compared against its merge base with `from`, file by file,
-    /// with modes. A comparison the forge may have cut short is an error.
-    fn compare<'a>(
+    /// Compare `(reviewed, candidate)` pairs on complete trees read from
+    /// `source`; callers use [`super::identity::first_same`].
+    fn first_same<'a>(
         &'a self,
-        project: &'a str,
-        from: &'a str,
-        head: &'a str,
-    ) -> RunFuture<'a, Comparison>;
+        source: &'a ObjectSource,
+        pairs: &'a [(String, String)],
+    ) -> RunFuture<'a, Option<usize>>;
     /// The merge base of two commits, if they have one.
     fn merge_base<'a>(
         &'a self,
@@ -1164,38 +1176,6 @@ pub trait RunForge: Send + Sync {
         left: &'a str,
         right: &'a str,
     ) -> RunFuture<'a, Option<String>>;
-    /// The blob id of `path` at `git_ref`, if the forge gives one.
-    fn blob_id<'a>(
-        &'a self,
-        project: &'a str,
-        path: &'a str,
-        git_ref: &'a str,
-    ) -> RunFuture<'a, Option<String>>;
-    /// The raw content of `path` at `git_ref`, if the file is there.
-    fn raw_file<'a>(
-        &'a self,
-        project: &'a str,
-        path: &'a str,
-        git_ref: &'a str,
-    ) -> RunFuture<'a, Option<Vec<u8>>>;
-    /// Rebuild a patch from raw contents (`None` for an absent side) with an
-    /// isolated `git diff --no-index`; the output from its first `@@` on.
-    fn rebuild_patch<'a>(
-        &'a self,
-        old: Option<&'a [u8]>,
-        new: Option<&'a [u8]>,
-    ) -> RunFuture<'a, Vec<u8>>;
-    /// The identity of `head` in `change`'s project against its merge base
-    /// with `from`: the given commit, else a merged change's recorded base
-    /// commit, else the change's target branch.
-    fn change_identity<'a>(
-        &'a self,
-        change: &'a str,
-        head: &'a str,
-        from: Option<&'a str>,
-    ) -> RunFuture<'a, Identity> {
-        Box::pin(super::identity::change_identity(self, change, head, from))
-    }
     /// Every check run and commit status on `sha`.
     fn checks<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<Check>>;
     /// Retry a failed job: the retried job's new id when the forge's answer
@@ -1414,7 +1394,8 @@ pub trait RunForge: Send + Sync {
 }
 
 /// Implement [`RunForge`] by boxing a forge adapter's inherent async methods
-/// of the same names; `$kind` is the forge's [`ForgeKind`].
+/// of the same names; `$kind` is the forge's [`ForgeKind`], and its `trees`
+/// field the comparison [`RunForge::first_same`] runs.
 #[macro_export]
 macro_rules! impl_run_forge {
     ($forge:ty, $kind:expr) => {
@@ -1503,24 +1484,12 @@ macro_rules! impl_run_forge {
                 Box::pin(self.diff(project, base, head))
             }
 
-            fn compare<'a>(&'a self, project: &'a str, from: &'a str, head: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Comparison> {
-                Box::pin(self.compare(project, from, head))
+            fn first_same<'a>(&'a self, source: &'a $crate::implement_epic::identity::ObjectSource, pairs: &'a [(String, String)]) -> $crate::implement_epic::forge::RunFuture<'a, Option<usize>> {
+                Box::pin($crate::implement_epic::identity::judged(self.trees, source, pairs))
             }
 
             fn merge_base<'a>(&'a self, project: &'a str, left: &'a str, right: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
                 Box::pin(self.merge_base(project, left, right))
-            }
-
-            fn blob_id<'a>(&'a self, project: &'a str, path: &'a str, git_ref: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
-                Box::pin(self.blob_id(project, path, git_ref))
-            }
-
-            fn raw_file<'a>(&'a self, project: &'a str, path: &'a str, git_ref: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<Vec<u8>>> {
-                Box::pin(self.raw_file(project, path, git_ref))
-            }
-
-            fn rebuild_patch<'a>(&'a self, old: Option<&'a [u8]>, new: Option<&'a [u8]>) -> $crate::implement_epic::forge::RunFuture<'a, Vec<u8>> {
-                Box::pin(self.rebuild_patch(old, new))
             }
 
             fn checks<'a>(&'a self, project: &'a str, sha: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::Check>> {
@@ -1690,4 +1659,16 @@ macro_rules! impl_run_forge {
             }
         }
     };
+}
+
+#[cfg(test)]
+mod base64_tests {
+    use super::base64_content;
+
+    #[test]
+    fn a_file_s_base64_content_may_carry_line_breaks() {
+        assert_eq!(base64_content("YWI=\nYw=="), None);
+        assert_eq!(base64_content("YWJj\nZA==").as_deref(), Some(&b"abcd"[..]));
+        assert_eq!(base64_content("").as_deref(), Some(&b""[..]));
+    }
 }
