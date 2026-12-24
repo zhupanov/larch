@@ -64,7 +64,7 @@ None: no step shows in 3 or more sessions.
 
 | Kind | `20260102T080000Z-00a1` | `20260102T100000Z-00b2` | `20260102T110000Z-00c3` | `20260102T120000Z-00d4` | Total | Evidence |
 |---|---|---|---|---|---|---|
-| run | 1.00 | 1.00 | - | 1.00 | 3.00 | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| run | 1.00 | 1.00 | - | 1.00 | ≥ 3.00 | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
 
 Step kinds come from the final state table; `run` is the loop driver and session agents.
 

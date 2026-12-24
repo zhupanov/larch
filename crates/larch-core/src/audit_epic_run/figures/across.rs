@@ -455,6 +455,7 @@ impl<'a> Across<'a> {
             .map(|(kind, charged)| {
                 let mut cells = vec![Cell::text(kind)];
                 let mut paid = Vec::new();
+                let mut whole = true;
                 for session in &self.sessions {
                     let own: Vec<&Row> = charged
                         .iter()
@@ -470,12 +471,15 @@ impl<'a> Across<'a> {
                     } else {
                         recorded
                     };
+                    // A session's unread cost is missing from the total too.
+                    whole &= paid_in.is_some();
                     cells.push(
                         Cell::text(shown_amount(paid_in))
                             .resting_on(evidence(kind, &[session.key])),
                     );
                 }
-                let total = sum_amount(charged.iter().copied(), "cost");
+                let total = sum_amount(charged.iter().copied(), "cost")
+                    .map(|total| if whole { total } else { total.lacking() });
                 cells.push(Cell::text(shown_amount(total)));
                 TableRow {
                     cells,

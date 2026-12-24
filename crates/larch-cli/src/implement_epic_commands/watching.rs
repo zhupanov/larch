@@ -735,19 +735,24 @@ fn agent_file(dir: &Path, stem: String) -> AgentFile {
         .and_then(|bytes| {
             serde_json::from_slice::<Value>(&bytes).map_err(|_| "malformed".to_owned())
         });
-    let unattributed = meta.is_err();
     if let Err(why) = &meta {
         gaps.push(format!("its metadata is unread: {why}"));
     }
+    let whole = meta.is_ok();
     let meta = meta.unwrap_or_default();
     let text = |key: &str| meta.get(key).and_then(Value::as_str).map(str::to_owned);
+    let description = text("description");
+    if whole && description.is_none() {
+        gaps.push("its metadata has no description".to_owned());
+    }
     AgentFile {
-        description: text("description").unwrap_or_default(),
+        unattributed: description.is_none(),
+        // Its files' name stands in, so that a row or a gap names it.
+        description: description.unwrap_or_else(|| stem.clone()),
         tool_use: text("toolUseId"),
         parent: text("parentAgentId"),
         transcript,
         gaps,
-        unattributed,
         id: stem,
     }
 }
@@ -769,6 +774,16 @@ pub struct SessionCosts {
     pub dir: PathBuf,
     /// What may be missing that belongs to no one row.
     pub gaps: Vec<String>,
+}
+
+/// Whether the run shows that its session started, whatever its transcripts
+/// say: it began a step, or an earlier pricing found some spending.
+fn has_started(run: &Run) -> bool {
+    !run.read("started").trim().is_empty()
+        || run
+            .read("trip-lines")
+            .lines()
+            .any(|line| line.starts_with("spend ") && line != "spend 0.00")
 }
 
 /// The prices file: `PRICES` when set, else the shipped one.
@@ -833,7 +848,7 @@ pub fn session_costs(
     // Only the session's own agents can stop it (#9526).
     check_priced(&members.rows)?;
     check_priced(driver.as_slice())?;
-    if members.rows.is_empty() && recorded.is_empty() && run.exists("trip-lines") {
+    if members.rows.is_empty() && recorded.is_empty() && has_started(run) {
         gaps.push(format!("the agent `session {session}` has no files"));
     }
     gaps.extend(members.gaps);

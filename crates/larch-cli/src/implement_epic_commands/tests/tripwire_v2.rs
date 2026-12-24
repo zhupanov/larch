@@ -137,10 +137,15 @@ mod tripwire_v2_tests {
         /// An agent of a model no price file names.
         fn unpriced_agent(&self, on: bool) {
             let path = self.transcripts.join("subagents/agent-x.jsonl");
+            let meta = path.with_extension("meta.json");
             if !on {
                 fs::remove_file(path).expect("remove");
+                fs::remove_file(meta).expect("remove");
                 return;
             }
+            // The session's own agent: another one's stops nothing (#9526).
+            let started = json!({"description": "other", "parentAgentId": "root"});
+            fs::write(meta, started.to_string()).expect("meta");
             let request = json!({
                 "type": "assistant",
                 "timestamp": "2026-01-01T00:01:00Z",
@@ -662,7 +667,7 @@ mod tripwire_v2_tests {
             assert_eq!(second.read(CARRIED_PARTIAL_FILE), format!("{rejected}\n"));
             let partial = price_second(&first, &second, &transcripts);
             assert!(
-                has(&partial, "steps 1 s2 21.00 partial"),
+                has(&partial, "steps 1 s2 ≥ 21.00 partial"),
                 "{:?}",
                 partial.lines
             );
@@ -736,7 +741,7 @@ mod tripwire_v2_tests {
             assert_eq!(second.read(CARRIED_PARTIAL_FILE), format!("{missing}\n"));
             let partial = price_second(&first, &second, &transcripts);
             assert!(
-                has(&partial, "steps 1 s2 21.00 partial"),
+                has(&partial, "steps 1 s2 ≥ 21.00 partial"),
                 "{:?}",
                 partial.lines
             );

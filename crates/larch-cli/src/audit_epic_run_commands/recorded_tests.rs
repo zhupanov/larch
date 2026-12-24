@@ -479,7 +479,7 @@ Sync fails.\n
 ### 1. Keep sync quiet\n
 - **The skill's text**: `crates/larch-cli/src/implement_epic_commands/checkpoint.rs`: \"sync\"
 - **The figures it rests on**: {sources}
-- **What it would have saved**: `4.00` (Cost by step kind; issue; Total)
+- **What it would have saved**: `≥ 4.00` (Cost by step kind; issue; Total)
 - **What it would cost in quality**: nothing
 - **How to tell, in the next run**: no repeat
 - **Scope**: {scope}\n

@@ -544,10 +544,10 @@ pub(super) mod audit_epic_run_across_tests {
         let both = format!("`costs:{K1}`, `costs:{K2}`");
         for line in [
             format!("| Kind | `{K1}` | `{K2}` | `{K3}` | Total | Evidence |"),
-            format!("| issue | 3.00 | 5.25 | - | 8.25 | {both}, `state` |"),
-            format!("| run | 2.50 | 1.00 | - | 3.50 | {both} |"),
-            format!("| skill | 4.00 | 0.00 | - | 4.00 | `costs:{K1}`, `state` |"),
-            format!("| unknown step | 6.00 | 0.00 | - | 6.00 | `costs:{K1}`, `state` |"),
+            format!("| issue | 3.00 | 5.25 | - | ≥ 8.25 | {both}, `state` |"),
+            format!("| run | 2.50 | 1.00 | - | ≥ 3.50 | {both} |"),
+            format!("| skill | 4.00 | 0.00 | - | ≥ 4.00 | `costs:{K1}`, `state` |"),
+            format!("| unknown step | 6.00 | 0.00 | - | ≥ 6.00 | `costs:{K1}`, `state` |"),
             "1 step(s) are still under way, so their cost is not final.".to_owned(),
         ] {
             shows(&text, &line);
@@ -575,7 +575,7 @@ pub(super) mod audit_epic_run_across_tests {
         assert_eq!(
             cell("issue", "Total"),
             [
-                "8.25".to_owned(),
+                "≥ 8.25".to_owned(),
                 format!("{K1},{K2}"),
                 format!("costs:{K1},costs:{K2},state")
             ]

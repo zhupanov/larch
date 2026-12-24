@@ -11,7 +11,9 @@ use larch_core::implement_epic::{
     blocks::{self, parts},
     brief::OWNER_REASONS,
     cost::{
+        Amount,
         cli::{parse_usage, price_usage},
+        parse_dollars4,
         prices::{Billing, PriceTable},
         show4,
     },
@@ -163,7 +165,9 @@ fn costs(harness: &Harness, sessions: &[Session]) {
         );
         for cell in ["total", "driver", "agents"] {
             assert!(
-                own.get(cell).is_some_and(|value| value.contains('.')),
+                // `?` in the scenarios that write no agent files (#9526).
+                own.get(cell)
+                    .is_some_and(|value| Amount::parse(value, parse_dollars4).is_some()),
                 "session {} row's {cell}: {own:?}",
                 session.key
             );

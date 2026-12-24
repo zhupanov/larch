@@ -113,12 +113,10 @@ fn earlier_costs(
 
 /// What the session's priced transcripts give.
 struct Priced {
-    rows: Vec<AgentRow>,
+    members: Members,
     driver: LoopRow,
     read_date: String,
     transcript_id: Option<String>,
-    /// What may be missing that belongs to no one row.
-    gaps: Vec<String>,
 }
 
 /// The costs comment's text: the session's tables from its transcripts,
@@ -173,11 +171,11 @@ fn compose(
             })
     };
     let mut parts = vec![
-        render_agents(key, session, &priced.rows, priced.driver.row()),
+        render_agents(key, session, &priced.members.rows, priced.driver.row()),
         render_session(
             key,
             session,
-            &priced.rows,
+            &priced.members.rows,
             priced.driver.driver(),
             &format!("session {session}"),
             Skills {
@@ -186,7 +184,7 @@ fn compose(
             },
             &figures,
             note,
-            priced.gaps.is_empty(),
+            priced.members.gaps.is_empty(),
         ),
         render_checkpoints(&named, &points),
     ];
@@ -206,7 +204,7 @@ fn compose(
         .map(str::to_owned)
         .into_iter()
         .chain(kept)
-        .chain(missing_lines(&priced.rows, &priced.gaps))
+        .chain(missing_lines(&priced.members.rows, &priced.members.gaps))
         .chain([prices_read_line(&priced.read_date)])
         .chain(priced.transcript_id.as_deref().map(transcript_line))
         .chain([recorded_late_line(&utc_now())]);
@@ -281,17 +279,27 @@ async fn price_session(
     Ok(Ok(members))
 }
 
-/// What `rows` cost to the cent; not `whole`, at least that.
-fn spent_shown(rows: &[AgentRow], whole: bool) -> String {
-    let spent: Amount = rows.iter().map(|row| row.cost).sum();
-    show_cents(if whole { spent } else { spent.lacking() })
+/// What the session's agents cost to the cent; with a gap, at least that.
+fn spent_shown(members: &Members) -> String {
+    let spent: Amount = members.rows.iter().map(|row| row.cost).sum();
+    show_cents(if members.gaps.is_empty() {
+        spent
+    } else {
+        spent.lacking()
+    })
 }
 
 /// Keep what the session's last costs comment knows of an agent whose files
 /// no longer give it: at least that was spent (#9526).
-fn keep_recorded(rows: &mut Vec<AgentRow>, earlier: &Costs) {
+///
+/// With no run directory the panel's CLI calls can't be read again: keep,
+/// with `calls`, the `cli:` rows it recorded.
+fn keep_recorded(rows: &mut Vec<AgentRow>, earlier: &Costs, calls: bool) {
     for mut old in earlier.rows.iter().filter_map(recorded_row) {
         if old.cli_key.is_some() {
+            if calls {
+                rows.push(old);
+            }
             continue;
         }
         let same =
@@ -351,10 +359,7 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         .and_then(transcript_id)
         .map(str::to_owned);
     with_forge(&epic, async |forge, pace| {
-        let Members {
-            mut rows,
-            gaps: unsure,
-        } = match price_session(
+        let mut members = match price_session(
             forge,
             run.as_ref(),
             &epic,
@@ -373,17 +378,10 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
             .await
             .map_err(|error| error.to_string())?;
         let (earlier, unread) = earlier_costs(&comments, &key, run.is_some())?;
-        // With no run directory the panel's CLI calls can't be read again:
-        // keep the `cli:` rows the session's last checkpoint recorded.
         if let Some((costs, _)) = &earlier {
-            if run.is_none() {
-                let calls = costs.rows.iter().filter_map(recorded_row);
-                rows.extend(calls.filter(|row| row.cli_key.is_some()));
-            }
-            keep_recorded(&mut rows, costs);
+            keep_recorded(&mut members.rows, costs, run.is_none());
         }
-        let gaps: Vec<String> = gaps.iter().cloned().chain(unsure).collect();
-        let spent = spent_shown(&rows, gaps.is_empty());
+        members.gaps.extend(gaps.iter().cloned());
         let driver = match recorded_late(
             run.as_ref(),
             &epic,
@@ -397,11 +395,10 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
             Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
         };
         let priced = Priced {
-            rows,
+            members,
             driver,
             read_date,
             transcript_id,
-            gaps,
         };
         let text = compose(
             &key,
@@ -417,7 +414,7 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         if let Some(anomalies) = &anomalies {
             write_comments(forge, &epic, "anomalies", &key, anomalies).await?;
         }
-        let recorded = format!("recorded {key} {spent} {epic}");
+        let recorded = format!("recorded {key} {} {epic}", spent_shown(&priced.members));
         Ok(Outcome::ok(unread.into_iter().chain([recorded]).collect()))
     })
 }
