@@ -294,4 +294,101 @@ mod cost_table_tests {
             ]
         );
     }
+
+    fn charged(key: &str, rows: Vec<CostRow>, missing: &[&str]) -> Charged {
+        Charged {
+            key: key.to_owned(),
+            rows,
+            missing: missing.iter().map(|what| (*what).to_owned()).collect(),
+            ..Charged::default()
+        }
+    }
+
+    /// The dollars of the row `label`: the `Dollars` cell of a step or work,
+    /// the only cell of a shared row.
+    fn shown(inputs: &Inputs, label: &str) -> String {
+        let lines = render(inputs);
+        let line = lines
+            .iter()
+            .find(|line| line.starts_with(&format!("{label}  ")))
+            .unwrap_or_else(|| panic!("no {label}: {lines:?}"));
+        let cells: Vec<&str> = line
+            .split("  ")
+            .map(str::trim)
+            .filter(|cell| !cell.is_empty())
+            .collect();
+        (*cells.get(DOLLARS).unwrap_or(&cells[1])).to_owned()
+    }
+
+    #[test]
+    fn a_work_beside_an_incomplete_session_is_at_least_what_is_shown() {
+        let work = || vec![row("A.1", "@q6", "own", 12_000, &[])];
+        let inputs = |second: Charged| Inputs {
+            sessions: vec![charged("A", work(), &[]), second],
+            ..Inputs::default()
+        };
+        let whole = inputs(charged("B", Vec::new(), &[]));
+        assert_eq!(shown(&whole, "@q6"), "1.20");
+        let short = inputs(charged("B", Vec::new(), &["a costs comment"]));
+        assert_eq!(shown(&short, "@q6"), "≥ 1.20");
+    }
+
+    #[test]
+    fn an_unpriced_own_session_leaves_the_shared_rows_lacking() {
+        let mut inputs = Inputs {
+            own: "B".to_owned(),
+            own_unpriced: true,
+            started: vec!["s1".to_owned()],
+            steps: vec![step("s1", None)],
+            ..Inputs::default()
+        };
+        let labels = [
+            "shared: the session agents",
+            "shared, in all",
+            "shared, a step",
+        ];
+        for label in labels {
+            assert_eq!(shown(&inputs, label), "?", "{label}");
+        }
+        let rows = vec![row("A.1", "1", "session", 20_000, &[])];
+        inputs.sessions = vec![charged("A", rows, &[])];
+        for label in labels {
+            assert_eq!(shown(&inputs, label), "≥ 2.00", "{label}");
+        }
+    }
+
+    #[test]
+    fn what_two_sessions_recorded_counts_once() {
+        let own = |key: &str, agent: &str, first_id: &str, cost: u64| {
+            let ids = [
+                ("agent", agent),
+                ("first_id", first_id),
+                ("last_id", "msg_9"),
+            ];
+            CostRow {
+                first: "2026-01-01T00:01:00Z".to_owned(),
+                last: "2026-01-01T00:02:00Z".to_owned(),
+                ..row(key, "s1", "own", cost, &ids)
+            }
+        };
+        let two = |one: CostRow, other: CostRow| Inputs {
+            all: true,
+            sessions: vec![charged("A", vec![one], &[]), charged("B", vec![other], &[])],
+            steps: vec![step("s1", None)],
+            ..Inputs::default()
+        };
+        let first = || own("A.1", "a", "msg_1", 20_000);
+        for (other, dollars) in [
+            (own("B.2", "a", "msg_1", 20_000), "2.00"),
+            (own("B.2", "a", "msg_1", 10_000), "≥ 2.00"),
+            (own("B.2", "b", "msg_1", 20_000), "2.00"),
+            (own("B.2", "b", "msg_1", 30_000), "≥ 3.00"),
+            (own("B.2", "b", "msg_2", 30_000), "5.00"),
+            // An older record that names no agent.
+            (own("B.2", "-", "-", 30_000), "≥ 3.00"),
+        ] {
+            let table = two(first(), other.clone());
+            assert_eq!(shown(&table, "s1"), dollars, "{other:?}");
+        }
+    }
 }

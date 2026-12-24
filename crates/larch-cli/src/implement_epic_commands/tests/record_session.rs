@@ -535,4 +535,51 @@ mod record_session_tests {
             assert!(costs[1].trusted && costs[1].body.contains("table session"));
         }
     }
+
+    /// #9526: with the session agent's files and the binding both gone, the
+    /// earlier costs comment shows that the session started, and its agents'
+    /// and its calls' charges stay.
+    #[test]
+    fn an_earlier_comment_alone_records_a_session_on_both_forges() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let epic = names(kind).epic;
+            let (world, transcript) = world(kind, "claude-haiku-5-5");
+            let subagents = transcript.with_extension("").join("subagents");
+            for end in ["jsonl", "meta.json"] {
+                fs::remove_file(subagents.join(format!("agent-a1.{end}"))).expect("root");
+            }
+            let mut args = args(epic, None, Some(KEY));
+            args.transcript = Some(transcript);
+            let refused = record_session(&args).expect_err("nothing shows the session");
+            assert!(refused.contains("no agent described"), "{refused}");
+            let at = "2026-01-01T00:02:00Z";
+            let row = |id: &str, item: &str, role: &str, dollars: u128| AgentRow {
+                id: id.to_owned(),
+                item: item.to_owned(),
+                role: role.to_owned(),
+                description: format!("{item} {role}"),
+                requests: 1,
+                first: at.to_owned(),
+                last: at.to_owned(),
+                cost: larch_core::implement_epic::cost::Amount::Known(dollars * 1_000_000_000_000),
+                ..AgentRow::default()
+            };
+            let mut root = row("a1", "1", "session", 2);
+            root.description = "session 1".to_owned();
+            let mut call = row("-", "s1", "check-opus", 4);
+            call.cli_key = Some("cli:s1:check:2:opus:1:ok".to_owned());
+            earlier_costs(&world, epic, &[root, row("a2", "s1", "own", 3), call]);
+            // Again from its own comment: nothing it kept is lost.
+            for _ in 0..2 {
+                let printed = lines(record_session(&args));
+                assert_eq!(printed, [format!("recorded {KEY} ≥ 9.00 {epic}")]);
+                let costs = marked(&world, epic, "costs", KEY);
+                let costs = &costs[0].body;
+                let row = session_row(costs, KEY);
+                let cells: Vec<&str> = row.split('\t').skip(7).take(3).collect();
+                assert_eq!(cells, ["≥ 2.0000", "≥ 7.0000", "≥ 9.0000"], "{costs}");
+                assert!(costs.contains("\nmissing "), "{costs}");
+            }
+        }
+    }
 }

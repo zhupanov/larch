@@ -444,7 +444,7 @@ pub fn read_costs(session: &str, text: &str) -> Result<CostsRead, String> {
 }
 
 /// Ten-thousandths of a dollar, to 4 places.
-fn dollars4(cost: u128) -> String {
+pub(crate) fn dollars4(cost: u128) -> String {
     format!("{}.{:04}", cost / 10_000, cost % 10_000)
 }
 
@@ -497,12 +497,16 @@ pub fn session_figures(session: &str, costs: Option<&SessionCosts>, old: bool) -
             ] {
                 // A record with rows but none of this kind cost nothing.
                 let none = rows.is_empty() && !costs.agents.is_empty();
-                let figure = if none {
-                    dollars(0)
+                let session = rows.iter().any(|row| cell(row, "role") == "session");
+                let sum = if none {
+                    Some(Amount::ZERO)
                 } else {
-                    paid(rows, "cost", dollars2)
+                    sum_amount(rows, "cost")
                 };
-                figures.insert(name, figure);
+                // The drivers' own rows say what each lacks.
+                let whole = !costs.lines.is_short() || (name == "driver" && session);
+                let sum = sum.map(|sum| if whole { sum } else { sum.lacking() });
+                figures.insert(name, sum.map_or_else(dash, |sum| sum.show(dollars2)));
             }
         }
     } else if let Some(costs) = costs {

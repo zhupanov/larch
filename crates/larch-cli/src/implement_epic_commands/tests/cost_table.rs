@@ -45,11 +45,15 @@ mod cost_table_tests {
             || vec!["-".to_owned(); 4],
             |bands| bands.map(|band| band.to_string()).to_vec(),
         );
-        let agent = if bands[0] == "-" { "-" } else { "a1" };
+        let agent = if bands[0] == "-" {
+            "-".to_owned()
+        } else {
+            format!("a-{key}-{item}-{role}")
+        };
         let [input, cache, output] = tokens;
         let mut cells = vec![
             key.to_owned(),
-            agent.to_owned(),
+            agent,
             item.to_owned(),
             role.to_owned(),
             "claude-opus".to_owned(),

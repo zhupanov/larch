@@ -17,11 +17,11 @@ use larch_core::implement_epic::{
     bindings::transcript_id,
     blocks::{self, parts},
     cost::{
-        AgentFile, AgentRow, Amount, CheckpointLine, Members, Pricing, Skills, StepFigures,
-        agent_id, check_note, check_priced, cli::recorded_row, missing_lines, parse_context_line,
-        parse_drain, parse_trip_line, prices_read_line, read_agents_in, recorded_late_line,
-        render_agents, render_checkpoints, render_drains, render_session, session_members,
-        show_cents, transcript_line,
+        AgentFile, Amount, CheckpointLine, Members, Pricing, Skills, StepFigures, check_note,
+        check_priced, loop_missing_line, missing_lines, parse_context_line, parse_drain,
+        parse_trip_line, prices_read_line, read_agents_in, recorded_late_line, render_agents,
+        render_checkpoints, render_drains, render_session, session_kept, show_cents,
+        transcript_line,
     },
     forge::{Comment, RunForge},
     records::{Costs, gather, is_session_key, parse_costs},
@@ -205,6 +205,12 @@ fn compose(
         .into_iter()
         .chain(kept)
         .chain(missing_lines(&priced.members.rows, &priced.members.gaps))
+        .chain(
+            priced
+                .driver
+                .row()
+                .and_then(|row| loop_missing_line(&row.gaps)),
+        )
         .chain([prices_read_line(&priced.read_date)])
         .chain(priced.transcript_id.as_deref().map(transcript_line))
         .chain([recorded_late_line(&utc_now())]);
@@ -240,16 +246,21 @@ async fn epic_step_names(forge: &dyn RunForge, epic: &str) -> Result<Vec<String>
 /// stays the step's: the run's state table names the steps, else the
 /// state table the run kept in the epic (#9184).
 ///
+/// `earlier`, the session's last costs comment, shows that the session
+/// started and keeps what it recorded, and with no run directory the panel's
+/// `cli:` rows, which can't be read again (#9526).
+///
 /// # Errors
 /// Fails on a state table that cannot be read, and when no agent is
-/// described `session <session>` in `transcript`'s session.
+/// described `session <session>` in `transcript`'s session and no costs
+/// comment is there.
 async fn price_session(
     forge: &dyn RunForge,
     run: Option<&Run>,
     epic: &str,
     files: &[AgentFile],
     pricing: &Pricing,
-    (session, recorded): (u32, &[String]),
+    (session, recorded, earlier): (u32, &[String], Option<&Costs>),
     transcript: &Path,
 ) -> Result<Result<Members, String>, String> {
     let steps = match run {
@@ -257,15 +268,22 @@ async fn price_session(
         None => epic_step_names(forge, epic).await?,
     };
     let all = read_agents_in(files, pricing, &steps);
-    let mut members = session_members(&all, session, recorded);
+    let rows = earlier.map_or(&[][..], |costs| &costs.rows);
+    let mut members = session_kept(&all, session, recorded, rows, run.is_none());
     if let Err(why) = check_priced(&members.rows) {
         return Ok(Err(why));
     }
     if members == Members::default() {
-        return Err(format!(
-            "no agent described `session {session}` in {}",
-            transcript.display()
-        ));
+        if earlier.is_none() {
+            return Err(format!(
+                "no agent described `session {session}` in {}",
+                transcript.display()
+            ));
+        }
+        // Rows that name no agent still show that the session started.
+        members
+            .gaps
+            .push(format!("the agent `session {session}` has no files"));
     }
     if let Some(run) = run.filter(|run| run.protocol() == Ok(2)) {
         match cli_costs(run, pricing) {
@@ -287,32 +305,6 @@ fn spent_shown(members: &Members) -> String {
     } else {
         spent.lacking()
     })
-}
-
-/// Keep what the session's last costs comment knows of an agent whose files
-/// no longer give it: at least that was spent (#9526).
-///
-/// With no run directory the panel's CLI calls can't be read again: keep,
-/// with `calls`, the `cli:` rows it recorded.
-fn keep_recorded(rows: &mut Vec<AgentRow>, earlier: &Costs, calls: bool) {
-    for mut old in earlier.rows.iter().filter_map(recorded_row) {
-        if old.cli_key.is_some() {
-            if calls {
-                rows.push(old);
-            }
-            continue;
-        }
-        let same =
-            |row: &&mut AgentRow| row.cli_key.is_none() && agent_id(&row.id) == agent_id(&old.id);
-        if let Some(row) = rows.iter_mut().find(same) {
-            row.cost = row.cost.or_more(old.cost.lacking());
-        } else {
-            old.cost = old.cost.lacking();
-            old.gaps
-                .push("its files are gone, its cost as last recorded".to_owned());
-            rows.push(old);
-        }
-    }
 }
 
 pub fn record_session(args: &RecordSessionArgs) -> Verb {
@@ -359,13 +351,19 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         .and_then(transcript_id)
         .map(str::to_owned);
     with_forge(&epic, async |forge, pace| {
+        let comments = forge
+            .comments(&epic)
+            .await
+            .map_err(|error| error.to_string())?;
+        let (earlier, unread) = earlier_costs(&comments, &key, run.is_some())?;
+        let kept = earlier.as_ref().map(|(costs, _)| costs);
         let mut members = match price_session(
             forge,
             run.as_ref(),
             &epic,
             &files,
             &pricing,
-            (args.session, &recorded),
+            (args.session, &recorded, kept),
             &transcript,
         )
         .await?
@@ -373,14 +371,6 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
             Ok(members) => members,
             Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
         };
-        let comments = forge
-            .comments(&epic)
-            .await
-            .map_err(|error| error.to_string())?;
-        let (earlier, unread) = earlier_costs(&comments, &key, run.is_some())?;
-        if let Some((costs, _)) = &earlier {
-            keep_recorded(&mut members.rows, costs, run.is_none());
-        }
         members.gaps.extend(gaps.iter().cloned());
         let driver = match recorded_late(
             run.as_ref(),

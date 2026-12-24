@@ -27,6 +27,7 @@
 pub mod amount;
 pub mod cli;
 pub mod driver;
+pub mod once;
 pub mod prices;
 
 use super::{
@@ -243,9 +244,37 @@ pub struct Transcript {
     /// Wait notices the agent received.
     pub notices: u32,
     /// What it holds of usage that can't be read.
-    pub gaps: Vec<String>,
+    pub gaps: Vec<Gap>,
     /// Why it can't be priced: a non-standard tier or speed.
     pub fault: Option<String>,
+}
+
+/// Something of a transcript's usage that can't be read.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Gap {
+    /// What is unread; `None` for a line that is malformed whole.
+    pub what: Option<String>,
+    /// The counted request it is of.
+    pub request: Option<String>,
+    /// The times it lies between, both its own when it has one (Unix
+    /// milliseconds); `None` for a side no timed line bounds.
+    pub between: (Option<i64>, Option<i64>),
+}
+
+impl Transcript {
+    /// What its gaps say, the malformed lines counted in one.
+    fn gap_texts(&self) -> Vec<String> {
+        let mut texts: Vec<String> = self
+            .gaps
+            .iter()
+            .filter_map(|gap| gap.what.clone())
+            .collect();
+        let malformed = self.gaps.len() - texts.len();
+        if malformed > 0 {
+            texts.push(format!("{malformed} lines of its transcript are malformed"));
+        }
+        texts
+    }
 }
 
 /// Parse one transcript by protocol 1's rules. Lines that are not JSON are
@@ -270,57 +299,121 @@ pub fn parse_transcript_as(text: &str, protocol: u8) -> Result<Transcript, Strin
 /// [`parse_transcript_as`], a non-standard tier or speed kept as its fault.
 fn read_transcript(text: &str, protocol: u8) -> Transcript {
     let mut transcript = Transcript::default();
-    let mut seen = BTreeSet::new();
+    let mut read = Read::default();
     let two = protocol == 2;
-    let mut malformed = 0;
-    for line in text.lines() {
-        let Ok(entry) = serde_json::from_str::<Value>(line) else {
-            malformed += usize::from(!line.trim().is_empty());
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let entry = serde_json::from_str::<Value>(line).ok();
+        read.times.push(
+            entry
+                .as_ref()
+                .and_then(|entry| driver::millis(entry.get("timestamp").and_then(Value::as_str)?)),
+        );
+        let Some(entry) = entry else {
+            read.gap(None, None);
             continue;
         };
         if two && waiting_notices(&entry).next().is_some() {
             transcript.notices += 1;
         }
         match entry.get("type").and_then(Value::as_str) {
-            Some("assistant") => read_assistant(&entry, &mut transcript, &mut seen, two),
+            Some("assistant") => read_assistant(&entry, &mut transcript, &mut read, two),
             Some("user") if two => read_user_v2(&entry, &mut transcript),
             Some("user") => read_user(&entry, &mut transcript),
             Some("attachment") if !two => read_attachment(&entry, &mut transcript),
             _ => {}
         }
     }
-    if malformed > 0 {
-        transcript
-            .gaps
-            .push(format!("{malformed} lines of its transcript are malformed"));
-    }
+    transcript.gaps = read.gaps();
     transcript
 }
 
-fn read_assistant(
-    entry: &Value,
-    transcript: &mut Transcript,
-    seen: &mut BTreeSet<String>,
-    two: bool,
-) {
+/// What reading a transcript keeps from line to line.
+#[derive(Default)]
+struct Read {
+    /// The ids of the requests counted.
+    seen: BTreeSet<String>,
+    /// Each line's time.
+    times: Vec<Option<i64>>,
+    /// Each gap, and the line it is at.
+    found: Vec<(usize, Gap)>,
+    /// The first line of each request a line shows with no usage.
+    bare: BTreeMap<String, usize>,
+}
+
+impl Read {
+    /// Keep a gap at the line being read.
+    fn gap(&mut self, what: Option<String>, request: Option<&str>) {
+        let gap = Gap {
+            what,
+            request: request.map(str::to_owned),
+            ..Gap::default()
+        };
+        self.found.push((self.times.len() - 1, gap));
+    }
+
+    /// The gaps, each with the times it lies between. A request no line gives
+    /// the usage of is one.
+    fn gaps(self) -> Vec<Gap> {
+        let Self {
+            seen,
+            times,
+            mut found,
+            bare,
+        } = self;
+        for (id, line) in bare.into_iter().filter(|(id, _)| !seen.contains(id)) {
+            let gap = Gap {
+                what: Some(format!("request {} has no usage", encode_id(&id))),
+                ..Gap::default()
+            };
+            found.push((line, gap));
+        }
+        found
+            .into_iter()
+            .map(|(line, gap)| Gap {
+                between: times[line].map_or_else(
+                    || {
+                        (
+                            times[..line].iter().rev().find_map(|time| *time),
+                            times[line..].iter().find_map(|time| *time),
+                        )
+                    },
+                    |time| (Some(time), Some(time)),
+                ),
+                ..gap
+            })
+            .collect()
+    }
+}
+
+fn read_assistant(entry: &Value, transcript: &mut Transcript, read: &mut Read, two: bool) {
     let message = entry.get("message").unwrap_or(&Value::Null);
     transcript.started.extend(agent_calls(message));
     let usage = message.get("usage").unwrap_or(&Value::Null);
+    let model = message.get("model").and_then(Value::as_str);
+    if usage.is_null() {
+        if model.is_some_and(|model| model != SYNTHETIC)
+            && let Some(id) = request_id(entry, two)
+        {
+            let line = read.times.len() - 1;
+            read.bare.entry(id.to_owned()).or_insert(line);
+        }
+        return;
+    }
     let Some(request) = read_request(entry, two) else {
-        let made = message.get("model").and_then(Value::as_str) != Some(SYNTHETIC);
-        if made && !usage.is_null() {
-            transcript.gaps.push("usage with no request id".to_owned());
+        if model != Some(SYNTHETIC) {
+            read.gap(Some("usage with no request id".to_owned()), None);
         }
         return;
     };
     let id = &request.id;
-    if !seen.insert(id.clone()) {
+    if !read.seen.insert(id.clone()) {
         return;
     }
     if let Some(key) = unread_usage(usage) {
-        transcript
-            .gaps
-            .push(format!("request {}'s `{key}` is unread", encode_id(id)));
+        read.gap(
+            Some(format!("request {}'s `{key}` is unread", encode_id(id))),
+            Some(id),
+        );
     }
     for (key, standard) in [("service_tier", "standard"), ("speed", "standard")] {
         if let Some(value) = usage.get(key).and_then(Value::as_str)
@@ -352,6 +445,12 @@ fn unread_usage(usage: &Value) -> Option<&'static str> {
     .into_iter()
     .find(|(at, required)| bad(at, *required))
     .and_then(|(at, _)| at.rsplit('/').next())
+    .or_else(|| {
+        usage
+            .get("cache_creation")
+            .is_some_and(|split| !split.is_null() && !split.is_object())
+            .then_some("cache_creation")
+    })
 }
 
 /// The id of the request an `assistant` line belongs to: `message.id`, else
@@ -412,7 +511,14 @@ fn request(id: String, message: &Value, entry: &Value, usage: &Value, two: bool)
     let number = |value: &Value, key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0);
     let written = number(usage, "cache_creation_input_tokens");
     let creation = usage.get("cache_creation");
+    let unread = |key: &str| {
+        creation
+            .and_then(|creation| creation.get(key))
+            .is_some_and(|count| !count.is_null() && count.as_u64().is_none())
+    };
     let (five_minute, one_hour) = match creation {
+        // How the write splits is unread: at least the 5-minute price.
+        Some(_) if two && unread("ephemeral_5m_input_tokens") => (written, 0),
         // Protocol 2: the 1-hour write is what the 5-minute write leaves.
         Some(creation) if two && creation.is_object() => {
             let five_minute = number(creation, "ephemeral_5m_input_tokens");
@@ -629,8 +735,12 @@ pub struct AgentRow {
     pub fault: Option<String>,
     /// Its metadata can't be read, so whose agent it is is unknown.
     pub unattributed: bool,
-    /// Each request's identity and cost, to count an observation once.
-    pub events: Vec<(String, u128)>,
+    /// Its metadata names a starter, by its call or its id, that no file has.
+    pub unlinked: bool,
+    /// Each request and its cost, to count an observation once.
+    pub events: Vec<(Request, u128)>,
+    /// What of its requests' cost counts elsewhere: another agent holds them too.
+    pub taken: u128,
     /// The distinct models of its requests.
     pub models: BTreeSet<String>,
     /// The tokens its rewrites wrote.
@@ -713,7 +823,7 @@ pub fn read_agents_in(files: &[AgentFile], pricing: &Pricing, steps: &[String]) 
     }
     for row in &mut rows {
         let file = files.iter().find(|file| file.id == row.id);
-        row.parent = file.and_then(|file| {
+        let parent = file.and_then(|file| {
             let starter = file.tool_use.as_ref().and_then(|id| starter_of.get(id));
             let named = || {
                 let parent = agent_id(file.parent.as_ref()?);
@@ -722,6 +832,11 @@ pub fn read_agents_in(files: &[AgentFile], pricing: &Pricing, steps: &[String]) 
             };
             starter.cloned().or_else(named)
         });
+        row.unlinked = parent.as_ref().map_or_else(
+            || file.is_some_and(|file| file.tool_use.is_some()),
+            |parent| parent != LOOP_AGENT && !files.iter().any(|other| other.id == *parent),
+        );
+        row.parent = parent;
     }
     charge_sub_agents(&mut rows);
     rows
@@ -741,62 +856,90 @@ fn row(file: &AgentFile, transcript: &Transcript, pricing: &Pricing, steps: &[St
         role,
         starts: transcript.starts,
         notices: transcript.notices,
-        gaps: file.gaps.iter().chain(&transcript.gaps).cloned().collect(),
+        gaps: file
+            .gaps
+            .iter()
+            .cloned()
+            .chain(transcript.gap_texts())
+            .collect(),
         fault: transcript.fault.clone(),
         unattributed: file.unattributed,
         ..AgentRow::default()
     };
     let mut previous: Option<u64> = None;
     for request in &transcript.requests {
-        let context = request.context();
-        row.requests += 1;
-        row.over += usize::from(context > OVER);
-        row.peak = row.peak.max(context);
-        row.input += request.input;
-        row.output += request.output;
-        row.cache_read += request.cache_read;
-        row.write_5m += request.write_5m;
-        row.write_1h += request.write_1h;
-        let band = BANDS.iter().take_while(|bound| context >= **bound).count();
-        row.bands[band] += 1;
         if previous.is_some_and(|previous| request.is_rewrite(previous)) {
             let written = request.written();
             row.rewrites += 1;
             row.rewritten += written;
             row.written_at.push((request.time.clone(), written));
         }
-        previous = Some(context);
+        previous = Some(request.context());
         match request.priced(pricing) {
             Ok(cost) => {
                 row.cost = row.cost.plus(cost.into());
-                row.events.push((event(request), cost));
+                row.events.push((request.clone(), cost));
             }
             Err(why) => {
                 row.fault.get_or_insert(why);
             }
         }
-        // Protocol 1 keeps the first timed request's time.
-        if !two && row.first.is_empty() {
-            row.first.clone_from(&request.time);
-        }
-        if row.opening.is_none() {
-            row.opening = Some(context);
-            row.first_id.clone_from(&request.id);
-            if two {
-                row.first.clone_from(&request.time);
-            }
-        }
-        if !request.model.is_empty() {
-            row.models.insert(request.model.clone());
-        }
-        row.last.clone_from(&request.time);
-        row.last_id.clone_from(&request.id);
-        row.last_context = context;
+        tally(&mut row, request, two);
     }
     if row.fault.is_some() || !row.gaps.is_empty() {
         row.cost = row.cost.lacking();
     }
     row
+}
+
+/// Count a request's tokens and context into `row`, its cost apart.
+fn tally(row: &mut AgentRow, request: &Request, two: bool) {
+    let context = request.context();
+    row.requests += 1;
+    row.over += usize::from(context > OVER);
+    row.peak = row.peak.max(context);
+    row.input += request.input;
+    row.output += request.output;
+    row.cache_read += request.cache_read;
+    row.write_5m += request.write_5m;
+    row.write_1h += request.write_1h;
+    row.bands[band(context)] += 1;
+    // Protocol 1 keeps the first timed request's time.
+    if !two && row.first.is_empty() {
+        row.first.clone_from(&request.time);
+    }
+    if row.opening.is_none() {
+        row.opening = Some(context);
+        row.first_id.clone_from(&request.id);
+        if two {
+            row.first.clone_from(&request.time);
+        }
+    }
+    if !request.model.is_empty() {
+        row.models.insert(request.model.clone());
+    }
+    row.last.clone_from(&request.time);
+    row.last_id.clone_from(&request.id);
+    row.last_context = context;
+}
+
+/// Take a request that counts elsewhere, and its `cost`, out of `row`.
+fn untally(row: &mut AgentRow, request: &Request, cost: u128) {
+    let context = request.context();
+    row.requests -= 1;
+    row.over -= usize::from(context > OVER);
+    row.input -= request.input;
+    row.output -= request.output;
+    row.cache_read -= request.cache_read;
+    row.write_5m -= request.write_5m;
+    row.write_1h -= request.write_1h;
+    row.bands[band(context)] -= 1;
+    row.cost = row.cost.map(|sum| sum - cost);
+    row.taken += cost;
+}
+
+fn band(context: u64) -> usize {
+    BANDS.iter().take_while(|bound| context >= **bound).count()
 }
 
 /// What names a request once across transcripts: an API message's id, which
@@ -873,6 +1016,11 @@ pub struct Members {
 #[must_use]
 pub fn session_members(rows: &[AgentRow], session: u32, recorded: &[String]) -> Members {
     let described = format!("session {session}");
+    // No agent of its own: what [`count_once`] set apart.
+    let recorded: Vec<&String> = recorded
+        .iter()
+        .filter(|id| agent_id(id) != SHARED_AGENT)
+        .collect();
     let known = |id: &str| recorded.iter().any(|known| agent_id(known) == agent_id(id));
     let mut gaps = Vec::new();
     let mut root = session_root(rows, session);
@@ -892,15 +1040,19 @@ pub fn session_members(rows: &[AgentRow], session: u32, recorded: &[String]) -> 
     let mut members: BTreeSet<String> = root.iter().map(|row| row.id.clone()).collect();
     let broken = root.is_none_or(|row| !row.gaps.is_empty());
     if broken {
-        members.extend(recorded.iter().cloned());
+        members.extend(recorded.iter().map(|id| (*id).clone()));
         members.extend(
             rows.iter()
                 .filter(|row| known(&row.id))
                 .map(|row| row.id.clone()),
         );
     }
-    // An unread agent an earlier checkpoint found is the session's still.
-    let lost = |row: &&AgentRow| row.unattributed && known(&row.id);
+    // An agent an earlier checkpoint found is the session's still when what
+    // links it is lost.
+    let lost = |row: &&AgentRow| {
+        let linked = !row.unattributed && !row.unlinked && row.parent.is_some();
+        !linked && row.role != "session" && row.id != LOOP_AGENT && known(&row.id)
+    };
     members.extend(rows.iter().filter(lost).map(|row| row.id.clone()));
     loop {
         let before = members.len();
@@ -917,9 +1069,9 @@ pub fn session_members(rows: &[AgentRow], session: u32, recorded: &[String]) -> 
             break;
         }
     }
-    for id in recorded {
+    for id in &recorded {
         if !rows.iter().any(|row| agent_id(&row.id) == agent_id(id)) {
-            gaps.push(format!("agent {id} has no files"));
+            gaps.push(no_files(id));
         }
     }
     let short = broken
@@ -930,9 +1082,8 @@ pub fn session_members(rows: &[AgentRow], session: u32, recorded: &[String]) -> 
     for row in rows.iter().filter(|row| !members.contains(&row.id)) {
         let earlier = !begun.is_empty() && !row.last.is_empty() && row.last.as_str() < begun;
         let orphan = row.role != "session"
-            && row.parent.as_ref().map_or(short, |parent| {
-                parent != LOOP_AGENT && !rows.iter().any(|other| other.id == *parent)
-            });
+            && row.id != LOOP_AGENT
+            && (row.unlinked || (row.parent.is_none() && short));
         if !earlier && (row.unattributed || orphan) {
             gaps.push(format!("agent {} may be the session's", agent_id(&row.id)));
         }
@@ -949,30 +1100,173 @@ pub fn session_members(rows: &[AgentRow], session: u32, recorded: &[String]) -> 
     Members { rows: found, gaps }
 }
 
-/// Count a request two of the session's transcripts hold once, with the first.
-/// Which step it belongs to is in doubt when the two are of different ones.
-fn count_once(rows: &mut [AgentRow]) {
-    let mut seen: BTreeMap<String, String> = BTreeMap::new();
-    for row in rows {
-        let (mut twice, mut doubt) = (0u128, false);
-        for (event, cost) in &row.events {
-            match seen.get(event) {
-                Some(item) => {
-                    twice += cost;
-                    doubt |= *item != row.item;
-                }
-                None => {
-                    seen.insert(event.clone(), row.item.clone());
-                }
-            }
+fn no_files(id: &str) -> String {
+    format!("agent {} has no files", agent_id(id))
+}
+
+/// The agent id of the row that holds the requests agents of two steps hold.
+pub const SHARED_AGENT: &str = "shared";
+
+/// Count a request two of the session's transcripts hold once, tokens and
+/// all: with the first of them when both are of one item. Of two items, whose
+/// it is can't be told, so neither's cost holds it: a row of no item does.
+fn count_once(rows: &mut Vec<AgentRow>) {
+    let mut held: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        for (request, _) in &row.events {
+            held.entry(event(request)).or_default().push(index);
         }
-        row.cost = row.cost.map(|cost| cost - twice);
+    }
+    let mut shared = AgentRow {
+        id: SHARED_AGENT.to_owned(),
+        description: "requests that agents of two steps hold".to_owned(),
+        item: "-".to_owned(),
+        role: "other".to_owned(),
+        ..AgentRow::default()
+    };
+    for index in 0..rows.len() {
+        let mut doubt = false;
+        for (request, cost) in rows[index].events.clone() {
+            let holders = &held[&event(&request)];
+            let first = holders[0] == index;
+            if holders
+                .iter()
+                .any(|holder| rows[*holder].item != rows[index].item)
+            {
+                doubt = true;
+                if first {
+                    tally(&mut shared, &request, true);
+                    shared.cost = shared.cost.plus(cost.into());
+                    shared.events.push((request.clone(), cost));
+                }
+            } else if first {
+                continue;
+            }
+            untally(&mut rows[index], &request, cost);
+        }
+        let row = &mut rows[index];
         if doubt {
             row.gaps
                 .push("another step's agent holds some of its requests".to_owned());
+        }
+        if doubt || !row.cost.is_known() {
             row.cost = row.cost.lacking();
         }
     }
+    if shared.requests > 0 {
+        rows.push(shared);
+    }
+}
+
+/// [`session_members`] with what `earlier` still tells.
+///
+/// Those are the rows last recorded of the session. They tell what an agent
+/// whose metadata is lost was, that its agents are the session's, and that
+/// each cost at least what it had (#9526).
+///
+/// With `calls`, the panel's `cli:` rows are kept too, for a caller that can't
+/// read them again.
+#[must_use]
+pub fn session_kept(
+    rows: &[AgentRow],
+    session: u32,
+    recorded: &[String],
+    earlier: &[super::records::CostRow],
+    calls: bool,
+) -> Members {
+    let (earlier_calls, earlier): (Vec<_>, Vec<_>) = earlier
+        .iter()
+        .filter_map(cli::recorded_row)
+        .partition(|row| row.cli_key.is_some());
+    let same = |one: &AgentRow, other: &AgentRow| agent_id(&one.id) == agent_id(&other.id);
+    let mut all = rows.to_vec();
+    for row in all.iter_mut().filter(|row| row.item == "-") {
+        if let Some(old) = earlier
+            .iter()
+            .find(|old| same(row, old) && old.item != "-" && old.id != SHARED_AGENT)
+        {
+            row.item.clone_from(&old.item);
+            row.role.clone_from(&old.role);
+            row.description.clone_from(&old.description);
+            row.unattributed = false;
+        }
+    }
+    let mut known = recorded.to_vec();
+    known.extend(earlier.iter().map(|row| row.id.clone()));
+    known.sort_by(|a, b| agent_id(a).cmp(agent_id(b)));
+    known.dedup_by(|a, b| agent_id(a) == agent_id(b));
+    let mut members = session_members(&all, session, &known);
+    let counts = |row: &AgentRow, id: &str| row.events.iter().any(|(request, _)| request.id == id);
+    for mut old in earlier {
+        if let Some(row) = members.rows.iter_mut().find(|row| same(row, &old)) {
+            // Its requests may be counted with their one holder now.
+            if old.id != SHARED_AGENT {
+                keep_more(row, old);
+            }
+            continue;
+        }
+        let elsewhere = if old.id == SHARED_AGENT {
+            members.rows.iter().any(|row| counts(row, &old.first_id))
+        } else {
+            // Its files are there and link it to another session.
+            all.iter().any(|row| same(row, &old))
+        };
+        if !elsewhere {
+            members.gaps.retain(|gap| *gap != no_files(&old.id));
+            old.cost = old.cost.lacking();
+            old.gaps
+                .push("its files are gone, its cost as last recorded".to_owned());
+            members.rows.push(old);
+        }
+    }
+    if calls {
+        members.rows.extend(earlier_calls);
+    }
+    members
+}
+
+/// Keep what `old`, an earlier reading of `row`, has more of.
+fn keep_more(row: &mut AgentRow, old: AgentRow) {
+    let whole = row.cost.plus(row.taken.into());
+    let more = whole.or_more(old.cost, TEN_THOUSANDTH / 2);
+    if more == whole {
+        return;
+    }
+    let taken = row.taken;
+    row.cost = more.map(|sum| sum - taken);
+    row.gaps
+        .push("an earlier reading of it cost more".to_owned());
+    if taken == 0 {
+        let live = std::mem::take(row);
+        *row = AgentRow {
+            id: live.id,
+            description: live.description,
+            item: live.item,
+            role: live.role,
+            parent: live.parent,
+            cost: live.cost,
+            gaps: live.gaps,
+            fault: live.fault,
+            events: live.events,
+            last_context: live.last_context,
+            ..old
+        };
+    }
+}
+
+/// What the session's own agent cost, of the rows `is_own` picks: lacking when
+/// there is none and the session is not `whole`, since its own row may be
+/// what is missing.
+#[must_use]
+pub fn session_spent(rows: &[AgentRow], is_own: impl Fn(&AgentRow) -> bool, whole: bool) -> Amount {
+    let own: Vec<Amount> = rows
+        .iter()
+        .filter(|row| is_own(row))
+        .map(|row| row.cost)
+        .collect();
+    let lost = own.is_empty() && !whole;
+    let sum: Amount = own.into_iter().sum();
+    if lost { sum.lacking() } else { sum }
 }
 
 /// Picodollars to cents, rounded down.
@@ -1053,6 +1347,23 @@ pub struct TripInputs {
     pub excluded: Vec<String>,
     /// What is missing that may belong to any step.
     pub missing: Vec<String>,
+    /// What the loop driver's row lacks, which is no step's.
+    pub loop_missing: Vec<String>,
+}
+
+impl TripInputs {
+    /// The `missing` lines of `rows`, the session's gaps and the loop's.
+    fn missing_lines(&self, rows: &[AgentRow]) -> Vec<String> {
+        let mut lines = missing_lines(rows, &self.missing);
+        lines.extend(loop_missing_line(&self.loop_missing));
+        lines
+    }
+}
+
+/// The line naming what the loop driver's row lacks, when it lacks any.
+#[must_use]
+pub fn loop_missing_line(gaps: &[String]) -> Option<String> {
+    (!gaps.is_empty()).then(|| missing_line(driver::ROLE, &gaps.join(", ")))
 }
 
 /// The tripwire's figures.
@@ -1214,7 +1525,7 @@ pub fn tripwire(rows: &[AgentRow], inputs: &TripInputs, limit: u64, minimum: u64
     ]
     .into_iter()
     .find(|(_, figure)| *figure > limit);
-    let missing = missing_lines(rows, &inputs.missing);
+    let missing = inputs.missing_lines(rows);
     lines.extend(missing.iter().cloned());
     lines.push(verdict(over, limit, &missing));
     Trip {
@@ -1236,28 +1547,57 @@ pub struct CarriedRow {
     /// The row's first and last request, to the second; `-` when unknown.
     pub first: String,
     pub last: String,
+    /// The ids of its first and last request, encoded; `-` when unknown.
+    pub first_id: String,
+    pub last_id: String,
     /// Picodollars.
     pub cost: Amount,
 }
 
 impl CarriedRow {
-    /// What names the row once across sessions: a CLI call by its `cli:`
-    /// key and times, else its agent; `None` when it has neither.
-    fn identity(&self) -> Option<String> {
-        if self.key.starts_with("cli:") {
-            Some(cli_identity(&self.key, &self.first, &self.last))
-        } else {
-            (self.agent != "-" && !self.agent.is_empty()).then(|| format!("agent:{}", self.agent))
+    /// The row as [`once`] compares it; the `index`th of the carried ones. An
+    /// agent's key names its session; a call's doesn't.
+    fn seen(&self, index: usize) -> once::Seen<'_> {
+        once::Seen {
+            session: if self.key.starts_with(cli::KEY_PREFIX) {
+                format!("#{index}")
+            } else {
+                self.key.clone()
+            },
+            key: &self.key,
+            agent: &self.agent,
+            item: &self.item,
+            role: &self.role,
+            first: &self.first,
+            last: &self.last,
+            first_id: self.first_id.clone(),
+            last_id: self.last_id.clone(),
+            cost: self.cost,
         }
     }
 }
 
-/// A row's identity, as [`CarriedRow::identity`] reads a carried one.
-fn row_identity(row: &AgentRow) -> String {
-    row.cli_key.as_ref().map_or_else(
-        || format!("agent:{}", agent_id(&row.id)),
-        |key| cli_identity(key, &row.first, &row.last),
-    )
+/// A row of this session as [`once`] compares it with the carried ones.
+fn seen_live(row: &AgentRow) -> once::Seen<'_> {
+    let id = |id: &str| {
+        if id.is_empty() {
+            "-".to_owned()
+        } else {
+            encode_id(id)
+        }
+    };
+    once::Seen {
+        session: String::new(),
+        key: row.cli_key.as_deref().unwrap_or_default(),
+        agent: agent_id(&row.id),
+        item: &row.item,
+        role: &row.role,
+        first: &row.first,
+        last: &row.last,
+        first_id: id(&row.first_id),
+        last_id: id(&row.last_id),
+        cost: row.cost,
+    }
 }
 
 /// A panel CLI call's identity: its `cli:` key names its step, role, round,
@@ -1269,7 +1609,10 @@ fn cli_identity(key: &str, first: &str, last: &str) -> String {
 }
 
 /// The header of the run's carried rows file.
-pub const CARRIED_HEADER: &str = "key\tagent\titem\trole\tfirst\tlast\tcost";
+pub const CARRIED_HEADER: &str = "key\tagent\titem\trole\tfirst\tlast\tcost\tfirst_id\tlast_id";
+
+/// The header an earlier version of larch wrote, with no request ids.
+const CARRIED_HEADER_OLD: &str = "key\tagent\titem\trole\tfirst\tlast\tcost";
 
 /// The run's file of carried rows.
 pub const CARRIED_FILE: &str = "carried-costs.tsv";
@@ -1286,24 +1629,17 @@ pub fn may_count(item: &str, role: &str) -> bool {
     item != "-" && !item.is_empty() && role != "session" && role != "loop"
 }
 
-/// Render carried rows as the run's file, each row once by its identity, at
-/// the cost of the comment that knows the most of it.
+/// Render carried rows, the oldest session's first, as the run's file, what
+/// two sessions recorded once ([`once`]).
 #[must_use]
 pub fn render_carried(rows: &[CarriedRow]) -> String {
-    let mut costs: BTreeMap<String, Amount> = BTreeMap::new();
-    for row in rows {
-        if let Some(identity) = row.identity() {
-            let cost = costs.entry(identity).or_insert(row.cost);
-            *cost = cost.or_more(row.cost);
-        }
-    }
+    let seen: Vec<_> = (0..)
+        .zip(rows)
+        .map(|(index, row)| row.seen(index))
+        .collect();
     let mut text = format!("{CARRIED_HEADER}\n");
-    for row in rows {
-        let cost = match row.identity().map(|identity| costs.remove(&identity)) {
-            Some(None) => continue,
-            Some(Some(cost)) => cost,
-            None => row.cost,
-        };
+    for (row, cost) in rows.iter().zip(once::count_once(&seen, 0)) {
+        let Some(cost) = cost else { continue };
         let cells = [
             super::table::one_line(&row.key),
             super::table::one_line(&row.agent),
@@ -1312,6 +1648,8 @@ pub fn render_carried(rows: &[CarriedRow]) -> String {
             to_second(&row.first),
             to_second(&row.last),
             show4(cost),
+            super::table::one_line(&row.first_id),
+            super::table::one_line(&row.last_id),
         ];
         text.push_str(&cells.join("\t"));
         text.push('\n');
@@ -1326,21 +1664,28 @@ pub fn parse_carried(text: &str) -> Vec<Option<CarriedRow>> {
     let mut lines = text.lines();
     match lines.next() {
         None => return Vec::new(),
-        Some(CARRIED_HEADER) => {}
+        Some(CARRIED_HEADER | CARRIED_HEADER_OLD) => {}
         Some(_) => return vec![None],
     }
     lines
         .map(
             |line| match line.split('\t').collect::<Vec<_>>().as_slice() {
-                [key, agent, item, role, first, last, cost] => Some(CarriedRow {
-                    key: (*key).to_owned(),
-                    agent: (*agent).to_owned(),
-                    item: (*item).to_owned(),
-                    role: (*role).to_owned(),
-                    first: (*first).to_owned(),
-                    last: (*last).to_owned(),
-                    cost: Amount::parse(cost, parse_dollars4)?.map(|cost| cost * TEN_THOUSANDTH),
-                }),
+                [key, agent, item, role, first, last, cost, ids @ ..]
+                    if matches!(ids.len(), 0 | 2) =>
+                {
+                    Some(CarriedRow {
+                        key: (*key).to_owned(),
+                        agent: (*agent).to_owned(),
+                        item: (*item).to_owned(),
+                        role: (*role).to_owned(),
+                        first: (*first).to_owned(),
+                        last: (*last).to_owned(),
+                        first_id: (*ids.first().unwrap_or(&"-")).to_owned(),
+                        last_id: (*ids.last().unwrap_or(&"-")).to_owned(),
+                        cost: Amount::parse(cost, parse_dollars4)?
+                            .map(|cost| cost * TEN_THOUSANDTH),
+                    })
+                }
                 _ => None,
             },
         )
@@ -1370,45 +1715,21 @@ impl StepInputs {
 }
 
 /// Each limited step's and work's own cost: its rows in this session and
-/// the carried rows of earlier ones, each row once: this session's when both
-/// hold it, unless the carried one knows more of its cost.
-///
-/// A carried row with no identity that another carried row matches may be
-/// the same one: it isn't counted, and its step's cost is at least the rest.
+/// the carried rows of earlier ones, what two of them recorded once
+/// ([`once`]).
 #[must_use]
 pub fn step_totals(rows: &[AgentRow], inputs: &StepInputs) -> BTreeMap<String, Amount> {
-    let mut costs: BTreeMap<String, (&str, &str, Amount)> = BTreeMap::new();
-    for (index, row) in rows.iter().enumerate() {
-        // A live row counts whatever its identity: a retry may share one.
-        let identity = row_identity(row);
-        let key = if costs.contains_key(&identity) {
-            format!("{identity}#{index}")
-        } else {
-            identity
-        };
-        costs.insert(key, (&row.item, &row.role, row.cost));
-    }
-    let mut unnamed = BTreeSet::new();
-    for (index, row) in inputs.carried.iter().enumerate() {
-        if let Some(identity) = row.identity() {
-            costs
-                .entry(identity)
-                .and_modify(|(_, _, cost)| *cost = cost.or_more(row.cost.lacking()))
-                .or_insert((&row.item, &row.role, row.cost));
-        } else {
-            let same = (&row.item, &row.role, &row.first, &row.last);
-            let cost = if unnamed.insert(same) {
-                row.cost
-            } else {
-                Amount::Unknown
-            };
-            costs.insert(format!("carried#{index}"), (&row.item, &row.role, cost));
-        }
-    }
+    let carried = (0..).zip(&inputs.carried);
+    let seen: Vec<_> = carried
+        .map(|(index, row)| row.seen(index))
+        .chain(rows.iter().map(seen_live))
+        .collect();
     let mut totals: BTreeMap<String, Amount> = BTreeMap::new();
-    for (item, role, cost) in costs.into_values() {
-        if inputs.counts(item, role) {
-            let total = totals.entry(item.to_owned()).or_default();
+    for (row, cost) in seen.iter().zip(once::count_once(&seen, TEN_THOUSANDTH / 2)) {
+        if let Some(cost) = cost
+            && inputs.counts(row.item, row.role)
+        {
+            let total = totals.entry(row.item.to_owned()).or_default();
             *total = total.plus(cost);
         }
     }
@@ -1438,11 +1759,7 @@ pub fn step_tripwire(
 ) -> Trip {
     let figures = averages(rows, inputs, minimum);
     let totals = step_totals(rows, steps);
-    let session: Amount = rows
-        .iter()
-        .filter(|row| row.role == "session")
-        .map(|row| row.cost)
-        .sum();
+    let session = session_spent(rows, |row| row.role == "session", inputs.missing.is_empty());
     let live: BTreeSet<&str> = rows
         .iter()
         .filter(|row| steps.counts(&row.item, &row.role))
@@ -1466,7 +1783,7 @@ pub fn step_tripwire(
             costliest = Some((step, *cost));
         }
     }
-    let mut missing = missing_lines(rows, &inputs.missing);
+    let mut missing = inputs.missing_lines(rows);
     for (step, _) in totals
         .iter()
         .filter(|(step, cost)| live.contains(step.as_str()) && !cost.is_known())
@@ -1482,7 +1799,7 @@ pub fn step_tripwire(
         }
     }
     if steps.partial {
-        missing.push(missing_line("-", PARTIAL));
+        missing.push(missing_line(CARRIED, PARTIAL));
     }
     if !inputs.missing.is_empty() || steps.partial {
         costliest = costliest.map(|(step, cost)| (step, cost.lacking()));
@@ -1506,6 +1823,10 @@ pub fn step_tripwire(
         tripped: over.is_some(),
     }
 }
+
+/// The item of the carry's gap: no spending of the session's own, so no later
+/// carry and no table takes it for one.
+const CARRIED: &str = "carried";
 
 /// What a run that carried earlier sessions' rows only in part lacks.
 const PARTIAL: &str = "costs of earlier sessions, carried only in part";
@@ -1532,6 +1853,16 @@ pub fn kept_trip_line(lines: &[String]) -> Option<String> {
             _ => None,
         },
     )
+}
+
+/// The figure in cents a [`kept_trip_line`] names; `None` for a session that
+/// could not be priced.
+#[must_use]
+pub fn kept_trip_figure(line: &str) -> Option<u64> {
+    match line.split(' ').collect::<Vec<_>>().as_slice() {
+        ["tripped", _, _, figure] => super::settings::parse_dollars(figure),
+        _ => None,
+    }
 }
 
 /// The kept trip's line for a session that could not be priced.
@@ -1586,7 +1917,7 @@ pub fn rejudge(lines: &[String], limit: u64) -> Option<Trip> {
         .collect();
     let partial = words("steps").is_some_and(|words| words.last().is_some_and(|w| w == "partial"));
     if missing.is_empty() && partial {
-        missing.push(missing_line("-", PARTIAL));
+        missing.push(missing_line(CARRIED, PARTIAL));
     }
     let short = |line: &String| {
         let words = figure_words(line);
@@ -2155,22 +2486,18 @@ pub fn render_session(
     whole: bool,
 ) -> String {
     let all: Vec<&AgentRow> = rows.iter().collect();
-    let sum = |own: bool| -> Amount {
-        rows.iter()
-            .filter(|row| (row.description == session_agent) == own)
-            .map(|row| row.cost)
-            .sum()
-    };
-    let agents = if whole {
-        sum(false)
-    } else {
-        sum(false).lacking()
-    };
+    let own = session_spent(rows, |row| row.description == session_agent, whole);
+    let agents: Amount = rows
+        .iter()
+        .filter(|row| row.description != session_agent)
+        .map(|row| row.cost)
+        .sum();
+    let agents = if whole { agents } else { agents.lacking() };
     let mut text = format!("{SESSION_TABLE}\n{SESSION_HEADER}\n");
     text.push_str(&summary_row(
         &format!("{key}.{session}"),
         &all,
-        sum(true),
+        own,
         agents,
         skills.session,
         figures,

@@ -10,14 +10,15 @@ use larch_core::implement_epic::{
     bindings::transcript_id,
     brief::prompted_brief,
     cost::{
-        AgentFile, AgentRow, Amount, CARRIED_FILE, CARRIED_PARTIAL_FILE, LOOP_AGENT, Pricing,
+        AgentFile, AgentRow, CARRIED_FILE, CARRIED_PARTIAL_FILE, LOOP_AGENT, Members, Pricing,
         StepInputs, Trip, TripInputs, TripLine, add_loop_line, agent_id, check_priced, cli,
-        kept_trip_line, measure, measure_tiered, owner_reading, owner_step, parse_carried,
-        parse_trip_line, prices::PriceTable, read_agents_in, rejudge, session_members,
-        session_root, step_tripwire, tripwire, unpriced_trip_line,
+        kept_trip_figure, kept_trip_line, measure, measure_tiered, owner_reading, owner_step,
+        parse_carried, parse_trip_line, prices::PriceTable, read_agents_in, rejudge, render_agents,
+        session_kept, session_root, step_tripwire, tripwire, unpriced_trip_line,
     },
     is_token,
     origins::text_of,
+    records::{CostRow, parse_costs},
     settings::{Settings, context_tiers, dollars, parse_dollars},
     table::{StepKind, one_line, parse_list},
     timeline::{self, Context},
@@ -776,6 +777,35 @@ pub struct SessionCosts {
     pub gaps: Vec<String>,
 }
 
+/// The run's file of the rows its last pricing gave, so that the next keeps
+/// what a transcript lost since no longer shows (#9526).
+const PRICED_ROWS: &str = "priced-rows.tsv";
+
+/// The rows the run's last pricing gave; a file that can't be read is a gap.
+fn priced_rows(run: &Run, gaps: &mut Vec<String>) -> Vec<CostRow> {
+    let read = match fs::read_to_string(run.path(PRICED_ROWS)) {
+        Ok(text) => parse_costs(&text).map_err(|_| ()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(_) => Err(()),
+    };
+    match read {
+        Ok((costs, bad)) if bad.is_empty() => costs.rows,
+        read => {
+            gaps.push("the rows of the session's last pricing are unread".to_owned());
+            read.map_or_default(|(costs, _)| costs.rows)
+        }
+    }
+}
+
+/// Keep the rows of a pricing for the next.
+///
+/// # Errors
+/// Fails on a file error.
+pub fn keep_rows(run: &Run, rows: &[AgentRow]) -> Result<(), String> {
+    let (session, key) = run.session();
+    run.write(PRICED_ROWS, &render_agents(&key, session, rows, None))
+}
+
 /// Whether the run shows that its session started, whatever its transcripts
 /// say: it began a step, or an earlier pricing found some spending.
 fn has_started(run: &Run) -> bool {
@@ -843,12 +873,13 @@ pub fn session_costs(
     let (files, mut gaps) = agent_files(&dir);
     let all = read_agents_in(&files, pricing, &step_names(run)?);
     let recorded = recorded_agents(&key, &run.epic(), &mut gaps);
-    let members = session_members(&all, session, &recorded);
+    let earlier = priced_rows(run, &mut gaps);
+    let members = session_kept(&all, session, &recorded, &earlier, false);
     let driver = all.into_iter().find(|row| row.id == LOOP_AGENT);
     // Only the session's own agents can stop it (#9526).
     check_priced(&members.rows)?;
     check_priced(driver.as_slice())?;
-    if members.rows.is_empty() && recorded.is_empty() && has_started(run) {
+    if members == Members::default() && has_started(run) {
         gaps.push(format!("the agent `session {session}` has no files"));
     }
     gaps.extend(members.gaps);
@@ -959,7 +990,7 @@ pub fn trip_inputs(run: &Run) -> TripInputs {
         finished: parse_list(&run.read("finished")),
         skill_targets: targets,
         excluded,
-        missing: Vec::new(),
+        ..TripInputs::default()
     }
 }
 
@@ -1017,20 +1048,20 @@ pub fn price_session(
     #[cfg(test)]
     PRICINGS.with(|count| count.set(count.get() + 1));
     let found = session_costs(run, transcripts, pricing)?;
-    let loop_cost = if run.protocol()? == 2 {
-        super::loop_driver::at_checkpoint(run, pricing, now)
-            .map_or(Some(Amount::Unknown), |loop_row| {
-                loop_row.row().map(|row| row.cost)
-            })
+    let loop_row = if run.protocol()? == 2 {
+        Some(super::loop_driver::at_checkpoint(run, pricing, now)?)
     } else {
         None
     };
-    let trip = judge(run, settings, &found, loop_cost);
+    keep_rows(run, &found.rows)?;
+    let loop_row = loop_row.as_ref().and_then(super::loop_driver::LoopRow::row);
+    let trip = judge(run, settings, &found, loop_row);
     Ok((trip.lines, trip.tripped))
 }
 
 /// The tripwire over the session's costs at the run's limit, with
-/// protocol 2's `loop` line when `loop_cost` is given; its lines kept.
+/// protocol 2's `loop` line when `loop_row` is given, whose gaps the verdict
+/// names and no average holds; its lines kept.
 /// Protocol 1 judges version 58's averages; protocol 2 each step's own
 /// cost across the run's sessions (#9354).
 #[must_use]
@@ -1038,12 +1069,13 @@ pub fn judge(
     run: &Run,
     settings: &Settings,
     found: &SessionCosts,
-    loop_cost: Option<Amount>,
+    loop_row: Option<&AgentRow>,
 ) -> Trip {
     let limit = limit_cents(run, settings);
     let rows = &found.rows;
     let inputs = TripInputs {
         missing: found.gaps.clone(),
+        loop_missing: loop_row.map_or_default(|row| row.gaps.clone()),
         ..trip_inputs(run)
     };
     let mut trip = if run.protocol() == Ok(2) {
@@ -1057,8 +1089,8 @@ pub fn judge(
     } else {
         tripwire(rows, &inputs, limit, settings.tripwire_steps)
     };
-    if let Some(cost) = loop_cost {
-        add_loop_line(&mut trip.lines, cost);
+    if let Some(row) = loop_row {
+        add_loop_line(&mut trip.lines, row.cost);
     }
     keep_lines(run, &trip.lines);
     trip
@@ -1168,16 +1200,25 @@ pub fn tripwire_verb(args: &TripwireArgs) -> Verb {
         super::write_atomic(&kept, &amount)?;
         line = format!("{line} {}", kept.display());
     }
-    larch_adapters::remove_file_if_present(&run.path("tripped"))?;
     let mut lines = vec![line];
-    let Some(trip) = rejudge(&last, cents) else {
-        return Ok(Outcome::ok(lines));
-    };
-    keep_lines(&run, &trip.lines);
-    lines.extend(trip.lines);
+    // The trip's own figure decides whether it stands: a later reading may
+    // have lost some of what it was made from (#9526).
+    let record = run.read("tripped");
+    let record = record.trim_end();
+    let mut tripped = kept_trip_figure(record).is_some_and(|figure| figure > cents);
+    if tripped {
+        lines.push(format!("trip kept: {record}"));
+    } else {
+        larch_adapters::remove_file_if_present(&run.path("tripped"))?;
+    }
+    if let Some(trip) = rejudge(&last, cents) {
+        keep_lines(&run, &trip.lines);
+        lines.extend(trip.lines);
+        tripped |= trip.tripped;
+    }
     Ok(Outcome::with_code(
         lines,
-        if trip.tripped { EXIT_TRIPWIRE } else { 0 },
+        if tripped { EXIT_TRIPWIRE } else { 0 },
     ))
 }
 

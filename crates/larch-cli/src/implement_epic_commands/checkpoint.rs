@@ -27,11 +27,11 @@ use larch_core::implement_epic::{
         parts::{self, FoldPlan, Listing},
     },
     cost::{
-        Amount, CARRIED_FILE, CARRIED_PARTIAL_FILE, CarriedRow, CheckpointLine, Pricing, Skills,
-        StepFigures, agent_id, check_note, context_line, driver::DRIVER_TSV, may_count, measure,
-        missing_line, missing_lines, prices_read_line, render_agents, render_carried,
-        render_checkpoints, render_drains, render_rows, render_session, show_cents, show4, thin,
-        transcript_line,
+        Amount, CARRIED_FILE, CARRIED_PARTIAL_FILE, CarriedRow, CheckpointLine, Pricing,
+        SHARED_AGENT, Skills, StepFigures, agent_id, check_note, context_line, driver::DRIVER_TSV,
+        loop_missing_line, may_count, measure, missing_lines, prices_read_line, render_agents,
+        render_carried, render_checkpoints, render_drains, render_rows, render_session,
+        session_spent, show_cents, show4, thin, transcript_line,
     },
     draft,
     forge::{ChangeState, Closer, FailureKind, ForgeKind, Mergeability, RunForge},
@@ -281,6 +281,8 @@ pub(super) async fn carry_costs(
                 .filter(|row| may_count(&row.item, &row.role))
                 .map(|row| CarriedRow {
                     agent: row.column("agent").to_owned(),
+                    first_id: row.column("first_id").to_owned(),
+                    last_id: row.column("last_id").to_owned(),
                     key: row.key,
                     item: row.item,
                     role: row.role,
@@ -802,11 +804,13 @@ fn costs(
         }
     };
     let rows = &found.rows;
+    let priced_loop = loop_row.as_ref().and_then(LoopRow::row);
     let mut lines = if late {
-        missing_lines(rows, &found.gaps)
+        let of_loop = priced_loop.and_then(|row| loop_missing_line(&row.gaps));
+        let of_agents = missing_lines(rows, &found.gaps);
+        of_agents.into_iter().chain(of_loop).collect()
     } else {
-        let loop_cost = loop_row.as_ref().and_then(LoopRow::row).map(|row| row.cost);
-        let trip = super::watching::judge(run, settings, &found, loop_cost);
+        let trip = super::watching::judge(run, settings, &found, priced_loop);
         if trip.tripped {
             exit = EXIT_TRIPWIRE;
             if two {
@@ -819,20 +823,19 @@ fn costs(
     let context = measure(rows, &description, settings.driver_context)
         .unwrap_or_else(|| "go-on 0 0".to_owned());
     let mut words = context.split(' ');
-    let verdict = words.next().unwrap_or("go-on");
+    let over = words.next() == Some("hand-back");
     let tokens = words.next().unwrap_or("0");
     let requests = words.next().unwrap_or("0");
-    let over = verdict == "hand-back";
     record_drain(run, two, tokens, over);
     lines.insert(
         0,
         format!("driver {tokens} {}", if over { "over" } else { "ok" }),
     );
-    let spent: Amount = rows
-        .iter()
-        .filter(|row| row.description == description)
-        .map(|row| row.cost)
-        .sum();
+    let spent = session_spent(
+        rows,
+        |row| row.description == description,
+        found.gaps.is_empty(),
+    );
     let last = rows
         .iter()
         .filter(|row| row.description == description)
@@ -894,6 +897,7 @@ fn price_all(
     } else {
         None
     };
+    super::watching::keep_rows(run, &found.rows)?;
     Ok((found, pricing, loop_row))
 }
 
@@ -955,9 +959,6 @@ fn protocol_two_text(
     ]);
     let binding = protocol_two_costs(run, &key, rows, pricing, &found.dir, &mut tagged);
     tagged.extend(lines.iter().skip(1).cloned());
-    if let Some(row) = loop_row.row().filter(|row| !row.gaps.is_empty()) {
-        tagged.push(missing_line("loop", &row.gaps.join(", ")));
-    }
     let mut points: Vec<CheckpointLine> = run
         .read("checkpoint-lines")
         .lines()
@@ -1043,7 +1044,8 @@ fn protocol_two_costs(
     let agents = rows
         .iter()
         .filter(|row| row.cli_key.is_none())
-        .map(|row| agent_id(&row.id));
+        .map(|row| agent_id(&row.id))
+        .filter(|id| *id != SHARED_AGENT);
     record_agents(key, &run.epic(), agents)
         .err()
         .map(|why| format!("binding refused {why}"))

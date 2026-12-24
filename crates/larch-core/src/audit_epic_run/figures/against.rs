@@ -8,7 +8,7 @@
 use super::helpers::{shown_amount, sum_amount};
 use super::{
     cost::{is_call, only},
-    helpers::{UNKNOWN, count, dollars, each, float, known, mean, money, over, sum_count},
+    helpers::{UNKNOWN, count, each, float, known, mean, money, over, sum_count},
     page::{Cell, Column, Page, TableRow},
     run::{Row, Run, STATE_FILE, Writer, cell, is_driver},
     sentences,
@@ -178,9 +178,8 @@ impl<'a> Session<'a> {
         let above = |counts: &[u64], limit: u64| {
             figure((!counts.is_empty()).then(|| counts.iter().filter(|n| **n > limit).count()))
         };
-        let paid = only(&self.rows, |row| {
-            is_call(row) && dollars(row, "cost").is_some_and(|dollars| dollars > 0.0)
-        });
+        let paid = only(&self.rows, super::cost::is_paid);
+        let session = [self.key.to_owned()];
         vec![
             (
                 "Agents, the driver apart",
@@ -188,7 +187,10 @@ impl<'a> Session<'a> {
             ),
             (
                 "Dollars an agent",
-                Cell::text(super::cost::paid_each(&agents, agents.len())),
+                Cell::text(super::cost::each_of(
+                    super::cost::amount_in(self.run, &session, &agents),
+                    agents.len() as u64,
+                )),
             ),
             (
                 "Mean peak of an agent",

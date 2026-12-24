@@ -14,7 +14,9 @@
 //!
 //! Every function here is pure; the CLI owns the files and the clock.
 
-use super::{AgentFile, AgentRow, LOOP_AGENT, Pricing, Transcript, encode_id, parse_transcript_as};
+use super::{
+    AgentFile, AgentRow, LOOP_AGENT, Pricing, Request, Transcript, encode_id, parse_transcript_as,
+};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -297,10 +299,9 @@ pub fn interval(
         .skip(begun.map_or(0, |(index, _)| index))
         .collect();
     let inside = |time: i64| time <= span.to && span.after.is_none_or(|after| time > after);
-    let read = parse_transcript_as(&kept.join("\n"), 2)?;
+    let mut read = parse_transcript_as(&kept.join("\n"), 2)?;
     let mut untimed = Vec::new();
-    let requests = read
-        .requests
+    let requests: Vec<Request> = std::mem::take(&mut read.requests)
         .into_iter()
         .filter(|request| match millis(&request.time) {
             Some(time) => inside(time),
@@ -318,6 +319,20 @@ pub fn interval(
             }
         })
         .collect();
+    // A gap of a request is the interval's when the request is; any other when
+    // the times it lies between let it fall inside.
+    read.gaps.retain(|gap| {
+        gap.request.as_ref().map_or_else(
+            || {
+                let (from, to) = gap.between;
+                from.is_none_or(|from| from <= span.to)
+                    && span
+                        .after
+                        .is_none_or(|after| to.is_none_or(|to| to > after))
+            },
+            |id| requests.iter().any(|request| request.id == *id),
+        )
+    });
     // Starts and notices count on the interval's own lines.
     let window: Vec<&str> = kept
         .iter()

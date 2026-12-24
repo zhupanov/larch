@@ -3,6 +3,7 @@
 //!
 //! [`transcripts`] writes the section's tables that need the transcripts.
 
+use super::cost::{amount_in, each_of};
 use super::helpers::{known_dollars4, shown_amount, sum_amount};
 use super::{
     cost::{is_call, question},
@@ -909,20 +910,18 @@ impl<'a> Driver<'a> {
                     })
                     .collect();
                 let driver = sum_amount([row], "driver");
-                let own = sum_amount(owners.iter().copied(), "cost");
+                let own = amount_in(self.run, &[session.to_owned()], &owners);
                 let both = driver
                     .zip(own)
                     .zip(count(row, "steps_finished").filter(|finished| *finished > 0))
-                    .map(|((driver, own), finished)| {
-                        driver.plus(own).map(|sum| sum / u128::from(finished))
-                    });
+                    .map(|((driver, own), finished)| each_of(Some(driver.plus(own)), finished));
                 TableRow {
                     cells: vec![
                         Cell::code(session),
                         Cell::text(shown_amount(driver)),
                         Cell::text(shown_amount(own)),
                         Cell::text(cell(row, "steps_finished")),
-                        Cell::text(shown_amount(both)),
+                        Cell::text(known(both, |both| both)),
                     ],
                     evidence: self.shown_by(session),
                 }

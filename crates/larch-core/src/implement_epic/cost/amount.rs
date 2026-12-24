@@ -84,14 +84,16 @@ impl Amount {
         }
     }
 
-    /// Of two readings of one charge, the one that says more: a known one,
-    /// this one before `other`, else the higher bound.
+    /// This reading of a charge, after an `earlier` one of it: at least what
+    /// that one had, which a shorter reading, known or not, lacks. A
+    /// difference of `grain` or less is a rounding.
     #[must_use]
-    pub fn or_more(self, other: Self) -> Self {
-        if self.is_known() || (!other.is_known() && self.floor() >= other.floor()) {
+    pub fn or_more(self, earlier: Self, grain: u128) -> Self {
+        let (now, then) = (self.floor().unwrap_or(0), earlier.floor().unwrap_or(0));
+        if now.saturating_add(grain) >= then {
             self
         } else {
-            other
+            Self::AtLeast(then)
         }
     }
 
@@ -162,10 +164,13 @@ mod tests {
     }
 
     #[test]
-    fn the_reading_that_says_more_wins() {
-        assert_eq!(Known(1).or_more(Known(2)), Known(1));
-        assert_eq!(AtLeast(5).or_more(Known(2)), Known(2));
-        assert_eq!(AtLeast(1).or_more(AtLeast(2)), AtLeast(2));
-        assert_eq!(Unknown.or_more(AtLeast(2)), AtLeast(2));
+    fn a_reading_gives_at_least_what_an_earlier_one_had() {
+        assert_eq!(Known(2).or_more(Known(1), 0), Known(2));
+        assert_eq!(Known(2).or_more(AtLeast(5), 0), AtLeast(5));
+        assert_eq!(Known(2).or_more(Known(5), 0), AtLeast(5));
+        assert_eq!(Known(4).or_more(Known(5), 1), Known(4), "a rounding");
+        assert_eq!(AtLeast(5).or_more(Known(2), 0), AtLeast(5));
+        assert_eq!(Unknown.or_more(AtLeast(2), 0), AtLeast(2));
+        assert_eq!(Unknown.or_more(Unknown, 0), Unknown);
     }
 }

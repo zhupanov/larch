@@ -399,7 +399,7 @@ impl<'a> Across<'a> {
     /// The cost rows of each kind of step, by the epic's final state table.
     /// The drivers come first: a session agent's item is its number, which a
     /// step may have as its name.
-    fn by_kind(&self) -> BTreeMap<&'a str, Vec<&'a Row>> {
+    fn by_kind(&self, rows: &'a [Row]) -> BTreeMap<&'a str, Vec<&'a Row>> {
         let kinds: BTreeMap<&str, &str> = self
             .run
             .whole(STATE_FILE)
@@ -407,7 +407,7 @@ impl<'a> Across<'a> {
             .map(|row| (cell(row, "step"), cell(row, "kind")))
             .collect();
         let mut by_kind: BTreeMap<&str, Vec<&Row>> = BTreeMap::new();
-        for row in self.run.rows(AGENTS_FILE) {
+        for row in rows {
             let item = cell(row, "item");
             let kind = if is_driver(row) || item == UNKNOWN {
                 RUN_KIND
@@ -421,7 +421,8 @@ impl<'a> Across<'a> {
 
     fn costs(&self, page: &mut Page<'_>) {
         page.heading(3, "Cost by step kind");
-        let by_kind = self.by_kind();
+        let by_kind = self.by_kind(self.run.rows(AGENTS_FILE));
+        let once = self.by_kind(self.run.once());
         if by_kind.is_empty() {
             page.text(sentences::NO_COSTS);
             return;
@@ -472,13 +473,20 @@ impl<'a> Across<'a> {
                         recorded
                     };
                     // A session's unread cost is missing from the total too.
-                    whole &= paid_in.is_some();
+                    let short = self.run.is_short(session.key);
+                    whole &= paid_in.is_some() && !short;
+                    let paid_in = if short {
+                        Some(paid_in.unwrap_or_default().lacking())
+                    } else {
+                        paid_in
+                    };
                     cells.push(
                         Cell::text(shown_amount(paid_in))
                             .resting_on(evidence(kind, &[session.key])),
                     );
                 }
-                let total = sum_amount(charged.iter().copied(), "cost")
+                let counted = once.get(kind).into_iter().flatten().copied();
+                let total = sum_amount(counted, "cost")
                     .map(|total| if whole { total } else { total.lacking() });
                 cells.push(Cell::text(shown_amount(total)));
                 TableRow {

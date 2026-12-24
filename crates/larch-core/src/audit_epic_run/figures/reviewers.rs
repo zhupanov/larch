@@ -9,7 +9,7 @@ use super::cost::paid;
 use super::{
     context::timeline_ids,
     cost::{evidence, is_call, only},
-    helpers::{UNKNOWN, dollars, known, secs},
+    helpers::{UNKNOWN, known, secs},
     listed,
     page::{Cell, Column, Page, TableRow},
     run::{Row, Run, cell},
@@ -480,8 +480,7 @@ impl Panel<'_> {
                     .to_string()
             })
         };
-        let mut calls = self.calls_of(reviewer);
-        calls.retain(|call| dollars(call.row, "cost").is_some());
+        let calls = self.calls_of(reviewer);
         let rows: Vec<&Row> = calls.iter().map(|call| call.row).collect();
         TableRow {
             cells: vec![

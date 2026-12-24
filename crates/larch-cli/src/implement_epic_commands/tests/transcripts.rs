@@ -333,34 +333,69 @@ mod transcript_tests {
         fs::write(&path, format!("{earlier}{line}\n")).expect("transcript");
     }
 
+    /// The session agent's own dollars in a costs comment: its last
+    /// checkpoint's, and its session row's `driver` cell.
+    fn own_dollars(costs: &str) -> [String; 2] {
+        let cell = |table: &str, column: &str| {
+            let (_, rest) = costs.split_once(&format!("table {table}\n")).expect(table);
+            let mut lines = rest.lines().take_while(|line| !line.is_empty());
+            let at = lines
+                .next()
+                .and_then(|header| header.split('\t').position(|name| name == column))
+                .expect(column);
+            let row = lines
+                .filter(|line| line.starts_with(&format!("{KEY}.1\t")))
+                .last()
+                .expect("the session's row");
+            row.split('\t').nth(at).expect(column).to_owned()
+        };
+        [cell("checkpoints", "dollars"), cell("session", "driver")]
+    }
+
     /// #9526: what one agent's files lose is named, the rest stays priced,
-    /// and the audit reads what the checkpoint wrote.
+    /// what an earlier checkpoint charged stays, and the audit reads what
+    /// the checkpoint wrote.
     #[test]
     fn a_checkpoint_shows_what_the_transcripts_lack() {
         type Damage = fn(&Path);
-        let damages: [(&str, Damage, &str); 4] = [
-            ("nothing", |_| {}, "spend 2.00"),
+        fn no_root(dir: &Path) {
+            for end in ["jsonl", "meta.json"] {
+                fs::remove_file(dir.join(format!("agent-s1.{end}"))).expect("root");
+            }
+        }
+        let damages: [(&str, Damage, &str, [&str; 3]); 5] = [
+            (
+                "nothing",
+                |_| {},
+                "spend 2.00",
+                ["1.00", "1.0000", "1.0000"],
+            ),
             (
                 "the root's files",
-                |dir| {
-                    for end in ["jsonl", "meta.json"] {
-                        fs::remove_file(dir.join(format!("agent-s1.{end}"))).expect("root");
-                    }
-                },
+                no_root,
+                "spend ≥ 2.00",
+                ["≥ 1.00", "≥ 1.0000", "≥ 1.0000"],
+            ),
+            (
+                "the root's files and the run's priced rows",
+                no_root,
                 "spend ≥ 1.00",
+                ["?", "?", "?"],
             ),
             (
                 "the owner's transcript",
                 |dir| fs::write(dir.join("agent-a0.jsonl"), "{\"type\":\n").expect("transcript"),
-                "spend ≥ 1.00",
+                "spend ≥ 2.00",
+                ["1.00", "1.0000", "1.0000"],
             ),
             (
                 "the owner's metadata",
                 |dir| fs::write(dir.join("agent-a0.meta.json"), "{").expect("metadata"),
                 "spend ≥ 2.00",
+                ["1.00", "1.0000", "1.0000"],
             ),
         ];
-        for (what, damage, spend_line) in damages {
+        for (what, damage, spend_line, [own, dollars, driver]) in damages {
             let n = names(ForgeKind::GitHub);
             let world = world(ForgeKind::GitHub);
             let transcript = world.claude_session(ID);
@@ -383,13 +418,21 @@ mod transcript_tests {
             write_binding(&binding(&world, n.epic, &transcript)).expect("binding");
             run_checkpoint(&world);
             damage(&dir.join("subagents"));
+            if what.ends_with("priced rows") {
+                fs::remove_file(world.run.dir.join("priced-rows.tsv")).expect("priced rows");
+            }
             let printed = run_checkpoint(&world);
             assert!(
                 printed.iter().any(|line| line == spend_line),
                 "{what}: {printed:?}"
             );
+            assert!(
+                printed.contains(&format!("session {own}")),
+                "{what}: {printed:?}"
+            );
             let whole = what == "nothing";
             let costs = costs_comment(&world, n.epic);
+            assert_eq!(own_dollars(&costs), [dollars, driver], "{what}: {costs}");
             for text in [printed.join("\n"), costs.clone()] {
                 assert_eq!(text.contains("\nmissing "), !whole, "{what}: {text}");
                 assert_eq!(text.contains(" can't tell: "), !whole, "{what}: {text}");

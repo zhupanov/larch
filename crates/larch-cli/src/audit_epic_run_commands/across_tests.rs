@@ -9,7 +9,7 @@ pub(super) mod audit_epic_run_across_tests {
     };
     use larch_core::{
         audit_epic_run::{RUN_FILE, read_run},
-        implement_epic::forge::ForgeKind,
+        implement_epic::{cost::SESSION_HEADER, forge::ForgeKind},
     };
     use std::{fmt::Write as _, fs};
 
@@ -42,21 +42,27 @@ pub(super) mod audit_epic_run_across_tests {
         )
     }
 
+    /// The day the session `key` began.
+    fn day(key: &str) -> String {
+        format!("{}-{}-{}", &key[..4], &key[4..6], &key[6..8])
+    }
+
     /// A protocol-2 costs comment: `<item> <role> <dollars>` for each agent,
     /// then `tail`'s parts.
     pub fn costs(key: &str, agents: &[&str], tail: &str) -> String {
         let mut text = format!("table agents\n{AGENTS_HEADER}");
+        let day = day(key);
         for (number, agent) in (1..).zip(agents) {
             let [item, role, dollars] =
                 <[&str; 3]>::try_from(agent.split(' ').collect::<Vec<_>>()).expect("three words");
             let (row_key, id) = if role == "loop" {
                 (key.to_owned(), "loop".to_owned())
             } else {
-                (format!("{key}.1"), format!("a{number}"))
+                (format!("{key}.1"), format!("a{number}-{}", &key[4..8]))
             };
             let _ = writeln!(
                 text,
-                "{row_key}\t{id}\t{item}\t{role}\t5\t2026-01-01T08:00:00Z\t2026-01-01T09:00:00Z\t{dollars}\t{item} {role}"
+                "{row_key}\t{id}\t{item}\t{role}\t5\t{day}T08:00:00Z\t{day}T09:00:00Z\t{dollars}\t{item} {role}"
             );
         }
         format!("{text}\n{tail}\n")
@@ -75,6 +81,7 @@ pub(super) mod audit_epic_run_across_tests {
     /// [`costs`] as version 58 wrote them.
     fn old_agents(key: &str, agents: &[&str]) -> String {
         let mut text = OLD_HEADER.to_owned();
+        let day = day(key);
         for agent in agents {
             let [item, role, dollars] =
                 <[&str; 3]>::try_from(agent.split(' ').collect::<Vec<_>>()).expect("three words");
@@ -85,7 +92,7 @@ pub(super) mod audit_epic_run_across_tests {
             };
             let _ = writeln!(
                 text,
-                "{row_key}\t{item}\t{role}\t5\t0\t9\t1\t2\t3\t4\t5\t0\t1\t0\t2025-12-01T08:04:00Z\t2025-12-01T10:20:00Z\t{dollars}\t{item} {role}"
+                "{row_key}\t{item}\t{role}\t5\t0\t9\t1\t2\t3\t4\t5\t0\t1\t0\t{day}T08:04:00Z\t{day}T10:20:00Z\t{dollars}\t{item} {role}"
             );
         }
         text
@@ -722,5 +729,95 @@ pub(super) mod audit_epic_run_across_tests {
                 "| `{K2}` | blocked | it neither drained nor broke, and a later session ran | `costs:{K2}`, `timeline:{K2}` |"
             ),
         );
+    }
+
+    /// #9526: what may be any step's is missing from every step, kind and
+    /// total of the session, and leaves no absent kind at zero.
+    #[test]
+    fn a_gap_of_no_step_makes_every_figure_of_its_session_lacking() {
+        let gap = "missing - agent a9 has no files";
+        type Costs = fn(&str, &[&str], &str) -> String;
+        let protocols: [([&str; 2], Costs); 2] = [
+            ([OLD1, OLD2], |key, agents, tail| {
+                format!("{}\n{tail}\n", old_agents(key, agents))
+            }),
+            ([K1, K2], costs),
+        ];
+        for ([first, second], costs) in protocols {
+            for (tail, short) in [("", false), (gap, true)] {
+                let mut comments = session(
+                    first,
+                    costs(first, &["1 session 1.00", "s1 own 3.00", "s2 own 4.00"], ""),
+                    worked("s1"),
+                )
+                .to_vec();
+                comments.extend(session(
+                    second,
+                    costs(second, &["1 session 0.50", "s1 own 1.00"], tail),
+                    worked("s1"),
+                ));
+                let world = world(&body("", &["s1 issue done", "s2 skill done"]), &comments);
+                let faults = world.file("faults.tsv");
+                assert!(!faults.contains("grammar"), "{faults}");
+                printed(&args(&world));
+                let cells = cells(&world);
+                let cell = |table: &str, row: &str, column: &str| {
+                    cells[&[table, row, column].map(str::to_owned)][0].clone()
+                };
+                let kind = |row: &str| {
+                    [first, second, "Total"].map(|column| cell("Cost by step kind", row, column))
+                };
+                let step = |name: &str| cell("Steps", name, "Dollars");
+                if short {
+                    assert_eq!(kind("issue"), ["3.00", "≥ 1.00", "≥ 4.00"]);
+                    assert_eq!(kind("skill"), ["4.00", "?", "≥ 4.00"]);
+                    assert_eq!([step("s1"), step("s2")], ["≥ 4.00", "≥ 4.00"]);
+                } else {
+                    assert_eq!(kind("issue"), ["3.00", "1.00", "4.00"]);
+                    assert_eq!(kind("skill"), ["4.00", "0.00", "4.00"]);
+                    assert_eq!([step("s1"), step("s2")], ["4.00", "4.00"]);
+                }
+                if first == OLD1 {
+                    let agents = cell("Sessions", second, "Agents");
+                    assert_eq!(agents, if short { "≥ 1.00" } else { "1.00" });
+                }
+            }
+        }
+    }
+
+    /// #9526: an agent two sessions both recorded counts once in each sum
+    /// over them; two agents that begin with one request, as at least the
+    /// dearer.
+    #[test]
+    fn what_two_sessions_recorded_counts_once_over_them() {
+        const HEADER: &str =
+            "key\tagent\titem\trole\trequests\tfirst\tlast\tcost\tdescription\tfirst_id\tlast_id\n";
+        let costs = |key: &str, agent: &str, last: &str, dollars: &str| {
+            format!(
+                "table agents\n{HEADER}{key}.1\t{agent}\ts1\town\t5\t2026-01-01T08:00:00Z\t2026-01-01T09:00:00Z\t{dollars}\ts1 own\tmsg_1\t{last}\n\ntable session\n{SESSION_HEADER}\n{key}.1\t2026-01-01T08:00:00Z\t2026-01-01T09:00:00Z\t-\t5\t0\t0\t1.0000\t{dollars}\t9.0000{}\tsession 1\n",
+                "\t-".repeat(6)
+            )
+        };
+        for (agent, last, dollars, sum) in [
+            ("a1", "msg_9", "3.0000", "3.00"),
+            ("b1", "msg_9", "3.0000", "3.00"),
+            ("b1", "msg_7", "2.0000", "≥ 3.00"),
+        ] {
+            let mut comments =
+                session(K1, costs(K1, "a1", "msg_9", "3.0000"), worked("s1")).to_vec();
+            comments.extend(session(K2, costs(K2, agent, last, dollars), worked("s1")));
+            let world = world(&body("", &["s1 issue done"]), &comments);
+            printed(&args(&world));
+            let cells = cells(&world);
+            for [table, row, column] in [
+                ["Cost by step kind", "issue", "Total"],
+                ["Steps", "s1", "Dollars"],
+                ["Sessions", "all", "Agents"],
+            ] {
+                let key = [table, row, column].map(str::to_owned);
+                let shown = &cells.get(&key).unwrap_or_else(|| panic!("{key:?}"))[0];
+                assert_eq!(shown, sum, "{agent} {last}: {key:?}");
+            }
+        }
     }
 }

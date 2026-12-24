@@ -430,4 +430,40 @@ mod driver_tests {
         );
         assert_eq!(parse_interval_line("driver-interval L1 - x"), None);
     }
+
+    /// #9526: a gap is the interval's when its time, or the times around it,
+    /// may fall inside.
+    #[test]
+    fn a_gap_is_named_by_the_intervals_it_may_fall_in() {
+        let text = [
+            request("d1", HAIKU, Some("2026-01-01T00:01:00Z"))
+                .replace("\"output_tokens\":1000", "\"output_tokens\":\"x\""),
+            request("d2", HAIKU, Some("2026-01-01T00:02:00Z")),
+            "{\"type\":".to_owned(),
+            request("d3", HAIKU, Some("2026-01-01T00:04:00Z")),
+            request("d4", HAIKU, Some("2026-01-01T00:06:00Z")),
+        ]
+        .join("\n");
+        let gaps = |after: Option<&str>, to: &str| {
+            let span = Span {
+                after: after.map(at),
+                to: at(to),
+                ..Span::default()
+            };
+            let row = interval(&text, None, &span, &table()).expect("priced").row;
+            assert_eq!(row.cost.is_known(), row.gaps.is_empty());
+            row.gaps
+        };
+        let count = "request d1's `output_tokens` is unread";
+        let line = "1 lines of its transcript are malformed";
+        assert_eq!(gaps(None, "2026-01-01T00:01:30Z"), [count]);
+        let one = Some("2026-01-01T00:01:30Z");
+        assert_eq!(gaps(one, "2026-01-01T00:05:00Z"), [line]);
+        // The line lies between 00:02 and 00:04: either side may hold it.
+        assert_eq!(gaps(one, "2026-01-01T00:03:00Z"), [line]);
+        let three = Some("2026-01-01T00:03:00Z");
+        assert_eq!(gaps(three, "2026-01-01T00:05:00Z"), [line]);
+        let five = Some("2026-01-01T00:05:00Z");
+        assert_eq!(gaps(five, "2026-01-01T00:07:00Z"), Vec::<String>::new());
+    }
 }

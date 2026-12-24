@@ -394,6 +394,12 @@ pub struct Costs {
 }
 
 impl Costs {
+    /// Whether they lack what may be any step's (#9526).
+    #[must_use]
+    pub fn is_short(&self) -> bool {
+        self.missing.iter().any(|(item, _)| item == "-")
+    }
+
     /// The session's own row of `table session`, keyed `<key>.<n>`.
     #[must_use]
     pub fn session_row(&self, key: &str) -> Option<&BTreeMap<String, String>> {

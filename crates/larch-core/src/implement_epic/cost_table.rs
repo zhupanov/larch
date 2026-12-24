@@ -8,7 +8,12 @@
 //! session priced now, and each PR's size, and hands them in. Every figure
 //! is exact until it is printed, rounded half up.
 
-use super::cost::{Amount, cli::KEY_PREFIX};
+use super::cost::{
+    Amount,
+    cli::KEY_PREFIX,
+    driver::ROLE as LOOP_ROLE,
+    once::{Seen, count_once},
+};
 use super::records::CostRow;
 use super::table::StepState;
 use std::collections::BTreeSet;
@@ -378,9 +383,55 @@ fn lacking_clauses(inputs: &Inputs) -> Vec<String> {
     clauses
 }
 
+/// The sessions with what two of them recorded in the newer alone, at what is
+/// known of it (#9526).
+fn counted_once(sessions: &[Charged]) -> Vec<Charged> {
+    let rows = || {
+        sessions
+            .iter()
+            .flat_map(|session| session.rows.iter().map(move |row| (session, row)))
+    };
+    let seen: Vec<Seen<'_>> = rows()
+        .map(|(session, row)| Seen {
+            session: session.key.clone(),
+            key: &row.key,
+            agent: row.column("agent"),
+            item: &row.item,
+            role: if is_loop(row) { LOOP_ROLE } else { &row.role },
+            first: &row.first,
+            last: &row.last,
+            first_id: row.column("first_id").to_owned(),
+            last_id: row.column("last_id").to_owned(),
+            cost: row.cost,
+        })
+        .collect();
+    let mut costs = count_once(&seen, 0).into_iter();
+    sessions
+        .iter()
+        .map(|session| Charged {
+            rows: session
+                .rows
+                .iter()
+                .zip(costs.by_ref())
+                .filter_map(|(row, cost)| {
+                    Some(CostRow {
+                        cost: cost?,
+                        ..row.clone()
+                    })
+                })
+                .collect(),
+            ..session.clone()
+        })
+        .collect()
+}
+
 /// Render the table: its first line, then the table in a code fence.
 #[must_use]
 pub fn render(inputs: &Inputs) -> Vec<String> {
+    let inputs = &Inputs {
+        sessions: counted_once(&inputs.sessions),
+        ..inputs.clone()
+    };
     let names: BTreeSet<&str> = inputs.steps.iter().map(|step| step.name.as_str()).collect();
     let step_rows =
         |row: &&CostRow| !is_loop(row) && !is_session(row) && names.contains(row.item.as_str());
@@ -412,7 +463,7 @@ pub fn render(inputs: &Inputs) -> Vec<String> {
         }
         let unpriced = inputs.own_unpriced && inputs.started.contains(&step.name);
         // A session that charged it nothing may still lack some of its cost.
-        if inputs.sessions.iter().any(|one| !one.missing.is_empty()) {
+        if lacks_some(inputs) {
             figures.lack();
         }
         let state = if unpriced || figures.rows == 0 {
@@ -537,6 +588,11 @@ fn step_cells(step: &StepInput, figures: &Figures, state: Dollars) -> Vec<String
     cells
 }
 
+/// Whether a session lacks what may be any step's or work's.
+fn lacks_some(inputs: &Inputs) -> bool {
+    inputs.sessions.iter().any(|one| !one.missing.is_empty())
+}
+
 /// A row for each work outside steps a session charged (#9184), its item
 /// `@<qref>` and kind `work`, after the steps: no step's, and in no mean,
 /// median or shared row.
@@ -556,6 +612,9 @@ fn work_rows(inputs: &Inputs, table: &mut Vec<Vec<String>>) {
                     figures.add(row, session.is_short());
                 }
             }
+        }
+        if lacks_some(inputs) || inputs.own_unpriced {
+            figures.lack();
         }
         let state = figures.state();
         let work = StepInput {
@@ -650,7 +709,7 @@ fn shared_rows(
         };
         sums[slot] = sums[slot].plus(row.cost);
     }
-    if inputs.sessions.iter().any(Charged::is_short) {
+    if inputs.own_unpriced || inputs.sessions.iter().any(Charged::is_short) {
         sums = sums.map(Amount::lacking);
     }
     let total: Amount = sums.into_iter().sum();

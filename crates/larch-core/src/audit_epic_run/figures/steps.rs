@@ -7,17 +7,17 @@
 //! counts nowhere.
 
 use super::{
+    cost::{amount_in, each_of, share_of},
+    helpers::shown_amount,
+};
+use super::{
     cost::{counted, evidence, spent},
-    helpers::{UNKNOWN, count, each, float, known, money, sum_count},
+    helpers::{UNKNOWN, count, each, float, known, sum_count},
     listed,
     page::{Cell, Column, Page, TableRow},
     run::{Row, Run, STATE_FILE, cell, is_driver},
     sentences,
     timeline::Timeline,
-};
-use super::{
-    cost::{paid, paid_each, share_of},
-    helpers::sum_amount,
 };
 use crate::implement_epic::cost::Amount;
 use crate::{
@@ -57,8 +57,7 @@ pub fn write(run: &Run, page: &mut Page<'_>) {
         });
         return;
     };
-    let every: Vec<&Row> = run.rows(AGENTS_FILE).iter().collect();
-    let costs = counted(run, &every);
+    let costs = counted(run);
     let timeline = Timeline::sorted(run);
     let steps = Steps {
         run,
@@ -228,11 +227,12 @@ impl Against {
 }
 
 /// Steps' dollars, and those dollars for each step; `-` with none recorded.
-fn spend(steps: &[&Step<'_>]) -> [Cell; 2] {
+fn spend(run: &Run, steps: &[&Step<'_>]) -> [Cell; 2] {
     let rows: Vec<&Row> = steps.iter().flat_map(|step| step.charged.clone()).collect();
+    let sum = amount_in(run, &run.sessions(), &rows);
     [
-        Cell::text(paid(&rows)),
-        Cell::text(paid_each(&rows, steps.len())),
+        Cell::text(shown_amount(sum)),
+        Cell::text(each_of(sum, steps.len() as u64)),
     ]
 }
 
@@ -298,6 +298,11 @@ impl<'a> Steps<'a> {
         evidence
     }
 
+    /// What `rows` of the sessions covered cost.
+    fn paid(&self, rows: &[&Row]) -> String {
+        shown_amount(amount_in(self.run, &self.run.sessions(), rows))
+    }
+
     fn state_evidence(&self) -> Vec<String> {
         Some(STATE_ID.to_owned())
             .filter(|id| self.run.has_evidence(id))
@@ -343,7 +348,7 @@ impl<'a> Steps<'a> {
                         text("step"),
                         text("kind"),
                         text("state"),
-                        Cell::text(paid(&step.charged)),
+                        Cell::text(self.paid(&step.charged)),
                         Cell::text(step.agents()),
                         Cell::text(cell(step.row, "mr").replace(',', ", ")),
                         Cell::text(&step.risk),
@@ -386,7 +391,7 @@ impl<'a> Steps<'a> {
             .grouped(|step| cell(step.row, "kind"))
             .iter()
             .map(|(kind, steps)| {
-                let [dollars, each] = spend(steps);
+                let [dollars, each] = spend(self.run, steps);
                 TableRow {
                     cells: vec![
                         Cell::text(*kind),
@@ -412,18 +417,25 @@ impl<'a> Steps<'a> {
         let charged = only(&|row| item(row).is_none());
         let drivers = only(&is_driver);
         let others = only(&|row| item(row).is_none() && !is_driver(row));
-        let amount = |rows: &[&Row]| sum_amount(rows.iter().copied(), "cost");
+        let sessions = self.run.sessions();
+        let amount = |rows: &[&Row]| amount_in(self.run, &sessions, rows);
+        // With what may be any row's missing, no row is no zero.
+        let none = if sessions.iter().any(|session| self.run.is_short(session)) {
+            Amount::Unknown
+        } else {
+            Amount::ZERO
+        };
         let sum = if charged.is_empty() {
-            all.map(|_| Amount::ZERO)
+            all.map(|_| none)
         } else {
             amount(&charged)
         };
         let share = share_of(sum, amount(&self.costs));
         let [sum, driving, other] = [&charged, &drivers, &others].map(|rows| {
             if rows.is_empty() {
-                known(all.map(|_| 0.0), money)
+                shown_amount(all.map(|_| none))
             } else {
-                paid(rows)
+                self.paid(rows)
             }
         });
         page.text(&format!(
@@ -455,7 +467,7 @@ impl<'a> Steps<'a> {
         let mut named = String::new();
         for (name, rows) in items {
             let comma = if named.is_empty() { "" } else { ", " };
-            let _ = write!(named, "{comma}{name} ({})", paid(&rows));
+            let _ = write!(named, "{comma}{name} ({})", self.paid(&rows));
         }
         page.text(&format!(
             "Charged to items the state has no step for: {named}."
@@ -649,7 +661,7 @@ impl<'a> Steps<'a> {
         let rows: Vec<TableRow> = levels
             .iter()
             .map(|(level, steps)| {
-                let [dollars, each] = spend(steps);
+                let [dollars, each] = spend(self.run, steps);
                 let [reviewed, rounds] = reviews(steps);
                 let bugs = self.run.found().map(|found| {
                     found
