@@ -37,6 +37,11 @@ arguments, so a throwaway clone borrows the owner's clone's objects and checks
 nothing out, runs with no user or system Git configuration, and adds no Git
 request family.
 
+Issue #9744 adds the `reference` option to `CloneRequest` for `implement-epic
+clone`. It emits only the fixed `--reference-if-able <sibling> --dissociate`
+arguments, so a step's next clone copies the objects a sibling has and keeps no
+link to it. It adds no Git request family.
+
 Issue #9195 lets `CommitRequest` emit `--no-edit` without `--amend`, so
 `implement-epic merge-target` and `checks same`'s replay conclude a merge that
 `rows` resolved with `git commit --no-edit`, the message the merge prepared.
@@ -70,6 +75,7 @@ crates/larch-cli/src/audit_runs_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/epic_forge_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/cleaning.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/clone.rs	git-cli	#7671	typed-cli,typed-read
+crates/larch-cli/src/implement_epic_commands/fixing.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/lift_carry.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/implement_epic_commands/merge_target.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/migrating.rs	gix-read	#7671	typed-read

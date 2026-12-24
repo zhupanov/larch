@@ -135,6 +135,7 @@ impl Clone {
             directory: Some(GitPath::new("repo").map_err(git_error)?),
             mirror: false,
             shared: false,
+            reference: None,
         };
         cli.clone_repository(request, &clone.cancellation)
             .await

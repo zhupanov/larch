@@ -724,18 +724,14 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     )?;
     // Protocol 2's fixer starts only past the fixer limit, bound by the
     // owner's decisions, at most twice a round (#9175).
-    let fixer_path = (role == brief::Role::Fixer)
+    let fixer_file = (role == brief::Role::Fixer)
         .then(|| super::fixing::fixer_brief((&dir, &names), args.number, &template, &mut values))
         .transpose()?;
     let description = panel
         .description
         .unwrap_or_else(|| brief::description(&args.step, role, number));
     let next = rounds::next_round(names.iter().map(String::as_str));
-    let round = if role.is_worker() {
-        args.number.unwrap_or(next)
-    } else {
-        next
-    };
+    let round = args.number.filter(|_| role.is_worker()).unwrap_or(next);
     let builtins = builtins(
         run,
         step,
@@ -745,10 +741,12 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         context.as_deref(),
     );
     place_builtins(&template, root, builtins, panel.values, &mut values)?;
-    if role.is_worker() && template.contains("{{clone}}") {
-        let clone = super::cleaning::new_clone_dir(&dir, role.word())?;
-        values.insert("clone".to_owned(), clone.display().to_string());
-    }
+    let attempt = fixer_file.as_ref().map(|(_, attempt)| *attempt);
+    let at = (dir.as_path(), step.name.as_str());
+    let clone_note = (role.is_worker() && template.contains("{{clone}}"))
+        .then(|| super::fixing::place_clone(at, role, attempt, &panel.changes, &mut values))
+        .transpose()?
+        .flatten();
     if role == brief::Role::Owner {
         owner_values(run, step, &template, &mut values)?;
     }
@@ -758,7 +756,8 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     } else {
         String::new()
     };
-    let path = fixer_path
+    let path = fixer_file
+        .map(|(path, _)| path)
         .or_else(|| panel.file.map(|file| dir.join(file)))
         .unwrap_or_else(|| dir.join(format!("brief-{}{suffix}.md", role.word())));
     super::write_atomic(&path, &filled)?;
@@ -772,11 +771,9 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         larch_core::implement_epic::ops::add(&mut lists.running, &args.step);
         run.save_lists(&lists)?;
     }
-    Ok(Outcome::ok(brief_lines(
-        &path,
-        &description,
-        !role.is_panel(),
-    )))
+    let mut lines = brief_lines(&path, &description, !role.is_panel());
+    lines.extend(clone_note);
+    Ok(Outcome::ok(lines))
 }
 
 /// Protocol 2's owner brief's values beyond the built-ins (#9207): the

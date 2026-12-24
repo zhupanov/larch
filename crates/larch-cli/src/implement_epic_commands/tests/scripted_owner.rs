@@ -880,13 +880,14 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     /// Past the fixer limit at round 1's fix: the decisions posted, the
     /// fixer's brief, a wait on its file, the fixer's work (played by the
     /// test), and `fixer-check`. Returns the fixer's head.
-    fn a_fixers_round(owner: &Owner) -> String {
+    fn a_fixers_round(owner: &Owner, own: &Path) -> String {
         owner.context(150_000);
         assert_eq!(owner.read_context(), "fixer");
         owner.write("decisions-1.md", "");
         owner.post("decisions-1.md");
         let template = references("v2/fix.md");
         let prs = format!("prs={}", owner.pr);
+        let handed = format!("clone={}", own.display());
         let printed = owner.s1(
             "brief",
             &[
@@ -898,6 +899,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 &template,
                 "--set",
                 &prs,
+                "--set",
+                &handed,
             ],
         );
         // Round 1's fixer is `<step> fix`, a later round's `<step> fix <n>`.
@@ -908,9 +911,13 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         assert_eq!(last(&waited), "await: running");
         assert!(!owner.dir.join("handback.md").exists());
 
-        // The fixer: its own clone, the fix pushed, its answers and file.
-        let clone = PathBuf::from(owner.reviewer_clone());
-        git(&clone, &["checkout", "--quiet", "5-make-x"]);
+        // The fixer: in its owner's clone, the fix pushed, its answers and
+        // file.
+        assert_eq!(printed.len(), 4, "no `clone fresh:` line: {printed:?}");
+        let brief = fs::read_to_string(printed[0].strip_prefix("brief ").expect("brief"))
+            .expect("the brief");
+        let clone = fs::canonicalize(own).expect("clone");
+        assert!(brief.contains(&format!("in the clone at {}.", clone.display())));
         Owner::commit(
             &clone,
             "x.txt",
@@ -949,8 +956,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     // and the successor's brief starts at the phase named.
     fn a_fixer_then_a_successor(kind: ForgeKind) {
         let owner = Owner::new(kind);
-        to_the_compiled_list(&owner);
-        let head = a_fixers_round(&owner);
+        let (clone, _) = to_the_compiled_list(&owner);
+        let head = a_fixers_round(&owner, &clone);
         owner.pipeline(&head);
 
         // At the check, past the hand-back limit: hand back `more`.
