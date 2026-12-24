@@ -609,7 +609,6 @@ reason = "These prompts list conditional flags, states, or outcomes rather than 
 
 [[lint.overrides]]
 files = [
-  ".claude/skills/agnix-fix/SKILL.md",
   ".claude/skills/analyze-issues/SKILL.md",
   ".claude/skills/audit-runs/SKILL.md",
   ".claude/skills/rebalance-tests/SKILL.md",
@@ -644,13 +643,10 @@ reason = "Execute, invoke, and launch describe different operations in these orc
 [[lint.overrides]]
 files = [
   ".claude/agents/bug-fix-triage.md",
-  ".claude/agents/sweep-bug-finder.md",
   ".claude/agents/validate-merged-finder.md",
-  ".claude/skills/agnix-fix/SKILL.md",
   ".claude/skills/analyze-bugs/SKILL.md",
   ".claude/skills/analyze-issues/SKILL.md",
   ".claude/skills/audit-runs/SKILL.md",
-  ".claude/skills/larch-size/SKILL.md",
   ".claude/skills/release/SKILL.md",
   ".claude/skills/validate-merged/SKILL.md",
   "agents/arch-assessor.md",
@@ -721,11 +717,9 @@ reason = "The reported `/report-tokens` token is a slash command, not a filesyst
 
 [[lint.overrides]]
 files = [
-  ".claude/skills/agnix-fix/SKILL.md",
   ".claude/skills/analyze-bugs/SKILL.md",
   ".claude/skills/analyze-issues/SKILL.md",
   ".claude/skills/audit-runs/SKILL.md",
-  ".claude/skills/larch-size/SKILL.md",
   ".claude/skills/rebalance-tests/SKILL.md",
   ".claude/skills/release/SKILL.md",
   ".claude/skills/validate-merged/SKILL.md",
