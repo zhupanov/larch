@@ -11,7 +11,7 @@ use super::{
     checks::read_optional,
     ledger::{self, LEDGER},
     operator_answers::hold_ledger,
-    origins::{add_word, host_inputs},
+    origins::{add_word, host_inputs, read_inputs, write_inputs},
     write_atomic,
 };
 use larch_core::implement_epic::{
@@ -21,7 +21,7 @@ use larch_core::implement_epic::{
     },
     ledger::cell_text,
     operator_answers::{ASKED, parse_asked},
-    origins::{Input, said},
+    origins::{Input, said, said_grant, take_grant, take_hold},
     table::project_of,
     utc_now,
 };
@@ -107,8 +107,8 @@ pub fn grant(args: &LoopGrantArgs) -> Verb {
 ///
 /// # Errors
 /// Refuses protocol 1, no loop under way, a malformed or unnamed project,
-/// empty words, words none of `inputs`, the host's operator inputs, holds
-/// (#9734), an unreadable `grants.tsv`, or a lock that can't be taken;
+/// empty words, words none of `inputs`, the host's operator inputs, holds,
+/// a turn that gave a grant already (#9734), an unreadable `grants.tsv`, or a lock that can't be taken;
 /// each writes nothing.
 pub fn give_from(
     dir: &Path,
@@ -127,10 +127,20 @@ pub fn give_from(
     if let Some(why) = grant_refusal(projects, words, gitlab) {
         return Err(refused(why));
     }
-    let input = said(inputs, words).map_err(refused)?;
+    let turn = said_grant(inputs, words).map_err(refused)?;
     let before = read_ledger(&dir.join(GRANTS)).map_err(refused)?;
     let mut rows = parse_grants(&before).map_err(refused)?;
     let id = next_grant(&rows);
+    // First, naming the grant: with no such grant it was cut short.
+    let mut taken = read_inputs(dir).map_err(refused)?;
+    let known = |grant: &str| rows.iter().any(|row| row.grant == grant);
+    take_grant(&mut taken, &turn, &id, known).map_err(refused)?;
+    write_inputs(dir, &taken).map_err(refused)?;
+    let input = turn
+        .iter()
+        .map(|input| input.id.as_str())
+        .collect::<Vec<_>>()
+        .join("+");
     let list = split_projects(projects).join(",");
     rows.push(Grant {
         grant: id.clone(),
@@ -161,12 +171,13 @@ pub fn hold(args: &LoopHoldArgs) -> Verb {
 }
 
 /// `loop-hold`: end every open grant of the loop with `<time> hold:
-/// <words>`, and between sessions, when it ended one, add the hold to
-/// `answers.md`.
+/// <words>`. The words are kept for the session: in `answers.md` between
+/// sessions when it ended one, else in `words.tsv`.
 ///
 /// # Errors
 /// Refuses protocol 1, words none of `inputs`, the host's operator inputs,
-/// holds (#9734), an unreadable `grants.tsv`, or a lock that can't be taken; each writes nothing.
+/// holds, a turn that gave a hold already (#9734), an unreadable
+/// `grants.tsv`, or a lock that can't be taken; each writes nothing.
 pub fn end_all_from(
     dir: &Path,
     words: &str,
@@ -179,22 +190,31 @@ pub fn end_all_from(
     let refused = |why: String| format!("loop-hold refused: {why}; nothing ended");
     let _lock = hold_ledger(pace, dir).map_err(refused)?;
     let input = said(inputs, words).map_err(refused)?;
+    let mut taken = read_inputs(dir).map_err(refused)?;
+    take_hold(&mut taken, input).map_err(refused)?;
     let before = read_ledger(&dir.join(GRANTS)).map_err(refused)?;
     let mut rows = parse_grants(&before).map_err(refused)?;
+    let mid = mid_session(dir).map_err(refused)?;
     let ended = end_grants(
         &mut rows,
         |_| true,
         &hold_ended(&utc_now(), words),
         "loop-hold",
     );
+    // The words first: a retry finds no open grant, and adds them once.
+    if mid || ended.is_empty() {
+        add_word(dir, "hold", &input.id, words).map_err(refused)?;
+    }
+    if !ended.is_empty() {
+        write_atomic(&dir.join(GRANTS), &render_grants(&rows))?;
+        if !mid {
+            add_answer(dir, &hold_entry(words), &before)?;
+        }
+    }
+    // Last: a hold cut short before this may be given again.
+    write_inputs(dir, &taken)?;
     if ended.is_empty() {
         return Ok(vec!["ended none".to_owned()]);
-    }
-    write_atomic(&dir.join(GRANTS), &render_grants(&rows))?;
-    if mid_session(dir)? {
-        add_word(dir, "hold", &input, words)?;
-    } else {
-        add_answer(dir, &hold_entry(words), &before)?;
     }
     Ok(ended.iter().map(|grant| format!("ended {grant}")).collect())
 }

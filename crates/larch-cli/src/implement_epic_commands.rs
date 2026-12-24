@@ -1397,7 +1397,7 @@ pub struct LoopAnswerArgs {
     /// The question's `q<n>`, or under protocol 2 a person row's step.
     #[arg(long)]
     reference: String,
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     answer: String,
     /// `lift` or `hold`: required for a question bound to a PR's head
     /// (protocol 2), refused for any other.
@@ -1413,7 +1413,7 @@ pub struct LoopGrantArgs {
     #[arg(long)]
     projects: String,
     /// The operator's words, verbatim; they must name every project.
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     words: String,
 }
 
@@ -1422,7 +1422,7 @@ pub struct LoopHoldArgs {
     #[arg(long = "loop")]
     dir: PathBuf,
     /// The operator's words, verbatim.
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     words: String,
 }
 
@@ -1431,7 +1431,7 @@ pub struct LoopWordArgs {
     #[arg(long = "loop")]
     dir: PathBuf,
     /// The operator's whole message, verbatim.
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     words: String,
 }
 

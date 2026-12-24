@@ -14,7 +14,8 @@ use super::operator_answers::{cells, render};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-/// The operator inputs already taken as answers, in the loop directory.
+/// The operator inputs already taken as answers, grants and holds, in the
+/// loop directory.
 pub const INPUTS: &str = "inputs.tsv";
 /// The operator's other words for a session, in the loop directory.
 pub const WORDS: &str = "words.tsv";
@@ -22,7 +23,11 @@ pub const WORDS: &str = "words.tsv";
 pub const REPORTS: &str = "reports.tsv";
 const INPUTS_HEADER: &str = "input\tref\trun";
 const WORDS_HEADER: &str = "word\tkind\tdone\tinput\twords";
-const REPORTS_HEADER: &str = "report\tagent\tfrom\trun\tdone";
+const REPORTS_HEADER: &str = "report\tagent\tfrom\tbrief\trun\tdone";
+/// The `ref` cell of an input taken as a hold, and what a grant's starts
+/// with. Each holds a space, so neither is a question's ref.
+const HOLD_TAKEN: &str = "hold all";
+const GRANT_TAKEN: &str = "grant ";
 
 /// One input of the operator's in the invoking host.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -34,7 +39,9 @@ pub struct Input {
     pub text: String,
 }
 
-fn text_of(content: &Value) -> Option<String> {
+/// The text of a transcript message's `content`; `None` for a tool's result.
+#[must_use]
+pub fn text_of(content: &Value) -> Option<String> {
     match content {
         Value::String(text) => Some(text.clone()),
         Value::Array(blocks) => {
@@ -124,20 +131,19 @@ fn same_words(left: &str, right: &str) -> bool {
     left.split_whitespace().eq(right.split_whitespace())
 }
 
-/// Whether `asked` names `reference` as a whole word.
-fn names(asked: &str, reference: &str) -> bool {
-    asked
-        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '/' | '#' | '.'))
+/// Whether `text` names `reference` as a whole word.
+fn names(text: &str, reference: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '/' | '#' | '.'))
         .any(|word| word.trim_end_matches('.') == reference)
 }
 
 /// The newest of `inputs` that gives `answer` whole to `reference` and that
 /// `usable` admits.
 ///
-/// It is a typed message, or the answer to a question that names
-/// the ref. `lift`, the `(lift <PR> at <head>)` of a binding, takes only the
-/// answer to a question that holds it, so neither a loose message nor an
-/// answer for another head lifts.
+/// It is a typed message that names the ref itself, or the answer to a
+/// question that names it. `bound`, the `(lift <PR> at <head>)` of a
+/// binding, takes only the answer to a question that holds it, so neither a
+/// typed message nor an answer for another head lifts or holds.
 ///
 /// # Errors
 /// Says what is missing, and to ask the operator.
@@ -145,54 +151,130 @@ pub fn answering<'a>(
     inputs: &'a [Input],
     reference: &str,
     answer: &str,
-    lift: Option<&str>,
+    bound: Option<&str>,
     usable: impl Fn(&Input) -> bool,
 ) -> Result<&'a Input, String> {
     inputs
         .iter()
         .rev()
         .filter(|input| same_words(&input.text, answer))
-        .filter(|input| match (&input.asked, lift) {
-            (Some(asked), Some(lift)) => names(asked, reference) && asked.contains(lift),
+        .filter(|input| match (&input.asked, bound) {
+            (Some(asked), Some(bound)) => names(asked, reference) && asked.contains(bound),
             (Some(asked), None) => names(asked, reference),
-            (None, lift) => lift.is_none(),
+            (None, Some(_)) => false,
+            (None, None) => names(&input.text, reference),
         })
         .find(|input| usable(input))
         .ok_or_else(|| {
-            let what = lift.map_or_else(String::new, |lift| format!(" and holds `{lift}`"));
+            let what = bound.map_or_else(String::new, |bound| format!(" and holds `{bound}`"));
             format!(
                 "this host's transcript holds no unused operator input that answers {reference} with these whole words: put the question with AskUserQuestion, in a text that names {reference}{what}"
             )
         })
 }
 
-/// The ids of the inputs that hold `words` whole, or each part of
-/// `<message> / <answer>`, joined by `+`.
+const UNSAID: &str = "this host's transcript holds no operator message of these whole words: a report's words are no operator's, so ask the operator";
+
+/// The newest of `inputs` whose text is `words` whole.
 ///
 /// # Errors
 /// Says that the operator did not say them here.
-pub fn said(inputs: &[Input], words: &str) -> Result<String, String> {
-    let find = |part: &str| {
-        inputs
-            .iter()
-            .rev()
-            .find(|input| !part.trim().is_empty() && same_words(&input.text, part))
-            .map(|input| input.id.clone())
-    };
-    find(words)
-        .or_else(|| {
-            words.match_indices(" / ").find_map(|(at, slash)| {
-                let (first, second) = (find(&words[..at])?, find(&words[at + slash.len()..])?);
-                Some(format!("{first}+{second}"))
+pub fn said<'a>(inputs: &'a [Input], words: &str) -> Result<&'a Input, String> {
+    inputs
+        .iter()
+        .rev()
+        .find(|input| !words.trim().is_empty() && same_words(&input.text, words))
+        .ok_or_else(|| UNSAID.to_owned())
+}
+
+/// Whether `asked` quotes `words` whole, in double quotes.
+fn quotes(asked: &str, words: &str) -> bool {
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (asked, words) = (flat(asked), flat(words));
+    !words.is_empty()
+        && (asked.contains(&format!("\"{words}\"")) || asked.contains(&format!("“{words}”")))
+}
+
+/// The inputs that give a grant's `words`: the one [`said`] finds, or for
+/// `<message> / <answer>` the message and the newest later answer to an
+/// `AskUserQuestion` question that quotes it whole. The last one decides.
+///
+/// # Errors
+/// Says that the operator did not say them here.
+pub fn said_grant<'a>(inputs: &'a [Input], words: &str) -> Result<Vec<&'a Input>, String> {
+    said(inputs, words).map(|input| vec![input]).or_else(|why| {
+        words
+            .match_indices(" / ")
+            .find_map(|(at, slash)| {
+                let (first, second) = (&words[..at], &words[at + slash.len()..]);
+                inputs.iter().enumerate().rev().find_map(|(place, answer)| {
+                    let asked = answer.asked.as_ref()?;
+                    (same_words(&answer.text, second) && quotes(asked, first))
+                        .then(|| said(&inputs[..place], first).ok())
+                        .flatten()
+                        .map(|message| vec![message, answer])
+                })
             })
-        })
-        .ok_or_else(|| {
-            "this host's transcript holds no operator message of these whole words: a report's words are no operator's, so ask the operator".to_owned()
-        })
+            .ok_or(why)
+    })
+}
+
+/// Take the inputs `turn`, [`said_grant`]'s, for the grant `grant`.
+///
+/// Rows of a grant `known` does not hold are of a recording cut short, and
+/// go.
+///
+/// # Errors
+/// Says that the turn gave a grant already.
+pub fn take_grant(
+    rows: &mut Vec<Row>,
+    turn: &[&Input],
+    grant: &str,
+    known: impl Fn(&str) -> bool,
+) -> Result<(), String> {
+    rows.retain(|row| row[1].strip_prefix(GRANT_TAKEN).is_none_or(&known));
+    if let Some(row) = rows.iter().find(|row| {
+        row[1].starts_with(GRANT_TAKEN) && turn.last().is_some_and(|last| last.id == row[0])
+    }) {
+        return Err(format!(
+            "the operator's message of these words gave {} already, so this is a copy of it: ask the operator",
+            row[1]
+        ));
+    }
+    rows.extend(turn.iter().map(|input| {
+        vec![
+            input.id.clone(),
+            format!("{GRANT_TAKEN}{grant}"),
+            "-".to_owned(),
+        ]
+    }));
+    Ok(())
+}
+
+/// Take `input` for a hold.
+///
+/// # Errors
+/// Says that it gave a hold already.
+pub fn take_hold(rows: &mut Vec<Row>, input: &Input) -> Result<(), String> {
+    if rows
+        .iter()
+        .any(|row| row[0] == input.id && row[1] == HOLD_TAKEN)
+    {
+        return Err(
+            "the operator's message of these words gave a hold already, so this is a copy of it: ask the operator"
+                .to_owned(),
+        );
+    }
+    rows.push(vec![
+        input.id.clone(),
+        HOLD_TAKEN.to_owned(),
+        "-".to_owned(),
+    ]);
+    Ok(())
 }
 
 /// A row of a ledger here: its cells in the header's order.
-type Row = Vec<String>;
+pub type Row = Vec<String>;
 
 fn parse(text: &str, name: &str, header: &str) -> Result<Vec<Row>, String> {
     let width = header.split('\t').count();
@@ -293,6 +375,8 @@ pub struct Reported {
     /// Its description and its starters', nearest first, ` < ` between, as
     /// the host recorded them, or `unknown`.
     pub from: String,
+    /// The brief file the host started it with, or `-`.
+    pub brief: String,
     /// The run whose session was under way, or `-`.
     pub run: String,
     pub done: String,
@@ -307,8 +391,9 @@ pub fn parse_reported(text: &str) -> Result<Vec<Reported>, String> {
             report: row[0].clone(),
             agent: row[1].clone(),
             from: row[2].clone(),
-            run: row[3].clone(),
-            done: row[4].clone(),
+            brief: row[3].clone(),
+            run: row[4].clone(),
+            done: row[5].clone(),
         })
         .collect())
 }
@@ -317,8 +402,16 @@ pub fn parse_reported(text: &str) -> Result<Vec<Reported>, String> {
 pub fn render_reported(rows: &[Reported]) -> String {
     render(
         REPORTS_HEADER,
-        rows.iter()
-            .map(|row| vec![&row.report, &row.agent, &row.from, &row.run, &row.done]),
+        rows.iter().map(|row| {
+            vec![
+                &row.report,
+                &row.agent,
+                &row.from,
+                &row.brief,
+                &row.run,
+                &row.done,
+            ]
+        }),
     )
 }
 
@@ -400,19 +493,85 @@ mod tests {
             input("1", None, "do not lift"),
             input("2", None, "lift"),
             input("3", Some("q1: Lift it? (lift o/a#5 at aaa)"), "lift"),
+            input("4", None, "done"),
+            input("5", None, "q2: go ahead"),
         ];
-        let find = |reference: &str, answer: &str, lift: Option<&str>| {
-            answering(&inputs, reference, answer, lift, |_| true).map(|input| input.id.as_str())
+        let find = |reference: &str, answer: &str, bound: Option<&str>| {
+            answering(&inputs, reference, answer, bound, |_| true).map(|input| input.id.as_str())
         };
         assert_eq!(find("q1", "lift", Some("(lift o/a#5 at aaa)")), Ok("3"));
-        assert_eq!(find("q2", "lift", None), Ok("2"));
+        // A typed message answers only a ref it names, and no bound question.
+        assert!(find("q2", "lift", None).is_err());
+        assert!(find("p1", "done", None).is_err());
+        assert_eq!(find("q2", "q2: go ahead", None), Ok("5"));
+        assert!(find("q1", "q2: go ahead", None).is_err());
+        assert!(find("q2", "q2: go ahead", Some("(lift o/a#5 at aaa)")).is_err());
         assert!(find("q1", "lift", Some("(lift o/a#5 at bbb)")).is_err());
         assert!(find("q11", "lift", Some("(lift o/a#5 at aaa)")).is_err());
         assert!(find("q1", "not lift", None).is_err());
         assert!(answering(&inputs, "q1", "lift", None, |_| false).is_err());
-        assert_eq!(said(&inputs, "do not  lift / lift"), Ok("1+3".to_owned()));
-        assert!(said(&inputs, "do not lift / hold").is_err());
+        let found = said(&inputs, "do not  lift").map(|input| input.id.as_str());
+        assert_eq!(found, Ok("1"));
+        assert!(said(&inputs, "do not lift / lift").is_err());
         assert!(said(&inputs, " ").is_err());
+    }
+
+    /// Two turns give a grant only as a message and the later answer to a
+    /// question that quotes it, and a turn gives one grant and one hold.
+    #[test]
+    fn a_turn_gives_one_grant() {
+        let input = |id: &str, asked: Option<&str>, text: &str| Input {
+            id: id.to_owned(),
+            asked: asked.map(str::to_owned),
+            text: text.to_owned(),
+        };
+        let quoting = "For which project is \"lift them  all\"?";
+        let inputs = [
+            input("0", Some(quoting), "o/early"),
+            input("1", None, "lift them all"),
+            input(
+                "2",
+                Some("Which project should s3 lift them all in?"),
+                "o/b",
+            ),
+            input("3", None, "o/c"),
+            input("4", Some(quoting), "o/a"),
+        ];
+        let ids = |words: &str| {
+            said_grant(&inputs, words).map(|turn| {
+                turn.iter()
+                    .map(|input| input.id.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(ids("lift them all"), Ok(vec!["1".to_owned()]));
+        assert_eq!(
+            ids("lift them all / o/a"),
+            Ok(vec!["1".to_owned(), "4".to_owned()])
+        );
+        for words in [
+            "lift them all / o/early",
+            "lift them all / o/b",
+            "lift them all / o/c",
+            "o/a / lift them all",
+            " / o/a",
+        ] {
+            assert!(ids(words).is_err(), "{words}");
+        }
+
+        let turn = |words: &str| said_grant(&inputs, words).expect("said");
+        let mut rows = Vec::new();
+        let both = turn("lift them all / o/a");
+        take_grant(&mut rows, &both, "g1", |_| false).expect("g1");
+        // Cut short: no grant holds it, so it may be given again.
+        take_grant(&mut rows, &both, "g1", |_| false).expect("g1 again");
+        assert_eq!(rows.len(), 2);
+        for words in ["lift them all / o/a", "lift them all", "o/a"] {
+            take_grant(&mut rows, &turn(words), "g2", |grant| grant == "g1").expect_err(words);
+        }
+        take_hold(&mut rows, &inputs[1]).expect("a hold");
+        take_hold(&mut rows, &inputs[1]).expect_err("a copy");
+        assert_eq!(parse_inputs(&render_inputs(&rows)), Ok(rows));
     }
 
     #[test]

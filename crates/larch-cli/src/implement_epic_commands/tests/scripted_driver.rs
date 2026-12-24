@@ -12,21 +12,26 @@
 #[cfg(test)]
 mod scripted_driver_tests {
     use super::super::{
-        lines,
+        block_on, lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
         names,
     };
     use crate::implement_epic_commands::{
-        COUNTED_FILE, Run, WaitingAddArgs,
+        COUNTED_FILE, ImplementEpicCommand, Run, WaitingAddArgs,
         binding::Pace,
+        dispatch,
         granting::{end_all_from, give, give_from},
         looping::{record_answer, record_answer_from},
         origins::{read_inbox, record_report, record_word},
         steps::{settle_two, waiting_add},
+        watching::{driver_transcript, fixers_ended, session_dir_of, watch_once},
     };
+    use clap::Parser;
     use larch_core::implement_epic::{
+        brief::prompt_line,
         forge::ForgeKind,
         origins::Input,
+        settings::Settings,
         table::{StateTable, Step, StepKind, StepState, render_list},
     };
     use std::{
@@ -353,7 +358,7 @@ mod scripted_driver_tests {
     #[test]
     fn a_mid_session_lift_answer_is_recorded_with_its_grant() {
         let text = driver_text();
-        assert!(text.contains("When `loop-answer`, `loop-grant` or `loop-hold` refuses, relay the message to the operator as it stands, and the loop goes on."));
+        assert!(text.contains("When `loop-answer`, `loop-grant`, `loop-hold`, `loop-word` or `loop-report` refuses, relay the message to the operator as it stands, and the loop goes on"));
         let rule = bullet("- **The operator's words while a session runs.**");
         assert!(
             rule.contains(
@@ -416,6 +421,7 @@ mod scripted_driver_tests {
     fn a_grant_naming_no_project_gets_one_follow_up() {
         let rule = bullet("Where their words name no project, ask once which");
         assert!(rule.contains("`<grant> / <answer>`"), "{rule}");
+        assert!(rule.contains("quotes their words whole"), "{rule}");
         for kind in KINDS {
             let looped = Loop::new(kind);
             looped.start();
@@ -433,10 +439,25 @@ mod scripted_driver_tests {
             // The words alone name no project: `loop-grant` refuses them.
             let refused = give(&looped.dir(), project, words, &Pace::fake(0)).expect_err("refused");
             assert!(refused.contains("nothing granted"), "{refused}");
-            assert_eq!(
-                give(&looped.dir(), project, &recorded, &Pace::fake(0)),
-                Ok(vec![format!("granted g1 {project}")])
-            );
+            let input = |id: &str, asked: Option<String>, text: &str| Input {
+                id: id.to_owned(),
+                asked,
+                text: text.to_owned(),
+            };
+            let quoting = format!("For which projects is \"{words}\"?");
+            let message = input("1", None, words);
+            let answer = input("2", Some(quoting), project);
+            let other = input("2", Some("Which project is s3 in?".to_owned()), project);
+            let (dir, pace) = (looped.dir(), Pace::fake(0));
+            let give = |inputs: &[Input]| give_from(&dir, project, &recorded, inputs, &pace);
+            // A wrong order, and an answer to an unrelated question.
+            give(&[answer.clone(), message.clone()]).expect_err("the answer came first");
+            give(&[message.clone(), other]).expect_err("an unrelated answer");
+            // No other verb takes two turns for one.
+            let turns = [message, answer];
+            record_word(&dir, &recorded, &turns, &pace).expect_err("loop-word");
+            end_all_from(&dir, &recorded, &turns, &pace).expect_err("loop-hold");
+            assert_eq!(give(&turns), Ok(vec![format!("granted g1 {project}")]));
         }
     }
 
@@ -545,21 +566,178 @@ mod scripted_driver_tests {
 
     // ---- the two delivery paths (#9734) ----------------------------------
 
-    /// A host's session directory: session 1, its owner of s1 with a fixer,
-    /// and its skill step's agent.
-    fn host(looped: &Loop) -> PathBuf {
-        let host = looped.scratch().join("host");
-        fs::create_dir_all(host.join("subagents")).expect("host");
-        for (id, meta) in [
-            ("s", r#"{"description":"session 1"}"#),
-            ("o", r#"{"description":"s1 own","parentAgentId":"s"}"#),
-            ("f", r#"{"description":"s1 fix","parentAgentId":"o"}"#),
-            ("k", r#"{"description":"s1 skill","parentAgentId":"s"}"#),
+    /// The driver's own session directory, as the host keeps it: session 1,
+    /// its owner of s1 with the round's two fixers, its skill step's agent,
+    /// and an agent of that one's whose description claims a fixer's chain.
+    /// `run` gets the two fixers' briefs, their ends unreadable.
+    fn host(run: &Path) -> PathBuf {
+        let host = session_dir_of(&driver_transcript(None).expect("the driver's transcript"));
+        let steps = run.join("steps/s1");
+        fs::create_dir_all(&steps).expect("step");
+        for (id, meta, brief) in [
+            ("s", r#"{"description":"session 1"}"#, None),
+            ("o", r#"{"description":"s1 own","parentAgentId":"s"}"#, None),
+            (
+                "f",
+                r#"{"description":"s1 fix","parentAgentId":"o","finished":"?"}"#,
+                Some("brief-fix-1.md"),
+            ),
+            (
+                "g",
+                r#"{"description":"s1 fix","parentAgentId":"o","finished":"?"}"#,
+                Some("brief-fix-1-2.md"),
+            ),
+            (
+                "k",
+                r#"{"description":"s1 skill","parentAgentId":"s"}"#,
+                None,
+            ),
+            (
+                "x",
+                r#"{"description":"s1 fix < s1 own < session 1","parentAgentId":"k"}"#,
+                Some("brief-fix-1.md"),
+            ),
         ] {
-            let file = host.join(format!("subagents/agent-{id}.meta.json"));
-            fs::write(file, meta).expect("meta");
+            let file = host.join(format!("subagents/agent-{id}"));
+            fs::write(file.with_extension("meta.json"), meta).expect("meta");
+            let prompt = brief.map_or_else(String::new, |brief| {
+                prompt_line(&steps.join(brief).display().to_string())
+            });
+            // The host puts attachments before the prompt.
+            let entries = [
+                serde_json::json!({"type": "attachment", "uuid": "a"}),
+                serde_json::json!({"type": "user", "message": {"content": prompt}}),
+                serde_json::json!({"type": "user", "message": {"content": "later"}}),
+            ];
+            let text = entries.map(|entry| entry.to_string()).join("\n");
+            fs::write(file.with_extension("jsonl"), text).expect("transcript");
         }
         host
+    }
+
+    /// One command line of `implement-epic`.
+    #[derive(Parser)]
+    struct Line {
+        #[command(subcommand)]
+        verb: ImplementEpicCommand,
+    }
+
+    fn verb(argv: &[&str]) -> Vec<String> {
+        let line = Line::try_parse_from(std::iter::once("implement-epic").chain(argv.to_vec()))
+            .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
+        lines(dispatch(line.verb))
+    }
+
+    /// An operator's message that starts with a hyphen is words, no flag.
+    #[test]
+    fn words_may_start_with_a_hyphen() {
+        for argv in [
+            &["loop-word", "--words", "- keep g3 small"][..],
+            &["loop-hold", "--words", "- hold"],
+            &["loop-grant", "--projects", "o/a", "--words", "- lift o/a"],
+            &["loop-answer", "--reference", "q1", "--answer", "-1"],
+        ] {
+            let line = std::iter::once(&"implement-epic")
+                .chain(argv)
+                .chain(&["--loop", "l"]);
+            assert!(Line::try_parse_from(line).is_ok(), "{argv:?}");
+        }
+    }
+
+    const FIRST: &str = "clone failed: fixer-1.md attempt 1: no space";
+    const SECOND: &str = "clone failed: fixer-1.md attempt 2: no space";
+
+    /// `loop-report` finds the agent in the driver's own session (#9734),
+    /// and a failure is matched to the attempt the host started its agent
+    /// as: a predecessor claiming its successor's attempt, and a description
+    /// that names a fixer's chain, end no wait.
+    #[test]
+    fn a_failure_is_matched_to_the_attempt_that_reported_it() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let run = session(&looped, 1, &looped.start());
+            host(&run);
+            let steps = run.join("steps/s1");
+            fs::write(steps.join("brief-fix-1.md"), "x").expect("brief");
+            let (dir, run) = (
+                looped.dir().display().to_string(),
+                run.display().to_string(),
+            );
+            let report = |agent: &str, text: &str| {
+                verb(&[
+                    "loop-report",
+                    "--loop",
+                    &dir,
+                    "--agent",
+                    agent,
+                    "--report",
+                    text,
+                ])
+            };
+            let inbox = || verb(&["inbox", "--run", &run]);
+            assert_eq!(
+                report("f", FIRST),
+                ["report r1 s1 fix < s1 own < session 1"]
+            );
+            assert_eq!(
+                inbox(),
+                ["failure\tr1\ts1\ts1 fix: clone failed: fixer-1.md attempt 1: see its report"]
+            );
+            assert_eq!(
+                report("x", FIRST),
+                ["report r2 s1 fix _ s1 own _ session 1 < s1 skill < session 1"]
+            );
+            assert!(inbox()[1].starts_with("report\tr2\t"), "{:?}", inbox());
+            // The successor runs: only its own report is its failure.
+            fs::write(steps.join("brief-fix-1-2.md"), "x").expect("brief");
+            report("f", SECOND);
+            assert_eq!(
+                inbox()[2],
+                "late\tr3\tits agent was not started as fix 1 attempt 2"
+            );
+            report("g", SECOND);
+            assert_eq!(
+                inbox()[3],
+                "failure\tr4\ts1\ts1 fix: clone failed: fixer-1.md attempt 2: see its report"
+            );
+        }
+    }
+
+    /// A failure recorded while the session waits, its fixer's end
+    /// unreadable, is in the inbox once the watch returns, and the brief has
+    /// the session read it before the next watch (#9734).
+    #[test]
+    fn a_failure_recorded_during_a_watch_is_read_after_it() {
+        let brief = shipped("references/v2/session.md");
+        assert!(brief.contains("When a message reached you during a watch, run `inbox --run $RUN` and act on what it prints before the next watch"));
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let run = session(&looped, 1, &looped.start());
+            let host = host(&run);
+            fs::write(run.join("steps/s1/brief-fix-1.md"), "x").expect("brief");
+            fixers_ended(&host, 1, "s1", "s1 fix", 1).expect_err("an unreadable end");
+            let opened = Run::open(&run).expect("run");
+            let inbox = || read_inbox(&opened, &[], &Pace::fake(0)).expect("inbox");
+            assert_eq!(inbox(), ["empty"]);
+            let dir = looped.dir();
+            let settings = Settings {
+                await_seconds: 1,
+                await_poll: 1,
+                ..Settings::default()
+            };
+            let watched = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    record_report(&dir, "f", FIRST, &host, &Pace::fake(0)).expect("loop-report");
+                });
+                block_on(watch_once(&opened, &Pace::real(), &settings, None, true))
+            });
+            assert_eq!(watched.expect("watch").lines, ["watch: waiting"]);
+            assert_eq!(
+                inbox(),
+                ["failure\tr1\ts1\ts1 fix: clone failed: fixer-1.md attempt 1: see its report"]
+            );
+        }
     }
 
     /// A genuine failure that embeds instructions reaches its owner once,
@@ -590,9 +768,8 @@ mod scripted_driver_tests {
             };
             ask(Some(pr(kind, 5)));
             let steps = run.join("steps/s1");
-            fs::create_dir_all(&steps).expect("step");
+            let host = host(&run);
             fs::write(steps.join("brief-fix-1.md"), "x").expect("brief");
-            let host = host(&looped);
             let dir = looped.dir();
             let pace = Pace::fake(0);
             let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_default();

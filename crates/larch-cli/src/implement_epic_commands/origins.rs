@@ -9,11 +9,11 @@
 use super::{
     InboxArgs, LoopReportArgs, LoopWordArgs, Outcome, Run, Verb,
     binding::Pace,
-    fixing::outstanding,
+    fixing::{attempt_brief, outstanding},
     granting::{protocol_two, read_ledger},
     ledger::{RUN_TSV, ledger, questions, read_pairs, session_run},
     operator_answers::hold_ledger,
-    watching::{agent_origin, driver_transcript, session_dir_of},
+    watching::{agent_brief, agent_origin, driver_transcript, session_dir_of},
     write_atomic,
 };
 use larch_core::implement_epic::{
@@ -21,7 +21,7 @@ use larch_core::implement_epic::{
     cost::owner_step,
     operator_answers::{ANSWERED, answer_for, parse_answered},
     origins::{
-        INPUTS, Input, REPORTS, Reported, WORDS, answering, failed_clone, operator_inputs,
+        INPUTS, Input, REPORTS, Reported, Row, WORDS, answering, failed_clone, operator_inputs,
         parse_inputs, parse_reported, parse_words, put_word, render_inputs, render_reported,
         render_words, said,
     },
@@ -42,6 +42,23 @@ pub(super) fn host_inputs() -> Result<Vec<Input>, String> {
     Ok(operator_inputs(&String::from_utf8_lossy(&bytes)))
 }
 
+/// The rows of the loop directory `dir`'s `inputs.tsv`.
+///
+/// # Errors
+/// Names an `inputs.tsv` that can't be read or is malformed.
+pub(super) fn read_inputs(dir: &Path) -> Result<Vec<Row>, String> {
+    parse_inputs(&read_ledger(&dir.join(INPUTS))?)
+}
+
+/// Write `rows` as `dir`'s `inputs.tsv`, under the ledger lock the caller
+/// holds.
+///
+/// # Errors
+/// Fails on a write that fails.
+pub(super) fn write_inputs(dir: &Path, rows: &[Row]) -> Result<(), String> {
+    write_atomic(&dir.join(INPUTS), &render_inputs(rows))
+}
+
 /// Take the operator input that gives `answer` to `reference` as `run` asks
 /// it, under the ledger lock the caller holds, before the answer is
 /// recorded. An input answers a ref once: one taken for an earlier asking is
@@ -54,23 +71,22 @@ pub(super) fn take_input(
     dir: &Path,
     inputs: &[Input],
     (run, reference, answer): (&str, &str, &str),
-    lift: Option<&str>,
+    bound: Option<&str>,
     recorded: bool,
 ) -> Result<(), String> {
-    let path = dir.join(INPUTS);
-    let mut rows = parse_inputs(&read_ledger(&path)?)?;
+    let mut rows = read_inputs(dir)?;
     let taken = |input: &Input| {
         rows.iter()
             .find(|row| row[0] == input.id && row[1] == reference)
     };
-    let input = answering(inputs, reference, answer, lift, |input| {
+    let input = answering(inputs, reference, answer, bound, |input| {
         taken(input).is_none_or(|row| row[2] == run && !recorded)
     })?;
     if taken(input).is_some() {
         return Ok(());
     }
     rows.push(vec![input.id.clone(), reference.to_owned(), run.to_owned()]);
-    write_atomic(&path, &render_inputs(&rows))
+    write_inputs(dir, &rows)
 }
 
 /// Add the operator's `words` to `words.tsv` as `kind`, under the ledger
@@ -123,7 +139,7 @@ pub fn record_word(
     let refused = |why: String| format!("loop-word refused: {why}; nothing recorded");
     let _lock = hold_ledger(pace, dir).map_err(refused)?;
     let input = said(inputs, words).map_err(refused)?;
-    let word = add_word(dir, "word", &input, words).map_err(refused)?;
+    let word = add_word(dir, "word", &input.id, words).map_err(refused)?;
     Ok(vec![format!("word {word}")])
 }
 
@@ -149,8 +165,9 @@ pub fn report(args: &LoopReportArgs) -> Verb {
 }
 
 /// `loop-report`: record the report of the agent `agent`, with its
-/// description and its starters' as the host's session directory `host`
-/// gives them; one the host does not give is recorded as `unknown`.
+/// description and its starters', and the brief it was started with, as the
+/// host's session directory `host` gives them; one the host does not give is
+/// recorded as `unknown`.
 ///
 /// # Errors
 /// Refuses a blank or malformed agent id, a blank report, no protocol-2
@@ -188,6 +205,7 @@ pub fn record_report(
         report,
         agent: agent.to_owned(),
         from,
+        brief: agent_brief(host, agent).unwrap_or_else(|| "-".to_owned()),
         run: run.map_or_else(|| "-".to_owned(), |run| run.display().to_string()),
         done: "-".to_owned(),
     });
@@ -212,7 +230,21 @@ fn failure(run: &Run, row: &Reported, text: &str) -> Option<Result<(String, Stri
         && fs::canonicalize(&row.run).ok() == fs::canonicalize(&run.dir).ok();
     Some(if ours {
         run.step_dir(step)
-            .and_then(|dir| outstanding(&dir, round, attempt))
+            .and_then(|dir| {
+                // The brief the host started it with says which attempt it
+                // is, not the report.
+                let own = fs::canonicalize(&row.brief).is_ok_and(|brief| {
+                    fs::canonicalize(attempt_brief(&dir, round, attempt))
+                        .is_ok_and(|its| its == brief)
+                });
+                if own {
+                    outstanding(&dir, round, attempt)
+                } else {
+                    Err(format!(
+                        "its agent was not started as fix {round} attempt {attempt}"
+                    ))
+                }
+            })
             .map(|()| {
                 let message = format!(
                     "{fixer}: clone failed: fixer-{round}.md attempt {attempt}: see its report"

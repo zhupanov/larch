@@ -176,9 +176,7 @@ pub fn record(
     let mut ended = Vec::new();
     let binding = binding_of(&bindings, reference, &found.question);
     if binding.is_some() == grant.is_some() {
-        let lift = binding
-            .filter(|_| grant_of(grant == Some("lift"), answer) == "lift")
-            .map(|bound| lift_suffix(&bound.pr, &bound.head));
+        let bound = binding.map(|bound| lift_suffix(&bound.pr, &bound.head));
         let recorded = rows
             .iter()
             .any(|row| row.run == found.run && row.reference == reference);
@@ -186,7 +184,7 @@ pub fn record(
             dir,
             inputs,
             (&found.run, reference, answer),
-            lift.as_deref().map(str::trim),
+            bound.as_deref().map(str::trim),
             recorded,
         )
         .map_err(|why| format!("{why}: nothing recorded"))?;

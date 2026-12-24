@@ -99,7 +99,7 @@ Long helpers (`land`, `post-merge`, `reformat-do`, `reformat-check`) each run as
 
 ## Watch, and a late owner
 
-While agents work, wait only with `watch --run $RUN` in the foreground (Bash `timeout` 170000), never in the background and never by ending your turn. Exit 0 `watch: waiting`: wait again, reading nothing. `handback <step>`: record it (*One step's hand-back*). Exit 3 or 4: the tripwire (*Waiting, checkpoints, tripwire*). Exit 5 `late <step> <line>`:
+While agents work, wait only with `watch --run $RUN` in the foreground (Bash `timeout` 170000), never in the background and never by ending your turn. Exit 0 `watch: waiting`: wait again, reading nothing. When a message reached you during a watch, run `inbox --run $RUN` and act on what it prints before the next watch (*The inbox*). `handback <step>`: record it (*One step's hand-back*). Exit 3 or 4: the tripwire (*Waiting, checkpoints, tripwire*). Exit 5 `late <step> <line>`:
 
 - First, a `handback.md` written since this owner's brief (newer than its deadline) is recorded, with no stop. An older one, a predecessor's, takes the stop path below.
 - Else send the owner (`SendMessage` to `<step> own`, or `<step> own <k>`) `stop: past your deadline, your log's last line <line>: hand back more now`, and run `deadline --run $RUN --step <step> --minutes 10`. Its hand-back is *One step's hand-back*'s. Start no successor before its Agent call has returned: the stopped owner may still wait out its fixer or a landing and push, so a successor would be a second owner on its branch.
@@ -146,7 +146,7 @@ Only the newest owner's call counts. An Agent call that returns at once with its
 - A newer `handback.md` is recorded instead: act on it as above.
 - `form <step> <verdict>`: the reply became `handback.md` and is recorded: act on it as above.
 - `no-handback <step>: <why>` with `fixer <step> fix <n> may run`: a fixer may still push, so follow the late-owner path (*Watch, and a late owner*). Once each named fixer's `<step dir>/fixer-<n>.md` is there, run the same `record` with its `--reply` again.
-- `no-handback <step>: <why>` with `successor <step> why=stale`: the jobs are stopped and the anomaly logged. Settle any stop question for the step and start a successor `--why stale` at once; while ending early, start none and give the step up instead (*Ending early*).
+- `no-handback <step>: <why>` with `successor <step> why=stale`: the jobs are stopped and the anomaly logged. Settle any stop question for the step with `--withdrawn <why>` and start a successor `--why stale` at once; while ending early, start none and give the step up instead (*Ending early*).
 
 ## A skill step
 

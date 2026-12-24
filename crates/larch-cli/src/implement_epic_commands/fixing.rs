@@ -252,11 +252,16 @@ fn brief_name(number: u32, k: u32, first: &str) -> String {
     }
 }
 
+/// The brief file of the fixer attempt `attempt` of round `round` in the
+/// step directory `dir`.
+pub(super) fn attempt_brief(dir: &Path, round: u32, attempt: u32) -> PathBuf {
+    dir.join(brief_name(round, attempt, &format!("brief-fix-{round}.md")))
+}
+
 /// How many fixer briefs round `round` has in the step directory `dir`.
 fn fixer_briefs(dir: &Path, round: u32) -> usize {
-    let first = format!("brief-fix-{round}.md");
     (1..=FIXERS_A_ROUND)
-        .filter(|k| dir.join(brief_name(round, *k, &first)).exists())
+        .filter(|k| attempt_brief(dir, round, *k).exists())
         .count()
 }
 

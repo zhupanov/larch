@@ -11,13 +11,15 @@ mod grants_tests {
     use crate::implement_epic_commands::{
         Outcome, Run, WaitingAddArgs, WaitingSettleArgs,
         binding::Pace,
-        granting::{end_all, give},
-        looping::{end_loop, loop_dir, record_answer},
+        granting::{end_all, end_all_from, give, give_from},
+        looping::{end_loop, loop_dir, record_answer, record_answer_from},
+        origins::read_inbox,
         steps::{waiting_add, waiting_settle},
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
         grants::{GRANTED_HEADER, GRANTS, parse_grants},
+        origins::Input,
         table::{StateTable, Step, StepKind, StepState},
     };
     use std::{
@@ -576,7 +578,7 @@ mod grants_tests {
             fs::write(&answered, &before).expect("lose the answer");
             assert_eq!(answer("not yet"), Ok(expected));
             // A grant given after the hold does not beat it.
-            grant(&looped, app(kind), "lift app").expect("g3");
+            grant(&looped, app(kind), "lift app again").expect("g3");
             let error = settle(&run, kind).expect_err("a hold");
             assert!(error.contains("a hold"), "{error}");
             assert!(!run.join("lifts").exists());
@@ -613,6 +615,117 @@ mod grants_tests {
             assert!(grants(&looped).iter().all(|grant| grant.by == "loop-hold"));
             assert_eq!(hold(&looped, "again"), ["ended none"]);
             assert_eq!(file(&answers), text);
+        }
+    }
+
+    fn typed(id: &str, words: &str) -> Input {
+        Input {
+            id: id.to_owned(),
+            asked: None,
+            text: words.to_owned(),
+        }
+    }
+
+    /// One turn gives one grant and one hold (#9734): a copy of a used turn,
+    /// in a later session too, changes nothing, and a turn whose recording
+    /// was cut short may be given again.
+    #[test]
+    fn a_used_turn_gives_no_second_grant_or_hold() {
+        for kind in KINDS {
+            let (looped, run) = running(kind);
+            let dir = looped.dir();
+            let pace = Pace::fake(0);
+            let words = format!("lift any approval {} owes", app(kind));
+            let mut inputs = vec![typed("a", &words), typed("b", "hold it all")];
+            let give = |inputs: &[Input]| give_from(&dir, app(kind), &words, inputs, &pace);
+            let hold = |inputs: &[Input]| end_all_from(&dir, "hold it all", inputs, &pace);
+            let state = || {
+                ["grants.tsv", "words.tsv", "inputs.tsv", "answers.md"]
+                    .map(|name| file(&dir.join(name)))
+            };
+            give(&inputs).expect("g1");
+            // The grant's row lost, its recording was cut short.
+            fs::remove_file(dir.join(GRANTS)).expect("lose the grant");
+            assert_eq!(give(&inputs), Ok(vec![format!("granted g1 {}", app(kind))]));
+            assert_eq!(hold(&inputs), Ok(vec!["ended g1".to_owned()]));
+            let before = state();
+            let error = give(&inputs).expect_err("a copied grant");
+            assert!(error.contains("gave grant g1 already"), "{error}");
+            assert_eq!(state(), before);
+            end_session(&looped, 1, "next", &run);
+            give(&inputs).expect_err("a copied grant, a session later");
+            // The operator says it again: a new turn, and a new grant.
+            inputs.push(typed("c", &words));
+            give(&inputs).expect("g2");
+            let granted = state();
+            let error = hold(&inputs).expect_err("a copied hold");
+            assert!(error.contains("gave a hold already"), "{error}");
+            assert_eq!(state(), granted);
+            assert!(grants(&looped)[1].open());
+        }
+    }
+
+    /// A hold with no open grant is kept for the session, mid-session and
+    /// between sessions, once though its recording is tried again (#9734).
+    #[test]
+    fn a_hold_with_no_open_grant_reaches_the_inbox() {
+        for kind in KINDS {
+            let (looped, run) = running(kind);
+            let dir = looped.dir();
+            let inbox = |run: &Path| {
+                read_inbox(&Run::open(run).expect("run"), &[], &Pace::fake(0)).expect("inbox")
+            };
+            for _ in 0..2 {
+                assert_eq!(hold(&looped, "hold everything"), ["ended none"]);
+                fs::remove_file(dir.join("inputs.tsv")).expect("cut short");
+            }
+            assert_eq!(inbox(&run), ["word\tw1\thold\thold everything"]);
+            end_session(&looped, 1, "next", &run);
+            assert_eq!(hold(&looped, "still hold"), ["ended none"]);
+            let id = value(&looped.start(), "id").to_owned();
+            assert_eq!(
+                inbox(&looped.run(2, &id)),
+                [
+                    "word\tw1\thold\thold everything",
+                    "word\tw2\thold\tstill hold"
+                ]
+            );
+        }
+    }
+
+    /// A `hold` given for another head answers nothing and ends no grant
+    /// (#9734).
+    #[test]
+    fn a_hold_for_another_head_changes_nothing() {
+        for kind in KINDS {
+            let (looped, run) = running(kind);
+            add(&run, kind).expect("bound");
+            grant(&looped, app(kind), "lift app").expect("g1");
+            let dir = looped.dir();
+            let state = || {
+                [
+                    run.join("waiting.tsv"),
+                    dir.join("answered.tsv"),
+                    dir.join("bound.tsv"),
+                    dir.join(GRANTS),
+                    dir.join("inputs.tsv"),
+                ]
+                .map(|path| file(&path))
+            };
+            let before = state();
+            let answer = |at: &str| {
+                let inputs = [Input {
+                    id: at.to_owned(),
+                    asked: Some(format!("q1: Lift it? (lift {} at {at})", pr(kind, 5))),
+                    text: "hold".to_owned(),
+                }];
+                record_answer_from(&dir, "q1", "hold", Some("hold"), &inputs, &Pace::fake(0))
+            };
+            let error = answer(&head('b')).expect_err("another head");
+            assert!(error.contains("nothing recorded"), "{error}");
+            assert_eq!(state(), before);
+            answer(&head('a')).expect("this head");
+            assert!(!grants(&looped)[0].open());
         }
     }
 
