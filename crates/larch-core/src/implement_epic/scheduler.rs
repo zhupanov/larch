@@ -23,6 +23,7 @@ use super::limit::Room;
 use super::table::{
     StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, project_of, reference_step,
 };
+use super::waiting::person_holds;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Everything the scheduler reads.
@@ -59,11 +60,19 @@ pub struct Limit<'a> {
 /// project.
 const PR_MERGED: &str = "merged";
 
-/// The steps the waiting list holds: each row's `holds`, plus a person row's
-/// own step.
+/// The steps held: each waiting row's `holds`, plus a person row's own step.
+/// Under protocol 2 an unfinished person step also holds what its note
+/// records ([`person_holds`]), with or without its row (#9773).
 #[must_use]
-pub fn held(waiting: &[WaitingRow]) -> BTreeSet<&str> {
+pub fn held<'a>(table: &'a StateTable, waiting: &'a [WaitingRow]) -> BTreeSet<&'a str> {
     let mut held = BTreeSet::new();
+    for step in table.steps.iter().filter(|step| {
+        table.protocol == 2 && step.kind == StepKind::Person && !step.state.is_finished()
+    }) {
+        // Another person step may hold this one, whatever the table's order.
+        let holds = person_holds(&step.note).into_iter().flatten();
+        held.extend(holds.filter(|name| *name != step.name));
+    }
     for row in waiting {
         held.extend(row.holds.iter().map(String::as_str));
         if row.kind == WaitingKind::Person {
@@ -287,7 +296,7 @@ fn walk<'a>(table: &'a StateTable, lender: &'a Step) -> Vec<&'a Step> {
 pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
     let table = inputs.table;
     let v2 = table.protocol == 2;
-    let held = held(inputs.waiting);
+    let held = held(table, inputs.waiting);
     let running: BTreeSet<&str> = inputs.running.iter().map(String::as_str).collect();
     let with_agent = table
         .steps
@@ -1429,5 +1438,22 @@ mod tests {
         table.steps[1].merge_after.clear();
         table.steps[1].blocked_by = list("z");
         assert_eq!(walked(&table, "a"), ["x", "z"]);
+    }
+
+    /// #9773: a person step holds another whatever the table's order, and
+    /// never itself.
+    #[test]
+    fn a_person_step_holds_another_in_either_order() {
+        let person = |name: &str, note: &str| {
+            let mut step = step(name, StepKind::Person, StepState::Todo, "-");
+            note.clone_into(&mut step.note);
+            step
+        };
+        let (a, b) = (person("a", "holds: a,b"), person("b", "holds: x"));
+        let x = widget("x", 1, StepState::Todo, "-");
+        for steps in [vec![a.clone(), b.clone(), x.clone()], vec![b, a, x]] {
+            let table = v2(steps);
+            assert_eq!(held(&table, &[]), BTreeSet::from(["b", "x"]));
+        }
     }
 }

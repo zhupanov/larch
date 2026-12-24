@@ -399,6 +399,27 @@ impl Evidence<Answered> {
         answer_for(self.rows(), reference, question).map(|index| self.checked(index))
     }
 
+    /// The newest answer to `reference` asking `question` that a settle used
+    /// at `used`: what the retry of one cut short goes on from.
+    #[must_use]
+    pub fn behind(
+        &self,
+        reference: &str,
+        question: &str,
+        used: &str,
+    ) -> Option<Checked<'_, Answered>> {
+        let question = cell_text(question);
+        self.rows()
+            .iter()
+            .rposition(|row| {
+                !row.open()
+                    && row.used == used
+                    && row.reference == reference
+                    && row.question == question
+            })
+            .map(|index| self.checked(index))
+    }
+
     /// The ledger with `answer` used at `now`.
     pub fn using(&self, answer: &Checked<Answered>, now: &str) -> Rewrite {
         self.rewrite(|rows| now.clone_into(&mut rows[answer.index].used))
@@ -424,6 +445,17 @@ impl Evidence<Bound> {
     #[must_use]
     pub fn to(&self, reference: &str, question: &str) -> Option<Checked<'_, Bound>> {
         binding_of(self.rows(), reference, question).map(|index| self.checked(index))
+    }
+
+    /// The newest binding of `reference` asking `question`, used or not: what
+    /// a retirement cut short after it used the binding goes on from.
+    #[must_use]
+    pub fn asked(&self, reference: &str, question: &str) -> Option<Checked<'_, Bound>> {
+        let question = cell_text(question);
+        self.rows()
+            .iter()
+            .rposition(|row| row.reference == reference && row.why == question)
+            .map(|index| self.checked(index))
     }
 
     /// The newest binding, used or not, that `lift` was taken on: what the

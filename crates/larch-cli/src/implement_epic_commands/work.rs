@@ -374,15 +374,7 @@ pub fn work_round(args: &WorkRoundArgs) -> Verb {
         let key = work::key(&args.work);
         let why = work::cap_question(&key, args.round, &positions);
         // A question this cap added already, its result unwritten, is kept.
-        let there = run
-            .waiting()?
-            .into_iter()
-            .find(|row| row.kind == WaitingKind::Question && row.why == why)
-            .map(|row| row.reference);
-        let reference = match there {
-            Some(reference) => reference,
-            None => super::waitlist::add_row(&run, WaitingKind::Question, "", &[], &why)?.reference,
-        };
+        let reference = super::waitlist::ask_once(&run, &[], &why)?;
         format!("capped {} question {reference}", args.round)
     };
     write_atomic(&dir.join(work::RESULT_FILE), &format!("{result}\n"))?;
