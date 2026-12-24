@@ -710,7 +710,7 @@ struct Attempt {
     expected: String,
     agreed: String,
     merge_commit: Option<String>,
-    /// Whether this landing sent a merge of it.
+    /// Whether this landing, or an earlier one it checks, sent a merge of it.
     sent: bool,
 }
 
@@ -992,6 +992,9 @@ impl Lander<'_> {
                         attempt.merge_commit = Some(commit);
                         return Ok(Next::Done(None));
                     }
+                    if self.queue_waited(start) {
+                        return self.unrevised(attempt, true);
+                    }
                 }
                 (ChangeState::Closed, _) => {
                     return Ok(Next::Done(Some(Landing::Blocked(format!(
@@ -1007,7 +1010,7 @@ impl Lander<'_> {
                 }
                 (ChangeState::Open, _) => {}
             }
-            if u64::try_from(self.pace.now() - start).unwrap_or(0) >= limits::CI_LIMIT_SECONDS {
+            if self.queue_waited(start) {
                 return Ok(Next::Done(Some(Landing::Red {
                     pr: attempt.pr.clone(),
                     status: "failed".to_owned(),
@@ -1016,6 +1019,22 @@ impl Lander<'_> {
             }
             self.pace.sleep(limits::CI_POLL_SECONDS).await;
         }
+    }
+
+    /// Whether a queue wait begun at `start` has used up the CI wait's limit.
+    fn queue_waited(&self, start: i64) -> bool {
+        u64::try_from(self.pace.now() - start).unwrap_or(0) >= limits::CI_LIMIT_SECONDS
+    }
+
+    /// The end for a PR that reads merged while the forge shows no full
+    /// commit id for it: the outcome is still unknown. A merge this step sent
+    /// is kept, so the next landing checks it again.
+    fn unrevised(&self, attempt: &mut Attempt, queue: bool) -> Result<Next, String> {
+        if attempt.sent && !self.sent_file()?.exists() {
+            self.sending(attempt, queue)?;
+        }
+        let why = "it is merged, but no full commit id is shown".to_owned();
+        self.merged(attempt, Ok(MergeResult::Unknown(why)))
     }
 
     /// The file of the merge this step sent and has no known outcome of.
@@ -1042,18 +1061,25 @@ impl Lander<'_> {
         super::ledger::remove_file(&self.sent_file()?)
     }
 
-    /// Check a merge an earlier landing sent for this PR and never learned
-    /// the outcome of. `None` when nothing stands in the way of a new try.
-    async fn recheck_sent(&self, attempt: &mut Attempt) -> Result<Option<Next>, String> {
+    /// The merge an earlier landing sent for `pr` and never learned the
+    /// outcome of.
+    fn pending(&self, pr: &str) -> Result<Option<SentMerge>, String> {
         let path = self.sent_file()?;
         let Some(text) = larch_core::implement_epic::read_optional(&path)? else {
             return Ok(None);
         };
         let sent = SentMerge::parse(&text)
             .ok_or_else(|| format!("{}: not a sent merge", path.display()))?;
-        if sent.pr != attempt.pr {
+        Ok((sent.pr == pr).then_some(sent))
+    }
+
+    /// Check a [`Self::pending`] merge of this PR. `None` when nothing stands
+    /// in the way of a new try.
+    async fn recheck_sent(&self, attempt: &mut Attempt) -> Result<Option<Next>, String> {
+        let Some(sent) = self.pending(&attempt.pr)? else {
             return Ok(None);
-        }
+        };
+        attempt.sent = true;
         let open = Ok(MergeResult::Unknown(
             "sent by an earlier landing".to_owned(),
         ));
@@ -1667,8 +1693,14 @@ impl Lander<'_> {
             ChangeState::Merged if attempt.sent && change.head != attempt.expected => {
                 return self.elsewhere(attempt, &change.head);
             }
+            // A merge of this step's, or one whose shown id is no full commit
+            // id, is not landed until the forge names its revision.
             ChangeState::Merged => {
+                let named = change.merge_commit.is_some();
                 attempt.merge_commit = change.merge_commit.filter(|sha| timeline::is_full_sha(sha));
+                if attempt.merge_commit.is_none() && (attempt.sent || named) {
+                    return self.unrevised(attempt, false);
+                }
                 return Ok(Next::Done(None));
             }
             ChangeState::Closed => {
@@ -2042,13 +2074,14 @@ async fn land_held(
             merge_commit: None,
             sent: false,
         };
-        let before = forge
-            .read_change(pr)
-            .await
-            .map_err(|error| error.to_string())?
-            .state;
+        // A merge still to be checked is checked even when this read fails.
+        let before = match forge.read_change(pr).await {
+            Ok(change) => Some(change.state),
+            Err(_) if lander.pending(pr)?.is_some() => None,
+            Err(error) => return Err(error.to_string()),
+        };
         let end = lander.land_one(&mut attempt).await?;
-        merged_any |= before != ChangeState::Merged && attempt.merge_commit.is_some();
+        merged_any |= before != Some(ChangeState::Merged) && attempt.merge_commit.is_some();
         heads.push(format!(
             "head {pr} {} {}",
             attempt.expected,

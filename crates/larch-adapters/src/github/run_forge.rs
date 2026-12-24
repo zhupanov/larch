@@ -1872,15 +1872,16 @@ impl<'a> GitHubRunForge<'a> {
     }
 }
 
-/// The state and head a PR's REST answer shows. One with no known state or no
-/// full head is a failed read, never a closed PR.
+/// The state and head a PR's REST answer shows. One with no known state, one
+/// that contradicts itself (open and merged) or one with no full head is a
+/// failed read, never a closed or merged PR.
 fn state_and_head(value: &Value) -> Result<(ChangeState, String), Failure> {
     let state = match (
         text(value, "state").as_str(),
         value.get("merged").and_then(Value::as_bool),
     ) {
-        (_, Some(true)) => ChangeState::Merged,
-        ("open", _) => ChangeState::Open,
+        ("closed", Some(true)) => ChangeState::Merged,
+        ("open", None | Some(false)) => ChangeState::Open,
         ("closed", Some(false)) => ChangeState::Closed,
         _ => {
             let why = "the PR's answer shows no known state";
@@ -1895,8 +1896,8 @@ fn state_and_head(value: &Value) -> Result<(ChangeState, String), Failure> {
 }
 
 /// Map an enqueue's GraphQL answer. It is refused, or denied, only when every
-/// error is the mutation's own and its type says so; GitHub's timeouts and
-/// partial answers leave the outcome open.
+/// error is the mutation's own, its type says so and the mutation returned
+/// nothing; GitHub's timeouts and partial answers leave the outcome open.
 ///
 /// # Errors
 /// A missing right.
@@ -1916,6 +1917,10 @@ pub fn enqueue_result(answer: &Value) -> Result<MergeResult, Failure> {
         });
     }
     let detail = Value::from(errors.clone()).to_string();
+    let returned = answer.pointer("/data/enqueuePullRequest");
+    if returned.is_some_and(|data| !data.is_null()) {
+        return Ok(MergeResult::Unknown(detail));
+    }
     let mut denied = false;
     for error in errors {
         let kind = text(error, "type");

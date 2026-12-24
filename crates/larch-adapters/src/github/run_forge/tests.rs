@@ -796,6 +796,19 @@ mod github_run_forge_tests {
                 "{answer}"
             );
         }
+        // What the mutation returned beside an error leaves the outcome open.
+        for data in [
+            entry,
+            json!({"enqueuePullRequest": {"mergeQueueEntry": null}}),
+        ] {
+            for kind in ["UNPROCESSABLE", "FORBIDDEN"] {
+                let answer = json!({"data": data, "errors": [error(kind)]});
+                assert!(
+                    matches!(enqueue_result(&answer), Ok(MergeResult::Unknown(_))),
+                    "{answer}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -830,6 +843,9 @@ mod github_run_forge_tests {
             json!({"state": "odd", "merged": false, "head": head}),
             json!({"state": "closed", "head": head}),
             json!({"state": "closed", "merged": true}),
+            json!({"merged": true, "head": head}),
+            json!({"state": "odd", "merged": true, "head": head}),
+            json!({"state": "open", "merged": true, "head": head}),
             json!({"state": "closed", "merged": false, "head": {"sha": "abc1234", "ref": "b"}}),
         ] {
             let (service, _) = scripted(vec![
