@@ -91,10 +91,6 @@ shape-restricted field that the owner validates. The same leaf moved `epic verif
 `epic verify-completion` to Rust; both prove a completed run entirely from
 recorded artifacts and reach no GitHub service, so neither joins a row.
 
-Issue #8932 added `issue search-implementing` to the `issue-reads` row. It uses
-the typed, bounded issue search as a recall filter, then applies the exact path
-and lifecycle-title predicates locally before returning a match.
-
 The `design-issue-read` row records the #8578 cutover of `design step0-route`.
 Following the #7672 canonical GitHub-service result, its Step 0b issue read moved
 from the retired Python `gh issue view` to the typed `OctocrabGitHubService`
@@ -227,11 +223,11 @@ actions	crates/larch-adapters/src/github_actions.rs	rust	#7676,#7685,#8362,#8862
 attestations	crates/larch-adapters/src/github/attestation.rs	rust	#7674	complete	complete	complete	release validate-assets
 comments	crates/larch-adapters/src/github_rest.rs	rust	#7680,#7682,#9112	complete	complete	complete	clarify *,epic mutate,epic reconcile-in-flight,epic wire
 dependency-consumers	crates/larch-adapters/src/github/operations.rs	rust	#7682	complete	complete	complete	deps *
-issue-dependencies	crates/larch-adapters/src/github/operations.rs	rust	#7682,#7685,#8946,#9112	complete	complete	complete	block-issue *,issue add-blocked-by,issue create-batch,epic wire,epic prepare,epic mutate,combine-issues apply
+issue-dependencies	crates/larch-adapters/src/github/operations.rs	rust	#7682,#7685,#8946,#9112	complete	complete	complete	block-issue *,issue add-blocked-by,issue create-batch,epic wire,epic prepare,epic mutate
 issue-sub-issues	crates/larch-adapters/src/github/operations.rs	rust	#7682,#9112	complete	complete	complete	issue add-sub-issue,epic wire,epic prepare,epic mutate
 issue-creation	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7682,#8946	complete	complete	complete	issue cleanup-failed,issue create-batch,issue create-one,issue write-sentinel
 issue-body-blocks	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7680,#7682	complete	complete	complete	named-block write,plan-block read,plan-block write
-issue-reads	crates/larch-adapters/src/github_rest.rs	rust	#7680,#7682,#7685,#8927,#9112	complete	complete	complete	design pause-load,design pause-save,issue context,issue fetch-issue-details,issue info,issue list-issues,issue search-implementing,issue state,epic prepare,epic reconcile-in-flight,epic mutate,epic wire
+issue-reads	crates/larch-adapters/src/github_rest.rs	rust	#7680,#7682,#7685,#8927,#9112	complete	complete	complete	design pause-load,design pause-save,issue context,issue fetch-issue-details,issue info,issue list-issues,issue state,epic prepare,epic reconcile-in-flight,epic mutate,epic wire
 stall-report-reads	crates/larch-adapters/src/github_rest.rs	rust	#7677,#7680,#8928	complete	complete	complete	stall-recovery file-report
 stall-report-mutations	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7677,#7680,#8928	complete	complete	complete	stall-recovery file-report
 design-issue-read	crates/larch-adapters/src/github/operations.rs	rust	#7680	complete	complete	complete	design step0-route
@@ -243,7 +239,6 @@ audit-report-issues	crates/larch-adapters/src/github_rest.rs	rust	#7682	complete
 audit-report-closure	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7682	complete	complete	complete	audit-runs close-priors
 audit-pull-requests	crates/larch-adapters/src/github/operations.rs	rust	#7682	complete	complete	complete	audit-runs map-runs,audit-runs preflight,audit-runs resolve-prs
 rebalance-pull-requests	crates/larch-adapters/src/github/operations.rs	rust	#7685	complete	complete	complete	rebalance-tests run
-combine-issues	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7682	complete	complete	complete	combine-issues *
 label-dependency-mutations	crates/larch-adapters/src/github_rest.rs	rust	#7682	complete	complete	complete	block-issue *
 labels	crates/larch-adapters/src/github_rest.rs	rust	#7680	complete	complete	complete	clarify label,design file-oos-annotate
 design-oos-label-mutations	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7680	complete	complete	complete	design file-oos-annotate
@@ -299,15 +294,12 @@ epic #9677 touch. A shared operation outlives any one caller in its row.
 
 | Write | Live callers | Shared owner |
 |---|---|---|
-| Creating the combined issue | `combine-issues apply` | `create_with_rollback` in `issue_mutation_support.rs`, which closes the orphan a failed create leaves. Also used by issue filing, `tracking-issue create-issue`, `audit-epic apply`, `report-tokens analyze` and `stall-recovery file-report` |
-| Closing issue-combination sources | `combine-issues apply`, `close-sources` and `close-stale` | `IssueMutationOwner::close_with_comment`, also used by `audit-runs close-priors` and the design terminal commands |
-| Dependency edges of a combined issue | `combine-issues apply` writes the inherited edges itself. `skills/combine-issues/SKILL.md` also calls `block-issue add-blocked-by` for a blocked item, and `issue add-blocked-by` for remapped and audit edges | `OctocrabGitHubService::add_blocked_by` in `github/operations.rs`. In `issue_dependency_commands.rs`, `block-issue add-blocked-by` calls it from `mutate_block_issue`, and `issue add-blocked-by` from `apply_blocked_by_edge` |
-| Dependency edges from the dependency audit | `deps apply` | `apply_blocked_by` in `issue_dependency_commands.rs`, over the same adapter method. Also used by `oos file`; `issue create-batch` uses its policy variant, and `decompose migrate-deps` calls the adapter directly |
+| Dependency edges from the dependency audit | `deps apply` | `apply_blocked_by` in `issue_dependency_commands.rs`, over `OctocrabGitHubService::add_blocked_by` in `github/operations.rs`. Also used by `oos file`; `issue create-batch` uses its policy variant, and `decompose migrate-deps` calls the adapter directly |
 | Rewriting and closing issues from the dependency audit | `deps apply` | `IssueMutationOwner::apply` and `close_not_planned`, also used by issue filing, `decompose` and `triage apply` |
 
-The `combine-issues` writes and `issue add-blocked-by` pass the live-mutation
-gate with `--operator-invoked` or a run context. `block-issue add-blocked-by`
-requires `--operator-invoked` and has no run-context flags. `deps apply`
+`issue add-blocked-by` passes the live-mutation gate with `--operator-invoked`
+or a run context. `block-issue add-blocked-by` requires
+`--operator-invoked` and has no run-context flags. `deps apply`
 rewrites bodies and adds edges with the operator's authorization built in,
 because the skill asks before it runs the command. Its closes go through
 `close_not_planned`, which takes no authorization.

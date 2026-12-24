@@ -28,7 +28,6 @@ repos:
         additional_dependencies: [shellcheck-py==0.11.0.1]
         files: |
           (?x)^(
-            \.claude/skills/combine\-issues/scripts/search\-implementing\-issue\.sh|
             scripts/audit\-edit\-write\.sh|
             scripts/block\-submodule\-edit\.sh|
             scripts/check\-stale\-plugin\.sh|
@@ -250,7 +249,6 @@ repos:
         language: system
         files: |
           (?x)^(
-            \.claude/skills/combine\-issues/scripts/search\-implementing\-issue\.sh|
             scripts/audit\-edit\-write\.sh|
             scripts/block\-submodule\-edit\.sh|
             scripts/check\-stale\-plugin\.sh|

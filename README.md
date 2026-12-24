@@ -16,7 +16,7 @@ Active development, issues, and releases are hosted at [zhupanov/larch](https://
 
 ## Support Skills
 
-- Manage issues and their dependencies: `/issue`, `/epic`, `/implement-epic`, `/audit-epic-run`, `/audit-epic`, `/file-bug`, `/triage`, `/combine-issues`, `/block-issue`, `/deps`
+- Manage issues and their dependencies: `/issue`, `/epic`, `/implement-epic`, `/audit-epic-run`, `/audit-epic`, `/file-bug`, `/triage`, `/block-issue`, `/deps`
 - Various analysis tools: `/report-tokens`, `/fluff-analysis`, `/difficulty-calibration`, `/rejected-analysis`, `/analyze-issues`, `/audit-runs`
 - `larch` management: `/status`, `/upgrade-larch`
 
@@ -98,12 +98,6 @@ larch ships **public skills** with the plugin (`skills/`); **private** skills li
       <td><code>[--run-id &lt;ID&gt;]</code></td>
     </tr>
     <tr><td colspan="2">Remove stale larch session temp directories from <code>~/.cache/larch/sessions/</code>, <code>/tmp</code>, and the OS temp root <code>$TMPDIR</code> resolves to (a per-user path distinct from <code>/tmp</code> on macOS) by a bounded five-level nested-activity scan (<code>LARCH_CLEANUP_RETENTION_DAYS</code>, default 7): a directory is deleted only when the scan finds no file newer than the cutoff, so a directory with fresh deep activity is retained even when its top-level mtime is stale. Live session directories named by current environment or session pointers are retained regardless of age. Reaps dangling <code>current-design-env-*.sh</code> symlinks. Always runnable regardless of concurrent Claude sessions.</td></tr>
-    <tr><td colspan="2"><hr></td></tr>
-    <tr>
-      <td><a href="docs/skills.md#combine-issues"><code>/combine-issues</code></a></td>
-      <td><code>[--oos]</code></td>
-    </tr>
-    <tr><td colspan="2">Combine related issues from the 100 most recent open issues into fewer broader ones (closing the sources) to reduce token spend. <code>--oos</code> operates only on <code>[OOS]</code>-prefixed issues, discards stale items, and proposes an aggressive combination scheme.</td></tr>
     <tr><td colspan="2"><hr></td></tr>
     <tr>
       <td><a href="docs/skills.md#audit-epic"><code>/audit-epic</code></a></td>

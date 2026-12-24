@@ -38,7 +38,6 @@ permissions or hooks only to silence the compatibility warning.
 - [`/block-issue`](#block-issue)
 - [`/file-bug`](#file-bug)
 - [`/cleanup`](#cleanup)
-- [`/combine-issues`](#combine-issues)
 - [`/debate`](#debate)
 - [`/deps`](#deps)
 - [`/design`](#design)
@@ -84,14 +83,6 @@ Investigate a user-described bug inline, compose a detailed issue body, then del
 **Source**: [`skills/cleanup/SKILL.md`](../skills/cleanup/SKILL.md)
 
 Remove stale larch session temp directories from `~/.cache/larch/sessions/`, `/tmp`, and the OS temp root `$TMPDIR` resolves to (a per-user path distinct from `/tmp` on macOS, and where bare `tempfile.mkdtemp()`/`mkstemp()` calls actually land) by age (`LARCH_CLEANUP_RETENTION_DAYS`, default 7). Directories are removed only when no file within the bounded five-level scan is newer than the cutoff; a directory with fresh deep activity (≤ 5 levels) is retained even when its top-level mtime is old. Live session directories named by current environment or session pointers are retained regardless of age. Matching loose top-level files under either temp root are removed by top-level age and pattern match. Reaps dangling `current-design-env-*.sh` symlinks. Always runnable — reports `SESSION_COUNT` for visibility but does not abort when multiple Claude sessions are active. The optional `--run-id <ID>` overrides the auto-generated run identifier.
-
-### `/combine-issues`
-
-**Arguments**: `[--oos]`
-
-**Source**: [`skills/combine-issues/SKILL.md`](../skills/combine-issues/SKILL.md)
-
-Reduce open issue count by merging related open issues into combined ones (closing the sources), so fewer, broader issues mean fewer `/design` + `/implement` cycles. Candidate analysis is limited to the 100 most recent open issues. Good candidates share a code area, apply a similar change pattern across files, overlap in scope, or are small sequential dependencies. Post-combination `close-sources` comments include the durable `larch:combined-away` marker used by `/analyze-issues` combined-away docking; stale-only `close-stale` must not carry it. `--oos` switches to OOS mode: it operates only on issues whose title starts with `[OOS]`, checks each item for actuality and merit, discards stale items, stages low-merit rejections for approval, and proposes an aggressive combination scheme.
 
 ### `/audit-epic`
 

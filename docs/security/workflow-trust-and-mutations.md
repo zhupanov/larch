@@ -448,18 +448,9 @@ process to preserve its own output envelope. Later Rust callers use
 `larch_adapters::github::IssueMutationOwner`, which applies the shared
 live-mutation gate before its first read, serializes through the shared GitHub
 runtime lock, redacts outbound titles, bodies, and comments, and proves a
-fresh exact read-back without a blind retry. `/combine-issues` candidate
-discovery reads at most the 100 most recent open issues. Its Rust-owned apply
-path reads every selected source's native blockers before creation, re-adds those
-blockers to the combined issue, and verifies the full set before it can
-close a source. A partial transfer leaves sources open and reports the durable
-combined issue URL. Deferred source closure re-reads the combined host and each
-source's active blockers; missing or unverifiable inherited edges leave that
-source open. If a source-close batch becomes partial after the combined issue
-is durable, it also reports that URL and its exact closure tally. A close
-comment is published before the close while holding the same mutation lock;
-comment, close, or closed-state failure is never reported as a successful
-close.
+fresh exact read-back without a blind retry. A close comment is published
+before the close while holding the same mutation lock; comment, close, or
+closed-state failure is never reported as a successful close.
 
 `audit-runs close-priors` first performs a bounded labeled issue read and
 refuses without commenting or closing when more than one matching prior report

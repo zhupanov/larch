@@ -1341,96 +1341,6 @@ migration_issue = 8067
 clean_install_test = "clean-install-cleanup-run"
 
 [[commands]]
-domain = "combine-issues"
-verb = "apply"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8181
-clean_install_test = "clean-install-combine-issues-apply"
-
-[[commands]]
-domain = "combine-issues"
-verb = "close-eligible"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8181
-clean_install_test = "clean-install-combine-issues-close-eligible"
-
-[[commands]]
-domain = "combine-issues"
-verb = "close-sources"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8181
-clean_install_test = "clean-install-combine-issues-close-sources"
-
-[[commands]]
-domain = "combine-issues"
-verb = "close-stale"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8181
-clean_install_test = "clean-install-combine-issues-close-stale"
-
-[[commands]]
-domain = "combine-issues"
-verb = "fetch"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8181
-clean_install_test = "clean-install-combine-issues-fetch"
-
-[[commands]]
-domain = "combine-issues"
-verb = "fetch-deps"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8181
-clean_install_test = "clean-install-combine-issues-fetch-deps"
-
-[[commands]]
-domain = "combine-issues"
-verb = "list-open"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8181
-clean_install_test = "clean-install-combine-issues-list-open"
-
-[[commands]]
-domain = "combine-issues"
-verb = "plan-audit"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8181
-clean_install_test = "clean-install-combine-issues-plan-audit"
-
-[[commands]]
-domain = "combine-issues"
-verb = "plan-inherited"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8181
-clean_install_test = "clean-install-combine-issues-plan-inherited"
-
-[[commands]]
-domain = "combine-issues"
-verb = "prose-audit"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8181
-clean_install_test = "clean-install-combine-issues-prose-audit"
-
-[[commands]]
 domain = "debate"
 verb = "abort"
 machine_stdout = true
@@ -3426,15 +3336,6 @@ owner = "rust"
 planning_issue = 9111
 migration_issue = 9111
 clean_install_test = "clean-install-issue-resolve-repo"
-
-[[commands]]
-domain = "issue"
-verb = "search-implementing"
-machine_stdout = true
-owner = "rust"
-planning_issue = 8927
-migration_issue = 8932
-clean_install_test = "clean-install-issue-search-implementing"
 
 [[commands]]
 domain = "issue"
@@ -7473,11 +7374,6 @@ rust = ["block-issue add-blocked-by"]
 path = "skills/cleanup/SKILL.md"
 kind = "skill"
 rust = ["cleanup run"]
-
-[[callers]]
-path = "skills/combine-issues/SKILL.md"
-kind = "skill"
-rust = ["block-issue add-blocked-by", "combine-issues apply", "combine-issues close-eligible", "combine-issues close-sources", "combine-issues close-stale", "combine-issues fetch", "combine-issues fetch-deps", "combine-issues list-open", "combine-issues plan-audit", "combine-issues plan-inherited", "combine-issues prose-audit", "gh resolve-repo", "issue add-blocked-by", "issue search-implementing"]
 
 [[callers]]
 path = "skills/debate/SKILL.md"
