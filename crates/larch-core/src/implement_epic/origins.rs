@@ -197,7 +197,7 @@ fn quotes(asked: &str, words: &str) -> bool {
 
 /// The inputs that give a grant's `words`: the one [`said`] finds, or for
 /// `<message> / <answer>` the message and the newest later answer to an
-/// `AskUserQuestion` question that quotes it whole. The last one decides.
+/// `AskUserQuestion` question that quotes it whole.
 ///
 /// # Errors
 /// Says that the operator did not say them here.
@@ -225,7 +225,8 @@ pub fn said_grant<'a>(inputs: &'a [Input], words: &str) -> Result<Vec<&'a Input>
 /// go.
 ///
 /// # Errors
-/// Says that the turn gave a grant already.
+/// Says that one of the turn's inputs gave a grant already, alone or with
+/// another answer.
 pub fn take_grant(
     rows: &mut Vec<Row>,
     turn: &[&Input],
@@ -233,9 +234,10 @@ pub fn take_grant(
     known: impl Fn(&str) -> bool,
 ) -> Result<(), String> {
     rows.retain(|row| row[1].strip_prefix(GRANT_TAKEN).is_none_or(&known));
-    if let Some(row) = rows.iter().find(|row| {
-        row[1].starts_with(GRANT_TAKEN) && turn.last().is_some_and(|last| last.id == row[0])
-    }) {
+    if let Some(row) = rows
+        .iter()
+        .find(|row| row[1].starts_with(GRANT_TAKEN) && turn.iter().any(|input| input.id == row[0]))
+    {
         return Err(format!(
             "the operator's message of these words gave {} already, so this is a copy of it: ask the operator",
             row[1]
@@ -536,6 +538,7 @@ mod tests {
             ),
             input("3", None, "o/c"),
             input("4", Some(quoting), "o/a"),
+            input("5", Some(quoting), "o/d"),
         ];
         let ids = |words: &str| {
             said_grant(&inputs, words).map(|turn| {
@@ -566,7 +569,13 @@ mod tests {
         // Cut short: no grant holds it, so it may be given again.
         take_grant(&mut rows, &both, "g1", |_| false).expect("g1 again");
         assert_eq!(rows.len(), 2);
-        for words in ["lift them all / o/a", "lift them all", "o/a"] {
+        // One message, clarified twice, gives one grant.
+        for words in [
+            "lift them all / o/a",
+            "lift them all / o/d",
+            "lift them all",
+            "o/a",
+        ] {
             take_grant(&mut rows, &turn(words), "g2", |grant| grant == "g1").expect_err(words);
         }
         take_hold(&mut rows, &inputs[1]).expect("a hold");
