@@ -449,7 +449,7 @@ mod tests {
         ));
         assert!(is_developer_tooling_surface("scripts/example.sh"));
         assert!(is_developer_tooling_surface(
-            ".claude/skills/larch-size/SKILL.md"
+            ".claude/skills/rebalance-tests/SKILL.md"
         ));
         assert!(is_developer_tooling_surface(
             ".claude/skills/audit-runs/SKILL.md"

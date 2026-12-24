@@ -1192,8 +1192,6 @@ fn later_domain_issue(path: &str) -> u64 {
         7684
     } else if path.contains("/lint/")
         || path.contains("rebalance-tests")
-        || path.contains("agnix")
-        || path.contains("larch-size")
         || path.starts_with(".github/workflows/")
         || path == "Makefile"
     {
