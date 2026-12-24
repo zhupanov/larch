@@ -1626,9 +1626,7 @@ impl OctocrabGitHubService {
 
     /// List the issues that one issue blocks.
     ///
-    /// This is the mirror of [`Self::list_blocked_by`]. `/deps` reads both
-    /// directions for every open issue so its snapshot of the dependency graph
-    /// still contains an edge whose other endpoint has since been closed.
+    /// This is the mirror of [`Self::list_blocked_by`].
     ///
     /// # Errors
     /// Returns a typed error on cancellation, deadline, authorization, transport
