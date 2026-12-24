@@ -9,8 +9,8 @@ use super::{
 use larch_core::implement_epic::{
     forge::{FailureKind, ForgeKind, RunForge},
     found::{
-        FoundKind, NewStep, check_against, check_cell, check_new_step, filed_row, labels_for,
-        new_step, step_name,
+        FoundKind, NewStep, check_against, check_cell, check_new_step, filed_row, held_blocker,
+        labels_for, new_step, step_name,
     },
     ops::add_step,
     sync::NotChild,
@@ -67,7 +67,7 @@ pub async fn file_found(
             None => step_name(kind, &issue, &table)?,
         };
         let mut step = new_step(kind, Some(&issue), &name, &checked.new);
-        if kind == FoundKind::Person {
+        if kind == FoundKind::Person && !held_steps(args).is_empty() {
             // Saved with the step, so a stop right after loses no hold.
             step.note = note_holding(&step.note, &held_steps(args));
         }
@@ -125,12 +125,16 @@ async fn check(
         merge_after: list(args.merge_after.as_deref().unwrap_or("-")),
     };
     check_new_step(kind, &new, table)?;
-    // It would hold what it waits for, and neither could go on.
-    if let Some(step) = held_steps(args)
-        .iter()
-        .find(|step| kind == FoundKind::Person && new.blocked_by.contains(step))
-    {
-        return Err(format!("`--holds` and `--blocked-by` both name `{step}`"));
+    if kind == FoundKind::Person {
+        // A retry's step also waits for what its first `found` named.
+        let there = args.name.as_deref().and_then(|name| table.get(name));
+        let mut blockers = new.blocked_by.clone();
+        blockers.extend(there.into_iter().flat_map(|step| step.blocked_by.clone()));
+        if let Some(step) = held_blocker(table, &blockers, &held_steps(args)) {
+            return Err(format!(
+                "`--holds` names `{step}`, which the step's `--blocked-by` waits for"
+            ));
+        }
     }
     let mut target = match args.issue {
         Some(number) => Some(named_issue(forge, args, number).await?),

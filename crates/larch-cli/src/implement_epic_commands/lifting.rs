@@ -14,7 +14,7 @@ use super::{
     operator_answers::{LedgerLock, hold_ledger, hold_ledger_async},
     recording::StateLock,
     steps::{dashed, keep_count, park, settle_reads, write_logs},
-    waitlist::{add_row_locked, held_table},
+    waitlist::{add_row_locked, approved_at, held_table},
     write_atomic,
 };
 use larch_core::implement_epic::{
@@ -327,7 +327,7 @@ pub(super) async fn obsolete(
                     Mergeability::Clean | Mergeability::Behind | Mergeability::Conflict
                 )
                 && agreed_head(table, &row.holds, &pr).is_ok_and(|(_, agreed)| agreed == head)
-                && matches!(forge.approval_owed(&pr).await, Ok(false)) =>
+                && approved_at(forge, &pr, &head).await =>
         {
             "approved"
         }

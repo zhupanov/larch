@@ -69,8 +69,9 @@ pub fn held<'a>(table: &'a StateTable, waiting: &'a [WaitingRow]) -> BTreeSet<&'
     for step in table.steps.iter().filter(|step| {
         table.protocol == 2 && step.kind == StepKind::Person && !step.state.is_finished()
     }) {
-        held.extend(person_holds(&step.note).into_iter().flatten());
-        held.remove(step.name.as_str());
+        // Another person step may hold this one, whatever the table's order.
+        let holds = person_holds(&step.note).into_iter().flatten();
+        held.extend(holds.filter(|name| *name != step.name));
     }
     for row in waiting {
         held.extend(row.holds.iter().map(String::as_str));
@@ -1437,5 +1438,22 @@ mod tests {
         table.steps[1].merge_after.clear();
         table.steps[1].blocked_by = list("z");
         assert_eq!(walked(&table, "a"), ["x", "z"]);
+    }
+
+    /// #9773: a person step holds another whatever the table's order, and
+    /// never itself.
+    #[test]
+    fn a_person_step_holds_another_in_either_order() {
+        let person = |name: &str, note: &str| {
+            let mut step = step(name, StepKind::Person, StepState::Todo, "-");
+            note.clone_into(&mut step.note);
+            step
+        };
+        let (a, b) = (person("a", "holds: a,b"), person("b", "holds: x"));
+        let x = widget("x", 1, StepState::Todo, "-");
+        for steps in [vec![a.clone(), b.clone(), x.clone()], vec![b, a, x]] {
+            let table = v2(steps);
+            assert_eq!(held(&table, &[]), BTreeSet::from(["b", "x"]));
+        }
     }
 }

@@ -14,6 +14,7 @@ mod lifts_tests {
         binding::Pace,
         checkpoint::check_waiting,
         looping::record_answer,
+        operator_answers::settle_question,
         steps::{waiting_add, waiting_settle},
     };
     use larch_core::implement_epic::{
@@ -21,6 +22,7 @@ mod lifts_tests {
         operator_answers::{BOUND, BOUND_HEADER},
         table::{StateTable, Step, StepKind, StepState},
     };
+    use larch_test_support::CallHook;
     use std::{
         fmt::Write as _,
         fs,
@@ -569,6 +571,174 @@ mod lifts_tests {
             let run = Run::open(&run).expect("run");
             let printed = block_on(check_waiting(world.dyn_forge(), &run)).expect("check");
             assert_eq!(printed, ["waitlist 1 q1"]);
+        }
+    }
+
+    /// #9773: an approval row releases only the steps agreed at the PR's own
+    /// head, and only on an established approval, however clean the PR; the
+    /// step's lift question goes with it, an unrelated question stays.
+    #[test]
+    fn an_approval_releases_only_the_steps_agreed_at_its_head() {
+        for kind in KINDS {
+            let (_looped, run) = running(kind);
+            let five = pr(kind, 5);
+            let world = World::new(kind, names(kind).epic);
+            world.forge.add_change(&five, "b", &head('a'));
+            let opened = Run::open(&run).expect("run");
+            let mut table = opened.table().expect("table");
+            table.get_mut("s3").expect("s3").head = vec![head('b')];
+            opened.save_table(&table).expect("s3 at another head");
+            approval(&run, &five, "s1,s3");
+            add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
+            add(&run, "-", "s1", "Other?", None).expect("other");
+            let check = || block_on(check_waiting(world.dyn_forge(), &opened)).expect("check");
+            let kept = [format!("waitlist 3 {five},q1,q2")];
+            world.forge.state().owed.insert(five.clone(), true);
+            assert_eq!(check(), kept, "clean, and still owed");
+            world.forge.state().owed.insert(five.clone(), false);
+            let owed = || "approval_owed".to_owned();
+            world.forge.state().failing.insert(owed());
+            assert_eq!(check(), kept, "clean, and not known");
+            world.forge.state().failing.remove(&owed());
+            assert_eq!(
+                check(),
+                [
+                    format!("released {five} s1"),
+                    "settled question q1 approved s1".to_owned(),
+                    format!("waitlist 2 {five},q2"),
+                ]
+            );
+            assert_eq!(opened.waiting().expect("rows")[0].holds, ["s3"]);
+        }
+    }
+
+    /// #9773: an approval read once the PR moved, or closed, says nothing of
+    /// the head read before it.
+    #[test]
+    fn an_approval_at_a_head_that_moved_retires_nothing() {
+        for kind in KINDS {
+            for closed in [false, true] {
+                let (_looped, run) = running(kind);
+                let five = pr(kind, 5);
+                let world = World::new(kind, names(kind).epic);
+                world.forge.add_change(&five, "b", &head('a'));
+                let move_on = || {
+                    let (forge, pr) = (world.forge.clone(), five.clone());
+                    let hook = CallHook(Box::new(move || {
+                        let mut state = forge.state();
+                        let change = state.changes.get_mut(&pr).expect("change");
+                        if closed {
+                            change.state = ChangeState::Closed;
+                        } else {
+                            change.head = head('b');
+                        }
+                        drop(state);
+                    }));
+                    let mut state = world.forge.state();
+                    state.before.insert("approval_owed".to_owned(), hook);
+                };
+                let opened = Run::open(&run).expect("run");
+                let check = || block_on(check_waiting(world.dyn_forge(), &opened)).expect("check");
+                add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
+                move_on();
+                assert_eq!(check(), ["waitlist 1 q1"]);
+
+                // Nor does it release the approval row.
+                world.forge.add_change(&five, "b", &head('a'));
+                fs::remove_file(run.join("waiting.tsv")).expect("no question");
+                approval(&run, &five, "s1");
+                move_on();
+                assert_eq!(check(), [format!("waitlist 1 {five}")]);
+            }
+        }
+    }
+
+    /// #9773: a retirement stopped after it used the binding and logged, its
+    /// row still listed, is finished by the next check, logged once.
+    #[test]
+    fn a_retirement_cut_short_is_finished() {
+        for kind in KINDS {
+            for logged in [false, true] {
+                let (looped, run) = running(kind);
+                let five = pr(kind, 5);
+                let world = World::new(kind, names(kind).epic);
+                world.forge.add_change(&five, "b", &head('a'));
+                add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
+                let opened = Run::open(&run).expect("run");
+                let check = || block_on(check_waiting(world.dyn_forge(), &opened)).expect("check");
+                let listed = file(&run.join("waiting.tsv"));
+                let log = run.join("steps/s1/log.md");
+                let asked = file(&log);
+                check();
+                assert!(!file(&looped.dir().join(BOUND)).trim_end().ends_with("\t-"));
+                fs::write(run.join("waiting.tsv"), &listed).expect("still listed");
+                if !logged {
+                    fs::write(&log, asked).expect("not logged");
+                }
+                assert_eq!(
+                    check(),
+                    ["settled question q1 approved s1", "waitlist 0 -"].map(str::to_owned)
+                );
+                let text = file(&log);
+                assert_eq!(text.matches(" note: q1 retired: ").count(), 1, "{text}");
+                assert_eq!(text.matches(" answer: q1 holds s1").count(), 1, "{text}");
+            }
+        }
+    }
+
+    /// #9773: a settle cut short is made again with the same answer, and no
+    /// answer is left for the next question once its row is gone.
+    #[test]
+    fn a_settle_cut_short_is_made_again_and_uses_its_answer_once() {
+        for kind in KINDS {
+            let (looped, run) = running(kind);
+            let opened = Run::open(&run).expect("run");
+            let mut table = opened.table().expect("table");
+            table.steps.push(Step::new("p", StepKind::Person, None));
+            opened.save_table(&table).expect("person");
+            let ask = || {
+                waiting_add(&WaitingAddArgs {
+                    run: run.clone(),
+                    kind: "person".to_owned(),
+                    reference: "p".to_owned(),
+                    holds: "s2".to_owned(),
+                    why: "Sign it.".to_owned(),
+                    lift: None,
+                })
+                .expect("asked");
+            };
+            ask();
+            record_answer(&looped.dir(), "p", "not yet", None, &Pace::fake(0)).expect("answer");
+            let row = opened.waiting().expect("rows")[0].clone();
+            // Stopped between using the answer and dropping the row.
+            let dir = looped.dir();
+            let (pace, now) = (Pace::fake(0), "2026-01-01T00:00:00Z");
+            settle_question(&pace, Some(&dir), &row, now, |answer, used| {
+                assert_eq!(answer, Some("not yet"));
+                used()?;
+                Err::<(), String>("cut".to_owned())
+            })
+            .expect_err("cut short");
+            assert!(!file(&dir.join("answered.tsv")).contains("\t-\tnot yet\t"));
+            assert_eq!(settle(&run, "p", None), Ok(vec!["settled\tp".to_owned()]));
+            // Asked again in the same words: the used answer settles nothing.
+            ask();
+            assert_eq!(opened.waiting().expect("rows")[0].holds, ["s2"]);
+            settle(&run, "p", None).expect_err("no answer yet");
+
+            // Stopped at its log line: the row and the open answer stay.
+            add(&run, "-", "s1", "Which way?", None).expect("question");
+            record_answer(&dir, "q1", "Left.", None, &Pace::fake(0)).expect("answer");
+            let log = run.join("steps/s1/log.md");
+            let asked = file(&log);
+            fs::remove_file(&log).expect("log");
+            fs::create_dir(&log).expect("no log to write");
+            settle(&run, "q1", None).expect_err("cut short");
+            assert_eq!(opened.waiting().expect("rows").len(), 2);
+            fs::remove_dir(&log).expect("log");
+            fs::write(&log, asked).expect("log");
+            assert_eq!(settle(&run, "q1", None), Ok(vec!["settled\tq1".to_owned()]));
+            assert_eq!(file(&log).matches(" answer: q1 holds s1: Left.").count(), 1);
         }
     }
 }

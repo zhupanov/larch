@@ -399,6 +399,27 @@ impl Evidence<Answered> {
         answer_for(self.rows(), reference, question).map(|index| self.checked(index))
     }
 
+    /// The newest answer to `reference` asking `question` that a settle used
+    /// at `used`: what the retry of one cut short goes on from.
+    #[must_use]
+    pub fn behind(
+        &self,
+        reference: &str,
+        question: &str,
+        used: &str,
+    ) -> Option<Checked<'_, Answered>> {
+        let question = cell_text(question);
+        self.rows()
+            .iter()
+            .rposition(|row| {
+                !row.open()
+                    && row.used == used
+                    && row.reference == reference
+                    && row.question == question
+            })
+            .map(|index| self.checked(index))
+    }
+
     /// The ledger with `answer` used at `now`.
     pub fn using(&self, answer: &Checked<Answered>, now: &str) -> Rewrite {
         self.rewrite(|rows| now.clone_into(&mut rows[answer.index].used))

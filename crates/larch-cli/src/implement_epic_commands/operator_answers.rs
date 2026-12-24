@@ -21,6 +21,7 @@ use larch_core::implement_epic::{
         ASKED, Answered, Bound, LEDGER_LOCK, grant_of, in_answers_md, lift_suffix, parse_asked,
     },
     origins::Input,
+    table::WaitingRow,
 };
 use std::{
     fs,
@@ -29,6 +30,11 @@ use std::{
 
 /// How long a writer waits for the ledger lock, in seconds.
 const LEDGER_LOCK_WAIT_SECONDS: u64 = 30;
+
+/// The loop directory's marks of settles under way: `<ref>\t<since>\t<why>`
+/// of the row and the time its answer was used, a line each. A line outlives
+/// only a settle cut short between using the answer and dropping the row.
+const SETTLING: &str = "settling";
 
 fn read(dir: &Path, name: &str) -> String {
     fs::read_to_string(dir.join(name)).unwrap_or_default()
@@ -236,33 +242,53 @@ pub fn record(
     Ok(lines)
 }
 
-/// Settle a question row of protocol 2 asking `question` as `<q>`: under
-/// the loop directory `dir`'s ledger lock, `settle` is given the recorded
-/// answer (the newest open one with that ref and question, whatever run
-/// asked it), or none, and once it succeeds the answer is marked used at
-/// `now`. With no loop directory there is no recorded answer.
+/// Settle the question or person `row` of protocol 2: under the loop
+/// directory `dir`'s ledger lock, `settle` is given the recorded answer (the
+/// newest open one with that ref and question, whatever run asked it), or
+/// none, and what marks it used at `now`, which it calls right before the
+/// row leaves the list. So no answer is open once its row is gone, and a
+/// settle cut short in between is given the same answer again. With no loop
+/// directory there is no recorded answer.
 ///
 /// # Errors
 /// A ledger lock that can't be taken, an unreadable or malformed
-/// `answered.tsv`, or
-/// `settle`'s error; nothing is marked used on an error.
+/// `answered.tsv`, or `settle`'s error.
 pub fn settle_question<T>(
     pace: &Pace,
     dir: Option<&Path>,
-    reference: &str,
-    question: &str,
+    row: &WaitingRow,
     now: &str,
-    settle: impl FnOnce(Option<&str>) -> Result<T, String>,
+    settle: impl FnOnce(Option<&str>, &dyn Fn() -> Result<(), String>) -> Result<T, String>,
 ) -> Result<T, String> {
     let Some(dir) = dir else {
-        return settle(None);
+        return settle(None, &|| Ok(()));
     };
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing settled"))?;
     let answered = Evidence::<Answered>::read(dir)?;
-    let Some(answer) = answered.to(reference, question) else {
-        return settle(None);
+    let marks = dir.join(SETTLING);
+    let (reference, question) = (row.reference.as_str(), row.why.as_str());
+    let mark = format!("{reference}\t{}\t{question}\t", row.since);
+    let text = read_ledger(&marks)?;
+    let cut_short = || {
+        let used = text.lines().find_map(|line| line.strip_prefix(&mark))?;
+        answered.behind(reference, question, used)
     };
-    let settled = settle(Some(&answer.answer))?;
-    rewrite(&answered.using(&answer, now))?;
+    let Some(answer) = answered.to(reference, question).or_else(cut_short) else {
+        return settle(None, &|| Ok(()));
+    };
+    let mut others = String::new();
+    for line in text.lines().filter(|line| !line.starts_with(&mark)) {
+        others.push_str(line);
+        others.push('\n');
+    }
+    let using = || {
+        if !answer.open() {
+            return Ok(());
+        }
+        write_atomic(&marks, &format!("{others}{mark}{now}\n"))?;
+        rewrite(&answered.using(&answer, now))
+    };
+    let settled = settle(Some(&answer.answer), &using)?;
+    write_atomic(&marks, &others)?;
     Ok(settled)
 }

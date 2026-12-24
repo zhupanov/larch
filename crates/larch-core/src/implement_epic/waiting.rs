@@ -49,8 +49,8 @@ pub fn person_holds(note: &str) -> Option<Vec<&str>> {
     )
 }
 
-/// `note` recording that its person step holds `holds`, in place of what it
-/// recorded before; its other parts stay.
+/// `note` recording that its person step holds `holds`, or `holds: -` for
+/// none, in place of what it recorded before; its other parts stay.
 #[must_use]
 pub fn note_holding(note: &str, holds: &[String]) -> String {
     let mut parts: Vec<String> = note
@@ -58,9 +58,12 @@ pub fn note_holding(note: &str, holds: &[String]) -> String {
         .filter(|part| !part.is_empty() && !part.starts_with(NOTE_HOLDS))
         .map(str::to_owned)
         .collect();
-    if !holds.is_empty() {
-        parts.push(format!("{NOTE_HOLDS}{}", holds.join(",")));
-    }
+    let steps = if holds.is_empty() {
+        "-".to_owned()
+    } else {
+        holds.join(",")
+    };
+    parts.push(format!("{NOTE_HOLDS}{steps}"));
     parts.join("; ")
 }
 
@@ -455,6 +458,20 @@ fn logged(line: &str) -> Option<&str> {
 #[must_use]
 pub fn has_logged(log: &str, line: &str) -> bool {
     logged(line).is_some_and(|wanted| log.lines().filter_map(logged).any(|text| text == wanted))
+}
+
+/// Whether `log` has `line`'s `<phase>: <text>` at `since` or later.
+#[must_use]
+pub fn logged_since(log: &str, since: &str, line: &str) -> bool {
+    let entry = |line: &'_ str| -> Option<(String, String)> {
+        let (time, text) = line.strip_prefix("- ")?.split_once(' ')?;
+        Some((time.to_owned(), text.to_owned()))
+    };
+    entry(line).is_some_and(|(_, wanted)| {
+        log.lines()
+            .filter_map(entry)
+            .any(|(time, text)| time.as_str() >= since && text == wanted)
+    })
 }
 
 /// Whether `log` already has `line`'s `<phase>: <text>` after its last

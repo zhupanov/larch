@@ -5,7 +5,11 @@
 #[cfg(test)]
 mod found_v2_tests {
     use super::super::{World, block_on, lines, names};
-    use crate::implement_epic_commands::{FoundArgs, Outcome, checkpoint::sync_children, steps};
+    use crate::implement_epic_commands::{
+        FoundArgs, Outcome, Run,
+        checkpoint::{check_waiting, sync_children},
+        steps,
+    };
     use larch_core::implement_epic::{
         forge::{FailureKind, ForgeKind},
         scheduler,
@@ -13,6 +17,7 @@ mod found_v2_tests {
         table::{StateTable, Step, StepKind, StepState},
         utc_now,
     };
+    use larch_test_support::CallHook;
 
     fn issue(kind: ForgeKind, number: u32) -> String {
         format!("{}#{number}", names(kind).app)
@@ -536,8 +541,22 @@ mod found_v2_tests {
             person.holds = Some("s2".to_owned());
             person.blocked_by = Some("s2".to_owned());
             assert!(found(&person).is_err());
-            person.blocked_by = None;
+            person.blocked_by = Some("s2:agreed".to_owned());
+            found(&person).expect_err("agreement waits for s2 too");
+            let mut table = world.run.table().expect("table");
+            table.get_mut("s4").expect("s4").blocked_by = vec!["s2:agreed".to_owned()];
+            world.run.save_table(&table).expect("s4 waits");
+            person.blocked_by = Some("s4".to_owned());
+            found(&person).expect_err("s4 waits for s2");
+            assert_eq!(world.run.table().expect("table").steps.len(), 4);
+            assert_eq!(world.forge.state().issues.len(), 5, "nothing is filed");
+            person.blocked_by = Some("s7:agreed".to_owned());
             lines(found(&person));
+            // The step's own blockers count on a retry that names none.
+            person.blocked_by = None;
+            person.holds = Some("s7".to_owned());
+            found(&person).expect_err("decide waits for s7");
+            person.holds = Some("s2".to_owned());
             std::fs::remove_file(world.run.dir.join("waiting.tsv")).expect("cut");
             std::fs::remove_file(world.run.dir.join("steps/s2/log.md")).expect("cut log");
             let table = world.run.table().expect("table");
@@ -550,6 +569,38 @@ mod found_v2_tests {
             assert_eq!(rows[0].holds, ["s2"]);
             let log = std::fs::read_to_string(world.run.dir.join("steps/s2/log.md")).expect("log");
             assert_eq!(log.matches("held for decide: ").count(), 1);
+        }
+    }
+
+    /// #9773: a retry under way while `waiting-check` completes the person
+    /// step puts back no row, so its dependents go on.
+    #[test]
+    fn a_retry_racing_with_the_persons_completion_holds_nothing() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let world = world(kind, 2);
+            let mut person = args(&world, kind, "Decide it");
+            person.kind = "person".to_owned();
+            person.against = Some("none".to_owned());
+            person.name = Some("decide".to_owned());
+            person.holds = Some("s2".to_owned());
+            let filed = named(&lines(found(&person))[0]);
+            let (forge, dir) = (world.forge.clone(), world.run.dir.clone());
+            let completes = CallHook(Box::new(move || {
+                forge.state().issues.get_mut(&filed).expect("issue").open = false;
+                let checked = std::thread::spawn(move || {
+                    let run = Run::open(&dir).expect("run");
+                    block_on(check_waiting(&*forge, &run)).expect("check")
+                });
+                let printed = checked.join().expect("checked");
+                assert_eq!(printed[0], "settled person decide closed s2");
+            }));
+            let mut state = world.forge.state();
+            state.before.insert("post_comment".to_owned(), completes);
+            drop(state);
+            assert_eq!(lines(found(&person))[1], "already\tdecide\tdone");
+            assert_eq!(world.run.waiting().expect("waiting").len(), 0);
+            let table = world.run.table().expect("table");
+            assert!(!scheduler::held(&table, &[]).contains("s2"));
         }
     }
 }

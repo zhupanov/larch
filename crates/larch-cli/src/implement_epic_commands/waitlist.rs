@@ -6,14 +6,15 @@ use super::{
     Outcome, Run, RunArgs, Verb, WaitingAddArgs,
     binding::Pace,
     recording::StateLock,
-    steps::{dashed, keep_count, park, parked, questions_given, step_op},
+    steps::{dashed, keep_count, park, parked, questions_given, step_local, step_status},
 };
 use larch_core::implement_epic::{
     forge::{ChangeState, Mergeability, RunForge},
     ops::Op,
     scheduler::waiting_line,
     table::{
-        StateTable, StepKind, StepState, WaitingKind, WaitingRow, list, parse_list, render_list,
+        StateTable, StepKind, StepState, WaitingKind, WaitingRow, list, one_line, parse_list,
+        render_list,
     },
     utc_now,
     waiting::{self, AddedTwo, Change, Request},
@@ -56,7 +57,11 @@ pub(super) fn add_reads(run: &Run) -> Result<Vec<String>, String> {
 }
 
 /// Park each step not in `already`, the steps parked before the add.
-fn park_new(run: &Run, already: &mut Vec<String>, steps: &[String]) -> Result<(), String> {
+pub(super) fn park_new(
+    run: &Run,
+    already: &mut Vec<String>,
+    steps: &[String],
+) -> Result<(), String> {
     let new: Vec<String> = steps
         .iter()
         .filter(|step| !already.contains(step))
@@ -70,8 +75,9 @@ fn park_new(run: &Run, already: &mut Vec<String>, steps: &[String]) -> Result<()
 
 /// Protocol 2's add: a new question's ref goes into `adds` before its row,
 /// then the row is written, each step of a new, changed or retried row is
-/// parked, and the lines are logged (a retry's `ask` only where the log
-/// lacks it). A kept row writes nothing, but a person row's missing lines.
+/// parked, and the lines are logged (a retry whose `ask` the log has writes
+/// nothing: it is written last). A kept row writes nothing, but a person
+/// row's missing lines.
 /// All of it happens under the run's state lock.
 ///
 /// # Errors
@@ -88,27 +94,86 @@ pub fn add_row(
     add_row_locked(run, &lock, kind, reference, holds, why)
 }
 
-/// Ask `why` holding `holds`, unless a listed question asks it already: the
-/// question's ref either way.
+/// Ask `why` holding `holds`, unless a listed question asks it already, whose
+/// add is then retried: the question's ref either way.
 ///
 /// # Errors
 /// As [`add_row`].
 pub fn ask_once(run: &Run, holds: &[String], why: &str) -> Result<String, String> {
     let lock = StateLock::take(run, "waiting-add")?;
-    if let Some(row) = run
+    let asked = one_line(why);
+    let listed = run
         .waiting()?
         .into_iter()
-        .find(|row| row.kind == WaitingKind::Question && row.why == why)
-    {
-        return Ok(row.reference);
+        .find(|row| row.kind == WaitingKind::Question && row.why == asked);
+    let (reference, holds) = listed.as_ref().map_or(("", holds), |row| {
+        (row.reference.as_str(), row.holds.as_slice())
+    });
+    add_row_locked(run, &lock, WaitingKind::Question, reference, holds, why)
+        .map(|added| added.reference)
+}
+
+/// Record what each unfinished person step whose note says nothing of its
+/// holds held under an earlier larch (#9773), so that the scheduler's first
+/// pass holds it already.
+///
+/// # Errors
+/// As [`person_intent`].
+pub(super) fn recover_holds(run: &Run) -> Result<(), String> {
+    let table = run.table()?;
+    let mut silent = table.steps.iter().filter(|step| {
+        table.protocol == 2
+            && step.kind == StepKind::Person
+            && !step.state.is_finished()
+            && waiting::person_holds(&step.note).is_none()
+    });
+    let Some(first) = silent.next() else {
+        return Ok(());
+    };
+    let lock = StateLock::take(run, "next")?;
+    for step in std::iter::once(first).chain(silent) {
+        person_intent(run, &lock, &step.name, &[])?;
     }
-    add_row_locked(run, &lock, WaitingKind::Question, "", holds, why).map(|added| added.reference)
+    Ok(())
+}
+
+/// Let the waiting row of the person step `name` hold none when its note in
+/// `table` says `holds: -`.
+///
+/// # Errors
+/// Names a run file that can't be read or written.
+pub(super) fn let_go(
+    run: &Run,
+    _lock: &StateLock,
+    table: &StateTable,
+    name: &str,
+) -> Result<(), String> {
+    let released = table.get(name).is_some_and(|step| {
+        table.protocol == 2
+            && step.kind == StepKind::Person
+            && waiting::person_holds(&step.note).is_some_and(|held| held.is_empty())
+    });
+    if !released {
+        return Ok(());
+    }
+    let mut parked = parked(run)?;
+    let mut rows = run.waiting()?;
+    if let Some(row) = rows
+        .iter_mut()
+        .find(|row| row.kind == WaitingKind::Person && row.reference == name)
+    {
+        let holds = std::mem::take(&mut row.holds);
+        park_new(run, &mut parked, &holds)?;
+        run.save_waiting(&rows)?;
+    }
+    Ok(())
 }
 
 /// Record in the unfinished person step `name`'s note every step it holds
 /// (#9773), and give them: its row's, those the note recorded, or with no
 /// such record those whose timeline says they were held for it, and
-/// `asked`. A finished step, or one that is no person step, gives `asked`
+/// `asked`. A recorded `holds: -` let the earlier ones go: only `asked` is
+/// held then. A finished step, or one that is no person step, gives `asked`
 /// and records nothing.
 ///
 /// # Errors
@@ -126,7 +191,9 @@ pub(super) fn person_intent(
     else {
         return Ok(asked.to_vec());
     };
-    let recorded = waiting::person_holds(&step.note).map_or_else(
+    let record = waiting::person_holds(&step.note);
+    let released = record.as_ref().is_some_and(Vec::is_empty);
+    let recorded = record.map_or_else(
         || {
             table
                 .steps
@@ -140,7 +207,7 @@ pub(super) fn person_intent(
     let rows = run.waiting()?;
     let listed = rows
         .iter()
-        .find(|row| row.kind == WaitingKind::Person && row.reference == name)
+        .find(|row| !released && row.kind == WaitingKind::Person && row.reference == name)
         .map_or_default(|row| row.holds.clone());
     let mut holds: Vec<String> = Vec::new();
     for held in listed.iter().chain(&recorded).chain(asked) {
@@ -192,6 +259,14 @@ pub(super) fn add_row_locked(
     let added = waiting::add_two(&mut rows, &request, &|step| table.get(step).is_some())?;
     match added.change {
         Change::Kept if kind != WaitingKind::Person => return Ok(added),
+        // The `ask` is written last, so nothing of that add is missing.
+        Change::Retried
+            if added.logs.iter().all(|log| {
+                waiting::logged_since_answer(&log_text(run, &log.step), &added.reference, &log.line)
+            }) =>
+        {
+            return Ok(added);
+        }
         Change::Kept | Change::Retried => {}
         Change::Added | Change::Changed => {
             if added.change == Change::Added && kind == WaitingKind::Question {
@@ -202,8 +277,8 @@ pub(super) fn add_row_locked(
     }
     park_new(run, &mut already, &added.row.holds)?;
     for log in &added.logs {
-        if (added.change == Change::Retried
-            || (kind == WaitingKind::Person && added.change != Change::Added))
+        if kind == WaitingKind::Person
+            && added.change != Change::Added
             && waiting::logged_since_answer(&log_text(run, &log.step), &added.reference, &log.line)
         {
             continue;
@@ -296,9 +371,20 @@ async fn issue_closed(forge: &dyn RunForge, issue: &str) -> Result<bool, String>
         .map_err(|error| error.to_string())
 }
 
-/// An approval row: merged or closed settles it; an open PR that the forge
-/// would merge, or that is only behind or conflicted and owes no approval,
-/// releases the held steps agreed with it in their `mr`.
+/// Whether the open PR `pr` owes no approval at `head`. The forge answers for
+/// whatever head the PR has then, so the PR is read again after it: at
+/// another head, or no longer open, or on a failed read, it says nothing.
+pub(super) async fn approved_at(forge: &dyn RunForge, pr: &str, head: &str) -> bool {
+    matches!(forge.approval_owed(pr).await, Ok(false))
+        && forge
+            .read_change(pr)
+            .await
+            .is_ok_and(|now| now.state == ChangeState::Open && now.head == head)
+}
+
+/// An approval row: merged or closed settles it; an open PR that is clean,
+/// behind or conflicted and owes no approval releases the held steps agreed
+/// with it, at the head it has, in their `mr` and `head`.
 async fn check_approval(
     forge: &dyn RunForge,
     table: &StateTable,
@@ -318,7 +404,9 @@ async fn check_approval(
         .iter()
         .filter(|step| {
             table.get(step).is_some_and(|step| {
-                step.state == StepState::Agreed && step.mr.contains(&row.reference)
+                let own = step.mr.iter().position(|pr| *pr == row.reference);
+                step.state == StepState::Agreed
+                    && own.and_then(|at| step.head.get(at)) == Some(&change.head)
             })
         })
         .cloned()
@@ -327,10 +415,8 @@ async fn check_approval(
         return Ok(Checked::Keep);
     }
     let approved = match change.mergeable {
-        Mergeability::Clean => true,
-        // A failed read leaves the row waiting.
-        Mergeability::Behind | Mergeability::Conflict => {
-            matches!(forge.approval_owed(&row.reference).await, Ok(false))
+        Mergeability::Clean | Mergeability::Behind | Mergeability::Conflict => {
+            approved_at(forge, &row.reference, &change.head).await
         }
         Mergeability::ReviewRequired(_) | Mergeability::Pending => false,
     };
@@ -413,21 +499,16 @@ fn author_closed(run: &Run, rows: &mut Vec<WaitingRow>, index: usize) -> Result<
 /// Settle the row at `index` as `how`, printing its `settled` line: an
 /// approval PR merged writes `merged` into skill steps' heads first, a
 /// closed author PR becomes a question. Its held steps join `parked`, the
-/// steps parked so far. The caller holds the state lock, and closes a person
-/// row's step once it let go of it.
+/// steps parked so far. The caller holds the state lock, and closed a person
+/// row's step.
 fn settle_row(
     run: &Run,
-    lock: &StateLock,
     rows: &mut Vec<WaitingRow>,
     index: usize,
     how: &str,
     parked: &mut Vec<String>,
 ) -> Result<String, String> {
     let row = rows[index].clone();
-    if row.kind == WaitingKind::Person {
-        // Holds until its step is closed, which follows.
-        person_intent(run, lock, &row.reference, &[])?;
-    }
     if row.kind == WaitingKind::Approval && how == "merged" {
         let mut table = run.table()?;
         if waiting::merged_into_heads(&mut table, &row.reference) {
@@ -451,7 +532,11 @@ fn settle_row(
 
 /// Whether `row` and the steps it holds are as they were when the forge was
 /// read for it: only then does what the forge said still hold for the row.
-fn unchanged(run: &Run, before: &StateTable, row: &WaitingRow) -> Result<Option<usize>, String> {
+pub(super) fn unchanged(
+    run: &Run,
+    before: &StateTable,
+    row: &WaitingRow,
+) -> Result<Option<usize>, String> {
     let table = run.table()?;
     let mut read = row.holds.clone();
     if row.kind == WaitingKind::Person {
@@ -493,6 +578,7 @@ pub async fn check(forge: &dyn RunForge, run: &Run) -> Result<Vec<String>, Strin
         };
         let mut rows = run.waiting()?;
         let mut parked = add_reads(run)?;
+        let mut closed = None;
         match found {
             Checked::Keep => {}
             Checked::Retire(obsolete) => {
@@ -505,18 +591,24 @@ pub async fn check(forge: &dyn RunForge, run: &Run) -> Result<Vec<String>, Strin
                 lines.push(format!("released {} {}", row.reference, released.join(",")));
             }
             Checked::Settle(how) => {
-                lines.push(settle_row(run, &lock, &mut rows, index, how, &mut parked)?);
+                // Closed before its row leaves, under one lock: a retry that
+                // comes between finds the step finished and holds nothing.
+                if row.kind == WaitingKind::Person
+                    && run
+                        .table()?
+                        .get(&row.reference)
+                        .is_some_and(|step| !step.state.is_finished())
+                {
+                    closed = Some(step_local(run, &lock, &row.reference, &Op::Close)?);
+                }
+                lines.push(settle_row(run, &mut rows, index, how, &mut parked)?);
             }
         }
         drop(lock);
         drop(ledger);
-        if row.kind == WaitingKind::Person
-            && run
-                .table()?
-                .get(&row.reference)
-                .is_some_and(|step| !step.state.is_finished())
-        {
-            lines.extend(step_op(forge, run, &row.reference, &Op::Close).await?.lines);
+        if let Some((line, effect)) = closed {
+            lines.push(line);
+            lines.extend(step_status(forge, effect).await);
         }
     }
     lines.push(waiting::waitlist_line(&run.waiting()?));

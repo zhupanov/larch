@@ -219,8 +219,7 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
     if let Op::Done(why) = op {
         return done_op(forge, run, name, why).await;
     }
-    let mut table = run.table()?;
-    let mut lists = run.lists();
+    let table = run.table()?;
     let issue = table.get(name).and_then(|step| step.issue.clone());
     let comment = if let Op::AlreadyDone(pr) = op {
         let change = forge
@@ -237,6 +236,45 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
     } else {
         None
     };
+    let lock = StateLock::take(run, name)?;
+    let (line, effect) = step_local(run, &lock, name, op)?;
+    drop(lock);
+    let mut lines = vec![line];
+    if let (Some(text), Some(issue)) = (comment, issue) {
+        forge
+            .post_comment(&issue, &text)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    lines.extend(step_status(forge, effect).await);
+    Ok(Outcome::ok(lines))
+}
+
+/// The forge's part of a transition: the child's wanted status, and the
+/// `kept` line.
+pub(super) async fn step_status(forge: &dyn RunForge, effect: Effect) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some((issue, status)) = effect.child {
+        lines.push(write_status(forge, &issue, status).await);
+    }
+    lines.extend(effect.kept);
+    lines
+}
+
+/// The run's own part of a transition, under its state lock: the step's
+/// line, and what is left to ask of the forge.
+///
+/// # Errors
+/// Refuses a move the step's state does not allow, writing nothing, or names
+/// a file that can't be read or written.
+pub(super) fn step_local(
+    run: &Run,
+    _lock: &StateLock,
+    name: &str,
+    op: &Op,
+) -> Result<(String, Effect), String> {
+    let mut table = run.table()?;
+    let mut lists = run.lists();
     // A limited run counts a step started from `todo` (#9161), once.
     let counts = *op == Op::Start
         && table.protocol == 2
@@ -259,18 +297,7 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
     run.save_table(&table)?;
     run.save_lists(&lists)?;
     let state = table.get(name).map_or(StepState::Todo, |step| step.state);
-    let mut lines = vec![format!("step {name} {state}")];
-    if let (Some(text), Some(issue)) = (comment, issue) {
-        forge
-            .post_comment(&issue, &text)
-            .await
-            .map_err(|error| error.to_string())?;
-    }
-    if let Some((issue, status)) = effect.child {
-        lines.push(write_status(forge, &issue, status).await);
-    }
-    lines.extend(effect.kept);
-    Ok(Outcome::ok(lines))
+    Ok((format!("step {name} {state}"), effect))
 }
 
 /// Protocol 2's `done`: a step whose issue's Done-when holds with no PR.
@@ -278,12 +305,14 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
 /// nothing more: the log note, the state, the status, the comment, and the
 /// close once every step sharing the issue is finished.
 async fn done_op(forge: &dyn RunForge, run: &Run, name: &str, why: &str) -> Verb {
+    let lock = StateLock::take(run, name)?;
     let mut table = run.table()?;
     let mut lists = run.lists();
     let effect = apply(&mut table, &mut lists, name, &Op::Done(why.to_owned()))?;
     note_once(run, name, &format!("done with no PR: {why}"))?;
     run.save_table(&table)?;
     run.save_lists(&lists)?;
+    drop(lock);
     let mut lines = vec![format!("step {name} {}", StepState::Done)];
     lines.extend(done_child(forge, name, why, effect).await?);
     Ok(Outcome::ok(lines))
@@ -378,6 +407,7 @@ pub fn add_question(run: &Run, holds: &[String], why: &str) -> Result<String, St
 
 pub fn set(args: &SetArgs) -> Verb {
     let run = Run::open(&args.run)?;
+    let lock = StateLock::take(&run, &args.step)?;
     let mut table = run.table()?;
     for field in &args.fields {
         let (column, value) = pair(field)?;
@@ -387,15 +417,17 @@ pub fn set(args: &SetArgs) -> Verb {
             keep_person_holds(&mut table, &args.step, &note.unwrap_or_default());
         }
     }
+    super::waitlist::let_go(&run, &lock, &table, &args.step)?;
     run.save_table(&table)?;
     Ok(Outcome::ok(vec![format!("set {}", args.step)]))
 }
 
 /// Keep the steps a person step's `earlier` note recorded that it holds
-/// (#9773) in a new note that says nothing of them; `holds: -` lets them go.
+/// (#9773) in a new note that says nothing of them, a `holds: -` that let
+/// them go too.
 fn keep_person_holds(table: &mut StateTable, name: &str, earlier: &str) {
-    let holds = waiting::person_holds(earlier).unwrap_or_default();
-    if let Ok(step) = table.get_mut(name)
+    if let Some(holds) = waiting::person_holds(earlier)
+        && let Ok(step) = table.get_mut(name)
         && step.kind == StepKind::Person
         && waiting::person_holds(&step.note).is_none()
     {
@@ -453,6 +485,7 @@ fn chore_guard(run: &Run, name: &str, kind: StepKind, issue: &str) -> Result<(),
 }
 
 pub fn next(run: &Run) -> Verb {
+    super::waitlist::recover_holds(run)?;
     let table = run.table()?;
     let waiting = run.waiting()?;
     let mut running = run.lists().running;
@@ -2000,7 +2033,9 @@ pub fn settle_two(
     let asks = answerable(row.kind);
     // Under the ledger lock when an answer may settle the row, the state
     // lock is taken second, and the row is read again under it.
-    let settle = |answer: Option<&str>| -> Result<WaitingRow, String> {
+    let settle = |answer: Option<&str>,
+                  used: &dyn Fn() -> Result<(), String>|
+     -> Result<WaitingRow, String> {
         let lock = StateLock::take(run, reference)?;
         let mut rows = run.waiting()?;
         let mut parked = settle_reads(run)?;
@@ -2033,10 +2068,18 @@ pub fn settle_two(
                 line: timeline::line(&now, "note", &text),
             });
         }
-        run.save_waiting(&rows)?;
+        // The row leaves last, right after its answer is used: a settle cut
+        // short is made again, and writes only what is missing.
+        for log in &logs {
+            let written = super::waitlist::log_text(run, &log.step);
+            if !waiting::logged_since(&written, &row.since, &log.line) {
+                run.log(&log.step, &log.line)?;
+            }
+        }
         keep_count(run, reference)?;
-        write_logs(run, &logs)?;
-        park(run, &mut parked, &row.holds)?;
+        super::waitlist::park_new(run, &mut parked, &row.holds)?;
+        used()?;
+        run.save_waiting(&rows)?;
         Ok(row)
     };
     if given.is_some() {
@@ -2052,9 +2095,9 @@ pub fn settle_two(
     let settled = if answerable(row.kind) {
         let pairs = super::ledger::read_pairs(&run.dir.join(super::ledger::RUN_TSV));
         let dir = pairs.get("loop").map(Path::new);
-        super::operator_answers::settle_question(pace, dir, reference, &row.why, &now, settle)?
+        super::operator_answers::settle_question(pace, dir, &row, &now, settle)?
     } else {
-        settle(None)?
+        settle(None, &|| Ok(()))?
     };
     Ok(Outcome::ok(vec![format!("settled\t{}", settled.reference)]))
 }
