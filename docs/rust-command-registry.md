@@ -102,8 +102,11 @@ The `command-registry` rule fails on:
 - a Rust-owned command in one of the `INSTALLED_CASE_DOMAINS` of
   `crates/larch-lint/src/command_registry.rs` with no matching clean-install
   case. Those domains hold the agent, state, background-job, release, upgrade,
-  and plugin commands, which Rust code often reaches without a discovered
-  caller.
+  plugin, issue, tracking, review, reporting, and analysis commands, which Rust
+  code often reaches without a discovered caller;
+- a clean-install case whose command has no row or a retired row;
+- a row that names a clean-install case which runs another command
+  (`conflicting handoff`).
 
 `dispatcher_and_command_registry_name_the_same_commands` in the clean-install
 tests compares the executable's own help with the registry in both directions,
@@ -116,8 +119,7 @@ binary version and target through `scripts/larch.sh`, and reaches the named
 selector. The missing-coverage diagnostic is
 `clean-install-coverage-missing <domain> <verb>`.
 
-No rule pins the agent, state, or release command sets. To retire such a
-command, remove its implementation, row, callers, and clean-install case. The
+No rule pins the command set of any domain. To retire a command, remove its implementation, row, callers, and clean-install case. The
 other protections of those domains belong to these rules:
 
 | Protection | Owner |
@@ -125,15 +127,15 @@ other protections of those domains belong to these rules:
 | No former source file returns | `no-tracked-python-source` |
 | No retired directory, or reference from development tooling, returns | `developer-tooling-rust-owned-python` |
 | Launcher use, no Python fallback, no packaged or production Rust reference to the retired dispatcher | `larch-runtime-entrypoint` |
-| No `gh` process in release or upgrade code | `service-ownership` |
+| No reference to the retired agent, issue, or review package | `larch-runtime-entrypoint` |
+| No `gh` process in release or upgrade code; every GitHub operation has a finished owner | `service-ownership` |
+| Every Git surface is in the matrix; none is left in analysis or developer tooling | `git-ownership` |
+| The execution-issue refresh wrapper only delegates | `residual-bash-shim` |
+| The analyzer skills run their Rust commands | `skill-structure` |
 
-The closure rules `issue-python-free`, `reporting-python-free`, and
-`review-python-free` retain their historical names. They are Rust rules that
-prevent restoration of retired runtime packages, registrations, command
-implementations, or callers in their completed domains. They do not describe a
-second live runtime. Each also pins the command set its migration produced.
-That part is a historical record rather than a requirement on current
-commands.
+The registry's `planning_issue` and `migration_issue` fields stay required, and
+the issue audit below still checks them independently. No rule compares them
+with a fixed list of assignments.
 
 ## Issue audit
 

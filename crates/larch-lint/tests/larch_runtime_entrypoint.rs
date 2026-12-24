@@ -305,3 +305,28 @@ fn any_history() { shell("python/cli.py agent run"); }
         expected.join("\n") + "\n"
     );
 }
+
+#[test]
+fn larch_runtime_entrypoint_rejects_retired_issue_and_review_references() {
+    let repository = TempRepo::new();
+    repository.write(
+        "skills/example/SKILL.md",
+        b"Use larch.review.voting.\nSee python/larch/issue/triage.\nUse the review skill.\n",
+    );
+    repository.write(
+        "hooks/hooks.json",
+        b"{\"note\": \"python/larch/review\"}\n",
+    );
+    repository.write(
+        "crates/example/src/lib.rs",
+        b"fn run() { shell(\"larch.issue.tracking_issue\"); }\n",
+    );
+
+    let packaged = "packaged source references a retired Python dispatcher, package, or test path";
+    assert_eq!(
+        entrypoint_findings(&repository),
+        format!(
+            "crates/example/src/lib.rs:1: production Rust references a retired Python dispatcher, package, or test path\nhooks/hooks.json:1: {packaged}\nskills/example/SKILL.md:1: {packaged}\nskills/example/SKILL.md:2: {packaged}\n"
+        )
+    );
+}

@@ -34,25 +34,69 @@ const LAUNCHER_MARKERS: &[&str] = &[
 ];
 const SCHEMA_VERSION: u32 = 3;
 /// Domains whose every Rust command needs an installed case, called or not.
-/// Agents, state, background jobs, releases, and upgrades reach these commands
-/// from Rust, which caller discovery does not read.
-const INSTALLED_CASE_DOMAINS: [&str; 16] = [
+/// Rust code reaches many of these commands, and caller discovery does not read
+/// Rust. A domain with no command left needs no entry change here.
+const INSTALLED_CASE_DOMAINS: [&str; 60] = [
     "admission",
     "agent",
+    "analyze-bugs",
+    "analyze-issues",
+    "architectural-assessment",
+    "architectural-guidelines",
+    "architectural-invariants",
+    "audit-epic",
+    "audit-epic-run",
+    "audit-runs",
     "bgjob",
+    "block-issue",
     "blocker",
     "bootstrap",
+    "calibration-replay",
     "cleanup",
+    "combine-issues",
+    "deps",
+    "difficulty",
+    "difficulty-calibration",
     "dirty-tree",
+    "epic",
+    "eval",
+    "execution-issues",
     "external-defaults",
+    "final-report",
+    "fluff-analysis",
+    "gantt",
+    "issue",
     "kv",
+    "learn-from-bugs",
+    "named-block",
+    "oos",
+    "plan",
+    "plan-block",
+    "plan-review",
     "plugin",
+    "progress",
+    "rejected-analysis",
     "release",
+    "render",
+    "report-tokens",
+    "research",
+    "review",
+    "review-and-fix",
+    "run-log",
     "session",
     "slack",
     "stall-recovery",
     "status",
+    "timing",
+    "token",
+    "tracking",
+    "tracking-issue",
+    "triage",
+    "untrusted",
     "upgrade-larch",
+    "validate-merged",
+    "voter-calibration",
+    "voting",
 ];
 /// The launcher runs this command to verify the executable before every
 /// installed case, so it has no case of its own.
@@ -483,6 +527,7 @@ fn validate_ledger(
             &mut findings,
         );
     }
+    validate_case_owners(&commands, clean_install_cases, &mut findings);
     compare_callers(&callers, &live_callers, &mut findings);
     validate_clap_rows(&commands, clap_verbs, &mut findings);
     Ok(RuleOutput::from_findings(findings))
@@ -602,6 +647,40 @@ fn validate_clean_install_coverage(
             "clean-install-coverage-missing {}",
             key.selector()
         )));
+    }
+}
+
+/// Require a current Rust owner for the command each installed case runs, and
+/// reject a row that hands its command off to another command's case.
+fn validate_case_owners(
+    commands: &BTreeMap<CommandKey, &CommandRecord>,
+    cases: &BTreeMap<String, CommandKey>,
+    findings: &mut Vec<Finding>,
+) {
+    for (fixture, key) in cases {
+        match commands.get(key).map(|record| record.owner) {
+            Some(Owner::Rust) => {}
+            Some(Owner::Retired) => findings.push(finding(format!(
+                "retired command {} still has installed case {fixture}",
+                key.selector()
+            ))),
+            None => findings.push(finding(format!(
+                "installed case {fixture} runs {}, which has no registry row",
+                key.selector()
+            ))),
+        }
+    }
+    for (key, record) in commands {
+        let Some(fixture) = &record.clean_install_test else {
+            continue;
+        };
+        if let Some(target) = cases.get(fixture).filter(|target| *target != key) {
+            findings.push(finding(format!(
+                "conflicting handoff: {} names installed case {fixture}, which runs {}",
+                key.selector(),
+                target.selector()
+            )));
+        }
     }
 }
 
@@ -1120,49 +1199,6 @@ pub fn rust_owned_selectors(repository: &Repository) -> Result<BTreeSet<String>,
         .collect())
 }
 
-/// Prove that one planning umbrella contains only final Rust-owned commands.
-pub fn planning_issue_closure_findings(
-    repository: &Repository,
-    planning_issue: u64,
-) -> Result<Vec<Finding>, LintError> {
-    let ledger = repository.command_registry_analysis().ledger(repository)?;
-    let mut findings = Vec::new();
-    for record in ledger
-        .commands
-        .iter()
-        .filter(|record| record.planning_issue == planning_issue)
-    {
-        let selector = record.key().selector();
-        if record.owner != Owner::Rust {
-            findings.push(finding(format!(
-                "planning issue #{planning_issue} command {selector} is not Rust-owned"
-            )));
-        }
-        if record.migration_issue == 0
-            || MIGRATION_UMBRELLA_ISSUES.contains(&record.migration_issue)
-        {
-            findings.push(finding(format!(
-                "planning issue #{planning_issue} command {selector} lacks an exact non-umbrella migration leaf"
-            )));
-        }
-    }
-    findings.sort();
-    findings.dedup();
-    Ok(findings)
-}
-
-/// Return whether the registry has at least one row for one planning issue.
-pub fn planning_issue_has_command_rows(
-    repository: &Repository,
-    planning_issue: u64,
-) -> Result<bool, LintError> {
-    let ledger = repository.command_registry_analysis().ledger(repository)?;
-    Ok(ledger
-        .commands
-        .iter()
-        .any(|record| record.planning_issue == planning_issue))
-}
-
 /// Extract selectors that follow a retired `python/cli.py` marker.
 pub fn python_cli_selectors(content: &str) -> Vec<String> {
     extract_selectors(content, "python/cli.py")
@@ -1403,7 +1439,7 @@ pub fn render_command_progress(repository: &Repository) -> Result<String, LintEr
 
 #[cfg(test)]
 mod tests {
-    use super::{CommandRegistryRule, planning_issue_closure_findings};
+    use super::CommandRegistryRule;
     use crate::{GitCli, Repository, Rule};
     use std::{path::PathBuf, sync::Arc};
 
@@ -1456,10 +1492,6 @@ mod tests {
             .check(&repository)
             .expect("reused command-registry output");
         assert_eq!(first, second);
-        assert_eq!(
-            planning_issue_closure_findings(&repository, 7685).expect("closure proof"),
-            [] as [crate::runner::Finding; 0]
-        );
     }
 }
 

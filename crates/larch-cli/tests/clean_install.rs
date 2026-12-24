@@ -63,6 +63,10 @@ impl CleanInstallCase {
             // `oos file-conflict-deps` parses its own option line and reports
             // its own usage exit rather than the `argparse` one.
             | "clean-install-oos-file-conflict-deps"
+            // `voting panel-tier` and `voting false-positive-match` answer "no" for
+            // the clean-install token through their exit status.
+            | "clean-install-voting-false-positive-match"
+            | "clean-install-voting-panel-tier"
             // Pacific timestamp treats every argument, including `--help`, as
             // its legacy unexpected-argument refusal. `local-cleanup` keeps
             // its historical raw compatibility parser, so the same token is a
@@ -218,6 +222,14 @@ impl CleanInstallCase {
             | "clean-install-voting-compose-tally-record"
             | "clean-install-voting-findings-classification-header"
             | "clean-install-voting-degraded-warning"
+            | "clean-install-oos-normalize-header"
+            | "clean-install-oos-serialize"
+            | "clean-install-voting-accept-finding"
+            | "clean-install-voting-classify-result"
+            | "clean-install-voting-is-security-block"
+            | "clean-install-voting-parse-judge-vote"
+            | "clean-install-voting-split-ballot"
+            | "clean-install-voting-vote-for-id"
             | "clean-install-voting-voter-status-block"
             | "clean-install-plan-review-drift-baseline"
             | "clean-install-plan-review-step3-review"
@@ -3337,6 +3349,50 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "voting",
         "write-tally",
     ),
+    CleanInstallCase::new(
+        "clean-install-analyze-issues-render-chart",
+        "analyze-issues",
+        "render-chart",
+    ),
+    CleanInstallCase::new(
+        "clean-install-architectural-assessment-final-report-sections",
+        "architectural-assessment",
+        "final-report-sections",
+    ),
+    CleanInstallCase::new(
+        "clean-install-architectural-assessment-sanitize-detail",
+        "architectural-assessment",
+        "sanitize-detail",
+    ),
+    CleanInstallCase::new("clean-install-gantt-render", "gantt", "render"),
+    CleanInstallCase::new("clean-install-issue-context", "issue", "context"),
+    CleanInstallCase::new("clean-install-oos-normalize-header", "oos", "normalize-header"),
+    CleanInstallCase::new("clean-install-oos-serialize", "oos", "serialize"),
+    CleanInstallCase::new("clean-install-plan-step1-log", "plan", "step1-log"),
+    CleanInstallCase::new("clean-install-voting-accept-finding", "voting", "accept-finding"),
+    CleanInstallCase::new("clean-install-voting-ballot-parse", "voting", "ballot-parse"),
+    CleanInstallCase::new("clean-install-voting-classify-result", "voting", "classify-result"),
+    CleanInstallCase::new(
+        "clean-install-voting-false-positive-match",
+        "voting",
+        "false-positive-match",
+    ),
+    CleanInstallCase::new("clean-install-voting-file-line-regex", "voting", "file-line-regex"),
+    CleanInstallCase::new("clean-install-voting-is-security-block", "voting", "is-security-block"),
+    CleanInstallCase::new("clean-install-voting-panel-tier", "voting", "panel-tier"),
+    CleanInstallCase::new("clean-install-voting-parse-judge-vote", "voting", "parse-judge-vote"),
+    CleanInstallCase::new(
+        "clean-install-voting-parse-rate-diag-matches",
+        "voting",
+        "parse-rate-diag-matches",
+    ),
+    CleanInstallCase::new(
+        "clean-install-voting-reviewer-for-block",
+        "voting",
+        "reviewer-for-block",
+    ),
+    CleanInstallCase::new("clean-install-voting-split-ballot", "voting", "split-ballot"),
+    CleanInstallCase::new("clean-install-voting-vote-for-id", "voting", "vote-for-id"),
     CleanInstallCase::new("clean-install-audit-epic-apply", "audit-epic", "apply"),
     CleanInstallCase::new("clean-install-audit-epic-leaf-identity", "audit-epic", "leaf-identity"),
     CleanInstallCase::new("clean-install-audit-epic-parse", "audit-epic", "parse"),

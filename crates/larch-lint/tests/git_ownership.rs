@@ -490,3 +490,36 @@ fn rejects_stale_matrix_rows() {
         ))
         .stderr("");
 }
+
+#[test]
+fn requires_the_matrix_and_a_typed_owner_for_analysis_and_tooling_operations() {
+    let repository = TempRepo::new();
+    prepare_repository(&repository);
+    repository.write("Makefile", b"check:\n\tgit status\n");
+    repository.write(
+        "docs/git-operation-inventory.md",
+        inventory("Makefile\tlater-domain\t#7685\tstatus\n").as_bytes(),
+    );
+    repository.commit_all();
+
+    TempRepo::command_from(repository.path())
+        .args(["rule", "git-ownership"])
+        .assert()
+        .code(1)
+        .stdout(
+            "docs/git-operation-inventory.md:1: Git operation has no current typed owner: Makefile\n",
+        );
+
+    let missing = TempRepo::new();
+    prepare_repository(&missing);
+    std::fs::remove_file(missing.path().join("docs/git-operation-inventory.md"))
+        .expect("remove inventory");
+    missing.commit_all();
+    TempRepo::command_from(missing.path())
+        .args(["rule", "git-ownership"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "docs/git-operation-inventory.md: required file is missing",
+        ));
+}

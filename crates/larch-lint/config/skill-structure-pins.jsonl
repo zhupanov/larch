@@ -1,5 +1,5 @@
 # Live skill prompt contracts ported from the retired pytest structure suite for issue #8900.
-# Retired Python absence pins are owned by the dedicated Python-free rules.
+# Retired Python absence pins are owned by no-tracked-python-source and larch-runtime-entrypoint.
 {"id":"design: AGENTS.md must pin bgjob-owned long-helper waits","path":"AGENTS.md","kind":"contains","needle":"Use larch bgjob daemons for long helpers"}
 {"id":"implement: Step 19 teardown call stays near its phase","path":"crates/larch-cli/src/implement_terminal_commands.rs","kind":"near","needle":"implement_finalize_commands::execute","needle2":"FinalizePhase::Teardown","bound":900}
 {"id":"implement: Step 3 checks bgjob launch contract stays local","path":"skills/implement/SKILL.md","kind":"near","needle":"\"$HOME/.cache/larch/sessions/implement-run-$PPID.sh\" skills/implement/scripts/run-step-checks.sh --site step3 --commit-site step4 --rebase-checkpoint-4r","needle2":"Bgjob foreground launch required","bound":1400}

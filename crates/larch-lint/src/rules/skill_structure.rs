@@ -13,14 +13,18 @@ use std::collections::BTreeSet;
 use regex::Regex;
 use serde::Deserialize;
 
-use super::python_boundary::offset_line_number;
+use super::larch_runtime_entrypoint::{LAUNCHER_PATH, runs_program};
 use crate::{
     Finding, LintError, RepoPath, Repository, Rule, RuleMetadata, RuleOutput,
+    syntax::markdown_shell_commands,
 };
 
 const NAME: &str = "skill-structure";
 const DESCRIPTION: &str = "Require live skill prompt structure declared by the shared pin manifest";
 const MANIFEST_PATH: &str = "crates/larch-lint/config/skill-structure-pins.jsonl";
+/// Skills that must run their Rust `analyze` command, which has the skill's own
+/// name as its domain. The check applies while a skill exists.
+const ANALYZER_SKILLS: [&str; 2] = ["fluff-analysis", "voter-calibration"];
 
 pub static METADATA: RuleMetadata = RuleMetadata::new(
     NAME,
@@ -115,8 +119,53 @@ impl Rule for SkillStructureRule {
         for pin in &pins {
             evaluate(repository, pin, &mut findings)?;
         }
+        for skill in ANALYZER_SKILLS {
+            check_analyzer_skill(repository, skill, &mut findings)?;
+        }
         Ok(RuleOutput::from_findings(findings))
     }
+}
+
+fn check_analyzer_skill(
+    repository: &Repository,
+    skill: &str,
+    findings: &mut Vec<Finding>,
+) -> Result<(), LintError> {
+    let path_text = format!("skills/{skill}/SKILL.md");
+    let path = RepoPath::from_trusted(&path_text);
+    if repository.paths().binary_search(&path).is_err() {
+        return Ok(());
+    }
+    let source = repository.read_utf8(&path)?;
+    let commands = markdown_shell_commands(&source)?;
+    let runs_analyzer = commands.iter().any(|command| {
+        runs_program(command, LAUNCHER_PATH)
+            && command.words().windows(3).any(|words| {
+                words[0].ends_with(LAUNCHER_PATH) && words[1] == skill && words[2] == "analyze"
+            })
+    });
+    if !runs_analyzer {
+        findings.push(Finding::new(
+            &path_text,
+            1,
+            format!("analyzer skill does not run {LAUNCHER_PATH} {skill} analyze"),
+        ));
+    }
+    let retired_script = format!("{skill}.py");
+    for command in commands {
+        if command
+            .words()
+            .iter()
+            .any(|word| word.rsplit('/').next() == Some(retired_script.as_str()))
+        {
+            findings.push(Finding::new(
+                &path_text,
+                u32::try_from(command.line()).unwrap_or(u32::MAX),
+                format!("analyzer skill calls the obsolete script {retired_script}"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn parse_manifest(source: &str) -> Result<Vec<Pin>, LintError> {
@@ -424,6 +473,12 @@ fn evaluate_near(pin: &Pin, source: &str, findings: &mut Vec<Finding>) {
             "required text is outside the proximity bound",
         ));
     }
+}
+
+/// Return the one-based line that contains `offset`.
+fn offset_line_number(source: &str, offset: usize) -> u32 {
+    u32::try_from(source[..offset].bytes().filter(|byte| *byte == b'\n').count() + 1)
+        .unwrap_or(u32::MAX)
 }
 
 fn is_directory(repository: &Repository, raw: &str) -> bool {

@@ -629,3 +629,31 @@ fn rejects_gh_processes_in_release_and_upgrade_implementations() {
     .collect();
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn requires_the_github_matrix_and_a_resolved_owner_for_every_operation() {
+    const ADAPTER: &str = "crates/larch-adapters/src/github/mod.rs";
+    let findings = |inventory: Option<String>| {
+        let repository = TempRepo::new();
+        repository.write(ADAPTER, b"pub struct Client;\n");
+        let path = "docs/github-service-inventory.md";
+        repository.write(path, inventory.as_deref().unwrap_or_default().as_bytes());
+        if inventory.is_none() {
+            std::fs::remove_file(repository.path().join(path)).expect("remove inventory");
+        }
+        repository.commit_all();
+        let assertion = TempRepo::command_from(repository.path())
+            .args(["rule", "service-ownership"])
+            .assert();
+        String::from_utf8(assertion.get_output().stdout.clone()).expect("UTF-8 findings")
+    };
+    let resolved = ownership_matrix(ADAPTER);
+
+    assert_eq!(findings(Some(resolved.clone())), "");
+    assert_eq!(
+        findings(None),
+        "docs/github-service-inventory.md:1: GitHub service ownership matrix is missing\n"
+    );
+    let unresolved = resolved.replacen("rust\t#7661\tcomplete", "rust\t#7661\tpending", 1);
+    assert!(findings(Some(unresolved)).contains("GitHub service migration state is invalid"));
+}

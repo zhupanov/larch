@@ -24,7 +24,7 @@ use super::syn_helpers;
 const NAME: &str = "git-ownership";
 const DESCRIPTION: &str =
     "Validate Git operation inventory, gix ownership, and the closed CLI exception set";
-pub(super) const INVENTORY_PATH: &str = "docs/git-operation-inventory.md";
+const INVENTORY_PATH: &str = "docs/git-operation-inventory.md";
 const COMMAND_REGISTRY_PATH: &str = "crates/larch-lint/data/command-registry.toml";
 const GIX_OWNER: &str = "crates/larch-adapters/src/git/repository.rs";
 const CLI_OWNER: &str = "crates/larch-adapters/src/git/mod.rs";
@@ -123,6 +123,9 @@ const GIT_UMBRELLA_ISSUES: [u64; 8] = [7734, 7735, 7756, 7757, 7758, 7759, 7760,
 const LATER_DOMAIN_ISSUES: [u64; 12] = [
     7674, 7676, 7677, 7678, 7679, 7680, 7681, 7682, 7683, 7684, 7685, 7686,
 ];
+/// Domains whose Git operations all have a typed Rust owner: analysis and
+/// developer tooling. A residual row there is an unresolved operation.
+const RESOLVED_DOMAIN_ISSUES: [u64; 2] = [7684, 7685];
 
 static SHELL_GIT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)(?:^[[:space:]]*|[;&|({][[:space:]]*)git[[:space:]]+(?:(?:-C|-c)[[:space:]]+[^[:space:]]+[[:space:]]+)*(?P<op>--version|[a-z][a-z-]*)")
@@ -908,6 +911,15 @@ fn check_inventory(repository: &Repository, findings: &mut Vec<Finding>) -> Resu
             Some(_) => {}
         }
     }
+    for (path, _) in inventory.iter().chain(&detected).filter(|(_, row)| {
+        row.owner == "later-domain" && RESOLVED_DOMAIN_ISSUES.contains(&row.issue)
+    }) {
+        findings.push(Finding::new(
+            INVENTORY_PATH,
+            1,
+            format!("Git operation has no current typed owner: {path}"),
+        ));
+    }
     for path in inventory.keys() {
         if !detected.contains_key(path) {
             findings.push(Finding::new(
@@ -918,28 +930,6 @@ fn check_inventory(repository: &Repository, findings: &mut Vec<Finding>) -> Resu
         }
     }
     Ok(())
-}
-
-/// Return canonical inventory paths that still defer to one later-domain issue.
-///
-/// This deliberately exposes only the parsed query needed by sibling closure
-/// rules. The inventory grammar, validation, and Markdown marker ownership
-/// remain private to this module.
-pub(super) fn unresolved_later_domain_paths(
-    repository: &Repository,
-    issue: u64,
-) -> Result<Vec<String>, LintError> {
-    let path = RepoPath::from_trusted(INVENTORY_PATH);
-    if repository.paths().binary_search(&path).is_err() {
-        return Ok(Vec::new());
-    }
-    let inventory = parse_inventory(&repository.read_utf8(&path)?)?;
-    Ok(inventory
-        .into_iter()
-        .filter_map(|(path, row)| {
-            (row.owner == "later-domain" && row.issue == issue).then_some(path)
-        })
-        .collect())
 }
 
 fn parse_inventory(source: &str) -> Result<BTreeMap<String, InventoryRow>, LintError> {
@@ -1170,8 +1160,6 @@ fn later_domain_issue(path: &str) -> u64 {
         7680
     } else if path.contains("/implement/") || path.starts_with("skills/implement") {
         7681
-    } else if let Some(issue) = super::issue_python_free::retained_module_owner(path) {
-        u64::try_from(issue).expect("retained issue-domain owner is positive")
     } else if path.contains("/issue/") || path.contains("forked") || path.starts_with("skills/triage") {
         7682
     } else if path.contains("/report/") || path.contains("/rendering/") {

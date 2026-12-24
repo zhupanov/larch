@@ -385,6 +385,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7683
 migration_issue = 8092
+clean_install_test = "clean-install-analyze-issues-render-chart"
 
 [[commands]]
 domain = "analyze-issues"
@@ -402,6 +403,7 @@ machine_stdout = true
 owner = "rust"
 planning_issue = 7681
 migration_issue = 8615
+clean_install_test = "clean-install-architectural-assessment-final-report-sections"
 
 [[commands]]
 domain = "architectural-assessment"
@@ -419,6 +421,7 @@ machine_stdout = true
 owner = "rust"
 planning_issue = 7681
 migration_issue = 8615
+clean_install_test = "clean-install-architectural-assessment-sanitize-detail"
 
 [[commands]]
 domain = "architectural-assessment"
@@ -2569,6 +2572,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7680
 migration_issue = 8092
+clean_install_test = "clean-install-gantt-render"
 
 [[commands]]
 domain = "generate"
@@ -3367,6 +3371,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7682
 migration_issue = 8167
+clean_install_test = "clean-install-issue-context"
 
 [[commands]]
 domain = "issue"
@@ -3759,6 +3764,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7680
 migration_issue = 8838
+clean_install_test = "clean-install-oos-normalize-header"
 
 [[commands]]
 domain = "oos"
@@ -3767,6 +3773,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7680
 migration_issue = 8838
+clean_install_test = "clean-install-oos-serialize"
 
 [[commands]]
 domain = "plan"
@@ -3847,6 +3854,7 @@ machine_stdout = true
 owner = "rust"
 planning_issue = 7680
 migration_issue = 8579
+clean_install_test = "clean-install-plan-step1-log"
 
 [[commands]]
 domain = "plan"
@@ -6425,6 +6433,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7679
 migration_issue = 8437
+clean_install_test = "clean-install-voting-accept-finding"
 
 [[commands]]
 domain = "voting"
@@ -6433,6 +6442,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7679
 migration_issue = 8437
+clean_install_test = "clean-install-voting-ballot-parse"
 
 [[commands]]
 domain = "voting"
@@ -6441,6 +6451,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7679
 migration_issue = 8437
+clean_install_test = "clean-install-voting-classify-result"
 
 [[commands]]
 domain = "voting"
@@ -6485,6 +6496,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7679
 migration_issue = 8437
+clean_install_test = "clean-install-voting-false-positive-match"
 
 [[commands]]
 domain = "voting"
@@ -6493,6 +6505,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7679
 migration_issue = 8437
+clean_install_test = "clean-install-voting-file-line-regex"
 
 [[commands]]
 domain = "voting"
@@ -6510,6 +6523,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7679
 migration_issue = 8437
+clean_install_test = "clean-install-voting-is-security-block"
 
 [[commands]]
 domain = "voting"
@@ -6518,6 +6532,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7679
 migration_issue = 8437
+clean_install_test = "clean-install-voting-panel-tier"
 
 [[commands]]
 domain = "voting"
@@ -6526,6 +6541,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7679
 migration_issue = 8437
+clean_install_test = "clean-install-voting-parse-judge-vote"
 
 [[commands]]
 domain = "voting"
@@ -6543,6 +6559,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7679
 migration_issue = 8437
+clean_install_test = "clean-install-voting-parse-rate-diag-matches"
 
 [[commands]]
 domain = "voting"
@@ -6560,6 +6577,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7679
 migration_issue = 8437
+clean_install_test = "clean-install-voting-reviewer-for-block"
 
 [[commands]]
 domain = "voting"
@@ -6577,6 +6595,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7679
 migration_issue = 8437
+clean_install_test = "clean-install-voting-split-ballot"
 
 [[commands]]
 domain = "voting"
@@ -6594,6 +6613,7 @@ machine_stdout = false
 owner = "rust"
 planning_issue = 7679
 migration_issue = 8437
+clean_install_test = "clean-install-voting-vote-for-id"
 
 [[commands]]
 domain = "voting"

@@ -14,6 +14,11 @@ use super::{production_cargo_run::is_fixture_surface, residual_bash_manifest};
 const NAME: &str = "residual-bash-shim";
 const DESCRIPTION: &str = "Require production shell scripts to be residuals or thin larch shims";
 const MAX_SHIM_LINES: usize = 25;
+/// The wrapper `/implement` calls to refresh execution issues, and the skill
+/// whose presence makes it required.
+const REFRESH_WRAPPER: &str = "skills/implement/scripts/refresh-execution-issues.sh";
+const REFRESH_SKILL: &str = "skills/implement/SKILL.md";
+const REFRESH_MESSAGE: &str = "execution-issues refresh wrapper must only exec scripts/larch.sh execution-issues refresh \"$@\"";
 const MESSAGE: &str = "production shell script must be listed in scripts/residual-bash-paths.txt or be an at-most-25-line exec-only scripts/larch.sh shim";
 
 static ENV_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
@@ -54,8 +59,45 @@ impl Rule for ResidualBashShimRule {
                 findings.push(Finding::new(path_text, 1, MESSAGE));
             }
         }
+        check_refresh_wrapper(repository, &mut findings)?;
         Ok(RuleOutput::from_findings(findings))
     }
+}
+
+/// Hold the refresh wrapper to its exact delegation, even if the residual
+/// manifest lists it.
+fn check_refresh_wrapper(
+    repository: &Repository,
+    findings: &mut Vec<Finding>,
+) -> Result<(), LintError> {
+    let tracked = |path: &RepoPath| repository.paths().binary_search(path).is_ok();
+    let wrapper = RepoPath::from_trusted(REFRESH_WRAPPER);
+    if !tracked(&wrapper) {
+        if tracked(&RepoPath::from_trusted(REFRESH_SKILL)) {
+            findings.push(Finding::new(
+                REFRESH_WRAPPER,
+                1,
+                "missing execution-issues refresh delegation wrapper",
+            ));
+        }
+        return Ok(());
+    }
+    let source = repository.read_utf8(&wrapper)?;
+    let delegates = is_larch_shim(repository, &wrapper, &source)? && {
+        let syntax = repository.bash_syntax(&wrapper)?;
+        leaf_bash_commands(&syntax).into_iter().any(|command| {
+            let words = shell_command_words(command, &source);
+            bootstrap_index(&words).is_some_and(|index| {
+                words[index + 1..] == ["execution-issues", "refresh", "$@"]
+            }) && source
+                .get(command.byte_range())
+                .is_some_and(|text| text.trim_end().ends_with("\"$@\""))
+        })
+    };
+    if !delegates || source.contains("tracking-issue") {
+        findings.push(Finding::new(REFRESH_WRAPPER, 1, REFRESH_MESSAGE));
+    }
+    Ok(())
 }
 
 fn is_larch_shim(
@@ -77,7 +119,7 @@ fn is_larch_shim(
             return Ok(false);
         };
         if program == "exec" {
-            if !execs_larch_bootstrap(&words) {
+            if bootstrap_index(&words).is_none() {
                 return Ok(false);
             }
             exec_count += 1;
@@ -91,7 +133,11 @@ fn is_larch_shim(
     Ok(exec_count == 1)
 }
 
-fn execs_larch_bootstrap(words: &[String]) -> bool {
+/// Return the index of the `scripts/larch.sh` word an `exec` command runs.
+fn bootstrap_index(words: &[String]) -> Option<usize> {
+    if words.first().map(String::as_str) != Some("exec") {
+        return None;
+    }
     let mut index = 1;
     if words.get(index).is_some_and(|word| word == "env") {
         index += 1;
@@ -102,10 +148,8 @@ fn execs_larch_bootstrap(words: &[String]) -> bool {
             index += 1;
         }
     }
-    words.get(index).is_some_and(|program| {
-        let program = program.trim_start_matches("./");
-        program == "scripts/larch.sh" || program.ends_with("/scripts/larch.sh")
-    })
+    let program = words.get(index)?.trim_start_matches("./");
+    (program == "scripts/larch.sh" || program.ends_with("/scripts/larch.sh")).then_some(index)
 }
 
 crate::register_rule!(METADATA, RULE);

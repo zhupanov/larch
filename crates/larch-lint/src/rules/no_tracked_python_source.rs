@@ -114,7 +114,14 @@ mod tests {
             "python/larch/core/cleanup_skill.py",
             "python/larch/core/external_defaults.Py",
             "python/larch/core/upgrade_larch.py",
+            "python/larch/implement/ship_recovery.py",
+            "python/larch/issue/execution_issues.py",
+            "python/larch/issue/tracking_issue.py",
             "python/larch/release/assets.pY",
+            "python/larch/report/progress_file.py",
+            "python/larch/report/run_log_manifest.py",
+            "python/larch/report/timing.py",
+            "python/larch/review/voting.py",
             "python/larch/state/stall_recovery.py",
         ];
         let (_temporary, repository) = repository_with(&former.map(|path| (path, "pass\n")));
