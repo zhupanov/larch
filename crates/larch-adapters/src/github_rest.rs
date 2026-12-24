@@ -657,10 +657,9 @@ impl OctocrabGitHubService {
 
     /// Apply the policy-selected deadline around an issue-list scan.
     ///
-    /// Ordinary lists share one 60-second operation deadline. The migration
-    /// audit is the documented exhaustive-history exception: each page read is
-    /// individually guarded below, while its CLI owner enforces the bounded
-    /// three-minute aggregate snapshot deadline.
+    /// Ordinary lists share one 60-second operation deadline. The epic auditor
+    /// is the documented exhaustive-history exception: each page read is
+    /// individually guarded below.
     async fn guard_issue_list<T, F>(
         &self,
         cancellation: &dyn ProcessCancellation,
@@ -1926,28 +1925,25 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn migration_audit_issue_list_allows_per_page_timeouts_within_aggregate_deadline() {
+    async fn migration_audit_issue_list_gives_each_page_its_own_deadline() {
         let service = service_with_policy(GitHubTransportPolicy::migration_audit());
         let cancellation = Cancellation::new();
         let started = tokio::time::Instant::now();
 
-        let result = tokio::time::timeout(
-            Duration::from_secs(180),
-            Box::pin(service.guard_issue_list(&cancellation, async {
-                for _ in 0..2 {
-                    service
-                        .read_issue_page(&cancellation, RateBucket::Core, || async {
-                            tokio::time::sleep(Duration::from_secs(31)).await;
-                            Ok::<(), octocrab::Error>(())
-                        })
-                        .await?;
-                }
-                Ok::<(), GitHubOperationError>(())
-            })),
-        )
+        let result = Box::pin(service.guard_issue_list(&cancellation, async {
+            for _ in 0..2 {
+                service
+                    .read_issue_page(&cancellation, RateBucket::Core, || async {
+                        tokio::time::sleep(Duration::from_secs(31)).await;
+                        Ok::<(), octocrab::Error>(())
+                    })
+                    .await?;
+            }
+            Ok::<(), GitHubOperationError>(())
+        }))
         .await;
 
-        assert_eq!(result, Ok(Ok(())));
+        assert_eq!(result, Ok(()));
         assert_eq!(
             tokio::time::Instant::now().duration_since(started),
             Duration::from_secs(62)
@@ -1968,7 +1964,7 @@ mod tests {
                 .await
         }))
         .await
-        .expect_err("one slow page must fail before the aggregate deadline");
+        .expect_err("one slow page must fail at the ordinary deadline");
 
         assert_eq!(error.kind(), GitHubOperationErrorKind::DeadlineExceeded);
     }

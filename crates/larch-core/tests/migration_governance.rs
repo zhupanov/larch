@@ -108,7 +108,7 @@ fn freshness_is_snapshot_only_and_detects_each_drift() {
         "{}{}",
         compose_named_block("plan", &inner),
         owners(&[
-            "COMMAND\tissue\tmigration-audit",
+            "COMMAND\tissue\tgovernance-gate",
             "CREATE\tfixture-owner\tREADME.md",
         ])
     );
@@ -212,7 +212,7 @@ fn ownership_admission_handles_reuse_conflicts_and_stale_leases() {
             "Native blocker: #6.\n{}{}",
             compose_named_block("plan", &plan("None.")),
             owners(&[
-                "COMMAND\tissue\tmigration-audit",
+                "COMMAND\tissue\tgovernance-gate",
                 "CREATE\tshared-owner\tREADME.md",
                 "REUSE\treuse-owner\t#6\tREADME.md",
             ])
@@ -287,7 +287,7 @@ fn owner_reuse_accepts_missing_receipts_only_for_valid_source_plans() {
             "{}{}",
             compose_named_block("plan", &plan("None.")),
             owners(&[
-                "COMMAND\tissue\tmigration-audit",
+                "COMMAND\tissue\tgovernance-gate",
                 "REUSE\treuse-owner\t#6\tREADME.md",
             ])
         ),
@@ -406,7 +406,7 @@ fn assert_receipt_and_repository_validation(valid_receipt: &PlanReceipt) {
 
 fn assert_owner_block_validation() {
     let malformed = parse_owner_block(
-        "<!-- larch:owners:start -->\nCREATE\towner\t../escape\nCOMMAND\tissue\tmigration-audit\nCREATE\towner\tREADME.md\n<!-- larch:owners:end -->",
+        "<!-- larch:owners:start -->\nCREATE\towner\t../escape\nCOMMAND\tissue\tgovernance-gate\nCREATE\towner\tREADME.md\n<!-- larch:owners:end -->",
     );
     assert!(
         malformed
@@ -517,7 +517,7 @@ fn assert_receipt_and_parser_fail_closed() {
     );
     assert_eq!(
         parse_owner_block(
-            "<!-- larch:owners:start -->\nCOMMAND\tissue\tmigration-audit\nCOMMAND\tissue\tmigration-audit\n<!-- larch:owners:end -->",
+            "<!-- larch:owners:start -->\nCOMMAND\tissue\tgovernance-gate\nCOMMAND\tissue\tgovernance-gate\n<!-- larch:owners:end -->",
         )
         .defects,
         vec![
@@ -527,7 +527,7 @@ fn assert_receipt_and_parser_fail_closed() {
         ]
     );
     assert!(parse_owner_block(
-        "<!-- larch:owners:start -->\nCOMMAND\tissue\tmigration-audit\nCREATE\tinvalid key\tREADME.md\n<!-- larch:owners:end -->",
+        "<!-- larch:owners:start -->\nCOMMAND\tissue\tgovernance-gate\nCREATE\tinvalid key\tREADME.md\n<!-- larch:owners:end -->",
     )
     .defects
     .contains(&"invalid-owner-key".to_owned()));
@@ -605,7 +605,7 @@ fn assert_owner_admission_fails_closed_without_complete_evidence() {
         .contains(&"missing-owner-block".to_owned())
     );
     let complete_owners = owners(&[
-        "COMMAND\tissue\tmigration-audit",
+        "COMMAND\tissue\tgovernance-gate",
         "CREATE\tfixture-owner\tREADME.md",
     ]);
     assert!(
@@ -630,7 +630,7 @@ fn reuse_and_active_owner_evidence_require_valid_snapshots_not_title_heuristics(
         "Native blocker: #8.\n{}{}",
         compose_named_block("plan", &plan("None.")),
         owners(&[
-            "COMMAND\tissue\tmigration-audit",
+            "COMMAND\tissue\tgovernance-gate",
             "REUSE\tsnapshot-owner\t#8\tREADME.md",
         ])
     );
@@ -639,7 +639,7 @@ fn reuse_and_active_owner_evidence_require_valid_snapshots_not_title_heuristics(
         title: "source".to_owned(),
         state: "open".to_owned(),
         body: owners(&[
-            "COMMAND\tissue\tmigration-audit",
+            "COMMAND\tissue\tgovernance-gate",
             "CREATE\tsnapshot-owner\tREADME.md",
         ]),
     };
@@ -662,7 +662,7 @@ fn reuse_and_active_owner_evidence_require_valid_snapshots_not_title_heuristics(
         "{}{}",
         compose_named_block("plan", &plan("None.")),
         owners(&[
-            "COMMAND\tissue\tmigration-audit",
+            "COMMAND\tissue\tgovernance-gate",
             "CREATE\tshared-owner\tREADME.md",
         ])
     );
@@ -671,7 +671,7 @@ fn reuse_and_active_owner_evidence_require_valid_snapshots_not_title_heuristics(
         title: "[IMPLEMENTING] malformed owner block".to_owned(),
         state: "open".to_owned(),
         body: owners(&[
-            "COMMAND\tissue\tmigration-audit",
+            "COMMAND\tissue\tgovernance-gate",
             "CREATE\tshared-owner\tREADME.md",
             "CREATE\tshared-owner\tREADME.md",
         ]),
@@ -682,7 +682,7 @@ fn reuse_and_active_owner_evidence_require_valid_snapshots_not_title_heuristics(
         state: "open".to_owned(),
         body: upsert_implementation_lease(
             &owners(&[
-                "COMMAND\tissue\tmigration-audit",
+                "COMMAND\tissue\tgovernance-gate",
                 "CREATE\tshared-owner\tREADME.md",
             ]),
             &ImplementationLease {
@@ -724,7 +724,7 @@ fn governance_parsers_keep_fences_globs_and_owner_targets_fail_closed() {
     assert!(empty.defects.contains(&"missing-owner-row".to_owned()));
 
     let invalid_command = parse_owner_block(
-        "<!-- larch:owners:start -->\nCOMMAND\tbad domain\tmigration-audit\nCREATE\towner\tREADME.md\n<!-- larch:owners:end -->",
+        "<!-- larch:owners:start -->\nCOMMAND\tbad domain\tgovernance-gate\nCREATE\towner\tREADME.md\n<!-- larch:owners:end -->",
     );
     assert!(
         invalid_command
@@ -734,7 +734,7 @@ fn governance_parsers_keep_fences_globs_and_owner_targets_fail_closed() {
 
     for target in ["README.md::bad symbol", "README.md::first::second"] {
         assert!(parse_owner_block(&format!(
-            "<!-- larch:owners:start -->\nCOMMAND\tissue\tmigration-audit\nCREATE\towner\t{target}\n<!-- larch:owners:end -->"
+            "<!-- larch:owners:start -->\nCOMMAND\tissue\tgovernance-gate\nCREATE\towner\t{target}\n<!-- larch:owners:end -->"
         ))
         .defects
         .contains(&"unsafe-owner-target".to_owned()));

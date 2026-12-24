@@ -331,8 +331,7 @@ impl GovernanceGateVerdict {
         reasons
     }
 }
-#[must_use]
-pub fn normalize_state(raw: &str) -> String {
+fn normalize_state(raw: &str) -> String {
     trim_python_whitespace(raw).to_ascii_lowercase()
 }
 #[must_use]

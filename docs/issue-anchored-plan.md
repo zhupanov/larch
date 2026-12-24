@@ -332,6 +332,9 @@ bodies remain the source of that logic. Issue-level acceptance or transcript aud
 
 ## Plan receipt and native blocker freshness (M4/M5)
 
+These checks apply to every issue `/implement` takes. The issue needs no
+migration parent and no migration marker.
+
 `/design` publish writes a plan receipt immediately after the `larch:plan`
 block:
 
