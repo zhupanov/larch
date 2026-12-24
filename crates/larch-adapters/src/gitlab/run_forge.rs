@@ -1489,10 +1489,8 @@ impl<'a> GitLabRunForge<'a> {
                 return Err(format!("pipeline {name} is met twice"));
             }
             match ci_state(status, false) {
-                CheckState::WaitingApproval => {
-                    held = true;
-                    continue;
-                }
+                // GitLab says `manual` over a failure too: its lists tell.
+                CheckState::WaitingApproval => held = true,
                 // The bridge takes this result at a later read.
                 CheckState::Done(end) if end.passed() => return Ok(Below::Runs),
                 CheckState::Done(end) => {

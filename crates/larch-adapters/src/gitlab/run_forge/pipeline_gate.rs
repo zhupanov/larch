@@ -150,6 +150,11 @@ mod pipeline_gate_tests {
         assert_eq!(with("success", passed, vec![]).await.notes, [""; 0]);
     }
 
+    /// The lists of a pipeline 60 of `g/q` that only a button holds.
+    fn button() -> Vec<(&'static str, u64, Value, Value)> {
+        vec![("g%2Fq", 60, json!([job(2, "manual", false)]), json!([]))]
+    }
+
     #[tokio::test]
     async fn a_running_child_waits_and_a_button_below_is_manual() {
         let child = json!([bridge(8, "running", false, &pipeline(60, 43, "running"))]);
@@ -168,7 +173,7 @@ mod pipeline_gate_tests {
         let held = with("running", child.clone(), below(nested, held)).await;
         assert_eq!(held.decision, MANUAL, "a nested child's button");
         let direct = json!([bridge(8, "running", false, &pipeline(60, 43, "manual"))]);
-        assert_eq!(with("running", direct, vec![]).await.decision, MANUAL);
+        assert_eq!(with("running", direct, button()).await.decision, MANUAL);
         // A child that succeeded waits for its bridge to take the result.
         let ended = json!([bridge(8, "running", false, &pipeline(60, 43, "success"))]);
         assert_eq!(
@@ -180,7 +185,7 @@ mod pipeline_gate_tests {
             bridge(8, "running", false, &pipeline(60, 43, "manual")),
             bridge(9, "failed", false, &pipeline(61, 43, "failed"))
         ]);
-        assert_eq!(with("running", both, vec![]).await.decision, RED);
+        assert_eq!(with("running", both, button()).await.decision, RED);
     }
 
     #[tokio::test]
@@ -267,7 +272,7 @@ mod pipeline_gate_tests {
             bridge(8, "running", false, &pipeline(60, 43, "manual")),
             job(9, "created", false)
         ]);
-        assert_eq!(with("running", direct, vec![]).await.decision, MANUAL);
+        assert_eq!(with("running", direct, button()).await.decision, MANUAL);
         let child = json!([bridge(8, "running", false, &pipeline(60, 43, "running"))]);
         let below = json!([job(2, "manual", false), job(3, "created", false)]);
         let nested = with("running", child, vec![("g%2Fq", 60, below, json!([]))]).await;
@@ -283,8 +288,12 @@ mod pipeline_gate_tests {
         let at = |id: u64| [("8".to_owned(), format!("https://gl/p/{id}"))];
         for status in ["failed", "canceled"] {
             let failed = below(jobs(job(2, status, false)), json!([]));
-            let red = with("running", child(false), failed).await;
-            assert_eq!((red.decision, red.failed), (RED, at(60).to_vec()));
+            // GitLab gives such a child `running` or `manual`, by its stages.
+            let manual = json!([bridge(8, "running", false, &pipeline(60, 43, "manual"))]);
+            for child in [child(false), manual] {
+                let red = with("running", child, failed.clone()).await;
+                assert_eq!((red.decision, red.failed), (RED, at(60).to_vec()));
+            }
             // Allowed to fail, in the child or at its bridge: the button holds.
             for (outer, inner) in [(false, true), (true, false)] {
                 let allowed = below(jobs(job(2, status, inner)), json!([]));
