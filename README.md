@@ -18,7 +18,7 @@ Active development, issues, and releases are hosted at [zhupanov/larch](https://
 
 - Manage issues and their dependencies: `/issue`, `/epic`, `/implement-epic`, `/audit-epic-run`, `/audit-epic`, `/file-bug`, `/triage`, `/combine-issues`, `/block-issue`, `/deps`
 - Various analysis tools: `/report-tokens`, `/fluff-analysis`, `/difficulty-calibration`, `/rejected-analysis`, `/analyze-issues`, `/audit-runs`
-- `larch` management: `/status`, `/upgrade-larch`, `/larch-size`
+- `larch` management: `/status`, `/upgrade-larch`
 
 ## Table of Contents
 
@@ -249,17 +249,13 @@ larch ships **public skills** with the plugin (`skills/`); **private** skills li
 
 Dev-only: not shipped with the plugin; runnable only inside the larch source tree.
 
+For tracked line counts and `larch-logs` sizes, run `scripts/larch.sh repo size` from the repository root.
+
 <table>
   <thead>
     <tr><th>Name</th><th>Arguments</th></tr>
   </thead>
   <tbody>
-    <tr>
-      <td><a href="docs/skills.md#agnix-fix"><code>/agnix-fix</code></a></td>
-      <td><code>&lt;upstream-issue-number&gt; [extra-flags...]</code></td>
-    </tr>
-    <tr><td colspan="2">Fix an open <code>agent-sh/agnix</code> issue end-to-end via fork-CI dry-run: fetch the upstream issue body, provision the <code>skip-changelog</code> label on the fork, then forward to <code>/implement --forked</code> with the positional upstream issue number.</td></tr>
-    <tr><td colspan="2"><hr></td></tr>
     <tr>
       <td><a href="docs/skills.md#analyze-bugs"><code>/analyze-bugs</code></a></td>
       <td><code>[-n COUNT] [--deep-max M] [--deep-model sonnet|opus|fable] [--refresh] [--sample K] [--repo owner/name]</code></td>
@@ -283,12 +279,6 @@ Dev-only: not shipped with the plugin; runnable only inside the larch source tre
       <td><code>--skill &lt;design|implement&gt; [&lt;verbal-description&gt;] [--repo owner/name] [--allow-concurrent]</code></td>
     </tr>
     <tr><td colspan="2">Audit recently-merged larch run logs for anomalies, file the chain-of-history audit-report issue, and propose bug-issue follow-ups that require explicit user direction before any filing. Proposal duplicate classification is capped at the 100 newest matching issues.</td></tr>
-    <tr><td colspan="2"><hr></td></tr>
-    <tr>
-      <td><a href="docs/skills.md#larch-size"><code>/larch-size</code></a></td>
-      <td><em>(none)</em></td>
-    </tr>
-    <tr><td colspan="2">Report tracked repository line counts by language and test status, plus <code>larch-logs</code> size breakdowns. Takes no flags.</td></tr>
     <tr><td colspan="2"><hr></td></tr>
     <tr>
       <td><a href="docs/skills.md#rebalance-tests"><code>/rebalance-tests</code></a></td>

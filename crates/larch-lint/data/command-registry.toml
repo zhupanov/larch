@@ -2701,24 +2701,6 @@ migration_issue = 8100
 
 [[commands]]
 domain = "gh"
-verb = "agnix-ensure-label"
-machine_stdout = true
-owner = "rust"
-planning_issue = 7685
-migration_issue = 8344
-clean_install_test = "clean-install-gh-agnix-ensure-label"
-
-[[commands]]
-domain = "gh"
-verb = "agnix-issue"
-machine_stdout = true
-owner = "rust"
-planning_issue = 7685
-migration_issue = 8344
-clean_install_test = "clean-install-gh-agnix-issue"
-
-[[commands]]
-domain = "gh"
 verb = "remote-repo"
 machine_stdout = false
 owner = "rust"
@@ -7309,11 +7291,6 @@ migration_issue = 9184
 clean_install_test = "clean-install-implement-epic-work-round"
 
 [[callers]]
-path = ".claude/skills/agnix-fix/SKILL.md"
-kind = "skill"
-rust = ["clarify state", "gh agnix-ensure-label", "gh agnix-issue", "gh remote-repo", "gh resolve-repo", "plan-block read"]
-
-[[callers]]
 path = ".claude/skills/analyze-issues/SKILL.md"
 kind = "skill"
 rust = ["analyze-issues analyze", "analyze-issues fetch", "analyze-issues run"]
@@ -7322,11 +7299,6 @@ rust = ["analyze-issues analyze", "analyze-issues fetch", "analyze-issues run"]
 path = ".claude/skills/audit-runs/SKILL.md"
 kind = "skill"
 rust = ["audit-runs bugs-backlog-nudge", "audit-runs close-priors", "audit-runs comment", "audit-runs compute-counters", "audit-runs fix-merge", "audit-runs issue-search", "audit-runs label-check", "audit-runs map-runs", "audit-runs pacific-timestamp", "audit-runs preflight", "audit-runs resolve-prs", "audit-runs scan-run", "audit-runs title", "audit-runs title-match", "audit-runs version-window", "git check-main-sync", "issue create-one"]
-
-[[callers]]
-path = ".claude/skills/larch-size/SKILL.md"
-kind = "skill"
-rust = ["repo size"]
 
 [[callers]]
 path = ".claude/skills/rebalance-tests/SKILL.md"

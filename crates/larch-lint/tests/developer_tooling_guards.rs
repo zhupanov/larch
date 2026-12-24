@@ -246,7 +246,7 @@ fn crate_process_fails_on_gcloud_in_makefile() {
 fn crate_process_rejects_retained_skill_prompt_and_workflow_git() {
     let repository = TempRepo::new();
     repository.write(
-        ".claude/skills/larch-size/SKILL.md",
+        ".claude/skills/rebalance-tests/SKILL.md",
         b"Run:\n\n```bash\ngit status --short\n```\n",
     );
     repository.write(
@@ -268,7 +268,7 @@ fn crate_process_rejects_retained_skill_prompt_and_workflow_git() {
         .assert()
         .code(1)
         .stdout(predicate::str::contains(
-            ".claude/skills/larch-size/SKILL.md:4: developer tooling spawns git; a Rust crate already provides this capability",
+            ".claude/skills/rebalance-tests/SKILL.md:4: developer tooling spawns git; a Rust crate already provides this capability",
         ))
         .stdout(predicate::str::contains(
             ".github/workflows/ci.yaml:4: developer tooling spawns git; a Rust crate already provides this capability",
@@ -290,7 +290,7 @@ fn rust_owned_python_rejects_retained_developer_prompt() {
     let repository = TempRepo::new();
     write_rust_owned_registry(&repository, "plugin", "read-version");
     repository.write(
-        ".claude/skills/larch-size/SKILL.md",
+        ".claude/skills/rebalance-tests/SKILL.md",
         b"Run `python3 python/cli.py plugin read-version`.\n",
     );
     repository.commit_all();
@@ -300,7 +300,7 @@ fn rust_owned_python_rejects_retained_developer_prompt() {
         .assert()
         .code(1)
         .stdout(predicate::str::contains(
-            ".claude/skills/larch-size/SKILL.md:1: developer tooling invokes python/cli.py plugin read-version; command registry marks it Rust-owned",
+            ".claude/skills/rebalance-tests/SKILL.md:1: developer tooling invokes python/cli.py plugin read-version; command registry marks it Rust-owned",
         ))
         .stderr(predicate::str::is_empty());
 }

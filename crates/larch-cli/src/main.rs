@@ -2750,10 +2750,6 @@ struct PluginRuntimeArguments {
 
 #[derive(Subcommand)]
 enum GhCommand {
-    /// Read one agnix issue through the typed GitHub service.
-    AgnixIssue(AgnixIssueArguments),
-    /// Ensure the agnix fork's skip-changelog label exists through the typed service.
-    AgnixEnsureLabel(AgnixEnsureLabelArguments),
     /// Parse a remote name or URL into OWNER/REPO.
     RemoteRepo(TrailingArguments),
     /// Resolve the ambient GitHub repository slug for the cwd.
@@ -2762,23 +2758,6 @@ enum GhCommand {
     RunLogs(RunLogsArguments),
     /// Print the retained workflow-path placeholder.
     WorkflowPath,
-}
-
-#[derive(Args)]
-struct AgnixIssueArguments {
-    /// Positive upstream issue number.
-    #[arg(long)]
-    issue: u64,
-    /// GitHub repository in OWNER/REPO form.
-    #[arg(long = "repo", value_parser = parse_repository)]
-    repository: larch_core::GitHubRepositoryRef,
-}
-
-#[derive(Args)]
-struct AgnixEnsureLabelArguments {
-    /// GitHub repository in OWNER/REPO form.
-    #[arg(long = "repo", value_parser = parse_repository)]
-    repository: larch_core::GitHubRepositoryRef,
 }
 
 #[derive(Subcommand)]
@@ -4015,12 +3994,6 @@ fn run(
         Domain::Gh(GhCommand::RemoteRepo(arguments)) => Ok(run_remote_repo(&arguments)),
         Domain::Gh(GhCommand::ResolveRepo(arguments)) => Ok(run_resolve_repo(&arguments)),
         Domain::Gh(GhCommand::RunLogs(arguments)) => Ok(run_logs(&arguments)),
-        Domain::Gh(GhCommand::AgnixIssue(arguments)) => Ok(
-            github_repository_resolution::agnix_issue(&arguments.repository, arguments.issue),
-        ),
-        Domain::Gh(GhCommand::AgnixEnsureLabel(arguments)) => Ok(
-            github_repository_resolution::agnix_ensure_label(&arguments.repository),
-        ),
         Domain::Push(PushSubcommand::Branch(arguments)) => {
             Ok(push_network::branch(&arguments.args))
         }
