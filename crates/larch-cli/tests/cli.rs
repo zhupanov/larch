@@ -568,13 +568,15 @@ fn unknown_domain_has_pinned_error_and_does_not_fallback() {
 }
 
 #[test]
-fn completed_layout_migration_has_no_command() {
-    larch()
-        .args(["run-log", "migrate-layout", "plan", "--help"])
-        .assert()
-        .code(2)
-        .stdout("")
-        .stderr("error: unrecognized subcommand\n");
+fn completed_run_log_migration_and_prefix_cleanup_have_no_command() {
+    for verb in ["migrate-layout", "cleanup-old-prefixes"] {
+        larch()
+            .args(["run-log", verb, "plan", "--help"])
+            .assert()
+            .code(2)
+            .stdout("")
+            .stderr("error: unrecognized subcommand\n");
+    }
 }
 
 #[test]

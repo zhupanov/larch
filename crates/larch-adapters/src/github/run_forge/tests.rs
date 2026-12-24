@@ -2431,6 +2431,176 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_branch_is_read_and_deleted_at_its_encoded_name() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(encoded_branches());
+    }
+
+    async fn encoded_branches() {
+        let cancellation = crate::runtime::Cancellation::new();
+        // Git allows no `?` in a ref, but the URL must not depend on that.
+        for (name, read, deleted) in [
+            (
+                "a#b",
+                "/repos/o/r/branches/a%23b",
+                "/repos/o/r/git/refs/heads/a%23b",
+            ),
+            (
+                "a%41",
+                "/repos/o/r/branches/a%2541",
+                "/repos/o/r/git/refs/heads/a%2541",
+            ),
+            (
+                "a?b",
+                "/repos/o/r/branches/a%3Fb",
+                "/repos/o/r/git/refs/heads/a%3Fb",
+            ),
+            (
+                "a/b",
+                "/repos/o/r/branches/a/b",
+                "/repos/o/r/git/refs/heads/a/b",
+            ),
+        ] {
+            let (service, log) = scripted(vec![
+                ("GET", read, 200, json!({"protected": true})),
+                ("GET", "/repos/o/r", 200, json!({"default_branch": name})),
+                ("DELETE", deleted, 204, json!({})),
+            ]);
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            let branch = forge.branch("o/r", name).await.expect(name).expect(name);
+            assert!(branch.protected && branch.default, "{name}");
+            forge.delete_branch("o/r", name).await.expect(name);
+            let log = log.lock().expect("log").clone();
+            assert!(log[0].starts_with(&format!("GET {read} ")), "{log:?}");
+            assert!(log[2].starts_with(&format!("DELETE {deleted} ")), "{log:?}");
+        }
+    }
+
+    /// A valid ref with characters a URL path or query would misread.
+    const ODD_REF: &str = "fix/#9755%41+&";
+
+    #[test]
+    fn a_ref_name_is_encoded_in_the_pr_search_and_compares() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(encoded_compares());
+    }
+
+    async fn encoded_compares() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let compared = |route: &'static str| {
+            let answer = json!({"behind_by": 1, "files": [], "commits": [], "total_commits": 0,
+                "merge_base_commit": {"sha": "mb"}});
+            ("GET", route, 200, answer)
+        };
+        let from = "/repos/o/r/compare/fix/%239755%2541%2B%26...h1";
+        let to = "/repos/o/r/compare/main...fix/%239755%2541%2B%26";
+        let (service, _) = scripted(vec![
+            (
+                "GET",
+                "/repos/o/r/pulls?state=open&head=o:fix%2F%239755%2541%2B%26",
+                200,
+                json!([{"number": 5}]),
+            ),
+            (
+                "GET",
+                "/repos/o/r/pulls/5",
+                200,
+                json!({"state": "open", "merged": false, "head": {"sha": "h1", "ref": "b"},
+                    "base": {"ref": ODD_REF}}),
+            ),
+            (
+                "POST",
+                "/graphql",
+                200,
+                json!({"data": {"repository": {"pullRequest": {"isMergeQueueEnabled": false}}}}),
+            ),
+            compared(from),
+            compared(from),
+            compared(from),
+            compared(to),
+            compared(from),
+            compared(to),
+            compared(from),
+            compared(to),
+            compared(from),
+            compared(to),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let found = forge.find_change("o/r", ODD_REF).await.expect("found");
+        assert_eq!(found.expect("a PR").reference, "o/r#5");
+        assert!(forge.behind_of("o/r", ODD_REF, "h1").await.expect("behind"));
+        for (left, right) in [(ODD_REF, "h1"), ("main", ODD_REF)] {
+            forge.diff("o/r", left, right).await.expect("diff");
+            forge.compare("o/r", left, right).await.expect("compare");
+            let base = forge.merge_base("o/r", left, right).await.expect("base");
+            assert_eq!(base.as_deref(), Some("mb"));
+            let commits = forge.commits_between("o/r", left, right).await;
+            assert_eq!(commits.expect("commits"), Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn a_ref_name_is_encoded_in_the_rule_run_and_tree_reads() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(encoded_reads());
+    }
+
+    async fn encoded_reads() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let (service, _) = scripted(vec![
+            (
+                "GET",
+                "/repos/o/r/branches/fix/%239755%2541%2B%26/protection/required_status_checks",
+                200,
+                json!({"contexts": ["classic"]}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/rules/branches/fix/%239755%2541%2B%26",
+                200,
+                json!([{"type": "required_status_checks",
+                    "parameters": {"required_status_checks": [{"context": "rule"}]}}]),
+            ),
+            (
+                "GET",
+                "/repos/o/r/rules/branches/fix/%239755%2541%2B%26",
+                200,
+                json!([]),
+            ),
+            not_protected("/repos/o/r/branches/fix/%239755%2541%2B%26/protection"),
+            (
+                "GET",
+                "/repos/o/r/actions/runs?branch=fix%2F%239755%2541%2B%26&status=success&per_page=20",
+                200,
+                json!({"workflow_runs": []}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/git/trees/fix/%239755%2541%2B%26",
+                200,
+                json!({"tree": [{"path": "f", "type": "blob", "mode": "100644", "sha": "s1"}]}),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let repository = repository("o/r").expect("repository");
+        assert_eq!(
+            forge.required_checks(&repository, ODD_REF).await,
+            BTreeSet::from(["classic".to_owned(), "rule".to_owned()])
+        );
+        let rulesets = forge.rulesets_of(&repository, ODD_REF).await;
+        assert_eq!(rulesets.expect("rulesets"), []);
+        let protection = forge.protection_of(&repository, ODD_REF, "me").await;
+        assert!(protection.expect("protection").is_none());
+        let durations = forge.durations("o/r", ODD_REF).await;
+        assert_eq!(durations.expect("durations"), BTreeMap::new());
+        let blob = forge.blob_id("o/r", "f", ODD_REF).await.expect("blob");
+        assert_eq!(blob.as_deref(), Some("s1"));
+    }
+
+    #[test]
     fn the_gate_s_commit_reads_use_the_documented_routes_and_refuse_partial_answers() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")

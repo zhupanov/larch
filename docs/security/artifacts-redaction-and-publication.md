@@ -382,9 +382,7 @@ operator-only `run-log cleanup-implement-logs` command is the narrow exception:
 it may remove only redundant files inside a manifest-accepted, completed local
 implement run. A present durability marker must be committed, and publication
 configured runs require that marker. It never deletes a run directory, archive,
-cache entry, or external path. The operator-only
-`run-log cleanup-old-prefixes` command described below is the only remote
-deletion exception.
+cache entry, or external path. There is no remote deletion exception.
 
 Calibration replay treats synchronized run logs and committed calibration
 fixtures as read-only evidence. Its Rust owner validates manifest bindings and
@@ -397,20 +395,10 @@ The one-time migration that created the tool-first copies completed on
 2026-07-24. Its command has been removed, so no shipped command has authority
 to run it. The
 [operational record](../run-log-layout-migration-2026-07-24.md) is history. The
-old prefixes served as rollback evidence until the separate cleanup issue
-retired them on 2026-12-01.
-
-The Rust-owned, operator-only `run-log cleanup-old-prefixes` command (#7957)
-is that cleanup. Its destructive `apply` phase deletes only exact keys named
-by a reviewed, self-hashed plan under `s3://zhupanov/larch/run-logs/` and
-`s3://zhupanov/agent-lint/run-logs/`. Each delete carries the planned ETag as
-an `If-Match` condition. A guard refuses any key outside those prefixes,
-including retained targets and migration provenance. Apply requires the plan
-digest plus the separate `--authorize-old-prefix-deletion` and
-`--confirm-rollback-not-required` flags. Its audit lines and published report
-contain keys, sizes, ETags, digests, counts, timestamps, operator identities,
-and fixed error tokens. They exclude credentials, provider diagnostics,
-archive contents, and local absolute paths.
+old prefixes served as rollback evidence until issue #7957 deleted them on
+2026-12-01. That cleanup's command and its deletion authority have been removed
+too. Its [operational record](../run-log-old-prefix-cleanup-2026-12-01.md) is
+history.
 
 The shared Rust run lifecycle, reached only through `scripts/larch.sh`, is the
 sole terminal archive publisher. Specialized
@@ -519,9 +507,7 @@ repair state under the same lock. See
 [Run-log archive format](../run-log-archive.md).
 
 Normal synchronization rejects manifest-less archives and never loads a legacy
-migration descriptor or inventory. Only the operator-only `run-log
-cleanup-old-prefixes` command uses the retained legacy parser. It does not
-discover normal repository configuration or change the sync trust boundary.
+migration descriptor or inventory. The legacy parser has been removed.
 
 Corpus-derived evidence in a public run-log audit may record only
 `INVENTORY_SHA256`, aggregate sync counters, and fixed outcome tokens. It must

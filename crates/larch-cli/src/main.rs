@@ -153,7 +153,6 @@ mod run_log_cleanup_commands;
 mod run_log_commands;
 mod run_log_entry_commands;
 pub(crate) mod run_log_migration_commands;
-mod run_log_prefix_cleanup_commands;
 mod run_log_publication_commands;
 mod runtime_entrypoint;
 mod scout_commands;
@@ -619,9 +618,6 @@ enum RunLogCommand {
     /// Clean redundant artifacts from completed historical implement run logs.
     #[command(name = "cleanup-implement-logs", disable_help_flag = true)]
     CleanupImplementLogs(RawCompatibilityArguments),
-    /// Plan, apply, and verify deletion of the two retired run-log prefixes.
-    #[command(name = "cleanup-old-prefixes", disable_help_flag = true)]
-    CleanupOldPrefixes(RawCompatibilityArguments),
     /// Publish one immutable completed run archive and verified local cache.
     #[command(name = "publish", disable_help_flag = true)]
     Publish(RawCompatibilityArguments),
@@ -3928,9 +3924,6 @@ fn run(
         }
         Domain::RunLog(RunLogCommand::CleanupImplementLogs(arguments)) => Ok(
             run_log_cleanup_commands::cleanup_implement_logs(&arguments.arguments),
-        ),
-        Domain::RunLog(RunLogCommand::CleanupOldPrefixes(arguments)) => Ok(
-            run_log_prefix_cleanup_commands::cleanup_old_prefixes(&arguments.arguments),
         ),
         Domain::Status(StatusArguments {
             command: Some(StatusCommand::Check(arguments)),
