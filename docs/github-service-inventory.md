@@ -231,7 +231,7 @@ issue-dependencies	crates/larch-adapters/src/github/operations.rs	rust	#7682,#76
 issue-sub-issues	crates/larch-adapters/src/github/operations.rs	rust	#7682,#9112	complete	complete	complete	issue add-sub-issue,epic wire,epic prepare,epic mutate
 issue-creation	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7682,#8946	complete	complete	complete	issue cleanup-failed,issue create-batch,issue create-one,issue write-sentinel
 issue-body-blocks	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7680,#7682	complete	complete	complete	named-block write,plan-block read,plan-block write
-issue-reads	crates/larch-adapters/src/github_rest.rs	rust	#7680,#7682,#7685,#8927,#9112	complete	complete	complete	design pause-load,design pause-save,gh agnix-issue,issue context,issue fetch-issue-details,issue info,issue list-issues,issue search-implementing,issue state,epic prepare,epic reconcile-in-flight,epic mutate,epic wire
+issue-reads	crates/larch-adapters/src/github_rest.rs	rust	#7680,#7682,#7685,#8927,#9112	complete	complete	complete	design pause-load,design pause-save,issue context,issue fetch-issue-details,issue info,issue list-issues,issue search-implementing,issue state,epic prepare,epic reconcile-in-flight,epic mutate,epic wire
 stall-report-reads	crates/larch-adapters/src/github_rest.rs	rust	#7677,#7680,#8928	complete	complete	complete	stall-recovery file-report
 stall-report-mutations	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7677,#7680,#8928	complete	complete	complete	stall-recovery file-report
 design-issue-read	crates/larch-adapters/src/github/operations.rs	rust	#7680	complete	complete	complete	design step0-route
@@ -247,7 +247,6 @@ combine-issues	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7682	com
 label-dependency-mutations	crates/larch-adapters/src/github_rest.rs	rust	#7682	complete	complete	complete	block-issue *
 labels	crates/larch-adapters/src/github_rest.rs	rust	#7680	complete	complete	complete	clarify label,design file-oos-annotate
 design-oos-label-mutations	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7680	complete	complete	complete	design file-oos-annotate
-agnix-label-provision	crates/larch-adapters/src/github_rest.rs	rust	#7685	complete	complete	complete	gh agnix-ensure-label
 pull-request-implement	crates/larch-adapters/src/github/operations.rs	rust	#7681	complete	complete	complete	implement cleanup,implement-finalize postbump,implement-finalize postmerge,implement-finalize teardown
 pull-request-implement-dispatch	crates/larch-adapters/src/github/operations.rs	rust	#7681	complete	complete	complete	implement checks-commit-route,implement commit,implement commit-route,implement kill-active-leg,implement recovery-paths,implement run-dispatch,implement run-step-checks,implement step-2-post-dispatch,implement step2-dispatch
 pull-request-implement-migrated	crates/larch-adapters/src/github/operations.rs	rust	#7681	complete	complete	complete	implement checks-result-identity,implement checks-step5-resume,implement clone-tag,implement normalize-coder-scout,implement preflight,implement step-0-bootstrap,implement step-0-degraded-gate,implement step-16,implement step-16-16a,implement step-16-17,implement step-17,implement step-18,implement step-5-resume,implement step-5-review,implement step-6-entry,implement step-7a,implement step-8-oos-checkpoint,implement step-8-seed-initial,implement step-8-ship
@@ -305,7 +304,6 @@ epic #9677 touch. A shared operation outlives any one caller in its row.
 | Dependency edges of a combined issue | `combine-issues apply` writes the inherited edges itself. `skills/combine-issues/SKILL.md` also calls `block-issue add-blocked-by` for a blocked item, and `issue add-blocked-by` for remapped and audit edges | `OctocrabGitHubService::add_blocked_by` in `github/operations.rs`. In `issue_dependency_commands.rs`, `block-issue add-blocked-by` calls it from `mutate_block_issue`, and `issue add-blocked-by` from `apply_blocked_by_edge` |
 | Dependency edges from the dependency audit | `deps apply` | `apply_blocked_by` in `issue_dependency_commands.rs`, over the same adapter method. Also used by `oos file`; `issue create-batch` uses its policy variant, and `decompose migrate-deps` calls the adapter directly |
 | Rewriting and closing issues from the dependency audit | `deps apply` | `IssueMutationOwner::apply` and `close_not_planned`, also used by issue filing, `decompose` and `triage apply` |
-| Repository-specific label creation | `gh agnix-ensure-label`, called only by `.claude/skills/agnix-fix/SKILL.md` | the typed label service, also used by `clarify label`, `difficulty sync-labels` and `oos file` |
 
 The `combine-issues` writes and `issue add-blocked-by` pass the live-mutation
 gate with `--operator-invoked` or a run context. `block-issue add-blocked-by`
