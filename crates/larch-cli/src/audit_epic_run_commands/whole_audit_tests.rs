@@ -349,8 +349,10 @@ mod whole_audit {
             }
         }
 
-        /// A comment by `author`. On GitHub a reader's association passes for
-        /// trust; GitLab trusts an epic's notes by the run's account alone.
+        /// A comment by `author`. The GitHub binding reports every comment
+        /// untrusted and the permission answer decides, so the `trusted` set
+        /// here must not count; GitLab trusts an epic's notes by the run's
+        /// account alone.
         fn comment(&self, target: &str, id: u32, author: &Account, body: &str) {
             let comment = Comment {
                 id: id.to_string(),
