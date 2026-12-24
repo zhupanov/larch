@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod github_run_forge_tests {
     use super::super::*;
+    use larch_core::implement_epic::authority::session_comments;
 
     #[test]
     fn titles_carry_the_status() {
@@ -1735,6 +1736,93 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn session_comments_count_by_their_authors_access() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(counted_by_access());
+    }
+
+    /// Whatever the association says, the permission answer decides.
+    async fn counted_by_access() {
+        let costs = "<!-- implement-epic:costs:20261201T100000Z-00aa -->";
+        let row = |id: u64, login: &str, association: &str, body: &str| {
+            json!({
+                "id": id, "body": body, "author_association": association,
+                "created_at": "2026-12-01T10:00:00Z",
+                "user": {"login": login, "id": id},
+            })
+        };
+        let comments = json!([
+            row(1, "member", "MEMBER", costs),
+            row(2, "helper", "COLLABORATOR", costs),
+            row(3, "writer", "NONE", costs),
+            row(4, "gone", "MEMBER", costs),
+            row(5, "talker", "OWNER", "hello"),
+        ]);
+        let access = |login: &str, id: u64, role: &str| json!({"permission": "write", "role_name": role, "user": {"login": login, "id": id}});
+        let reads = |last: (u16, Value)| {
+            vec![
+                (
+                    "GET",
+                    "/repos/o/r/issues/7/comments?per_page=100&page=1",
+                    200,
+                    comments.clone(),
+                ),
+                (
+                    "GET",
+                    "/repos/o/r/collaborators/member/permission",
+                    200,
+                    access("member", 1, "read"),
+                ),
+                (
+                    "GET",
+                    "/repos/o/r/collaborators/helper/permission",
+                    200,
+                    access("helper", 2, "triage"),
+                ),
+                (
+                    "GET",
+                    "/repos/o/r/collaborators/writer/permission",
+                    200,
+                    access("writer", 3, "write"),
+                ),
+                (
+                    "GET",
+                    "/repos/o/r/collaborators/gone/permission",
+                    last.0,
+                    last.1,
+                ),
+            ]
+        };
+        let cancellation = crate::runtime::Cancellation::new();
+        let (service, log) = scripted(reads((404, json!({"message": "Not Found"}))));
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let read = session_comments(&forge, "o/r#7").await.expect("comments");
+        let trusted: Vec<&str> = read
+            .iter()
+            .filter(|comment| comment.trusted)
+            .map(|comment| comment.author.as_str())
+            .collect();
+        assert_eq!(trusted, ["writer"]);
+        assert_eq!(read.len(), 5, "the others are listed, not trusted");
+        assert!(
+            !log.lock()
+                .expect("log")
+                .iter()
+                .any(|line| line.contains("talker")),
+            "a comment that is no record costs no read"
+        );
+
+        let (service, _) = scripted(reads((502, json!({"message": "Bad Gateway"}))));
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let refused = session_comments(&forge, "o/r#7").await.expect_err("unread");
+        assert!(
+            refused.contains("gone's access to o/r can't be read"),
+            "{refused}"
+        );
+    }
+
+    #[test]
     fn an_issues_comments_are_read_over_every_page_oldest_first() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")
@@ -2153,7 +2241,8 @@ mod github_run_forge_tests {
                 read.trusted,
                 read.body.as_str()
             ),
-            ("41", "run-bot", true, "part")
+            ("41", "run-bot", false, "part"),
+            "a member may have read access only"
         );
         assert_eq!(
             (read.created_at.as_str(), read.system),

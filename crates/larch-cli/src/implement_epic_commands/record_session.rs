@@ -11,6 +11,7 @@ use super::{
     watching::{agent_files, check_transcript, cli_costs, price_table, session_dir_of, step_names},
 };
 use larch_core::implement_epic::{
+    authority::session_comments,
     bindings::transcript_id,
     blocks::{self, parts},
     cost::{
@@ -328,10 +329,7 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
             Ok(rows) => rows,
             Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
         };
-        let comments = forge
-            .comments(&epic)
-            .await
-            .map_err(|error| error.to_string())?;
+        let comments = session_comments(forge, &epic).await?;
         let (earlier, unread) = earlier_costs(&comments, &key, run.is_some())?;
         // With no run directory the panel's CLI calls can't be read again:
         // keep the `cli:` rows the session's last checkpoint recorded.

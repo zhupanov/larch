@@ -196,8 +196,8 @@ mod scripted_access_tests {
             let issue = format!("{}#8", n.app);
             let body = world.forge.state().issues[&issue].body.clone();
             let actions = chore::parse_block(&body).expect("actions");
-            // The binding's own reading says trusted, as GitHub's association
-            // does for a member with read access.
+            // Marked trusted, though the GitHub binding reports every comment
+            // untrusted: the permission answer decides, not this mark.
             let comment = Comment {
                 id: "41".to_owned(),
                 author: "mel".to_owned(),

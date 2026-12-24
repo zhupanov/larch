@@ -222,10 +222,11 @@ pub struct Comment {
     /// The author's stable id ([`Account::id`]), since a login can change
     /// hands; empty where the forge names no account.
     pub author_id: String,
-    /// The binding's own reading of the author: the author's association on
-    /// GitHub, Developer access on a GitLab project. An association is no
-    /// proof of write access, so nothing a comment authorizes may rest on it:
-    /// [`RunForge::access_level`] tells.
+    /// Whether the author is known to have write access. The GitLab binding
+    /// reads it: Developer access on a project, the run's own account on an
+    /// epic. The GitHub binding says false for every comment, since an
+    /// author's association is no proof of write access:
+    /// [`super::authority::check_writers`] reads it for those that count.
     pub trusted: bool,
     pub body: String,
     /// When it was written, as the forge gives it; empty where it gives none

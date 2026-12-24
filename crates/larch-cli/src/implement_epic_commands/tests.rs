@@ -12,6 +12,7 @@ mod checks_after;
 mod child_issues;
 mod cleanup;
 mod clone;
+mod comment_writers;
 mod compiled;
 mod context_slots;
 mod context_tiers;
