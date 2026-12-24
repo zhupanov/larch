@@ -53,9 +53,18 @@ impl Drop for LedgerLock {
 /// # Errors
 /// `the ledger lock <path> <why>` when it can't be taken.
 pub fn hold_ledger(pace: &Pace, dir: &Path) -> Result<LedgerLock, String> {
+    LarchRuntime::current_thread()
+        .map_err(|error| error.to_string())?
+        .block_on(hold_ledger_async(pace, dir))
+}
+
+/// [`hold_ledger`] for a command that already runs on a runtime.
+///
+/// # Errors
+/// As [`hold_ledger`].
+pub async fn hold_ledger_async(pace: &Pace, dir: &Path) -> Result<LedgerLock, String> {
     let path = dir.join(LEDGER_LOCK);
     let line = format!("{} ledger of {}\n", std::process::id(), dir.display());
-    let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
     let start = pace.now();
     loop {
         let taken = try_lock(&path, &line)
@@ -72,7 +81,7 @@ pub fn hold_ledger(pace: &Pace, dir: &Path) -> Result<LedgerLock, String> {
                 holder.trim()
             ));
         }
-        runtime.block_on(pace.sleep(1));
+        pace.sleep(1).await;
     }
 }
 

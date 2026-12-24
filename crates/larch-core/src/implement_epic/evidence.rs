@@ -426,6 +426,17 @@ impl Evidence<Bound> {
         binding_of(self.rows(), reference, question).map(|index| self.checked(index))
     }
 
+    /// The newest binding of `reference` asking `question`, used or not: what
+    /// a retirement cut short after it used the binding goes on from.
+    #[must_use]
+    pub fn asked(&self, reference: &str, question: &str) -> Option<Checked<'_, Bound>> {
+        let question = cell_text(question);
+        self.rows()
+            .iter()
+            .rposition(|row| row.reference == reference && row.why == question)
+            .map(|index| self.checked(index))
+    }
+
     /// The newest binding, used or not, that `lift` was taken on: what the
     /// retry of a settle cut short goes on from.
     #[must_use]

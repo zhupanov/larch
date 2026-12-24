@@ -29,6 +29,50 @@ pub fn question_number(reference: &str) -> Option<u32> {
     reference.strip_prefix('q')?.parse().ok()
 }
 
+/// What a person step's note begins the steps it holds with.
+const NOTE_HOLDS: &str = "holds: ";
+
+/// The steps a person step's `note` records that it holds (#9773): its part
+/// `holds: <steps or ->`, the note's parts split at `; `. `None` when the
+/// note records nothing.
+#[must_use]
+pub fn person_holds(note: &str) -> Option<Vec<&str>> {
+    let steps = note
+        .split("; ")
+        .find_map(|part| part.strip_prefix(NOTE_HOLDS))?;
+    Some(
+        steps
+            .split(',')
+            .map(str::trim)
+            .filter(|step| !step.is_empty() && *step != "-")
+            .collect(),
+    )
+}
+
+/// `note` recording that its person step holds `holds`, in place of what it
+/// recorded before; its other parts stay.
+#[must_use]
+pub fn note_holding(note: &str, holds: &[String]) -> String {
+    let mut parts: Vec<String> = note
+        .split("; ")
+        .filter(|part| !part.is_empty() && !part.starts_with(NOTE_HOLDS))
+        .map(str::to_owned)
+        .collect();
+    if !holds.is_empty() {
+        parts.push(format!("{NOTE_HOLDS}{}", holds.join(",")));
+    }
+    parts.join("; ")
+}
+
+/// Whether `log`, a step's timeline, says the step was held for `person`.
+#[must_use]
+pub fn logged_held_for(log: &str, person: &str) -> bool {
+    let held = format!("escalate: held for {person}: ");
+    log.lines()
+        .filter_map(logged)
+        .any(|text| text.starts_with(&held))
+}
+
 /// What adding a row did.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Added {
@@ -219,7 +263,8 @@ pub enum Change {
     /// A question added again after an add that wrote its row: only its
     /// `ask` line may still be missing.
     Retried,
-    /// An approval row gained holds and a new why, or became an author row.
+    /// An approval row gained holds and a new why, or became an author row;
+    /// or a person row gained holds, keeping its why, which an answer names.
     Changed,
     /// The listed row stays as it was.
     Kept,
@@ -260,8 +305,9 @@ pub struct AddedTwo {
 /// otherwise a question takes the next `q<n>`. An approval row added again
 /// gains the new holds after its own and the new why, keeping `since`; an
 /// author add for a PR listed as `approval` turns that row into the author
-/// row the same way. Any other listed ref is kept. `has` says whether the
-/// run has a step.
+/// row the same way. A person row gains the new holds and keeps its why; its
+/// lines are given again, for the caller to log where they are missing. Any
+/// other listed ref is kept. `has` says whether the run has a step.
 ///
 /// # Errors
 /// Refuses an empty ref for a non-question.
@@ -303,6 +349,27 @@ pub fn add_two(
         }
         request.reference.to_owned()
     };
+    if let Some(row) = rows
+        .iter_mut()
+        .find(|row| row.reference == reference && row.kind == kind && kind == WaitingKind::Person)
+    {
+        let before = row.holds.len();
+        for step in request.holds {
+            if !row.holds.contains(step) {
+                row.holds.push(step.clone());
+            }
+        }
+        return Ok(AddedTwo {
+            reference,
+            change: if row.holds.len() > before {
+                Change::Changed
+            } else {
+                Change::Kept
+            },
+            row: row.clone(),
+            logs: add_logs_two(row, request.now, has),
+        });
+    }
     if let Some(row) = rows.iter_mut().find(|row| row.reference == reference) {
         let gains = row.kind == WaitingKind::Approval
             && matches!(kind, WaitingKind::Approval | WaitingKind::Author);
@@ -382,6 +449,12 @@ fn logged(line: &str) -> Option<&str> {
     line.strip_prefix("- ")?
         .split_once(' ')
         .map(|(_, rest)| rest)
+}
+
+/// Whether `log` has `line`'s `<phase>: <text>` at any time.
+#[must_use]
+pub fn has_logged(log: &str, line: &str) -> bool {
+    logged(line).is_some_and(|wanted| log.lines().filter_map(logged).any(|text| text == wanted))
 }
 
 /// Whether `log` already has `line`'s `<phase>: <text>` after its last

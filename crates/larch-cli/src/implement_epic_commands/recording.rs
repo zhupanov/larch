@@ -51,7 +51,8 @@ pub const RECORDED: &str = "recorded.tsv";
 /// A step's mark of a `record` a forge failure stopped: its line.
 pub const UNRECORDED: &str = "unrecorded";
 const RECORD_LOCK: &str = "record.lock";
-/// The run's lock around each read, change and save of its state by `record`.
+/// The run's lock around each read, change and save of its state by `record`,
+/// and of its waiting list by every command (#9773).
 const STATE_LOCK: &str = "state.lock";
 /// How long a `record` waits for another `record` of the same step, or of
 /// any step for the run's state.
@@ -91,6 +92,23 @@ impl RecordLock {
 impl Drop for RecordLock {
     fn drop(&mut self) {
         unlock(&self.path, &self.line);
+    }
+}
+
+/// The run's state lock, held until dropped. What changes the waiting list
+/// asks for it, so a command takes it once. A command that also needs the
+/// loop's ledger lock takes that one first.
+pub(super) struct StateLock {
+    _lock: RecordLock,
+}
+
+impl StateLock {
+    /// Take `run`'s state lock for `what`, a step or a command.
+    ///
+    /// # Errors
+    /// Names the lock and its holder when it can't be had.
+    pub(super) fn take(run: &Run, what: &str) -> Result<Self, String> {
+        RecordLock::take(run.dir.join(STATE_LOCK), "state", what).map(|_lock| Self { _lock })
     }
 }
 
@@ -310,12 +328,19 @@ impl Walk<'_> {
         }
         match next {
             Move::Approval => {
-                let _lock = self.state_lock().map_err(Stop::Refused)?;
+                let lock = self.state_lock().map_err(Stop::Refused)?;
                 let row = recording::approval(&self.handback, &utc_now());
                 // A step owed the approval again is held once more.
-                super::waitlist::add_row(self.run, row.kind, &row.reference, &row.holds, &row.why)
-                    .map(|_| ())
-                    .map_err(Stop::Refused)
+                super::waitlist::add_row_locked(
+                    self.run,
+                    &lock,
+                    row.kind,
+                    &row.reference,
+                    &row.holds,
+                    &row.why,
+                )
+                .map(|_| ())
+                .map_err(Stop::Refused)
             }
             Move::Agreed => {
                 if let Some(line) = self.gate(forge).await? {
@@ -413,12 +438,8 @@ impl Walk<'_> {
     }
 
     /// The run's state lock, held while its state is read, changed and saved.
-    fn state_lock(&self) -> Result<RecordLock, String> {
-        RecordLock::take(
-            self.run.dir.join(STATE_LOCK),
-            "state",
-            &self.handback.owner.step,
-        )
+    fn state_lock(&self) -> Result<StateLock, String> {
+        StateLock::take(self.run, &self.handback.owner.step)
     }
 
     /// Under the state lock, read the table and lists as they are now,

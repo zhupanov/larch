@@ -8,6 +8,7 @@ use super::{
     binding::{Pace, is_gitlab, with_forge},
     checkpoint::{durable, not_adopted_line, session_start, unadopt},
     finding, named_step, read_file, read_optional_file,
+    recording::StateLock,
     version::Identity,
 };
 use larch_core::implement_epic::{
@@ -380,10 +381,27 @@ pub fn set(args: &SetArgs) -> Verb {
     let mut table = run.table()?;
     for field in &args.fields {
         let (column, value) = pair(field)?;
+        let note = table.get(&args.step).map(|step| step.note.clone());
         set_field(&mut table, &args.step, &column, &value, args.force)?;
+        if table.protocol == 2 && column == "note" {
+            keep_person_holds(&mut table, &args.step, &note.unwrap_or_default());
+        }
     }
     run.save_table(&table)?;
     Ok(Outcome::ok(vec![format!("set {}", args.step)]))
+}
+
+/// Keep the steps a person step's `earlier` note recorded that it holds
+/// (#9773) in a new note that says nothing of them; `holds: -` lets them go.
+fn keep_person_holds(table: &mut StateTable, name: &str, earlier: &str) {
+    let holds = waiting::person_holds(earlier).unwrap_or_default();
+    if let Ok(step) = table.get_mut(name)
+        && step.kind == StepKind::Person
+        && waiting::person_holds(&step.note).is_none()
+    {
+        let holds: Vec<String> = holds.into_iter().map(str::to_owned).collect();
+        step.note = waiting::note_holding(&step.note, &holds);
+    }
 }
 
 pub fn add(args: &AddArgs) -> Verb {
@@ -1481,12 +1499,11 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     let dir = run.step_dir(&args.step)?;
     let text = read_file(&dir.join("handback.md"))?;
     let handback = skill_step::parse_for(&text, &args.step, protocol)?;
-    let mut table = run.table()?;
-    let mut lists = run.lists();
-    let mut rows = run.waiting()?;
-    let moved = run.moved()?;
+    run.waiting()?;
     let mut lines = Vec::new();
-    let next = if protocol == 2 && handback.finished {
+    let whole = protocol == 2 && handback.finished;
+    let mut read_states = Vec::new();
+    if whole {
         let prs: Vec<String> = handback
             .merged
             .iter()
@@ -1501,13 +1518,21 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
             })?
         };
         lines.extend(read);
+        read_states = states;
+    }
+    let _lock = StateLock::take(&run, &args.step)?;
+    let mut table = run.table()?;
+    let mut lists = run.lists();
+    let mut rows = run.waiting()?;
+    let moved = run.moved()?;
+    let next = if whole {
         skill_step::record_read(
             &mut table,
             &mut lists,
             &mut rows,
             &moved,
             &handback,
-            &states,
+            &read_states,
             &utc_now(),
         )?
     } else {
@@ -1964,23 +1989,40 @@ pub fn settle_two(
     withdrawn: Option<&str>,
     pace: &Pace,
 ) -> Verb {
-    let mut rows = run.waiting()?;
-    let table = run.table()?;
-    let row = rows
-        .iter()
+    let row = run
+        .waiting()?
+        .into_iter()
         .find(|row| row.reference == reference)
-        .cloned()
         .ok_or_else(|| format!("`{reference}` is not on the waiting list"))?;
-    let mut parked = settle_reads(run)?;
+    settle_reads(run)?;
     let now = utc_now();
     let asks = answerable(row.kind);
-    let mut settle = |answer: Option<&str>| -> Result<WaitingRow, String> {
-        let has = |step: &str| table.get(step).is_some();
+    // Under the ledger lock when an answer may settle the row, the state
+    // lock is taken second, and the row is read again under it.
+    let settle = |answer: Option<&str>| -> Result<WaitingRow, String> {
+        let lock = StateLock::take(run, reference)?;
+        let mut rows = run.waiting()?;
+        let mut parked = settle_reads(run)?;
+        let read = |now: &&WaitingRow| {
+            now.reference == reference && now.kind == row.kind && now.why == row.why
+        };
+        if !rows.iter().any(|now| read(&now)) {
+            return Err(format!(
+                "waiting-settle refused: `{reference}` changed while it was settled; nothing settled"
+            ));
+        }
         if asks && answer.is_none() && withdrawn.is_none_or(|why| why.trim().is_empty()) {
             return Err(format!(
                 "waiting-settle refused: the operator's answer to {reference} is not recorded; a question no longer asked is settled with --withdrawn <why>"
             ));
         }
+        if row.kind == WaitingKind::Person {
+            // The work may still be outstanding: only the step's end lets go
+            // of what it holds.
+            super::waitlist::person_intent(run, &lock, reference, &[])?;
+        }
+        let table = run.table()?;
+        let has = |step: &str| table.get(step).is_some();
         let (row, mut logs) = waiting::settle_recorded(&mut rows, reference, answer, &now, &has)?;
         if let (None, Some(why)) = (answer, withdrawn) {
             let text = format!("{reference} withdrawn: {}", one_line(why));
@@ -1993,6 +2035,7 @@ pub fn settle_two(
         run.save_waiting(&rows)?;
         keep_count(run, reference)?;
         write_logs(run, &logs)?;
+        park(run, &mut parked, &row.holds)?;
         Ok(row)
     };
     if given.is_some() {
@@ -2012,7 +2055,6 @@ pub fn settle_two(
     } else {
         settle(None)?
     };
-    park(run, &mut parked, &settled.holds)?;
     Ok(Outcome::ok(vec![format!("settled\t{}", settled.reference)]))
 }
 

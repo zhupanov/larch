@@ -23,6 +23,7 @@ use super::limit::Room;
 use super::table::{
     StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, project_of, reference_step,
 };
+use super::waiting::person_holds;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Everything the scheduler reads.
@@ -59,11 +60,18 @@ pub struct Limit<'a> {
 /// project.
 const PR_MERGED: &str = "merged";
 
-/// The steps the waiting list holds: each row's `holds`, plus a person row's
-/// own step.
+/// The steps held: each waiting row's `holds`, plus a person row's own step.
+/// Under protocol 2 an unfinished person step also holds what its note
+/// records ([`person_holds`]), with or without its row (#9773).
 #[must_use]
-pub fn held(waiting: &[WaitingRow]) -> BTreeSet<&str> {
+pub fn held<'a>(table: &'a StateTable, waiting: &'a [WaitingRow]) -> BTreeSet<&'a str> {
     let mut held = BTreeSet::new();
+    for step in table.steps.iter().filter(|step| {
+        table.protocol == 2 && step.kind == StepKind::Person && !step.state.is_finished()
+    }) {
+        held.extend(person_holds(&step.note).into_iter().flatten());
+        held.remove(step.name.as_str());
+    }
     for row in waiting {
         held.extend(row.holds.iter().map(String::as_str));
         if row.kind == WaitingKind::Person {
@@ -287,7 +295,7 @@ fn walk<'a>(table: &'a StateTable, lender: &'a Step) -> Vec<&'a Step> {
 pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
     let table = inputs.table;
     let v2 = table.protocol == 2;
-    let held = held(inputs.waiting);
+    let held = held(table, inputs.waiting);
     let running: BTreeSet<&str> = inputs.running.iter().map(String::as_str).collect();
     let with_agent = table
         .steps

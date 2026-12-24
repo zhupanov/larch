@@ -2,7 +2,10 @@
 //! step or `none`, with labels, blockers, a merge order and a step name; its
 //! found row records the date, and a child-limit refusal is marked once.
 
-use super::{FoundArgs, Outcome, Run, Verb, checkpoint::unadopt, steps::question_reads};
+use super::{
+    FoundArgs, Outcome, Run, Verb, checkpoint::unadopt, recording::StateLock,
+    steps::question_reads, waitlist::add_row_locked,
+};
 use larch_core::implement_epic::{
     forge::{FailureKind, ForgeKind, RunForge},
     found::{
@@ -11,8 +14,9 @@ use larch_core::implement_epic::{
     },
     ops::add_step,
     sync::NotChild,
-    table::{ADOPT_CHILD_LIMIT, StateTable, Step, WaitingKind, list, project_of},
+    table::{ADOPT_CHILD_LIMIT, StateTable, Step, StepKind, WaitingKind, list, project_of},
     utc_now,
+    waiting::note_holding,
 };
 
 /// What the checks before filing settled.
@@ -36,7 +40,7 @@ pub async fn file_found(
     kind: FoundKind,
     body: &str,
 ) -> Verb {
-    let mut table = run.table()?;
+    let table = run.table()?;
     let checked = check(forge, &table, args, kind).await?;
     // A person step's row is written after the issue and the step.
     if kind == FoundKind::Person {
@@ -44,21 +48,33 @@ pub async fn file_found(
     }
     let (line, issue) = file(forge, args, kind, body, checked.target.as_deref()).await?;
     let mut lines = vec![line];
+    // What was read before the forge calls may have changed since.
+    let lock = StateLock::take(run, "found")?;
+    let mut table = run.table()?;
     if let Some(step) = table.sharing(&issue).first() {
         lines.push(format!("already\t{}\t{}", step.name, step.state));
+        // A retry puts back what an earlier `found` meant its step to hold.
+        let person = table
+            .sharing(&issue)
+            .into_iter()
+            .find(|step| step.kind == StepKind::Person && !step.state.is_finished());
+        if let Some(step) = person.filter(|_| kind == FoundKind::Person) {
+            hold(run, &lock, &step.name, args)?;
+        }
     } else {
         let name = match &checked.new.name {
             Some(name) => name.clone(),
             None => step_name(kind, &issue, &table)?,
         };
-        add_step(
-            &mut table,
-            new_step(kind, Some(&issue), &name, &checked.new),
-            true,
-        )?;
+        let mut step = new_step(kind, Some(&issue), &name, &checked.new);
+        if kind == FoundKind::Person {
+            // Saved with the step, so a stop right after loses no hold.
+            step.note = note_holding(&step.note, &held_steps(args));
+        }
+        add_step(&mut table, step, true)?;
         run.save_table(&table)?;
         if kind == FoundKind::Person {
-            hold(run, &name, args)?;
+            hold(run, &lock, &name, args)?;
         }
         lines.push(format!("added\t{name}"));
     }
@@ -68,6 +84,7 @@ pub async fn file_found(
         rows.push(filed_row(&issue, &args.step, &checked.against, &date));
         run.save_found(&rows)?;
     }
+    drop(lock);
     lines.extend(adopt(forge, run, &issue, &args.step).await?);
     Ok(Outcome::ok(lines))
 }
@@ -108,6 +125,13 @@ async fn check(
         merge_after: list(args.merge_after.as_deref().unwrap_or("-")),
     };
     check_new_step(kind, &new, table)?;
+    // It would hold what it waits for, and neither could go on.
+    if let Some(step) = held_steps(args)
+        .iter()
+        .find(|step| kind == FoundKind::Person && new.blocked_by.contains(step))
+    {
+        return Err(format!("`--holds` and `--blocked-by` both name `{step}`"));
+    }
     let mut target = match args.issue {
         Some(number) => Some(named_issue(forge, args, number).await?),
         None => None,
@@ -224,9 +248,14 @@ async fn issue_url(forge: &dyn RunForge, issue: &str) -> String {
 }
 
 /// Put a person step on the waiting list, holding `--holds`.
-fn hold(run: &Run, name: &str, args: &FoundArgs) -> Result<(), String> {
-    let holds = list(args.holds.as_deref().unwrap_or("-"));
-    super::waitlist::add_row(run, WaitingKind::Person, name, &holds, &args.title).map(drop)
+fn hold(run: &Run, lock: &StateLock, name: &str, args: &FoundArgs) -> Result<(), String> {
+    let holds = held_steps(args);
+    add_row_locked(run, lock, WaitingKind::Person, name, &holds, &args.title).map(drop)
+}
+
+/// The steps `--holds` names.
+fn held_steps(args: &FoundArgs) -> Vec<String> {
+    list(args.holds.as_deref().unwrap_or("-"))
 }
 
 /// Make the issue a child of the epic, clearing an earlier child-limit

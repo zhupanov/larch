@@ -11,13 +11,15 @@ use super::{
     binding::Pace,
     granting::{read_ledger, rewrite},
     ledger::{RUN_TSV, read_pairs},
-    operator_answers::hold_ledger,
+    operator_answers::{LedgerLock, hold_ledger, hold_ledger_async},
+    recording::StateLock,
     steps::{dashed, keep_count, park, settle_reads, write_logs},
-    waitlist::{add_row, held_table},
+    waitlist::{add_row_locked, held_table},
     write_atomic,
 };
 use larch_core::implement_epic::{
     evidence::{Checked, Evidence},
+    forge::{ChangeState, Mergeability, RunForge},
     grants::{Granted, granted_answer},
     operator_answers::{
         Answered, Bound, Carry, Lift, RUN_BOUND, lift_suffix, not_carried_suffix, run_binds,
@@ -121,7 +123,7 @@ pub(super) fn newest_carry(
 ///
 /// The row's why gains ` (lift <PR> at <head>)`, and, after a carry record
 /// to `<head>` that says `not carried`, why the operator is asked again. Under the
-/// loop's ledger lock, taken before the ref is given, the row is written,
+/// loop's ledger lock and then the run's state lock, the row is written,
 /// then the binding in `<run>/bound` and the loop's `bound.tsv`; a retried
 /// add writes only what is missing.
 ///
@@ -135,12 +137,14 @@ pub fn add(run: &Run, kind: WaitingKind, args: &WaitingAddArgs, pr: &str, pace: 
         return Err("waiting-add refused: --lift binds a question".to_owned());
     }
     let holds = list(&args.holds);
-    let table = held_table(run, &holds)?;
-    let (step, head) =
-        agreed_head(&table, &holds, pr).map_err(|why| format!("waiting-add refused: {why}"))?;
     let dir = loop_dir(run).ok_or_else(|| {
         "waiting-add refused: --lift needs the run's loop, which holds its bindings".to_owned()
     })?;
+    let _ledger = hold_ledger(pace, &dir).map_err(|why| format!("{why}: nothing added"))?;
+    let lock = StateLock::take(run, "waiting-add")?;
+    let table = held_table(run, &holds)?;
+    let (step, head) =
+        agreed_head(&table, &holds, pr).map_err(|why| format!("waiting-add refused: {why}"))?;
     let mut why = format!("{}{}", one_line(&args.why), lift_suffix(pr, &head));
     let newest =
         newest_carry(run, &step, pr).map_err(|why| format!("waiting-add refused: {why}"))?;
@@ -150,7 +154,6 @@ pub fn add(run: &Run, kind: WaitingKind, args: &WaitingAddArgs, pr: &str, pace: 
     {
         why.push_str(&not_carried_suffix(&carry, &file.display().to_string()));
     }
-    let _lock = hold_ledger(pace, &dir).map_err(|why| format!("{why}: nothing added"))?;
     let reference = if args.reference == "-" {
         ""
     } else {
@@ -158,7 +161,7 @@ pub fn add(run: &Run, kind: WaitingKind, args: &WaitingAddArgs, pr: &str, pace: 
     };
     let own = read_ledger(&run.dir.join(RUN_BOUND))?;
     let bound = Evidence::<Bound>::read(&dir)?;
-    let added = add_row(run, kind, reference, &holds, &why)?;
+    let added = add_row_locked(run, &lock, kind, reference, &holds, &why)?;
     if added.change == Change::Kept {
         return Ok(Outcome::ok(vec![format!(
             "waiting {} kept",
@@ -195,7 +198,7 @@ pub fn add(run: &Run, kind: WaitingKind, args: &WaitingAddArgs, pr: &str, pace: 
 
 /// `waiting-settle --reference <q> --lift <PR>` under protocol 2.
 ///
-/// Under the loop's ledger lock, the answer the settle takes for `<q>` must
+/// Under the loop's ledger lock and then the run's state lock, the answer the settle takes for `<q>` must
 /// be a recorded `lift` for the PR and head `<q>` was bound to, and the
 /// step must be agreed at that head now. Then the question is settled and
 /// logged with its lift, the step alone is released from the PR's approval
@@ -208,6 +211,12 @@ pub fn add(run: &Run, kind: WaitingKind, args: &WaitingAddArgs, pr: &str, pace: 
 /// Refuses, writing nothing and saying why, when any of that fails.
 pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
     let refused = |why: String| format!("waiting-settle refused: {why}; nothing settled");
+    let dir = loop_dir(run);
+    let _ledger = match &dir {
+        Some(dir) => Some(hold_ledger(pace, dir).map_err(refused)?),
+        None => None,
+    };
+    let _lock = StateLock::take(run, reference).map_err(refused)?;
     let mut rows = run.waiting()?;
     let row = rows
         .iter()
@@ -217,11 +226,9 @@ pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
     if row.kind != WaitingKind::Question {
         return Err(refused(format!("{reference} is no question")));
     }
-    let dir = loop_dir(run)
-        .ok_or_else(|| refused("the run has no loop, so no lift of one PR".to_owned()))?;
+    let dir = dir.ok_or_else(|| refused("the run has no loop, so no lift of one PR".to_owned()))?;
     let table = run.table()?;
     let (step, head) = agreed_head(&table, &row.holds, pr).map_err(refused)?;
-    let _lock = hold_ledger(pace, &dir).map_err(refused)?;
     let answered = Evidence::<Answered>::read(&dir)?;
     let Some(answer) = answered.to(reference, &row.why) else {
         let settling = Settling {
@@ -267,6 +274,151 @@ pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
         rewrite(&next)?;
     }
     Ok(Outcome::ok(lines))
+}
+
+/// A lift question that a fresh forge read made obsolete (#9773): its PR
+/// merged, or is approved in the normal way at the head the question was
+/// bound to.
+pub(super) struct Obsolete {
+    dir: PathBuf,
+    pr: String,
+    head: String,
+    how: &'static str,
+}
+
+/// Whether the question `row` asks for a lift that nothing needs any more.
+/// That is a question bound to a PR of a step it holds, at that step's head
+/// for the PR; no answer to it is recorded that a settle must still take,
+/// and no lift was taken on it; and the forge, read now, says the PR merged,
+/// or is open at that head, not blocked, with no approval owed. An approval
+/// that can't be read keeps the question.
+///
+/// # Errors
+/// Fails on a forge error reading the PR, or names a ledger that proves
+/// nothing.
+pub(super) async fn obsolete(
+    forge: &dyn RunForge,
+    run: &Run,
+    table: &StateTable,
+    row: &WaitingRow,
+) -> Result<Option<Obsolete>, String> {
+    let Some(dir) = loop_dir(run) else {
+        return Ok(None);
+    };
+    let Some((pr, head)) = still_asked(run, &dir, row)? else {
+        return Ok(None);
+    };
+    let change = forge
+        .read_change(&pr)
+        .await
+        .map_err(|error| error.to_string())?;
+    let at_head = |name: &String| {
+        table.get(name).is_some_and(|step| {
+            let own = step.mr.iter().position(|item| *item == pr);
+            own.and_then(|at| step.head.get(at)) == Some(&head)
+        })
+    };
+    let how = match change.state {
+        ChangeState::Merged if row.holds.iter().any(at_head) => "merged",
+        ChangeState::Open
+            if change.head == head
+                && matches!(
+                    change.mergeable,
+                    Mergeability::Clean | Mergeability::Behind | Mergeability::Conflict
+                )
+                && agreed_head(table, &row.holds, &pr).is_ok_and(|(_, agreed)| agreed == head)
+                && matches!(forge.approval_owed(&pr).await, Ok(false)) =>
+        {
+            "approved"
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(Obsolete { dir, pr, head, how }))
+}
+
+/// The PR and head that the question `row` is bound to, while no recorded
+/// answer and no lift of this run speaks for it. A retirement cut short
+/// after it used the binding is found again by the used binding.
+fn still_asked(
+    run: &Run,
+    dir: &Path,
+    row: &WaitingRow,
+) -> Result<Option<(String, String)>, String> {
+    let bound = Evidence::<Bound>::read(dir)?;
+    let Some(binding) = bound.asked(&row.reference, &row.why) else {
+        return Ok(None);
+    };
+    let answered = Evidence::<Answered>::read(dir)?;
+    let lifts = Evidence::<Lift>::read(&run.dir)?;
+    let lifted = lifts
+        .of(&binding.pr)
+        .is_ok_and(|lift| lift.question == row.reference && lift.head == binding.head);
+    if lifted || answered.to(&row.reference, &row.why).is_some() {
+        return Ok(None);
+    }
+    Ok(Some((binding.pr.clone(), binding.head.clone())))
+}
+
+impl Obsolete {
+    /// Take the ledger lock that [`Obsolete::retire`] needs.
+    ///
+    /// # Errors
+    /// Says why it can't be taken.
+    pub(super) async fn hold(&self, pace: &Pace) -> Result<LedgerLock, String> {
+        hold_ledger_async(pace, &self.dir)
+            .await
+            .map_err(|why| format!("{why}: nothing retired"))
+    }
+
+    /// Retire the question `row` under the ledger lock and the state lock:
+    /// its binding is marked used, its settle is logged with a note that no
+    /// lift was taken, and last it leaves `rows`, so a retirement cut short
+    /// is made again. An answer or a lift recorded meanwhile keeps it.
+    ///
+    /// # Errors
+    /// Names a file that can't be read or written.
+    pub(super) fn retire(
+        &self,
+        run: &Run,
+        table: &StateTable,
+        rows: &mut Vec<WaitingRow>,
+        row: &WaitingRow,
+        parked: &mut Vec<String>,
+    ) -> Result<Vec<String>, String> {
+        let Self { dir, pr, head, how } = self;
+        if still_asked(run, dir, row)? != Some((pr.clone(), head.clone())) {
+            return Ok(Vec::new());
+        }
+        let reference = row.reference.as_str();
+        let now = utc_now();
+        let bound = Evidence::<Bound>::read(dir)?;
+        if let Some(next) = bound
+            .to(reference, &row.why)
+            .and_then(|binding| bound.using(&binding, &now))
+        {
+            rewrite(&next)?;
+        }
+        let has = |name: &str| table.get(name).is_some();
+        let (_, mut logs) = waiting::settle_recorded(rows, reference, None, &now, &has)?;
+        let text = format!("{reference} retired: {pr} at {head} {how}; no lift was taken");
+        logs.push(waiting::LogLine {
+            step: waiting::log_step(&row.holds, &has),
+            line: larch_core::implement_epic::timeline::line(&now, "note", &text),
+        });
+        for log in &logs {
+            let written = super::waitlist::log_text(run, &log.step);
+            if !waiting::has_logged(&written, &log.line) {
+                run.log(&log.step, &log.line)?;
+            }
+        }
+        keep_count(run, reference)?;
+        park(run, parked, &row.holds)?;
+        run.save_waiting(rows)?;
+        Ok(vec![format!(
+            "settled question {reference} {how} {}",
+            dashed(&row.holds)
+        )])
+    }
 }
 
 /// Release `step` alone from `pr`'s approval row in `rows`, if there is one:
