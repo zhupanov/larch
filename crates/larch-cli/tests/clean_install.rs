@@ -3595,6 +3595,61 @@ fn a_raw_argument_command_without_a_row_is_drift() {
     }
 }
 
+/// The installed launcher refuses each retired operation while parsing, before
+/// any program that could reach a repository, a forge or a store starts.
+#[cfg(unix)]
+#[test]
+fn the_installed_launcher_refuses_retired_operations_before_any_outside_program() {
+    let fixture = clean_install_fixture();
+    let outside = fixture.root.join("outside-programs");
+    fs::create_dir(&outside).expect("create outside-program directory");
+    for program in ["aws", "codex", "curl", "cursor-agent", "gh", "git", "glab"] {
+        write_test_executable(
+            &outside.join(program),
+            "#!/bin/sh\nprintf 'outside %s\\n' \"${0##*/}\" >> \"$CLEAN_INSTALL_EVENTS\"\nexit 97\n",
+        );
+    }
+    let path = env::join_paths(
+        std::iter::once(outside).chain(env::split_paths(&env::var_os("PATH").expect("PATH"))),
+    )
+    .expect("join launcher PATH");
+    for (domain, verb) in [
+        ("alias", "generate"),
+        ("combine-issues", "apply"),
+        ("deps", "apply"),
+        ("gh", "agnix-ensure-label"),
+        ("gh", "agnix-issue"),
+        ("issue", "migration-audit"),
+        ("issue", "search-implementing"),
+        ("run-log", "cleanup-old-prefixes"),
+        ("run-log", "migrate-layout"),
+        ("run-log", "retro-fix-cursor"),
+        ("run-log", "retro-v3-sweep"),
+    ] {
+        fs::write(&fixture.events, b"").expect("clear clean-install event log");
+        let retired = CleanInstallCase {
+            id: "retired",
+            domain,
+            verb,
+        };
+        let output = clean_install_command(&fixture, retired, None)
+            .env("PATH", &path)
+            .output()
+            .expect("run retired selector");
+        assert_eq!(output.status.code(), Some(2), "{domain} {verb}");
+        assert!(output.stdout.is_empty(), "{domain} {verb}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "error: unrecognized subcommand\n",
+            "{domain} {verb}"
+        );
+        assert_eq!(
+            fs::read_to_string(&fixture.events).expect("read clean-install events"),
+            format!("--version\nbootstrap self-check\n{domain} {verb} --help\n")
+        );
+    }
+}
+
 #[test]
 fn clean_install_validation_failures_precede_selector_dispatch() {
     let fixture = clean_install_fixture();
@@ -5182,6 +5237,16 @@ fn run_clean_install_case(
     case: CleanInstallCase,
     failure: Option<&str>,
 ) -> std::process::Output {
+    clean_install_command(fixture, case, failure)
+        .output()
+        .expect("run clean-install selector")
+}
+
+fn clean_install_command(
+    fixture: &CleanInstallFixture,
+    case: CleanInstallCase,
+    failure: Option<&str>,
+) -> Command {
     let manifest_root = if case.id == "clean-install-run-log-manifest" {
         let path = fixture
             .root
@@ -5215,7 +5280,7 @@ fn run_clean_install_case(
     if let Some(root) = manifest_root {
         command.env("IMPLEMENT_TMPDIR", root);
     }
-    command.output().expect("run clean-install selector")
+    command
 }
 
 // ---------------------------------------------------------------------------

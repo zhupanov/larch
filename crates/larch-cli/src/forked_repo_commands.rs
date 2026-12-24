@@ -101,7 +101,7 @@ impl SetupLock {
         if fs::create_dir(&directory).is_err() {
             let holder = read_lock_holder(&directory.join("holder"));
             return Err(format!(
-                "another setup-forked-open-source-repo run is in progress (lock={}, holder={holder})",
+                "another set-up-fork run is in progress (lock={}, holder={holder})",
                 directory.display()
             ));
         }
