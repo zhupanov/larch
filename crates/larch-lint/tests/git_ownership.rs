@@ -560,3 +560,21 @@ fn every_analysis_skill_needs_a_typed_owner() {
             ));
     }
 }
+
+#[test]
+fn an_analysis_skill_name_in_a_filename_keeps_the_directory_owner() {
+    let path = "skills/implement/references/validate-merged-branch.md";
+    let repository = TempRepo::new();
+    prepare_repository(&repository);
+    repository.write(path, b"```bash\ngit status\n```\n");
+    repository.write(
+        "docs/git-operation-inventory.md",
+        inventory(&format!("{path}\tlater-domain\t#7681\tstatus\n")).as_bytes(),
+    );
+    repository.commit_all();
+
+    TempRepo::command_from(repository.path())
+        .args(["rule", "git-ownership"])
+        .assert()
+        .success();
+}

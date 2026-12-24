@@ -128,10 +128,11 @@ const LATER_DOMAIN_ISSUES: [u64; 12] = [
 const RESOLVED_DOMAIN_ISSUES: [u64; 2] = [7684, 7685];
 /// Skills that analyze runs, issues, bugs, or costs. They belong to the analysis
 /// domain, #7684, wherever the skill directory is.
-const ANALYSIS_SKILLS: [&str; 11] = [
+const ANALYSIS_SKILLS: [&str; 12] = [
     "analyze-bugs",
     "analyze-issues",
     "audit-epic",
+    "audit-epic-run",
     "audit-runs",
     "difficulty-calibration",
     "fluff-analysis",
@@ -1155,8 +1156,14 @@ fn is_rust_production(path: &str) -> bool {
         && !path.ends_with("/tests.rs")
 }
 
+/// The skill whose directory under `skills/` or `.claude/skills/` holds `path`.
+fn skill_directory(path: &str) -> Option<&str> {
+    let relative = path.strip_prefix(".claude/").unwrap_or(path).strip_prefix("skills/")?;
+    relative.split_once('/').map(|(skill, _)| skill)
+}
+
 fn later_domain_issue(path: &str) -> u64 {
-    if ANALYSIS_SKILLS.iter().any(|skill| path.contains(skill)) {
+    if skill_directory(path).is_some_and(|skill| ANALYSIS_SKILLS.contains(&skill)) {
         7684
     } else if path.contains("/release/")
         || path.starts_with(".claude/skills/release/")
