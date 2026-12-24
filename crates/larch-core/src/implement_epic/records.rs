@@ -2,9 +2,10 @@
 //! `timeline`, `anomalies`, and `costs` comments ([`super::blocks`]).
 //!
 //! * [`gather`] keeps only trusted comments (the forge decides trust: write
-//!   access on GitHub, the run account's notes on GitLab), joins each comment's
-//!   continuation parts in order, and reports a missing or repeated part as a
-//!   [`Fault`].
+//!   access on GitHub, the run account's notes on GitLab), joins the parts of
+//!   one complete publication in order, and reports a missing part, a repeated
+//!   part of a comment older than publications, and an unfinished replacement
+//!   as a [`Fault`].
 //! * [`parse_anomalies`] and [`parse_costs`] read a joined block against the
 //!   grammar its writer uses, and return each line no writer produces.
 //!   [`super::timeline`] reads the timeline.
@@ -13,7 +14,9 @@
 //! ledger, the cost table and `record-session`. Comment text is untrusted
 //! data: it is parsed against fixed grammars, never interpreted.
 
-use super::blocks::{COMMENT_NAMES, comment_marker, parse_comment, parse_marker};
+use super::blocks::{
+    COMMENT_NAMES, Publication, comment_marker, parse_comment, parse_marker, read_publication,
+};
 use super::cost::{
     AGENTS_HEADER, AGENTS_TABLE, CHECKPOINTS_TABLE, DRAINS_TABLE, ROWS_HEADER, SESSION_TABLE,
     TripLine, cli::KEY_PREFIX, parse_context_line, parse_dollars4, parse_prices_read_line,
@@ -41,6 +44,9 @@ pub struct Fault {
     pub why: String,
     /// Whether the block could not be read at all (missing or malformed).
     pub unreadable: bool,
+    /// Whether it is a replacement cut short, which writing the block again
+    /// completes.
+    pub unfinished: bool,
 }
 
 impl Fault {
@@ -51,6 +57,7 @@ impl Fault {
             block: block.to_owned(),
             why: one_line(&why.into()),
             unreadable,
+            unfinished: false,
         }
     }
 }
@@ -93,15 +100,68 @@ pub fn marked_name(body: &str) -> Option<&'static str> {
         .find(|name| body.starts_with(&format!("<!-- implement-epic:{name}:")))
 }
 
+/// One trusted part of a session block.
+struct SessionPart {
+    comment: String,
+    content: String,
+    publication: Option<Publication>,
+}
+
+/// One block's parts by number, the first copy of each, and the faults of the
+/// other copies.
+#[derive(Default)]
+struct Slots {
+    parts: BTreeMap<usize, SessionPart>,
+    repeats: Vec<Fault>,
+}
+
+impl Slots {
+    /// The block's current text, part 1 deciding what it is. A part 1 of a
+    /// publication needs that publication's other parts, and any other part is
+    /// left over from an older one. A part 1 older than publications is joined
+    /// with every part, none of which may be a publication's.
+    ///
+    /// Gives `None` when the current publication is empty: it retired the block.
+    fn join(self, key: &str, name: &str) -> Result<(Option<Joined>, Vec<Fault>), Fault> {
+        let publication = self.parts.get(&1).and_then(|part| part.publication.clone());
+        let last = self.parts.keys().max().copied().unwrap_or(1);
+        let count = publication.as_ref().map_or(last, |found| found.parts);
+        let replacing = self.parts.values().any(|part| part.publication.is_some());
+        let mut joined = Joined::default();
+        for number in 1..=count {
+            let part = self.parts.get(&number);
+            let Some(part) = part.filter(|part| part.publication == publication) else {
+                let why = if replacing {
+                    format!(
+                        "its replacement is incomplete at part {number}: writing the comment again completes it"
+                    )
+                } else {
+                    format!("part {number} is missing, so the block cannot be joined")
+                };
+                let mut fault = Fault::new(key, name, why, true);
+                fault.unfinished = replacing;
+                return Err(fault);
+            };
+            joined.text.push_str(&part.content);
+            joined.comments.push(part.comment.clone());
+        }
+        Ok(match publication {
+            Some(_) => ((!joined.text.is_empty()).then_some(joined), Vec::new()),
+            None => (Some(joined), self.repeats),
+        })
+    }
+}
+
 /// Gather the per-session blocks from an epic's comments, oldest first.
 ///
 /// Comments by untrusted authors are ignored and listed. A part that repeats
 /// keeps the first copy, as a checkpoint edits the first it finds. A block
-/// whose parts do not run 1, 2, ... without a gap is unreadable.
+/// with no complete publication, or whose older parts do not run 1, 2, ...
+/// without a gap, is unreadable. An empty publication gives no block.
 #[must_use]
 pub fn gather(comments: &[Comment]) -> Gathered {
     let mut gathered = Gathered::default();
-    let mut parts: BTreeMap<(String, String), BTreeMap<usize, (String, String)>> = BTreeMap::new();
+    let mut parts: BTreeMap<(String, String), Slots> = BTreeMap::new();
     for comment in comments {
         let first = comment.body.lines().next().unwrap_or("").trim_end();
         let Some(name) = marked_name(first) else {
@@ -133,13 +193,14 @@ pub fn gather(comments: &[Comment]) -> Gathered {
             ));
             continue;
         };
+        let publication = read_publication(name, &comment.body);
         // `parse_marker` also reads part numbers no writer gives, such as 0.
         let odd = if !is_session_key(&key) {
             Some("names no session key".to_owned())
         } else if first != comment_marker(name, &key, part) {
             Some(format!("gives part {part} in a form no writer uses"))
         } else {
-            None
+            publication.as_ref().err().cloned()
         };
         if let Some(why) = odd {
             let why = format!("comment {} {why}", comment.id);
@@ -148,8 +209,8 @@ pub fn gather(comments: &[Comment]) -> Gathered {
         }
         gathered.accounts.insert(comment.author.clone());
         let slot = parts.entry((key.clone(), name.to_owned())).or_default();
-        if slot.contains_key(&part) {
-            gathered.faults.push(Fault::new(
+        if slot.parts.contains_key(&part) {
+            slot.repeats.push(Fault::new(
                 &key,
                 name,
                 format!(
@@ -160,33 +221,26 @@ pub fn gather(comments: &[Comment]) -> Gathered {
             ));
             continue;
         }
-        slot.insert(part, (comment.id.clone(), content));
+        slot.parts.insert(
+            part,
+            SessionPart {
+                comment: comment.id.clone(),
+                content,
+                publication: publication.ok().flatten(),
+            },
+        );
     }
     for ((key, name), slot) in parts {
-        let expected = 1..=slot.len();
-        if !slot.keys().copied().eq(expected) {
-            let missing = (1..=slot.keys().max().copied().unwrap_or(1))
-                .find(|part| !slot.contains_key(part))
-                .unwrap_or(1);
-            gathered.faults.push(Fault::new(
-                &key,
-                &name,
-                format!("part {missing} is missing, so the block cannot be joined"),
-                true,
-            ));
-            gathered.sessions.entry(key).or_default();
-            continue;
+        let blocks = gathered.sessions.entry(key.clone()).or_default();
+        match slot.join(&key, &name) {
+            Ok((joined, repeats)) => {
+                gathered.faults.extend(repeats);
+                if let Some(joined) = joined {
+                    blocks.insert(name, joined);
+                }
+            }
+            Err(fault) => gathered.faults.push(fault),
         }
-        let mut joined = Joined::default();
-        for (id, content) in slot.into_values() {
-            joined.text.push_str(&content);
-            joined.comments.push(id);
-        }
-        gathered
-            .sessions
-            .entry(key)
-            .or_default()
-            .insert(name, joined);
     }
     for fault in &gathered.faults {
         if fault.session != "-" {

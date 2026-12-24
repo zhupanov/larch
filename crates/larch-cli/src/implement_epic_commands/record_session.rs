@@ -6,7 +6,7 @@ use super::{
     Outcome, RecordSessionArgs, Run, Verb,
     binding::{normalize_epic, with_forge},
     bindings::read_binding,
-    checkpoint::write_comments,
+    checkpoint::{update_from, write_comments},
     loop_driver::{LoopRow, recorded_late},
     watching::{agent_files, check_transcript, cli_costs, price_table, session_dir_of, step_names},
 };
@@ -65,28 +65,34 @@ fn find_transcript(
     )
 }
 
-/// The run's anomalies, when its `anomalies.md` is there and not blank.
-fn read_anomalies(run: &Run) -> Result<Option<String>, String> {
-    let path = run.dir.join("anomalies.md");
-    if std::fs::symlink_metadata(&path).is_err() {
-        return Ok(None);
-    }
-    let text =
-        std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    Ok((!text.trim().is_empty()).then_some(text))
-}
+/// The session's earlier costs comment, read back, and its text.
+type Earlier = Option<(Costs, String)>;
 
-/// The session's earlier costs comment among the trusted ones, read back,
-/// with its text; none when the session was never recorded.
-fn earlier_costs(comments: &[Comment], key: &str) -> Result<Option<(Costs, String)>, String> {
+/// The session's earlier costs comment among the trusted ones; none when the
+/// session was never recorded. With `again`, the run's directory is there to
+/// price its calls again, so a replacement of the comment cut short is no
+/// refusal: it gives none, and a line that says what is no longer known.
+fn earlier_costs(
+    comments: &[Comment],
+    key: &str,
+    again: bool,
+) -> Result<(Earlier, Option<String>), String> {
     let gathered = gather(comments);
     if let Some(fault) = gathered
         .faults
         .iter()
         .find(|fault| fault.session == key && fault.block == "costs" && fault.unreadable)
     {
+        if fault.unfinished && again {
+            return Ok((None, Some(format!("earlier unread {key}: {}", fault.why))));
+        }
+        let way = if fault.unfinished {
+            "; give the session's run directory with --run"
+        } else {
+            ""
+        };
         return Err(format!(
-            "the session's costs comment cannot be read: {}",
+            "the session's costs comment cannot be read: {}{way}",
             fault.why
         ));
     }
@@ -95,11 +101,11 @@ fn earlier_costs(comments: &[Comment], key: &str) -> Result<Option<(Costs, Strin
         .get(key)
         .and_then(|blocks| blocks.get("costs"))
     else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let (costs, _) = parse_costs(&joined.text)
         .map_err(|why| format!("the session's costs comment cannot be read: {why}"))?;
-    Ok(Some((costs, joined.text.clone())))
+    Ok((Some((costs, joined.text.clone())), None))
 }
 
 /// What the session's priced transcripts give.
@@ -291,7 +297,11 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
             "`{key}` is no session key (the session's start, YYYYMMDDTHHMMSSZ, or its id, YYYYMMDDTHHMMSSZ-<4 hex>)"
         ));
     }
-    let anomalies = run.as_ref().map(read_anomalies).transpose()?.flatten();
+    let anomalies = run
+        .as_ref()
+        .map(|run| update_from(run, "anomalies.md"))
+        .transpose()?
+        .flatten();
     let draining = run.as_ref().map_or_default(|run| run.read("draining"));
     let transcript = find_transcript(run.as_ref(), &key, &epic, args.transcript.as_deref())?;
     let table = price_table(&Run::settings()?)?;
@@ -322,7 +332,7 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
             .comments(&epic)
             .await
             .map_err(|error| error.to_string())?;
-        let earlier = earlier_costs(&comments, &key)?;
+        let (earlier, unread) = earlier_costs(&comments, &key, run.is_some())?;
         // With no run directory the panel's CLI calls can't be read again:
         // keep the `cli:` rows the session's last checkpoint recorded.
         if run.is_none() {
@@ -362,6 +372,7 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         if let Some(anomalies) = &anomalies {
             write_comments(forge, &epic, "anomalies", &key, anomalies).await?;
         }
-        Ok(Outcome::ok(vec![format!("recorded {key} {spent} {epic}")]))
+        let recorded = format!("recorded {key} {spent} {epic}");
+        Ok(Outcome::ok(unread.into_iter().chain([recorded]).collect()))
     })
 }

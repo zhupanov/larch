@@ -12,6 +12,7 @@ use super::{
     binding::{is_gitlab, with_forge},
     bindings, checkpoint, file_names, locks, read_file, write_atomic,
 };
+use larch_adapters::atomic_write_in_with;
 use larch_core::implement_epic::{
     caps::REVIEW_CAP,
     forge::{ForgeKind, RunForge},
@@ -23,9 +24,9 @@ use larch_core::implement_epic::{
 use larch_core::redact_issue_text_outbound;
 use std::{
     fs,
-    io::Write as _,
+    io::{ErrorKind, Write as _},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// The lock's file in the step directory.
@@ -34,8 +35,9 @@ const LOCK: &str = ".round.lock";
 /// The lock under which a dead holder's lock is removed.
 const RECLAIM: &str = ".round.lock.reclaim";
 
-/// The copies the continuation carried from an earlier run.
-const CARRIED: &str = "carried";
+/// A step's list of the files `continuation-read` carried into it and no
+/// fetch verified, one path a line. A file is listed before it is there.
+pub const CARRIED: &str = "carried";
 
 /// One step's round files, as a protocol-2 command sees them.
 struct Context {
@@ -126,15 +128,88 @@ pub(super) async fn comments_of(
     Ok(comments)
 }
 
-/// The names the continuation carried into `dir` and no fetch replaced.
-pub(super) fn read_carried(dir: &Path) -> Vec<String> {
-    fs::read_to_string(dir.join(CARRIED))
-        .unwrap_or_default()
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-        .collect()
+/// Write `rel` below `dir` whole and durably: a crash leaves the file before
+/// it or the new one, with its bytes and its time, never a part.
+pub(super) fn write_durable(
+    dir: &Path,
+    rel: &str,
+    bytes: &[u8],
+    modified: Option<SystemTime>,
+) -> Result<(), String> {
+    let path = dir.join(rel);
+    let failed = |why: String| format!("{}: {why}", path.display());
+    let (root, target) = crate::launcher_support::confined_target(&path)
+        .ok_or_else(|| failed("no file can be written there".to_owned()))?;
+    atomic_write_in_with(&root, &target, true, 0o644, |file| {
+        file.write_all(bytes)?;
+        modified.map_or(Ok(()), |time| file.set_modified(time))
+    })
+    .map_err(|error| failed(error.to_string()))
+}
+
+/// Whether `carried` can list `rel`: a path of plain names on one line.
+pub(super) fn listable(rel: &str) -> bool {
+    !rel.is_empty()
+        && !rel.contains(['\n', '\r'])
+        && rel
+            .split('/')
+            .all(|part| !matches!(part, "" | "." | "..") && !part.contains('\0'))
+}
+
+/// The files the continuation carried into `dir` and no fetch verified. No
+/// `carried` file lists none.
+///
+/// # Errors
+/// Names a `carried` file that can't be read, or that no writer finished:
+/// then which files are copies is unknown.
+pub(super) fn read_carried(dir: &Path) -> Result<Vec<String>, String> {
+    let path = dir.join(CARRIED);
+    let bad = |why: &str| {
+        format!(
+            "{}: {why}: which round files are carried copies is unknown, so none counts until `round-fetch` verifies it",
+            path.display()
+        )
+    };
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(bad(&error.to_string())),
+        Ok(meta) if !meta.is_file() => return Err(bad("it is no regular file")),
+        Ok(_) => {}
+    }
+    let text = fs::read_to_string(&path).map_err(|error| bad(&error.to_string()))?;
+    if !text.is_empty() && !text.ends_with('\n') {
+        return Err(bad("its last line is cut short"));
+    }
+    let names: Vec<String> = text.lines().map(str::to_owned).collect();
+    if let Some(line) = names.iter().find(|line| !listable(line)) {
+        return Err(bad(&format!("`{}` is no path in the step", line.trim())));
+    }
+    Ok(names)
+}
+
+/// Replace `dir`'s list of carried files.
+pub(super) fn write_carried(dir: &Path, names: &[String]) -> Result<(), String> {
+    let mut text = names.join("\n");
+    if !names.is_empty() {
+        text.push('\n');
+    }
+    write_durable(dir, CARRIED, text.as_bytes(), None)
+}
+
+/// [`read_carried`], a list that can't be read made again: it then names
+/// every file here the gate would count, for a fetch to verify. Gives the
+/// list and, when it was made again, why.
+pub(super) fn mend_carried(dir: &Path) -> Result<(Vec<String>, Option<String>), String> {
+    match read_carried(dir) {
+        Ok(names) => Ok((names, None)),
+        Err(why) => {
+            let mut names = file_names(dir);
+            names.retain(|name| is_counted(name));
+            names.sort();
+            write_carried(dir, &names).map_err(|error| format!("{why}; {error}"))?;
+            Ok((names, Some(why)))
+        }
+    }
 }
 
 /// Whether the `reviewed` gate counts a file of this name once trusted: a
@@ -145,48 +220,55 @@ pub(super) fn is_counted(name: &str) -> bool {
 }
 
 /// Whether the continuation carried into `dir` a file the gate counts and no
-/// fetch replaced it: only then has a fetch something to replace. Carried
-/// hand-backs, logs and other files never count, so they ask for no fetch.
+/// fetch verified it, or may have, its list being unreadable: only then has a
+/// fetch something to verify. Carried hand-backs, logs and other files never
+/// count, so they ask for no fetch.
 pub(super) fn carries_counted(dir: &Path) -> bool {
-    read_carried(dir).iter().any(|name| is_counted(name))
+    read_carried(dir).map_or(true, |names| names.iter().any(|name| is_counted(name)))
 }
 
 /// Rule 6: write each chosen file the directory lacks, replace a carried
-/// copy, and keep every other local file and every local marker vote.
+/// copy, and keep every other local file and every local marker vote. A
+/// carried copy leaves the list only once the posted text is in its place;
+/// one that differed is kept beside it as `.unverified-<name>`.
 async fn fetch(forge: &dyn RunForge, context: &Context) -> Result<Vec<String>, String> {
+    let (mut carried, mended) = mend_carried(&context.dir)?;
+    let mut results: Vec<String> = mended
+        .into_iter()
+        .map(|why| format!("rebuilt {CARRIED}: {why}"))
+        .collect();
     if context.prs.is_empty() {
-        return Ok(vec!["none".to_owned()]);
+        results.push("none".to_owned());
+        return Ok(results);
     }
     let account = run_account(forge).await?;
     let comments = comments_of(forge, &context.prs).await?;
     let selection = rounds::select(&context.step, &comments, &account);
-    let mut carried = read_carried(&context.dir);
     let carried_before = carried.len();
-    let mut results = Vec::new();
     for (name, content) in &selection.files {
         let path = context.dir.join(name);
-        if fs::symlink_metadata(&path).is_err() {
-            write_atomic(&path, content)?;
-            results.push(format!("fetched {name}"));
+        let listed = carried.contains(name);
+        let there = fs::symlink_metadata(&path).is_ok();
+        let local = fs::read_to_string(&path).unwrap_or_default();
+        let marker = rounds::is_vote(name) && rounds::is_marker_vote(&local);
+        if there && (!listed || marker && local != *content) {
+            results.push(format!("kept {name}"));
             continue;
         }
-        let local = fs::read_to_string(&path).unwrap_or_default();
-        if rounds::is_vote(name) && rounds::is_marker_vote(&local) {
-            results.push(format!("kept {name}"));
-        } else if carried.contains(name) {
-            write_atomic(&path, content)?;
-            carried.retain(|entry| entry != name);
-            results.push(format!("fetched {name} over its carried copy"));
-        } else {
-            results.push(format!("kept {name}"));
+        if there && local != *content {
+            let aside = context.dir.join(format!(".unverified-{name}"));
+            fs::rename(&path, &aside).map_err(|error| format!("{}: {error}", path.display()))?;
         }
+        write_durable(&context.dir, name, content.as_bytes(), None)?;
+        carried.retain(|entry| entry != name);
+        results.push(if there {
+            format!("fetched {name} over its carried copy")
+        } else {
+            format!("fetched {name}")
+        });
     }
     if carried.len() != carried_before {
-        let mut text = carried.join("\n");
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        write_atomic(&context.dir.join(CARRIED), &text)?;
+        write_carried(&context.dir, &carried)?;
     }
     let mut lines = selection.skipped;
     if results.is_empty() {
@@ -230,7 +312,7 @@ fn reserve(context: &Context) -> Result<u32, String> {
                     .map_err(|error| format!("{}: {error}", path.display()))?;
                 return Ok(number);
             }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
                 number = number.saturating_add(1);
             }
             Err(error) => return Err(format!("{}: {error}", path.display())),

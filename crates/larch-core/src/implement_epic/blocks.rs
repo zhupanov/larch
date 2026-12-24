@@ -7,7 +7,8 @@
 //! `/epic`'s proposal block. Each session's `timeline`, `anomalies`, and
 //! `costs` go in comments that start with
 //! `<!-- implement-epic:<name>:<session key> -->` and continue at `:2`, `:3`,
-//! ... past 65,000 characters.
+//! ... past 65,000 characters. Each part ends with a publication line, which
+//! names the one write it belongs to and that write's part count.
 
 use super::limit::StateLimit;
 use super::reformat::fenced_blocks;
@@ -731,8 +732,9 @@ pub fn comment_marker(name: &str, key: &str, part: usize) -> String {
     }
 }
 
-/// Compose a session comment, split into parts of at most 65,000 characters
-/// on line boundaries.
+/// Compose a session comment without publication lines, as larch wrote it
+/// before #9763, split into parts of at most 65,000 characters on line
+/// boundaries.
 #[must_use]
 pub fn compose_comments(name: &str, key: &str, content: &str) -> Vec<String> {
     let mut parts: Vec<String> = Vec::new();
@@ -763,6 +765,72 @@ pub fn compose_comments(name: &str, key: &str, content: &str) -> Vec<String> {
             )
         })
         .collect()
+}
+
+const PUBLICATION_PREFIX: &str = "<!-- implement-epic:publication:";
+
+/// One write of a session comment: the id all its parts share, and how many
+/// parts it has.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Publication {
+    /// 32 lowercase hex digits, new for each write.
+    pub id: String,
+    pub parts: usize,
+}
+
+impl Publication {
+    fn parse(line: &str) -> Option<Self> {
+        let inner = line
+            .trim_end()
+            .strip_prefix(PUBLICATION_PREFIX)?
+            .strip_suffix(" -->")?;
+        let (id, parts) = inner.split_once(':')?;
+        let hex = id.len() == 32
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+        let parts = parts::above_zero(parts)?;
+        hex.then(|| Self {
+            id: id.to_owned(),
+            parts,
+        })
+    }
+}
+
+/// Compose a session comment as publication `id`: [`compose_comments`]' parts,
+/// each closed by `<!-- implement-epic:publication:<id>:<part count> -->`
+/// below its fence.
+#[must_use]
+pub fn compose_publication(name: &str, key: &str, id: &str, content: &str) -> Vec<String> {
+    let mut parts = compose_comments(name, key, content);
+    let line = format!("{PUBLICATION_PREFIX}{id}:{} -->\n", parts.len());
+    for part in &mut parts {
+        part.push_str(&line);
+    }
+    parts
+}
+
+/// The publication a session comment belongs to: `None` for one written
+/// before publications.
+///
+/// # Errors
+/// Names a publication line no writer gives.
+pub fn read_publication(name: &str, body: &str) -> Result<Option<Publication>, String> {
+    let Some((_, part, content)) = parse_comment(name, body) else {
+        return Ok(None);
+    };
+    // The marker, the opening fence, the content and the closing fence come first.
+    let Some(line) = body
+        .lines()
+        .skip(content.lines().count() + 3)
+        .find(|line| line.starts_with(PUBLICATION_PREFIX))
+    else {
+        return Ok(None);
+    };
+    Publication::parse(line)
+        .filter(|publication| part <= publication.parts)
+        .map(Some)
+        .ok_or_else(|| format!("has a publication line no writer uses: `{}`", line.trim()))
 }
 
 fn chunk(line: &str, limit: usize) -> Vec<&str> {

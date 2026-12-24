@@ -301,6 +301,50 @@ mod reviewed_gate_tests {
         }
     }
 
+    /// A `carried` list that can't be read blocks every round file until a
+    /// fetch verifies it: the gate then names the list and the way on.
+    #[test]
+    fn an_unreadable_carried_list_blocks_until_a_fetch_verifies_on_both_forges() {
+        for kind in KINDS {
+            for (list, why) in [
+                (&b"findings-1.m"[..], "cut short"),
+                (b"../findings-1.md\n", "no path"),
+                (b"\xff\n", "UTF-8"),
+            ] {
+                let head = sha('a');
+                let gate = Gate::new(kind, StepState::Review, &head);
+                reviewed_at(&gate.dir(), &head);
+                fs::write(gate.dir().join("carried"), list).expect("carried");
+                let refused = gate.verb(&head, false).expect_err("no fetch");
+                assert!(
+                    refused.contains(why) && refused.contains("round-fetch"),
+                    "{refused}"
+                );
+                // A fetch that finds nothing posted verifies nothing.
+                let refused = gate.record(&head).expect_err("nothing on the PR");
+                assert!(refused.contains("no review round ran"), "{refused}");
+                let review = format!("heads: {head}\n\n## 1. not blocking: a nit\n\ntext\n");
+                gate.comment("run-bot", "findings-1-codex.md", &review);
+                gate.comment("run-bot", "findings-1.md", &format!("heads: {head}\n"));
+                gate.comment("run-bot", "session-codex.md", "thread-0123456789\n");
+                assert_eq!(lines(gate.record(&head)), ["next agreed"]);
+            }
+        }
+    }
+
+    /// A round this run wrote counts beside a copy still pending: the list
+    /// names the copy before the file is there.
+    #[test]
+    fn a_local_round_counts_beside_a_pending_copy_on_both_forges() {
+        for kind in KINDS {
+            let head = sha('a');
+            let gate = Gate::new(kind, StepState::Review, &head);
+            reviewed_at(&gate.dir(), &head);
+            gate.file("carried", "findings-7.md\n");
+            assert_eq!(lines(gate.record(&head)), ["next agreed"]);
+        }
+    }
+
     /// Carried files that are no round or session file ask for no fetch: once
     /// a fetch replaced the carried round file, a later `record` of the step
     /// carrying a hand-back and a log reads no forge.

@@ -11,6 +11,7 @@ use super::{
     ledger::{RUN_TSV, read_pairs},
     read_file,
     recording::RECORDED,
+    round_files::{CARRIED, listable, mend_carried, write_carried, write_durable},
     steps::check_continuation_for,
 };
 use larch_core::implement_epic::{
@@ -22,16 +23,14 @@ use larch_core::implement_epic::{
     table::StepState,
 };
 use std::{
+    collections::BTreeMap,
     fs,
-    io::Write as _,
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
 /// The continuation the run read, kept whole.
 pub const CONTINUED: &str = "continued.md";
-/// A step's list of the files `continuation-read` carried into it.
-pub const CARRIED: &str = "carried";
 
 /// One file to carry.
 struct Copy {
@@ -127,6 +126,9 @@ impl Plan<'_> {
         let own = self.run.dir.join("steps").join(step).join(rel);
         if fs::symlink_metadata(&own).is_ok() {
             return Ok(());
+        }
+        if !listable(rel) {
+            return Err(refused(path, "its name has a line break"));
         }
         self.copies.push(Copy {
             step: step.to_owned(),
@@ -265,28 +267,31 @@ impl Plan<'_> {
         Ok(Some(source))
     }
 
-    /// Copy every planned file, keeping its time, and list it in `carried`.
-    fn copy(&self) -> Result<(), String> {
+    /// Copy every planned file, keeping its time. A step's `carried` lists
+    /// all its copies before the first is there, so a copy cut short at any
+    /// point leaves no file that passes for this run's own. Gives a `rebuilt`
+    /// line for each list that could not be read.
+    fn copy(&self) -> Result<Vec<String>, String> {
+        let mut lines = Vec::new();
+        let mut by_step: BTreeMap<&str, Vec<&Copy>> = BTreeMap::new();
         for copy in &self.copies {
-            let step_dir = self.run.item_dir(&copy.step)?;
-            let dest = step_dir.join(&copy.rel);
-            if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|error| format!("{}: {error}", parent.display()))?;
-            }
-            fs::write(&dest, &copy.bytes)
-                .and_then(|()| fs::File::options().write(true).open(&dest))
-                .and_then(|file| file.set_modified(copy.modified))
-                .map_err(|error| format!("{}: {error}", dest.display()))?;
-            let list = step_dir.join(CARRIED);
-            fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&list)
-                .and_then(|mut file| writeln!(file, "{}", copy.rel))
-                .map_err(|error| format!("{}: {error}", list.display()))?;
+            by_step.entry(&copy.step).or_default().push(copy);
         }
-        Ok(())
+        for (step, copies) in by_step {
+            let dir = self.run.item_dir(step)?;
+            let (mut listed, mended) = mend_carried(&dir)?;
+            lines.extend(mended.map(|why| format!("rebuilt {step}/{CARRIED} {why}")));
+            for copy in &copies {
+                if !listed.contains(&copy.rel) {
+                    listed.push(copy.rel.clone());
+                }
+            }
+            write_carried(&dir, &listed)?;
+            for copy in copies {
+                write_durable(&dir, &copy.rel, &copy.bytes, Some(copy.modified))?;
+            }
+        }
+        Ok(lines)
     }
 }
 
@@ -338,7 +343,7 @@ pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
         let under: Vec<&Named> = named.iter().filter(|path| path.run_dir == *name).collect();
         sources.extend(plan.source(root, &real_root, name, &under)?);
     }
-    plan.copy()?;
+    let rebuilt = plan.copy()?;
     for source in sources {
         if !source.notes.iter().any(|note| note.starts_with("absent ")) {
             lines.push(format!(
@@ -349,6 +354,7 @@ pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
         }
         lines.extend(source.notes);
     }
+    lines.extend(rebuilt);
     let mut steps: Vec<&str> = Vec::new();
     for path in named
         .iter()

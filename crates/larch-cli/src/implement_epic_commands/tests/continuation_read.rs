@@ -209,6 +209,61 @@ mod continuation_read_tests {
         );
     }
 
+    /// A copy cut short at any point leaves no file the list does not name,
+    /// and reading the continuation again finishes it.
+    #[test]
+    fn a_copy_cut_short_leaves_only_listed_files() {
+        let temp = tempfile::tempdir().expect("tmp");
+        let root = fs::canonicalize(temp.path()).expect("root");
+        let r1 = run_dir(&root, "r1", EPIC, StepState::Todo);
+        let files = ["a/findings-1.md", "findings-2.md", "z/findings-3.md"];
+        for rel in files {
+            put(&r1.dir.join("steps/s3"), rel, rel);
+        }
+        let whole = continuation(&[format!("{}/r1/steps/s3", root.display())]);
+        // In the way: of the list, of the first copy, of the last copy.
+        for (index, (block, listed, copied)) in [("carried/x", 0, 0), ("a", 3, 0), ("z", 3, 2)]
+            .into_iter()
+            .enumerate()
+        {
+            let run = run_dir(&root, &format!("n{index}"), EPIC, StepState::Todo);
+            let own = run.dir.join("steps/s3");
+            put(&own, block, "in the way");
+            read(&run, &whole).expect_err("cut short");
+            let list = fs::read_to_string(own.join("carried")).unwrap_or_default();
+            assert_eq!(list.lines().count(), listed, "{block}: {list}");
+            let there = files.iter().filter(|rel| own.join(rel).exists()).count();
+            assert_eq!(there, copied, "{block}");
+            let blocked = own.join(block.split('/').next().expect("name"));
+            if blocked.is_dir() {
+                fs::remove_dir_all(&blocked).expect("clear");
+            } else {
+                fs::remove_file(&blocked).expect("clear");
+            }
+            read(&run, &whole).expect("finished");
+            let list = fs::read_to_string(own.join("carried")).expect("list");
+            assert_eq!(list.lines().collect::<Vec<_>>(), files);
+            for rel in files {
+                assert_eq!(fs::read_to_string(own.join(rel)).expect("copy"), rel);
+            }
+        }
+        // A list no writer finished is made again, and said.
+        let run = run_dir(&root, "torn", EPIC, StepState::Todo);
+        let own = run.dir.join("steps/s3");
+        put(&own, "findings-9.md", "copy or not");
+        put(&own, "carried", "findings-9");
+        let lines = read(&run, &whole).expect("read");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("rebuilt s3/carried ")),
+            "{lines:?}"
+        );
+        let list = fs::read_to_string(own.join("carried")).expect("list");
+        assert_eq!(list.lines().next(), Some("findings-9.md"));
+        assert_eq!(list.lines().count(), 4);
+    }
+
     #[test]
     fn refuses_symlinks_other_epics_and_paths_outside_the_root() {
         let temp = tempfile::tempdir().expect("tmp");
