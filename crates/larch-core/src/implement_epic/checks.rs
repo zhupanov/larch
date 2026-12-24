@@ -12,7 +12,7 @@
 //! a red pipeline's round of its failed jobs. All are pure: they read only the
 //! step directory's files, or the CI wait's output, they are given.
 
-use super::rounds;
+use super::{inputs, reviewed, rounds};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -426,6 +426,119 @@ fn check_files(shares: &[Share], checks: &[CheckFile<'_>]) -> Result<(), String>
     Ok(())
 }
 
+/// The findings a list numbers, in order.
+fn listed(files: &Files, round: u32) -> Vec<u32> {
+    files
+        .get(&format!("findings-{round}.md"))
+        .into_iter()
+        .flat_map(|text| text.lines())
+        .filter_map(rounds::finding_heading)
+        .map(|(number, _)| number)
+        .collect()
+}
+
+/// Who was given round `round`'s findings to check in round `into`: its
+/// record's plan, else, for a round of an earlier larch, the plan among the
+/// reviewers that answered the first review. `None` when neither tells.
+fn original(files: &Files, round: u32, into: u32) -> Result<Option<Vec<Share>>, String> {
+    let record = inputs::of_round(files, into)?;
+    if let Some(source) = record.as_ref().and_then(|record| record.source)
+        && source != round
+    {
+        return Err(format!(
+            "round {into} checks round {source}'s findings, not round {round}'s"
+        ));
+    }
+    let Some(record) = record.filter(|record| !record.plan.is_empty()) else {
+        let shares = inputs::plan(files, (into, round), &[])?;
+        return Ok(Some(shares).filter(|shares| !shares.is_empty()));
+    };
+    let planned: BTreeSet<u32> = record
+        .plan
+        .iter()
+        .flat_map(|share| share.numbers.iter().copied())
+        .collect();
+    if planned != listed(files, round).into_iter().collect() {
+        return Err(format!(
+            "round {into} was given other findings than findings-{round}.md lists"
+        ));
+    }
+    Ok(Some(record.plan))
+}
+
+/// The reviewers with a file of round `round`.
+fn present(files: &Files, round: u32) -> Vec<String> {
+    files
+        .keys()
+        .filter_map(|name| reviewed::reviewer_file(name))
+        .filter(|(of, _)| *of == round)
+        .map(|(_, reviewer)| reviewer.to_owned())
+        .collect()
+}
+
+/// Hold round `into`'s `findings-<into>.md` to its checkers' files: it is what
+/// [`merge`] makes of them. A check after agreement with no list is left to its
+/// `exhausted-<into>.md`.
+///
+/// # Errors
+/// What [`merge`] refuses, and a list that differs from its answers.
+pub fn verify(into: u32, files: &Files) -> Result<(), String> {
+    let name = format!("findings-{into}.md");
+    let mark = files.get(&format!("after-{into}.md"));
+    let Some(list) = files.get(&name) else {
+        if mark.is_some() {
+            return Ok(());
+        }
+        return Err(format!(
+            "round {into}'s checks have no {name}: make it with `checks merge`"
+        ));
+    };
+    let mut checked = BTreeSet::new();
+    for reviewer in present(files, into) {
+        let file = format!("findings-{into}-{reviewer}.md");
+        let check = parse_check(file.clone(), &reviewer, &files[&file])?;
+        checked.extend(check.settled.iter().chain(&check.later));
+        checked.extend(check.open().map(|section| section.number));
+    }
+    let known = inputs::of_round(files, into)?
+        .and_then(|record| record.source)
+        .or_else(|| mark.and_then(|text| rounds::after_of(text)))
+        .or_else(|| rounds::after_of(list));
+    // An earlier larch recorded no source: any earlier list with every finding
+    // checked may be it, the newest first.
+    let sources: Vec<u32> = known.map_or_else(
+        || {
+            (1..into)
+                .rev()
+                .filter(|round| {
+                    let numbers = listed(files, *round);
+                    !numbers.is_empty() && checked.iter().all(|k| numbers.contains(k))
+                })
+                .collect()
+        },
+        |source| vec![source],
+    );
+    let mut fault = None;
+    for source in sources {
+        let made = original(files, source, into)
+            .and_then(|shares| match shares {
+                Some(shares) => Ok(shares),
+                None => plan(source, &present(files, into), files),
+            })
+            .and_then(|shares| combine(source, into, &shares, files));
+        let why = match made {
+            Ok(made) if made.text.trim_end() == list.trim_end() => return Ok(()),
+            Ok(_) => format!("{name} is not what `checks merge` makes of its checkers' files"),
+            Err(why) => why,
+        };
+        fault.get_or_insert(why);
+    }
+    let fault = fault.unwrap_or_else(|| format!("no earlier list has the findings {name} checks"));
+    Err(format!(
+        "round {into}'s check does not hold: {fault}; complete its checkers' files, move {name} aside and run `checks merge` again"
+    ))
+}
+
 /// `checks merge`: `findings-<into>.md` of each planned reviewer's
 /// `findings-<into>-<reviewer>.md` for the findings of `findings-<round>.md`.
 ///
@@ -443,18 +556,60 @@ fn check_files(shares: &[Share], checks: &[CheckFile<'_>]) -> Result<(), String>
 /// Refuses every case of [`plan`]'s, a planned reviewer's file missing,
 /// files of different heads, a file checking a finding `plan` gave not to
 /// it, a given finding with no disposition or two, a `findings-<into>.md`
-/// there with other text, and an `after-<into>.md` marking another round.
+/// there with other text, and an `after-<into>.md` marking another round; and
+/// `reviewers` that would check other findings than the round gave out, an
+/// answer the round asked nobody for, and one by a party of no review.
 pub fn merge(round: u32, into: u32, reviewers: &[String], files: &Files) -> Result<Merged, String> {
-    let shares = plan(round, reviewers, files)?;
+    let given = plan(round, reviewers, files)?;
+    let shares = original(files, round, into)?.unwrap_or_else(|| given.clone());
+    if given.len() != shares.len() || given.iter().any(|share| !shares.contains(share)) {
+        let lines = |shares: &[Share]| {
+            shares
+                .iter()
+                .map(Share::line)
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        return Err(format!(
+            "round {into} gave its findings to {}, not to {}: name the first review's reviewers",
+            lines(&shares),
+            lines(&given)
+        ));
+    }
+    let mut merged = combine(round, into, &shares, files)?;
+    merged.kept = kept(files, &format!("findings-{into}.md"), &merged.text)?;
+    Ok(merged)
+}
+
+/// [`merge`] of the files of `shares`, whatever `findings-<into>.md` is there.
+fn combine(round: u32, into: u32, shares: &[Share], files: &Files) -> Result<Merged, String> {
+    if let Some(extra) = present(files, into)
+        .iter()
+        .find(|name| shares.iter().all(|share| share.reviewer != **name))
+    {
+        return Err(format!(
+            "findings-{into}-{extra}.md is of a reviewer `checks plan` gave no finding"
+        ));
+    }
     let mut checks = Vec::with_capacity(shares.len());
-    for share in &shares {
+    for share in shares {
         let name = format!("findings-{into}-{}.md", share.reviewer);
         let text = files
             .get(&name)
             .ok_or_else(|| format!("planned reviewer {} has no {name}", share.reviewer))?;
         checks.push(parse_check(name, &share.reviewer, text)?);
     }
-    check_files(&shares, &checks)?;
+    check_files(shares, &checks)?;
+    let party = inputs::parties(files, into);
+    if let Some(file) = checks
+        .iter()
+        .find(|file| !party.is_empty() && !party.contains(&file.checker))
+    {
+        return Err(format!(
+            "{} is checked by {}, which is none of the step's reviewers",
+            file.name, file.checker
+        ));
+    }
     let given: BTreeSet<u32> = shares
         .iter()
         .flat_map(|share| share.numbers.iter().copied())
@@ -528,23 +683,17 @@ pub fn merge(round: u32, into: u32, reviewers: &[String], files: &Files) -> Resu
     }
     let mut text = lines.join("\n");
     text.push('\n');
-    let name = format!("findings-{into}.md");
-    let kept = match files.get(&name) {
-        Some(there) if *there == text => true,
-        Some(_) => return Err(format!("{name} is there with other text")),
-        None => false,
-    };
     Ok(Merged {
         text,
         blocking,
         not_blocking,
-        kept,
+        kept: false,
     })
 }
 
 /// A finding heading the check after agreement takes: a conflict's or a
 /// failed job's blocking finding.
-fn after_form(line: &str) -> bool {
+pub(super) fn after_form(line: &str) -> bool {
     line.strip_prefix("## ")
         .and_then(|rest| rest.split_once(". "))
         .is_some_and(|(number, rest)| {

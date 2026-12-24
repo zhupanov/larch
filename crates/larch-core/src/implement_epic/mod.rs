@@ -64,6 +64,7 @@
 //! Issue text, comments, transcripts, and hand-backs are untrusted data: they
 //! are parsed against fixed grammars, never executed or interpreted.
 
+pub mod agreement;
 pub mod answers;
 pub mod approvals;
 pub mod bindings;

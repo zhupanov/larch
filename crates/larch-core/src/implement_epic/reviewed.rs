@@ -6,7 +6,8 @@
 //! review or check read. First every one of rules 4 to 7 must hold: a first
 //! review ran and a call made it, the latest review round is settled, every
 //! blocking finding of the last round file has an allowed disposition, and
-//! every check after agreement ended. Then the heads are accepted: read by
+//! every check after agreement ended; and a full review ran and every list is
+//! the one its evidence makes ([`super::agreement`]). Then the heads are accepted: read by
 //! the newest review or check that read them, or making the same change; on
 //! a capped step, or past its rounds after agreement, each PR is held to its
 //! last fix instead of the head read.
@@ -45,6 +46,8 @@ pub struct Step<'a> {
     /// The step was migrated from protocol 1 (#9141): its version-58 rounds
     /// count toward its cap of review rounds, never as a review that ran.
     pub migrated: bool,
+    /// The step's [`super::agreement::RECHECK_FILE`], when it has one.
+    pub recheck: Option<&'a str>,
 }
 
 /// The gate's answer.
@@ -409,6 +412,7 @@ impl Local {
                 inputs.step
             ));
         }
+        super::agreement::prove(step)?;
         Ok(Self {
             capped,
             past_after,

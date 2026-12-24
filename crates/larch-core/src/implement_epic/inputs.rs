@@ -365,6 +365,22 @@ pub fn first_panel(step: &str, files: &Files, round: u32) -> Option<Vec<String>>
         .map(|inputs| inputs.panel)
 }
 
+/// The reviewers that may check in round `round`: those of its record's panel
+/// and plan, and those that answered the first review. Empty when nothing tells.
+#[must_use]
+pub fn parties(files: &Files, round: u32) -> Vec<String> {
+    let mut parties: Vec<String> = first_review(files, round)
+        .into_iter()
+        .flat_map(|(_, first)| first)
+        .map(str::to_owned)
+        .collect();
+    if let Ok(Some(record)) = of_round(files, round) {
+        parties.extend(record.panel);
+        parties.extend(record.plan.into_iter().map(|share| share.reviewer));
+    }
+    parties
+}
+
 /// Each checker's share of round `source`'s findings in check round `round`.
 ///
 /// By the rule of `checks plan`, among the reviewers that answered the step's
@@ -735,6 +751,16 @@ fn addition_in_form(words: &[&str], text: &str) -> bool {
             }
             _ => false,
         }
+}
+
+/// Each ended call of round `round`: the reviewer it filled the part of, and
+/// its status.
+pub fn ended(files: &Files, round: u32) -> impl Iterator<Item = (&str, &str)> {
+    files.iter().filter_map(move |(name, text)| {
+        let (of, words) = named(name)?;
+        let whole = of == round && words.len() == 4 && addition_in_form(&words, text);
+        whole.then_some((value(text, "reviewer")?, value(text, "result")?))
+    })
 }
 
 /// `step`'s records among its trusted files, by their names; a record quoted

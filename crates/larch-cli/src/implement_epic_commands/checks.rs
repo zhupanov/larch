@@ -13,6 +13,7 @@ use clap::{Args, Subcommand};
 pub(super) use larch_core::implement_epic::read_optional;
 use larch_core::implement_epic::{
     checks,
+    inputs::Inputs,
     panel_answer::{self, CheckGround},
     staging::{counts_for_highest, filter_findings, highest, parse_numbers},
     timeline::CheckedNote,
@@ -205,7 +206,12 @@ fn merge(args: &MergeArgs) -> Verb {
     let round = whole(&args.round, "--round")?;
     let into = whole(&args.into, "--into")?;
     let (run, step) = protocol_two(&args.dir, "checks merge")?;
-    let merged = checks::merge(round, into, &args.reviewers, &settle_files(&args.dir)?)?;
+    let mut files = settle_files(&args.dir)?;
+    let record = Inputs::file(into);
+    if let Some(text) = read_optional(&args.dir.join(&record))? {
+        files.insert(record, text);
+    }
+    let merged = checks::merge(round, into, &args.reviewers, &files)?;
     let answers = read_optional(&args.dir.join(format!("answers-{round}.md")))?;
     let note = CheckedNote::of(into, &merged.text, answers.as_deref())?;
     let name = format!("findings-{into}.md");

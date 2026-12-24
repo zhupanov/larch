@@ -3,11 +3,12 @@
 //! last fix.
 
 use larch_core::implement_epic::{
-    checks::Files,
+    checks::{Files, merge},
     cost::cli::USAGE_HEADER,
     forge::{ChangeState, ForgeKind},
     inputs::{Inputs, PrInput},
     reviewed::{Step, Verdict, judge},
+    rounds::finding_heading,
     table::StepKind,
 };
 use larch_test_support::FakeRunForge;
@@ -41,6 +42,7 @@ struct World {
     usage: Option<String>,
     prs: Vec<String>,
     kind: StepKind,
+    recheck: Option<String>,
 }
 
 impl World {
@@ -61,6 +63,7 @@ impl World {
             usage: None,
             prs: vec![pr],
             kind: StepKind::Issue,
+            recheck: None,
         }
     }
 
@@ -72,27 +75,65 @@ impl World {
         self.files.insert(name.to_owned(), text.to_owned());
     }
 
-    /// A first review at `heads` by codex with its session file, and its
-    /// compiled list holding `findings`.
+    /// A first review at `heads` by codex with its session file, its triage
+    /// accepting each heading of `findings` as raised, and the compiled list.
     fn review(&mut self, heads: &str, findings: &str) {
-        self.file(
-            "findings-1-codex.md",
-            &format!("heads: {heads}\n\n## 1. not blocking: a nit\n\ntext\n"),
-        );
-        self.file("findings-1.md", &format!("heads: {heads}\n{findings}"));
+        self.review_round(1, heads, findings);
         self.file("session-codex.md", "thread-0123456789\n");
     }
 
-    /// A check of round `n` in round `m` at `heads`, holding `open` open.
+    fn review_round(&mut self, n: u32, heads: &str, findings: &str) {
+        let mut raised = format!("heads: {heads}\n");
+        let mut triage = format!("heads: {heads}\nreviewers: codex\n");
+        let mut list = format!("heads: {heads}\n");
+        let headings = findings.lines().filter(|line| line.starts_with("## "));
+        for (at, line) in (1..).zip(headings) {
+            let (_, rest) = line.split_once(". ").expect("heading");
+            let (severity, title) = rest.split_once(": ").expect("severity");
+            raised += &format!("\n## {at}. {rest}\n\ntext\n");
+            triage += &format!(
+                "\n## {at}. accepted: {title}\nraised: codex-{at}\nseverity: {severity}\nfix {at}a (codex-{at}): mend it\n"
+            );
+            list += &format!("\n## {at}. {rest}\nFix {at}a: mend it\nsettled: accepted\n");
+        }
+        if findings.is_empty() {
+            raised += "result: none\n";
+        }
+        self.file(&format!("findings-{n}-codex.md"), &raised);
+        self.file(&format!("triage-{n}.md"), &triage);
+        self.file(&format!("findings-{n}.md"), &list);
+    }
+
+    /// A check in round `m` at `heads` of the newest list's findings before
+    /// it, holding `open` open and settling the rest.
     fn check(&mut self, m: u32, heads: &str, open: &str) {
+        let numbers = |text: &str| -> Vec<u32> {
+            let headings = text.lines().filter_map(finding_heading);
+            headings.map(|(number, _)| number).collect()
+        };
+        let (source, given) = (1..m)
+            .rev()
+            .filter_map(|n| Some((n, numbers(self.files.get(&format!("findings-{n}.md"))?))))
+            .find(|(_, given)| !given.is_empty())
+            .expect("a list to check");
+        let held = numbers(open);
+        let settled: Vec<String> = given
+            .iter()
+            .filter(|number| !held.contains(number))
+            .map(u32::to_string)
+            .collect();
+        let settled = if settled.is_empty() {
+            "none".to_owned()
+        } else {
+            settled.join(",")
+        };
         self.file(
             &format!("findings-{m}-codex.md"),
-            &format!("heads: {heads}\nsettled: none\nlater: none\n{open}"),
+            &format!("heads: {heads}\nsettled: {settled}\nlater: none\n{open}"),
         );
-        self.file(
-            &format!("findings-{m}.md"),
-            &format!("settled: none\nlater: none\nheads: {heads}\n{open}"),
-        );
+        self.files.remove(&format!("findings-{m}.md"));
+        let made = merge(source, m, &["codex".to_owned()], &self.files).expect("merged");
+        self.file(&format!("findings-{m}.md"), &made.text);
     }
 
     /// The change `head` makes against its target: one line `line`.
@@ -132,6 +173,7 @@ impl World {
             prs: &self.prs,
             heads: &heads,
             migrated: false,
+            recheck: self.recheck.as_deref(),
         };
         block_on(judge(&self.forge, &step))
     }

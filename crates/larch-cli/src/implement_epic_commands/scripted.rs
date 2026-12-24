@@ -18,6 +18,7 @@ use larch_adapters::{
 use larch_core::{
     ExternalProcessRunner as _, ExternalProgram, FormatterProgram, RepositoryRead as _, Revision,
     implement_epic::{
+        agreement::RECHECK_FILE,
         chore::{self, Action, Fact},
         ci::CiVerdict,
         forge::{ChangeState, Failure, RunForge},
@@ -959,6 +960,12 @@ pub async fn reformat_settle(
             step.kind = StepKind::Issue;
             step.note = reformat::fallback_note(&why);
             let has_pr = !step.mr.is_empty();
+            // What shows, at the `reviewed` gate, which paths its review owes.
+            if matches!(other, Verdict::Differs { .. }) {
+                let path = run.step_dir(name)?.join(RECHECK_FILE);
+                std::fs::write(&path, format!("{}\n", other.line()))
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+            }
             run.save_table(&table)?;
             let mut lines = Vec::new();
             if has_pr {

@@ -13,6 +13,7 @@ use super::{
     steps,
 };
 use larch_core::implement_epic::{
+    agreement::RECHECK_FILE,
     checks::Files,
     ci::full_sha,
     cost::cli::USAGE_FILE,
@@ -63,7 +64,7 @@ pub(super) async fn gate(
             }
         }
     }
-    let (mut files, usage) = inputs(step, &dir)?;
+    let (mut files, usage, recheck) = inputs(step, &dir)?;
     // An addition to another record than its round's counts for nothing.
     for (name, text) in files.clone() {
         if let Some(why) = fault(&step.name, &name, &text, &files)
@@ -82,7 +83,7 @@ pub(super) async fn gate(
         &judged(
             step,
             &files,
-            usage.as_deref(),
+            (usage.as_deref(), recheck.as_deref()),
             prs,
             heads,
             migrated(run, step),
@@ -115,32 +116,37 @@ pub(super) fn local(
     prs: &[String],
     heads: &[String],
 ) -> Result<Option<Verdict>, String> {
-    let (files, usage) = inputs(step, &run.step_dir(&step.name)?)?;
+    let (files, usage, recheck) = inputs(step, &run.step_dir(&step.name)?)?;
     Ok(reviewed::judge_local(&judged(
         step,
         &files,
-        usage.as_deref(),
+        (usage.as_deref(), recheck.as_deref()),
         prs,
         heads,
         migrated(run, step),
     )))
 }
 
-/// The trusted files and the CLI usage table of `step`'s directory. A step
-/// that asks no review needs none of its files.
-fn inputs(step: &Step, dir: &Path) -> Result<(Files, Option<String>), String> {
+/// A step directory's files the gate reads: the trusted round files, the CLI
+/// usage table and a scripted reformat's recheck.
+type Read = (Files, Option<String>, Option<String>);
+
+/// The files of `step`'s directory. A step that asks no review needs none of
+/// its round files.
+fn inputs(step: &Step, dir: &Path) -> Result<Read, String> {
     let files = if step.kind == StepKind::Issue {
         round_files::trusted_files(dir, || round_files::read_carried(dir))?
     } else {
         Files::default()
     };
-    Ok((files, fs::read_to_string(dir.join(USAGE_FILE)).ok()))
+    let text = |name: &str| fs::read_to_string(dir.join(name)).ok();
+    Ok((files, text(USAGE_FILE), text(RECHECK_FILE)))
 }
 
 fn judged<'a>(
     step: &'a Step,
     files: &'a Files,
-    usage: Option<&'a str>,
+    (usage, recheck): (Option<&'a str>, Option<&'a str>),
     prs: &'a [String],
     heads: &'a [String],
     migrated: bool,
@@ -153,6 +159,7 @@ fn judged<'a>(
         prs,
         heads,
         migrated,
+        recheck,
     }
 }
 
