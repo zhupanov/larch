@@ -608,8 +608,8 @@ pub(super) mod audit_epic_run_across_tests {
             format!(
                 "| `{K2}` | drained | the session agent drained at 2026-01-01T10:00:00Z, at 203456 tokens | `costs:{K2}`, `timeline:{K2}` |"
             ),
-            format!("| issue | 3.00 | - | - | 3.00 | `costs:{K1}`, `state` |"),
-            format!("| run | 0.50 | - | - | 0.50 | `costs:{K1}` |"),
+            format!("| issue | 3.00 | - | - | ≥ 3.00 | `costs:{K1}`, `state` |"),
+            format!("| run | 0.50 | - | - | ≥ 0.50 | `costs:{K1}` |"),
         ] {
             shows(&text, &line);
         }
@@ -651,7 +651,7 @@ pub(super) mod audit_epic_run_across_tests {
                 for line in [
                     format!("| issue | 3.00 | 1.00 | 2.00 | 6.00 | {all}, `state` |"),
                     format!("| run | 0.50 | 0.50 | 0.50 | 1.50 | {all} |"),
-                    format!("| skill | 4.00 | - | 0.00 | 4.00 | `costs:{first}`, `state` |"),
+                    format!("| skill | 4.00 | - | 0.00 | ≥ 4.00 | `costs:{first}`, `state` |"),
                     "| unknown step | 0.00 | - | 0.00 | - | `state` |".to_owned(),
                 ] {
                     shows(&text, &line);
@@ -689,9 +689,9 @@ pub(super) mod audit_epic_run_across_tests {
             let world = world(&body("", &["s1 issue done", "s2 skill done"]), &comments);
             let text = printed(&args(&world));
             for line in [
-                format!("| issue | 3.00 | - | 3.00 | `costs:{first}`, `state` |"),
-                format!("| run | 0.50 | - | 0.50 | `costs:{first}` |"),
-                format!("| skill | 4.00 | - | 4.00 | `costs:{first}`, `state` |"),
+                format!("| issue | 3.00 | - | ≥ 3.00 | `costs:{first}`, `state` |"),
+                format!("| run | 0.50 | - | ≥ 0.50 | `costs:{first}` |"),
+                format!("| skill | 4.00 | - | ≥ 4.00 | `costs:{first}`, `state` |"),
             ] {
                 shows(&text, &line);
             }

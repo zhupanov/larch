@@ -139,7 +139,7 @@ mod audit_epic_run_recorded_tests {
             requests: 5,
             first: at.to_owned(),
             last: at.to_owned(),
-            cost: 1_000_000_000_000,
+            cost: larch_core::implement_epic::cost::Amount::Known(1_000_000_000_000),
             ..AgentRow::default()
         }
     }

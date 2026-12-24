@@ -178,6 +178,7 @@ mod cost_tests {
             description: description.to_owned(),
             tool_use: tool_use.map(str::to_owned),
             transcript: lines.join("\n"),
+            ..AgentFile::default()
         }
     }
 
@@ -272,7 +273,7 @@ mod cost_tests {
                 started: vec!["a".to_owned()],
                 finished: vec!["a".to_owned()],
                 skill_targets: 2,
-                excluded: Vec::new(),
+                ..TripInputs::default()
             },
             2_000,
             3,
@@ -305,7 +306,7 @@ mod cost_tests {
                 started: vec!["a".to_owned()],
                 finished: vec!["a".to_owned()],
                 skill_targets: 100,
-                excluded: Vec::new(),
+                ..TripInputs::default()
             },
             1_000,
             1,
@@ -458,6 +459,7 @@ mod agent_rows_tests {
                 description: "a own".to_owned(),
                 tool_use: None,
                 transcript: text,
+                ..AgentFile::default()
             }],
             &table(),
         )
@@ -480,6 +482,7 @@ mod agent_rows_tests {
                 description: "a own".to_owned(),
                 tool_use: None,
                 transcript: placeholder,
+                ..AgentFile::default()
             }],
             &Pricing::Compiled,
         )
@@ -493,6 +496,7 @@ mod agent_rows_tests {
                 description: "a own".to_owned(),
                 tool_use: None,
                 transcript: unknown,
+                ..AgentFile::default()
             }],
             &Pricing::Compiled,
         )
@@ -524,6 +528,7 @@ mod agent_rows_tests {
             description: "s1 own".to_owned(),
             tool_use: None,
             transcript: lines.join("\n"),
+            ..AgentFile::default()
         };
         price_agents(&[file], &table()).expect("rows").remove(0)
     }
@@ -857,7 +862,7 @@ mod session_tests {
             rewrites: 2,
             first: first.to_owned(),
             last: last.to_owned(),
-            cost,
+            cost: cost.into(),
             ..AgentRow::default()
         }
     }
@@ -923,6 +928,7 @@ mod session_tests {
             },
             &figures,
             "gave up s4",
+            true,
         );
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], SESSION_TABLE);
@@ -948,6 +954,7 @@ mod session_tests {
             },
             &figures,
             "-",
+            true,
         );
         assert_eq!(
             text.lines().nth(3),
@@ -1028,7 +1035,7 @@ mod tripwire_tests {
     #[test]
     fn the_loop_line_follows_spend_and_moves_no_average() {
         let mut lines = owned(&["spend 10.00", "finished 0 -", "tripwire 20.00 ok"]);
-        add_loop_line(&mut lines, 50_u128);
+        add_loop_line(&mut lines, Amount::Known(50));
         assert_eq!(lines[0], "spend 10.00");
         assert!(lines[1].starts_with("loop "), "{lines:?}");
         assert_eq!(lines[2], "finished 0 -");
@@ -1081,7 +1088,7 @@ mod tripwire_tests {
             id: id.to_owned(),
             item: item.to_owned(),
             role: role.to_owned(),
-            cost: dollars * 1_000_000_000_000,
+            cost: Amount::Known(dollars * 1_000_000_000_000),
             ..AgentRow::default()
         }
     }
@@ -1094,8 +1101,13 @@ mod tripwire_tests {
             role: role.to_owned(),
             first: "-".to_owned(),
             last: "-".to_owned(),
-            cost: dollars * 1_000_000_000_000,
+            cost: Amount::Known(dollars * 1_000_000_000_000),
         }
+    }
+
+    fn read_carried(rows: &[CarriedRow]) -> Vec<CarriedRow> {
+        let read = parse_carried(&render_carried(rows));
+        read.into_iter().map(|row| row.expect("a row")).collect()
     }
 
     /// A panel CLI call carried from an earlier session, started at `first`.
@@ -1158,7 +1170,7 @@ mod tripwire_tests {
         // A carry made only in part is shown on the steps line.
         steps.partial = true;
         let trip = step_tripwire(&rows, &inputs, &steps, 2_000, 3);
-        assert_eq!(trip.lines[5], "steps 2 b 21.00 partial");
+        assert_eq!(trip.lines[5], "steps 2 b ≥ 21.00 partial");
         let none = step_tripwire(&[], &TripInputs::default(), &StepInputs::default(), 100, 3);
         assert_eq!(none.lines[5], "steps 0 - -");
         assert_eq!(none.lines[6], "tripwire 1.00 ok");
@@ -1186,7 +1198,7 @@ mod tripwire_tests {
             Some("tripwire 20.00 ok")
         );
         steps.carried.push(check("2026-01-01T00:01:07Z", 10));
-        let read = parse_carried(&render_carried(&steps.carried));
+        let read = read_carried(&steps.carried);
         assert_eq!(read.len(), 2, "{read:?}");
         steps.carried = read;
         let trip = step_tripwire(&rows, &TripInputs::default(), &steps, 2_000, 3);
@@ -1267,11 +1279,11 @@ mod tripwire_tests {
             carried("k.1", "-", "b", "own", 3),
             carried("k.2", "-", "b", "own", 3),
         ];
-        let read = parse_carried(&render_carried(&rows));
+        let read = read_carried(&rows);
         assert_eq!(read.len(), 4, "{read:?}");
-        assert_eq!(read[0].cost, 1_000_000_000_000);
+        assert_eq!(read[0].cost, Amount::Known(1_000_000_000_000));
         assert_eq!(read[0].first, "2026-01-01T00:01:00Z");
-        assert_eq!(parse_carried("key\tother\n"), Vec::new());
+        assert_eq!(parse_carried("key\tother\n"), [None]);
         assert!(may_count("a", "own"));
         assert!(!may_count("-", "other"));
         assert!(!may_count("1", "session"));
@@ -1311,5 +1323,260 @@ mod tripwire_tests {
         let trip = rejudge(&partial, 2_000).expect("figures");
         assert_eq!(trip.lines[1], "steps 1 s2 21.00 partial");
         assert_eq!(trip.lines[2], "tripwire 20.00 tripped s2 21.00");
+    }
+}
+
+/// Whether a cost is known (#9526).
+#[cfg(test)]
+mod known_cost_tests {
+    use super::super::*;
+    use serde_json::json;
+
+    const HAIKU: &str = "claude-haiku-5-5";
+    const DOLLAR: u128 = 1_000_000_000_000;
+
+    /// A request that costs `dollars` whole dollars at Opus 5.5's input price.
+    fn paid(id: &str, minute: u32, dollars: u64) -> String {
+        asked(id, "claude-opus-5-5", minute, dollars * 250_000)
+    }
+
+    fn asked(id: &str, model: &str, minute: u32, input: u64) -> String {
+        json!({
+            "type": "assistant",
+            "timestamp": format!("2026-01-01T00:{minute:02}:00Z"),
+            "message": {
+                "id": id, "model": model, "content": [],
+                "usage": {"input_tokens": input, "output_tokens": 0}
+            }
+        })
+        .to_string()
+    }
+
+    fn file(id: &str, description: &str, parent: Option<&str>, lines: &[String]) -> AgentFile {
+        AgentFile {
+            id: id.to_owned(),
+            description: description.to_owned(),
+            parent: parent.map(str::to_owned),
+            transcript: lines.join("\n"),
+            ..AgentFile::default()
+        }
+    }
+
+    fn read(files: &[AgentFile]) -> Vec<AgentRow> {
+        read_agents_in(files, &Pricing::Compiled, &[])
+    }
+
+    fn family() -> Vec<AgentFile> {
+        vec![
+            file(
+                "agent-s",
+                "session 1",
+                Some(LOOP_AGENT),
+                &[paid("msg_s", 1, 1)],
+            ),
+            file("agent-a", "a own", Some("s"), &[paid("msg_a", 2, 2)]),
+        ]
+    }
+
+    fn sum(members: &Members) -> Amount {
+        members.rows.iter().map(|row| row.cost).sum()
+    }
+
+    #[test]
+    fn a_whole_session_is_known_and_one_that_has_not_started_is_empty() {
+        let rows = read(&family());
+        let members = session_members(&rows, 1, &[]);
+        assert_eq!(sum(&members), Amount::Known(3 * DOLLAR));
+        assert!(members.gaps.is_empty(), "{:?}", members.gaps);
+        assert_eq!(session_members(&rows, 2, &[]), Members::default());
+    }
+
+    #[test]
+    fn unread_usage_is_a_named_gap_never_zero() {
+        // #9472: the only line of usage is broken.
+        let broken = read(&[file("agent-a", "a own", None, &["{\"type\":".to_owned()])]);
+        assert_eq!(broken[0].cost, Amount::Unknown);
+        assert_eq!(show_cents(broken[0].cost), "?");
+        let lines = missing_lines(&broken, &[]);
+        assert_eq!(
+            lines,
+            ["missing a a own: 1 lines of its transcript are malformed"]
+        );
+        let beside = read(&[file(
+            "agent-a",
+            "a own",
+            None,
+            &[paid("msg_1", 1, 2), "{".to_owned()],
+        )]);
+        assert_eq!(beside[0].cost, Amount::AtLeast(2 * DOLLAR));
+        let no_count =
+            asked("msg_1", HAIKU, 1, 0).replace("\"input_tokens\":0", "\"input_tokens\":\"x\"");
+        let row = &read(&[file("agent-a", "a own", None, &[no_count])])[0];
+        assert_eq!(row.cost, Amount::Unknown);
+        assert_eq!(row.gaps, ["request msg_1's `input_tokens` is unread"]);
+        // Nothing asked costs a known nothing.
+        let zero = read(&[file("agent-a", "a own", None, &[])]);
+        assert_eq!(zero[0].cost, Amount::ZERO);
+    }
+
+    #[test]
+    fn a_missing_root_leaves_its_agents_and_a_gap() {
+        let rows = read(&family()[1..]);
+        let recorded = ["agent-s".to_owned(), "agent-a".to_owned()];
+        let members = session_members(&rows, 1, &recorded);
+        assert_eq!(members.rows.len(), 1);
+        assert_eq!(members.rows[0].cost, Amount::Known(2 * DOLLAR));
+        assert!(
+            members
+                .gaps
+                .contains(&"the agent `session 1` has no files".to_owned()),
+            "{:?}",
+            members.gaps
+        );
+    }
+
+    #[test]
+    fn an_agent_with_unread_metadata_is_a_gap() {
+        let mut files = family();
+        files[1].parent = None;
+        files[1].description = String::new();
+        files[1].unattributed = true;
+        files[1].gaps = vec!["its metadata can't be read".to_owned()];
+        // Never seen before, it may be the session's: named, not charged.
+        let members = session_members(&read(&files), 1, &[]);
+        assert_eq!(sum(&members), Amount::Known(DOLLAR));
+        assert_eq!(members.gaps, ["agent a may be the session's"]);
+        // An earlier checkpoint found it: its dollars stay.
+        let members = session_members(&read(&files), 1, &["agent-a".to_owned()]);
+        assert_eq!(sum(&members), Amount::AtLeast(3 * DOLLAR));
+        assert_eq!(members.gaps, ["agent a's step is unread"]);
+    }
+
+    #[test]
+    fn only_the_sessions_own_unpriced_agent_stops_it() {
+        let mut files = family();
+        let unpriced = [asked("msg_x", "claude-unknown-9", 3, 1)];
+        files.push(file("agent-x", "session 2", Some(LOOP_AGENT), &unpriced));
+        let members = session_members(&read(&files), 1, &[]);
+        check_priced(&members.rows).expect("another session's model");
+        assert_eq!(sum(&members), Amount::Known(3 * DOLLAR));
+        files.push(file("agent-y", "b own", Some("s"), &unpriced));
+        let error =
+            check_priced(&session_members(&read(&files), 1, &[]).rows).expect_err("its own");
+        assert!(
+            error.contains("unpriced model `claude-unknown-9`"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_request_two_transcripts_hold_counts_once() {
+        let mut files = family();
+        files.push(file(
+            "agent-f",
+            "a fix",
+            Some("a"),
+            &[paid("msg_a", 2, 2), paid("msg_f", 3, 4)],
+        ));
+        let members = session_members(&read(&files), 1, &[]);
+        assert_eq!(sum(&members), Amount::Known(7 * DOLLAR));
+        files.push(file(
+            "agent-b",
+            "b own",
+            Some("s"),
+            &[paid("msg_f", 3, 4), paid("msg_b", 4, 1)],
+        ));
+        let members = session_members(&read(&files), 1, &[]);
+        assert_eq!(
+            sum(&members),
+            Amount::AtLeast(8 * DOLLAR),
+            "whose it is, is in doubt"
+        );
+    }
+
+    fn live(cost: Amount) -> AgentRow {
+        AgentRow {
+            id: "agent-a".to_owned(),
+            description: "a own".to_owned(),
+            item: "a".to_owned(),
+            role: "own".to_owned(),
+            cost,
+            ..AgentRow::default()
+        }
+    }
+
+    fn earlier(cost: Amount) -> StepInputs {
+        StepInputs {
+            steps: vec!["a".to_owned()],
+            carried: vec![CarriedRow {
+                key: "k.1".to_owned(),
+                agent: "old".to_owned(),
+                item: "a".to_owned(),
+                role: "own".to_owned(),
+                first: "-".to_owned(),
+                last: "-".to_owned(),
+                cost,
+            }],
+            partial: false,
+        }
+    }
+
+    #[test]
+    fn a_partial_step_trips_by_its_bound_else_it_cant_tell() {
+        let rows = [live(Amount::Known(5 * DOLLAR))];
+        let judge =
+            |steps: &StepInputs| step_tripwire(&rows, &TripInputs::default(), steps, 2_000, 3);
+        let mut steps = earlier(Amount::AtLeast(16 * DOLLAR));
+        steps.carried = parse_carried(&render_carried(&steps.carried))
+            .into_iter()
+            .map(|row| row.expect("a row"))
+            .collect();
+        let over = judge(&steps);
+        assert!(over.tripped);
+        assert!(
+            over.lines.contains(&"steps 1 a ≥ 21.00".to_owned()),
+            "{:?}",
+            over.lines
+        );
+        assert_eq!(
+            over.lines.last().map(String::as_str),
+            Some("tripwire 20.00 tripped a 21.00")
+        );
+        for (cost, shown) in [
+            (Amount::AtLeast(4 * DOLLAR), "steps 1 a ≥ 9.00"),
+            (Amount::Unknown, "steps 1 a ≥ 5.00"),
+        ] {
+            let under = judge(&earlier(cost));
+            assert!(!under.tripped);
+            assert!(under.lines.contains(&shown.to_owned()), "{:?}", under.lines);
+            let verdict = "tripwire 20.00 can't tell: a: part of its earlier cost";
+            assert_eq!(under.lines.last().map(String::as_str), Some(verdict));
+            assert!(matches!(
+                parse_trip_line(verdict),
+                Some(TripLine::CantTell { .. })
+            ));
+            // Its stored lines judged again keep the bound and the gap.
+            assert_eq!(rejudge(&under.lines, 2_000), Some(under.clone()));
+            assert!(rejudge(&under.lines, 400).expect("figures").tripped);
+        }
+        // A bound with no line of what it lacks is still never `ok`.
+        let bare: Vec<String> = ["skills 0 0.00", "steps 1 a ≥ 9.00", "tripwire 20.00 ok"]
+            .map(str::to_owned)
+            .to_vec();
+        let again = rejudge(&bare, 2_000).expect("figures");
+        assert_eq!(
+            again.lines.last().map(String::as_str),
+            Some("tripwire 20.00 can't tell: part of its figures")
+        );
+    }
+
+    #[test]
+    fn a_lost_row_keeps_its_earlier_known_cost() {
+        let mut steps = earlier(Amount::Known(9 * DOLLAR));
+        steps.carried[0].agent = "a".to_owned();
+        let rows = [live(Amount::AtLeast(5 * DOLLAR))];
+        assert_eq!(step_totals(&rows, &steps)["a"], Amount::AtLeast(9 * DOLLAR));
+        let rows = [live(Amount::Known(5 * DOLLAR))];
+        assert_eq!(step_totals(&rows, &steps)["a"], Amount::Known(5 * DOLLAR));
     }
 }

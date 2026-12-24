@@ -101,6 +101,7 @@ mod record_session_tests {
                 },
                 &figures,
                 "old",
+                true,
             ),
             render_checkpoints(
                 &format!("{KEY}.1"),
@@ -309,7 +310,7 @@ mod record_session_tests {
                 first: at.to_owned(),
                 last: at.to_owned(),
                 // $47.20 in picodollars.
-                cost: 47_200_000_000_000,
+                cost: larch_core::implement_epic::cost::Amount::Known(47_200_000_000_000),
                 models: BTreeSet::from(["claude-opus-5-5".to_owned()]),
                 ..AgentRow::default()
             };

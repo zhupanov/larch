@@ -8,10 +8,7 @@
 
 use super::helpers::{shown_amount, sum_amount};
 use super::{
-    helpers::{
-        UNKNOWN, count, dollars, each, float, known, money, pct, sum_count, sum_dollars,
-        sum_dollars4,
-    },
+    helpers::{UNKNOWN, count, dollars, float, known, money, pct, sum_count, sum_dollars},
     page::{Cell, Column, Page, TableRow},
     run::{Row, Run, cell, is_driver},
     sentences,
@@ -20,7 +17,7 @@ use crate::{
     audit_epic_run::read::{AGENTS_FILE, SESSIONS_FILE, evidence::block_id},
     implement_epic::{
         cost::{
-            LOOP_AGENT,
+            Amount, LOOP_AGENT,
             cli::{KEY_PREFIX, is_cli_role},
             prices::{Billing, LongContext, PriceTable, Rate},
         },
@@ -156,6 +153,16 @@ pub(super) fn paid(rows: &[&Row]) -> String {
     shown_amount(sum_amount(rows.iter().copied(), "cost"))
 }
 
+/// `part` of `whole` in percent; `?` when either isn't known.
+pub(super) fn share_of(part: Option<Amount>, whole: Option<Amount>) -> String {
+    let unit = |sum: u128| float(u64::try_from(sum).unwrap_or(u64::MAX));
+    match (part, whole) {
+        (None, _) | (_, None) => UNKNOWN.to_owned(),
+        (Some(Amount::Known(part)), Some(Amount::Known(whole))) => pct(unit(part), unit(whole)),
+        _ => "?".to_owned(),
+    }
+}
+
 /// What `rows` cost over `count`, of the same kind as their sum.
 pub(super) fn paid_each(rows: &[&Row], count: usize) -> String {
     let count = u128::try_from(count.max(1)).unwrap_or(1);
@@ -218,13 +225,9 @@ fn split(
         .collect();
     let mut table = Vec::new();
     let mut add = |session: &Cell, rows: &[&Row]| {
-        let total = spent(rows).unwrap_or_default();
+        let total = sum_amount(rows.iter().copied(), "cost");
         for (value, rows) in grouped(rows, column) {
-            let dollars = spent(&rows);
-            let priced = rows
-                .iter()
-                .filter(|row| self::dollars(row, "cost").is_some())
-                .count();
+            let dollars = sum_amount(rows.iter().copied(), "cost");
             table.push(TableRow {
                 cells: vec![
                     session.clone(),
@@ -232,8 +235,8 @@ fn split(
                     Cell::text(rows.len().to_string()),
                     requests(&rows),
                     recorded(&rows),
-                    Cell::text(known(dollars, |dollars| pct(dollars, total))),
-                    Cell::text(known(dollars, |dollars| each(dollars, priced as u64))),
+                    Cell::text(share_of(dollars, total)),
+                    Cell::text(paid_each(&rows, rows.len())),
                 ],
                 evidence: evidence(run, &rows),
             });
@@ -367,15 +370,27 @@ fn by_token_kind(run: &Run, prices: &PriceTable, page: &mut Page<'_>, once: &[&R
                 assumed += usize::from(!exact);
             }
             let by_kind = kinds.into_iter().fold(0, u128::saturating_add);
-            let total = sum_dollars4(rows.iter().copied(), "cost")
-                .map(|total| u128::from(total) * u128::from(TEN_THOUSANDTH));
-            let shown = |amount: u128| Cell::text(known(total, |_| rounded(amount)));
+            let total = sum_amount(rows.iter().copied(), "cost")
+                .map(|total| total.map(|sum| sum * u128::from(TEN_THOUSANDTH)));
+            // What the recorded dollars lack, their tokens lack too.
+            let shown = |amount: u128| {
+                Cell::text(known(total, |total| {
+                    if total.is_known() {
+                        rounded(amount)
+                    } else {
+                        Amount::Known(amount).lacking().show(rounded)
+                    }
+                }))
+            };
             let mut cells = vec![Cell::text(*role), Cell::text(rows.len().to_string())];
             cells.extend(kinds.map(shown));
             cells.extend([
                 shown(by_kind),
-                Cell::text(known(total, rounded)),
-                Cell::text(known(total, |total| difference(total, by_kind))),
+                Cell::text(known(total, |total| total.show(rounded))),
+                Cell::text(known(total, |total| match total {
+                    Amount::Known(total) => difference(total, by_kind),
+                    _ => "?".to_owned(),
+                })),
                 Cell::text(assumed.to_string()),
             ]);
             TableRow {
@@ -466,10 +481,11 @@ fn dearest_calls(run: &Run, page: &mut Page<'_>, rows: &[&Row]) {
     let paid = only(rows, |row| {
         is_call(row) && dollars(row, "cost").is_some_and(|dollars| dollars > 0.0)
     });
-    let Some(total) = spent(&paid) else {
+    if paid.is_empty() {
         page.text("None: no CLI call was priced over $0.");
         return;
-    };
+    }
+    let total = self::paid(&paid);
     let mut columns = vec![Column::key("Session"), Column::key("Call")];
     columns.extend(["Role", "Item", "Model", "Tokens", "Dollars", "Started as"].map(Column::new));
     let table: Vec<TableRow> = dearest(&paid)
@@ -494,7 +510,7 @@ fn dearest_calls(run: &Run, page: &mut Page<'_>, rows: &[&Row]) {
         })
         .collect();
     page.table(&columns, &table);
-    let (calls, total) = (paid.len().to_string(), money(total));
+    let calls = paid.len().to_string();
     page.text(&format!(
         "All the paid CLI calls: {calls}, {total} dollars."
     ));

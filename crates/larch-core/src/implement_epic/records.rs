@@ -358,7 +358,7 @@ pub struct DriverLine {
     pub last: String,
     pub requests: u64,
     pub tokens: u64,
-    pub cents: u64,
+    pub cents: Amount,
     pub finished: u64,
 }
 
@@ -508,12 +508,18 @@ fn parse_row(header: &[&str], line: &str, old: bool) -> Option<CostRow> {
 }
 
 fn parse_driver(line: &str) -> Option<DriverLine> {
-    match line.split(' ').collect::<Vec<_>>().as_slice() {
+    let words = super::cost::figure_words(line);
+    match words
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
         ["driver", last, requests, tokens, dollars, finished] => Some(DriverLine {
             last: (*last).to_owned(),
             requests: requests.parse().ok()?,
             tokens: tokens.parse().ok()?,
-            cents: super::settings::parse_dollars(dollars)?,
+            cents: Amount::parse(dollars, super::settings::parse_dollars)?,
             finished: finished.parse().ok()?,
         }),
         _ => None,

@@ -6,16 +6,20 @@
 //! review figures count, so that a step moved through review with no reviewer
 //! counts nowhere.
 
-use super::cost::{paid, paid_each};
 use super::{
     cost::{counted, evidence, spent},
-    helpers::{UNKNOWN, count, each, float, known, money, pct, sum_count},
+    helpers::{UNKNOWN, count, each, float, known, money, sum_count},
     listed,
     page::{Cell, Column, Page, TableRow},
     run::{Row, Run, STATE_FILE, cell, is_driver},
     sentences,
     timeline::Timeline,
 };
+use super::{
+    cost::{paid, paid_each, share_of},
+    helpers::sum_amount,
+};
+use crate::implement_epic::cost::Amount;
 use crate::{
     audit_epic_run::read::{AGENTS_FILE, evidence::block_id},
     implement_epic::{
@@ -405,20 +409,16 @@ impl<'a> Steps<'a> {
         };
         // No row of the kind is no dollars, once any row's dollars were read.
         let all = spent(&self.costs);
-        let dollars = |rows: &[&Row]| {
-            if rows.is_empty() {
-                all.map(|_| 0.0)
-            } else {
-                spent(rows)
-            }
-        };
         let charged = only(&|row| item(row).is_none());
         let drivers = only(&is_driver);
         let others = only(&|row| item(row).is_none() && !is_driver(row));
-        let sum = dollars(&charged);
-        let share = sum
-            .zip(all)
-            .map_or_else(|| UNKNOWN.to_owned(), |(sum, all)| pct(sum, all));
+        let amount = |rows: &[&Row]| sum_amount(rows.iter().copied(), "cost");
+        let sum = if charged.is_empty() {
+            all.map(|_| Amount::ZERO)
+        } else {
+            amount(&charged)
+        };
+        let share = share_of(sum, amount(&self.costs));
         let [sum, driving, other] = [&charged, &drivers, &others].map(|rows| {
             if rows.is_empty() {
                 known(all.map(|_| 0.0), money)

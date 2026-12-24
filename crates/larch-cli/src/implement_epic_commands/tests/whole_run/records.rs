@@ -12,8 +12,8 @@ use larch_core::implement_epic::{
     brief::OWNER_REASONS,
     cost::{
         cli::{parse_usage, price_usage},
-        dollars4,
         prices::{Billing, PriceTable},
+        show4,
     },
     records::{Costs, gather, parse_costs},
     rounds::{MarkedComment, restore},
@@ -181,7 +181,7 @@ fn costs(harness: &Harness, sessions: &[Session]) {
         let priced = price_usage(&usage, &table).expect("priced");
         for (row, agent) in usage.iter().zip(priced) {
             let key = row.key();
-            let cost = dollars4(agent.cost);
+            let cost = show4(agent.cost);
             let costs = written.get(&key).cloned().unwrap_or_default();
             assert!(
                 costs.contains(&cost),

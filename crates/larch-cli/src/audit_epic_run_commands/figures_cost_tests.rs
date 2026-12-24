@@ -476,7 +476,7 @@ pub(super) mod audit_epic_run_figures_cost_tests {
             );
             assert_eq!(
                 values(world, "By role", "all / loop", columns),
-                ["3", "0.80", "0.40"]
+                ["3", "≥ 0.80", "≥ 0.27"]
             );
         });
     }

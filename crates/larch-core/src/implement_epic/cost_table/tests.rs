@@ -13,7 +13,7 @@ mod cost_table_tests {
             key: key.to_owned(),
             item: item.to_owned(),
             role: role.to_owned(),
-            cost,
+            cost: Amount::Known(cost.into()),
             description: format!("{item} {role}"),
             columns,
             ..CostRow::default()
@@ -286,7 +286,7 @@ mod cost_table_tests {
             ..Inputs::default()
         };
         let (spend, clauses) = loop_spend(&inputs);
-        assert_eq!(spend, 30_000 + 4_000 + 5_000 + 600);
+        assert_eq!(spend, Amount::Known(30_000 + 4_000 + 5_000 + 600));
         assert_eq!(
             clauses,
             [

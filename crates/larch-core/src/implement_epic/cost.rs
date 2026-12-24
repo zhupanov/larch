@@ -1544,7 +1544,7 @@ pub fn unpriced_trip_line(why: &str) -> String {
 }
 
 /// A figures line's words, an amount one word: `≥ 12.30` holds a space.
-fn figure_words(line: &str) -> Vec<String> {
+pub(crate) fn figure_words(line: &str) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     for word in line.split(' ') {
         match words.last_mut() {
@@ -1558,8 +1558,8 @@ fn figure_words(line: &str) -> Vec<String> {
 /// The tripwire's lines judged again at `limit` cents from their own
 /// figures, pricing nothing.
 ///
-/// Every line but the verdict is kept, the verdict rewritten. Lines with a `steps` line are protocol 2's (#9354), judged by
-/// the costliest step and the skills average; older lines by their three
+/// Every line but the verdict is kept, the verdict rewritten. Lines with a
+/// `steps` line are protocol 2's (#9354), judged by the costliest step and the skills average; older lines by their three
 /// averages. What the lines lack stays lacking: under the limit the verdict
 /// is then `can't tell`. `None` when the lines hold no figures.
 #[must_use]
@@ -1590,6 +1590,17 @@ pub fn rejudge(lines: &[String], limit: u64) -> Option<Trip> {
     let partial = words("steps").is_some_and(|words| words.last().is_some_and(|w| w == "partial"));
     if missing.is_empty() && partial {
         missing.push(missing_line("-", PARTIAL));
+    }
+    let short = |line: &String| {
+        let words = figure_words(line);
+        words[1..].iter().any(|w| w == "?" || w.starts_with('≥'))
+    };
+    if missing.is_empty()
+        && lines
+            .iter()
+            .any(|l| !l.starts_with("tripwire ") && short(l))
+    {
+        missing.push(missing_line("-", "part of its figures"));
     }
     let over = if let Some(mut step_words) = words("steps") {
         if step_words.len() == 4 && partial {

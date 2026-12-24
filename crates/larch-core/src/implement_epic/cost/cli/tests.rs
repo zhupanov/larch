@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod cli_cost_tests {
-    use super::super::super::{AGENTS_HEADER, dollars4, render_agents};
+    use super::super::super::{AGENTS_HEADER, Amount, render_agents, show4};
     use super::super::*;
 
     const START: &str = "2026-12-01T10:00:00Z";
@@ -96,11 +96,11 @@ mod cli_cost_tests {
         let rows = parse_usage("steps/7/cli-usage.tsv", &text).expect("parses");
         let priced = price_usage(&rows, &shipped()).expect("priced");
         // input 4 + read 0.20 + 5m writes 2 x 5 + 1h write 8 + output 20.
-        assert_eq!(dollars4(priced[0].cost), "42.2000");
+        assert_eq!(show4(priced[0].cost), "42.2000");
         assert_eq!(priced[0].write_5m, 2_000_000);
         assert_eq!(priced[0].write_1h, 1_000_000);
         assert_eq!(priced[0].role, "review-opus");
-        assert_eq!(dollars4(priced[1].cost), "0.0000");
+        assert_eq!(show4(priced[1].cost), "0.0000");
         assert_eq!(priced[1].role, "review-codex");
     }
 
@@ -139,7 +139,9 @@ mod cli_cost_tests {
         let priced = price_usage(&rows, &shipped()).expect("priced");
         assert_eq!(
             priced[0].cost,
-            60 * 8_000_000 + 985_670 * 400_000 + 87_634 * 10_000_000 + 1_000 * 40_000_000
+            Amount::Known(
+                60 * 8_000_000 + 985_670 * 400_000 + 87_634 * 10_000_000 + 1_000 * 40_000_000
+            )
         );
         assert_eq!(priced[0].peak, 60 + 985_670 + 87_634);
         assert_eq!(priced[0].input, 60);
@@ -175,7 +177,7 @@ mod cli_cost_tests {
         // Fable: 100 input at 8, 40 read at 0.20, 30 output at 40 a million.
         assert_eq!(
             priced[2].cost,
-            100 * 8_000_000 + 40 * 200_000 + 30 * 40_000_000
+            Amount::Known(100 * 8_000_000 + 40 * 200_000 + 30 * 40_000_000)
         );
     }
 

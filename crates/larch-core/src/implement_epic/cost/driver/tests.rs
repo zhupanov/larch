@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod driver_tests {
     use super::super::*;
-    use crate::implement_epic::cost::prices::PriceTable;
+    use crate::implement_epic::cost::{Amount, prices::PriceTable};
     use serde_json::json;
 
     const HAIKU: &str = "claude-haiku-5-5";
@@ -142,7 +142,7 @@ mod driver_tests {
         assert_eq!(ids(&rows["S1"]), (2, "d0".to_owned(), "d1".to_owned()));
         assert_eq!(ids(&rows["S2"]), (3, "d2".to_owned(), "d4".to_owned()));
         assert_eq!(ids(&rows["S3"]), (2, "d5".to_owned(), "d6".to_owned()));
-        let total: u128 = rows.values().map(|read| read.row.cost).sum();
+        let total: Amount = rows.values().map(|read| read.row.cost).sum();
         let whole = interval(
             &text,
             launched,
@@ -354,12 +354,14 @@ mod driver_tests {
                     call,
                 ]
                 .join("\n"),
+                ..AgentFile::default()
             },
             AgentFile {
                 id: "agent-s1".to_owned(),
                 description: "session 1".to_owned(),
                 tool_use: Some("t1".to_owned()),
                 transcript: request("m1", HAIKU, Some("2026-01-01T00:01:00Z")),
+                ..AgentFile::default()
             },
         ];
         let rows = super::super::super::price_agents(&files, &table()).expect("priced");

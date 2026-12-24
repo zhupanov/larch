@@ -145,6 +145,8 @@ An unreadable `state` block leaves `state.tsv`, `waiting.tsv`, `found.tsv` and `
 
 In every table `-` means "not recorded", never "none" or zero. `?` means a value that is there but not known yet.
 
+Dollars are known (`12.30`), at least (`≥ 12.30`) or unknown (`?`), as [the costs' record](implement-epic.md#whether-a-cost-is-known) says. A sum over a part that isn't known, a `-` among recorded dollars included, is `≥` the rest, or `?` when nothing is left. A share, or a difference, of dollars that aren't known is `?`. Tables order such rows by their reliable part.
+
 | File | Columns |
 |---|---|
 | `sessions.tsv` | `session protocol loop number started ended version projection source requests over200k rewrites driver agents total steps_finished average_finished steps_started average_started targets_counted average_targets note` |
@@ -439,7 +441,7 @@ Each step with a line in at least 3 sessions' timelines, with its state in the e
 
 #### Tripwire
 
-`ok`, `tripped:` with the average (or the step's or work's own cost) that passed the limit, or `not recorded`, from the last tripwire line of each session's costs comment.
+`ok`, `tripped:` with the average (or the step's or work's own cost) that passed the limit, `can't tell:` with what the session's costs lacked, or `not recorded`, from the last tripwire line of each session's costs comment.
 
 #### Cost by step kind
 

@@ -12,7 +12,7 @@ Covers every session of the epic: `20260102T080000Z-00a1`, `20260102T100000Z-00b
 | `20260102T100000Z-00b2` | 2026-01-02T10:01:00Z | 2026-01-02T10:50:00Z | `58.1.2` | in a run | 10 | 0 (0.0%) | 0 | 1.00 | 0.00 | 1.00 | 0 | - | 0 | - | - | - | `costs:20260102T100000Z-00b2` |
 | `20260102T110000Z-00c3` | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
 | `20260102T120000Z-00d4` | 2026-01-02T12:01:00Z | 2026-01-02T12:50:00Z | `58.1.2` | in a run | 10 | 0 (0.0%) | 0 | 1.00 | 0.00 | 1.00 | 0 | - | 0 | - | - | - | `costs:20260102T120000Z-00d4` |
-| all | 2026-01-02T08:01:00Z | 2026-01-02T12:50:00Z | - | - | 30 | 0 (0.0%) | 0 | 3.00 | 0.00 | 3.00 | 0 | - | 0 | - | - | - | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
+| all | 2026-01-02T08:01:00Z | 2026-01-02T12:50:00Z | - | - | 30 | 0 (0.0%) | 0 | ≥ 3.00 | ? | ≥ 3.00 | 0 | - | 0 | - | - | - | `costs:20260102T080000Z-00a1`, `costs:20260102T100000Z-00b2`, `costs:20260102T120000Z-00d4` |
 
 *Over 200k*: requests sent with more than 200,000 tokens of context, and their share. *Written again*: requests that wrote their context to the cache again after it lapsed. The averages are the tripwire's, dollars a step, as the session recorded them; *Targets counted*, the skill-step targets the tripwire set the skill steps' dollars against; *Average a target*, those dollars over them; both - with no skill step's spend and in a record from before the columns.
 

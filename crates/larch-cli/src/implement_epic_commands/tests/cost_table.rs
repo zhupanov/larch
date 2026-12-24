@@ -495,11 +495,11 @@ per 1,000 lines, the shared in                                         283.50";
             let printed = table_lines(&world.run, true).expect("table");
             assert!(
                 // The floor clause comes before the `no cost recorded` one.
-                printed[0].contains(&format!("; session {K2} to its last checkpoint (2026-01-02T06:00:00Z): the dollars of steps s1, s2, s4 at least those shown (+); no cost recorded for step s3 (its dollars -) (dollars at")),
+                printed[0].contains(&format!("; session {K2} to its last checkpoint (2026-01-02T06:00:00Z): the dollars of steps s1, s2, s4 at least those shown (≥); no cost recorded for step s3 (its dollars -) (dollars at")),
                 "{}",
                 printed[0]
             );
-            assert_eq!(cells(&printed, "s1")[5], "11.30+");
+            assert_eq!(cells(&printed, "s1")[5], "≥ 11.30");
             assert_eq!(cells(&printed, "mean")[2], "-");
             assert_eq!(cells(&printed, "mean, the shared in")[1], "-");
             assert_eq!(cells(&printed, "per 1,000 lines")[1], "-");
@@ -508,11 +508,11 @@ per 1,000 lines, the shared in                                         283.50";
             let world = fixture(kind, true, false, true);
             let printed = table_lines(&world.run, true).expect("table");
             assert!(
-                printed[0].contains(&format!("; session {K3} to its last checkpoint (2026-01-03T02:00:00Z): the dollars of steps s4 at least those shown (+)")),
+                printed[0].contains(&format!("; session {K3} to its last checkpoint (2026-01-03T02:00:00Z): the dollars of steps s4 at least those shown (≥)")),
                 "{}",
                 printed[0]
             );
-            assert_eq!(cells(&printed, "s4")[5], "4.00+");
+            assert_eq!(cells(&printed, "s4")[5], "≥ 4.00");
             assert_eq!(cells(&printed, "s1")[5], "11.30");
         }
     }
