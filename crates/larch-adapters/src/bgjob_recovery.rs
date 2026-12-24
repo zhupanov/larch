@@ -1,19 +1,20 @@
 //! Shared durable background-job recovery for abandoned registry rows.
 
 use larch_core::{
-    BgjobError, ParseOptions, ProcessIdentityHost, RecoveryClaim, RegistryEntry,
-    child_identity_policy, claim_recovery, clear_completion_residue, completion_result_is_visible,
-    confirm_process_group_absent, ensure_under, epoch_now, finish_completion_transaction,
-    merge_rows, ordered_rows, parse_single_kv_row, phase_barrier, prepare_completion_transaction,
-    read_completion_transaction, read_confined_regular_tail, read_confined_result_env, read_entry,
-    read_merge_result_env, recovery_claim_entry_path, release_recovery_claim, render_rows,
-    result_rows, startup_env_path, terminate_validated_process_group_and_confirm, unlink_entry,
-    worker_status_path,
+    BgjobError, JobStopRequest, ParseOptions, ProcessIdentityHost, RecoveryClaim, RegistryEntry,
+    TerminationResult, child_identity_policy, claim_recovery, clear_completion_residue,
+    completion_result_is_visible, confirm_process_group_absent, ensure_under, epoch_now,
+    finish_completion_transaction, job_groups, merge_rows, ordered_rows, parse_single_kv_row,
+    phase_barrier, prepare_completion_transaction, read_completion_transaction,
+    read_confined_regular_tail, read_confined_result_env, read_entry, read_merge_result_env,
+    recovery_claim_entry_path, release_recovery_claim, render_rows, result_rows, startup_env_path,
+    terminate_validated_process_group_and_confirm, unlink_entry, worker_status_path,
 };
 use std::{
     fs::{self, File, OpenOptions},
     io::Write as _,
     path::Path,
+    time::Duration,
 };
 
 #[cfg(unix)]
@@ -69,8 +70,11 @@ pub fn recover_abandoned_entry(
     }
     if read_completed_result(&entry.tmpdir, &entry.result_env, &entry.step).is_some() {
         // A result is terminal only after group absence is independently proven.
-        let confirmation =
-            confirm_process_group_absent(host, &entry.child, child_identity_policy(&entry));
+        let confirmation = if entry.teardown_grace_ms.is_some() {
+            job_groups(&entry).confirm_absent(host)
+        } else {
+            confirm_process_group_absent(host, &entry.child, child_identity_policy(&entry))
+        };
         if confirmation.terminated {
             if let Err(reason) = remove_startup_marker(&entry) {
                 release_recovery_claim(&claim);
@@ -85,14 +89,7 @@ pub fn recover_abandoned_entry(
     match read_completion_transaction(&entry.tmpdir, &entry.step) {
         Ok(Some(transaction)) => {
             let kill_log = entry.log_dir.join(format!("{}.kill.log.jsonl", entry.step));
-            let termination = terminate_validated_process_group_and_confirm(
-                host,
-                &entry.child,
-                child_identity_policy(&entry),
-                Some(&kill_log),
-                caller,
-                context,
-            );
+            let termination = end_job(host, &entry, &kill_log, caller, context);
             if !termination.terminated {
                 release_recovery_claim(&claim);
                 return failed(&entry, context, termination.reason);
@@ -140,6 +137,40 @@ pub fn recover_abandoned_entry(
     recover_without_completion_transaction(host, &claim, &entry, caller, context)
 }
 
+/// Stop the job of `entry` and prove it gone: every process group of it, with
+/// its recorded grace, or its worker's group alone where the row records none.
+fn end_job(
+    host: &dyn ProcessIdentityHost,
+    entry: &RegistryEntry,
+    kill_log: &Path,
+    caller: &str,
+    context: &str,
+) -> TerminationResult {
+    let Some(grace) = entry.teardown_grace_ms else {
+        return terminate_validated_process_group_and_confirm(
+            host,
+            &entry.child,
+            child_identity_policy(entry),
+            Some(kill_log),
+            caller,
+            context,
+        );
+    };
+    let mut job = job_groups(entry);
+    // A worker that could not be signaled is not absent below either.
+    let _ = job.stop(
+        host,
+        &JobStopRequest {
+            log_path: Some(kill_log),
+            caller,
+            reason: context,
+            grace: Duration::from_millis(grace),
+        },
+        &mut || {},
+    );
+    job.confirm_absent(host)
+}
+
 /// Rebuild a terminal transaction when the worker finished but its daemon
 /// died before preparing the normal completion descriptor.
 ///
@@ -162,14 +193,7 @@ fn recover_completed_worker(
         return Ok(None);
     };
     let kill_log = entry.log_dir.join(format!("{}.kill.log.jsonl", entry.step));
-    let termination = terminate_validated_process_group_and_confirm(
-        host,
-        &entry.child,
-        child_identity_policy(entry),
-        Some(&kill_log),
-        caller,
-        context,
-    );
+    let termination = end_job(host, entry, &kill_log, caller, context);
     if !termination.terminated {
         return Err(termination.reason);
     }
@@ -329,14 +353,7 @@ fn recover_without_completion_transaction(
         return failed(entry, context, format!("partial-result-remove-{reason}"));
     }
     let kill_log = entry.log_dir.join(format!("{}.kill.log.jsonl", entry.step));
-    let termination = terminate_validated_process_group_and_confirm(
-        host,
-        &entry.child,
-        child_identity_policy(entry),
-        Some(&kill_log),
-        caller,
-        context,
-    );
+    let termination = end_job(host, entry, &kill_log, caller, context);
     if !termination.terminated {
         release_recovery_claim(claim);
         return failed(entry, context, termination.reason);

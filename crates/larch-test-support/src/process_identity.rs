@@ -108,6 +108,7 @@ pub fn fake_registry_entry(tmpdir: &Path, run_id: &str, step: &str) -> RegistryE
         start_epoch: now,
         heartbeat_epoch: now,
         budget_s: 60,
+        teardown_grace_ms: None,
         recovery_inputs_recorded: true,
         merge_result_env: None,
         terminal_stdout_key: None,

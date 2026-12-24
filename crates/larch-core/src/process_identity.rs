@@ -13,6 +13,9 @@ use std::{
     time::Duration,
 };
 
+mod job_groups;
+pub use job_groups::{JobGroups, JobStopRequest, ProcessRow};
+
 /// Field count for `ps -o lstart=` (weekday month day time year).
 pub const PS_LSTART_FIELD_COUNT: usize = 5;
 /// Maximum command text retained in kill logs.
@@ -329,6 +332,13 @@ pub trait ProcessIdentityHost {
     fn parent_pid(&self) -> i32;
     /// Parent of `pid`, when available.
     fn parent_of(&self, pid: i32) -> Option<i32>;
+    /// Every live process with its parent, group and session, or `None` when
+    /// the table cannot be read. An exited, unreaped process has no row.
+    ///
+    /// The default fails closed: a host that cannot answer proves no absence.
+    fn process_table(&self) -> Option<Vec<ProcessRow>> {
+        None
+    }
     /// Full process table as `(pid, command)` rows.
     fn list_processes(&self) -> Vec<(i32, String)>;
     /// Resolve a path the same way as Python `Path.resolve(strict=False)`.
@@ -871,13 +881,14 @@ fn capture_group_escalation_anchors(
         .collect()
 }
 
-/// Revalidate a pre-TERM group member before escalating a now-leaderless
-/// group. A member with the same stable birth identity proves that the PGID
-/// still belongs to the group we just signalled, so the KILL cannot target a
-/// recycled numeric group.
-fn signal_group_from_escalation_anchor(
+/// Revalidate a recorded group member before signaling a group that may have
+/// lost its leader. A member with the same stable birth identity proves that
+/// the PGID still belongs to the recorded group, so the signal cannot target
+/// a recycled numeric group.
+fn signal_group_from_anchor(
     host: &dyn ProcessIdentityHost,
     anchors: &[RecordedProcessIdentity],
+    signal: TerminateSignal,
     log_path: Option<&Path>,
     caller: &str,
     reason: &str,
@@ -900,14 +911,7 @@ fn signal_group_from_escalation_anchor(
                 |current| current.command_signature.clone(),
             ),
         };
-        log_signal(
-            host,
-            log_path,
-            TerminateSignal::Kill,
-            &snapshot,
-            caller,
-            reason,
-        );
+        log_signal(host, log_path, signal, &snapshot, caller, reason);
         // The log is intentionally before the external effect. A second
         // validation closes the same logging-to-signal window as the normal
         // leader path and keeps PID-reuse protection intact.
@@ -919,7 +923,7 @@ fn signal_group_from_escalation_anchor(
         if !validation.ok {
             continue;
         }
-        host.signal_group(anchor.pgid, TerminateSignal::Kill);
+        host.signal_group(anchor.pgid, signal);
         return Some(validation);
     }
     None
@@ -966,76 +970,14 @@ pub fn terminate_validated_process_group_with_policy(
             log_path,
             caller,
             reason,
-            escalation: Escalation::Sleep(TERMINATE_ESCALATION_SLEEP),
         },
     )
-}
-
-/// Terminate a process group after validation under `policy`, sending KILL
-/// to what is left of it `grace` after the TERM.
-///
-/// Unlike [`terminate_validated_process_group_with_policy`], it stops
-/// waiting as soon as the group has no member, so a job that ends on its
-/// TERM costs no grace.
-#[must_use]
-pub fn terminate_validated_process_group_with_grace(
-    host: &dyn ProcessIdentityHost,
-    recorded: &RecordedProcessIdentity,
-    policy: ProcessIdentityValidationPolicy,
-    log_path: Option<&Path>,
-    caller: &str,
-    reason: &str,
-    grace: Duration,
-) -> ValidationResult {
-    terminate_group(
-        host,
-        recorded,
-        policy,
-        &TerminateRequest {
-            log_path,
-            caller,
-            reason,
-            escalation: Escalation::Poll(grace),
-        },
-    )
-}
-
-/// How long a termination waits between its TERM and its KILL.
-#[derive(Clone, Copy)]
-enum Escalation {
-    /// Always this long.
-    Sleep(Duration),
-    /// Up to this long, ending as soon as the group has no member.
-    Poll(Duration),
 }
 
 struct TerminateRequest<'a> {
     log_path: Option<&'a Path>,
     caller: &'a str,
     reason: &'a str,
-    escalation: Escalation,
-}
-
-/// Wait between a TERM and the KILL escalation.
-fn escalation_wait(
-    host: &dyn ProcessIdentityHost,
-    recorded: &RecordedProcessIdentity,
-    escalation: Escalation,
-) {
-    match escalation {
-        Escalation::Sleep(delay) => host.sleep(delay),
-        Escalation::Poll(grace) => {
-            let deadline = host.monotonic_now().saturating_add(grace);
-            while host.monotonic_now() < deadline {
-                if collect_process_group_members_checked(host, recorded.pgid)
-                    .is_some_and(|members| members.is_empty())
-                {
-                    return;
-                }
-                host.sleep(TERMINATE_CONFIRM_POLL);
-            }
-        }
-    }
 }
 
 fn terminate_group(
@@ -1048,7 +990,6 @@ fn terminate_group(
         log_path,
         caller,
         reason,
-        escalation,
     } = *request;
     let validation = validate_process_identity_with_policy(host, recorded, policy);
     if !validation.ok && validation.reason != "missing-pid" {
@@ -1086,9 +1027,10 @@ fn terminate_group(
         // the just-validated leader, so use the same two-validation anchor
         // path rather than leaving a live descendant group unowned.
         if validation.reason == "missing-pid"
-            && let Some(validation) = signal_group_from_escalation_anchor(
+            && let Some(validation) = signal_group_from_anchor(
                 host,
                 &escalation_anchors,
+                TerminateSignal::Kill,
                 log_path,
                 caller,
                 reason,
@@ -1098,13 +1040,14 @@ fn terminate_group(
         }
         return validation;
     }
-    escalation_wait(host, recorded, escalation);
+    host.sleep(TERMINATE_ESCALATION_SLEEP);
     let leader = validate_process_identity_with_policy(host, recorded, policy);
     if !leader.ok {
         if leader.reason == "missing-pid"
-            && let Some(validation) = signal_group_from_escalation_anchor(
+            && let Some(validation) = signal_group_from_anchor(
                 host,
                 &escalation_anchors,
+                TerminateSignal::Kill,
                 log_path,
                 caller,
                 reason,

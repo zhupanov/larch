@@ -1491,6 +1491,7 @@ mod tests {
                 start_epoch: now(),
                 heartbeat_epoch: now(),
                 budget_s: request.spec.budget_s,
+                teardown_grace_ms: None,
                 stdout_log: request
                     .spec
                     .log_dir
@@ -1637,6 +1638,7 @@ mod tests {
             start_epoch: 1,
             heartbeat_epoch: 1,
             budget_s: 1,
+            teardown_grace_ms: None,
             stdout_log: spec.log_dir.join("demo-step.stdout.log"),
             stderr_log: spec.log_dir.join("demo-step.stderr.log"),
             result_env: result_env_path(&spec.tmpdir, &spec.step).expect("result path"),

@@ -13,7 +13,7 @@ use super::{
     Outcome, RecordArgs, Run, StepOnlyArgs, StopJobsArgs, Verb, bindings, file_names, read_file,
     read_optional_file, steps, write_atomic,
 };
-use crate::bgjob_commands::{JobStop, stop_jobs_under};
+use crate::bgjob_commands::{ENV_TEST_STOP_GRACE_S, JobStop, epic_stop_grace, stop_jobs_under};
 use larch_core::implement_epic::{
     brief::{Role, description},
     handback::reply,
@@ -24,13 +24,9 @@ use larch_core::implement_epic::{
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 
-/// The seconds between a job's TERM and the KILL of what is left of it.
-const STOP_GRACE_S: f64 = 60.0;
-/// A test's shorter grace.
-const ENV_TEST_STOP_GRACE_S: &str = "LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S";
 /// Why `record` stops a job, in its note and its kill log.
 pub(super) const HANDBACK_STOP_REASON: &str = "left running at the hand-back";
 /// Why the end-of-session sweep (`stop-jobs` with no step) stops a job.
@@ -231,14 +227,7 @@ pub(super) fn stop_step_jobs(
     steps: &[(String, PathBuf)],
     reason: &str,
 ) -> Result<Vec<String>, String> {
-    let grace = larch_core::parse_timing_override(
-        &bindings::env(ENV_TEST_STOP_GRACE_S).unwrap_or_default(),
-        ENV_TEST_STOP_GRACE_S,
-        STOP_GRACE_S,
-        "implement-epic stop grace",
-    )
-    .map_err(|error| error.to_string())?;
-    let grace = Duration::from_secs_f64(grace);
+    let grace = epic_stop_grace(&bindings::env(ENV_TEST_STOP_GRACE_S).unwrap_or_default())?;
     let registry = bindings::bgjob_registry_root();
     stop_step_jobs_with(run, steps, reason, |dir| {
         stop_jobs_under(dir, &registry, grace, "implement-epic", reason)

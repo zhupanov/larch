@@ -8,7 +8,7 @@ use larch_core::{
     ChildEnvironment, ExternalProcessRunner, ExternalProgram, HostUtilityProgram,
     IdentityProbeOutput, PROCESS_IDENTITY_PS_TIMEOUT, ProcessBirthIdentity,
     ProcessBirthIdentityProbeOutput, ProcessErrorKind, ProcessIdentityHost, ProcessOutput,
-    ProcessRequest, TerminateSignal,
+    ProcessRequest, ProcessRow, TerminateSignal,
 };
 
 const SYSTEM_HOST_UTILITY_PATH: &str = "/usr/bin:/bin";
@@ -16,7 +16,7 @@ const SYSTEM_HOST_UTILITY_PATH: &str = "/usr/bin:/bin";
 use nix::errno::Errno;
 use nix::{
     sys::signal::{Signal, kill, killpg},
-    unistd::{Pid, getpgid, getppid},
+    unistd::{Pid, getpgid, getppid, getsid},
 };
 use std::{
     env, fs,
@@ -220,6 +220,22 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
             return None;
         }
         parent.parse().ok()
+    }
+
+    fn process_table(&self) -> Option<Vec<ProcessRow>> {
+        let answer = self.run_host_utility(
+            HostUtilityProgram::Ps,
+            &[
+                "-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat=",
+            ],
+            PROCESS_IDENTITY_PS_TIMEOUT,
+        );
+        let Ok((0, stdout)) = answer else {
+            return None;
+        };
+        parse_process_table(&stdout, |process_id| {
+            getsid(Some(Pid::from_raw(process_id))).map(Pid::as_raw)
+        })
     }
 
     fn list_processes(&self) -> Vec<(i32, String)> {
@@ -726,6 +742,38 @@ const fn to_nix_signal(signal: TerminateSignal) -> Signal {
     }
 }
 
+/// Read `ps` rows of pid, ppid, pgid and state, with each session from
+/// `session_of`. An exited, unreaped process and one that went since have no
+/// row. A row out of form or a session that cannot be read leaves no table.
+fn parse_process_table(
+    stdout: &str,
+    session_of: impl Fn(i32) -> nix::Result<i32>,
+) -> Option<Vec<ProcessRow>> {
+    let mut rows = Vec::new();
+    for line in stdout.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let [process, parent, group, state] = fields[..] else {
+            return None;
+        };
+        if state.starts_with('Z') {
+            continue;
+        }
+        let pid = process.parse().ok()?;
+        let sid = match session_of(pid) {
+            Ok(sid) => sid,
+            Err(nix::errno::Errno::ESRCH) => continue,
+            Err(_) => return None,
+        };
+        rows.push(ProcessRow {
+            pid,
+            ppid: parent.parse().ok()?,
+            pgid: group.parse().ok()?,
+            sid,
+        });
+    }
+    (!rows.is_empty()).then_some(rows)
+}
+
 fn parse_pid_list(stdout: &str) -> Vec<i32> {
     let mut process_ids = Vec::new();
     for line in stdout.lines() {
@@ -828,6 +876,28 @@ mod tests {
             super::search_failed(&denied).kind(),
             std::io::ErrorKind::Other
         );
+    }
+
+    #[test]
+    fn a_process_table_drops_the_exited_and_refuses_what_it_cannot_read() {
+        let session = |pid: i32| match pid {
+            7 => Err(nix::errno::Errno::ESRCH),
+            8 => Err(nix::errno::Errno::EPERM),
+            _ => Ok(5),
+        };
+        let row = larch_core::ProcessRow {
+            pid: 6,
+            ppid: 5,
+            pgid: 6,
+            sid: 5,
+        };
+        assert_eq!(
+            super::parse_process_table("  6  5  6 Ss\n 9 5 9 Z+\n 7 5 7 S\n", session),
+            Some(vec![row])
+        );
+        for unreadable in ["", "6 5 6 S\n8 5 8 S\n", "6 5 6\n", "6 x 6 S\n"] {
+            assert_eq!(super::parse_process_table(unreadable, session), None);
+        }
     }
 
     #[cfg(target_os = "macos")]

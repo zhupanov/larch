@@ -23,9 +23,10 @@ use sha2::{Digest as _, Sha256};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 
 use crate::{
-    DuplicatePolicy, KvDocument, ParseOptions, ProcessBirthIdentity, ProcessIdentityHost,
-    ProcessIdentityValidationPolicy, RecordedProcessIdentity, identity_to_json,
-    read_process_identity, validate_process_identity, validate_process_identity_with_policy,
+    DuplicatePolicy, JobGroups, KvDocument, ParseOptions, ProcessBirthIdentity,
+    ProcessIdentityHost, ProcessIdentityValidationPolicy, RecordedProcessIdentity,
+    identity_to_json, read_process_identity, validate_process_identity,
+    validate_process_identity_with_policy,
 };
 
 /// Registry directory below the larch cache root.
@@ -85,6 +86,7 @@ const REGISTRY_MERGE_RESULT_ENV_KEY: &str = "MERGE_RESULT_ENV";
 const REGISTRY_TERMINAL_STDOUT_KEY: &str = "TERMINAL_STDOUT_KEY";
 const REGISTRY_RECOVERY_INPUTS_VERSION_KEY: &str = "RECOVERY_INPUTS_VERSION";
 const REGISTRY_RECOVERY_INPUTS_VERSION: &str = "1";
+const REGISTRY_TEARDOWN_GRACE_MS_KEY: &str = "TEARDOWN_GRACE_MS";
 
 const MAX_SLUG_LENGTH: usize = 97;
 const MAX_RUN_ID_LENGTH: usize = 128;
@@ -297,6 +299,10 @@ pub struct RegistryEntry {
     pub heartbeat_epoch: i64,
     /// Maximum job runtime in seconds.
     pub budget_s: i64,
+    /// The milliseconds a stop gives the whole job between its TERM and the
+    /// KILL, for a job whose nested process groups are accounted for (#9775).
+    /// `None`, as in rows from before it, keeps the worker group's own limit.
+    pub teardown_grace_ms: Option<u64>,
     /// Child stdout log.
     pub stdout_log: PathBuf,
     /// Child stderr log.
@@ -1477,6 +1483,9 @@ pub fn write_entry_at(entry: &RegistryEntry, root: Option<&Path>) -> Result<Path
             entry.result_env.display().to_string(),
         ),
     ];
+    if let Some(grace) = entry.teardown_grace_ms {
+        rows.push((REGISTRY_TEARDOWN_GRACE_MS_KEY.to_owned(), grace.to_string()));
+    }
     if entry.recovery_inputs_recorded {
         rows.extend([
             (
@@ -1585,6 +1594,11 @@ pub fn read_entry(path: &Path) -> Option<RegistryEntry> {
         start_epoch,
         heartbeat_epoch,
         budget_s: rows.get("BUDGET_S")?.parse().ok()?,
+        teardown_grace_ms: rows
+            .get(REGISTRY_TEARDOWN_GRACE_MS_KEY)
+            .map(|value| value.parse())
+            .transpose()
+            .ok()?,
         stdout_log,
         stderr_log,
         result_env,
@@ -1800,6 +1814,12 @@ pub const fn child_identity_policy(entry: &RegistryEntry) -> ProcessIdentityVali
     } else {
         ProcessIdentityValidationPolicy::ExactCommand
     }
+}
+
+/// The process groups of an entry's job, for a stop that accounts for them all.
+#[must_use]
+pub const fn job_groups(entry: &RegistryEntry) -> JobGroups<'_> {
+    JobGroups::new(&entry.child, child_identity_policy(entry), &entry.daemon)
 }
 
 /// Validate the recorded daemon identity against a host process table.
@@ -2483,6 +2503,7 @@ mod tests {
             start_epoch: 1,
             heartbeat_epoch: 1,
             budget_s: 30,
+            teardown_grace_ms: None,
             stdout_log: log_dir.join("demo-step.stdout.log"),
             stderr_log: log_dir.join("demo-step.stderr.log"),
             result_env: tmpdir.join("bgjob/demo-step.result.env"),
@@ -3327,6 +3348,7 @@ mod tests {
         entry.merge_result_env = Some(tmpdir.join("bgjob/merge.env"));
         entry.terminal_stdout_key = Some("NEXT_ACTION".to_owned());
         entry.sentinel_paths = vec![tmpdir.join("done.sentinel")];
+        entry.teardown_grace_ms = Some(60_000);
         let mut incomplete = entry.clone();
         incomplete.recovery_inputs_recorded = false;
         assert!(
@@ -3358,6 +3380,7 @@ mod tests {
                     && !line.starts_with("MERGE_RESULT_ENV=")
                     && !line.starts_with("TERMINAL_STDOUT_KEY=")
                     && !line.starts_with("HEARTBEAT_EPOCH=")
+                    && !line.starts_with("TEARDOWN_GRACE_MS=")
                     && !line.starts_with(REGISTRY_SENTINEL_PREFIX)
             })
             .collect::<Vec<_>>()
@@ -3374,6 +3397,7 @@ mod tests {
         assert!(legacy_entry.terminal_stdout_key.is_none());
         assert_eq!(legacy_entry.sentinel_paths, [] as [std::path::PathBuf; 0]);
         assert!(!legacy_entry.recovery_inputs_recorded);
+        assert_eq!(legacy_entry.teardown_grace_ms, None);
         assert_eq!(legacy_entry.heartbeat_epoch, legacy_entry.start_epoch);
         assert!(
             legacy_entry
