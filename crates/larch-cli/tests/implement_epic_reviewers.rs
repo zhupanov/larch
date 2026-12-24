@@ -351,11 +351,11 @@ fn codex_billing_follows_the_openai_key() {
 }
 
 /// Whether `pid` is gone within 5 seconds (an orphan is reaped by init).
-fn gone(pid: &str) -> bool {
+fn gone(pid: u32) -> bool {
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(5) {
         let alive = Command::new("kill")
-            .args(["-0", pid.trim()])
+            .args(["-0", &pid.to_string()])
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|status| status.success());
@@ -367,25 +367,61 @@ fn gone(pid: &str) -> bool {
     false
 }
 
-const SLEEPER: &str = "sleep 30 & echo $! > \"$HOME/child\"; wait";
+const SLEEPER: &str = "sleep 600 & echo $! > \"$HOME/child\"; wait";
 const DEAF: &str =
-    "trap '' TERM; echo $$ > \"$HOME/self\"; sleep 30 & echo $! > \"$HOME/child\"; wait";
+    "trap '' TERM; echo $$ > \"$HOME/self\"; sleep 600 & echo $! > \"$HOME/child\"; wait";
 
-/// The pids a timed-out Codex status wrote, each gone.
-fn assert_killed(panel: &Panel, deaf: bool) {
-    for name in ["child", "self"].into_iter().take(1 + usize::from(deaf)) {
-        let pid = fs::read_to_string(panel.path("home").join(name)).expect("a pid");
-        assert!(gone(&pid), "{name} is gone (deaf {deaf})");
+/// The process id a fake wrote to `home/<name>`, once its whole line is there.
+fn recorded(panel: &Panel, name: &str) -> Option<u32> {
+    let text = fs::read_to_string(panel.path("home").join(name)).ok()?;
+    text.strip_suffix('\n')?.parse().ok()
+}
+
+/// Probe a Codex whose status is `status` with limits of 2 seconds and more,
+/// until it has recorded each of `names` within one. On a loaded machine the
+/// limit can come before the fake is up: that probe proves no kill, so another
+/// is made with twice the time. The recorded processes must be gone, and the
+/// next CLI probed all the same.
+fn assert_cut_off(status: &str, names: &[&str]) {
+    for seconds in [2, 4, 8, 16, 32, 64] {
+        let panel = Panel::new();
+        panel.codex(status, CODEX_MODELS);
+        panel.warm();
+        let limit = seconds.to_string();
+        let started = Instant::now();
+        let (code, lines, _) = panel.run(&[
+            ("LARCH_IMPLEMENT_EPIC_PROBE_SECONDS", &limit),
+            ("LARCH_IMPLEMENT_EPIC_GRACE_SECONDS", "0.2"),
+        ]);
+        // Well before the sleeps end on their own.
+        assert!(started.elapsed() < Duration::from_secs(400));
+        let line =
+            format!("reviewer codex unavailable codex login status timed out after {seconds}s");
+        assert_eq!((code, &lines[0]), (0, &line), "{status}");
+        let pids: Vec<u32> = names
+            .iter()
+            .filter_map(|name| recorded(&panel, name))
+            .collect();
+        let late = lines[1..].iter().any(|line| line.contains("timed out"));
+        if pids.len() < names.len() || late {
+            continue;
+        }
+        assert_eq!(lines, with(&ALL_OK, 0, &line), "{status}");
+        for (name, pid) in names.iter().zip(pids) {
+            assert!(gone(pid), "{name} lives: {status}");
+        }
+        return;
     }
+    panic!("the fakes were never up within the limit: {status}");
 }
 
 #[test]
 fn a_probe_past_its_limit_is_killed_with_what_it_started() {
     // The settings of the acceptance: the Codex status is cut at 0.2 s, KILL
     // 0.2 s after TERM. A loaded host may take that long to start a fake at
-    // all, so only the Codex line is exact here.
+    // all, so only the Codex line is exact here, and no kill is looked at.
     let line = "reviewer codex unavailable codex login status timed out after 0.2s";
-    for (deaf, status) in [(false, SLEEPER), (true, DEAF)] {
+    for status in [SLEEPER, DEAF] {
         let panel = Panel::new();
         panel.codex(status, CODEX_MODELS);
         panel.warm();
@@ -394,26 +430,11 @@ fn a_probe_past_its_limit_is_killed_with_what_it_started() {
             ("LARCH_IMPLEMENT_EPIC_PROBE_SECONDS", "0.2"),
             ("LARCH_IMPLEMENT_EPIC_GRACE_SECONDS", "0.2"),
         ]);
-        assert_eq!((code, lines[0].as_str()), (0, line), "deaf {deaf}");
+        assert_eq!((code, lines[0].as_str()), (0, line), "{status}");
         assert!(started.elapsed() < Duration::from_secs(10));
-        if panel.path("home").join("child").exists() {
-            assert_killed(&panel, deaf);
-        }
     }
-    // With room for a fake to start: both are killed, and the next CLI is
-    // probed all the same.
-    for (deaf, status) in [(false, SLEEPER), (true, DEAF)] {
-        let panel = Panel::new();
-        panel.codex(status, CODEX_MODELS);
-        panel.warm();
-        let (code, lines, _) = panel.run(&[
-            ("LARCH_IMPLEMENT_EPIC_PROBE_SECONDS", "2"),
-            ("LARCH_IMPLEMENT_EPIC_GRACE_SECONDS", "0.2"),
-        ]);
-        let line = "reviewer codex unavailable codex login status timed out after 2s";
-        assert_eq!((code, lines), (0, with(&ALL_OK, 0, line)), "deaf {deaf}");
-        assert_killed(&panel, deaf);
-    }
+    assert_cut_off(SLEEPER, &["child"]);
+    assert_cut_off(DEAF, &["self", "child"]);
     let panel = Panel::new();
     panel.codex(&format!("sleep 0.2; {CODEX_OK}"), CODEX_MODELS);
     let (code, lines, _) = panel.run(&[("LARCH_IMPLEMENT_EPIC_PROBE_SECONDS", "60")]);
@@ -423,23 +444,12 @@ fn a_probe_past_its_limit_is_killed_with_what_it_started() {
 #[test]
 fn a_probe_whose_helper_keeps_its_output_open_is_cut_off() {
     // The status exits at once, but the helper it leaves behind holds its
-    // stdout: the limit covers the wait for the pipes too.
-    let panel = Panel::new();
-    panel.codex(
-        &format!("sleep 30 & echo $! > \"$HOME/child\"; {CODEX_OK}"),
-        CODEX_MODELS,
+    // stdout: the limit covers the wait for the pipes too. The helper is
+    // recorded last, once the status has answered.
+    assert_cut_off(
+        &format!("sleep 600 & {CODEX_OK}; echo $! > \"$HOME/child\""),
+        &["child"],
     );
-    panel.warm();
-    let started = Instant::now();
-    let (code, lines, _) = panel.run(&[("LARCH_IMPLEMENT_EPIC_PROBE_SECONDS", "1")]);
-    let line = "reviewer codex unavailable codex login status timed out after 1s";
-    assert_eq!((code, lines), (0, with(&ALL_OK, 0, line)));
-    assert!(
-        started.elapsed() < Duration::from_secs(15),
-        "{:?}",
-        started.elapsed()
-    );
-    assert_killed(&panel, false);
 }
 
 #[test]

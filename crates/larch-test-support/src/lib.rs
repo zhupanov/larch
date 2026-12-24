@@ -8,6 +8,7 @@ mod environment;
 mod epic_forge;
 mod filesystem;
 mod git;
+mod held_limit;
 mod http;
 mod issue;
 mod issue_forge;
@@ -35,6 +36,7 @@ pub use git::{
     GitFixture, GitFixtureError, GitObjectFormat, GitRepository, GitRepositoryBuilder,
     ProbeSnapshot, SemanticSnapshot, SnapshotEntry, SnapshotEntryKind,
 };
+pub use held_limit::run_to_limit;
 pub use http::{HttpResponse, HttpResponseBuilder, HttpResponseError};
 pub use issue::{
     IssueEdge, IssueFixture, IssueGraph, IssueGraphBuilder, IssueGraphSnapshot, IssueGraphState,
@@ -64,5 +66,5 @@ pub use run_log::{
 pub use vendor::{
     VENDOR_FIXTURE_SCRIPT_FILE, VendorBinarySet, VendorChunk, VendorContractFixture,
     VendorFixtureError, VendorProcessHarness, VendorRunOptions, VendorScript, VendorStream,
-    vendor_test_binary_main,
+    vendor_ready_file, vendor_test_binary_main,
 };
