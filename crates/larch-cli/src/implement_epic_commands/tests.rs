@@ -55,6 +55,7 @@ mod prices;
 mod protocol;
 mod publications;
 mod real_paths;
+mod real_trees;
 mod record_once;
 mod record_session;
 mod reply_left;

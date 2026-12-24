@@ -44,9 +44,9 @@ use larch_core::{
             CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
             IssueClosure, Kept, LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline,
             RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, Review, ReviewKind,
-            SourceClone, SquashPolicy, StartResult, UpdateResult, cached_account,
+            SourceClone, SquashPolicy, StartResult, UpdateResult, base64_content, cached_account,
         },
-        identity::{CompareFile, Comparison, Patch, base64_content},
+        identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
         lift::{
             binding::{self, LiftRun},
@@ -82,6 +82,8 @@ pub struct GitLabRunForge<'a> {
     read_poll: Duration,
     /// Where an approval read looks for a live lift (#9198, rule 14).
     lift_watch: Option<LiftWatch>,
+    /// Compares two heads on complete trees.
+    trees: TreeJudge,
 }
 
 fn failure(error: &GitLabError) -> Failure {
@@ -680,6 +682,7 @@ impl<'a> GitLabRunForge<'a> {
             cancellation,
             account: OnceLock::new(),
             read_poll: Duration::from_secs(approvals::POLL_SECONDS),
+            trees: no_judge,
             lift_watch: None,
         }
     }
@@ -689,6 +692,13 @@ impl<'a> GitLabRunForge<'a> {
     #[must_use]
     pub fn with_lift_watch(mut self, watch: LiftWatch) -> Self {
         self.lift_watch = Some(watch);
+        self
+    }
+
+    /// The same forge, comparing heads on complete trees with `trees`.
+    #[must_use]
+    pub fn with_trees(mut self, trees: TreeJudge) -> Self {
+        self.trees = trees;
         self
     }
 
@@ -1531,47 +1541,6 @@ pub fn compare_commits(compare: GitLabCompare) -> Result<Vec<String>, Failure> {
         .collect()
 }
 
-/// A compare answer as a comparison. A timed-out compare's diffs are
-/// partial and an answer with no `diffs` is incomplete: both are errors.
-///
-/// # Errors
-/// A partial or incomplete compare.
-pub fn comparison(compare: GitLabCompare) -> Result<Comparison, Failure> {
-    if compare.compare_timeout {
-        return Err(Failure::new(
-            FailureKind::Other,
-            "the GitLab compare timed out and its diffs are partial",
-        ));
-    }
-    let diffs = compare
-        .diffs
-        .ok_or_else(|| Failure::new(FailureKind::Other, "the GitLab compare sent no diffs"))?;
-    let mode = |mode: Option<String>| mode.unwrap_or_else(|| "0".to_owned());
-    Ok(Comparison {
-        merge_base: None,
-        files: diffs
-            .into_iter()
-            .map(|diff| CompareFile {
-                patch: if diff.too_large {
-                    Patch::TooLarge
-                } else if diff.collapsed {
-                    Patch::Collapsed
-                } else {
-                    Patch::Text(diff.diff.into_bytes())
-                },
-                old_path: diff.old_path,
-                new_path: diff.new_path,
-                old_mode: mode(diff.a_mode),
-                new_mode: mode(diff.b_mode),
-                new: diff.new_file,
-                deleted: diff.deleted_file,
-                renamed: diff.renamed_file,
-                blob: None,
-            })
-            .collect(),
-    })
-}
-
 /// The bytes of a repository file read: base64 or plain text.
 ///
 /// # Errors
@@ -2167,28 +2136,6 @@ impl GitLabRunForge<'_> {
             .collect())
     }
 
-    async fn compare(
-        &self,
-        project_path: &str,
-        from: &str,
-        head: &str,
-    ) -> Result<Comparison, Failure> {
-        let compare = self
-            .client
-            .compare(&project(project_path)?, from, head, self.cancellation)
-            .await
-            .map_err(|error| failure(&error))?;
-        comparison(compare)
-    }
-
-    async fn rebuild_patch(
-        &self,
-        before: Option<&[u8]>,
-        after: Option<&[u8]>,
-    ) -> Result<Vec<u8>, Failure> {
-        crate::git::rebuild_patch(before, after, self.cancellation).await
-    }
-
     async fn merge_base(
         &self,
         project_path: &str,
@@ -2199,20 +2146,6 @@ impl GitLabRunForge<'_> {
             .merge_base(&project(project_path)?, left, right, self.cancellation)
             .await
             .map_err(|error| failure(&error))
-    }
-
-    async fn blob_id(
-        &self,
-        project_path: &str,
-        path: &str,
-        git_ref: &str,
-    ) -> Result<Option<String>, Failure> {
-        Ok(self
-            .client
-            .repository_file(&project(project_path)?, path, git_ref, self.cancellation)
-            .await
-            .map_err(|error| failure(&error))?
-            .and_then(|file| file.blob_id))
     }
 
     async fn raw_file(

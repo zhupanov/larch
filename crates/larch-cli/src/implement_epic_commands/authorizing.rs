@@ -18,9 +18,9 @@ use super::{
 use larch_core::implement_epic::{
     evidence::{Checked, Evidence, granted_holds},
     forge::{Authorization, LiftKind, RunForge},
-    landing::same_change,
+    identity::same_change,
     operator_answers::Lift,
-    table::{Step, project_of},
+    table::Step,
 };
 use std::path::Path;
 
@@ -68,7 +68,8 @@ async fn operator(
     let no = Refused::No;
     let lifts = Evidence::<Lift>::read(&run.dir).map_err(|why| no(why.into()))?;
     let lift = lifts.of(pr).map_err(no)?;
-    if lift.head != head && !same(forge, pr, &lift.head, head).await {
+    // A comparison that could not be made shows nothing: `lift-carry` decides.
+    if !matches!(same_change(forge, pr, &lift.head, head).await, Ok(true)) {
         carried(forge, run, step, pr, &lift.head, head).await?;
     }
     let dir = loop_dir(run).ok_or_else(|| Refused::No("the run has no loop".to_owned()))?;
@@ -102,24 +103,6 @@ fn valid(run: &Run, dir: &Path, lift: &Checked<Lift>) -> Result<(), String> {
         &loop_id,
         &run.dir.display().to_string(),
     )
-}
-
-/// Whether `head` makes the change `lifted` made, both read from the PR's
-/// target branch (a forge rebase). A read that fails says no.
-async fn same(forge: &dyn RunForge, pr: &str, lifted: &str, head: &str) -> bool {
-    let Some(project) = project_of(pr) else {
-        return false;
-    };
-    let Ok(change) = forge.read_change(pr).await else {
-        return false;
-    };
-    match (
-        forge.diff(project, &change.base, lifted).await,
-        forge.diff(project, &change.base, head).await,
-    ) {
-        (Ok(left), Ok(right)) => same_change(&left, &right),
-        _ => false,
-    }
 }
 
 /// Whether the lift at `from` carries to `to`: the step's newest carry

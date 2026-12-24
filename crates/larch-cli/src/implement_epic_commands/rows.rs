@@ -9,8 +9,8 @@
 use super::{Outcome, Run, Verb};
 use clap::Args;
 use larch_adapters::{
-    AddRequest, GitCli, GitCliError, GitCliPolicy, GitPath, GixRepository, MergeFileRequest,
-    NoopProcessObserver, TokioProcessRunner, WordDiffRequest,
+    AddRequest, ConfigMutationRequest, GitCli, GitCliError, GitCliPolicy, GitConfigKey, GitPath,
+    GixRepository, MergeFileRequest, NoopProcessObserver, TokioProcessRunner, WordDiffRequest,
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{
@@ -21,6 +21,7 @@ use larch_core::{
     },
 };
 use std::{
+    cell::RefCell,
     fs,
     num::NonZeroUsize,
     path::{Path, PathBuf},
@@ -67,6 +68,18 @@ impl Git {
                 .tempdir()
                 .map_err(|error| error.to_string())?,
         })
+    }
+
+    /// Set `key` in the local configuration of the repository at `dir`.
+    pub(super) fn set_config(&self, dir: &Path, key: &str, value: &str) -> Result<(), String> {
+        let request = ConfigMutationRequest::Set {
+            key: GitConfigKey::new(key).map_err(|error| error.to_string())?,
+            value: value.into(),
+        };
+        self.runtime
+            .block_on(self.cli(dir)?.config_mutation(request, &self.cancellation))
+            .map(drop)
+            .map_err(|error| format!("{key} could not be set: {error}"))
     }
 
     pub(super) fn cli(&self, dir: &Path) -> Result<GitCli<'_, TokioProcessRunner>, String> {
@@ -159,13 +172,55 @@ impl RowsGit for Git {
     }
 }
 
+/// [`Git`] keeping the first call that failed: `rows` leaves such a path like
+/// one its rules leave, but a replay must tell them apart.
+struct Watched<'a> {
+    git: &'a Git,
+    failed: RefCell<Option<String>>,
+}
+
+impl Watched<'_> {
+    fn keep(&self, why: &str) {
+        self.failed
+            .borrow_mut()
+            .get_or_insert_with(|| why.to_owned());
+    }
+}
+
+impl RowsGit for Watched<'_> {
+    fn merge_file(
+        &self,
+        ours: &[u8],
+        base: &[u8],
+        theirs: &[u8],
+        diff3: bool,
+    ) -> Result<(i32, Vec<u8>, String), String> {
+        let answer = self.git.merge_file(ours, base, theirs, diff3);
+        match &answer {
+            Ok((code, _, stderr)) if !(0..128).contains(code) => {
+                self.keep(&format!(
+                    "git merge-file failed (exit {code}): {}",
+                    stderr.trim()
+                ));
+            }
+            Ok(_) => {}
+            Err(why) => self.keep(why),
+        }
+        answer
+    }
+
+    fn diff(&self, old: &[u8], new: &[u8]) -> Result<String, String> {
+        self.git.diff(old, new).inspect_err(|why| self.keep(why))
+    }
+}
+
 fn unmerged(clone: &Path) -> Result<Vec<UnmergedEntry>, String> {
     let options = StatusOptions {
         pathspecs: Vec::new(),
         include_untracked: false,
         include_ignored: false,
     };
-    GixRepository::discover(clone)
+    GixRepository::discover_ignoring_environment(clone)
         .and_then(|repository| repository.local_status(&options))
         .map(|status| status.unmerged)
         .map_err(|error| {
@@ -223,16 +278,26 @@ pub fn rows(args: &RowsArgs) -> Verb {
         }
         _ => None,
     };
-    let (lines, code) = merge_rows(
+    let merge = merge_rows(
         &args.clone,
         &args.paths,
         logged.as_ref().map(|(run, step)| (run, step.as_str())),
     )?;
-    Ok(Outcome::with_code(lines, code))
+    Ok(Outcome::with_code(merge.lines, merge.code))
 }
 
-/// Merge the table rows of `paths` in `clone`, where a merge is under way:
-/// `rows`' lines and exit code (0 when nothing is left unmerged, else 3).
+/// What [`merge_rows`] did.
+pub(super) struct RowsMerge {
+    pub(super) lines: Vec<String>,
+    /// 0 when nothing is left unmerged, else 3.
+    pub(super) code: u8,
+    /// The first path left because it could not be tried, not by a rule: a
+    /// stage that can't be read, a failed Git call or a failed write.
+    pub(super) failed: Option<String>,
+}
+
+/// Merge the table rows of `paths` in `clone`, where a merge is under way,
+/// the repository there read whatever the caller's `GIT_*` variables name.
 /// With `logged`, the result is a `rows:` note in that step's log.
 /// `merge-target` and `checks same`'s replay (#9195) run it too.
 ///
@@ -242,8 +307,8 @@ pub(super) fn merge_rows(
     clone: &Path,
     paths: &[String],
     logged: Option<(&Run, &str)>,
-) -> Result<(Vec<String>, u8), String> {
-    let repository = GixRepository::discover(clone)
+) -> Result<RowsMerge, String> {
+    let repository = GixRepository::discover_ignoring_environment(clone)
         .map_err(|_| format!("{} is not a git work tree", clone.display()))?;
     if repository.location().work_dir.is_none() {
         return Err(format!("{} is not a git work tree", clone.display()));
@@ -261,6 +326,7 @@ pub(super) fn merge_rows(
     let git = Git::new()?;
     let mut lines = Vec::new();
     let mut merged = Vec::new();
+    let mut failed = None;
     for name in paths {
         let Some(entry) = entries
             .iter()
@@ -269,17 +335,32 @@ pub(super) fn merge_rows(
             lines.push(format!("clean {name}"));
             continue;
         };
-        let outcome = stages(&repository, entry)
-            .map_or_else(PathOutcome::Left, |stages| rows::merge_path(&stages, &git));
+        let watched = Watched {
+            git: &git,
+            failed: RefCell::new(None),
+        };
+        let outcome = stages(&repository, entry).map_or_else(
+            |why| {
+                watched.keep(&why);
+                PathOutcome::Left(why)
+            },
+            |stages| rows::merge_path(&stages, &watched),
+        );
         match outcome {
             PathOutcome::Merged(result) => match write_and_stage(&git, clone, name, &result.text) {
                 Ok(()) => {
                     lines.push(result.line(name));
                     merged.push(name.clone());
                 }
-                Err(why) => lines.push(format!("left {name}: {why}")),
+                Err(why) => {
+                    watched.keep(&why);
+                    lines.push(format!("left {name}: {why}"));
+                }
             },
             PathOutcome::Left(why) => lines.push(format!("left {name}: {why}")),
+        }
+        if let Some(why) = watched.failed.into_inner() {
+            failed.get_or_insert_with(|| format!("{name}: {why}"));
         }
     }
     let left = unmerged_paths(clone)?;
@@ -296,7 +377,11 @@ pub(super) fn merge_rows(
             eprintln!("rows: the step log was not written: {error}");
         }
     }
-    Ok((lines, code))
+    Ok(RowsMerge {
+        lines,
+        code,
+        failed,
+    })
 }
 
 /// The paths whose name ends in `.md`, the ones `rows` is tried on.

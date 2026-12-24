@@ -179,18 +179,18 @@ mod same_tests {
     }
 
     #[test]
-    fn a_binary_file_is_changed() {
+    fn a_binary_file_the_update_kept_is_the_same() {
         let (dir, before) = clone(
             &[("g.txt", &b"g\n"[..])],
             &[("b.bin", &b"\x00\x01\x02binary\x00"[..])],
             &[("g.txt", &b"g grew\n"[..])],
         );
         let head = merge_target(dir.path()).expect("clean");
-        assert_eq!(verdict(dir.path(), &before, &head), "changed");
+        assert_eq!(verdict(dir.path(), &before, &head), "same");
     }
 
     #[test]
-    fn an_edit_the_target_also_made_is_changed() {
+    fn an_edit_the_target_also_made_is_the_same() {
         let f = numbered(10);
         let both = with_line(&f, 3, "three");
         let (dir, before) = clone(
@@ -199,7 +199,7 @@ mod same_tests {
             &[("f.txt", both.as_bytes())],
         );
         let head = merge_target(dir.path()).expect("clean");
-        assert_eq!(verdict(dir.path(), &before, &head), "changed");
+        assert_eq!(verdict(dir.path(), &before, &head), "same");
     }
 
     #[test]

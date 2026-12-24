@@ -24,7 +24,6 @@ pub const fn exact_name_only_request(
         cached: false,
         binary: false,
         no_ext_diff: false,
-        no_index: false,
         numstat_z_rename_50: false,
         unified_context: None,
         name_only: true,

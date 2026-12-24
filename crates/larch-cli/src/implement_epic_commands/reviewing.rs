@@ -57,7 +57,6 @@ pub(super) async fn gate(
     step: &Step,
     prs: &[String],
     heads: &[String],
-    merged: &[Option<String>],
     fetch: bool,
 ) -> Result<Verdict, String> {
     let dir = run.step_dir(&step.name)?;
@@ -84,7 +83,6 @@ pub(super) async fn gate(
             usage.as_deref(),
             prs,
             heads,
-            merged,
             migrated(run, step),
         ),
     )
@@ -104,7 +102,6 @@ pub(super) fn local(
     step: &Step,
     prs: &[String],
     heads: &[String],
-    merged: &[Option<String>],
 ) -> Result<Option<Verdict>, String> {
     let (files, usage) = inputs(step, &run.step_dir(&step.name)?)?;
     Ok(reviewed::judge_local(&judged(
@@ -113,7 +110,6 @@ pub(super) fn local(
         usage.as_deref(),
         prs,
         heads,
-        merged,
         migrated(run, step),
     )))
 }
@@ -135,7 +131,6 @@ fn judged<'a>(
     usage: Option<&'a str>,
     prs: &'a [String],
     heads: &'a [String],
-    merged: &'a [Option<String>],
     migrated: bool,
 ) -> reviewed::Step<'a> {
     reviewed::Step {
@@ -145,7 +140,6 @@ fn judged<'a>(
         usage,
         prs,
         heads,
-        merged,
         migrated,
     }
 }
@@ -155,15 +149,9 @@ fn migrated(run: &Run, step: &Step) -> bool {
     checkpoint::migrated(run, &step.name)
 }
 
-/// A hand-back's `merged` list, one entry per PR: `-` or absent is none.
-pub(super) fn merged_of(count: usize, merged: &[String]) -> Vec<Option<String>> {
-    (0..count)
-        .map(|index| merged.get(index).filter(|commit| *commit != "-").cloned())
-        .collect()
-}
-
 /// `reviewed --run <run> --step <step> --prs <PRs> --heads <heads>
-/// [--merged <commits>] [--fetch]`.
+/// [--merged <commits>] [--fetch]`. `--merged` is only checked for its form:
+/// the forge says which PRs merged.
 pub fn reviewed(args: &ReviewedArgs) -> Verb {
     let run = Run::open(&args.run)?;
     if run.protocol()? != 2 {
@@ -184,29 +172,22 @@ pub fn reviewed(args: &ReviewedArgs) -> Verb {
     for head in args.heads.iter().filter(|head| *head != "-") {
         full_sha(head)?;
     }
-    let merged: Vec<Option<String>> = if args.merged.is_empty() {
-        vec![None; count]
-    } else if args.merged.len() == count {
-        args.merged
-            .iter()
-            .map(|commit| match commit.as_str() {
-                "-" => Ok(None),
-                commit => full_sha(commit).map(|()| Some(commit.to_owned())),
-            })
-            .collect::<Result<_, _>>()?
-    } else {
+    if !args.merged.is_empty() && args.merged.len() != count {
         return Err(format!(
             "--merged names {} commits for {count} PRs",
             args.merged.len()
         ));
-    };
+    }
+    for commit in args.merged.iter().filter(|commit| *commit != "-") {
+        full_sha(commit)?;
+    }
     let heads: Vec<String> = args
         .heads
         .iter()
         .map(|head| head.to_ascii_lowercase())
         .collect();
     let verdict = with_forge(&run.epic(), async |forge, _| {
-        gate(forge, &run, &step, &args.prs, &heads, &merged, args.fetch).await
+        gate(forge, &run, &step, &args.prs, &heads, args.fetch).await
     })?;
     let line = verdict.line(&args.step);
     Ok(match verdict {

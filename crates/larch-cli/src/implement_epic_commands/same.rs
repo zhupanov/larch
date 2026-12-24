@@ -1,24 +1,29 @@
-//! `checks same` (#9190): whether a conflict's resolution after agreement
-//! leaves a PR's change as agreed, judged in the owner's clone.
+//! The tree comparison of two heads (#9190, #9761): `checks same` in the
+//! owner's clone, and [`first_same`], the comparison a forge is bound to.
 //!
-//! The rules live in [`larch_core::implement_epic::same`]. This verb reads
-//! commits and merge bases through the typed repository port, runs the diffs
-//! through larch's git runner with no system or user configuration, and
-//! replays the merge in a throwaway `--shared --no-checkout` clone, so the
-//! owner's clone is never touched.
+//! The rule lives in [`larch_core::implement_epic::same`]. This module reads
+//! commits, trees and merge bases through the typed repository port, and
+//! replays the merge in a throwaway `--shared --no-checkout` clone through
+//! larch's git runner with no system or user configuration, so the operator's
+//! checkouts and the owner's clone are never touched.
 
 use super::{
     Outcome, Verb,
+    lift_carry::Bare,
     rows::{self, Git},
 };
 use clap::Args;
 use larch_adapters::{
-    CheckoutRequest, CloneRequest, CommitRequest, ConfigMutationRequest, ExactDiffRequest,
-    GitCliError, GitConfigKey, GitPath, GitRef, GitUrl, GixRepository, MergeRequest,
+    CheckoutRequest, CloneRequest, CommitRequest, GitCliError, GitPath, GitRef, GitUrl,
+    GixRepository, MergeRequest,
 };
 use larch_core::{
     RepositoryRead as _, Revision, StatusOptions,
-    implement_epic::same::{self, SameGit},
+    implement_epic::{
+        identity::{ObjectSource, Target},
+        same::{self, SameGit},
+        timeline::is_full_sha,
+    },
 };
 use std::{
     fs,
@@ -57,7 +62,9 @@ fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-/// Larch's git runner, config-isolated, over the owner's clone.
+/// Larch's git runner, config-isolated, over the owner's clone or a temporary
+/// one, read whatever worktree, index or objects the caller's `GIT_*`
+/// variables name.
 pub(super) struct LocalGit {
     clone: PathBuf,
     repository: GixRepository,
@@ -69,7 +76,7 @@ impl LocalGit {
         let clone =
             fs::canonicalize(clone).map_err(|error| format!("{}: {error}", clone.display()))?;
         Ok(Self {
-            repository: GixRepository::open(&clone)
+            repository: GixRepository::open_ignoring_environment(&clone)
                 .map_err(|error| format!("{} is no git clone: {error}", clone.display()))?,
             clone,
             git: Git::new()?,
@@ -95,15 +102,44 @@ impl LocalGit {
     }
 }
 
+/// The object `name` names in `repository`.
+pub(super) fn id(repository: &GixRepository, name: &str) -> Result<larch_core::ObjectId, String> {
+    repository
+        .resolve_revision(&Revision::new(name))
+        .map_err(|error| format!("cannot read {name}: {error}"))
+}
+
+/// Whether `ancestor` is `descendant` or in its history in `repository`.
+pub(super) fn is_ancestor(
+    repository: &GixRepository,
+    ancestor: &str,
+    descendant: &str,
+) -> Result<bool, String> {
+    repository
+        .is_ancestor(&id(repository, ancestor)?, &id(repository, descendant)?)
+        .map_err(|error| format!("cannot relate {ancestor} and {descendant}: {error}"))
+}
+
 impl LocalGit {
     /// A replay's conflict handed to `rows` (#9195): the conflicted `.md`
     /// paths, with nothing logged. When `rows` leaves nothing unmerged, the
     /// replay commits with `git commit --no-edit` and its tree is the
     /// answer; `None` when a conflict is left or no conflicted path is
     /// Markdown.
-    fn rows_replay(&self, dir: &Path, replay: &GixRepository) -> Result<Option<String>, String> {
+    ///
+    /// # Errors
+    /// A path that could not be tried, or a failed commit: the replay has no
+    /// answer.
+    pub(super) fn rows_replay(&self, dir: &Path) -> Result<Option<String>, String> {
         let markdown = rows::markdown(&rows::unmerged_paths(dir)?);
-        if markdown.is_empty() || rows::merge_rows(dir, &markdown, None)?.1 != 0 {
+        if markdown.is_empty() {
+            return Ok(None);
+        }
+        let merge = rows::merge_rows(dir, &markdown, None)?;
+        if let Some(why) = merge.failed {
+            return Err(format!("the replay's rows could not be merged: {why}"));
+        }
+        if merge.code != 0 {
             return Ok(None);
         }
         let commit = CommitRequest {
@@ -120,7 +156,8 @@ impl LocalGit {
             .runtime
             .block_on(self.git.cli(dir)?.commit(commit, &self.git.cancellation))
             .map_err(|error| format!("the replay's commit failed: {error}"))?;
-        Self::peeled(replay, "HEAD", "tree").map(Some)
+        let replay = GixRepository::open_ignoring_environment(dir).map_err(text)?;
+        Self::peeled(&replay, "HEAD", "tree").map(Some)
     }
 }
 
@@ -130,48 +167,22 @@ fn reference(name: &str) -> Result<GitRef, String> {
 
 impl SameGit for LocalGit {
     fn merge_base(&self, left: &str, right: &str) -> Result<String, String> {
-        let id = |name: &str| {
-            self.repository
-                .resolve_revision(&Revision::new(name))
-                .map_err(|error| format!("cannot read {name}: {error}"))
-        };
-        self.repository
-            .merge_base(&id(left)?, &id(right)?)
-            .map(|id| id.to_hex())
-            .map_err(|error| format!("no merge base of {left} and {right}: {error}"))
+        let bases = self
+            .repository
+            .merge_bases(&id(&self.repository, left)?, &id(&self.repository, right)?)
+            .map_err(|error| format!("no merge base of {left} and {right}: {error}"))?;
+        match bases.as_slice() {
+            [base] => Ok(base.to_hex()),
+            [] => Err(format!("{left} and {right} have no merge base")),
+            several => Err(format!(
+                "{left} and {right} have {} merge bases, so the base is ambiguous",
+                several.len()
+            )),
+        }
     }
 
-    fn diff(&self, base: &str, head: &str, context: u16) -> Result<Vec<u8>, String> {
-        let request = ExactDiffRequest {
-            no_index: false,
-            cached: false,
-            binary: false,
-            no_ext_diff: true,
-            numstat_z_rename_50: false,
-            unified_context: Some(context),
-            name_only: false,
-            name_status: false,
-            quiet: false,
-            exit_code: false,
-            base: Some(reference(base)?),
-            head: Some(reference(head)?),
-            paths: Vec::new(),
-        };
-        let result = self
-            .git
-            .runtime
-            .block_on(
-                self.git
-                    .cli(&self.clone)?
-                    .exact_diff(request, &self.git.cancellation),
-            )
-            .map_err(|error| format!("the diff of {base} and {head} failed: {error}"))?;
-        if result.truncated() {
-            return Err(format!(
-                "the diff of {base} and {head} is too large to read"
-            ));
-        }
-        Ok(result.output().stdout().to_vec())
+    fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, String> {
+        is_ancestor(&self.repository, ancestor, descendant)
     }
 
     fn replay(&self, before: &str, base: &str) -> Result<Option<String>, String> {
@@ -197,14 +208,9 @@ impl SameGit for LocalGit {
         let dir = scratch.path().join("replay");
         let cli = self.git.cli(&dir)?;
         for (key, value) in REPLAY_CONFIG {
-            let request = ConfigMutationRequest::Set {
-                key: GitConfigKey::new(key).map_err(text)?,
-                value: value.into(),
-            };
             self.git
-                .runtime
-                .block_on(cli.config_mutation(request, &self.git.cancellation))
-                .map_err(|error| format!("the replay's {key} could not be set: {error}"))?;
+                .set_config(&dir, key, value)
+                .map_err(|error| format!("the replay's {error}"))?;
         }
         let checkout = CheckoutRequest::Detach {
             target: reference(before)?,
@@ -221,7 +227,7 @@ impl SameGit for LocalGit {
             .git
             .runtime
             .block_on(cli.merge(merge, &self.git.cancellation));
-        let replay = GixRepository::open(&dir).map_err(text)?;
+        let replay = GixRepository::open_ignoring_environment(&dir).map_err(text)?;
         match merged {
             Ok(_) => Self::peeled(&replay, "HEAD", "tree").map(Some),
             Err(GitCliError::Failed(result)) => {
@@ -238,7 +244,7 @@ impl SameGit for LocalGit {
                         String::from_utf8_lossy(result.output().stderr()).trim()
                     ));
                 }
-                self.rows_replay(&dir, &replay)
+                self.rows_replay(&dir)
             }
             Err(error) => Err(format!("the replay's merge failed: {error}")),
         }
@@ -261,4 +267,54 @@ pub fn same(args: &SameArgs) -> Verb {
         "{} {before} {head}",
         verdict.as_str()
     )]))
+}
+
+/// [`larch_core::implement_epic::identity::TreeJudge`] over one bare clone of
+/// the target project in a private temporary directory, removed on return.
+/// It fetches the PR's head and target with the operator's credentials, and
+/// any other commit by its id. A name that is no full commit id is refused
+/// before anything is fetched: a ref can move, and one of the clone's own
+/// names the candidate itself.
+///
+/// # Errors
+/// The comparison could not be made: a name that is no full commit id, a
+/// failed fetch, a commit the project can't give, or an ambiguous merge base.
+pub(super) fn first_same(
+    source: &ObjectSource,
+    pairs: &[(String, String)],
+) -> Result<Option<usize>, String> {
+    let recorded = match &source.target {
+        Target::Branch(_) => None,
+        Target::Commit(commit) => Some(commit),
+    };
+    let named = pairs.iter().flat_map(|(reviewed, head)| [reviewed, head]);
+    if let Some(name) = named.chain(recorded).find(|name| !is_full_sha(name)) {
+        return Err(format!("`{name}` is no full commit id"));
+    }
+    // The Git work runs runtimes of its own, so it runs on a thread apart
+    // from the forge call's.
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let bare = Bare::fetch(source)?;
+                let read = |commit: &str| {
+                    bare.read(commit)
+                        .ok_or_else(|| format!("{commit} can't be read from {}", source.head_ref))
+                };
+                let target = bare.target(source)?;
+                let mut commits = Vec::with_capacity(pairs.len());
+                for (reviewed, head) in pairs {
+                    commits.push((read(reviewed)?, read(head)?));
+                }
+                let git = LocalGit::open(bare.dir())?;
+                for (index, (reviewed, head)) in commits.iter().enumerate() {
+                    if same::judge(&git, &target, reviewed, head)? == same::Verdict::Same {
+                        return Ok(Some(index));
+                    }
+                }
+                Ok(None)
+            })
+            .join()
+            .map_err(|_| "the tree comparison's Git work panicked".to_owned())?
+    })
 }

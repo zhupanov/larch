@@ -35,6 +35,9 @@ pub(super) mod lift_carry_tests {
         let output = Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
             .args(args)
             .current_dir(dir)
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_OBJECT_DIRECTORY")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_AUTHOR_NAME", "t")

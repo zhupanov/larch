@@ -608,19 +608,7 @@ async fn panel_evidence(
     step: &Step,
 ) -> Result<bool, String> {
     let run = work.run(epic, table)?;
-    let mut merged = Vec::with_capacity(step.mr.len());
-    for pr in &step.mr {
-        let change = forge
-            .read_change(pr)
-            .await
-            .map_err(|error| format!("cannot read {pr}: {error}"))?;
-        merged.push(
-            (change.state == ChangeState::Merged)
-                .then_some(change.merge_commit)
-                .flatten(),
-        );
-    }
-    let verdict = gate(forge, &run, step, &step.mr, &step.head, &merged, true).await?;
+    let verdict = gate(forge, &run, step, &step.mr, &step.head, true).await?;
     Ok(matches!(
         verdict,
         larch_core::implement_epic::reviewed::Verdict::Reviewed(_)
@@ -781,7 +769,7 @@ async fn history(forge: &dyn RunForge, work: &Work, pr: &str) -> Result<Vec<Stri
         .map_err(|error| format!("cannot read {project}'s settings: {error}"))?
         .clone_url;
     let dir = work.claim("history")?;
-    let git = Git::new(&dir);
+    let git = Git::in_bare(&dir);
     git.cli()?
         .init(
             InitRequest {

@@ -16,10 +16,10 @@ use super::{
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
     forge::{
-        ApprovalTarget, ChangeRequest, ChangeState, ForgeKind, Gate, Mergeability, RepoSettings,
-        Requirement, Review, ReviewKind, RunForge,
+        ApprovalTarget, ChangeRequest, ChangeState, Failure, ForgeKind, Gate, Mergeability,
+        RepoSettings, Requirement, Review, ReviewKind, RunForge,
     },
-    identity::{StackResult, StepPr, stack_change},
+    identity::{StackResult, stack_change, step_prs},
     landing::{
         KeptSquash, Settle, admin_merge_method, check_given, kept_commit_methods,
         kept_commit_project, kept_commit_squash_step, merge_methods,
@@ -82,8 +82,7 @@ pub(super) async fn check_one(
 
 /// The landing's `reviewed` gate, with no fetch: `None` when reviewed.
 async fn reviewed(forge: &dyn RunForge, run: &Run, step: &Step) -> Option<String> {
-    let merged = vec![None; step.mr.len()];
-    match reviewing::gate(forge, run, step, &step.mr, &step.head, &merged, false).await {
+    match reviewing::gate(forge, run, step, &step.mr, &step.head, false).await {
         Ok(Verdict::Reviewed(_)) => None,
         Ok(Verdict::Blocked { head, why }) => Some(format!("no review of {head}: {why}")),
         Err(why) => Some(format!("its review unread: {why}")),
@@ -190,10 +189,14 @@ impl<'a> Checker<'a> {
             }
             let head = if change.head == agreed {
                 agreed.to_owned()
-            } else if self.same(pr, agreed, &change.head).await {
-                change.head.clone()
             } else {
-                return Ok(blocked("head-moved"));
+                match self.same(pr, agreed, &change.head).await {
+                    Ok(StackResult::Same | StackResult::Stacked(_)) => change.head.clone(),
+                    Ok(StackResult::Differs) => return Ok(blocked("head-moved")),
+                    Err(error) => {
+                        return Ok(blocked(&format!("the heads can't be compared: {error}")));
+                    }
+                }
             };
             if change.draft {
                 return Ok(blocked("draft"));
@@ -233,22 +236,9 @@ impl<'a> Checker<'a> {
 
     /// Whether a moved head is one rule 11 would take: the reviewed change,
     /// or in a stack an upper PR's reviewed change merged into it.
-    async fn same(&self, pr: &str, agreed: &str, head: &str) -> bool {
-        let step: Vec<StepPr> = self
-            .step
-            .mr
-            .iter()
-            .zip(&self.step.head)
-            .map(|(change, reviewed)| StepPr {
-                change: change.clone(),
-                reviewed: reviewed.clone(),
-                merge_commit: None,
-            })
-            .collect();
-        matches!(
-            stack_change(self.forge, &step, pr, agreed, head, None).await,
-            Ok(StackResult::Same | StackResult::Stacked(_))
-        )
+    async fn same(&self, pr: &str, agreed: &str, head: &str) -> Result<StackResult, Failure> {
+        let step = step_prs(&self.step.mr, &self.step.head);
+        stack_change(self.forge, &step, pr, agreed, head).await
     }
 
     /// A review the forge wants: `approval` only when it owes an approval,

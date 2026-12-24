@@ -27,11 +27,6 @@ merge-tree --write-tree --name-only --no-messages -z` of two validated
 revisions). `lift-carry` runs both in a bare clone it made, with system and
 user configuration off.
 
-Issue #9147 adds the `no_index` option to `ExactDiffRequest` for
-`/implement-epic`'s rebuild of a collapsed file's patch. It emits only the fixed
-`--no-index` rebuild arguments, runs under a policy with no user or system Git
-configuration, and adds no Git request family.
-
 Issue #9190 adds the `shared` option to `CloneRequest` for `implement-epic
 checks same`'s replay. It emits only the fixed `--shared --no-checkout`
 arguments, so a throwaway clone borrows the owner's clone's objects and checks

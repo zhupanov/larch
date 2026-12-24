@@ -19,7 +19,6 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
             ReviewKind, RunForge as _,
         },
         grants::{Grant, Granted, render_granted, render_grants},
-        landing::parse_unified,
         operator_answers::{Answered, render_answered},
         table::{StateTable, Step, StepKind, StepState, WaitingKind},
     };
@@ -38,7 +37,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
 
     /// How the step's PR is authorized.
     #[derive(Clone, Copy, PartialEq, Eq)]
-    enum By {
+    pub(in crate::implement_epic_commands::tests) enum By {
         Nothing,
         Answer,
         Grant,
@@ -47,10 +46,10 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     /// A protocol-2 run whose step `s1` is agreed on one green PR `7` at
     /// `head`, reviewed there, owing only an approval on `main`, with the
     /// run's loop in `loop`.
-    struct Lifting {
-        world: World,
+    pub(in crate::implement_epic_commands::tests) struct Lifting {
+        pub(in crate::implement_epic_commands::tests) world: World,
         kind: ForgeKind,
-        pr: String,
+        pub(in crate::implement_epic_commands::tests) pr: String,
         issue: String,
         head: String,
     }
@@ -61,7 +60,13 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
         }
 
         /// The step agreed at `head`; an operator's lift given at `lifted`.
-        fn at(kind: ForgeKind, step_kind: StepKind, by: By, head: &str, lifted: &str) -> Self {
+        pub(in crate::implement_epic_commands::tests) fn at(
+            kind: ForgeKind,
+            step_kind: StepKind,
+            by: By,
+            head: &str,
+            lifted: &str,
+        ) -> Self {
             let n = names(kind);
             let world = World::new(kind, n.epic);
             world.run.write("protocol", "2\n").expect("protocol");
@@ -307,7 +312,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
             landing.join().expect("landing").expect("land")
         }
 
-        fn land(&self) -> Vec<String> {
+        pub(in crate::implement_epic_commands::tests) fn land(&self) -> Vec<String> {
             set_test_locks(Some(self.world.scratch().join("locks")));
             let lines = block_on(land(
                 self.world.dyn_forge(),
@@ -325,7 +330,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
             self.world.forge.state().calls.clone()
         }
 
-        fn lifted(&self) -> bool {
+        pub(in crate::implement_epic_commands::tests) fn lifted(&self) -> bool {
             self.calls().contains(&format!("lift {}", self.pr))
         }
 
@@ -710,8 +715,8 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
             // An answer for a head with another change is no authority here.
             let other = sha('c');
             let mut state = lifting.world.forge.state();
-            state.diffs.insert(other.clone(), diff("other"));
-            state.diffs.insert(lifting.head.clone(), diff("new"));
+            state.trees.insert(other.clone(), "other".into());
+            state.trees.insert(lifting.head.clone(), "new".into());
             drop(state);
             let carry = format!(
                 "carry {} {other} {}: not carried: commit 1 changed\n",
@@ -906,12 +911,6 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
         }
     }
 
-    fn diff(line: &str) -> larch_core::implement_epic::landing::Change {
-        parse_unified(&format!(
-            "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+{line}\n"
-        ))
-    }
-
     #[test]
     fn a_moved_head_is_honoured_when_it_makes_the_same_change_or_carries() {
         for kind in KINDS {
@@ -920,8 +919,8 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                 let (lifted, head) = (sha('a'), sha('b'));
                 let lifting = Lifting::at(kind, StepKind::Issue, by, &head, &lifted);
                 let mut state = lifting.world.forge.state();
-                state.diffs.insert(lifted.clone(), diff("new"));
-                state.diffs.insert(head.clone(), diff("new"));
+                state.trees.insert(lifted.clone(), "new".into());
+                state.trees.insert(head.clone(), "new".into());
                 drop(state);
                 let lines = lifting.land();
                 merged_by_lift(&lifting, &lines);
@@ -930,8 +929,8 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                 for carried in [true, false] {
                     let lifting = Lifting::at(kind, StepKind::Issue, by, &head, &lifted);
                     let mut state = lifting.world.forge.state();
-                    state.diffs.insert(lifted.clone(), diff("new"));
-                    state.diffs.insert(head.clone(), diff("other"));
+                    state.trees.insert(lifted.clone(), "new".into());
+                    state.trees.insert(head.clone(), "other".into());
                     drop(state);
                     let verdict = if carried {
                         "carried".to_owned()
@@ -995,8 +994,8 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                 .get_mut(lifting.lib())
                 .expect("project")
                 .clone_url = served;
-            state.diffs.insert(repos.from.clone(), diff("new"));
-            state.diffs.insert(to.clone(), diff("other"));
+            state.trees.insert(repos.from.clone(), "new".into());
+            state.trees.insert(to.clone(), "other".into());
             drop(state);
             let lines = lifting.land();
             merged_by_lift(&lifting, &lines);

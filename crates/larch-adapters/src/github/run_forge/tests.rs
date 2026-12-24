@@ -768,36 +768,16 @@ mod github_run_forge_tests {
         );
     }
     /// A service that answers the comparison, tree, and blob reads of
-    /// `compare`, `merge_base`, `blob_id`, and `raw_file`.
+    /// `merge_base` and `raw_file`.
     fn trees() -> OctocrabGitHubService {
         use http_body_util::Full;
         let client = octocrab::OctocrabBuilder::new_empty()
             .with_service(tower::service_fn(move |request: http::Request<octocrab::OctoBody>| {
                 let path = request.uri().path().to_owned();
-                let many: Vec<Value> = (0..300)
-                    .map(|index| json!({"filename": format!("f{index}"), "status": "added", "sha": "s"}))
-                    .collect();
                 let (status, body) = match path.as_str() {
-                    "/repos/o/r/compare/main...h1" => (200, json!({
-                        "merge_base_commit": {"sha": "mb"},
-                        "files": [
-                            {"filename": "dir/run.sh", "status": "modified", "sha": "new-blob",
-                             "patch": "@@ -1 +1 @@\n-a\n+b\n"},
-                            {"filename": "gone.bin", "status": "removed", "sha": "x"}
-                        ]
-                    })),
-                    "/repos/o/r/compare/main...many" => (200, json!({
-                        "merge_base_commit": {"sha": "mb"}, "files": many
-                    })),
-                    "/repos/o/r/compare/main...cut" => (200, json!({
-                        "merge_base_commit": {"sha": "cut-base"},
-                        "files": [{"filename": "x", "status": "modified", "sha": "s", "patch": "@@\n+a\n"}]
-                    })),
-                    "/repos/o/r/compare/main...bare" => (200, json!({"merge_base_commit": {"sha": "mb"}})),
                     "/repos/o/r/compare/ra...rb" => (200, json!({"merge_base_commit": {"sha": "ra"}})),
                     "/repos/o/r/git/trees/mb" => (200, json!({"truncated": false, "tree": [
-                        {"path": "dir", "type": "tree", "sha": "t1"},
-                        {"path": "gone.bin", "type": "blob", "mode": "100644", "sha": "old-blob"}
+                        {"path": "dir", "type": "tree", "sha": "t1"}
                     ]})),
                     "/repos/o/r/git/trees/h1" => (200, json!({"truncated": false, "tree": [
                         {"path": "dir", "type": "tree", "sha": "t2"}
@@ -827,49 +807,19 @@ mod github_run_forge_tests {
     }
 
     #[test]
-    fn comparisons_read_modes_and_blobs_from_trees_and_refuse_partial_answers() {
+    fn a_file_is_read_through_the_trees_that_hold_it() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")
             .block_on(tree_checks());
     }
 
     async fn tree_checks() {
-        use larch_core::implement_epic::identity::Patch;
         let cancellation = crate::runtime::Cancellation::new();
         let service = trees();
         let forge = GitHubRunForge::new(&service, &cancellation);
-        let comparison = forge.compare("o/r", "main", "h1").await.expect("compare");
-        assert_eq!(comparison.merge_base.as_deref(), Some("mb"));
-        let script = &comparison.files[0];
-        assert_eq!(
-            (script.old_mode.as_str(), script.new_mode.as_str()),
-            ("100755", "100644"),
-            "modes come from the trees at the merge base and the head"
-        );
-        assert_eq!(script.blob.as_deref(), Some("new-blob"));
-        let gone = &comparison.files[1];
-        assert!(gone.deleted);
-        assert_eq!(gone.patch, Patch::Collapsed, "no patch is rebuilt");
-        assert_eq!(
-            (gone.old_mode.as_str(), gone.new_mode.as_str()),
-            ("100644", "0")
-        );
-        assert_eq!(
-            gone.blob.as_deref(),
-            Some("old-blob"),
-            "a deleted file's blob is the merge base's"
-        );
         assert!(
-            forge.compare("o/r", "main", "many").await.is_err(),
-            "300 files may be cut short"
-        );
-        assert!(
-            forge.compare("o/r", "main", "cut").await.is_err(),
+            forge.raw_file("o/r", "run.sh", "cut-base").await.is_err(),
             "a truncated tree is an error"
-        );
-        assert!(
-            forge.compare("o/r", "main", "bare").await.is_err(),
-            "a comparison with no files is incomplete"
         );
         assert_eq!(
             forge
@@ -884,15 +834,7 @@ mod github_run_forge_tests {
             None
         );
         assert_eq!(
-            forge
-                .blob_id("o/r", "dir/run.sh", "mb")
-                .await
-                .expect("blob")
-                .as_deref(),
-            Some("base-blob")
-        );
-        assert_eq!(
-            forge.blob_id("o/r", "dir/none", "mb").await.expect("none"),
+            forge.raw_file("o/r", "dir/none", "mb").await.expect("none"),
             None
         );
         assert_eq!(
@@ -2621,7 +2563,6 @@ mod github_run_forge_tests {
         assert!(forge.behind_of("o/r", ODD_REF, "h1").await.expect("behind"));
         for (left, right) in [(ODD_REF, "h1"), ("main", ODD_REF)] {
             forge.diff("o/r", left, right).await.expect("diff");
-            forge.compare("o/r", left, right).await.expect("compare");
             let base = forge.merge_base("o/r", left, right).await.expect("base");
             assert_eq!(base.as_deref(), Some("mb"));
             let commits = forge.commits_between("o/r", left, right).await;
@@ -2684,8 +2625,8 @@ mod github_run_forge_tests {
         assert!(protection.expect("protection").is_none());
         let durations = forge.durations("o/r", ODD_REF).await;
         assert_eq!(durations.expect("durations"), BTreeMap::new());
-        let blob = forge.blob_id("o/r", "f", ODD_REF).await.expect("blob");
-        assert_eq!(blob.as_deref(), Some("s1"));
+        let entry = forge.entry("o/r", ODD_REF, "f", &mut Trees::new()).await;
+        assert_eq!(entry.expect("entry").expect("a file").1, "s1");
     }
 
     #[test]

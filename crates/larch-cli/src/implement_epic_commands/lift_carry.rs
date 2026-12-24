@@ -12,8 +12,13 @@
 //! range-diff.
 
 use super::{
-    Outcome, Run, Verb, binding::with_forge, clone, locks, merge_target::change_and_url, rows,
-    same::LocalGit, steps::settle_files,
+    Outcome, Run, Verb,
+    binding::with_forge,
+    clone, locks,
+    merge_target::change_and_url,
+    rows,
+    same::{LocalGit, id, is_ancestor},
+    steps::settle_files,
 };
 use clap::Args;
 use larch_adapters::{
@@ -23,12 +28,13 @@ use larch_adapters::{
 use larch_core::{
     RepositoryRead as _, Revision,
     implement_epic::{
-        forge::{ForgeKind, RunForge},
+        forge::RunForge,
+        identity::{ObjectSource, Target, head_ref},
         is_token,
         lift_carry::{CarryGit, Decision, after_check, decide},
         operator_answers::Carry,
         same::{self, Verdict},
-        table::{project_of, reference_parts},
+        table::project_of,
         timeline::is_full_sha,
     },
 };
@@ -59,34 +65,18 @@ fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-/// The PR's head ref on its target project.
-fn head_ref(kind: ForgeKind, pr: &str) -> Result<String, String> {
-    let separator = if kind == ForgeKind::GitLab { '!' } else { '#' };
-    let (_, number) =
-        reference_parts(pr, separator).ok_or_else(|| format!("`{pr}` is no PR of this forge"))?;
-    Ok(match kind {
-        ForgeKind::GitHub => format!("refs/pull/{number}/head"),
-        ForgeKind::GitLab => format!("refs/merge-requests/{number}/head"),
-    })
-}
-
-/// What the forge says of the PR: its target's clone URL and branch.
-struct Target {
-    url: String,
-    branch: String,
-    head_ref: String,
-}
-
 /// A bare clone of the target project, with the PR's head at
-/// `refs/larch/head` and the target branch at `refs/larch/target`.
-struct Bare {
+/// `refs/larch/head` and an open PR's target branch at `refs/larch/target`.
+pub(super) struct Bare {
     _scratch: tempfile::TempDir,
     dir: PathBuf,
     git: rows::Git,
+    /// Git with the user's configuration, for the fetches alone.
+    remote: clone::Git,
 }
 
 impl Bare {
-    fn fetch(target: &Target) -> Result<Self, String> {
+    pub(super) fn fetch(target: &ObjectSource) -> Result<Self, String> {
         let scratch = tempfile::Builder::new()
             .prefix("implement-epic-carry-")
             .tempdir()
@@ -101,31 +91,48 @@ impl Bare {
             .block_on(git.cli(scratch.path())?.init(init, &git.cancellation))
             .map_err(|error| clone::failed("make a bare clone", &error))?;
         let dir = scratch.path().join("carry.git");
-        // The fetch reads the forge as `clone` does, with the user's
-        // configuration, so its credentials reach a private project.
-        let remote = clone::Git::new(&dir);
+        // Git runs a hook of the user's `core.hooksPath` in any repository
+        // that sets none of its own.
+        git.set_config(&dir, "core.hooksPath", "/dev/null")
+            .map_err(|error| format!("the bare clone's {error}"))?;
         let add = RemoteMutationRequest::Add {
             name: GitRemote::new("origin").map_err(text)?,
             url: GitUrl::new(target.url.as_str()).map_err(text)?,
         };
         git.runtime
-            .block_on(remote.cli()?.remote_mutation(add, &remote.cancellation))
+            .block_on(git.cli(&dir)?.remote_mutation(add, &git.cancellation))
             .map_err(|error| clone::failed("add the target's remote", &error))?;
+        // The fetch reads the forge as `clone` does, with the user's
+        // configuration for its transport and credentials alone, so it
+        // reaches a private project.
         let bare = Self {
             _scratch: scratch,
+            remote: clone::Git::in_bare(&dir),
             dir,
             git,
         };
-        bare.fetch_ref(&remote, &target.head_ref, "refs/larch/head")?;
-        bare.fetch_ref(
-            &remote,
-            &format!("refs/heads/{}", target.branch),
-            "refs/larch/target",
-        )?;
+        bare.fetch_ref(&target.head_ref, "refs/larch/head")?;
+        if let Target::Branch(branch) = &target.target {
+            bare.fetch_ref(&format!("refs/heads/{branch}"), "refs/larch/target")?;
+        }
         Ok(bare)
     }
 
-    fn fetch_ref(&self, remote: &clone::Git, source: &str, into: &str) -> Result<(), String> {
+    pub(super) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The commit the target stands at, as a full id.
+    pub(super) fn target(&self, source: &ObjectSource) -> Result<String, String> {
+        let name = match &source.target {
+            Target::Branch(_) => "refs/larch/target",
+            Target::Commit(commit) => commit,
+        };
+        self.read(name)
+            .ok_or_else(|| format!("the target {name} can't be read"))
+    }
+
+    fn fetch_ref(&self, source: &str, into: &str) -> Result<(), String> {
         let request = FetchRequest {
             remote: GitRemote::new("origin").map_err(text)?,
             refspec: Some(GitRefspec::new(format!("+{source}:{into}")).map_err(text)?),
@@ -135,18 +142,18 @@ impl Bare {
         };
         self.git
             .runtime
-            .block_on(remote.cli()?.fetch(request, &remote.cancellation))
+            .block_on(self.remote.cli()?.fetch(request, &self.remote.cancellation))
             .map(drop)
             .map_err(|error| clone::failed(&format!("fetch {source}"), &error))
     }
 
     fn repository(&self) -> Result<GixRepository, String> {
-        GixRepository::open(&self.dir).map_err(text)
+        GixRepository::open_ignoring_environment(&self.dir).map_err(text)
     }
 
     /// A commit the clone holds, as a full id; else one more fetch of it
     /// by its id, which a forge may serve for a head no ref names now.
-    fn read(&self, remote: &clone::Git, commit: &str) -> Option<String> {
+    pub(super) fn read(&self, commit: &str) -> Option<String> {
         let resolve = || {
             self.repository()
                 .ok()?
@@ -155,7 +162,7 @@ impl Bare {
                 .map(|id| id.to_hex())
         };
         resolve().or_else(|| {
-            self.fetch_ref(remote, commit, &format!("refs/larch/{commit}"))
+            self.fetch_ref(commit, &format!("refs/larch/{commit}"))
                 .ok()?;
             resolve()
         })
@@ -170,9 +177,7 @@ struct BareGit<'a> {
 
 impl BareGit<'_> {
     fn id(&self, name: &str) -> Result<larch_core::ObjectId, String> {
-        self.repository
-            .resolve_revision(&Revision::new(name))
-            .map_err(|error| format!("cannot read {name}: {error}"))
+        id(&self.repository, name)
     }
 
     fn commit(&self, name: &str) -> Result<larch_core::Commit, String> {
@@ -232,9 +237,7 @@ impl CarryGit for BareGit<'_> {
     }
 
     fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, String> {
-        self.repository
-            .is_ancestor(&self.id(ancestor)?, &self.id(descendant)?)
-            .map_err(text)
+        is_ancestor(&self.repository, ancestor, descendant)
     }
 
     fn own_commits(&self, base: &str, head: &str) -> Result<Vec<String>, String> {
@@ -380,12 +383,12 @@ pub fn lift_carry(args: &LiftCarryArgs) -> Verb {
 }
 
 /// The PR's target, as the forge says.
-async fn target_of(forge: &dyn RunForge, pr: &str) -> Result<Target, String> {
+async fn target_of(forge: &dyn RunForge, pr: &str) -> Result<ObjectSource, String> {
     let project = project_of(pr).ok_or_else(|| format!("`{pr}` is no PR"))?;
     let (change, url) = change_and_url(forge, pr, project).await?;
-    Ok(Target {
+    Ok(ObjectSource {
         url,
-        branch: change.base,
+        target: Target::Branch(change.base),
         head_ref: head_ref(forge.kind(), pr)?,
     })
 }
@@ -420,20 +423,19 @@ fn carry_to(
     run: &Run,
     step: &str,
     pr: &str,
-    target: &Target,
+    target: &ObjectSource,
     from: &str,
     to: &str,
 ) -> Result<(Carry, Option<PathBuf>), String> {
     let step_dir = run.step_dir(step)?;
     let bare = Bare::fetch(target)?;
-    let remote = clone::Git::new(&bare.dir);
     let mut line = Carry {
         pr: pr.to_owned(),
         from: from.to_owned(),
         to: to.to_owned(),
         not_carried: None,
     };
-    let (Some(from), Some(to)) = (bare.read(&remote, from), bare.read(&remote, to)) else {
+    let (Some(from), Some(to)) = (bare.read(from), bare.read(to)) else {
         line.not_carried = Some("a head can't be read from the target project".to_owned());
         return Ok((line, None));
     };
