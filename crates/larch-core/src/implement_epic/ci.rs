@@ -423,10 +423,12 @@ pub fn github_reports_need(failed_steps: &[String], messages: &[String]) -> bool
 }
 
 /// Give each gate of one workflow run the infrastructure cause of the job it
-/// needs. `gates` holds the job ids of the failed jobs that say only that a
-/// job they need failed ([`github_reports_need`]). They take
-/// [`NEEDS_FAILED`] when the run has another failed job and every other one
-/// is infrastructure; else nothing changes.
+/// needs.
+///
+/// `gates` holds the job ids of the failed jobs that say only that a job they
+/// need failed ([`github_reports_need`]). They take [`NEEDS_FAILED`] when the
+/// run has another failed job and every other one is infrastructure; else
+/// nothing changes.
 pub fn inherit_infra(checks: &mut [Check], gates: &[String]) {
     let is_gate = |check: &Check| check.infra.is_none() && gates.contains(&check.job);
     let mut roots = checks
