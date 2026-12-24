@@ -216,7 +216,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                     projects: self.lib().to_owned(),
                     given: "20261217T000000Z".to_owned(),
                     ended: ended.to_owned(),
-                    words: WORDS.to_owned(),
+                    words: format!("lift approvals for {}", self.lib()),
                     by: if ended == "-" { "-" } else { "loop-hold" }.to_owned(),
                 }]),
             )
@@ -266,7 +266,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                         projects: lib.clone(),
                         given: "20261217T000000Z".to_owned(),
                         ended: format!("20261217T010000Z hold: {WORDS}"),
-                        words: WORDS.to_owned(),
+                        words: format!("lift approvals for {lib}"),
                         by: "loop-hold".to_owned(),
                     }]),
                 )
@@ -589,6 +589,64 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                 "the grant's words are never published: {notes:?}"
             );
             assert!(!lifting.log().contains("zebra-quartz"));
+        }
+    }
+
+    /// #9523: a landing on a grant needs its ledgers whole, with the grant in
+    /// explicit words; one on an answer needs neither.
+    #[test]
+    fn a_lift_by_grant_needs_both_ledgers_and_one_by_answer_neither() {
+        for kind in KINDS {
+            let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
+            let dir = lifting.world.scratch().join("loop");
+            assert!(!dir.join("grants.tsv").exists() && !dir.join("granted.tsv").exists());
+            merged_by_lift(&lifting, &lifting.land());
+            for (file, text) in [
+                ("granted.tsv", None),
+                ("granted.tsv", Some("junk\n")),
+                ("grants.tsv", None),
+                ("grants.tsv", Some("junk\n")),
+                ("grants.tsv", Some("earlier")),
+            ] {
+                let lifting = Lifting::new(kind, StepKind::Issue, By::Grant);
+                let path = lifting.world.scratch().join("loop").join(file);
+                match text {
+                    None => fs::remove_file(&path),
+                    Some("earlier") => {
+                        let ledger = fs::read_to_string(&path).expect(file);
+                        fs::write(&path, ledger.replace("lift approvals for", "lift any of"))
+                    }
+                    Some(text) => fs::write(&path, text),
+                }
+                .expect(file);
+                let lines = lifting.land();
+                assert!(
+                    last(&lines).starts_with(&format!("review-required {}", lifting.pr)),
+                    "{kind:?} {file} {text:?}: {lines:?}"
+                );
+                assert!(!lifting.lifted(), "{kind:?} {file} {text:?}");
+                assert_eq!(lifting.notes(), Vec::<String>::new());
+            }
+        }
+    }
+
+    /// #9523: a row that says `lift` of an answer that holds is malformed, so
+    /// a landing on it lifts nothing.
+    #[test]
+    fn a_hold_recorded_as_a_lift_lands_nothing() {
+        for kind in KINDS {
+            let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
+            let mut row = lifting.answered("q3", "lift", &lifting.head);
+            "hold".clone_into(&mut row.answer);
+            let path = lifting.world.scratch().join("loop/answered.tsv");
+            fs::write(&path, render_answered(&[row])).expect("contradictory");
+            let lines = lifting.land();
+            assert!(
+                last(&lines).starts_with(&format!("review-required {}", lifting.pr)),
+                "{kind:?}: {lines:?}"
+            );
+            assert!(!lifting.lifted(), "{kind:?}");
+            assert_eq!(lifting.notes(), Vec::<String>::new());
         }
     }
 

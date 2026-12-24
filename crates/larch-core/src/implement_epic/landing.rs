@@ -6,8 +6,6 @@ use super::forge::{
     Approvals, ChangeRequest, ForgeKind, Mergeability, RebaseResult, Review, ReviewKind,
     SquashPolicy,
 };
-use super::grants::{Grant, Granted};
-use super::operator_answers::{Answered, Lift};
 use super::settings::MergeMethod;
 use super::table::{StepKind, StepState, project_of};
 use std::collections::BTreeMap;
@@ -655,86 +653,6 @@ impl Checked {
     }
 }
 
-/// Whether the operator's recorded answer behind `lift` still holds (#9204).
-///
-/// That is an answer `lift` to the row's question, at the row's PR and head,
-/// that a settle used, with no `hold` recorded for that PR after it.
-///
-/// # Errors
-/// Why the answer no longer authorizes the lift.
-pub fn answer_holds(answered: &[Answered], lift: &Lift) -> Result<(), String> {
-    let at = answered
-        .iter()
-        .rposition(|row| {
-            row.reference == lift.question
-                && row.grant == "lift"
-                && row.pr == lift.pr
-                && row.head == lift.head
-                && !row.open()
-        })
-        .ok_or_else(|| {
-            format!(
-                "no used answer \"lift\" to {} for {} at {} is recorded",
-                lift.question, lift.pr, lift.head
-            )
-        })?;
-    if let Some(hold) = answered[at + 1..]
-        .iter()
-        .find(|row| row.pr == lift.pr && row.grant == "hold")
-    {
-        return Err(format!(
-            "the operator's hold on {} was recorded after the lift ({})",
-            lift.pr, hold.reference
-        ));
-    }
-    Ok(())
-}
-
-/// Whether the operator's standing grant behind `lift` still holds (#9204).
-///
-/// The grant is open, of the loop `loop_id`, lists the PR's project, and its
-/// `granted.tsv` entry for the run `run`, the row's question, PR and head is
-/// there. Why not never quotes the grant's words or how it ended.
-///
-/// # Errors
-/// Why the grant no longer authorizes the lift.
-pub fn grant_holds(
-    grants: &[Grant],
-    granted: &[Granted],
-    lift: &Lift,
-    loop_id: &str,
-    run: &str,
-) -> Result<(), String> {
-    let id = lift.grant.as_deref().unwrap_or("-");
-    let grant = grants
-        .iter()
-        .find(|grant| grant.grant == id)
-        .ok_or_else(|| format!("the standing grant {id} is not recorded"))?;
-    if !grant.open() {
-        return Err(format!("the standing grant {id} ended"));
-    }
-    let project = project_of(&lift.pr).unwrap_or_default();
-    if !grant.covers(loop_id, project) {
-        return Err(format!(
-            "the standing grant {id} does not cover {project} in this loop"
-        ));
-    }
-    let entry = Granted {
-        grant: id.to_owned(),
-        run: run.to_owned(),
-        reference: lift.question.clone(),
-        pr: lift.pr.clone(),
-        head: lift.head.clone(),
-    };
-    if !granted.contains(&entry) {
-        return Err(format!(
-            "the standing grant {id} has no granted.tsv entry for {} at {}",
-            lift.pr, lift.head
-        ));
-    }
-    Ok(())
-}
-
 /// The lines `land` prints for a lift's report lines (#9204): each
 /// `restored`, `merged in the window` and `bypassed` line as `approvals`, a
 /// tab, and the line.
@@ -1223,86 +1141,6 @@ mod tests {
         ] {
             assert_eq!(Checked::parse(&line), checked, "{line}");
         }
-    }
-
-    fn lift(grant: Option<&str>) -> Lift {
-        Lift {
-            pr: "o/r#7".to_owned(),
-            head: "a".repeat(40),
-            question: "q3".to_owned(),
-            grant: grant.map(str::to_owned),
-        }
-    }
-
-    fn answer(reference: &str, grant: &str, used: &str) -> Answered {
-        let mut row = Answered::new("/run", reference, "lift", "Lift it?");
-        grant.clone_into(&mut row.grant);
-        "o/r#7".clone_into(&mut row.pr);
-        row.head = "a".repeat(40);
-        used.clone_into(&mut row.used);
-        row
-    }
-
-    #[test]
-    fn an_answer_holds_until_a_hold_for_its_pr_is_recorded() {
-        let lift = lift(None);
-        let used = answer("q3", "lift", "20261217T000000Z");
-        assert_eq!(answer_holds(std::slice::from_ref(&used), &lift), Ok(()));
-        // An answer no settle used, or one for another head, lifts nothing.
-        assert!(answer_holds(&[answer("q3", "lift", "-")], &lift).is_err());
-        let mut moved = used.clone();
-        moved.head = "b".repeat(40);
-        assert!(answer_holds(&[moved], &lift).is_err());
-        let held = answer_holds(&[used.clone(), answer("q4", "hold", "-")], &lift);
-        assert!(held.is_err_and(|why| why.contains("hold") && why.contains("q4")));
-        // A hold before the lift was answered again by it.
-        assert_eq!(
-            answer_holds(&[answer("q2", "hold", "-"), used], &lift),
-            Ok(())
-        );
-    }
-
-    fn grant(ended: &str) -> Grant {
-        Grant {
-            grant: "g1".to_owned(),
-            loop_id: "L1".to_owned(),
-            projects: "o/r".to_owned(),
-            given: "20261217T000000Z".to_owned(),
-            ended: ended.to_owned(),
-            words: "lift anything in o/r".to_owned(),
-            by: "-".to_owned(),
-        }
-    }
-
-    fn granted() -> Granted {
-        Granted {
-            grant: "g1".to_owned(),
-            run: "/run".to_owned(),
-            reference: "q3".to_owned(),
-            pr: "o/r#7".to_owned(),
-            head: "a".repeat(40),
-        }
-    }
-
-    #[test]
-    fn a_grant_holds_while_open_of_its_loop_and_granted() {
-        let lift = lift(Some("g1"));
-        assert_eq!(
-            grant_holds(&[grant("-")], &[granted()], &lift, "L1", "/run"),
-            Ok(())
-        );
-        let ended = grant_holds(
-            &[grant("20261217T010000Z hold: stop it all")],
-            &[granted()],
-            &lift,
-            "L1",
-            "/run",
-        );
-        // The grant's end is named, never its words or the hold's.
-        assert_eq!(ended, Err("the standing grant g1 ended".to_owned()));
-        assert!(grant_holds(&[grant("-")], &[granted()], &lift, "L2", "/run").is_err());
-        assert!(grant_holds(&[grant("-")], &[], &lift, "L1", "/run").is_err());
-        assert!(grant_holds(&[], &[granted()], &lift, "L1", "/run").is_err());
     }
 
     #[test]

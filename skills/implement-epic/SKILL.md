@@ -121,13 +121,15 @@ An operator's turn and an agent's report never share a route. The host shows whi
 
 ### The standing grant
 
-A standing grant lets merges skip a required approval, so only the operator's own recorded words give it, never your reading of other words. Record the whole message verbatim, with the projects their words name (`owner/repo` on GitHub, `group/project` on GitLab), comma-separated:
+A standing grant lets merges skip a required approval, so only the operator's own instruction gives it, never your reading of other words.
+
+Only their message `lift approvals for <projects>` gives one: full project paths (`owner/repo` on GitHub, `group/project` on GitLab), comma-separated, and no other words. For any other wording, a project's last part, an exclusion or a condition, say so and ask them to type that instruction for the projects they mean. Never fill in its projects yourself, in the question or an option, and record none until they do. Then record the whole message verbatim, with exactly its projects:
 
 ```bash
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic loop-grant --loop "$LOOP" --projects "$PROJECTS" --words "$WORDS"
 ```
 
-Where their words name no project, ask once which with AskUserQuestion, in a question that quotes their words whole (`For which projects is "<grant>"?`), and record both messages verbatim as the words: `<grant> / <answer>`. No other command takes two messages as one. One message gives one grant and one hold: to grant again after a hold, the operator says so again. It prints `granted <g> <projects>`.
+It prints `granted <g> <projects>`. One message gives one grant and one hold: to grant again after a hold, the operator says so again. A grant an earlier release recorded in other words stays on record and lifts nothing more: when a report says so, ask for the instruction in the same way.
 
 Their hold ends every open grant of the loop:
 
@@ -135,7 +137,7 @@ Their hold ends every open grant of the loop:
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic loop-hold --loop "$LOOP" --words "$WORDS"
 ```
 
-It prints `ended <g>` lines, or `ended none`; the hold is kept for the session either way. While a session runs, cue it (*Messages*); between sessions, the next session reads it. On `loop-hold cut short: <why>; <state>`, run the same command once more at once, with no question. When that succeeds, go on as after any hold, the cue included. When it fails too, relay both messages as they stand and send no cue. Say of the grants and the words only what the two messages say, and never that nothing was recorded. A second message's `nothing ended` is about that retry alone: what the first says is ended stays ended. Where `loop-grant` refuses (a project the words don't name or not in its forge's path form, no loop under way, a loop that has ended), relay why.
+It prints `ended <g>` lines, or `ended none`; the hold is kept for the session either way. While a session runs, cue it (*Messages*); between sessions, the next session reads it. On `loop-hold cut short: <why>; <state>`, run the same command once more at once, with no question. When that succeeds, go on as after any hold, the cue included. When it fails too, relay both messages as they stand and send no cue. Say of the grants and the words only what the two messages say, and never that nothing was recorded. A second message's `nothing ended` is about that retry alone: what the first says is ended stays ended. Where `loop-grant` refuses (words other than the instruction, projects that are not exactly its own or not in their forge's path form, no loop under way, a loop that has ended), relay why.
 
 ## Verification
 

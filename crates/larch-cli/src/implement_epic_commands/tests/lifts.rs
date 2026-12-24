@@ -369,6 +369,28 @@ mod lifts_tests {
         }
     }
 
+    /// #9523: a row that says `lift` of an answer that holds is malformed, so
+    /// the settle fails on it and writes nothing.
+    #[test]
+    fn a_hold_recorded_as_a_lift_settles_nothing() {
+        for kind in KINDS {
+            let five = pr(kind, 5);
+            let (looped, run) = running(kind);
+            add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
+            grant(&looped, "q1", "not yet", "lift");
+            let answered = looped.dir().join("answered.tsv");
+            let text = file(&answered).replace("\thold\t", "\tlift\t");
+            assert!(text.contains("\tlift\t"), "{text}");
+            fs::write(&answered, &text).expect("tamper");
+            let before = file(&run.join("waiting.tsv"));
+            let error = settle(&run, "q1", Some(&five)).expect_err("contradictory");
+            assert!(error.contains("answered.tsv: line 2"), "{error}");
+            assert_eq!(file(&run.join("waiting.tsv")), before);
+            assert_eq!(file(&answered), text);
+            assert!(!run.join("lifts").exists());
+        }
+    }
+
     /// Acceptance 3: with no loop there is no lift of one PR.
     #[test]
     fn a_settle_with_no_loop_is_refused() {
