@@ -568,10 +568,15 @@ fn unknown_domain_has_pinned_error_and_does_not_fallback() {
 }
 
 #[test]
-fn completed_run_log_migration_and_prefix_cleanup_have_no_command() {
-    for verb in ["migrate-layout", "cleanup-old-prefixes"] {
+fn retired_run_log_maintenance_verbs_have_no_command() {
+    for verb in [
+        "migrate-layout",
+        "cleanup-old-prefixes",
+        "retro-v3-sweep",
+        "retro-fix-cursor",
+    ] {
         larch()
-            .args(["run-log", verb, "plan", "--help"])
+            .args(["run-log", verb, "--help"])
             .assert()
             .code(2)
             .stdout("")
