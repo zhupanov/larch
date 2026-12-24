@@ -152,6 +152,8 @@ pub struct FakePipeline {
     pub created: Option<i64>,
     /// Its `duration`.
     pub seconds: Option<u64>,
+    /// The gate's notes on its downstream pipelines.
+    pub notes: Vec<String>,
 }
 
 /// One scripted answer to a GitLab pipeline start.
@@ -1109,6 +1111,7 @@ impl FakeRunForge {
             url: None,
             seconds,
             project: None,
+            notes: Vec::new(),
         })
     }
 
@@ -1159,6 +1162,7 @@ impl FakeRunForge {
             url: Some(Self::pipeline_url(&pipeline.project, &id)),
             seconds: pipeline.seconds,
             project: Some(pipeline.project),
+            notes: pipeline.notes,
         })
     }
 
@@ -1205,6 +1209,7 @@ impl FakeRunForge {
                 git_ref: format!("refs/merge-requests/{iid}/head"),
                 created,
                 seconds: None,
+                notes: Vec::new(),
             },
         );
         if created.is_some() {

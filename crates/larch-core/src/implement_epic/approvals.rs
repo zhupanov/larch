@@ -257,7 +257,8 @@ pub struct GitLabChange {
     pub mr_rules: Fact<Vec<MrRule>>,
     pub changes_requested: Fact<bool>,
     pub blocking_threads: Fact<bool>,
-    /// The required pipeline's status when it has not succeeded; `None`
+    /// The required pipeline's status when it has not succeeded, `missing`
+    /// with none, `unresolved` when whose it is cannot be told; `None`
     /// inside when none is required or it succeeded.
     pub pipeline: Fact<Option<String>>,
     /// The waiting list's `approval_owed`.

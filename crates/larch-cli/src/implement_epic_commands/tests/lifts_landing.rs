@@ -90,6 +90,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                     git_ref: "refs/merge-requests/7/head".to_owned(),
                     created: None,
                     seconds: None,
+                    notes: Vec::new(),
                 },
             );
             world

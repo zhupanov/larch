@@ -570,6 +570,51 @@ pub fn merge_commit_of(parents: &[String], head: &str) -> bool {
     matches!(parents, [_, second] if second.eq_ignore_ascii_case(head))
 }
 
+/// Where a check of a GitLab gating pipeline stands: one allowed to fail
+/// that waits for its button, or that was cancelled, holds nothing back, as
+/// in GitLab's own pipeline status.
+#[must_use]
+pub const fn gating_state(state: CheckState, required: bool) -> CheckState {
+    match state {
+        CheckState::WaitingApproval if !required => CheckState::Done(Conclusion::Skipped),
+        CheckState::Done(Conclusion::Cancelled) if !required => {
+            CheckState::Done(Conclusion::Neutral)
+        }
+        state => state,
+    }
+}
+
+/// Whether a pipeline's `own` state says something its visible checks don't:
+/// a failure none of them shows, or work left when every one of them is done.
+#[must_use]
+pub fn unexplained(checks: &[Check], own: CheckState) -> bool {
+    if checks.iter().any(Check::failed) {
+        return false;
+    }
+    match own {
+        CheckState::Done(conclusion) => !conclusion.passed(),
+        _ => checks
+            .iter()
+            .all(|check| matches!(check.state, CheckState::Done(_))),
+    }
+}
+
+/// Reconcile a gating pipeline's checks with the pipeline's `own` check: its
+/// state joins them where it is [`unexplained`], and a failure among them is
+/// definite whatever still waits only for a person.
+pub fn reconcile(checks: &mut Vec<Check>, own: Check) {
+    if unexplained(checks, own.state) {
+        checks.push(own);
+    }
+    if checks.iter().any(Check::failed) {
+        for check in checks {
+            if check.state == CheckState::WaitingApproval {
+                check.required = false;
+            }
+        }
+    }
+}
+
 /// The pipeline a start whose answer was lost made: one at `head` or on the
 /// merged-results ref, created no earlier than the adoption window before
 /// the first try.
@@ -1582,6 +1627,62 @@ mod tests {
     }
 
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn a_pipelines_own_state_settles_what_its_checks_leave_open() {
+        const URL: &str = "https://gl/g/p/-/pipelines/50";
+        let own = |state: CheckState| Check {
+            job: "50".to_owned(),
+            workflow: String::new(),
+            name: "pipeline-50".to_owned(),
+            url: URL.to_owned(),
+            ..check("own", state)
+        };
+        let judged = |state: CheckState, mut checks: Vec<Check>| {
+            reconcile(&mut checks, own(state));
+            let decision = decide(&checks, &BTreeMap::new(), 90, false);
+            (decision, checks)
+        };
+        let done = CheckState::Done;
+        let green = || vec![check("a", done(Conclusion::Success))];
+        // A failed pipeline with green jobs is red, and a usable finding.
+        let (decision, checks) = judged(done(Conclusion::Failure), green());
+        assert_eq!(decision, Decision::Final(CiVerdict::Red));
+        let lines = render(CiVerdict::Red, &checks, &[], &BTreeMap::new(), URL, false);
+        assert_eq!(lines[1], format!("failed 50 pipeline-50 failure {URL}"));
+        assert_eq!(
+            super::super::checks::red(&lines.join("\n")),
+            Ok(super::super::checks::Red::Findings {
+                text: format!("## 1. blocking: the job pipeline-50 failed\n{URL}\n"),
+                jobs: 1,
+            })
+        );
+        for (state, checks, expected) in [
+            (done(Conclusion::Success), green(), CiVerdict::Green),
+            (done(Conclusion::Skipped), green(), CiVerdict::Green),
+            (done(Conclusion::Cancelled), Vec::new(), CiVerdict::Red),
+            (CheckState::WaitingApproval, green(), CiVerdict::Manual),
+        ] {
+            assert_eq!(judged(state, checks).0, Decision::Final(expected));
+        }
+        for checks in [green(), Vec::new()] {
+            assert_eq!(judged(CheckState::Running, checks).0, Decision::Wait);
+        }
+        // An infrastructure failure keeps its retry, whatever the pipeline says.
+        let mut infra = check("a", done(Conclusion::Failure));
+        infra.infra = Some("runner_system_failure".to_owned());
+        for state in [done(Conclusion::Failure), CheckState::Running] {
+            let (decision, _) = judged(state, vec![infra.clone()]);
+            assert_eq!(decision, Decision::Retry(vec![infra.clone()]));
+        }
+        // A failure is definite beside a button nobody pressed.
+        let held = vec![
+            check("a", done(Conclusion::Failure)),
+            check("b", CheckState::WaitingApproval),
+        ];
+        let (decision, _) = judged(CheckState::WaitingApproval, held);
+        assert_eq!(decision, Decision::Final(CiVerdict::Red));
+    }
 
     #[test]
     fn heads_are_full_shas_in_either_case() {

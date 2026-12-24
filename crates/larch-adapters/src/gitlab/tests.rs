@@ -3556,6 +3556,12 @@ mod gitlab_tests {
                     200,
                     job,
                 ),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/pipelines/50/bridges?per_page=100"),
+                    200,
+                    "[]",
+                ),
                 Exchange::new("GET", &request, 200, &merge_request_at(HEAD, merged)),
                 Exchange::new(
                     "GET",
@@ -3616,6 +3622,7 @@ mod gitlab_tests {
             url,
             seconds,
             project,
+            notes,
         } = harness
             .run(forge.gating_ci(change, HEAD))
             .expect("merged results")
@@ -3623,6 +3630,7 @@ mod gitlab_tests {
             panic!("a merge commit whose second parent is the head is the head's");
         };
         assert_eq!(checks.len(), 1);
+        assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(project.as_deref(), Some("group/sub/project"));
         assert_eq!(
             url.as_deref(),

@@ -6,7 +6,8 @@ mod gating_tests {
     use crate::implement_epic_commands::{
         CiWaitArgs,
         gating::gated_wait,
-        landing::{CiResult, ci_wait_for, ci_wait_verb, land, land_given, patient},
+        landing::{CiResult, CiStopKind, ci_wait_for, ci_wait_verb, land, land_given, patient},
+        scripted::{reformat_make, reformat_recheck},
     };
     use larch_core::implement_epic::{
         ci::{CheckState, CiVerdict, Conclusion},
@@ -46,7 +47,8 @@ mod gating_tests {
             head,
             start,
             &mut notes,
-        ));
+        ))
+        .map_err(String::from);
         (result, notes)
     }
 
@@ -880,8 +882,148 @@ mod gating_tests {
             HEAD,
             false,
         ));
-        timed_out(result);
+        timed_out(result.map_err(String::from));
         assert_eq!(waited(&world), 7_200);
+    }
+
+    #[test]
+    fn a_downstream_note_is_said_once_and_named_at_the_limit() {
+        let (world, pr, project) = world(ForgeKind::GitLab);
+        merged_results(&world, &pr, &project, Some([TIP, HEAD]));
+        let note = "bridge deploy (8) waits";
+        world
+            .forge
+            .state()
+            .pipelines
+            .get_mut("50")
+            .expect("pipeline")
+            .notes = vec![note.to_owned()];
+        world
+            .forge
+            .script_checks(&project, MERGE, vec![vec![running("deploy")]]);
+        let (result, notes) = wait(&world, &pr, HEAD, false);
+        let error = timed_out(result);
+        assert!(error.ends_with(note), "{error}");
+        assert_eq!(notes, [note]);
+    }
+
+    /// A protocol-2 run whose step `s1` is a reformat step, its PR open at
+    /// `HEAD`.
+    fn reformat(kind: ForgeKind) -> (World, String, String) {
+        let (world, pr, project) = world(kind);
+        world.run.write("protocol", "2\n").expect("protocol");
+        let issue = format!("{project}#2");
+        world
+            .forge
+            .add_issue(&issue, "Format", "```reformat\nmake fmt\n```\n");
+        world.forge.add_change(&pr, "2-reformat", HEAD);
+        let mut step = Step::new("s1", StepKind::Reformat, Some(&issue));
+        step.state = StepState::Doing;
+        step.mr = vec![pr.clone()];
+        step.head = vec![HEAD.to_owned()];
+        world
+            .run
+            .save_table(&StateTable::new(vec![step]))
+            .expect("table");
+        (world, pr, project)
+    }
+
+    /// The last lines of `reformat-do` and `reformat-check`, each in a world
+    /// `set` prepared.
+    fn reformatted(kind: ForgeKind, set: impl Fn(&World, &str, &str)) -> [String; 2] {
+        [true, false].map(|make| {
+            let (world, pr, project) = reformat(kind);
+            set(&world, &pr, &project);
+            let workspace = FakeWorkspace::default();
+            let (forge, pace, run) = (world.dyn_forge(), &world.pace, &world.run);
+            let lines = if make {
+                block_on(reformat_make(forge, pace, run, &workspace, "s1"))
+            } else {
+                block_on(reformat_recheck(forge, pace, run, &workspace, "s1"))
+            };
+            assert_eq!(starts(&world), 0, "a reformat starts no CI");
+            lines.expect("lines").last().expect("verdict").clone()
+        })
+    }
+
+    #[test]
+    fn both_reformat_waits_finish_on_a_merged_results_pipeline() {
+        let verdicts = reformatted(ForgeKind::GitLab, |world, pr, project| {
+            merged_results(world, pr, project, Some([TIP, HEAD]));
+            world.forge.script_checks(
+                project,
+                MERGE,
+                vec![
+                    vec![running("build")],
+                    vec![check("build", Conclusion::Success)],
+                ],
+            );
+        });
+        assert!(verdicts[0].starts_with("agreed "), "{verdicts:?}");
+        assert!(verdicts[1].starts_with("match "), "{verdicts:?}");
+    }
+
+    #[test]
+    fn a_reformat_wait_that_ends_short_says_why() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let with = |state: CheckState| {
+                reformatted(kind, |world, pr, project| {
+                    head_pipeline(world, kind, pr, project);
+                    let mut check = check("build", Conclusion::Failure);
+                    check.state = state;
+                    world.forge.script_checks(project, HEAD, vec![vec![check]]);
+                })
+            };
+            let red = with(CheckState::Done(Conclusion::Failure));
+            assert_eq!(red, ["full red CI", "full red CI"]);
+            let manual = with(CheckState::WaitingApproval);
+            assert_eq!(manual, ["full manual CI", "full manual CI"]);
+            for verdict in with(CheckState::Running) {
+                assert!(
+                    verdict.starts_with("full CI timeout: ") && !verdict.contains("moved head"),
+                    "{verdict}"
+                );
+            }
+            let unread = reformatted(kind, |world, _, _| {
+                let failures = &mut world.forge.state().fail_times;
+                failures.insert("gating_ci".to_owned(), 5);
+            });
+            for verdict in unread {
+                assert!(verdict.starts_with("full failed CI read: "), "{verdict}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_wait_tells_a_moved_head_from_every_other_stop() {
+        for protocol in [1, 2] {
+            let kind = |set: &dyn Fn(&World, &str)| {
+                let (world, pr, _) = world(ForgeKind::GitHub);
+                set(&world, &pr);
+                block_on(ci_wait_for(
+                    world.dyn_forge(),
+                    &world.pace,
+                    protocol,
+                    &pr,
+                    HEAD,
+                    false,
+                ))
+                .expect_err("no verdict")
+                .kind
+            };
+            let moved = kind(&|world, pr| world.forge.add_change(pr, "feature", MERGE));
+            assert_eq!(moved, CiStopKind::MovedHead, "protocol {protocol}");
+            let closed = kind(&|world, pr| {
+                let mut state = world.forge.state();
+                state.changes.get_mut(pr).expect("change").state = ChangeState::Closed;
+            });
+            assert_eq!(closed, CiStopKind::Closed, "protocol {protocol}");
+            assert_eq!(
+                kind(&|_, _| ()),
+                CiStopKind::TimedOut,
+                "protocol {protocol}"
+            );
+        }
     }
 
     #[test]

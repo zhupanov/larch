@@ -5,7 +5,7 @@
 
 use super::{
     binding::Pace,
-    landing::{CiResult, fetch_related, patient},
+    landing::{CiResult, CiStop, CiStopKind, fetch_related, patient},
 };
 use larch_core::implement_epic::{
     ci::{self, Check, CiVerdict, Decision},
@@ -42,6 +42,8 @@ struct Waiter<'a> {
     unanswered: bool,
     /// Polls in a row that read the open change as conflicting.
     conflicts: u32,
+    /// The last gate's notes on its downstream pipelines.
+    last_notes: Vec<String>,
 }
 
 impl<'a> Waiter<'a> {
@@ -62,21 +64,30 @@ impl<'a> Waiter<'a> {
         &mut self,
         what: &str,
         read: impl FnMut() -> larch_core::implement_epic::forge::RunFuture<'a, T>,
-    ) -> Result<T, String> {
-        patient(self.pace, self.limit_at(), what, self.notes, read).await
+    ) -> Result<T, CiStop> {
+        patient(self.pace, self.limit_at(), what, self.notes, read)
+            .await
+            .map_err(|why| CiStop::new(CiStopKind::Read, why))
     }
 
     /// One poll: `Some` ends the wait.
-    async fn poll(&mut self, settings: &RepoSettings) -> Result<Option<CiResult>, String> {
+    async fn poll(&mut self, settings: &RepoSettings) -> Result<Option<CiResult>, CiStop> {
         let (forge, pr, head) = (self.forge, self.pr, self.head);
         let change = self.read(pr, move || forge.read_change(pr)).await?;
         if change.state == ChangeState::Closed {
-            return Err(format!("{pr} is closed"));
+            return Err(CiStop::new(CiStopKind::Closed, format!("{pr} is closed")));
         }
         // A short head is refused whatever the state: a prefix of a merged
         // change's head would otherwise wait to the limit.
         if change.state == ChangeState::Open || ci::full_sha(head).is_err() {
-            ci::head_check(head, pr, &change.head)?;
+            ci::head_check(head, pr, &change.head).map_err(|why| {
+                let kind = if ci::full_sha(head).is_ok() {
+                    CiStopKind::MovedHead
+                } else {
+                    CiStopKind::Refused
+                };
+                CiStop::new(kind, why)
+            })?;
         }
         // Only an open change has been checked at the reviewed head: a
         // merged one may sit at a head nobody reviewed, so it is never started.
@@ -104,7 +115,14 @@ impl<'a> Waiter<'a> {
                 url,
                 seconds,
                 project,
+                notes,
             } => {
+                for note in &notes {
+                    if !self.notes.contains(note) {
+                        self.say(note.clone());
+                    }
+                }
+                self.last_notes = notes;
                 let url = url.unwrap_or_else(|| change.url.clone());
                 let runs_in = project.unwrap_or_else(|| self.project.clone());
                 self.decide(&change, settings, &checks, &url, seconds, &runs_in)
@@ -123,7 +141,7 @@ impl<'a> Waiter<'a> {
         url: &str,
         seconds: Option<u64>,
         runs_in: &str,
-    ) -> Result<Option<CiResult>, String> {
+    ) -> Result<Option<CiResult>, CiStop> {
         let elapsed = self.elapsed();
         match ci::decide(checks, &self.retries, elapsed, settings.requires_checks) {
             Decision::Final(verdict) => {
@@ -163,7 +181,7 @@ impl<'a> Waiter<'a> {
                         Err(error) if error.kind == FailureKind::StillRunning => {
                             self.say(ci::rerun_held_line(&job, &error));
                         }
-                        Err(error) => return Err(error.to_string()),
+                        Err(error) => return Err(refused(error.to_string())),
                     }
                 }
                 Ok(None)
@@ -185,7 +203,7 @@ impl<'a> Waiter<'a> {
         &mut self,
         settings: &RepoSettings,
         open: bool,
-    ) -> Result<Option<CiResult>, String> {
+    ) -> Result<Option<CiResult>, CiStop> {
         let elapsed = self.elapsed();
         let due =
             open && self.start && self.first_try.is_none() && elapsed >= limits::CI_START_SECONDS;
@@ -227,7 +245,7 @@ impl<'a> Waiter<'a> {
 
     /// Start the change's CI. A refusal with the forge's own message fails
     /// the wait; any other failure is tried again from the next poll.
-    async fn try_start(&mut self) -> Result<(), String> {
+    async fn try_start(&mut self) -> Result<(), CiStop> {
         let now = self.pace.now();
         self.first_try.get_or_insert(now);
         let pr = self.pr;
@@ -237,9 +255,9 @@ impl<'a> Waiter<'a> {
                 self.started = Some((id, url));
                 Ok(())
             }
-            Ok(StartResult::Refused(message)) => {
-                Err(format!("the forge refused to start CI on {pr}: {message}"))
-            }
+            Ok(StartResult::Refused(message)) => Err(refused(format!(
+                "the forge refused to start CI on {pr}: {message}"
+            ))),
             Ok(StartResult::Unsupported) => {
                 let kind = self.forge.kind().as_str();
                 self.say(format!(
@@ -251,7 +269,9 @@ impl<'a> Waiter<'a> {
                 self.failed_starts += 1;
                 let tries = limits::CI_READ_TRIES;
                 if self.failed_starts >= tries {
-                    return Err(format!("starting CI on {pr} failed {tries} times: {error}"));
+                    return Err(refused(format!(
+                        "starting CI on {pr} failed {tries} times: {error}"
+                    )));
                 }
                 self.say(format!(
                     "POST {pr} pipeline failed ({} of {tries}), looked for at the next poll: {error}",
@@ -266,7 +286,7 @@ impl<'a> Waiter<'a> {
 
     /// After a failed start: take a pipeline it may have made, else try again
     /// while the change is `open` at the reviewed head.
-    async fn adopt_or_start(&mut self, open: bool) -> Result<(), String> {
+    async fn adopt_or_start(&mut self, open: bool) -> Result<(), CiStop> {
         let (forge, pr) = (self.forge, self.pr);
         let what = format!("{pr}'s pipelines");
         let pipelines = self.read(&what, move || forge.ci_pipelines(pr)).await?;
@@ -297,12 +317,21 @@ impl<'a> Waiter<'a> {
         {
             return format!("starting CI on {} failed: {error}", self.pr);
         }
-        format!(
+        let mut text = format!(
             "CI on {} did not finish within {} s",
             self.head,
             limits::CI_LIMIT_SECONDS
-        )
+        );
+        for note in &self.last_notes {
+            text.push_str("; ");
+            text.push_str(note);
+        }
+        text
     }
+}
+
+const fn refused(why: String) -> CiStop {
+    CiStop::new(CiStopKind::Refused, why)
 }
 
 fn none_line() -> String {
@@ -328,12 +357,12 @@ pub async fn gated_wait(
     head: &str,
     start: bool,
     notes: &mut Vec<String>,
-) -> Result<CiResult, String> {
+) -> Result<CiResult, CiStop> {
     let project = project_of(pr)
-        .ok_or_else(|| format!("`{pr}` is no PR"))?
+        .ok_or_else(|| refused(format!("`{pr}` is no PR")))?
         .to_owned();
     if head.is_empty() || head.len() > 40 || !head.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        ci::full_sha(head)?;
+        ci::full_sha(head).map_err(refused)?;
     }
     let iid = pr
         .rsplit_once(['#', '!'])
@@ -358,6 +387,7 @@ pub async fn gated_wait(
         last_error: None,
         unanswered: false,
         conflicts: 0,
+        last_notes: Vec::new(),
     };
     let project = waiter.project.clone();
     let settings = waiter
@@ -371,7 +401,7 @@ pub async fn gated_wait(
             return Ok(result);
         }
         if waiter.elapsed() >= limits::CI_LIMIT_SECONDS {
-            return Err(waiter.timed_out());
+            return Err(CiStop::new(CiStopKind::TimedOut, waiter.timed_out()));
         }
         pace.sleep(limits::CI_POLL_SECONDS).await;
     }
