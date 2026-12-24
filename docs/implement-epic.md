@@ -1732,8 +1732,9 @@ This runs with no clone and no model request. It uses a 30 s poll and a 2 h limi
 - `<url>` is the PR's checks page, and `<seconds>` the wall time from the first check's start to the last one's end.
 - A "job" in the `failed`, `retried` and `slow` lines is a check run, matched by workflow and job name.
 - **Infrastructure failures are retried**, up to 2 times per job (runner lost, system failure, a source-fetch failure or a container action's image build failure before the script ran). Only when every failed job is of this kind; one code failure makes the run red as it is. A rerun GitHub refuses because the job's workflow run is still running (403 `already running`) is noted and asked again at the next poll, with no retry spent; any other refused rerun ends the wait.
-- **A gate takes its cause from the job it needs** (#9756). On GitHub, a failed job that says only that a job it needs failed counts as infrastructure, reason `needs-failed`, when its workflow run has another failed job and every other one is infrastructure.
-  - It says only that when its one failed step is named `Require <what> to pass` and its failure annotations are `<job> result=failure`, at least one, and `Process completed with exit code 1.`, all pages read. Any other gate failure is the code's.
+- **A gate takes its cause from the job it needs** (#9756). On GitHub, a failed job that says only that jobs it needs failed counts as infrastructure, reason `needs-failed`, when each job it names failed in the same workflow run and every other failed job of the run is infrastructure.
+  - It says only that when its one failed step is named `Require <what> to pass` and its failure annotations are `<name> result=failure`, at least one, and `Process completed with exit code 1.`, all pages read. Any other gate failure is the code's.
+  - `<name>` may hold spaces. It names a job whose display name is `<name>`, or starts with `<name>` and a space: `rust-full shard` names `rust-full shard 1`, and `test-harnesses` names `test-harnesses (1)`. A name no failed job of the run has leaves every gate of the run a code failure.
   - Only the jobs it needs are rerun, since GitHub reruns the jobs that depend on them too. It spends no retry of its own.
 - **No CI**: after 60 s the head has no check run and no status, and the base branch requires no status check. Report `none`.
 - Output:

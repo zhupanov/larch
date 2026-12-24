@@ -2335,13 +2335,21 @@ mod github_run_forge_tests {
         let need = failure("rust-deny result=failure");
         let own = failure("coverage is under 88%");
         let warning = json!({"annotation_level": "warning", "message": "slow runner"});
-        let full = vec![need.clone(); 100];
+        let unmatched = failure("tests result=failure");
+        let mut full = vec![need.clone(); 99];
+        full.push(exit.clone());
         for (pages, infra, why) in [
             (
                 vec![(GATE, 200, json!([exit, need, warning]))],
                 Some("needs-failed"),
                 "only the failed need",
             ),
+            (
+                vec![(GATE, 200, json!([exit, unmatched]))],
+                None,
+                "a job that did not fail in the run",
+            ),
+            (vec![(GATE, 200, json!([need]))], None, "no exit code"),
             (
                 vec![(GATE, 200, json!([exit, need, own]))],
                 None,

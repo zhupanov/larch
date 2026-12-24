@@ -1302,24 +1302,24 @@ jobs:
           fi
           case "$mode" in
             full)
-              test "$FULL_SHARDS_RESULT" = success || { printf '::error::rust-full-shards result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
-              test "$FULL_POLICY_RESULT" = success || { printf '::error::rust-full-policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
-              test "$FULL_TOOL_RESULT" = success || { printf '::error::rust-full-lcov-tool result=%s\n' "$FULL_TOOL_RESULT"; exit 1; }
+              test "$FULL_SHARDS_RESULT" = success || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
+              test "$FULL_POLICY_RESULT" = success || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
+              test "$FULL_TOOL_RESULT" = success || { printf '::error::rust-full LCOV tool result=%s\n' "$FULL_TOOL_RESULT"; exit 1; }
               test "$PARTIAL_RESULT" = skipped || { printf '::error::rust-partial result=%s\n' "$PARTIAL_RESULT"; exit 1; }
               test "$SKIP_RESULT" = skipped || { printf '::error::rust-skip result=%s\n' "$SKIP_RESULT"; exit 1; }
               ;;
             partial)
               test "$PARTIAL_RESULT" = success || { printf '::error::rust-partial result=%s\n' "$PARTIAL_RESULT"; exit 1; }
-              test "$FULL_SHARDS_RESULT" = skipped || { printf '::error::rust-full-shards result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
-              test "$FULL_POLICY_RESULT" = skipped || { printf '::error::rust-full-policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
-              test "$FULL_TOOL_RESULT" = skipped || { printf '::error::rust-full-lcov-tool result=%s\n' "$FULL_TOOL_RESULT"; exit 1; }
+              test "$FULL_SHARDS_RESULT" = skipped || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
+              test "$FULL_POLICY_RESULT" = skipped || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
+              test "$FULL_TOOL_RESULT" = skipped || { printf '::error::rust-full LCOV tool result=%s\n' "$FULL_TOOL_RESULT"; exit 1; }
               test "$SKIP_RESULT" = skipped || { printf '::error::rust-skip result=%s\n' "$SKIP_RESULT"; exit 1; }
               ;;
             skip)
               test "$SKIP_RESULT" = success || { printf '::error::rust-skip result=%s\n' "$SKIP_RESULT"; exit 1; }
-              test "$FULL_SHARDS_RESULT" = skipped || { printf '::error::rust-full-shards result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
-              test "$FULL_POLICY_RESULT" = skipped || { printf '::error::rust-full-policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
-              test "$FULL_TOOL_RESULT" = skipped || { printf '::error::rust-full-lcov-tool result=%s\n' "$FULL_TOOL_RESULT"; exit 1; }
+              test "$FULL_SHARDS_RESULT" = skipped || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
+              test "$FULL_POLICY_RESULT" = skipped || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
+              test "$FULL_TOOL_RESULT" = skipped || { printf '::error::rust-full LCOV tool result=%s\n' "$FULL_TOOL_RESULT"; exit 1; }
               test "$PARTIAL_RESULT" = skipped || { printf '::error::rust-partial result=%s\n' "$PARTIAL_RESULT"; exit 1; }
               ;;
             *) printf '::error::invalid Rust CI mode=%s\n' "$mode"; exit 1 ;;
@@ -1684,10 +1684,10 @@ jobs:
           skip_result="${{ needs.rust-skip.result }}"
           [ "$lint_result" = success ] || { echo "::error::rust-lint result=$lint_result"; exit 1; }
           [ "$deny_result" = success ] || { echo "::error::rust-deny result=$deny_result"; exit 1; }
-          # `implement-epic ci-wait` reads `<job> result=failure` as a failure of that job alone.
-          for lane in "rust-full-shards $full_shards_result" "rust-full-policy $full_policy_result" \
+          # `implement-epic ci-wait` reads `<display name> result=failure` as a failure of that job alone.
+          for lane in "rust-full shard $full_shards_result" "rust-full policy $full_policy_result" \
             "rust-partial $partial_result" "rust-skip $skip_result"; do
-            [ "${lane#* }" != failure ] || { echo "::error::${lane%% *} result=failure"; exit 1; }
+            [ "${lane##* }" != failure ] || { echo "::error::${lane% *} result=failure"; exit 1; }
           done
           case "$full_shards_result:$full_policy_result:$partial_result:$skip_result" in
             success:success:skipped:skipped|skipped:skipped:success:skipped|skipped:skipped:skipped:success) ;;
