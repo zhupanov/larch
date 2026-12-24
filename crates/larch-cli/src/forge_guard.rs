@@ -39,7 +39,6 @@ pub const fn forge_scoped(domain: &Domain) -> bool {
             | Domain::Clarify(_)
             | Domain::Debate(_)
             | Domain::Decompose(_)
-            | Domain::Deps(_)
             | Domain::Design(_)
             | Domain::Diagrams(_)
             | Domain::Difficulty(_)

@@ -56,7 +56,6 @@ mod collector_commands;
 mod debate_commands;
 mod debate_publication_commands;
 mod decompose_commands;
-mod deps_audit_commands;
 mod design_commands;
 mod design_dialectic_commands;
 mod design_finalize_commands;
@@ -300,9 +299,6 @@ enum Domain {
     /// Working-tree checkpoint and scope compatibility commands.
     #[command(subcommand)]
     DirtyTree(DirtyTreeCommand),
-    /// The `/deps` open-issue dependency audit: reads, plan, and one apply.
-    #[command(subcommand)]
-    Deps(DepsCommand),
     /// `/design` Split-path decomposition and panel commands.
     #[command(subcommand)]
     Decompose(DecomposeCommand),
@@ -2021,28 +2017,6 @@ enum SessionCommand {
 }
 
 #[derive(Subcommand)]
-enum DepsCommand {
-    /// Resolve the audited repository and report whether `origin` matches it.
-    #[command(name = "resolve-repo", disable_help_flag = true)]
-    ResolveRepo(RawCompatibilityArguments),
-    /// Read every open issue, its comments, and its dependency edges.
-    #[command(disable_help_flag = true)]
-    Fetch(RawCompatibilityArguments),
-    /// Scan fetched issue prose for explicit dependency declarations.
-    #[command(name = "explicit-refs", disable_help_flag = true)]
-    ExplicitRefs(RawCompatibilityArguments),
-    /// Validate and record the operator's proposal document.
-    #[command(name = "write-proposals", disable_help_flag = true)]
-    WriteProposals(RawCompatibilityArguments),
-    /// Compose the one plan the operator approves.
-    #[command(disable_help_flag = true)]
-    Plan(RawCompatibilityArguments),
-    /// Apply exactly the mutations the approved plan carries.
-    #[command(disable_help_flag = true)]
-    Apply(RawCompatibilityArguments),
-}
-
-#[derive(Subcommand)]
 enum ScoutCommand {
     /// Scout dynamic reviewer archetypes through the Cursor then Claude tiers.
     #[command(name = "dynamic-archetypes", disable_help_flag = true)]
@@ -3116,20 +3090,6 @@ fn run(
             }
             DebateCommand::AbortRun(arguments) => debate_commands::abort_run(&arguments.arguments),
             DebateCommand::InitRun(arguments) => debate_commands::init_run(&arguments.arguments),
-        }),
-        Domain::Deps(command) => Ok(match command {
-            DepsCommand::ResolveRepo(arguments) => {
-                deps_audit_commands::resolve_repo(&arguments.arguments)
-            }
-            DepsCommand::Fetch(arguments) => deps_audit_commands::fetch(&arguments.arguments),
-            DepsCommand::ExplicitRefs(arguments) => {
-                deps_audit_commands::explicit_refs(&arguments.arguments)
-            }
-            DepsCommand::WriteProposals(arguments) => {
-                deps_audit_commands::write_proposals(&arguments.arguments)
-            }
-            DepsCommand::Plan(arguments) => deps_audit_commands::plan(&arguments.arguments),
-            DepsCommand::Apply(arguments) => deps_audit_commands::apply(&arguments.arguments),
         }),
         Domain::ExecutionIssues(command) => Ok(match command {
             ExecutionIssuesCommand::Append(arguments) => {

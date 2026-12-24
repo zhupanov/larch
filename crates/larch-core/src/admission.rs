@@ -196,7 +196,7 @@ pub fn parse_prose_blockers(text: &str) -> Vec<u64> {
 /// than by each scanner. What survives is trimmed, with list and emphasis
 /// markup removed, so a keyword pattern can be anchored at the line start.
 #[must_use]
-pub fn prose_reference_lines(text: &str) -> Vec<String> {
+fn prose_reference_lines(text: &str) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut in_fence = false;
     for raw_line in text.lines() {

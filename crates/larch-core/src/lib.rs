@@ -403,16 +403,6 @@ pub use issue::{
     render_implementation_lease, upsert_implementation_lease,
 };
 pub use issue::{
-    DEPS_GROUPS, DepsEdge, DepsFetchArtifacts, DepsFetchedIssue, DepsIssueMap, DepsLiveIssue,
-    DepsMutation, DepsPartialAudit, DepsPlanInputs, GH_ERROR_CHARS, MUTATION_ERROR_CHARS,
-    deps_compact_json, deps_edge_would_cycle, deps_explicit_refs, deps_failed_fetch,
-    deps_fetch_artifacts, deps_flat_error, deps_group_for_title, deps_is_mutable_regular,
-    deps_issue_map, deps_issue_title, deps_normal_edge, deps_partial_audit, deps_plan,
-    deps_plan_writes_allowed, deps_pretty_json, deps_proposal_edges, deps_proposal_mutations,
-    deps_revalidate_edge, deps_sanitize_outbound_body, deps_snapshot_numbers,
-    deps_validate_snapshot_membership, deps_warning, json_positive_integer, parse_prose_blocks,
-};
-pub use issue::{
     DescriptionBlock, DescriptionWriter, EPIC_PROPOSAL_BLOCK_MARKER, FOREIGN_BLOCK_CHANGED,
     IMPLEMENT_EPIC_MARKER_PREFIX, MALFORMED_EPIC_DESCRIPTION, NESTED_DESCRIPTION_BLOCKS,
     check_shared_description_write, compose_gitlab_epic_description, description_blocks,

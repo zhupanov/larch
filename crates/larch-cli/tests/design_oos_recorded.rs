@@ -153,3 +153,33 @@ fn recorded_design_oos_contract() {
         }
     }
 }
+
+/// With more than one issue allowed per run, overlapping file scopes order the
+/// filed follow-ups.
+#[test]
+fn prepare_orders_follow_ups_with_overlapping_file_scopes() {
+    let sandbox = tempfile::TempDir::new().expect("sandbox");
+    let design = sandbox.path().join("design");
+    std::fs::create_dir(&design).expect("design directory");
+    std::fs::write(
+        design.join("oos-accepted-design.md"),
+        concat!(
+            "### OOS_1: first\n- **Description**: update `src/shared.rs:1-10`.\n\n",
+            "### OOS_2: second\n- **Description**: update `src/shared.rs:5-15`.\n\n",
+            "### OOS_3: third\n- **Description**: update `src/other.rs:5-15`.\n",
+        ),
+    )
+    .expect("accepted follow-ups");
+    assert_cmd::Command::cargo_bin("larch")
+        .expect("larch binary")
+        .args(["design", "file-oos-prepare", "--design-tmpdir"])
+        .arg(&design)
+        .env("HOME", sandbox.path())
+        .env("OOS_ISSUES_PER_RUN_CAP", "3")
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(design.join("oos-intra-batch-deps.tsv")).expect("dependency rows"),
+        "1\t2\n"
+    );
+}

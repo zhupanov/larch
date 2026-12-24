@@ -43,7 +43,6 @@ permissions or hooks only to silence the compatibility warning.
 - [`/file-bug`](#file-bug)
 - [`/clean-larch`](#clean-larch)
 - [`/debate`](#debate)
-- [`/deps`](#deps)
 - [`/design`](#design)
 - [`/difficulty-calibration`](#difficulty-calibration)
 - [`/epic`](#epic)
@@ -71,6 +70,12 @@ permissions or hooks only to silence the compatibility warning.
 **Source**: [`skills/block-issue/SKILL.md`](../skills/block-issue/SKILL.md)
 
 Express a native GitHub blocked-by relationship between two issues using the `addBlockedBy` GraphQL mutation. ISSUE_A is marked as blocked by ISSUE_B. Repo is auto-detected from `gh repo view` when `--repo` is omitted. Live mutation requires `--operator-invoked`. Triage-controlled calls also require the target's expected timestamp, recheck security and protected lifecycle state immediately before mutation, verify the exact relation, and return a fresh timestamp. On a GitLab `origin`, ISSUE_A and ISSUE_B are issue iids of the `origin` project, the relationship is an `is_blocked_by` link, and a project without blocking links is refused; triage-controlled calls stay GitHub-only.
+
+No command scans the backlog for missing dependencies. They are found in three places:
+
+- **At filing.** [`/issue`](#issue) compares each new issue with the open ones in its snapshot of the 100 newest issues, and wires the edges it finds together with those the caller supplies.
+- **In the plan.** An approved [`/epic`](#epic) proposal or `/design` partition records the edges between its leaves. A plan names its own blockers on a `Native blockers:` line, which [admission compares with the live edges](issue-anchored-plan.md#plan-receipt-and-native-blocker-freshness-m4m5).
+- **By an explicit request.** `/block-issue` adds the one edge the operator names.
 
 ### `/file-bug`
 
@@ -117,20 +122,6 @@ An issue source moves from its original title to `[DEBATING]` only after all adm
 **Source**: [`skills/design/SKILL.md`](../skills/design/SKILL.md)
 
 Design an implementation plan with the mechanical plan-review panel. `/design` uses a single direct-drafting flow: Step 2a writes sentinel artifacts, Step 2b drafts the plan from direct codebase inspection, and Step 3 runs the full plan-review panel. `-p`/`--partition` requests the Step 2b.5 partition/break-up flow when no plan-size threshold trips. After one exact partition approval, `/design` delegates the prepared batch and dependency TSV to `/epic`; that child keeps semantic deduplication, converts the original issue in place, and returns a verified completion sentinel instead of closing the original. Optional `--brainstorm` runs Step 1d.5 ideation before the Step 1d.7 outline-approval gate (Gate A re-entry only post-plan); Gate B auto-applies accepted findings by default, `--per-round-approval` restores the explicit per-round prompt (the former manual flag is rejected), and `--skip-approve`/`-s` auto-approves the Step 1d.7 outline and Gate C final plan (no other prompts are skipped); see `skills/design/references/flags.md`. Internal-only flags also live there. `--difficulty <tier>` sets the starting plan-review tier. A bare feature description (no `<issue-N>`) creates an issue first. After final approval, **Step 5b** may file accepted non-security OOS items via `/larch:issue` (`[OOS]` prefix) before **Step 5c** writes the `larch:plan` block to the issue; **Step 6** removes the design tmpdir.
-
-### `/deps`
-
-**Arguments**: `[--repo owner/name] [--pair-cap N]`
-
-**Source**: [`skills/deps/SKILL.md`](../skills/deps/SKILL.md)
-
-Audit all open GitHub issues in one approval-gated flow. `/deps` displays issues as DESIGNING, DESIGNED, IMPLEMENTING, and REGULAR by title prefix, but only mutable REGULAR issues are eligible for body rewrites or `not planned` stale closes. Mutable REGULAR excludes in-flight prefixes, busy prefixes (`[STALLED]`, `[DONE]`, `[PLANNED]`, `[IN PROGRESS]`, `[LOCKED]`), and `[OOS]`.
-
-Code-based REGULAR refresh requires the checkout `origin` slug to match the effective `--repo` and requires a fresh `origin/main`; on mismatch or fetch failure, `/deps` skips rewrites and closes instead of comparing issue claims against the wrong code. Fetched issue titles, bodies, and comments are untrusted and are consumed through delimiter-wrapped artifacts from `deps fetch`; proposal endpoints are validated against that fetch snapshot before planning.
-
-Dependency inference runs on every open issue. It performs a deterministic explicit-reference pass over all fetched bodies and comments before latent semantic pairing. New blocked-by writes are REGULAR-client-only, use `/block-issue`, and never auto-flip a dependency when the proposed client is in flight. Both-in-flight pairs produce loud warnings and write no edge. `--pair-cap` bounds latent pairs only; when it skips latent pairs, the plan is marked partial and dependency writes are blocked unless the operator explicitly confirms partial-audit approval.
-
-All GitHub mutations are grouped behind one `AskUserQuestion` gate: approve all, apply rewrites and closes only, or cancel. Apply revalidates title state, open state, mutable REGULAR eligibility, duplicates, and cycles immediately before each write.
 
 ### `/fluff-analysis`
 

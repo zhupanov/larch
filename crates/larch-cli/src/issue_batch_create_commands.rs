@@ -1140,6 +1140,23 @@ mod tests {
         );
     }
 
+    /// `/issue --input-file` with one item and `--blocked-by-issue`.
+    #[test]
+    fn a_one_item_batch_wires_the_requested_blocker() {
+        let plan = BatchCreatePlan::parse(
+            "ITEM_1_TITLE=One\nITEM_1_BODY_FILE=/tmp/one\nITEMS_TOTAL=1\n",
+            "ITEM_1_VERDICT=CREATE\nITEM_1_BLOCKED_BY=42\nBLOCKED_BY_ISSUE=42\nBLOCKED_BY_ISSUE_ID=9042\n",
+        )
+        .expect("plan");
+        let gateway = FakeGateway::with_creates(vec![Ok(created(1))]);
+        let report = run_batch(&plan, &bodies(), &gateway, &mut |_| {});
+        assert_eq!((report.created, report.failed), (1, 0));
+        assert_eq!(
+            gateway.calls.into_inner(),
+            [Call::Create(1), Call::Edge(101, 42, Some(9042))]
+        );
+    }
+
     #[test]
     fn load_preflights_create_bodies_and_confines_every_batch_input() {
         let directory = TempDir::new().expect("temporary directory");
