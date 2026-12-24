@@ -667,7 +667,8 @@ fn check_calls(
 
 /// Whether `checker` is the one [`substitute`] names for `reviewer`: each
 /// before it failed its retry, for `reviewer` or on its own part, or answered
-/// no first review. Each failure comes before the call that stands in for it.
+/// no first review and was not called for `reviewer`. Each failure, and each
+/// failed retry for `reviewer`, comes before the call that stands in for it.
 fn stands_in(
     calls: &Calls<'_>,
     into: u32,
@@ -684,15 +685,14 @@ fn stands_in(
         if next == checker {
             return calls.started(reviewer, checker) >= Some(ready);
         }
-        if !order.contains(&(next.clone(), false)) {
-            let stood = calls
-                .failed(reviewer, &next)
-                .filter(|_| calls.started(reviewer, &next) >= Some(ready));
-            let own = calls.failed(&next, &next);
-            let Some(end) = stood.into_iter().chain(own).min() else {
+        let called = calls.started(reviewer, &next);
+        if called.is_some() || !order.contains(&(next.clone(), false)) {
+            let retried = calls.failed(reviewer, &next);
+            let stood = retried.filter(|_| called >= Some(ready));
+            let Some(end) = stood.or_else(|| calls.failed(&next, &next)) else {
                 return false;
             };
-            ready = ready.max(end);
+            ready = ready.max(end).max(retried.unwrap_or(end));
         }
         failed.push(next);
     }

@@ -172,32 +172,18 @@ pub fn read_optional(path: &std::path::Path) -> Result<Option<String>, String> {
 /// [`read_optional`] for evidence: only a path with no entry is absent.
 ///
 /// # Errors
-/// Names a file that is there and can't be read, a link to nothing and what is no
-/// regular file among them.
+/// Names an entry that can't be read or is no regular file, any link among them.
 pub fn read_evidence(path: &std::path::Path) -> Result<Option<String>, String> {
-    let read = || {
-        if std::fs::metadata(path)?.is_file() {
-            std::fs::read_to_string(path)
-        } else {
-            Err(std::io::Error::other("it is no regular file"))
-        }
-    };
-    loop {
-        match read() {
-            Ok(text) => return Ok(Some(text)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                match std::fs::symlink_metadata(path) {
-                    Err(_) => return Ok(None),
-                    Ok(entry) if entry.is_symlink() => {
-                        return Err(format!("{}: {error}", path.display()));
-                    }
-                    // It was written since: read it.
-                    Ok(_) => {}
-                }
-            }
-            Err(error) => return Err(format!("{}: {error}", path.display())),
-        }
+    let bad = |why: &dyn std::fmt::Display| format!("{}: {why}", path.display());
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(bad(&error)),
+        Ok(entry) if !entry.is_file() => return Err(bad(&"it is no regular file")),
+        Ok(_) => {}
     }
+    std::fs::read_to_string(path)
+        .map(Some)
+        .map_err(|error| bad(&error))
 }
 
 /// Parse an RFC 3339 timestamp into Unix seconds.

@@ -10,13 +10,13 @@
 
 use super::calls::Calls;
 use super::checks::{self, Files, generated};
-use super::cost::cli::{UsageRow, parse_usage};
+use super::cost::cli::UsageRow;
 use super::handback::compiled;
 use super::inputs::{self, Inputs, PANEL, REVIEW};
 use super::migrate::version_58_rounds;
 use super::panel_pins::Role;
 use super::reformat::Verdict;
-use super::reviewed::{Step, heads_of, list_round, reviewer_file};
+use super::reviewed::{Step, heads_of, list_round, numbered_file, reviewer_file};
 use super::rounds::{after_of, finding_heading, is_check, round_of_any};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,13 +24,6 @@ use std::collections::{BTreeMap, BTreeSet};
 /// other paths changed: each one's own `differs <PR> <head> <paths>` line,
 /// which the recheck alone writes.
 pub const RECHECK_FILE: &str = "reformat-recheck.txt";
-
-fn triage_round(name: &str) -> Option<u32> {
-    name.strip_prefix("triage-")?
-        .strip_suffix(".md")?
-        .parse()
-        .ok()
-}
 
 /// Whether the paths `record` limits its diffs to leave out nothing a review
 /// owes: none, or all a recheck found beyond the formatters of the step's one
@@ -161,7 +154,7 @@ impl<'a> Round<'a> {
 
     /// Whether `reviewer`'s file is a review's: no newer call of it failed.
     fn read_by(&self, reviewer: &str) -> bool {
-        self.texts.contains_key(reviewer) && self.calls.answered(reviewer, reviewer) != Some(false)
+        self.texts.contains_key(reviewer) && self.calls.stands(reviewer)
     }
 
     /// Why the review round is unfinished, `None` when every reviewer it owes
@@ -253,13 +246,14 @@ enum Reviewed {
     Every,
 }
 
-/// The step's rounds with a list, a triage, a reviewer's file or a review call
-/// that answered.
+/// The step's rounds with a list, a triage, a mark of a check after agreement,
+/// a reviewer's file or a review call that answered.
 fn rounds(files: &Files, rows: &[UsageRow]) -> Result<BTreeSet<u32>, String> {
     let of = |name: &String| {
         list_round(name)
             .or_else(|| reviewer_file(name).map(|(round, _)| round))
-            .or_else(|| triage_round(name))
+            .or_else(|| numbered_file(name, "triage"))
+            .or_else(|| numbered_file(name, "after"))
     };
     let mut rounds: BTreeSet<u32> = files.keys().filter_map(of).collect();
     rounds.append(&mut answered_reviews(files, rows)?);
@@ -306,8 +300,7 @@ pub fn prove(step: &Step<'_>) -> Result<(), String> {
     } else {
         Vec::new()
     };
-    let rows = step.usage.map(|text| parse_usage("cli-usage.tsv", text));
-    let rows = rows.transpose()?.unwrap_or_default();
+    let rows = step.rows()?;
     let mut full = false;
     let mut unfinished = None;
     let mut limited = None;
@@ -358,7 +351,8 @@ pub fn prove(step: &Step<'_>) -> Result<(), String> {
                 Reviewed::Every | Reviewed::No => {}
             }
         }
-        if !whole {
+        // A check that ended exhausted read nothing.
+        if !whole && (round.list.is_some() || !round.texts.is_empty()) {
             limited = Some(number);
         }
     }

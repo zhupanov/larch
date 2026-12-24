@@ -1122,6 +1122,65 @@ fn a_file_is_no_review_once_a_newer_call_failed() {
     }
 }
 
+/// #9765: the heads to land are read by a file that is still a review, not by
+/// one whose reviewer's newest call failed, though an earlier round reviewed.
+#[test]
+fn a_file_of_an_earlier_call_reads_no_heads() {
+    for kind in KINDS {
+        let mut world = World::new(kind);
+        world.review(&sha('a'), "");
+        world.review_round(2, &sha('b'), "");
+        world.change(&sha('a'), "read");
+        world.change(&sha('b'), "more");
+        assert_eq!(reviewed(&world.judge(&[&sha('b')])), READ, "no recorded outcome");
+        let calls = |last: &str| {
+            let rows = [("1", 1, "ok"), ("2", 1, "ok"), ("2", 2, last)];
+            let rows = rows.map(|(round, attempt, status)| call_row(round, "codex", attempt, status));
+            Some(format!("{USAGE_HEADER}\n{}", rows.concat()))
+        };
+        world.usage = calls("ok");
+        assert_eq!(reviewed(&world.judge(&[&sha('b')])), READ);
+        world.usage = calls("failed");
+        blocked(&world.judge(&[&sha('b')]));
+        assert_eq!(reviewed(&world.judge(&[&sha('a')])), READ);
+    }
+}
+
+/// #9765: a check after agreement that ended exhausted is held to its record,
+/// and one that read nothing is no reading limited to some paths.
+#[test]
+fn an_exhausted_check_is_held_to_its_record() {
+    for kind in KINDS {
+        let mut world = red_after_agreement(kind);
+        world.file("exhausted-3.md", "exhausted: 2\n");
+        let passes = |world: &World| {
+            let verdict = world.judge(&[&sha('b')]);
+            assert!(reviewed(&verdict).contains("(exhausted-3.md)"), "{verdict:?}");
+        };
+        passes(&world);
+        asked(&mut world, &[(&sha('a'), "main")]);
+        let record = world.files.remove("inputs-1.md").expect("record");
+        let record = record
+            .replace("round: 1", "round: 3")
+            .replace("role: review", "role: after")
+            .replace("source: -", "source: 2")
+            .replace(&sha('a'), &sha('b'));
+        world.file("inputs-3.md", &record);
+        passes(&world);
+        world.file("inputs-3.md", &record.replace("paths: -", "paths: src/a.rs"));
+        passes(&world);
+        for (had, other) in [
+            ("source: 2", "source: 1"),
+            ("role: after", "role: check"),
+            ("role: after", "role: review"),
+        ] {
+            world.file("inputs-3.md", &record.replace(had, other));
+            let why = world.judge(&[&sha('b')]);
+            assert!(blocked(&why).starts_with("round 3's files are not of the"), "{why:?}");
+        }
+    }
+}
+
 /// #9765: a round left unfinished as a PR moved, whose missing reviewer can no
 /// longer be called, is covered by a later full review.
 #[test]

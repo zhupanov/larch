@@ -12,9 +12,10 @@
 //! a capped step, or past its rounds after agreement, each PR is held to its
 //! last fix instead of the head read.
 
+use super::calls::Calls;
 use super::caps::REVIEW_CAP;
 use super::checks::Files;
-use super::cost::cli::parse_usage;
+use super::cost::cli::{UsageRow, parse_usage};
 use super::forge::{ChangeRequest, ChangeState, Failure, FailureKind, RunForge};
 use super::identity::{StackResult, StepPr, first_same, same_change, stack_change};
 use super::inputs::{self, Inputs};
@@ -48,6 +49,17 @@ pub struct Step<'a> {
     pub migrated: bool,
     /// The step's [`super::agreement::RECHECK_FILE`], when it has one.
     pub recheck: Option<&'a str>,
+}
+
+impl Step<'_> {
+    /// The rows of the step's usage table, none without one.
+    ///
+    /// # Errors
+    /// A table of another form.
+    pub(super) fn rows(&self) -> Result<Vec<UsageRow>, String> {
+        let rows = self.usage.map(|text| parse_usage("cli-usage.tsv", text));
+        Ok(rows.transpose()?.unwrap_or_default())
+    }
 }
 
 /// The gate's answer.
@@ -209,7 +221,7 @@ fn reviewer_round(name: &str) -> Option<u32> {
 }
 
 /// The number of a `<kind>-<n>.md`.
-fn numbered_file(name: &str, kind: &str) -> Option<u32> {
+pub(super) fn numbered_file(name: &str, kind: &str) -> Option<u32> {
     round_number(
         name.strip_prefix(kind)?
             .strip_prefix('-')?
@@ -390,7 +402,7 @@ impl Local {
                 .filter(|name| text(name).and_then(after_of).is_some())
         });
         // Rule 8 and 11: the heads the newest reading round read.
-        let read = Self::read_heads(files, &names, last, step.prs.len());
+        let read = Self::read_heads(files, &step.rows()?, last, step.prs.len());
         // Every answer from the round read on says one set of heads.
         let mut rounds: Vec<u32> = files
             .iter()
@@ -403,6 +415,7 @@ impl Local {
         for round in &rounds[from.unwrap_or(0)..] {
             inputs::read_in(files, *round, step.prs)?;
         }
+        super::agreement::prove(step)?;
         let read = read?;
         let inputs = inputs::newest(files, read.0, step.prs)?;
         if let Some(inputs) = inputs.as_ref().filter(|inputs| inputs.step != step.name) {
@@ -412,7 +425,6 @@ impl Local {
                 inputs.step
             ));
         }
-        super::agreement::prove(step)?;
         Ok(Self {
             capped,
             past_after,
@@ -425,11 +437,9 @@ impl Local {
     /// Rule 4's call: a review that either record of its calls says answered, or
     /// with no review row, a reviewer's session file.
     fn call_made(step: &Step<'_>, names: &[String]) -> Result<(), String> {
-        let rows = match step.usage.map(|text| parse_usage("cli-usage.tsv", text)) {
-            Some(Err(why)) => return Err(format!("no review call recorded: {why}")),
-            Some(Ok(rows)) => rows,
-            None => Vec::new(),
-        };
+        let rows = step
+            .rows()
+            .map_err(|why| format!("no review call recorded: {why}"))?;
         if !super::agreement::answered_reviews(step.files, &rows)?.is_empty() {
             return Ok(());
         }
@@ -597,19 +607,27 @@ impl Local {
     }
 
     /// The newest round whose reviewer or check file has a `heads:` line of
-    /// one head per PR; a conflict's round past it with no check begun gives
+    /// one head per PR, a review's only while no newer call of its reviewer
+    /// failed; a conflict's round past it with no check begun gives
     /// its own file's heads, the agreed ones it resolved.
     fn read_heads(
         files: &Files,
-        names: &[String],
+        rows: &[UsageRow],
         last: u32,
         prs: usize,
     ) -> Result<(u32, String, Vec<String>), String> {
         let mut read: Option<(u32, String, Vec<String>)> = None;
-        for name in names {
-            let text = &files[name];
-            let round = match (reviewer_round(name), list_round(name)) {
-                (Some(round), _) => round,
+        let failed = |round, reviewer: &str| {
+            let calls = Calls::ended(files, round).with_reviews(rows, round);
+            !calls.stands(reviewer)
+        };
+        for (name, text) in files {
+            let round = match (reviewer_file(name), list_round(name)) {
+                // A substitute's check fills the part of one whose calls failed.
+                (Some((round, reviewer)), _) if !is_check(text) && failed(round, reviewer) => {
+                    continue;
+                }
+                (Some((round, _)), _) => round,
                 (None, Some(round)) if is_check(text) || after_of(text).is_some() => round,
                 _ => continue,
             };
@@ -625,7 +643,8 @@ impl Local {
                 read = Some((round, name.clone(), heads));
             }
         }
-        if Self::conflict_unchecked(files, names, last)
+        let names: Vec<String> = files.keys().cloned().collect();
+        if Self::conflict_unchecked(files, &names, last)
             && read.as_ref().is_none_or(|(round, _, _)| last > *round)
         {
             let name = format!("findings-{last}.md");

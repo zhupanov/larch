@@ -266,7 +266,8 @@ pub(super) fn trusted_files(
 /// [`trusted_files`] for the gate, which takes no counted entry for absent.
 ///
 /// # Errors
-/// As [`trusted_files`], a counted link to nothing named too.
+/// As [`trusted_files`], a counted link or other entry that is no regular file
+/// named too.
 pub(super) fn evidence_files(dir: &Path) -> Result<Files, String> {
     trusted_by(dir, || read_carried(dir), read_evidence)
 }

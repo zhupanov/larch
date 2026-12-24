@@ -80,6 +80,13 @@ impl<'a> Calls<'a> {
         self.newest(reviewer, by).map(Call::answered)
     }
 
+    /// Whether a file of `reviewer`'s review is still its answer: no newer call
+    /// of it failed. One with no recorded call is.
+    #[must_use]
+    pub fn stands(&self, reviewer: &str) -> bool {
+        self.answered(reviewer, reviewer) != Some(false)
+    }
+
     /// When `by`'s newest call for `reviewer`'s part started.
     #[must_use]
     pub fn started(&self, reviewer: &str, by: &str) -> Option<&'a str> {

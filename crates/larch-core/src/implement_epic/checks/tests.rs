@@ -324,6 +324,46 @@ mod checks_tests {
         };
         assert_eq!(two((10, 12), 13), Ok(()));
         two((10, 12), 11).expect_err("opus before codex's retry ended");
+        // Opus answered no first review: passed over, unless it was called.
+        let past = |attempts: &[Timed<'_>], codex| {
+            let last = [(("cursor", "codex", 1, "ok"), (codex, 30))];
+            merged("codex", "codex,cursor,opus", &[attempts, &last].concat())
+        };
+        let opus = [
+            (("cursor", "opus", 1, "failed"), (8, 9)),
+            (("cursor", "opus", 2, "failed"), (10, 12)),
+        ];
+        assert_eq!(past(&[], 11), Ok(()));
+        assert_eq!(past(&opus, 13), Ok(()));
+        past(&opus, 11).expect_err("codex before opus's retry ended");
+        past(&opus[..1], 13).expect_err("opus was not called again");
+        // Codex failed its own part, and was called for cursor's all the same.
+        let own = [
+            (("codex", "codex", 1, "failed"), (0, 1)),
+            (("codex", "codex", 2, "failed"), (2, 3)),
+        ];
+        let both = |opus| {
+            let calls = [
+                (("cursor", "codex", 1, "failed"), (8, 9)),
+                (("cursor", "codex", 2, "failed"), (10, 12)),
+                (("cursor", "opus", 1, "ok"), (opus, 30)),
+            ];
+            let timed = [
+                &own[..],
+                &[
+                    (("cursor", "cursor", 1, "failed"), (0, 1)),
+                    (("cursor", "cursor", 2, "failed"), (5, 7)),
+                ],
+                &calls,
+            ]
+            .concat();
+            let mut step = recorded_at(&timed);
+            let record = step["inputs-2.md"].replace("codex,cursor,opus", "codex,opus,cursor");
+            step.insert("inputs-2.md".to_owned(), record);
+            stands_in(&Calls::ended(&step, 2), 2, ("cursor", "opus"), &step)
+        };
+        assert!(both(13));
+        assert!(!both(11), "opus before codex's retry for cursor ended");
     }
 
     /// #9765: a round of an earlier larch is rebuilt from the newest list
