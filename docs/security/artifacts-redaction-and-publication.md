@@ -238,9 +238,7 @@ session and preflight inputs are opened through canonical, no-follow confined
 paths; symlinked or non-regular routing, plan, sentinel, and lease-evidence
 files are refused rather than followed. Tracking-lease body snapshots are
 removed through the same confinement boundary after verification, including on
-the failure path. The Rust `issue migration-audit` command collects read-only
-evidence through the typed GitHub, Git, filesystem, and lint boundaries and has
-no issue mutation owner. The Rust `issue governance-gate` machine envelope
+the failure path. The Rust `issue governance-gate` machine envelope
 validates its caller-supplied repository root and body-file boundary before
 evaluating the canonical governance policy. Rust `plan-receipt refresh`
 validates its issue, repository root, preflight plan/snapshot, prior receipt,

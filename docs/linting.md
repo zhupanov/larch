@@ -51,23 +51,6 @@ Larch uses [pre-commit](https://pre-commit.com/) as the source of truth for lint
 | Non-ASCII bytes in dynamic awk regex | paths in `scripts/agent-lint-script-inventory.txt`, including standalone `.awk` helpers | Agent-lint G011 is promoted to an error and scans the explicit inventory on every invocation, including pre-commit runs, independent of global exclusions. It rejects non-ASCII `awk -v VAR=value` values and non-ASCII regex contexts in `match`, `gsub`, `sub`, `split`, `~`, and `!~`; display-only strings remain legal. Suppress fixtures only with a trailing `# lint-awk-multibyte-regex: ok <reason>` pragma. Run via `make agent-lint` and CI's dedicated `agent-lint` job. |
 | [gitleaks](https://github.com/gitleaks/gitleaks) | all tracked files | Secret detection (pre-commit + dedicated CI job, full-history). Path allowlist in `.gitleaks.toml`. See the [canonical scanner model](security/artifacts-redaction-and-publication.md#secret-scanning-layers). |
 
-## Migration Governance Aggregate
-
-Run `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" issue migration-audit --repo owner/name --chief 7687`
-to compose the migration checks into one stable JSON report and count table. The
-Rust aggregate runs the canonical lint owners in process for command-registry,
-caller-surface, retired-runtime regression, clean-install, and production-runtime
-checks. It exits `2` when required evidence is unavailable. Production callers
-enter only through the verified bootstrap. See
-[Migration Governance Audit](migration-governance.md) for the schema, channels,
-exit codes, and read-only boundary.
-
-Run the focused Rust command coverage with:
-
-```bash
-cargo test --locked --package larch-cli --test integration migration_audit_commands::
-```
-
 ## Usage
 
 ### Rust checks

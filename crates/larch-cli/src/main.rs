@@ -120,7 +120,6 @@ mod kill_background;
 mod launcher_support;
 mod learn_from_bugs_commands;
 mod merge_commands;
-mod migration_audit_commands;
 mod migration_governance_commands;
 mod oos_commands;
 mod oos_file_commands;
@@ -1413,9 +1412,6 @@ enum IssueCommand {
     /// Emit one issue field as the single `VALUE` row.
     #[command(disable_help_flag = true)]
     Info(RawCompatibilityArguments),
-    /// Read one immutable migration-governance audit snapshot.
-    #[command(name = "migration-audit", disable_help_flag = true)]
-    MigrationAudit(RawCompatibilityArguments),
     /// Evaluate blocker, receipt, and owner admission policy.
     #[command(name = "governance-gate", disable_help_flag = true)]
     GovernanceGate(RawCompatibilityArguments),
@@ -3409,9 +3405,6 @@ fn run(
                 issue_input_commands::fetch_issue_details(&arguments.arguments)
             }
             IssueCommand::Info(arguments) => issue_commands::info(&arguments.arguments),
-            IssueCommand::MigrationAudit(arguments) => {
-                migration_audit_commands::run(&arguments.arguments)
-            }
             IssueCommand::GovernanceGate(arguments) => {
                 migration_governance_commands::governance_gate(&arguments.arguments)
             }
