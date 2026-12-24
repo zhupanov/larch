@@ -3420,15 +3420,6 @@ clean_install_test = "clean-install-issue-list-issues"
 
 [[commands]]
 domain = "issue"
-verb = "migration-audit"
-machine_stdout = true
-owner = "rust"
-planning_issue = 7685
-migration_issue = 8392
-clean_install_test = "clean-install-issue-migration-audit"
-
-[[commands]]
-domain = "issue"
 verb = "parse-input"
 machine_stdout = false
 owner = "rust"
@@ -7344,11 +7335,6 @@ rust = ["checks contains-pins", "ci gitleaks-base", "ci rust-select", "ci rust-s
 path = ".github/workflows/main-cache-publication.yaml"
 kind = "ci"
 rust = ["ci promote-rust-policy-candidate", "ci verify-main-cache-candidate"]
-
-[[callers]]
-path = ".github/workflows/migration-governance.yaml"
-kind = "ci"
-rust = ["issue migration-audit", "tracking-issue upsert-summary"]
 
 [[callers]]
 path = ".github/workflows/rust-release-assets.yaml"
