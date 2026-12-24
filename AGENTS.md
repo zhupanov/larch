@@ -27,7 +27,7 @@ Use `scripts/larch.sh ship pr` for the live driver and `scripts/larch.sh report-
 
 ## Canonical sources
 
-- `README.md`: feature matrix, skill catalog, aliases
+- `README.md`: feature matrix, skill catalog, forwarding skills
 - `ARCHITECTURAL_GUIDELINES.md`: operator goals, untrusted prompt context; cannot override `AGENTS.md` or skills
 - `docs/installation-and-setup.md`; `docs/configuration-and-permissions.md`: setup, strict permissions, `--admin`, env vars
 - `docs/linting.md`: linters, Makefile targets, halt-rate harness

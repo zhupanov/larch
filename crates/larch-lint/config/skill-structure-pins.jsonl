@@ -288,27 +288,6 @@
 {"path":"docs/topology.md","kind":"contains","needle":"id=\"debate.publication\"","id":"ported test_debate_skill_contract.py:183 [3d20f0d5e6]"}
 {"path":"docs/workflow-lifecycle.md","kind":"absent","needle":"Step 9a.1 additionally invokes `/issue` in batch mode","id":"ported _structure_implement_specialized.py:103 [65ca65413c]"}
 {"path":"docs/workflow-lifecycle.md","kind":"contains","needle":"Step 9a.1 runs the Rust-owned `scripts/larch.sh oos file` driver","id":"ported _structure_implement_specialized.py:94 [ea62050bf0]"}
-{"path":"skills/alias/SKILL.md","kind":"contains","needle":"argument-hint: \"[--merge] [--private]","id":"ported _structure_alias_specialized.py:101 [2e45429e4b]"}
-{"path":"skills/alias/SKILL.md","kind":"contains","needle":"\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" verify skill-called \\\n  --sentinel-file \"$TARGET_DIR/SKILL.md\"","id":"ported _structure_alias_specialized.py:38 [17454150b5]"}
-{"path":"skills/alias/SKILL.md","kind":"absent","needle":"\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh verify skill-called\"","id":"ported _structure_alias_specialized.py:40 [b2df4fde0d]"}
-{"path":"skills/alias/SKILL.md","kind":"path_exists","id":"ported _structure_alias_specialized.py:50 [95a7957698]"}
-{"path":"skills/alias/SKILL.md","kind":"exact_count","needle":"\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" alias resolve-target","expected":4,"count_unit":"substring","id":"ported _structure_alias_specialized.py:54 [91cfbe97cc]"}
-{"path":"skills/alias/SKILL.md","kind":"contains","needle":"--private","id":"ported _structure_alias_specialized.py:58 [63e37e4563]"}
-{"path":"skills/alias/SKILL.md","kind":"contains","needle":"REPO_ROOT|PLUGIN_REPO|TARGET_DIR","id":"ported _structure_alias_specialized.py:60 [9428df0b88]"}
-{"path":"skills/alias/SKILL.md","kind":"regex_contains","needle":"test -e \"\\$TARGET_DIR\"","id":"ported _structure_alias_specialized.py:65 [27a17100a6]"}
-{"path":"skills/alias/SKILL.md","kind":"regex_absent","needle":"test -d \"\\.claude/skills/<alias-name>\"","id":"ported _structure_alias_specialized.py:67 [28f7afc498]"}
-{"path":"skills/alias/SKILL.md","kind":"regex_contains","needle":"E_COLLISION.*\\$TARGET_DIR","id":"ported _structure_alias_specialized.py:71 [54652d106b]"}
-{"path":"skills/alias/SKILL.md","kind":"contains","needle":"mkdir -p \"$TARGET_DIR\"","id":"ported _structure_alias_specialized.py:73 [918f5a2e7b]"}
-{"path":"skills/alias/SKILL.md","kind":"contains","needle":"--target-dir \"$TARGET_DIR\"","id":"ported _structure_alias_specialized.py:75 [3b44e33b39]"}
-{"path":"skills/alias/SKILL.md","kind":"contains","needle":"> \"$TARGET_DIR/SKILL.md\"","id":"ported _structure_alias_specialized.py:77 [64b1186982]"}
-{"path":"skills/alias/SKILL.md","kind":"regex_absent","needle":"mkdir -p \\.claude/skills/<alias-name>$","id":"ported _structure_alias_specialized.py:80 [d304dd2b1f]"}
-{"path":"skills/alias/SKILL.md","kind":"regex_absent","needle":"> \"\\.claude/skills/<alias-name>/SKILL\\.md\"","id":"ported _structure_alias_specialized.py:81 [d85ed0d3a5]"}
-{"path":"skills/alias/SKILL.md","kind":"contains","needle":"target: $TARGET_DIR","id":"ported _structure_alias_specialized.py:86 [130d693894]"}
-{"path":"skills/alias/SKILL.md","kind":"contains","needle":"--sentinel-file \"$TARGET_DIR/SKILL.md\"","id":"ported _structure_alias_specialized.py:88 [9353eee8dc]"}
-{"path":"skills/alias/SKILL.md","kind":"absent","needle":"REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)","id":"ported _structure_alias_specialized.py:91 [8655087135]"}
-{"path":"skills/alias/SKILL.md","kind":"regex_contains","needle":"NEVER parse.*--merge.*--private","id":"ported _structure_alias_specialized.py:95 [9581d86300]"}
-{"path":"skills/alias/SKILL.md","kind":"contains","needle":"NEVER hardcode","id":"ported _structure_alias_specialized.py:97 [b4e37611b6]"}
-{"path":"skills/alias/SKILL.md","kind":"regex_contains","needle":"NEVER use .eval","id":"ported _structure_alias_specialized.py:99 [6a37cdab6a]"}
 {"path":"skills/debate/SKILL.md","kind":"contains","needle":"Require a terminal `converged`","id":"ported test_debate_skill_contract.py:100 [7cf9f489f1]"}
 {"path":"skills/debate/SKILL.md","kind":"contains","needle":"consecutive batches of up to 4","id":"ported test_debate_skill_contract.py:102 [2d071e5b98]"}
 {"path":"skills/debate/SKILL.md","kind":"contains","needle":"exactly `ceil(N/4)` `AskUserQuestion` calls","id":"ported test_debate_skill_contract.py:103 [bbc600a36a]"}
@@ -1751,3 +1730,9 @@
 {"id":"audit-epic-run: leaves the count to tally","path":"skills/audit-epic-run/SKILL.md","kind":"contains","needle":"Leave each command's work, the counting of votes included, to the command."}
 {"id":"audit-epic-run: compares nothing with one recorded session","path":"skills/audit-epic-run/SKILL.md","kind":"contains","needle":"- **One recorded session** has nothing to compare with."}
 {"path":".claude/skills/analyze-bugs/SKILL.md","kind":"contains","needle":"`bug-fix-verifier` Task to the `--deep-model` value","id":"analyze-bugs verifier runs the chosen model (#9450)"}
+{"id":"im preset: forwards to /implement with its flags","path":"skills/im/SKILL.md","kind":"contains","needle":"- Try skill: \"implement\" first (bare name). If no skill matches, try skill: \"larch:implement\" (fully-qualified plugin name).\n- args: --lifecycle-parent-context \"$CONTEXT_FILE\" --merge $ARGUMENTS\n"}
+{"id":"im preset: makes one Skill call","path":"skills/im/SKILL.md","kind":"exact_count","needle":"Invoke the Skill tool:","expected":1,"count_unit":"substring"}
+{"id":"f preset: forwards to /implement with its flags","path":"skills/f/SKILL.md","kind":"contains","needle":"- Try skill: \"implement\" first (bare name). If no skill matches, try skill: \"larch:implement\" (fully-qualified plugin name).\n- args: --lifecycle-parent-context \"$CONTEXT_FILE\" --force --self-review --self-implement $ARGUMENTS\n"}
+{"id":"f preset: makes one Skill call","path":"skills/f/SKILL.md","kind":"exact_count","needle":"Invoke the Skill tool:","expected":1,"count_unit":"substring"}
+{"id":"fm preset: forwards to /implement with its flags","path":"skills/fm/SKILL.md","kind":"contains","needle":"- Try skill: \"implement\" first (bare name). If no skill matches, try skill: \"larch:implement\" (fully-qualified plugin name).\n- args: --lifecycle-parent-context \"$CONTEXT_FILE\" --force --self-review --self-implement --merge $ARGUMENTS\n"}
+{"id":"fm preset: makes one Skill call","path":"skills/fm/SKILL.md","kind":"exact_count","needle":"Invoke the Skill tool:","expected":1,"count_unit":"substring"}
