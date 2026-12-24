@@ -9,7 +9,10 @@ mod round_files_tests {
         Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs, Run,
         binding::set_test_forge,
         bindings::set_test_var,
-        round_files::{round, round_adopt, round_count, round_fetch, round_post, round_review},
+        round_files::{
+            read_carried, round, round_adopt, round_count, round_fetch, round_post, round_review,
+            trusted_files, write_carried,
+        },
     };
     use larch_core::implement_epic::{
         forge::{Account, Comment, ForgeKind, RunForge},
@@ -473,9 +476,112 @@ mod round_files_tests {
             assert_eq!(read("findings-1-claude.md"), "## 1. blocking: pr\n");
             assert_eq!(read("findings-1-codex.md"), "## 1. blocking: local\n");
             assert_eq!(read("vote-1-1-codex.md"), "none: codex failed\n");
-            assert_eq!(read("carried"), "vote-1-1-codex.md\n");
+            let carried = read_carried(&step_dir).expect("list");
+            assert_eq!(carried.names, ["vote-1-1-codex.md"]);
             assert_eq!(read("triage-1.md"), "triage\n");
         }
+    }
+
+    /// Three copied reviews no PR holds are no review round.
+    #[test]
+    fn unverified_copies_do_not_count_toward_the_cap() {
+        for kind in KINDS {
+            let (world, _, _) = world(kind);
+            let names = [1, 2, 3].map(|round| format!("findings-{round}-codex.md"));
+            for name in &names {
+                fs::write(dir(&world).join(name), "## 1. blocking: copied\n").expect("copy");
+            }
+            let list = names.join("\n") + "\n";
+            fs::write(dir(&world).join("carried"), list).expect("list");
+            let counted = lines(round_count(&fetch_args(&world, &[])));
+            assert_eq!(counted.last().expect("count"), "reviews 0 of 3: none");
+            let reviewed = lines(round_review(&fetch_args(&world, &[])));
+            assert!(
+                reviewed.contains(&"review 1 of 3".to_owned()),
+                "{reviewed:?}"
+            );
+        }
+    }
+
+    /// A list that can't be read stays as it is while the directory can't be
+    /// read whole: a shorter list would pass the copies it lacks as local.
+    #[cfg(unix)]
+    #[test]
+    fn a_list_is_made_again_only_from_the_whole_directory() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (world, _, _) = world(ForgeKind::GitHub);
+        let step_dir = dir(&world);
+        fs::write(
+            step_dir.join("findings-1-codex.md"),
+            "## 1. blocking: copied\n",
+        )
+        .expect("copy");
+        fs::write(step_dir.join("carried"), "findings-1").expect("torn");
+        let mode = |mode| {
+            fs::set_permissions(&step_dir, fs::Permissions::from_mode(mode)).expect("mode");
+        };
+        mode(0o300);
+        let failed = round_fetch(&fetch_args(&world, &[]));
+        mode(0o755);
+        assert!(failed.is_err(), "{failed:?}");
+        let list = || fs::read_to_string(step_dir.join("carried")).expect("list");
+        assert_eq!(list(), "findings-1");
+        round_fetch(&fetch_args(&world, &[])).expect("fetch");
+        let carried = read_carried(&step_dir).expect("list");
+        assert_eq!(carried.names, ["findings-1-codex.md"]);
+    }
+
+    /// A continuation that lists and writes its copies between the gate's
+    /// reads of the list and of the files gives the gate no copy.
+    #[test]
+    fn a_copy_that_arrives_during_a_read_is_not_trusted() {
+        let temp = tempfile::tempdir().expect("tmp");
+        fs::write(temp.path().join("findings-1-codex.md"), "local").expect("local");
+        let copy = "findings-2-codex.md";
+        let mut reads = 0;
+        let files = trusted_files(temp.path(), || {
+            reads += 1;
+            let list = read_carried(temp.path());
+            if reads == 1 {
+                write_carried(temp.path(), &[copy.to_owned()]).expect("list");
+                fs::write(temp.path().join(copy), "copy").expect("copy");
+            }
+            list
+        })
+        .expect("files");
+        assert_eq!(
+            files.into_keys().collect::<Vec<_>>(),
+            ["findings-1-codex.md"]
+        );
+    }
+
+    /// A copy that arrives and is replaced by the posted text between the
+    /// gate's two reads of the list leaves the list as empty as it was: the
+    /// gate still reads the files again.
+    #[test]
+    fn a_copy_replaced_during_a_read_is_read_again() {
+        let temp = tempfile::tempdir().expect("tmp");
+        let dir = temp.path();
+        let copy = "findings-1-codex.md";
+        write_carried(dir, &[]).expect("empty list");
+        let mut reads = 0;
+        let files = trusted_files(dir, || {
+            reads += 1;
+            if reads == 2 {
+                fs::write(dir.join(copy), "posted").expect("posted");
+                write_carried(dir, &[]).expect("verified");
+            }
+            let list = read_carried(dir);
+            assert_eq!(list.as_ref().expect("list").names, Vec::<String>::new());
+            if reads == 1 {
+                write_carried(dir, &[copy.to_owned()]).expect("list");
+                fs::write(dir.join(copy), "copied").expect("copy");
+            }
+            list
+        })
+        .expect("files");
+        assert_eq!(files.get(copy).map(String::as_str), Some("posted"));
+        assert_eq!(reads, 3);
     }
 
     #[test]
@@ -732,6 +838,7 @@ mod round_files_tests {
             );
             assert!(started.elapsed() >= std::time::Duration::from_millis(200));
             assert!(reservations(&world).is_empty(), "nothing counted");
+            assert!(!step_dir.join("triage-1.md").exists(), "nothing fetched");
 
             // No system gives a process pid i32::MAX: kill(2) finds none.
             let dead = i32::MAX;

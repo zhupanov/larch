@@ -555,7 +555,14 @@ async fn compose_body(
     ))
 }
 
-/// Write one session comment set (all its parts), editing in place.
+/// Write one session comment as one publication, editing its parts in place.
+/// Empty `content` retires what the comment held; a caller with nothing to
+/// publish does not call this.
+///
+/// Part 1 decides which publication readers take, so a replacement writes it
+/// last: until then they read the publication before it, or find neither
+/// whole. Parts the new publication does not have stay, and readers pass them
+/// over. The same content written again changes nothing.
 pub(super) async fn write_comments(
     forge: &dyn RunForge,
     epic: &str,
@@ -567,35 +574,97 @@ pub(super) async fn write_comments(
         .comments(epic)
         .await
         .map_err(|error| error.to_string())?;
-    for (index, part) in blocks::compose_comments(name, key, content)
-        .iter()
-        .enumerate()
-    {
-        let marker = blocks::comment_marker(name, key, index + 1);
-        let found = existing.iter().find(|comment| {
-            comment.trusted && comment.body.lines().next() == Some(marker.as_str())
-        });
-        match found {
-            Some(comment) => forge.edit_comment(epic, &comment.id, part).await,
-            None => forge.post_comment(epic, part).await.map(|_| ()),
+    let found = |part: usize| {
+        let marker = blocks::comment_marker(name, key, part);
+        existing.iter().find(|comment| {
+            comment.trusted && comment.body.lines().next().map(str::trim_end) == Some(&marker)
+        })
+    };
+    let any = existing.iter().any(|comment| {
+        let first = comment.body.lines().next().unwrap_or("");
+        comment.trusted && blocks::parse_marker(name, first).is_some_and(|(found, _)| found == key)
+    });
+    if content.is_empty() && !any {
+        return Ok(());
+    }
+    if let Some(Ok(Some(current))) = found(1).map(|it| blocks::read_publication(name, &it.body)) {
+        let parts = blocks::compose_publication(name, key, &current.id, content);
+        if parts
+            .iter()
+            .enumerate()
+            .all(|(index, part)| found(index + 1).is_some_and(|comment| holds(&comment.body, part)))
+        {
+            return Ok(());
+        }
+    }
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let parts = blocks::compose_publication(name, key, &id, content);
+    let mut order: Vec<usize> = (0..parts.len()).collect();
+    if found(1).is_some() {
+        order.reverse();
+    }
+    for index in order {
+        match found(index + 1) {
+            Some(comment) => forge.edit_comment(epic, &comment.id, &parts[index]).await,
+            None => forge.post_comment(epic, &parts[index]).await.map(|_| ()),
         }
         .map_err(|error| error.to_string())?;
     }
     Ok(())
 }
 
+/// Whether a comment's `body` is `part` as a forge keeps it: as written, or
+/// redacted.
+fn holds(body: &str, part: &str) -> bool {
+    let same = |text: &str| body.trim_end() == text.trim_end();
+    same(part) || larch_core::redact_issue_text_outbound(part).is_ok_and(|text| same(&text))
+}
+
+/// What a caller has for a session comment: text to publish, empty to retire
+/// it, `None` for no update, or why the text could not be read.
+type Update = Result<Option<String>, String>;
+
+/// A run file as an update of the comment it fills: `None` when the run has
+/// no such file, so there is nothing to publish, and empty when the file is
+/// blank, which retires what the comment held.
+pub(super) fn update_from(run: &Run, name: &str) -> Update {
+    let path = run.dir.join(name);
+    if std::fs::symlink_metadata(&path)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(None);
+    }
+    let text =
+        std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(Some(if text.trim().is_empty() {
+        String::new()
+    } else {
+        text
+    }))
+}
+
 /// The timeline comment: the run's log and each step's, then under
 /// protocol 2 the `### skill steps` tables of what this session's skill
-/// steps handed back and gathered.
-fn timeline(run: &Run) -> Result<String, String> {
-    let mut text = step_logs(run);
-    if run.protocol()? == 2 {
-        let tables = skill_steps(run)?;
-        if !tables.is_empty() {
-            text.push_str(&tables.render());
-        }
+/// steps handed back and gathered. As an update it is `None` with no log
+/// there and no table, and an error when a log can't be read.
+///
+/// # Errors
+/// A malformed ledger, which stops the checkpoint.
+fn timeline(run: &Run) -> Result<Update, String> {
+    let tables = if run.protocol()? == 2 {
+        skill_steps(run)?
+    } else {
+        SkillSteps::default()
+    };
+    let logs = read_logs(run);
+    if let Some(fault) = logs.fault {
+        return Ok(Err(fault));
     }
-    Ok(text)
+    let mut text = logs.text;
+    if !tables.is_empty() {
+        text.push_str(&tables.render());
+    }
+    Ok(Ok((logs.any || !text.is_empty()).then_some(text)))
 }
 
 /// Each skill step's ledgers in this session's run directory, each row led
@@ -629,35 +698,66 @@ fn skill_steps(run: &Run) -> Result<SkillSteps, String> {
     Ok(tables)
 }
 
-pub(super) fn step_logs(run: &Run) -> String {
-    let mut text = String::new();
-    let mut add = |label: &str, path: std::path::PathBuf| {
-        if let Ok(log) = std::fs::read_to_string(path)
-            && !log.trim().is_empty()
-        {
-            let _ = write!(text, "### {label}\n{log}");
-            if !log.ends_with('\n') {
-                text.push('\n');
-            }
-        }
-    };
-    add("run", run.dir.join("log.md"));
-    if let Ok(entries) = std::fs::read_dir(run.dir.join("steps")) {
-        let mut names: Vec<String> = entries
-            .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        for name in names {
-            add(&name, run.dir.join("steps").join(&name).join("log.md"));
-        }
-    }
-    text
+/// The run's log and each step's.
+#[derive(Default)]
+struct Logs {
+    /// The logs with text, each under its heading.
+    text: String,
+    /// Whether any log was read, a blank one too.
+    any: bool,
+    /// The first log, or the steps directory, that is there but can't be read.
+    fault: Option<String>,
 }
 
-/// What the costs comment's text gives: the text, the price lines, the
+impl Logs {
+    /// Keep the first fault; a path that isn't there is none.
+    fn failed(&mut self, path: &std::path::Path, error: &std::io::Error) {
+        use std::io::ErrorKind::{NotADirectory, NotFound};
+        if !matches!(error.kind(), NotFound | NotADirectory) && self.fault.is_none() {
+            self.fault = Some(format!("{}: {error}", path.display()));
+        }
+    }
+
+    fn add(&mut self, label: &str, path: &std::path::Path) {
+        let log = match std::fs::read_to_string(path) {
+            Ok(log) => log,
+            Err(error) => return self.failed(path, &error),
+        };
+        self.any = true;
+        if !log.trim().is_empty() {
+            let _ = write!(self.text, "### {label}\n{log}");
+            if !log.ends_with('\n') {
+                self.text.push('\n');
+            }
+        }
+    }
+}
+
+fn read_logs(run: &Run) -> Logs {
+    let mut logs = Logs::default();
+    logs.add("run", &run.dir.join("log.md"));
+    let steps = run.dir.join("steps");
+    match super::all_file_names(&steps) {
+        Ok(mut names) => {
+            names.sort();
+            for name in names {
+                logs.add(&name, &steps.join(&name).join("log.md"));
+            }
+        }
+        Err(error) => logs.failed(&steps, &error),
+    }
+    logs
+}
+
+/// The text of the logs that can be read.
+pub(super) fn step_logs(run: &Run) -> String {
+    read_logs(run).text
+}
+
+/// What the costs comment's text gives: the text (`None` when the session
+/// could not be priced, so the comment stays as it is), the price lines, the
 /// exit code, and protocol 2's loop driver row (#9158).
-type CostsText = (String, Vec<String>, u8, Option<LoopRow>);
+type CostsText = (Option<String>, Vec<String>, u8, Option<LoopRow>);
 
 /// The costs comment: the session's rows, then the driver lines. Protocol
 /// 2 prices the loop driver over the session's interval, up to `now` (Unix
@@ -686,7 +786,7 @@ fn costs(
                 let _ = super::watching::keep_priced(run, &Err(why.clone()));
             }
             return (
-                String::new(),
+                None,
                 vec![
                     format!("tripwire - unpriced {why}"),
                     "driver - -".to_owned(),
@@ -739,7 +839,7 @@ fn costs(
         let (text, binding) =
             protocol_two_text(run, &found, &loop_row, &pricing, point, over, &lines, note);
         lines.extend(binding);
-        return (text, lines, exit, Some(loop_row));
+        return (Some(text), lines, exit, Some(loop_row));
     }
     let driver_line = format!(
         "driver {last} {requests} {tokens} {} {finished}",
@@ -772,7 +872,7 @@ fn costs(
     tagged.push(context_line(tokens, over));
     tagged.extend(lines.iter().skip(1).cloned());
     let costs_text = render_rows_text(&key, session, &rows, driver.as_ref(), tagged);
-    (costs_text, lines, exit, None)
+    (Some(costs_text), lines, exit, None)
 }
 
 /// Price the session's agents and, under protocol 2, the loop driver's
@@ -1320,8 +1420,8 @@ pub async fn checkpoint_with(
     );
     let comments = [
         ("timeline", timeline_text),
-        ("anomalies", run.read("anomalies.md")),
-        ("costs", costs_text),
+        ("anomalies", update_from(run, "anomalies.md")),
+        ("costs", Ok(costs_text)),
     ];
     lines.extend(post_comments(forge, &epic, &key, comments, loop_row.as_ref()).await);
     lines.extend(sync_children(forge, run).await?);
@@ -1355,22 +1455,25 @@ pub async fn checkpoint_with(
     Ok(Outcome::with_code(lines, exit))
 }
 
-/// Write the checkpoint's comments, skipping empty ones. The loop driver's
+/// Write the checkpoint's comments, leaving each one with no update as it is
+/// and retiring one whose update is empty. The loop driver's
 /// cut is recorded once the costs comment is written. Gives a line for each
 /// refusal.
 async fn post_comments(
     forge: &dyn RunForge,
     epic: &str,
     key: &str,
-    comments: [(&str, String); 3],
+    comments: [(&str, Update); 3],
     loop_row: Option<&LoopRow>,
 ) -> Vec<String> {
     let mut lines = Vec::new();
-    for (name, content) in comments {
-        if content.is_empty() {
-            continue;
-        }
-        match write_comments(forge, epic, name, key, &content).await {
+    for (name, update) in comments {
+        let written = match update {
+            Ok(None) => continue,
+            Ok(Some(content)) => write_comments(forge, epic, name, key, &content).await,
+            Err(why) => Err(why),
+        };
+        match written {
             Err(why) => lines.push(format!("comment {name} refused {why}")),
             Ok(()) if name == "costs" => {
                 if let Some(Err(why)) = loop_row.map(LoopRow::record) {

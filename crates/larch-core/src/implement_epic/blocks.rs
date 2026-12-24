@@ -7,7 +7,8 @@
 //! `/epic`'s proposal block. Each session's `timeline`, `anomalies`, and
 //! `costs` go in comments that start with
 //! `<!-- implement-epic:<name>:<session key> -->` and continue at `:2`, `:3`,
-//! ... past 65,000 characters.
+//! ... past 65,000 characters. Each part ends with a publication line, which
+//! names the one write it belongs to and that write's part count.
 
 use super::limit::StateLimit;
 use super::reformat::fenced_blocks;
@@ -138,13 +139,18 @@ pub struct DurableState {
 }
 
 fn fence_for(text: &str) -> String {
+    "`".repeat(longest_run(text).max(2) + 1)
+}
+
+/// The length of the longest backtick run in `text`.
+fn longest_run(text: &str) -> usize {
     let mut longest = 0;
     let mut run = 0;
     for character in text.chars() {
         run = if character == '`' { run + 1 } else { 0 };
         longest = longest.max(run);
     }
-    "`".repeat(longest.max(2) + 1)
+    longest
 }
 
 /// Render the `state` block's content under protocol 1.
@@ -731,17 +737,41 @@ pub fn comment_marker(name: &str, key: &str, part: usize) -> String {
     }
 }
 
-/// Compose a session comment, split into parts of at most 65,000 characters
-/// on line boundaries.
+/// The line below the fence of a part that ends inside a line, which the next
+/// part continues: the line break before that fence is not the text's.
+const MIDLINE: &str = "<!-- implement-epic:midline -->\n";
+
+/// Compose a session comment without publication lines, as larch wrote it
+/// before #9763, split on line boundaries. A line too long for one part is
+/// cut, and a [`MIDLINE`] line says so.
+///
+/// A part has at most 65,000 characters. That counts the marker, both fences,
+/// the [`MIDLINE`] line and, for [`compose_publication`], the publication line.
 #[must_use]
 pub fn compose_comments(name: &str, key: &str, content: &str) -> Vec<String> {
     let mut parts: Vec<String> = Vec::new();
     let mut current = String::new();
+    let mut longest = 0;
     let limit = limits::COMMENT_SPLIT - 200;
+    let frame = comment_marker(name, key, usize::MAX).len()
+        + "\ntext\n\n\n".len()
+        + MIDLINE.len()
+        + publication_line(&"0".repeat(32), usize::MAX).len();
+    let fits = |length: usize, longest: usize| {
+        length <= limit && length + 2 * (longest.max(2) + 1) + frame <= limits::COMMENT_SPLIT
+    };
     for line in content.split_inclusive('\n') {
-        for piece in chunk(line, limit) {
-            if current.len() + piece.len() > limit && !current.is_empty() {
+        for piece in chunk(line, |piece| fits(piece.len(), longest_run(piece))) {
+            let run = if current.is_empty() || current.ends_with('\n') {
+                longest.max(longest_run(piece))
+            } else {
+                longest_run(&format!("{current}{piece}"))
+            };
+            if current.is_empty() || fits(current.len() + piece.len(), run) {
+                longest = run;
+            } else {
                 parts.push(std::mem::take(&mut current));
+                longest = longest_run(piece);
             }
             current.push_str(piece);
         }
@@ -752,26 +782,103 @@ pub fn compose_comments(name: &str, key: &str, content: &str) -> Vec<String> {
         .enumerate()
         .map(|(index, part)| {
             let fence = fence_for(part);
+            let whole = part.ends_with('\n') || part.is_empty();
             format!(
-                "{}\n{fence}text\n{part}{}{fence}\n",
+                "{}\n{fence}text\n{part}{}{fence}\n{}",
                 comment_marker(name, key, index + 1),
-                if part.ends_with('\n') || part.is_empty() {
+                if whole { "" } else { "\n" },
+                if whole || index + 1 == parts.len() {
                     ""
                 } else {
-                    "\n"
+                    MIDLINE
                 }
             )
         })
         .collect()
 }
 
-fn chunk(line: &str, limit: usize) -> Vec<&str> {
+const PUBLICATION_PREFIX: &str = "<!-- implement-epic:publication:";
+
+/// One write of a session comment: the id all its parts share, and how many
+/// parts it has.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Publication {
+    /// 32 lowercase hex digits, new for each write.
+    pub id: String,
+    pub parts: usize,
+}
+
+impl Publication {
+    fn parse(line: &str) -> Option<Self> {
+        let inner = line
+            .trim_end()
+            .strip_prefix(PUBLICATION_PREFIX)?
+            .strip_suffix(" -->")?;
+        let (id, parts) = inner.split_once(':')?;
+        let hex = id.len() == 32
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+        let parts = parts::above_zero(parts)?;
+        hex.then(|| Self {
+            id: id.to_owned(),
+            parts,
+        })
+    }
+}
+
+fn publication_line(id: &str, parts: usize) -> String {
+    format!("{PUBLICATION_PREFIX}{id}:{parts} -->\n")
+}
+
+/// Compose a session comment as publication `id`: [`compose_comments`]' parts,
+/// each closed by `<!-- implement-epic:publication:<id>:<part count> -->`
+/// below its fence.
+#[must_use]
+pub fn compose_publication(name: &str, key: &str, id: &str, content: &str) -> Vec<String> {
+    let mut parts = compose_comments(name, key, content);
+    let line = publication_line(id, parts.len());
+    for part in &mut parts {
+        part.push_str(&line);
+    }
+    parts
+}
+
+/// The publication a session comment belongs to: `None` for one written
+/// before publications.
+///
+/// # Errors
+/// Names a publication line no writer gives.
+pub fn read_publication(name: &str, body: &str) -> Result<Option<Publication>, String> {
+    let Some((_, part, content)) = parse_comment(name, body) else {
+        return Ok(None);
+    };
+    // The marker, the opening fence, the content and the closing fence come first.
+    let Some(line) = body
+        .lines()
+        .skip(content.lines().count() + 3)
+        .find(|line| line.starts_with(PUBLICATION_PREFIX))
+    else {
+        return Ok(None);
+    };
+    Publication::parse(line)
+        .filter(|publication| part <= publication.parts)
+        .map(Some)
+        .ok_or_else(|| format!("has a publication line no writer uses: `{}`", line.trim()))
+}
+
+/// Cut `line` into pieces that fit.
+fn chunk(line: &str, fits: impl Fn(&str) -> bool) -> Vec<&str> {
     let mut pieces = Vec::new();
     let mut rest = line;
-    while rest.len() > limit {
-        let mut cut = limit;
-        while !rest.is_char_boundary(cut) {
-            cut -= 1;
+    while !fits(rest) {
+        let mut cut = rest.len().min(limits::COMMENT_SPLIT - 200);
+        while !rest.is_char_boundary(cut) || !fits(&rest[..cut]) {
+            cut = if rest.is_char_boundary(cut) {
+                cut / 2
+            } else {
+                cut - 1
+            };
         }
         pieces.push(&rest[..cut]);
         rest = &rest[cut..];
@@ -783,6 +890,9 @@ fn chunk(line: &str, limit: usize) -> Vec<&str> {
 /// Read a session comment's part number and content back, if `body` is one
 /// of `name`'s parts: its marker, then a fence as [`compose_comments`] opens
 /// it, closed by a line of the same backticks.
+///
+/// The content of a part a [`MIDLINE`] line follows ends without the line break
+/// the writer added.
 #[must_use]
 pub fn parse_comment(name: &str, body: &str) -> Option<(String, usize, String)> {
     let mut lines = body.split_inclusive('\n');
@@ -794,8 +904,14 @@ pub fn parse_comment(name: &str, body: &str) -> Option<(String, usize, String)> 
     }
     let fence = "`".repeat(fence_length);
     let mut content = String::new();
-    for line in lines {
+    while let Some(line) = lines.next() {
         if line.trim_end() == fence {
+            let midline = lines
+                .next()
+                .is_some_and(|line| line.trim_end() == MIDLINE.trim_end());
+            if midline && content.ends_with('\n') {
+                content.pop();
+            }
             return Some((key, part, content));
         }
         content.push_str(line);

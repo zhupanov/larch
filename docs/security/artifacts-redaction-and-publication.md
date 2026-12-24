@@ -726,3 +726,25 @@ dispatch, Rust Gitleaks command tests, Markdown and reference checks, runtime
 projection generation and validation, the local pattern scan when installed,
 and the required CI scanner jobs. Scanner success does not supersede the
 confidentiality classes in this document.
+
+## `/implement-epic` session comments and carried files
+
+Each write of a session's `timeline`, `anomalies` or `costs` comment is one
+publication: its parts share a random id and state their count. A reader takes
+only trusted authors' comments and only a complete publication. It never joins
+parts of two, passes over parts left from an older one, and reports a
+replacement cut short as unreadable until it is written again. An empty
+publication retires the older text for every reader, but the forge keeps the
+left-over parts and the edit history: retiring is no deletion of a secret. The
+id is random, so it says nothing about the text.
+
+`continuation-read` lists a step's copied files in `carried`, durably, before
+it writes the first one. A listed file is untrusted: the review gate does not
+count it until `round-fetch` has put the text the run's own account posted on
+the step's PRs in its place. Each writing of the list has a new random
+generation id, and the gate reads its files again when the id changed meanwhile,
+so bytes read from a copy that was verified in between are not trusted. A
+`carried` that is unreadable or malformed trusts no round file. `round-fetch` then lists them all and verifies each the same
+way. A crash can leave a verified file listed, never a copy unlisted. A copy
+that differed from the posted text stays local as `.unverified-<name>`, which is
+never carried or counted.

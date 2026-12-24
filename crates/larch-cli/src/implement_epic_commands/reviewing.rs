@@ -5,12 +5,11 @@
 //!
 //! Only round files this run wrote, or fetched from the step's PRs as the
 //! run's own account's comments, count: a file the continuation carried from
-//! an earlier run directory counts only once a fetch replaced it. The rules
+//! an earlier run directory counts only once a fetch verified it. The rules
 //! are [`larch_core::implement_epic::reviewed`]'s.
 
 use super::{
-    Outcome, ReviewedArgs, Run, Verb, binding::with_forge, checkpoint, file_names, round_files,
-    steps,
+    Outcome, ReviewedArgs, Run, Verb, binding::with_forge, checkpoint, round_files, steps,
 };
 use larch_core::implement_epic::{
     checks::Files,
@@ -26,27 +25,14 @@ use std::{fs, path::Path};
 /// Exit status of a `blocked` gate.
 const BLOCKED: u8 = 4;
 
-/// The step's trusted round and session files, by name: every one in its
-/// directory that no carried copy names.
-fn trusted_files(dir: &Path) -> Files {
-    let carried = round_files::read_carried(dir);
-    file_names(dir)
-        .into_iter()
-        .filter(|name| round_files::is_counted(name) && !carried.contains(name))
-        .filter_map(|name| {
-            let text = fs::read_to_string(dir.join(&name)).ok()?;
-            Some((name, text))
-        })
-        .collect()
-}
-
 /// Judge `step` landing `heads` on `prs`. With `fetch`, a step whose files
 /// show no review, or that holds carried copies of round or session files,
 /// has its round files fetched from all its PRs first; a marked comment by
 /// another account is skipped, said on stderr and logged.
 ///
 /// # Errors
-/// A forge read that fails, or a step directory that cannot be read.
+/// A forge read that fails, a step directory that cannot be read, or a list
+/// of carried files that cannot be read and that no fetch made again.
 pub(super) async fn gate(
     forge: &dyn RunForge,
     run: &Run,
@@ -57,7 +43,8 @@ pub(super) async fn gate(
 ) -> Result<Verdict, String> {
     let dir = run.step_dir(&step.name)?;
     if fetch && step.kind == StepKind::Issue {
-        let files = trusted_files(&dir);
+        let files = round_files::trusted_files(&dir, || round_files::read_carried(&dir))
+            .unwrap_or_default();
         let names: Vec<String> = files.keys().cloned().collect();
         let ran = rounds::review_rounds(&names, |name| files.get(name).cloned());
         if ran.is_empty() || round_files::carries_counted(&dir) {
@@ -70,7 +57,7 @@ pub(super) async fn gate(
             }
         }
     }
-    let (files, usage) = inputs(&dir);
+    let (files, usage) = inputs(step, &dir)?;
     reviewed::judge(
         forge,
         &judged(
@@ -91,14 +78,15 @@ pub(super) async fn gate(
 /// must be held to its last fix.
 ///
 /// # Errors
-/// A step directory that cannot be made.
+/// A step directory that cannot be made, or a list of carried files that
+/// cannot be read.
 pub(super) fn local(
     run: &Run,
     step: &Step,
     prs: &[String],
     heads: &[String],
 ) -> Result<Option<Verdict>, String> {
-    let (files, usage) = inputs(&run.step_dir(&step.name)?);
+    let (files, usage) = inputs(step, &run.step_dir(&step.name)?)?;
     Ok(reviewed::judge_local(&judged(
         step,
         &files,
@@ -109,12 +97,15 @@ pub(super) fn local(
     )))
 }
 
-/// The trusted files and the CLI usage table of a step directory.
-fn inputs(dir: &Path) -> (Files, Option<String>) {
-    (
-        trusted_files(dir),
-        fs::read_to_string(dir.join(USAGE_FILE)).ok(),
-    )
+/// The trusted files and the CLI usage table of `step`'s directory. A step
+/// that asks no review needs none of its files.
+fn inputs(step: &Step, dir: &Path) -> Result<(Files, Option<String>), String> {
+    let files = if step.kind == StepKind::Issue {
+        round_files::trusted_files(dir, || round_files::read_carried(dir))?
+    } else {
+        Files::default()
+    };
+    Ok((files, fs::read_to_string(dir.join(USAGE_FILE)).ok()))
 }
 
 fn judged<'a>(

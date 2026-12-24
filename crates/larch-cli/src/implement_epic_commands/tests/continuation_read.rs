@@ -4,8 +4,11 @@
 mod continuation_read_tests {
     use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
-        Run, StartRunArgs, carrying,
+        Run, StartRunArgs,
+        bindings::set_test_var,
+        carrying,
         checkpoint::{checkpoint, start_run},
+        round_files::read_carried,
         steps::check_continuation_for,
     };
     use larch_core::implement_epic::{
@@ -186,8 +189,8 @@ mod continuation_read_tests {
             "fix.patch"
         );
         assert_eq!(
-            fs::read_to_string(own.join("carried")).expect("carried"),
-            "a.txt\nfix.patch\nlog.md\nsub/round-1.md\n"
+            read_carried(&own).expect("carried").names,
+            ["a.txt", "fix.patch", "log.md", "sub/round-1.md"]
         );
         for rel in [
             "deadline",
@@ -207,6 +210,78 @@ mod continuation_read_tests {
                 .and_then(|m| m.modified())
                 .ok()
         );
+    }
+
+    /// A copy cut short at any point leaves no file the list does not name,
+    /// and reading the continuation again finishes it.
+    #[test]
+    fn a_copy_cut_short_leaves_only_listed_files() {
+        let temp = tempfile::tempdir().expect("tmp");
+        let root = fs::canonicalize(temp.path()).expect("root");
+        let r1 = run_dir(&root, "r1", EPIC, StepState::Todo);
+        let files = ["a/findings-1.md", "findings-2.md", "z/findings-3.md"];
+        for rel in files {
+            put(&r1.dir.join("steps/s3"), rel, rel);
+        }
+        let whole = continuation(&[format!("{}/r1/steps/s3", root.display())]);
+        // In the way: of the list, of the first copy, of the last copy.
+        for (index, (block, listed, copied)) in [("carried/x", 0, 0), ("a", 3, 0), ("z", 3, 2)]
+            .into_iter()
+            .enumerate()
+        {
+            let run = run_dir(&root, &format!("n{index}"), EPIC, StepState::Todo);
+            let own = run.dir.join("steps/s3");
+            put(&own, block, "in the way");
+            read(&run, &whole).expect_err("cut short");
+            let list = read_carried(&own).unwrap_or_default().names;
+            assert_eq!(list.len(), listed, "{block}: {list:?}");
+            let there = files.iter().filter(|rel| own.join(rel).exists()).count();
+            assert_eq!(there, copied, "{block}");
+            let blocked = own.join(block.split('/').next().expect("name"));
+            if blocked.is_dir() {
+                fs::remove_dir_all(&blocked).expect("clear");
+            } else {
+                fs::remove_file(&blocked).expect("clear");
+            }
+            read(&run, &whole).expect("finished");
+            let list = read_carried(&own).expect("list").names;
+            assert_eq!(list, files);
+            for rel in files {
+                assert_eq!(fs::read_to_string(own.join(rel)).expect("copy"), rel);
+            }
+        }
+        // Under another's round lock nothing is listed or copied.
+        let run = run_dir(&root, "held", EPIC, StepState::Todo);
+        let own = run.dir.join("steps/s3");
+        let lock = format!("{} fetch of s3 other\n", std::process::id());
+        put(&own, ".round.lock", &lock);
+        set_test_var("LARCH_IMPLEMENT_EPIC_ROUND_LOCK_SECONDS", "0");
+        let held = read(&run, &whole).expect_err("held");
+        assert!(held.contains("is held by"), "{held}");
+        assert!(!own.join("carried").exists());
+        assert!(!own.join("findings-2.md").exists());
+        // On a volume that ignores letter case, this copy would be the list.
+        put(&r1.dir.join("steps/s3"), "CARRIED", "");
+        let run = run_dir(&root, "case", EPIC, StepState::Todo);
+        let own = run.dir.join("steps/s3");
+        read(&run, &whole).expect("read");
+        let list = read_carried(&own).expect("list").names;
+        assert_eq!(list, files);
+        // A list no writer finished is made again, and said.
+        let run = run_dir(&root, "torn", EPIC, StepState::Todo);
+        let own = run.dir.join("steps/s3");
+        put(&own, "findings-9.md", "copy or not");
+        put(&own, "carried", "findings-9");
+        let lines = read(&run, &whole).expect("read");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("rebuilt s3/carried ")),
+            "{lines:?}"
+        );
+        let list = read_carried(&own).expect("list").names;
+        assert_eq!(list.first().map(String::as_str), Some("findings-9.md"));
+        assert_eq!(list.len(), 4);
     }
 
     #[test]
