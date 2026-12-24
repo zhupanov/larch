@@ -1807,6 +1807,11 @@ impl<'a> GitHubRunForge<'a> {
                 .ok_or_else(|| failure(FailureKind::Other, format!("the PR names no {pointer}")))
         };
         let (project, branch) = (part("/head/repo/full_name")?, part("/head/ref")?);
+        let branch = branch
+            .split('/')
+            .map(encode_path_segment)
+            .collect::<Vec<_>>()
+            .join("/");
         self.get(&format!("/repos/{project}/git/ref/heads/{branch}"))
             .await?
             .pointer("/object/sha")

@@ -2380,14 +2380,14 @@ mod github_run_forge_tests {
 
     async fn refused_updates() {
         let update = "/repos/o/r/pulls/5/update-branch";
-        let reference = "/repos/fork/r/git/ref/heads/my/branch";
+        let reference = "/repos/fork/r/git/ref/heads/fix/%239747";
         let refused = || {
             let message = "expected head sha didn\u{2019}t match current head ref.";
             ("PUT", update, 422, json!({"message": message}))
         };
         // The PR's record still shows the old head; its branch is the fork's.
         let pull = || {
-            let head = json!({"sha": "old", "ref": "my/branch", "repo": {"full_name": "fork/r"}});
+            let head = json!({"sha": "old", "ref": "fix/#9747", "repo": {"full_name": "fork/r"}});
             ("GET", "/repos/o/r/pulls/5", 200, json!({"head": head}))
         };
         let at = |sha: &str| ("GET", reference, 200, json!({"object": {"sha": sha}}));

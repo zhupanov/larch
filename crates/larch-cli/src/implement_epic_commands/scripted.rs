@@ -538,11 +538,12 @@ pub async fn await_head(
     let start = pace.now();
     loop {
         let shown = forge.read_change(pr).await?.head;
-        if shown == head || u64::try_from(pace.now() - start).unwrap_or(0) >= MERGE_IN_LIMIT_SECONDS
-        {
+        let waited = u64::try_from(pace.now() - start).unwrap_or(0);
+        let left = MERGE_IN_LIMIT_SECONDS.saturating_sub(waited);
+        if shown == head || left == 0 {
             return Ok(shown);
         }
-        pace.sleep(MERGE_IN_POLL_SECONDS).await;
+        pace.sleep(MERGE_IN_POLL_SECONDS.min(left)).await;
     }
 }
 

@@ -689,7 +689,8 @@ mod landing_v2_tests {
         assert_eq!(merges(&landing), [""; 0]);
 
         // The same change pushed by somebody else, still behind the target,
-        // brought nothing in: it is updated from there before it merges.
+        // brought nothing in: it is updated from there before it merges, with
+        // no wait for its CI, which is red.
         let updated = sha('f');
         let landing = lagging(
             &moved,
@@ -701,9 +702,17 @@ mod landing_v2_tests {
         );
         landing.change(&moved, 1, &["one", "two"]);
         landing.change(&updated, 4, &["one", "two"]);
+        landing.world.forge.script_checks(
+            &landing.project,
+            &moved,
+            vec![vec![check("test", Conclusion::Failure)]],
+        );
         landing.green(&updated);
         let lines = landing.land();
         assert_eq!(last(&lines), "merged s1", "{lines:?}");
+        let log = landing.log();
+        assert!(!log.contains(&format!(" wait: {pr} {moved}\n")), "{log}");
+        assert!(log.contains(&format!(" wait: {pr} {updated}\n")), "{log}");
         assert!(
             landing
                 .calls()
