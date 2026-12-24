@@ -471,7 +471,7 @@ pub use migration_governance::{
     validate_receipt_freshness,
 };
 pub use object_store::{
-    ObjectDelete, ObjectPage, ObjectStore, ObjectStoreError, ObjectStoreFuture, RemoteObject,
+    ObjectPage, ObjectStore, ObjectStoreError, ObjectStoreFuture, RemoteObject,
 };
 pub use ordered_json::{OrderedJson, ordered_field, ordered_insert, ordered_value_is_truthy};
 pub use outcome::{ExitCode, WorkflowOutcome};

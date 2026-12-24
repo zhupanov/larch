@@ -232,11 +232,8 @@ digest. It never prints an archive name, local path, archive content, or
 provider diagnostic. The current aggregate audit record is
 [Run-log corpus re-audit: 2026-08-09](run-log-corpus-audit-2026-08-09.md).
 
-Normal synchronization accepts only manifest-bearing archives. It does not read
-a legacy migration descriptor, inventory, or basename-keyed cache. Only the
-operator-only `run-log cleanup-old-prefixes` command still parses the
-descriptor and inventory, to check the migrated legacy archives; it does not
-discover repository configuration or participate in normal sync.
+Synchronization accepts only manifest-bearing archives. It does not read a
+legacy migration descriptor, inventory, or basename-keyed cache.
 
 The cutover to this layout completed on 2026-07-24; see the
 [operational record](run-log-layout-migration-2026-07-24.md). The old remote

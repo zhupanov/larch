@@ -12,8 +12,8 @@ use aws_sdk_s3::{
     primitives::ByteStream,
 };
 use larch_core::{
-    KvDocument, ObjectDelete, ObjectPage, ObjectStore, ObjectStoreError, ObjectStoreFuture,
-    ParseOptions, RemoteObject, WhitespacePolicy,
+    KvDocument, ObjectPage, ObjectStore, ObjectStoreError, ObjectStoreFuture, ParseOptions,
+    RemoteObject, WhitespacePolicy,
 };
 use tokio::io::AsyncWriteExt as _;
 
@@ -329,30 +329,6 @@ impl ObjectStore for S3Storage {
     }
 }
 
-impl ObjectDelete for S3Storage {
-    fn delete_if_match<'store>(
-        &'store self,
-        bucket: &'store str,
-        key: &'store str,
-        etag: &'store str,
-    ) -> ObjectStoreFuture<'store, ()> {
-        boxed_store_future(async move {
-            if etag.is_empty() {
-                return Err(ObjectStoreError::InvalidResponse);
-            }
-            self.client
-                .delete_object()
-                .bucket(bucket)
-                .key(key)
-                .if_match(etag)
-                .send()
-                .await
-                .map_err(|error| classify_sdk_error(&error))?;
-            Ok(())
-        })
-    }
-}
-
 fn boxed_store_future<'a, T>(
     future: impl Future<Output = Result<T, ObjectStoreError>> + Send + 'a,
 ) -> ObjectStoreFuture<'a, T> {
@@ -418,7 +394,7 @@ mod tests {
         shared::IntoShared,
     };
     use http::{Response, StatusCode};
-    use larch_core::{ObjectDelete as _, ObjectStore as _, ObjectStoreError};
+    use larch_core::{ObjectStore as _, ObjectStoreError};
     use tempfile::tempdir;
 
     use super::{
@@ -464,8 +440,8 @@ mod tests {
             let line = format!("{} {}", request.method(), request.uri());
             let line = request
                 .headers()
-                .get("if-match")
-                .map_or_else(|| line.clone(), |etag| format!("{line} if-match={etag}"));
+                .get("if-none-match")
+                .map_or_else(|| line.clone(), |tag| format!("{line} if-none-match={tag}"));
             self.requests
                 .lock()
                 .expect("request log lock is available")
@@ -670,6 +646,10 @@ mod tests {
         let requests = requests.lock().expect("request log is readable").clone();
         assert_eq!(requests.len(), 5);
         assert!(requests[1].contains("continuation-token=token-1"));
+        assert_eq!(
+            requests[2],
+            "PUT https://s3.invalid/bucket/runs/one.tar.gz?x-id=PutObject if-none-match=*"
+        );
     }
 
     #[tokio::test]
@@ -696,38 +676,6 @@ mod tests {
         assert_eq!(
             invalid.preflight_prefix("bucket", "runs/").await,
             Err(ObjectStoreError::Transport)
-        );
-    }
-
-    #[tokio::test]
-    async fn conditional_delete_sends_one_exact_key_with_if_match() {
-        let (storage, requests) = test_storage(vec![
-            response(StatusCode::NO_CONTENT, ""),
-            response(StatusCode::PRECONDITION_FAILED, ""),
-        ]);
-        storage
-            .delete_if_match("bucket", "runs/one.tar.gz", "\"etag-1\"")
-            .await
-            .expect("conditional delete succeeds");
-        assert_eq!(
-            storage
-                .delete_if_match("bucket", "runs/one.tar.gz", "\"stale\"")
-                .await,
-            Err(ObjectStoreError::AlreadyExists)
-        );
-        assert_eq!(
-            storage
-                .delete_if_match("bucket", "runs/one.tar.gz", "")
-                .await,
-            Err(ObjectStoreError::InvalidResponse)
-        );
-        let requests = requests.lock().expect("request log is readable").clone();
-        assert_eq!(
-            requests,
-            [
-                "DELETE https://s3.invalid/bucket/runs/one.tar.gz?x-id=DeleteObject if-match=\"etag-1\"",
-                "DELETE https://s3.invalid/bucket/runs/one.tar.gz?x-id=DeleteObject if-match=\"stale\"",
-            ]
         );
     }
 
