@@ -637,8 +637,8 @@ mod landing_rules_tests {
     #[test]
     fn an_unknown_outcome_blocks_until_it_is_known() {
         let merges = |world: &World| {
-            let state = world.forge.state();
-            let sent = state.calls.iter().filter(|call| call.starts_with("merge "));
+            let calls = world.forge.state().calls.clone();
+            let sent = calls.iter().filter(|call| call.starts_with("merge "));
             sent.count()
         };
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
@@ -659,7 +659,7 @@ mod landing_rules_tests {
                 assert_eq!(SentMerge::parse(&sent.line()), Some(sent.clone()));
                 {
                     let mut state = world.forge.state();
-                    let change = state.changes.get_mut(&pr).expect("pr");
+                    let mut change = state.changes.remove(&pr).expect("pr");
                     match end {
                         "merged" => {
                             change.state = ChangeState::Merged;
@@ -673,6 +673,8 @@ mod landing_rules_tests {
                         "moved" => sent.head = "e".repeat(40),
                         _ => sent.at -= SENT_SECONDS,
                     }
+                    state.changes.insert(pr.clone(), change);
+                    drop(state);
                 }
                 std::fs::write(&path, sent.line()).expect("write");
                 let last = landed(&world).last().cloned().expect("a last line");
@@ -698,11 +700,16 @@ mod landing_rules_tests {
             let (world, pr) = agreed(kind, "refused");
             let head = world.forge.state().changes[&pr].head.clone();
             let review = Review::new(ReviewKind::Approval, "Review and try the merge again.");
-            let claim = Ok(MergeResult::ReviewRequired(review.clone()));
+            let claim = Ok(MergeResult::ReviewRequired(review));
             let settled = block_on(settle_merge(world.dyn_forge(), &pr, &head, false, claim));
-            assert_eq!(settled, Ok(MergeResult::Refused(review.why)));
+            assert_eq!(
+                settled,
+                Ok(MergeResult::Refused(
+                    "Review and try the merge again.".to_owned()
+                ))
+            );
             world.forge.state().merges.insert(
-                pr.clone(),
+                pr,
                 [MergeResult::Refused("Base branch was modified.".to_owned())].into(),
             );
             assert_eq!(landed(&world).last().map(String::as_str), Some("merged s1"));
