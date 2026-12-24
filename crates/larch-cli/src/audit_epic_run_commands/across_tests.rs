@@ -735,8 +735,8 @@ pub(super) mod audit_epic_run_across_tests {
     /// total of the session, and leaves no absent kind at zero.
     #[test]
     fn a_gap_of_no_step_makes_every_figure_of_its_session_lacking() {
-        let gap = "missing - agent a9 has no files";
         type Costs = fn(&str, &[&str], &str) -> String;
+        let gap = "missing - agent a9 has no files";
         let protocols: [([&str; 2], Costs); 2] = [
             ([OLD1, OLD2], |key, agents, tail| {
                 format!("{}\n{tail}\n", old_agents(key, agents))

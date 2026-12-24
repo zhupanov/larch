@@ -790,31 +790,29 @@ mod tripwire_v2_tests {
             let marker = format!("implement-epic:costs:{key}");
             let is_first = |comment: &Comment| comment.body.contains(&marker);
             // Session 1 has a timeline and no costs comment when 2 starts.
-            let late: Vec<Comment> = {
-                let mut state = first.world.forge.state();
-                let comments = &mut state.issues.get_mut(first.epic).expect("epic").comments;
-                let late = comments.iter().filter(|c| is_first(c)).cloned().collect();
-                comments.retain(|comment| !is_first(comment));
-                let mut timeline = comments.first().cloned().unwrap_or_else(|| Comment {
-                    id: "timeline".to_owned(),
-                    author: "run-bot".to_owned(),
-                    author_id: String::new(),
-                    trusted: true,
-                    body: String::new(),
-                    created_at: String::new(),
-                    system: false,
-                });
-                timeline.id = "timeline".to_owned();
-                timeline.body = larch_core::implement_epic::blocks::compose_comments(
-                    "timeline",
-                    &key,
-                    "- 2026-01-01T00:00:00Z started\n",
-                )
-                .remove(0);
-                comments.push(timeline);
-                late
-            };
-            assert!(!late.is_empty());
+            let mut state = first.world.forge.state();
+            let comments = &mut state.issues.get_mut(first.epic).expect("epic").comments;
+            let late: Vec<Comment> = comments.iter().filter(|c| is_first(c)).cloned().collect();
+            comments.retain(|comment| !is_first(comment));
+            let mut timeline = comments.first().cloned().unwrap_or_else(|| Comment {
+                id: "timeline".to_owned(),
+                author: "run-bot".to_owned(),
+                author_id: String::new(),
+                trusted: true,
+                body: String::new(),
+                created_at: String::new(),
+                system: false,
+            });
+            timeline.id = "timeline".to_owned();
+            timeline.body = larch_core::implement_epic::blocks::compose_comments(
+                "timeline",
+                &key,
+                "- 2026-01-01T00:00:00Z started\n",
+            )
+            .remove(0);
+            comments.push(timeline);
+            drop(state);
+            assert_eq!(late.len(), 1);
             let (_, second, transcripts) = second_session(&first);
             let partial = price_second(&first, &second, &transcripts);
             assert!(
