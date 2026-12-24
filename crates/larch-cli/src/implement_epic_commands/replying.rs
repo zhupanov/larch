@@ -21,16 +21,13 @@ use larch_core::implement_epic::{
     table::one_line,
     utc_now, waiting,
 };
+use larch_core::{ENV_TEST_STOP_GRACE_S, epic_stop_grace};
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 
-/// The seconds between a job's TERM and the KILL of what is left of it.
-const STOP_GRACE_S: f64 = 60.0;
-/// A test's shorter grace.
-const ENV_TEST_STOP_GRACE_S: &str = "LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S";
 /// Why `record` stops a job, in its note and its kill log.
 pub(super) const HANDBACK_STOP_REASON: &str = "left running at the hand-back";
 /// Why the end-of-session sweep (`stop-jobs` with no step) stops a job.
@@ -143,7 +140,8 @@ pub(super) fn open_fixers(dir: &Path, step: &str) -> Result<Vec<u32>, String> {
 }
 
 /// A reply out of form: the fixers that may still run, or else the owner's
-/// jobs stopped, the deadline off, the anomaly, and a successor now.
+/// jobs stopped, the deadline off, the anomaly, and a successor now, or none
+/// while a job of the owner's may still run.
 fn no_handback(run: &Run, step: &str, dir: &Path, owner: &str, why: &str) -> Verb {
     let mut lines = vec![format!("no-handback {step}: {why}")];
     let fixers = open_fixers(dir, step)?;
@@ -155,21 +153,47 @@ fn no_handback(run: &Run, step: &str, dir: &Path, owner: &str, why: &str) -> Ver
         );
         return Ok(Outcome::ok(lines));
     }
-    lines.extend(stop_step_jobs(
+    let stopped = stop_step_jobs(
         run,
         &[(step.to_owned(), dir.to_path_buf())],
         NO_HANDBACK_STOP_REASON,
-    )?);
+    )?;
+    lines.extend(jobs_stopped(run, step, dir, owner, why, stopped)?);
+    Ok(Outcome::ok(lines))
+}
+
+/// The end of [`no_handback`] once the stop printed `lines`: with every job
+/// ended, the successor; with one unanswered, no successor, since the job may
+/// still work on the step.
+pub(super) fn jobs_stopped(
+    run: &Run,
+    step: &str,
+    dir: &Path,
+    owner: &str,
+    why: &str,
+    mut lines: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let unanswered = lines.iter().any(|line| line.starts_with("unanswered "));
     let _ = fs::remove_file(dir.join("deadline"));
     steps::log_anomaly(
         run,
         &format!("owner {owner} returned with no hand-back: {why}"),
         &dir.display().to_string(),
-        "record --reply stopped the owner's jobs, took the deadline off and started a successor at once (why stale)",
+        if unanswered {
+            "record --reply took the deadline off and started no successor: a job of the owner's did not end"
+        } else {
+            "record --reply stopped the owner's jobs, took the deadline off and started a successor at once (why stale)"
+        },
         "-",
     )?;
-    lines.push(format!("successor {step} why=stale"));
-    Ok(Outcome::ok(lines))
+    lines.push(if unanswered {
+        format!(
+            "no-successor {step}: a job may still run; repeat stop-jobs --step {step} until it prints no unanswered line"
+        )
+    } else {
+        format!("successor {step} why=stale")
+    });
+    Ok(lines)
 }
 
 /// `stop-jobs`: the jobs left running in one step directory, or in every
@@ -231,14 +255,7 @@ pub(super) fn stop_step_jobs(
     steps: &[(String, PathBuf)],
     reason: &str,
 ) -> Result<Vec<String>, String> {
-    let grace = larch_core::parse_timing_override(
-        &bindings::env(ENV_TEST_STOP_GRACE_S).unwrap_or_default(),
-        ENV_TEST_STOP_GRACE_S,
-        STOP_GRACE_S,
-        "implement-epic stop grace",
-    )
-    .map_err(|error| error.to_string())?;
-    let grace = Duration::from_secs_f64(grace);
+    let grace = epic_stop_grace(&bindings::env(ENV_TEST_STOP_GRACE_S).unwrap_or_default())?;
     let registry = bindings::bgjob_registry_root();
     stop_step_jobs_with(run, steps, reason, |dir| {
         stop_jobs_under(dir, &registry, grace, "implement-epic", reason)

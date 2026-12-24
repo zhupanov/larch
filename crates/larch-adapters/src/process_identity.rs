@@ -8,7 +8,7 @@ use larch_core::{
     ChildEnvironment, ExternalProcessRunner, ExternalProgram, HostUtilityProgram,
     IdentityProbeOutput, PROCESS_IDENTITY_PS_TIMEOUT, ProcessBirthIdentity,
     ProcessBirthIdentityProbeOutput, ProcessErrorKind, ProcessIdentityHost, ProcessOutput,
-    ProcessRequest, TerminateSignal,
+    ProcessRequest, ProcessRow, TerminateSignal,
 };
 
 const SYSTEM_HOST_UTILITY_PATH: &str = "/usr/bin:/bin";
@@ -16,9 +16,10 @@ const SYSTEM_HOST_UTILITY_PATH: &str = "/usr/bin:/bin";
 use nix::errno::Errno;
 use nix::{
     sys::signal::{Signal, kill, killpg},
-    unistd::{Pid, getpgid, getppid},
+    unistd::{Pid, getpgid, getppid, getsid},
 };
 use std::{
+    cell::Cell,
     env, fs,
     io::{self, Write as _},
     num::NonZeroUsize,
@@ -44,6 +45,8 @@ pub struct SystemProcessIdentityHost {
     runner: TokioProcessRunner,
     working_directory: PathBuf,
     started: Instant,
+    /// When every probe ends, on the clock of `started`.
+    probes_until: Cell<Option<Duration>>,
 }
 
 impl SystemProcessIdentityHost {
@@ -59,6 +62,7 @@ impl SystemProcessIdentityHost {
             runner: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
             working_directory: env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
             started: Instant::now(),
+            probes_until: Cell::new(None),
         }
     }
 
@@ -68,6 +72,24 @@ impl SystemProcessIdentityHost {
         arguments: &[&str],
         timeout: Duration,
     ) -> Result<(i32, String), ProcessErrorKind> {
+        self.host_utility_output(program, arguments, timeout)
+            .and_then(|output| exit_code_and_stdout(&output))
+    }
+
+    fn host_utility_output(
+        &self,
+        program: HostUtilityProgram,
+        arguments: &[&str],
+        timeout: Duration,
+    ) -> Result<ProcessOutput, ProcessErrorKind> {
+        let left = self
+            .probes_until
+            .get()
+            .map_or(timeout, |until| until.saturating_sub(self.monotonic_now()));
+        if left.is_zero() {
+            return Err(ProcessErrorKind::TimedOut);
+        }
+        let timeout = timeout.min(left);
         let request = ProcessRequest::new(
             ExternalProgram::HostUtility(program),
             arguments.iter().map(|argument| (*argument).to_owned()),
@@ -91,13 +113,9 @@ impl SystemProcessIdentityHost {
             request
         };
         let cancellation = Cancellation::new();
-        match self
-            .runtime
+        self.runtime
             .block_on(self.runner.run(request, &cancellation))
-        {
-            Ok(output) => exit_code_and_stdout(&output),
-            Err(error) => Err(error.kind()),
-        }
+            .map_err(|error| error.kind())
     }
 }
 
@@ -198,6 +216,10 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
             .map_or(0.0, |duration| duration.as_secs_f64())
     }
 
+    fn bound_probes(&self, until: Option<Duration>) -> Option<Duration> {
+        self.probes_until.replace(until)
+    }
+
     fn current_pid(&self) -> i32 {
         i32::try_from(process::id()).unwrap_or(0)
     }
@@ -220,6 +242,19 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
             return None;
         }
         parent.parse().ok()
+    }
+
+    fn process_table(&self) -> Option<Vec<ProcessRow>> {
+        let answer = self.host_utility_output(
+            HostUtilityProgram::Ps,
+            &[
+                "-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat=",
+            ],
+            PROCESS_IDENTITY_PS_TIMEOUT,
+        );
+        parse_process_table(&whole_stdout(&answer.ok()?)?, |process_id| {
+            getsid(Some(Pid::from_raw(process_id))).map(Pid::as_raw)
+        })
     }
 
     fn list_processes(&self) -> Vec<(i32, String)> {
@@ -719,11 +754,52 @@ fn exit_code_and_stdout(output: &ProcessOutput) -> Result<(i32, String), Process
     Ok((code, String::from_utf8_lossy(output.stdout()).into_owned()))
 }
 
+/// The stdout of a program that succeeded, or `None` when it is cut short: a
+/// row that is missing would read as a process that is gone.
+fn whole_stdout(output: &ProcessOutput) -> Option<String> {
+    match exit_code_and_stdout(output) {
+        Ok((0, stdout)) if !output.stdout_truncated() => Some(stdout),
+        _ => None,
+    }
+}
+
 const fn to_nix_signal(signal: TerminateSignal) -> Signal {
     match signal {
         TerminateSignal::Term => Signal::SIGTERM,
         TerminateSignal::Kill => Signal::SIGKILL,
     }
+}
+
+/// Read `ps` rows of pid, ppid, pgid and state, with each session from
+/// `session_of`. An exited, unreaped process and one that went since have no
+/// row. A row out of form or a session that cannot be read leaves no table.
+fn parse_process_table(
+    stdout: &str,
+    session_of: impl Fn(i32) -> nix::Result<i32>,
+) -> Option<Vec<ProcessRow>> {
+    let mut rows = Vec::new();
+    for line in stdout.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let [process, parent, group, state] = fields[..] else {
+            return None;
+        };
+        if state.starts_with('Z') {
+            continue;
+        }
+        let pid = process.parse().ok()?;
+        let sid = match session_of(pid) {
+            Ok(sid) => sid,
+            Err(nix::errno::Errno::ESRCH) => continue,
+            Err(_) => return None,
+        };
+        rows.push(ProcessRow {
+            pid,
+            ppid: parent.parse().ok()?,
+            pgid: group.parse().ok()?,
+            sid,
+        });
+    }
+    (!rows.is_empty()).then_some(rows)
 }
 
 fn parse_pid_list(stdout: &str) -> Vec<i32> {
@@ -815,11 +891,12 @@ fn linux_process_state(process_id: i32) -> Option<char> {
 
 #[cfg(test)]
 mod tests {
-    use super::{exit_code_and_stdout, ps_probe_output};
+    use super::{SystemProcessIdentityHost, exit_code_and_stdout, ps_probe_output};
     use larch_core::{
         IdentityProbeOutput, ProcessBirthIdentity, ProcessBirthIdentityProbeOutput,
-        ProcessErrorKind, ProcessOutput, ProcessStatus,
+        ProcessErrorKind, ProcessIdentityHost as _, ProcessOutput, ProcessStatus,
     };
+    use std::time::Duration;
 
     #[test]
     fn a_failed_search_is_not_taken_for_a_refused_signal() {
@@ -828,6 +905,28 @@ mod tests {
             super::search_failed(&denied).kind(),
             std::io::ErrorKind::Other
         );
+    }
+
+    #[test]
+    fn a_process_table_drops_the_exited_and_refuses_what_it_cannot_read() {
+        let session = |pid: i32| match pid {
+            7 => Err(nix::errno::Errno::ESRCH),
+            8 => Err(nix::errno::Errno::EPERM),
+            _ => Ok(5),
+        };
+        let row = larch_core::ProcessRow {
+            pid: 6,
+            ppid: 5,
+            pgid: 6,
+            sid: 5,
+        };
+        assert_eq!(
+            super::parse_process_table("  6  5  6 Ss\n 9 5 9 Z+\n 7 5 7 S\n", session),
+            Some(vec![row])
+        );
+        for unreadable in ["", "6 5 6 S\n8 5 8 S\n", "6 5 6\n", "6 x 6 S\n"] {
+            assert_eq!(super::parse_process_table(unreadable, session), None);
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -896,5 +995,33 @@ mod tests {
             exit_code_and_stdout(&finished(None)),
             Err(ProcessErrorKind::Wait)
         );
+    }
+
+    #[test]
+    fn a_probe_past_its_bound_has_failed_and_proves_nothing() {
+        let host = SystemProcessIdentityHost::new();
+        let own = host.current_pid();
+        assert_eq!(host.bound_probes(Some(Duration::ZERO)), None);
+        assert_eq!(host.probe_ps_identity(own), IdentityProbeOutput::Timeout);
+        assert_eq!(host.process_table(), None);
+        assert_eq!(host.pgrep_group_checked(own), None);
+        assert_eq!(host.bound_probes(None), Some(Duration::ZERO));
+        assert!(host.process_table().is_some());
+    }
+
+    #[test]
+    fn a_process_table_cut_short_is_refused_though_its_rows_parse() {
+        let answer = |code, truncated| {
+            super::whole_stdout(&ProcessOutput::new(
+                ProcessStatus::new(code == 0, Some(code)),
+                b"6 5 6 S\n".to_vec(),
+                Vec::new(),
+                truncated,
+                false,
+            ))
+        };
+        assert_eq!(answer(0, false), Some("6 5 6 S\n".to_owned()));
+        assert_eq!(answer(0, true), None);
+        assert_eq!(answer(1, false), None);
     }
 }

@@ -1,5 +1,5 @@
 //! Filesystem, Git, and bgjob effects for Rust-owned stall-recovery commands.
-use crate::bgjob_recovery::{BgjobRecoveryOutcome, recover_abandoned_entry};
+use crate::bgjob_recovery::{BgjobRecoveryOutcome, RecoveryRequest, recover_abandoned_entry};
 use crate::{
     FileIoErrorKind, GixRepository, PathIntent, SystemProcessIdentityHost, TemporaryRoot,
     atomic_write_bytes_in, atomic_write_utf8_in, ensure_directory_chain, lock_private_file,
@@ -2141,7 +2141,12 @@ fn safe_state_value(
 fn clear_abandoned_checks_registry(tmpdir: &Path) -> Result<(), StateMutationError> {
     let host = SystemProcessIdentityHost::new();
     for (path, entry, _) in abandoned_checks_registry_rows(tmpdir, &host) {
-        match recover_abandoned_entry(&host, &path, &entry, "stall-clear", "clear-stall") {
+        let request = RecoveryRequest {
+            caller: "stall-clear",
+            context: "clear-stall",
+            until: None,
+        };
+        match recover_abandoned_entry(&host, &path, &entry, request) {
             BgjobRecoveryOutcome::Recovered | BgjobRecoveryOutcome::Gone => {}
             // A live or unchecked daemon, concurrent claimant, or failed verification is
             // not permission to erase a row or clear the state that points to
