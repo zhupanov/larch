@@ -1399,11 +1399,11 @@ Under protocol 2 (#9178), a step's review files on its PRs (findings, triage, di
 
 A round's inputs (#9764), `inputs-<n>.md` and its additions, say what a round's paid calls were asked to read, and they are evidence at the landing under the same rules:
 
-- **Whose they are.** Only comments by the run's own account count. The first record of the step's round is the round's, and an addition counts only when its digest is that record's. Anything else is skipped and named.
+- **Whose they are.** Only comments by the run's own account count. The first record of the step's round is the round's, and an addition counts only when its digest is that record's. The file's name alone decides which of the two it is, whatever its text holds. Anything else is skipped and named.
 - **Carried copies.** A copy that no fetch has verified binds no call, is never posted, and gives way to the comment that counts.
-- **Before a call.** `review-cli` posts the record and the call's part on the step's first PR and reads them back, or no CLI starts. A different PR, order, head, diff base, source, target, merge commit or set of findings is refused.
-- **Whose PR.** A PR is the step's by the state table, an earlier record, a head committed in a clone of the step, or a branch of its own project named for the step's issue and a description naming it. Neither the caller's word nor a description alone is enough.
-- **At the landing.** The gate reads the record again and blocks on another step's or other PRs' record, on answers whose heads are missing or disagree, on a merged slot that holds another merge, and on a PR whose merge base with its target, as the forge has it now, is not proven read. A forge read that fails proves nothing.
+- **Before a call.** `review-cli` posts the record and the call's part on the step's first PR and reads them back, or no CLI starts. A different PR, order, head, diff base, source, target, merge commit or set of findings is refused, and so is an open PR whose target's tip the forge does not show. A retry of an answered call is held to the record's PRs before it posts anything, and what it posts goes to the first PR the record names.
+- **Whose PR.** A PR is the step's by the state table, an earlier `inputs-<n>.md` record of the step (never one quoted in another file), a head committed in a clone of the step, or a branch of its own project named for the step's issue and a description naming it. Neither the caller's word nor a description alone is enough.
+- **At the landing.** The gate reads the record again and blocks on another step's or other PRs' record, on answers whose heads are missing or disagree, on a merged slot that holds another merge or whose merge commit is not named, and on a PR whose merge base with its target, as the forge has it now, is not proven read. A forge read that fails proves nothing.
 
 See [A round's inputs](../implement-epic.md#a-rounds-inputs).
 

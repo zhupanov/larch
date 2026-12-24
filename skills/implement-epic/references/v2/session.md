@@ -125,6 +125,7 @@ By `next <verdict>`:
 - `agreed`: land it when `next` says (*Landing what no owner landed*).
 - `more`: a successor `--why more` (`--why stale` for one asked to stop). `brief` writes its start line from the `next:` phase.
 - `already-done`, or a `done <why>`: done.
+- `escalate question` for a fresh review the step's 3 review rounds leave no room for (it says `retargeted`, `needs a new review` or `needs a fresh review`): the operator's, never the issue owner's. A question row holding the step, the reason in it as handed back: `waiting-add --run $RUN --kind question --holds <step> --why <why>`.
 - `escalate question` about the scope of the operator's order (what the epic's plan, or a rule the operator gave, covers) or about merge order or a merge window: a question row holding only the steps the answer affects, or `-` (`waiting-add --run $RUN --kind question --holds <steps> --why <why>`). Any other `escalate question`: an issue for the issue's owner holding the step (`found --run $RUN --kind person --step <step> --project <project> --title <title> --body-file <file> --against none --holds <step>`, then `waiting-add --run $RUN --kind decision --reference <issue> --holds <step> --why <why>`).
 - `escalate infra`: a question row holding the step.
 - `escalate stuck no-reviewer <why>`: the outage rule, then a successor `--why stuck`.

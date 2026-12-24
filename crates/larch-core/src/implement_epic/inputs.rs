@@ -9,9 +9,10 @@
 
 use super::checks::{self, Files, Share};
 use super::forge::{ChangeRequest, ChangeState, Failure, RunForge};
-use super::identity::{StackResult, StepPr, stack_change};
+use super::identity::same_change;
+use super::panel_pins::Cli;
 use super::reviewed::{answers, heads_of, reviewer_file};
-use super::rounds::{after_of, round_of_any};
+use super::rounds::after_of;
 use super::table::project_of;
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
@@ -59,6 +60,14 @@ impl PrInput {
             target_revision: or_dash(tip),
             merge_commit: or_dash(change.merge_commit.as_deref()),
         }
+    }
+
+    /// Whether `now` is the merge read: both name its commit, and the same.
+    #[must_use]
+    pub fn same_merge(&self, now: &ChangeRequest) -> bool {
+        self.merged
+            && self.merge_commit != "-"
+            && now.merge_commit.as_ref() == Some(&self.merge_commit)
     }
 
     fn line(&self) -> String {
@@ -236,7 +245,10 @@ impl Inputs {
     }
 
     /// Refuse other PRs than the round's, or another order of them.
-    fn asked_of(&self, prs: &[String]) -> Result<(), String> {
+    ///
+    /// # Errors
+    /// Both lists.
+    pub fn asked_of(&self, prs: &[String]) -> Result<(), String> {
         let had = self.references();
         if had == prs {
             return Ok(());
@@ -332,10 +344,32 @@ pub fn of_round(files: &Files, round: u32) -> Result<Option<Inputs>, String> {
         .transpose()
 }
 
+/// The step's first review before round `round`: its round, and the reviewers
+/// that answered it.
+fn first_review(files: &Files, round: u32) -> Option<(u32, Vec<&str>)> {
+    let ran = || {
+        let ran = files.keys().filter_map(|name| reviewer_file(name));
+        ran.filter(|(ran, _)| *ran < round)
+    };
+    let first = ran().map(|(round, _)| round).min()?;
+    let of_first = ran().filter(|(round, _)| *round == first);
+    Some((first, of_first.map(|(_, reviewer)| reviewer).collect()))
+}
+
+/// The panel of `step`'s first review before round `round`, by its record.
+#[must_use]
+pub fn first_panel(step: &str, files: &Files, round: u32) -> Option<Vec<String>> {
+    let (first, _) = first_review(files, round)?;
+    records(step, files)
+        .find(|inputs| inputs.round == first && !inputs.panel.is_empty())
+        .map(|inputs| inputs.panel)
+}
+
 /// Each checker's share of round `source`'s findings in check round `round`.
 ///
-/// By the rule of `checks plan`, among the reviewers of the step's first
-/// review, in `panel`'s order. None when neither tells a reviewer.
+/// By the rule of `checks plan`, among the reviewers that answered the step's
+/// first review, in the order of its `panel`; one that stood in takes the
+/// place [`Cli::ALL`] gives it. None when neither tells a reviewer.
 ///
 /// # Errors
 /// As [`checks::plan`].
@@ -344,25 +378,17 @@ pub fn plan(
     (round, source): (u32, u32),
     panel: &[String],
 ) -> Result<Vec<Share>, String> {
-    let ran: Vec<(u32, &str)> = files
-        .keys()
-        .filter_map(|name| reviewer_file(name))
-        .filter(|(ran, _)| *ran < round)
-        .collect();
-    let first = ran.iter().map(|(round, _)| *round).min();
-    let first: Vec<&str> = ran
-        .iter()
-        .filter(|(round, _)| Some(*round) == first)
-        .map(|(_, reviewer)| *reviewer)
-        .collect();
+    let place = |name: &str| Cli::ALL.iter().position(|cli| cli.as_str() == name);
     let mut reviewers = panel.to_vec();
-    if !first.is_empty() {
-        reviewers.retain(|reviewer| first.contains(&reviewer.as_str()));
-        for reviewer in first {
+    if let Some((_, first)) = first_review(files, round) {
+        for reviewer in &first {
             if !reviewers.iter().any(|had| had == reviewer) {
-                reviewers.push(reviewer.to_owned());
+                let after = |had: &String| place(had) > place(reviewer);
+                let at = reviewers.iter().position(after);
+                reviewers.insert(at.unwrap_or(reviewers.len()), (*reviewer).to_owned());
             }
         }
+        reviewers.retain(|reviewer| first.contains(&reviewer.as_str()));
     }
     if reviewers.is_empty() {
         return Ok(Vec::new());
@@ -404,14 +430,14 @@ pub fn read_in(files: &Files, round: u32, prs: &[String]) -> Result<Option<Vec<S
         }
         let heads = heads_of(text, prs.len()).ok_or_else(|| {
             format!(
-                "{name} has no `heads:` line of {} heads, so what it read is unknown: the change needs a fresh review",
+                "{name} has no one `heads:` line of {} full commit ids, so what it read is unknown: the change needs a fresh review",
                 prs.len()
             )
         })?;
         match &read {
             Some((first, had)) if !same_heads(had, &heads) => {
                 return Err(format!(
-                    "round {round}'s readings disagree: {first} read {}, {name} {}",
+                    "round {round}'s readings disagree: {first} read {}, {name} {}: the change needs a fresh review",
                     had.join(","),
                     heads.join(",")
                 ));
@@ -434,34 +460,39 @@ fn same_heads(one: &[String], other: &[String]) -> bool {
 /// The heads a check of `prs` in round `round` of `source`'s findings starts
 /// from.
 ///
-/// After agreement the agreed ones a landing's or conflict's file holds, else
-/// the last ones a review or check read by then, so nothing pushed since goes
-/// unread. With no reading, those of the findings file; `None` when no file
-/// tells.
+/// After agreement the agreed ones a red's or conflict's file holds, else the
+/// last ones a review or check read by then, so nothing pushed since goes
+/// unread. `None` with no reading: a compiled list alone proves none.
 ///
 /// # Errors
-/// As [`read_in`].
+/// As [`read_in`], and a `source` whose record is of other PRs or another
+/// order of them, answered or not.
 pub fn starting(
     files: &Files,
     round: u32,
     source: u32,
     prs: &[String],
 ) -> Result<Option<Vec<String>>, String> {
-    let listed = files
-        .get(&format!("findings-{source}.md"))
-        .and_then(|text| heads_of(text, prs.len()));
+    if let Some(record) = of_round(files, source)? {
+        record.asked_of(prs)?;
+    }
     let after = files.get(&format!("after-{round}.md"));
-    if after.and_then(|text| after_of(text)) == Some(source) && listed.is_some() {
+    if after.and_then(|text| after_of(text)) == Some(source)
+        && checks::after(source, round, &[Cli::Codex.as_str().to_owned()], files).is_ok()
+        && let Some(agreed) = files
+            .get(&format!("findings-{source}.md"))
+            .and_then(|text| heads_of(text, prs.len()))
+    {
         // The agreed heads are of the PRs last read.
         newest(files, source, prs)?;
-        return Ok(listed);
+        return Ok(Some(agreed));
     }
     for round in (1..=source).rev() {
         if let Some(heads) = read_in(files, round, prs)? {
             return Ok(Some(heads));
         }
     }
-    Ok(listed)
+    Ok(None)
 }
 
 /// The first open PR of `inputs` whose diff may now bring in commits the
@@ -469,8 +500,9 @@ pub fn starting(
 ///
 /// Its merge base with its target, as that branch is now, must be the one read
 /// from or hold it, whether or not the target has another name. Else the old
-/// target must be the branch of a lower PR of this stack that merged into the
-/// new one the change read. A merged PR is held to the base of its merge.
+/// target must be the branch of a lower PR of this stack that held that base as
+/// read: still open and still the target, or merged into the target the change
+/// read. A merged PR is held to the base of its merge.
 ///
 /// # Errors
 /// A forge read that fails.
@@ -493,7 +525,10 @@ pub async fn retargeted<F: RunForge + ?Sized>(
             Some(base) => holds(forge, project, base, &pr.base).await?,
             None => false,
         };
-        if !kept && !merged_under(forge, inputs, changes, pr, &now.base).await? {
+        if !kept
+            && !on_open_lower(forge, inputs, changes, pr, &now.base).await?
+            && !merged_under(forge, inputs, changes, pr, &now.base).await?
+        {
             return Ok(Some(pr.reference.clone()));
         }
     }
@@ -510,8 +545,47 @@ async fn holds<F: RunForge + ?Sized>(
     Ok(head == commit || forge.merge_base(project, commit, head).await?.as_deref() == Some(commit))
 }
 
+/// The PR of the stack whose source is `branch` of `pr`'s project, as read and
+/// as the forge has it now.
+fn lower_of<'a>(
+    inputs: &'a Inputs,
+    changes: &'a BTreeMap<String, ChangeRequest>,
+    pr: &PrInput,
+    branch: &str,
+) -> Option<(&'a PrInput, &'a ChangeRequest)> {
+    let lower = inputs.prs.iter().find(|lower| {
+        lower.reference != pr.reference
+            && Some(lower.source_project.as_str()) == project_of(&pr.reference)
+            && lower.source_branch == branch
+    })?;
+    Some((lower, changes.get(&lower.reference)?))
+}
+
+/// Whether `pr`'s target is still the branch of a lower PR of the stack that
+/// is open and held, as read, what `pr` was read from. Its branch may have been
+/// rebased since: its own head is held to its own reading.
+async fn on_open_lower<F: RunForge + ?Sized>(
+    forge: &F,
+    inputs: &Inputs,
+    changes: &BTreeMap<String, ChangeRequest>,
+    pr: &PrInput,
+    target: &str,
+) -> Result<bool, Failure> {
+    match lower_of(inputs, changes, pr, &pr.target) {
+        Some((read, now))
+            if target == pr.target && !read.merged && now.state == ChangeState::Open =>
+        {
+            let project = project_of(&pr.reference).unwrap_or_default();
+            holds(forge, project, &read.head, &pr.base).await
+        }
+        _ => Ok(false),
+    }
+}
+
 /// Whether lower PRs of the stack merged what `pr` was read on top of into
-/// `target`: each held it as read, and merged the change read, rebased or not.
+/// `target`, or into another while `pr` still targets the merged branch: each
+/// held it as read, and merged its own change as read, rebased or not. One
+/// read as merged must be the merge the forge still names.
 async fn merged_under<F: RunForge + ?Sized>(
     forge: &F,
     inputs: &Inputs,
@@ -520,41 +594,24 @@ async fn merged_under<F: RunForge + ?Sized>(
     target: &str,
 ) -> Result<bool, Failure> {
     let project = project_of(&pr.reference).unwrap_or_default();
-    let step: Vec<StepPr> = inputs
-        .prs
-        .iter()
-        .map(|pr| StepPr {
-            change: pr.reference.clone(),
-            reviewed: pr.head.clone(),
-        })
-        .collect();
     let mut branch = &pr.target;
     let mut commit = &pr.base;
     for _ in 1..inputs.prs.len() {
-        let Some((read, now)) = inputs
-            .prs
-            .iter()
-            .find(|lower| {
-                lower.reference != pr.reference
-                    && lower.source_project == project
-                    && lower.source_branch == *branch
-            })
-            .and_then(|lower| Some((lower, changes.get(&lower.reference)?)))
+        let Some((read, now)) = lower_of(inputs, changes, pr, branch)
             .filter(|(_, now)| now.state == ChangeState::Merged)
         else {
             return Ok(false);
         };
         let (head, same) = if read.merged {
-            let commit = now.merge_commit.as_deref().unwrap_or("-");
-            (&now.head, commit == read.merge_commit)
+            (&now.head, read.same_merge(now))
         } else {
-            let found = stack_change(forge, &step, &read.reference, &read.head, &now.head).await?;
-            (&read.head, found != StackResult::Differs)
+            let same = same_change(forge, &read.reference, &read.head, &now.head).await?;
+            (&read.head, same)
         };
         if !same || !holds(forge, project, head, commit).await? {
             return Ok(false);
         }
-        if now.base == target {
+        if now.base == target || pr.target == target {
             return Ok(true);
         }
         branch = &now.base;
@@ -646,52 +703,70 @@ pub fn ended_call(
     (name, text)
 }
 
-/// Whether `text` is what a file named `name` of this kind holds: a record of
-/// its round, a part of its reviewer, or a call of its digest.
-fn in_form(name: &str, text: &str) -> bool {
-    let Some(stem) = name
-        .strip_prefix("inputs-")
-        .and_then(|rest| rest.strip_suffix(".md"))
-    else {
-        return false;
-    };
-    let parts: Vec<&str> = stem.split('-').collect();
-    match parts.as_slice() {
-        [round] => {
-            Inputs::parse(text).is_some_and(|inputs| Some(inputs.round) == round.parse().ok())
+/// What a file of this kind is, told by its name alone: its round, and the
+/// words after it: none for a record, a part's reviewer, or an ended call's
+/// reviewer, caller, attempt and digest.
+fn named(name: &str) -> Option<(u32, Vec<&str>)> {
+    let stem = name.strip_prefix("inputs-")?.strip_suffix(".md")?;
+    let mut words = stem.split('-');
+    let number = words.next()?;
+    let round: u32 = number.parse().ok()?;
+    (number == round.to_string()).then(|| (round, words.collect()))
+}
+
+/// Whether `text` is in the form of the addition named with `words`.
+fn addition_in_form(words: &[&str], text: &str) -> bool {
+    let is = |key: &str, word: &str| value(text, key) == Some(word);
+    value(text, "inputs").is_some()
+        && match words {
+            [reviewer] => is("reviewer", reviewer) && value(text, "findings").is_some(),
+            [reviewer, by, attempt, id] => {
+                is("reviewer", reviewer)
+                    && is("by", by)
+                    && is("attempt", attempt)
+                    && value(text, "result").is_some()
+                    && digest(text) == *id
+            }
+            _ => false,
         }
-        [_, reviewer] => {
-            value(text, "reviewer") == Some(*reviewer)
-                && value(text, "inputs").is_some()
-                && value(text, "findings").is_some()
-        }
-        [_, reviewer, by, attempt, id] => {
-            value(text, "reviewer") == Some(*reviewer)
-                && value(text, "by") == Some(*by)
-                && value(text, "attempt") == Some(*attempt)
-                && value(text, "result").is_some()
-                && digest(text) == *id
-        }
-        _ => false,
-    }
+}
+
+/// `step`'s records among its trusted files, by their names; a record quoted
+/// in a file of another name is none.
+pub fn records(step: &str, files: &Files) -> impl Iterator<Item = Inputs> {
+    files.iter().filter_map(move |(name, text)| {
+        let (_, words) = named(name)?;
+        (words.is_empty() && fault(step, name, text, files).is_none())
+            .then(|| Inputs::parse(text))?
+    })
 }
 
 /// Why `text`, named `name`, is no evidence of `step`'s round.
 ///
-/// A record is of its form and step, and an addition is of the round's record
-/// in `files`; `None` for a file of another kind too.
+/// Its name alone says what it must be: a record of its form, round and step,
+/// or an addition to the round's record in `files`. `None` for a file of
+/// another kind too.
 #[must_use]
 pub fn fault(step: &str, name: &str, text: &str, files: &Files) -> Option<&'static str> {
+    const FORM: Option<&str> = Some("not in its file's form");
     if !name.starts_with("inputs-") {
         return None;
     }
-    if !in_form(name, text) {
-        return Some("not in its file's form");
+    let Some((round, words)) = named(name) else {
+        return FORM;
+    };
+    if words.is_empty() {
+        return match Inputs::parse(text) {
+            Some(inputs) if inputs.round == round => {
+                (inputs.step != step).then_some("another step's record")
+            }
+            _ => FORM,
+        };
     }
-    if let Some(inputs) = Inputs::parse(text) {
-        return (inputs.step != step).then_some("another step's record");
+    if !addition_in_form(&words, text) {
+        return FORM;
     }
-    let record = round_of_any(name).and_then(|round| files.get(&Inputs::file(round)));
+    let record = files.get(&Inputs::file(round));
     (value(text, "inputs") != record.map(|record| digest(record)).as_deref())
         .then_some("of another record than its round's")
 }

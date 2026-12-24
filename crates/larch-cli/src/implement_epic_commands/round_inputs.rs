@@ -9,6 +9,7 @@ use larch_core::implement_epic::{
     inputs::{self, Inputs},
     reviewed::list_round,
     risk, rounds,
+    staging::is_full_id,
     table::project_of,
 };
 use std::{fs, path::Path};
@@ -138,6 +139,14 @@ async fn made_here(
     }))
 }
 
+/// The PRs the state table and the step's own records say are the step's.
+fn known(run: &Run, step: &str, files: &Files) -> Result<Vec<String>, String> {
+    let table = run.table()?;
+    let row = table.get(step).ok_or_else(|| format!("no step `{step}`"))?;
+    let recorded = inputs::records(step, files).flat_map(|record| record.references());
+    Ok(row.mr.iter().cloned().chain(recorded).collect())
+}
+
 /// Refuse a PR nothing but the call says is the step's: neither the table, an
 /// earlier round's record, a commit made in a clone of the step nor a branch
 /// named for the step's issue, which the PR's description then confirms. A
@@ -153,12 +162,7 @@ async fn associated(
     let table = run.table()?;
     let row = table.get(step).ok_or_else(|| format!("no step `{step}`"))?;
     let issue = row.issue.as_deref();
-    let mut known = row.mr.clone();
-    for (name, text) in files {
-        if inputs::fault(step, name, text, files).is_none() {
-            known.extend(Inputs::parse(text).iter().flat_map(Inputs::references));
-        }
-    }
+    let known = known(run, step, files)?;
     for change in changes {
         let named = issue.is_some_and(|issue| {
             change.source_project.as_deref() == project_of(&change.reference)
@@ -223,12 +227,46 @@ pub(super) async fn post_addition(
     }
 }
 
-/// Post what `pr` lacks of round `round`'s record and its additions here, as
-/// after a post that failed; nothing for a record that is not the PR's. The
-/// lines of what is still not on it.
+/// Hold a call for `prs` to what is here before anything is posted on the
+/// first of them: the round's record, else, for a call that is to `post`, that
+/// this PR is the step's.
+///
+/// # Errors
+/// Other PRs than the record's, or another order; a record of another form or
+/// step; and a PR not shown to be the step's.
+pub(super) async fn held(
+    forge: &dyn RunForge,
+    run: &Run,
+    (step, round): (&str, u32),
+    prs: &[String],
+    post: bool,
+) -> Result<(), String> {
+    let dir = run.step_dir(step)?;
+    let files = trusted(&dir)?;
+    if let Some(record) = inputs::of_round(&files, round)? {
+        if record.step != step {
+            let name = Inputs::file(round);
+            return Err(format!("{name} is step {}'s", record.step));
+        }
+        return record.asked_of(prs);
+    }
+    let Some(first) = prs.first().filter(|_| post) else {
+        return Ok(());
+    };
+    if known(run, step, &files)?.contains(first) {
+        return Ok(());
+    }
+    let change = forge.read_change(first).await;
+    let change = change.map_err(|error| format!("cannot read {first}: {error}"))?;
+    associated(forge, run, step, &dir, &files, &[change]).await
+}
+
+/// Post what the first PR of round `round`'s record lacks of it and its
+/// additions here, as after a post that failed; nothing for a record that is
+/// not the PR's. The lines of what is still not on it.
 pub(super) async fn post_missing(
     forge: &dyn RunForge,
-    (step, dir, pr): (&str, &Path, &str),
+    (step, dir): (&str, &Path),
     round: u32,
 ) -> Vec<String> {
     let record = Inputs::file(round);
@@ -241,13 +279,17 @@ pub(super) async fn post_missing(
                 && inputs::fault(step, name, text, &all).is_none()
         });
         let Some(text) = files.remove(&record) else {
-            return Ok(Vec::new());
+            return Ok((String::new(), Vec::new()));
         };
+        let prs = Inputs::parse(&text).map(|inputs| inputs.references());
+        let pr = prs
+            .and_then(|prs| prs.into_iter().next())
+            .unwrap_or_default();
         let account = round_files::run_account(forge).await?;
-        let comments = round_files::comments_of(forge, &[pr.to_owned()]).await?;
+        let comments = round_files::comments_of(forge, std::slice::from_ref(&pr)).await?;
         let there = rounds::select(step, &comments, &account).files;
         if there.get(&record).is_some_and(|posted| *posted != text) {
-            return Ok(Vec::new());
+            return Ok((pr, Vec::new()));
         }
         files.retain(|name, _| !there.contains_key(name));
         let mut missing = Vec::new();
@@ -255,15 +297,15 @@ pub(super) async fn post_missing(
             missing.push((record.clone(), text));
         }
         missing.extend(files);
-        Ok::<_, String>(missing)
+        Ok::<_, String>((pr, missing))
     };
-    let missing = match missing.await {
+    let (pr, missing) = match missing.await {
         Ok(missing) => missing,
         Err(why) => return vec![format!("unposted {record} {why}")],
     };
     let mut lines = Vec::new();
     for (file, text) in &missing {
-        lines.extend(post_addition(forge, step, pr, (file, text)).await);
+        lines.extend(post_addition(forge, step, &pr, (file, text)).await);
     }
     lines
 }
@@ -342,7 +384,7 @@ pub(super) async fn bind(
     if let Some(why) = bound.differs(own) {
         return Err(format!("round {} was asked of {why}", own.round));
     }
-    let unposted = post_missing(forge, at, own.round).await;
+    let unposted = post_missing(forge, (&own.step, &dir), own.round).await;
     if !unposted.is_empty() {
         return Err(unposted.join("; "));
     }
@@ -372,10 +414,13 @@ pub(super) fn panel(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The tip of each PR's target branch, `None` for a branch that is gone.
+/// The tip of each PR's target branch, `None` for a merged PR whose target is
+/// gone.
 ///
 /// # Errors
-/// A forge read that fails.
+/// A forge read that fails, an open PR whose target the forge shows no full
+/// commit id of, and a merged PR it names no merge commit of: neither could be
+/// held to what was read.
 pub(super) async fn tips(
     forge: &dyn RunForge,
     changes: &[ChangeRequest],
@@ -389,11 +434,23 @@ pub(super) async fn tips(
                 change.reference, change.base
             )
         })?;
-        tips.push(
-            branch
-                .map(|branch| branch.head)
-                .filter(|head| !head.is_empty()),
-        );
+        let tip = branch
+            .map(|branch| branch.head)
+            .filter(|tip| is_full_id(tip));
+        if change.state == ChangeState::Merged {
+            if change.merge_commit.is_none() {
+                return Err(format!(
+                    "the forge names no merge commit of merged {}",
+                    change.reference
+                ));
+            }
+        } else if tip.is_none() {
+            return Err(format!(
+                "the forge gives no commit id for {}'s target {}: the branch is gone or not readable",
+                change.reference, change.base
+            ));
+        }
+        tips.push(tip);
     }
     Ok(tips)
 }

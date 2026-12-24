@@ -5,7 +5,7 @@
 use super::{super::check, harness::Harness};
 use larch_core::implement_epic::{
     ci::Conclusion,
-    forge::{DefaultCi, Mergeability},
+    forge::{Branch, DefaultCi, Mergeability},
 };
 use larch_test_support::FakePipeline;
 use std::{
@@ -97,8 +97,21 @@ pub fn serve(harness: &Harness, project: &str) {
         .get_mut(project)
         .expect("project")
         .clone_url = bare_text;
+    main_at(harness, project, &git(&work, &["rev-parse", "HEAD"]));
     // Heads are compared on the served repositories' own trees.
     harness.world.forge.state().tree_judge = Some(crate::implement_epic_commands::same::first_same);
+}
+
+/// The forge gives `project`'s `main` the tip `tip`.
+fn main_at(harness: &Harness, project: &str, tip: &str) {
+    harness.world.forge.state().branches.insert(
+        format!("{project}:main"),
+        Branch {
+            head: tip.to_owned(),
+            protected: true,
+            default: true,
+        },
+    );
 }
 
 /// Another change on `project`'s default branch: `file` holding `text`,
@@ -121,6 +134,7 @@ pub fn advance(harness: &Harness, project: &str, file: &str, text: &str) {
     }
     commit(&work, file, text);
     git(&work, &["push", "--quiet", "origin", "HEAD:main"]);
+    main_at(harness, project, &git(&work, &["rev-parse", "HEAD"]));
 }
 
 /// The bare repository `project` is served from.

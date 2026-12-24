@@ -7,7 +7,7 @@ mod inputs_tests {
     fn pr(number: u32, head: &str) -> PrInput {
         PrInput {
             reference: format!("o/app#{number}"),
-            head: head.to_owned(),
+            head: head.repeat(20),
             base: "b0".to_owned(),
             source_project: "o/app".to_owned(),
             source_branch: format!("f{number}"),
@@ -41,6 +41,12 @@ mod inputs_tests {
         }
     }
 
+    /// `heads: ` and full ids, each written here as its first two digits.
+    fn heads(short: &[&str]) -> String {
+        let full: Vec<String> = short.iter().map(|head| head.repeat(20)).collect();
+        format!("heads: {}\n", full.join(","))
+    }
+
     fn files(items: &[(&str, &str)]) -> Files {
         items
             .iter()
@@ -55,7 +61,10 @@ mod inputs_tests {
         assert_eq!(Inputs::parse(&text), Some(inputs.clone()));
         assert_eq!(Inputs::parse(&format!("{text}extra: x\n")), Some(inputs));
         assert_eq!(Inputs::parse(&text.replace("\topen\t", "\tshut\t")), None);
-        assert!(in_form("inputs-3.md", &text) && !in_form("inputs-4.md", &text));
+        assert!(
+            fault("s1", "inputs-3.md", &text, &Files::new()).is_none()
+                && fault("s1", "inputs-4.md", &text, &Files::new()).is_some()
+        );
     }
 
     #[test]
@@ -63,10 +72,18 @@ mod inputs_tests {
         let text = record(3, "a1").text();
         let (name, part) = assignment(&text, 3, "codex", &[1, 4]);
         assert_eq!(name, "inputs-3-codex.md");
-        assert!(in_form(&name, &part) && !in_form("inputs-3-cursor.md", &part));
+        let files = files(&[("inputs-3.md", &text)]);
+        let good = |name: &str, text: &str| fault("s1", name, text, &files).is_none();
+        assert!(good(&name, &part) && !good("inputs-3-cursor.md", &part));
         let (name, call) = ended_call(&text, (3, "codex"), ("opus", 2), "now", "failed");
-        assert!(in_form(&name, &call));
-        assert!(!in_form(&name, &call.replace("failed", "ok")));
+        assert!(good(&name, &call));
+        assert!(!good(&name, &call.replace("failed", "ok")));
+        // The name alone tells an addition: a whole record in its text does not
+        // spare it the digest.
+        let other = record(3, "a2").text();
+        let (name, part) = assignment(&other, 3, "codex", &[1]);
+        assert!(!good(&name, &format!("{part}{text}")));
+        assert!(!good("inputs-03.md", &text) && !good("inputs-+3.md", &text));
     }
 
     #[test]
@@ -82,7 +99,11 @@ mod inputs_tests {
         );
         assert!(
             had.differs(&record(1, "a2"))
-                .is_some_and(|why| why.contains("head a1, not a2"))
+                .is_some_and(|why| why.contains(&format!(
+                    "head {}, not {}",
+                    "a1".repeat(20),
+                    "a2".repeat(20)
+                )))
         );
     }
 
@@ -91,19 +112,32 @@ mod inputs_tests {
         let record = record(1, "a1").text();
         let agree = files(&[
             ("inputs-1.md", &record),
-            ("findings-1-codex.md", "heads: a1\n"),
+            ("findings-1-codex.md", &heads(&["a1"])),
         ]);
-        assert_eq!(read_in(&agree, 1, &one()), Ok(Some(vec!["a1".to_owned()])));
+        assert_eq!(read_in(&agree, 1, &one()), Ok(Some(vec!["a1".repeat(20)])));
         let error = read_in(&agree, 1, &["o/app#2".to_owned()]).expect_err("another PR");
         assert_eq!(error, "round 1 read o/app#1, not o/app#2");
         let bare = files(&[
-            ("findings-1-codex.md", "heads: a1\n"),
-            ("findings-1-cursor.md", "heads: a2\n"),
+            ("findings-1-codex.md", &heads(&["a1"])),
+            ("findings-1-cursor.md", &heads(&["a2"])),
         ]);
-        assert!(read_in(&bare, 1, &one()).is_err());
-        for heads in ["", "heads: a1,a2\n", "heads: \n"] {
+        let error = read_in(&bare, 1, &one()).expect_err("two heads");
+        assert!(
+            error.ends_with("the change needs a fresh review"),
+            "{error}"
+        );
+        for text in [
+            String::new(),
+            heads(&["a1", "a2"]),
+            "heads: \n".to_owned(),
+            // Two lines, a short id and a branch.
+            format!("{}{}", heads(&["a1"]), heads(&["a2"])),
+            format!("{0}{0}", heads(&["a1"])),
+            "heads: a1a1a1a\n".to_owned(),
+            "heads: main\n".to_owned(),
+        ] {
             let mut bad = agree.clone();
-            bad.insert("findings-1-cursor.md".to_owned(), heads.to_owned());
+            bad.insert("findings-1-cursor.md".to_owned(), text);
             let error = read_in(&bad, 1, &one()).expect_err("no heads");
             assert!(error.starts_with("findings-1-cursor.md has no"), "{error}");
         }
@@ -120,39 +154,64 @@ mod inputs_tests {
 
     #[test]
     fn a_check_starts_where_the_change_was_last_read() {
+        let red = format!("{}\n## 1. blocking: the job t failed\n-\n", heads(&["b1"]));
         let mut had = files(&[
-            ("findings-1-codex.md", "heads: a1\n"),
-            (
-                "findings-2.md",
-                "heads: b1\n\n## 1. blocking: the job t failed\n-\n",
-            ),
+            ("findings-1-codex.md", &heads(&["a1"])),
+            ("findings-2.md", &red),
         ]);
         let start = |files: &Files| starting(files, 3, 2, &one()).expect("start");
         // The red round 2 read nothing: its check starts at round 1's head.
-        assert_eq!(start(&had), Some(vec!["a1".to_owned()]));
+        assert_eq!(start(&had), Some(vec!["a1".repeat(20)]));
         // After agreement the file holds the agreed head.
         had.insert("after-3.md".to_owned(), "after: 2\n".to_owned());
-        assert_eq!(start(&had), Some(vec!["b1".to_owned()]));
-        // With no reading, the findings checked say what they were read at.
+        assert_eq!(start(&had), Some(vec!["b1".repeat(20)]));
+        // The mark on any other list makes none of its heads agreed.
+        had.insert("findings-2.md".to_owned(), red.replace("the job t", "x"));
+        assert_eq!(start(&had), Some(vec!["a1".repeat(20)]));
+        // With no reading, a compiled list alone shows nobody read its heads.
         had.remove("after-3.md");
         had.remove("findings-1-codex.md");
-        assert_eq!(start(&had), Some(vec!["b1".to_owned()]));
-        had.remove("findings-2.md");
         assert_eq!(start(&had), None);
+        had.insert("findings-2.md".to_owned(), red);
+        assert_eq!(start(&had), None);
+    }
+
+    #[test]
+    fn a_checks_prs_are_its_sources_in_order_answered_or_not() {
+        let prs = ["o/app#1", "o/app#2"].map(str::to_owned);
+        let swapped = [prs[1].clone(), prs[0].clone()];
+        let mut two = record(1, "a1");
+        two.prs.push(pr(2, "b1"));
+        for role in ["review", PANEL] {
+            two.role = role.to_owned();
+            let mut had = files(&[
+                ("inputs-1.md", &two.text()),
+                (
+                    "findings-1.md",
+                    &format!("{}\n## 1. blocking: x\n", heads(&["a1", "b1"])),
+                ),
+            ]);
+            let error = starting(&had, 2, 1, &swapped).expect_err("another order");
+            assert_eq!(error, "round 1 read o/app#1,o/app#2, not o/app#2,o/app#1");
+            assert_eq!(starting(&had, 2, 1, &prs), Ok(None));
+            had.insert("findings-1-codex.md".to_owned(), heads(&["a1", "b1"]));
+            assert!(starting(&had, 2, 1, &swapped).is_err());
+            assert!(starting(&had, 2, 1, &prs).expect("read").is_some());
+        }
     }
 
     #[test]
     fn a_check_is_planned_among_the_first_reviews_reviewers() {
         let had = files(&[
-            ("findings-1-cursor.md", "heads: a1\n"),
-            ("findings-1-opus.md", "heads: a1\n"),
+            ("findings-1-cursor.md", &heads(&["a1"])),
+            ("findings-1-opus.md", &heads(&["a1"])),
             (
                 "triage-1.md",
                 "## 1. accepted: x\nraised: opus-1\n## 2. accepted: y\nraised: codex-1\n",
             ),
             (
                 "findings-1.md",
-                "heads: a1\n## 1. blocking: x\n## 2. blocking: y\n",
+                &format!("{}## 1. blocking: x\n## 2. blocking: y\n", heads(&["a1"])),
             ),
         ]);
         // Codex failed the first review, so what none of the others raised is
@@ -168,6 +227,54 @@ mod inputs_tests {
         for (reviewer, findings) in [("opus", &[1, 2][..]), ("codex", &[2])] {
             assert!(inputs.planned(reviewer, findings).is_err(), "{reviewer}");
         }
+    }
+
+    #[test]
+    fn a_check_keeps_the_first_reviews_order() {
+        let mut first = record(1, "a1");
+        first.panel = ["codex", "cursor", "opus", "fable"]
+            .map(str::to_owned)
+            .to_vec();
+        let mut had = files(&[
+            ("inputs-1.md", &first.text()),
+            ("findings-1-fable.md", &heads(&["a1"])),
+            ("findings-1-opus.md", &heads(&["a1"])),
+            (
+                "findings-1.md",
+                &format!("{}## 1. blocking: x\n", heads(&["a1"])),
+            ),
+        ]);
+        assert_eq!(first_panel("s1", &had, 2), Some(first.panel.clone()));
+        assert_eq!(first_panel("s2", &had, 2), None);
+        // Opus was of the panel, stood in for Codex, or no panel is known.
+        let stood_in = ["codex", "cursor", "fable"].map(str::to_owned);
+        for panel in [&first.panel[..], &stood_in, &[]] {
+            let plan = plan(&had, (2, 1), panel).expect("plan");
+            assert_eq!(plan, [share("opus", &[1])], "{panel:?}");
+        }
+        first.panel = ["fable", "opus"].map(str::to_owned).to_vec();
+        had.insert("inputs-1.md".to_owned(), first.text());
+        let panel = first_panel("s1", &had, 2).expect("panel");
+        let plan = plan(&had, (2, 1), &panel).expect("plan");
+        assert_eq!(plan, [share("fable", &[1])]);
+    }
+
+    #[test]
+    fn only_a_records_own_file_is_a_record() {
+        let quoted = record(1, "a1").text().replace("#1", "#9");
+        let had = files(&[
+            ("findings-1-codex.md", &quoted),
+            ("inputs-1-codex.md", &quoted),
+            ("inputs-1.md", &record(1, "a1").text()),
+            (
+                "inputs-2.md",
+                &record(2, "a1").text().replace("step: s1", "step: s2"),
+            ),
+        ]);
+        let known: Vec<String> = records("s1", &had)
+            .flat_map(|had| had.references())
+            .collect();
+        assert_eq!(known, one());
     }
 
     #[test]

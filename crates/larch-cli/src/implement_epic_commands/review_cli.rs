@@ -423,6 +423,8 @@ pub async fn review_cli(
         seconds,
     };
     owner_voted(&target.dir, &request)?;
+    let of = (request.step.as_str(), request.round);
+    round_inputs::held(forge, run, of, &request.prs, request.post.is_some()).await?;
     let mut session = Session::of(&target.dir, &request)?;
     let mut lines = Vec::new();
     let handle = match session.confirm(forge, &request, &target, &mut lines).await {
@@ -437,7 +439,7 @@ pub async fn review_cli(
             match target.post(forge, &request, &session, &mut lines).await {
                 Posted::Done => {
                     // What an earlier call could not post of the round.
-                    let at = (request.step.as_str(), target.dir.as_path(), request.first());
+                    let at = (request.step.as_str(), target.dir.as_path());
                     lines.extend(round_inputs::post_missing(forge, at, request.round).await);
                     lines.push(format!("kept {}", target.file));
                     return Ok(Outcome::ok(lines));
@@ -1676,10 +1678,13 @@ fn call_inputs<'a>(
         let text = request.findings.as_deref().unwrap_or_default();
         finding_numbers(text)
     });
-    let panel = round_inputs::panel(dir);
+    let mut panel = round_inputs::panel(dir);
     let plan = match source {
         Some(source) => {
             let files = round_inputs::trusted(dir)?;
+            if let Some(first) = inputs::first_panel(&request.step, &files, request.round) {
+                panel = first;
+            }
             inputs::plan(&files, (request.round, source), &panel)?
         }
         None => Vec::new(),

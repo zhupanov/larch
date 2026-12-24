@@ -20,6 +20,7 @@ use super::inputs::{self, Inputs};
 use super::panel_pins::{Cli, Role};
 use super::panel_sessions::generation;
 use super::rounds::{after_of, cap_rounds, finding_heading, is_check, review_rounds};
+use super::staging::is_full_id;
 use super::table::{StepKind, project_of};
 use std::collections::BTreeMap;
 
@@ -224,12 +225,21 @@ fn exhausted_of(text: &str) -> Option<u32> {
     preamble(text).find_map(|line| line.strip_prefix("exhausted:")?.trim().parse().ok())
 }
 
-/// A file's `heads:` line before its first finding: one head per PR.
+/// A file's one `heads:` line before its first finding: full commit ids, and
+/// `-` for a merged PR's. `None` for none, two, or one of another form.
+#[must_use]
+pub fn heads_line(text: &str) -> Option<Vec<String>> {
+    let mut lines = preamble(text).filter_map(|line| line.strip_prefix("heads:"));
+    let line = lines.next().filter(|_| lines.next().is_none())?;
+    let heads: Vec<String> = line.split(',').map(|head| head.trim().to_owned()).collect();
+    let whole = |head: &String| head == "-" || is_full_id(&head.to_ascii_lowercase());
+    heads.iter().all(whole).then_some(heads)
+}
+
+/// [`heads_line`] of one head per PR.
 #[must_use]
 pub fn heads_of(text: &str, prs: usize) -> Option<Vec<String>> {
-    let line = preamble(text).find_map(|line| line.strip_prefix("heads:"))?;
-    let heads: Vec<String> = line.split(',').map(|head| head.trim().to_owned()).collect();
-    (heads.len() == prs && heads.iter().all(|head| !head.is_empty())).then_some(heads)
+    heads_line(text).filter(|heads| heads.len() == prs)
 }
 
 /// The round `name` answers, holding `text`: a reviewer's file's, or a check's
@@ -662,13 +672,11 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
                 return Ok(Some(self.blocked(format!("{pr} is not merged"))));
             }
             let read = local.inputs.as_ref().map(|inputs| &inputs.prs[index]);
-            if let Some(read) = read.filter(|read| read.merged)
-                && change.merge_commit.as_deref().unwrap_or("-") != read.merge_commit
-            {
+            if let Some(read) = read.filter(|read| read.merged && !read.same_merge(&change)) {
                 return Ok(Some(self.blocked(format!(
-                    "{pr} was read as merged at {}, not {}",
+                    "{pr} was read as merged at {}, and the forge has {}",
                     read.merge_commit,
-                    change.merge_commit.as_deref().unwrap_or("-")
+                    change.merge_commit.as_deref().unwrap_or("no merge commit")
                 ))));
             }
         }

@@ -545,19 +545,16 @@ fn write_unless_late(dir: &Path, file: &str, content: &str, seconds: f64) -> Res
     }
     if let Some(round) = rounds::round_of_any(file)
         && file.starts_with("findings-")
-        && let Some(record) = inputs::of_round(&trusted_files(dir, || read_carried(dir))?, round)?
     {
-        let (heads, had) = (
-            reviewed::heads_of(content, record.prs.len()),
-            record.heads(),
-        );
-        if heads.as_ref() != Some(&had) {
+        let heads = reviewed::heads_line(content)
+            .ok_or_else(|| format!("{file} has no one `heads:` line of full commit ids"))?;
+        let record = inputs::of_round(&trusted_files(dir, || read_carried(dir))?, round)?;
+        if let Some(had) = record.map(|record| record.heads())
+            && heads != had
+        {
             return Err(format!(
-                "it read {}, not round {round}'s {}",
-                heads.map_or_else(
-                    || "no list of its heads".to_owned(),
-                    |heads| heads.join(",")
-                ),
+                "{file} read {}, not round {round}'s {}",
+                heads.join(","),
                 had.join(",")
             ));
         }
