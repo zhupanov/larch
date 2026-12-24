@@ -613,6 +613,26 @@ impl GixRepository {
     }
 }
 
+impl GixRepository {
+    /// Every best merge base of two commits, none for unrelated histories.
+    ///
+    /// # Errors
+    /// Returns a typed hash, missing-object, or repository read failure.
+    pub fn merge_bases(
+        &self,
+        left: &ObjectId,
+        right: &ObjectId,
+    ) -> Result<Vec<ObjectId>, RepositoryError> {
+        let repository = self.local()?;
+        let left = gix_id(left, repository.object_hash())?;
+        let right = gix_id(right, repository.object_hash())?;
+        repository
+            .merge_bases_many(left, &[right])
+            .map(|bases| bases.iter().map(|id| object_id(id.as_ref())).collect())
+            .map_err(|_| error(RepositoryErrorKind::RevisionNotFound))
+    }
+}
+
 impl RepositoryRead for GixRepository {
     fn location(&self) -> RepositoryLocation {
         self.location.clone()

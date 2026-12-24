@@ -32,9 +32,10 @@ use larch_core::{
             CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
             IssueClosure, LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline,
             RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, Review, ReviewKind,
-            SourceClone, SquashPolicy, StartResult, UpdateResult, cached_account, is_github_login,
+            SourceClone, SquashPolicy, StartResult, UpdateResult, base64_content, cached_account,
+            is_github_login,
         },
-        identity::{CompareFile, Comparison, Patch, base64_content},
+        identity::{ObjectSource, TreeJudge, no_judge},
         landing::{Change, parse_patch},
         lift::{self, LiftPlace},
         ops::ChildStatus,
@@ -66,14 +67,12 @@ const PAGES: usize = 10;
 const COMMIT_FILES: usize = 3000;
 /// The id of git's empty tree.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-/// The most changed files GitHub lists in a comparison.
-const COMPARE_FILES: usize = 300;
 /// The host lifts name GitHub by in their lock and count files.
 const GITHUB_HOST: &str = "github.com";
 /// The most sub-issues a GitHub issue may have.
 pub const SUB_ISSUE_LIMIT: u64 = 100;
 
-/// Trees read in one identity, by tree-ish.
+/// Trees read for one file, by tree-ish.
 type Trees = BTreeMap<String, Value>;
 
 /// The GitHub run forge.
@@ -84,6 +83,8 @@ pub struct GitHubRunForge<'a> {
     account: OnceLock<Account>,
     /// The wait between two tries of an approval read.
     read_poll: Duration,
+    /// Compares two heads on complete trees.
+    trees: TreeJudge,
 }
 
 /// The operator invoked `/implement-epic`; being given the epic is approval
@@ -1157,7 +1158,15 @@ impl<'a> GitHubRunForge<'a> {
             cancellation,
             account: OnceLock::new(),
             read_poll: Duration::from_secs(approvals::POLL_SECONDS),
+            trees: no_judge,
         }
+    }
+
+    /// The same forge, comparing heads on complete trees with `trees`.
+    #[must_use]
+    pub fn with_trees(mut self, trees: TreeJudge) -> Self {
+        self.trees = trees;
+        self
     }
 
     async fn exchange(
@@ -1902,7 +1911,7 @@ pub fn merge_result(status: u16, message: &str, sha: &str) -> MergeResult {
 }
 
 impl GitHubRunForge<'_> {
-    /// A tree as read, from the cache when read before in this identity.
+    /// A tree as read, from the cache when read before for this file.
     /// A truncated answer is an error.
     async fn tree(
         &self,
@@ -2556,90 +2565,12 @@ impl GitHubRunForge<'_> {
             .collect())
     }
 
-    async fn compare(&self, project: &str, from: &str, head: &str) -> Result<Comparison, Failure> {
-        let compare = self
-            .get(&format!("/repos/{project}/{}", compare_path(from, head)))
-            .await?;
-        let listed = compare
-            .get("files")
-            .and_then(Value::as_array)
-            .cloned()
-            .ok_or_else(|| failure(FailureKind::Other, "the GitHub comparison sent no files"))?;
-        if listed.len() >= COMPARE_FILES {
-            return Err(failure(
-                FailureKind::Other,
-                format!(
-                    "the GitHub comparison lists {} files and may be cut short",
-                    listed.len()
-                ),
-            ));
-        }
-        let merge_base = compare
-            .pointer("/merge_base_commit/sha")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                failure(
-                    FailureKind::Other,
-                    "the GitHub comparison has no merge base",
-                )
-            })?
-            .to_owned();
-        let mut trees = Trees::new();
-        let mut files = Vec::with_capacity(listed.len());
-        for file in &listed {
-            let status = text(file, "status");
-            let new_path = text(file, "filename");
-            let old_path = file
-                .get("previous_filename")
-                .and_then(Value::as_str)
-                .map_or_else(|| new_path.clone(), str::to_owned);
-            let new = status == "added";
-            let deleted = status == "removed";
-            let old = if new {
-                None
-            } else {
-                self.entry(project, &merge_base, &old_path, &mut trees)
-                    .await?
-            };
-            let current = if deleted {
-                None
-            } else {
-                self.entry(project, head, &new_path, &mut trees).await?
-            };
-            let mode = |entry: &Option<(String, String)>| {
-                entry
-                    .as_ref()
-                    .map_or_else(|| "0".to_owned(), |(mode, _)| mode.clone())
-            };
-            let blob = if deleted {
-                old.as_ref().map(|(_, sha)| sha.clone())
-            } else {
-                file.get("sha")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .or_else(|| current.as_ref().map(|(_, sha)| sha.clone()))
-            };
-            files.push(CompareFile {
-                old_mode: mode(&old),
-                new_mode: mode(&current),
-                new,
-                deleted,
-                renamed: status == "renamed",
-                patch: file
-                    .get("patch")
-                    .and_then(Value::as_str)
-                    .map_or(Patch::Collapsed, |patch| {
-                        Patch::Text(patch.as_bytes().to_vec())
-                    }),
-                blob: blob.filter(|blob| !blob.is_empty()),
-                old_path,
-                new_path,
-            });
-        }
-        Ok(Comparison {
-            merge_base: Some(merge_base),
-            files,
-        })
+    async fn first_same(
+        &self,
+        source: &ObjectSource,
+        pairs: &[(String, String)],
+    ) -> Result<Option<usize>, Failure> {
+        (self.trees)(source, pairs).map_err(|why| failure(FailureKind::Other, why))
     }
 
     async fn merge_base(
@@ -2659,19 +2590,6 @@ impl GitHubRunForge<'_> {
             Err(error) if error.kind == FailureKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
-    }
-
-    async fn blob_id(
-        &self,
-        project: &str,
-        path: &str,
-        git_ref: &str,
-    ) -> Result<Option<String>, Failure> {
-        Ok(self
-            .entry(project, git_ref, path, &mut Trees::new())
-            .await?
-            .map(|(_, sha)| sha)
-            .filter(|sha| !sha.is_empty()))
     }
 
     async fn raw_file(
@@ -2696,14 +2614,6 @@ impl GitHubRunForge<'_> {
         base64_content(&content)
             .map(Some)
             .ok_or_else(|| failure(FailureKind::Other, "a GitHub blob is not base64"))
-    }
-
-    async fn rebuild_patch(
-        &self,
-        old: Option<&[u8]>,
-        new: Option<&[u8]>,
-    ) -> Result<Vec<u8>, Failure> {
-        crate::git::rebuild_patch(old, new, self.cancellation).await
     }
 
     async fn checks(&self, project: &str, sha: &str) -> Result<Vec<Check>, Failure> {

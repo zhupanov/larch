@@ -6,7 +6,6 @@ use larch_core::implement_epic::{
     checks::Files,
     cost::cli::USAGE_HEADER,
     forge::{ChangeState, ForgeKind},
-    identity::{CompareFile, Comparison, Patch},
     reviewed::{Step, Verdict, judge},
     table::StepKind,
 };
@@ -32,20 +31,6 @@ fn sha(digit: char) -> String {
     digit.to_string().repeat(40)
 }
 
-fn patch(path: &str, line: &str) -> CompareFile {
-    CompareFile {
-        old_path: path.to_owned(),
-        new_path: path.to_owned(),
-        old_mode: "100644".to_owned(),
-        new_mode: "100644".to_owned(),
-        new: false,
-        deleted: false,
-        renamed: false,
-        patch: Patch::Text(format!("@@ -1 +1 @@\n-old\n+{line}\n").into_bytes()),
-        blob: None,
-    }
-}
-
 /// One step on one fake forge.
 struct World {
     forge: FakeRunForge,
@@ -65,6 +50,7 @@ impl World {
             ForgeKind::GitLab => ("g/p", '!'),
         };
         let pr = format!("{project}{separator}1");
+        forge.add_project(project);
         forge.add_change(&pr, "a", &sha('a'));
         Self {
             forge,
@@ -110,17 +96,7 @@ impl World {
 
     /// The change `head` makes against its target: one line `line`.
     fn change(&self, head: &str, line: &str) {
-        self.compare(&format!("main...{head}"), vec![patch("src/x.rs", line)]);
-    }
-
-    fn compare(&self, key: &str, files: Vec<CompareFile>) {
-        self.forge.state().comparisons.insert(
-            format!("{}:{key}", self.project),
-            Comparison {
-                merge_base: None,
-                files,
-            },
-        );
+        self.forge.state().trees.insert(head.to_owned(), line.to_owned());
     }
 
     /// A commit and its parents.
@@ -445,8 +421,8 @@ fn a_capped_two_pr_step_holds_the_fixed_pr_to_its_fix_and_the_other_to_its_read_
 
                 // A new head on the upper PR, which no fix names: held to the
                 // head round 3 read.
-                world.compare(&format!("a...{}", sha('b')), vec![patch("src/y.rs", "read")]);
-                world.compare(&format!("a...{}", sha('c')), vec![patch("src/y.rs", "pushed")]);
+                world.change(&sha('b'), "read");
+                world.change(&sha('c'), "pushed");
                 let upper_at = usize::from(!order);
                 let mut pushed = landing.clone();
                 pushed[upper_at] = sha('c');
@@ -549,26 +525,13 @@ fn a_capped_step_lands_at_its_last_fix() {
 #[test]
 fn a_later_round_s_fix_holds_an_earlier_one_rebased_unchanged() {
     for kind in KINDS {
-        for mode_only in [false, true] {
             let world = two_fix_rounds(kind, &sha('1'), &sha('2'));
             // The first fix, on `a`; rebased as `r` on `p`; the second on `r`.
             world.commit(&sha('1'), &[&sha('a')]);
             world.commit(&sha('7'), &[&sha('6')]);
             world.commit(&sha('2'), &[&sha('7')]);
-            let own = |line: &str| {
-                if mode_only {
-                    vec![CompareFile {
-                        new_mode: "100755".to_owned(),
-                        patch: Patch::Text(Vec::new()),
-                        blob: Some("blob-1".to_owned()),
-                        ..patch("run.sh", line)
-                    }]
-                } else {
-                    vec![patch("src/x.rs", line)]
-                }
-            };
-            world.compare(&format!("{}...{}", sha('a'), sha('1')), own("fix"));
-            world.compare(&format!("{}...{}", sha('6'), sha('7')), own("fix"));
+            world.change(&sha('a'), "parent");
+            world.change(&sha('6'), "parent");
             world.change(&sha('1'), "whole");
             world.change(&sha('7'), "whole");
             world.change(&sha('2'), "second");
@@ -579,10 +542,8 @@ fn a_later_round_s_fix_holds_an_earlier_one_rebased_unchanged() {
                 .insert(format!("{}:main...{}", world.project, sha('2')), vec![sha('7'), sha('2')]);
             assert_eq!(
                 reviewed(&world.judge(&[&sha('2')])),
-                "its 3 review rounds ran, the cap",
-                "mode only {mode_only}"
+                "its 3 review rounds ran, the cap"
             );
-        }
     }
 }
 
@@ -613,8 +574,9 @@ fn fixes_with_no_last_one_are_blocked() {
             world.commit(&sha('1'), &[&sha('a')]);
             world.commit(&sha('7'), &[&sha('6')]);
             world.commit(&sha('2'), &[&sha('7')]);
-            world.compare(&format!("{}...{}", sha('a'), sha('1')), vec![patch("x", "fix")]);
-            world.compare(&format!("{}...{}", sha('6'), sha('7')), vec![patch("x", "other")]);
+            world.change(&sha('a'), "parent");
+            world.change(&sha('6'), "other");
+            world.change(&sha('2'), "second");
             world.change(&sha('1'), "whole");
             world.change(&sha('7'), if history == "revert" { "whole" } else { "less" });
             world
@@ -622,7 +584,6 @@ fn fixes_with_no_last_one_are_blocked() {
                 .state()
                 .histories
                 .insert(format!("{}:main...{}", world.project, sha('2')), vec![sha('7'), sha('2')]);
-            world.compare(&format!("{}...{}", sha('7'), sha('2')), vec![patch("y", "second")]);
             let why = world.judge(&[&sha('2')]);
             assert!(blocked(&why).starts_with("no fix of"), "{history}: {why:?}");
         }
@@ -681,8 +642,8 @@ fn a_merged_pr_is_compared_from_its_recorded_base() {
         change.base_commit = Some(sha('9'));
         change.head = sha('b');
         drop(state);
-        world.compare(&format!("{}...{}", sha('9'), sha('a')), vec![patch("x", "one")]);
-        world.compare(&format!("{}...{}", sha('9'), sha('b')), vec![patch("x", "one")]);
+        world.change(&sha('a'), "one");
+        world.change(&sha('b'), "one");
         assert_eq!(
             reviewed(&world.judge(&["-"])),
             "its heads make the change of those findings-1-codex.md read"

@@ -12,7 +12,6 @@ mod reviewed_gate_tests {
     use larch_core::implement_epic::{
         ci::Conclusion,
         forge::{Comment, ForgeKind},
-        identity::{CompareFile, Comparison, Patch},
         rounds::compose_comment,
         table::{StateTable, Step, StepKind, StepState},
     };
@@ -118,23 +117,11 @@ mod reviewed_gate_tests {
 
         /// The change `head` makes against the PR's target: one line.
         fn change(&self, head: &str, line: &str) {
-            self.world.forge.state().comparisons.insert(
-                format!("{}:main...{head}", self.project),
-                Comparison {
-                    merge_base: None,
-                    files: vec![CompareFile {
-                        old_path: "src/x.rs".to_owned(),
-                        new_path: "src/x.rs".to_owned(),
-                        old_mode: "100644".to_owned(),
-                        new_mode: "100644".to_owned(),
-                        new: false,
-                        deleted: false,
-                        renamed: false,
-                        patch: Patch::Text(format!("@@ -1 +1 @@\n-old\n+{line}\n").into_bytes()),
-                        blob: None,
-                    }],
-                },
-            );
+            self.world
+                .forge
+                .state()
+                .trees
+                .insert(head.to_owned(), line.to_owned());
         }
 
         fn verb(&self, head: &str, fetch: bool) -> Result<Outcome, String> {

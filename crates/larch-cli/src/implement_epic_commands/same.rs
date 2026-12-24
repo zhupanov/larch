@@ -1,24 +1,28 @@
-//! `checks same` (#9190): whether a conflict's resolution after agreement
-//! leaves a PR's change as agreed, judged in the owner's clone.
+//! The tree comparison of two heads (#9190, #9761): `checks same` in the
+//! owner's clone, and [`first_same`], the comparison a forge is bound to.
 //!
-//! The rules live in [`larch_core::implement_epic::same`]. This verb reads
-//! commits and merge bases through the typed repository port, runs the diffs
-//! through larch's git runner with no system or user configuration, and
-//! replays the merge in a throwaway `--shared --no-checkout` clone, so the
-//! owner's clone is never touched.
+//! The rule lives in [`larch_core::implement_epic::same`]. This module reads
+//! commits, trees and merge bases through the typed repository port, and
+//! replays the merge in a throwaway `--shared --no-checkout` clone through
+//! larch's git runner with no system or user configuration, so the operator's
+//! checkouts and the owner's clone are never touched.
 
 use super::{
-    Outcome, Verb,
+    Outcome, Verb, clone,
+    lift_carry::Bare,
     rows::{self, Git},
 };
 use clap::Args;
 use larch_adapters::{
-    CheckoutRequest, CloneRequest, CommitRequest, ConfigMutationRequest, ExactDiffRequest,
-    GitCliError, GitConfigKey, GitPath, GitRef, GitUrl, GixRepository, MergeRequest,
+    CheckoutRequest, CloneRequest, CommitRequest, ConfigMutationRequest, GitCliError, GitConfigKey,
+    GitPath, GitRef, GitUrl, GixRepository, MergeRequest,
 };
 use larch_core::{
     RepositoryRead as _, Revision, StatusOptions,
-    implement_epic::same::{self, SameGit},
+    implement_epic::{
+        identity::ObjectSource,
+        same::{self, SameGit},
+    },
 };
 use std::{
     fs,
@@ -96,6 +100,12 @@ impl LocalGit {
 }
 
 impl LocalGit {
+    fn id(&self, name: &str) -> Result<larch_core::ObjectId, String> {
+        self.repository
+            .resolve_revision(&Revision::new(name))
+            .map_err(|error| format!("cannot read {name}: {error}"))
+    }
+
     /// A replay's conflict handed to `rows` (#9195): the conflicted `.md`
     /// paths, with nothing logged. When `rows` leaves nothing unmerged, the
     /// replay commits with `git commit --no-edit` and its tree is the
@@ -130,48 +140,24 @@ fn reference(name: &str) -> Result<GitRef, String> {
 
 impl SameGit for LocalGit {
     fn merge_base(&self, left: &str, right: &str) -> Result<String, String> {
-        let id = |name: &str| {
-            self.repository
-                .resolve_revision(&Revision::new(name))
-                .map_err(|error| format!("cannot read {name}: {error}"))
-        };
-        self.repository
-            .merge_base(&id(left)?, &id(right)?)
-            .map(|id| id.to_hex())
-            .map_err(|error| format!("no merge base of {left} and {right}: {error}"))
+        let bases = self
+            .repository
+            .merge_bases(&self.id(left)?, &self.id(right)?)
+            .map_err(|error| format!("no merge base of {left} and {right}: {error}"))?;
+        match bases.as_slice() {
+            [base] => Ok(base.to_hex()),
+            [] => Err(format!("{left} and {right} have no merge base")),
+            several => Err(format!(
+                "{left} and {right} have {} merge bases, so the base is ambiguous",
+                several.len()
+            )),
+        }
     }
 
-    fn diff(&self, base: &str, head: &str, context: u16) -> Result<Vec<u8>, String> {
-        let request = ExactDiffRequest {
-            no_index: false,
-            cached: false,
-            binary: false,
-            no_ext_diff: true,
-            numstat_z_rename_50: false,
-            unified_context: Some(context),
-            name_only: false,
-            name_status: false,
-            quiet: false,
-            exit_code: false,
-            base: Some(reference(base)?),
-            head: Some(reference(head)?),
-            paths: Vec::new(),
-        };
-        let result = self
-            .git
-            .runtime
-            .block_on(
-                self.git
-                    .cli(&self.clone)?
-                    .exact_diff(request, &self.git.cancellation),
-            )
-            .map_err(|error| format!("the diff of {base} and {head} failed: {error}"))?;
-        if result.truncated() {
-            return Err(format!(
-                "the diff of {base} and {head} is too large to read"
-            ));
-        }
-        Ok(result.output().stdout().to_vec())
+    fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, String> {
+        self.repository
+            .is_ancestor(&self.id(ancestor)?, &self.id(descendant)?)
+            .map_err(|error| format!("cannot relate {ancestor} and {descendant}: {error}"))
     }
 
     fn replay(&self, before: &str, base: &str) -> Result<Option<String>, String> {
@@ -261,4 +247,45 @@ pub fn same(args: &SameArgs) -> Verb {
         "{} {before} {head}",
         verdict.as_str()
     )]))
+}
+
+/// [`larch_core::implement_epic::identity::TreeJudge`] over one bare clone of
+/// the target project in a private temporary directory, removed on return.
+/// It fetches the PR's head and target with the operator's credentials, and
+/// any other commit by its id.
+///
+/// # Errors
+/// The comparison could not be made: a failed fetch, a commit the project
+/// can't give, or an ambiguous merge base.
+pub(super) fn first_same(
+    source: &ObjectSource,
+    pairs: &[(String, String)],
+) -> Result<Option<usize>, String> {
+    // The Git work runs runtimes of its own, so it runs on a thread apart
+    // from the forge call's.
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let bare = Bare::fetch(source)?;
+                let remote = clone::Git::new(bare.dir());
+                let read = |commit: &str| {
+                    bare.read(&remote, commit)
+                        .ok_or_else(|| format!("{commit} can't be read from {}", source.head_ref))
+                };
+                let target = bare.target(&remote, source)?;
+                let mut commits = Vec::with_capacity(pairs.len());
+                for (reviewed, head) in pairs {
+                    commits.push((read(reviewed)?, read(head)?));
+                }
+                let git = LocalGit::open(bare.dir())?;
+                for (index, (reviewed, head)) in commits.iter().enumerate() {
+                    if same::judge(&git, &target, reviewed, head)? == same::Verdict::Same {
+                        return Ok(Some(index));
+                    }
+                }
+                Ok(None)
+            })
+            .join()
+            .map_err(|_| "the tree comparison's Git work panicked".to_owned())?
+    })
 }

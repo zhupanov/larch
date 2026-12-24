@@ -141,7 +141,9 @@ pub fn with_forge<T>(
             .map_err(|error| error.to_string())?;
         let watch = lift_watch()?;
         with_gitlab_client(&origin, async |client, cancellation| {
-            let forge = GitLabRunForge::new(client, config, cancellation).with_lift_watch(watch);
+            let forge = GitLabRunForge::new(client, config, cancellation)
+                .with_lift_watch(watch)
+                .with_trees(super::same::first_same);
             operation(&forge, &Pace::real()).await
         })
         .map_err(crate::github_service::ServiceFailure::into_detail)
@@ -169,7 +171,8 @@ fn on_github<T>(
     with_github_service_policy(
         larch_core::GitHubTransportPolicy::epic(),
         async |service, cancellation| {
-            let forge = GitHubRunForge::new(service, cancellation);
+            let forge =
+                GitHubRunForge::new(service, cancellation).with_trees(super::same::first_same);
             operation(&forge, &Pace::real()).await
         },
     )

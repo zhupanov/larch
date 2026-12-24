@@ -15,9 +15,7 @@ use super::caps::REVIEW_CAP;
 use super::checks::Files;
 use super::cost::cli::parse_usage;
 use super::forge::{ChangeRequest, ChangeState, Failure, FailureKind, RunForge};
-use super::identity::{
-    Identity, StackResult, StepPr, change_identity, identity_of, same_change, stack_change,
-};
+use super::identity::{StackResult, StepPr, first_same, same_change, stack_change};
 use super::panel_pins::{Cli, Role};
 use super::panel_sessions::generation;
 use super::rounds::{after_of, cap_rounds, finding_heading, is_check, review_rounds};
@@ -662,13 +660,9 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
             }
             moved = true;
             let same = if prs.len() == 1 {
-                let read = change_identity(self.forge, pr, target, None).await?;
-                same_change(
-                    &read,
-                    &change_identity(self.forge, pr, &landed, None).await?,
-                )
+                same_change(self.forge, pr, target, &landed).await?
             } else {
-                stack_change(self.forge, &step_prs, pr, target, &landed, None).await?
+                stack_change(self.forge, &step_prs, pr, target, &landed).await?
                     != StackResult::Differs
             };
             if !same {
@@ -850,9 +844,9 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
         Ok(None)
     }
 
-    /// Whether a commit of `later`'s history makes both `earlier`'s change
-    /// and `earlier`'s own change from its parent: `earlier` rebased
-    /// unchanged. A commit with no parent is never the same.
+    /// Whether `later`'s history holds `earlier` rebased unchanged: a commit
+    /// that makes `earlier`'s change, on a parent that makes the change of
+    /// `earlier`'s parent. A commit with no parent is never the same.
     async fn holds(
         &mut self,
         pr: &str,
@@ -871,39 +865,25 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
         } else {
             change.base.clone()
         };
-        let Some(own) = self.own_change(project, &earlier.id).await? else {
-            return Ok(false);
-        };
-        let whole = change_identity(self.forge, pr, &earlier.id, None).await?;
-        for commit in self
+        let commits = self
             .forge
             .commits_between(project, &from, &later.id)
-            .await?
-        {
-            let Some(its_own) = self.own_change(project, &commit).await? else {
-                continue;
-            };
-            if same_change(&its_own, &own)
-                && same_change(
-                    &change_identity(self.forge, pr, &commit, None).await?,
-                    &whole,
-                )
+            .await?;
+        let mut pairs: Vec<(String, String)> = commits
+            .into_iter()
+            .map(|commit| (earlier.id.clone(), commit))
+            .collect();
+        while let Some(index) = first_same(self.forge, pr, &pairs).await? {
+            let commit = pairs[index].1.clone();
+            let under = self.forge.commit(project, &earlier.id).await?.parents;
+            let beneath = self.forge.commit(project, &commit).await?.parents;
+            if let (Some(under), Some(beneath)) = (under.first(), beneath.first())
+                && same_change(self.forge, pr, under, beneath).await?
             {
                 return Ok(true);
             }
+            pairs.drain(..=index);
         }
         Ok(false)
-    }
-
-    /// A commit's own change: its identity from its first parent; `None` for
-    /// a commit with no parent.
-    async fn own_change(&self, project: &str, commit: &str) -> Result<Option<Identity>, Failure> {
-        let read = self.forge.commit(project, commit).await?;
-        let Some(parent) = read.parents.first() else {
-            return Ok(None);
-        };
-        Ok(Some(
-            identity_of(self.forge, project, parent, &read.id).await?,
-        ))
     }
 }

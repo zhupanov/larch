@@ -1,23 +1,24 @@
-//! `checks same` (#9190): whether a conflict's resolution after agreement
-//! leaves a PR's change exactly as agreed, so it needs no reader.
+//! Whether another head makes the reviewed change (#9147, #9190, #9761),
+//! proved on complete Git trees.
 //!
-//! Each head is diffed against its merge base with the target. Everything
-//! here is pure: the `git` work comes in through [`SameGit`], so the CLI binds
-//! it to larch's git runner in the clone and the tests can fake it.
+//! Every place protocol 2 asks it uses [`judge`]: the review gate, the
+//! landing and `land --check`, `checks same`, recording a landed head, and
+//! whether one PR's lift still applies. Everything here is pure: the `git`
+//! work comes in through [`SameGit`].
 
-/// The `git` work the rules need, all in the owner's clone.
+/// The `git` work the rule needs, in a repository holding every commit named.
 pub trait SameGit {
-    /// The merge base of two commits.
+    /// The one merge base of two commits, as a full id.
     ///
     /// # Errors
-    /// Says why there is none.
+    /// Says why there is none, or that there are several.
     fn merge_base(&self, left: &str, right: &str) -> Result<String, String>;
 
-    /// `git diff -U<context> <base> <head>`.
+    /// Whether `ancestor` is `descendant` or in its history.
     ///
     /// # Errors
-    /// Says why the diff failed.
-    fn diff(&self, base: &str, head: &str, context: u16) -> Result<Vec<u8>, String>;
+    /// Says why it can't be told.
+    fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, String>;
 
     /// In a throwaway shared clone, `before` checked out detached and `base`
     /// merged in with `--no-ff` (hooks, rerere and signing off): the merged
@@ -36,7 +37,7 @@ pub trait SameGit {
     fn tree(&self, commit: &str) -> Result<String, String>;
 }
 
-/// Whether a new head makes the agreed change.
+/// Whether a new head makes the reviewed change.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Verdict {
     Same,
@@ -53,86 +54,45 @@ impl Verdict {
     }
 }
 
-fn lines(diff: &[u8]) -> impl Iterator<Item = &[u8]> {
-    diff.split(|byte| *byte == b'\n')
-}
-
-/// A binary file in a diff: its content is not in it.
-fn binary(diff: &[u8]) -> bool {
-    lines(diff).any(|line| line.starts_with(b"Binary files ") || line == b"GIT binary patch")
-}
-
-/// A 3-context diff with its index lines dropped and each hunk header's line
-/// numbers dropped, its function name kept.
-fn in_context(diff: &[u8]) -> Vec<Vec<u8>> {
-    lines(diff)
-        .filter(|line| !line.starts_with(b"index "))
-        .map(|line| {
-            if !line.starts_with(b"@@ ") {
-                return line.to_vec();
-            }
-            let close = line[2..]
-                .windows(2)
-                .position(|pair| pair == b"@@")
-                .map_or(line.len(), |at| at + 4);
-            let mut kept = b"@@".to_vec();
-            kept.extend_from_slice(&line[close.min(line.len())..]);
-            kept
-        })
-        .collect()
-}
-
-/// A no-context diff as the landing gate reads a change: paths, modes, and
-/// the added and removed lines, its index, similarity, hunk-header and
-/// `\ No newline` lines dropped.
-fn change(diff: &[u8]) -> Vec<&[u8]> {
-    lines(diff)
-        .filter(|line| {
-            !(line.starts_with(b"index ")
-                || line.starts_with(b"similarity index ")
-                || line.starts_with(b"dissimilarity index ")
-                || line.starts_with(b"@@")
-                || line.starts_with(b"\\"))
-        })
-        .collect()
-}
-
-/// Whether `head` makes the change `before` made, each against its merge
-/// base with `target`:
+/// Whether `head` makes the change `before` made, each from its merge base
+/// with `target`:
 ///
-/// 1. a binary file in either diff is `Changed`;
-/// 2. equal 3-context diffs, index lines and hunk-header line numbers
-///    dropped, are `Same`;
-/// 3. unequal changes (no context; index, similarity, hunk-header and
-///    `\ No newline` lines dropped) are `Changed`: an edit the target also
-///    made drops out of the head's change;
-/// 4. otherwise `head`'s merge base merged into `before`: `Same` when clean
-///    (or merged clean by `rows`) with `head`'s tree, else `Changed`.
+/// 1. the same commit is `Same`;
+/// 2. on one merge base, the complete trees decide;
+/// 3. when `head`'s merge base descends from `before`'s, it is merged into
+///    `before`: `Same` when that is clean (or merged clean by `rows`) with
+///    exactly `head`'s tree;
+/// 4. anything else is `Changed`.
+///
+/// A tree holds every path, mode, blob and Git link, so nothing is left out
+/// of the comparison.
 ///
 /// # Errors
-/// Any `git` failure.
+/// Any `git` failure, a missing object or an ambiguous merge base: the
+/// comparison could not be made, which is neither answer.
 pub fn judge(
     git: &impl SameGit,
     target: &str,
     before: &str,
     head: &str,
 ) -> Result<Verdict, String> {
-    let before_base = git.merge_base(before, target)?;
-    let head_base = git.merge_base(head, target)?;
-    let agreed = git.diff(&before_base, before, 3)?;
-    let new = git.diff(&head_base, head, 3)?;
-    if binary(&agreed) || binary(&new) {
-        return Ok(Verdict::Changed);
-    }
-    if in_context(&agreed) == in_context(&new) {
+    if before == head {
         return Ok(Verdict::Same);
     }
-    if change(&git.diff(&before_base, before, 0)?) != change(&git.diff(&head_base, head, 0)?) {
-        return Ok(Verdict::Changed);
-    }
-    Ok(match git.replay(before, &head_base)? {
-        Some(tree) if tree == git.tree(head)? => Verdict::Same,
-        _ => Verdict::Changed,
+    let before_base = git.merge_base(before, target)?;
+    let head_base = git.merge_base(head, target)?;
+    let made = git.tree(head)?;
+    let expected = if before_base == head_base {
+        Some(git.tree(before)?)
+    } else if git.is_ancestor(&before_base, &head_base)? {
+        git.replay(before, &head_base)?
+    } else {
+        None
+    };
+    Ok(if expected.as_ref() == Some(&made) {
+        Verdict::Same
+    } else {
+        Verdict::Changed
     })
 }
 
@@ -141,115 +101,63 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
-    /// Diffs by `(base, head, context)`, a replay's tree, and trees.
+    /// Merge bases, trees and a replay's tree; base `o` precedes base `n`.
     #[derive(Default)]
     struct Fake {
-        bases: BTreeMap<String, String>,
-        diffs: BTreeMap<(String, u16), String>,
-        replay: Option<String>,
-        trees: BTreeMap<String, String>,
+        bases: BTreeMap<&'static str, &'static str>,
+        trees: BTreeMap<&'static str, &'static str>,
+        replay: Option<&'static str>,
     }
 
     impl SameGit for Fake {
         fn merge_base(&self, left: &str, _right: &str) -> Result<String, String> {
-            self.bases
-                .get(left)
-                .cloned()
-                .ok_or_else(|| format!("no {left}"))
+            let base = self.bases.get(left).ok_or_else(|| format!("no {left}"))?;
+            Ok((*base).to_owned())
         }
-        fn diff(&self, _base: &str, head: &str, context: u16) -> Result<Vec<u8>, String> {
-            Ok(self
-                .diffs
-                .get(&(head.to_owned(), context))
-                .cloned()
-                .unwrap_or_default()
-                .into_bytes())
+        fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, String> {
+            Ok((ancestor, descendant) == ("o", "n"))
         }
         fn replay(&self, _before: &str, _base: &str) -> Result<Option<String>, String> {
-            Ok(self.replay.clone())
+            Ok(self.replay.map(str::to_owned))
         }
         fn tree(&self, commit: &str) -> Result<String, String> {
-            Ok(self.trees.get(commit).cloned().unwrap_or_default())
+            let tree = self.trees.get(commit);
+            Ok((*tree.ok_or_else(|| format!("no {commit}"))?).to_owned())
         }
     }
 
-    fn fake(pairs: &[(&str, u16, &str)]) -> Fake {
+    fn fake(before_base: &'static str, head_base: &'static str) -> Fake {
         Fake {
-            bases: [("b", "o"), ("h", "n")]
-                .into_iter()
-                .map(|(head, base)| (head.to_owned(), base.to_owned()))
-                .collect(),
-            diffs: pairs
-                .iter()
-                .map(|(head, context, text)| (((*head).to_owned(), *context), (*text).to_owned()))
-                .collect(),
-            ..Fake::default()
+            bases: [("b", before_base), ("h", head_base)].into(),
+            trees: [("b", "T"), ("h", "T")].into(),
+            replay: None,
         }
     }
 
-    const FILE: &str = "diff --git a/f b/f\nindex 1111111..2222222 100644\n--- a/f\n+++ b/f\n";
-
     #[test]
-    fn moved_hunks_with_the_same_context_are_the_same() {
-        let agreed = format!("{FILE}@@ -1,3 +1,4 @@ fn main\n a\n+x\n b\n");
-        let new = format!(
-            "{}@@ -9,3 +9,4 @@ fn main\n a\n+x\n b\n",
-            FILE.replace("2222222", "3333333")
-        );
-        let git = fake(&[("b", 3, &agreed), ("h", 3, &new)]);
+    fn one_base_compares_trees_and_an_advanced_one_replays() {
+        let mut git = fake("o", "o");
         assert_eq!(judge(&git, "t", "b", "h"), Ok(Verdict::Same));
-        assert_eq!(
-            in_context(b"@@ -1 +1 @@ fn x"),
-            [b"@@ fn x".to_vec()],
-            "the function name is kept"
-        );
-    }
-
-    #[test]
-    fn a_binary_file_is_changed() {
-        let binary = "diff --git a/i.png b/i.png\nnew file mode 100644\nBinary files /dev/null and b/i.png differ\n";
-        let git = fake(&[("b", 3, binary), ("h", 3, binary)]);
+        git.trees.insert("h", "U");
         assert_eq!(judge(&git, "t", "b", "h"), Ok(Verdict::Changed));
+        let mut git = fake("o", "n");
+        assert_eq!(judge(&git, "t", "b", "h"), Ok(Verdict::Changed), "conflict");
+        git.replay = Some("U");
+        assert_eq!(judge(&git, "t", "b", "h"), Ok(Verdict::Changed));
+        git.replay = Some("T");
+        assert_eq!(judge(&git, "t", "b", "h"), Ok(Verdict::Same));
+        let mut back = fake("n", "o");
+        back.replay = Some("T");
+        let judged = judge(&back, "t", "b", "h");
+        assert_eq!(judged, Ok(Verdict::Changed), "the base went back");
     }
 
     #[test]
-    fn other_lines_are_changed_and_the_same_lines_go_to_the_replay() {
-        let agreed = format!("{FILE}@@ -1,3 +1,4 @@\n a\n+x\n b\n");
-        let around = format!("{FILE}@@ -1,3 +1,4 @@\n c\n+x\n b\n");
-        let zero = format!("{FILE}@@ -1,0 +2 @@\n+x\n");
-        let other = format!("{FILE}@@ -1,0 +2 @@\n+y\n");
-        let changed = fake(&[
-            ("b", 3, &agreed),
-            ("h", 3, &around),
-            ("b", 0, &zero),
-            ("h", 0, &other),
-        ]);
-        assert_eq!(judge(&changed, "t", "b", "h"), Ok(Verdict::Changed));
-        let mut replayed = fake(&[
-            ("b", 3, &agreed),
-            ("h", 3, &around),
-            ("b", 0, &zero),
-            ("h", 0, &zero.replace("@@ -1,0 +2 @@", "@@ -5,0 +6 @@")),
-        ]);
-        replayed.trees.insert("h".to_owned(), "T".to_owned());
-        assert_eq!(
-            judge(&replayed, "t", "b", "h"),
-            Ok(Verdict::Changed),
-            "a conflict"
-        );
-        replayed.replay = Some("U".to_owned());
-        assert_eq!(
-            judge(&replayed, "t", "b", "h"),
-            Ok(Verdict::Changed),
-            "another tree"
-        );
-        replayed.replay = Some("T".to_owned());
-        assert_eq!(judge(&replayed, "t", "b", "h"), Ok(Verdict::Same));
-    }
-
-    #[test]
-    fn a_missing_merge_base_fails() {
-        let git = fake(&[]);
+    fn an_unreadable_commit_is_no_verdict_and_an_equal_head_needs_no_read() {
+        let mut git = fake("o", "o");
         assert_eq!(judge(&git, "t", "x", "h"), Err("no x".to_owned()));
+        git.trees.remove("h");
+        assert_eq!(judge(&git, "t", "b", "h"), Err("no h".to_owned()));
+        assert_eq!(judge(&git, "t", "x", "x"), Ok(Verdict::Same));
     }
 }

@@ -19,7 +19,6 @@ mod landing_v2_tests {
             Approvals, FailureKind, ForgeKind, Mergeability, RebaseResult, Review, ReviewKind,
             UpdateResult,
         },
-        identity::{CompareFile, Comparison, Patch},
         landing::lock_name,
         reformat::Command,
         settings::MergeMethod,
@@ -114,33 +113,13 @@ mod landing_v2_tests {
             );
         }
 
-        /// The change `head` makes against `main`: `lines` added at `at`.
-        fn change(&self, head: &str, at: u32, lines: &[&str]) {
-            let added = lines.iter().fold(String::new(), |mut added, line| {
-                added.push('+');
-                added.push_str(line);
-                added.push('\n');
-                added
-            });
-            self.world.forge.state().comparisons.insert(
-                format!("{}:main...{head}", self.project),
-                Comparison {
-                    merge_base: None,
-                    files: vec![CompareFile {
-                        old_path: "src/x.rs".to_owned(),
-                        new_path: "src/x.rs".to_owned(),
-                        old_mode: "100644".to_owned(),
-                        new_mode: "100644".to_owned(),
-                        new: false,
-                        deleted: false,
-                        renamed: false,
-                        patch: Patch::Text(
-                            format!("@@ -{at},0 +{at},{} @@\n{added}", lines.len()).into_bytes(),
-                        ),
-                        blob: None,
-                    }],
-                },
-            );
+        /// The change `head` makes against `main`: `lines` added.
+        fn change(&self, head: &str, lines: &[&str]) {
+            self.world
+                .forge
+                .state()
+                .trees
+                .insert(head.to_owned(), lines.join("\n"));
         }
 
         fn mergeable(&self, pr: &str, mergeable: Mergeability) {
@@ -276,12 +255,12 @@ mod landing_v2_tests {
                 ("7", "lower", "main", &lower_head),
             ],
         );
-        landing.change(&lower_head, 1, &["lower"]);
-        landing.change(&upper_head, 1, &["lower", "upper"]);
+        landing.change(&lower_head, &["lower"]);
+        landing.change(&upper_head, &["lower", "upper"]);
         if makes_upper {
-            landing.change(moved, 1, &["lower", "upper"]);
+            landing.change(moved, &["lower", "upper"]);
         } else {
-            landing.change(moved, 1, &["lower", "other"]);
+            landing.change(moved, &["lower", "other"]);
         }
         landing.green(moved);
         landing.world.forge.state().merge_bases.insert(
@@ -347,7 +326,7 @@ mod landing_v2_tests {
     fn behind(kind: ForgeKind, moved: &str) -> Landing {
         let landing = Landing::new(kind, &[("7", "feature", "main", &sha('a'))]);
         let pr = landing.pr("7");
-        landing.change(&sha('a'), 1, &["one", "two"]);
+        landing.change(&sha('a'), &["one", "two"]);
         landing.green(moved);
         landing.mergeable(&pr, Mergeability::Behind);
         let mut state = landing.world.forge.state();
@@ -378,7 +357,7 @@ mod landing_v2_tests {
         for kind in KINDS {
             let moved = sha('e');
             let landing = behind(kind, &moved);
-            landing.change(&moved, 9, &["one", "two"]);
+            landing.change(&moved, &["one", "two"]);
             let lines = landing.land();
             assert_eq!(last(&lines), "merged s1", "{lines:?}");
             let pr = landing.pr("7");
@@ -401,7 +380,7 @@ mod landing_v2_tests {
             }
 
             let landing = behind(kind, &moved);
-            landing.change(&moved, 1, &["two", "one"]);
+            landing.change(&moved, &["two", "one"]);
             let lines = landing.land();
             assert_eq!(
                 last(&lines),
@@ -425,7 +404,7 @@ mod landing_v2_tests {
         let moved = sha('f');
         let landing = behind(ForgeKind::GitLab, &moved);
         let pr = landing.pr("7");
-        landing.change(&moved, 4, &["one", "two"]);
+        landing.change(&moved, &["one", "two"]);
         landing.world.forge.state().rebases.insert(
             pr.clone(),
             [RebaseResult::Failed("rebase failed".to_owned())].into(),
@@ -478,7 +457,7 @@ mod landing_v2_tests {
         for stale_base in [false, true] {
             let landing = behind(ForgeKind::GitLab, &moved);
             let pr = landing.pr("7");
-            landing.change(&moved, 4, &["one", "two"]);
+            landing.change(&moved, &["one", "two"]);
             let mut state = landing.world.forge.state();
             // Semi-linear history reads as the merge-commit method.
             state
@@ -515,7 +494,7 @@ mod landing_v2_tests {
         let moved = sha('f');
         let landing = behind(ForgeKind::GitHub, &moved);
         let pr = landing.pr("7");
-        landing.change(&moved, 4, &["one", "two"]);
+        landing.change(&moved, &["one", "two"]);
         landing
             .world
             .forge
@@ -603,7 +582,7 @@ mod landing_v2_tests {
             ],
             Mergeability::Clean,
         );
-        landing.change(&moved, 4, &["one", "two"]);
+        landing.change(&moved, &["one", "two"]);
         let start = landing.world.pace.now();
         let lines = landing.land();
         assert_eq!(last(&lines), "merged s1", "{lines:?}");
@@ -678,7 +657,7 @@ mod landing_v2_tests {
             &[UpdateResult::HeadMoved(moved.clone())],
             Mergeability::Clean,
         );
-        landing.change(&moved, 1, &["one", "other"]);
+        landing.change(&moved, &["one", "other"]);
         let pr = landing.pr("7");
         let lines = landing.land();
         assert_eq!(
@@ -700,8 +679,8 @@ mod landing_v2_tests {
             ],
             Mergeability::Behind,
         );
-        landing.change(&moved, 1, &["one", "two"]);
-        landing.change(&updated, 4, &["one", "two"]);
+        landing.change(&moved, &["one", "two"]);
+        landing.change(&updated, &["one", "two"]);
         landing.world.forge.script_checks(
             &landing.project,
             &moved,
@@ -732,8 +711,8 @@ mod landing_v2_tests {
         landing.world.run.save_table(&table).expect("table");
         // Behind because GitLab needs a rebase, which kept commits never get.
         let moved = sha('f');
-        landing.change(&sha('a'), 1, &["one", "two"]);
-        landing.change(&moved, 4, &["one", "two"]);
+        landing.change(&sha('a'), &["one", "two"]);
+        landing.change(&moved, &["one", "two"]);
         landing.green(&moved);
         landing.mergeable(&pr, Mergeability::Behind);
         let mut state = landing.world.forge.state();

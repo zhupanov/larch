@@ -827,49 +827,19 @@ mod github_run_forge_tests {
     }
 
     #[test]
-    fn comparisons_read_modes_and_blobs_from_trees_and_refuse_partial_answers() {
+    fn a_file_is_read_through_the_trees_that_hold_it() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")
             .block_on(tree_checks());
     }
 
     async fn tree_checks() {
-        use larch_core::implement_epic::identity::Patch;
         let cancellation = crate::runtime::Cancellation::new();
         let service = trees();
         let forge = GitHubRunForge::new(&service, &cancellation);
-        let comparison = forge.compare("o/r", "main", "h1").await.expect("compare");
-        assert_eq!(comparison.merge_base.as_deref(), Some("mb"));
-        let script = &comparison.files[0];
-        assert_eq!(
-            (script.old_mode.as_str(), script.new_mode.as_str()),
-            ("100755", "100644"),
-            "modes come from the trees at the merge base and the head"
-        );
-        assert_eq!(script.blob.as_deref(), Some("new-blob"));
-        let gone = &comparison.files[1];
-        assert!(gone.deleted);
-        assert_eq!(gone.patch, Patch::Collapsed, "no patch is rebuilt");
-        assert_eq!(
-            (gone.old_mode.as_str(), gone.new_mode.as_str()),
-            ("100644", "0")
-        );
-        assert_eq!(
-            gone.blob.as_deref(),
-            Some("old-blob"),
-            "a deleted file's blob is the merge base's"
-        );
         assert!(
-            forge.compare("o/r", "main", "many").await.is_err(),
-            "300 files may be cut short"
-        );
-        assert!(
-            forge.compare("o/r", "main", "cut").await.is_err(),
+            forge.raw_file("o/r", "run.sh", "cut").await.is_err(),
             "a truncated tree is an error"
-        );
-        assert!(
-            forge.compare("o/r", "main", "bare").await.is_err(),
-            "a comparison with no files is incomplete"
         );
         assert_eq!(
             forge
@@ -884,15 +854,7 @@ mod github_run_forge_tests {
             None
         );
         assert_eq!(
-            forge
-                .blob_id("o/r", "dir/run.sh", "mb")
-                .await
-                .expect("blob")
-                .as_deref(),
-            Some("base-blob")
-        );
-        assert_eq!(
-            forge.blob_id("o/r", "dir/none", "mb").await.expect("none"),
+            forge.raw_file("o/r", "dir/none", "mb").await.expect("none"),
             None
         );
         assert_eq!(
@@ -2622,7 +2584,6 @@ mod github_run_forge_tests {
         assert!(forge.behind_of("o/r", ODD_REF, "h1").await.expect("behind"));
         for (left, right) in [(ODD_REF, "h1"), ("main", ODD_REF)] {
             forge.diff("o/r", left, right).await.expect("diff");
-            forge.compare("o/r", left, right).await.expect("compare");
             let base = forge.merge_base("o/r", left, right).await.expect("base");
             assert_eq!(base.as_deref(), Some("mb"));
             let commits = forge.commits_between("o/r", left, right).await;
@@ -2685,8 +2646,8 @@ mod github_run_forge_tests {
         assert!(protection.expect("protection").is_none());
         let durations = forge.durations("o/r", ODD_REF).await;
         assert_eq!(durations.expect("durations"), BTreeMap::new());
-        let blob = forge.blob_id("o/r", "f", ODD_REF).await.expect("blob");
-        assert_eq!(blob.as_deref(), Some("s1"));
+        let entry = forge.entry("o/r", ODD_REF, "f", &mut Trees::new()).await;
+        assert_eq!(entry.expect("entry").expect("a file").1, "s1");
     }
 
     #[test]

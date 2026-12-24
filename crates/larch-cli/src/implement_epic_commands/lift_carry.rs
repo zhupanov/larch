@@ -23,12 +23,13 @@ use larch_adapters::{
 use larch_core::{
     RepositoryRead as _, Revision,
     implement_epic::{
-        forge::{ForgeKind, RunForge},
+        forge::RunForge,
+        identity::{ObjectSource, Target, head_ref},
         is_token,
         lift_carry::{CarryGit, Decision, after_check, decide},
         operator_answers::Carry,
         same::{self, Verdict},
-        table::{project_of, reference_parts},
+        table::project_of,
         timeline::is_full_sha,
     },
 };
@@ -59,34 +60,16 @@ fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-/// The PR's head ref on its target project.
-fn head_ref(kind: ForgeKind, pr: &str) -> Result<String, String> {
-    let separator = if kind == ForgeKind::GitLab { '!' } else { '#' };
-    let (_, number) =
-        reference_parts(pr, separator).ok_or_else(|| format!("`{pr}` is no PR of this forge"))?;
-    Ok(match kind {
-        ForgeKind::GitHub => format!("refs/pull/{number}/head"),
-        ForgeKind::GitLab => format!("refs/merge-requests/{number}/head"),
-    })
-}
-
-/// What the forge says of the PR: its target's clone URL and branch.
-struct Target {
-    url: String,
-    branch: String,
-    head_ref: String,
-}
-
 /// A bare clone of the target project, with the PR's head at
-/// `refs/larch/head` and the target branch at `refs/larch/target`.
-struct Bare {
+/// `refs/larch/head` and an open PR's target branch at `refs/larch/target`.
+pub(super) struct Bare {
     _scratch: tempfile::TempDir,
     dir: PathBuf,
     git: rows::Git,
 }
 
 impl Bare {
-    fn fetch(target: &Target) -> Result<Self, String> {
+    pub(super) fn fetch(target: &ObjectSource) -> Result<Self, String> {
         let scratch = tempfile::Builder::new()
             .prefix("implement-epic-carry-")
             .tempdir()
@@ -117,12 +100,32 @@ impl Bare {
             git,
         };
         bare.fetch_ref(&remote, &target.head_ref, "refs/larch/head")?;
-        bare.fetch_ref(
-            &remote,
-            &format!("refs/heads/{}", target.branch),
-            "refs/larch/target",
-        )?;
+        if let Target::Branch(branch) = &target.target {
+            bare.fetch_ref(
+                &remote,
+                &format!("refs/heads/{branch}"),
+                "refs/larch/target",
+            )?;
+        }
         Ok(bare)
+    }
+
+    pub(super) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The commit the target stands at, as a full id.
+    pub(super) fn target(
+        &self,
+        remote: &clone::Git,
+        source: &ObjectSource,
+    ) -> Result<String, String> {
+        let name = match &source.target {
+            Target::Branch(_) => "refs/larch/target",
+            Target::Commit(commit) => commit,
+        };
+        self.read(remote, name)
+            .ok_or_else(|| format!("the target {name} can't be read"))
     }
 
     fn fetch_ref(&self, remote: &clone::Git, source: &str, into: &str) -> Result<(), String> {
@@ -146,7 +149,7 @@ impl Bare {
 
     /// A commit the clone holds, as a full id; else one more fetch of it
     /// by its id, which a forge may serve for a head no ref names now.
-    fn read(&self, remote: &clone::Git, commit: &str) -> Option<String> {
+    pub(super) fn read(&self, remote: &clone::Git, commit: &str) -> Option<String> {
         let resolve = || {
             self.repository()
                 .ok()?
@@ -380,12 +383,12 @@ pub fn lift_carry(args: &LiftCarryArgs) -> Verb {
 }
 
 /// The PR's target, as the forge says.
-async fn target_of(forge: &dyn RunForge, pr: &str) -> Result<Target, String> {
+async fn target_of(forge: &dyn RunForge, pr: &str) -> Result<ObjectSource, String> {
     let project = project_of(pr).ok_or_else(|| format!("`{pr}` is no PR"))?;
     let (change, url) = change_and_url(forge, pr, project).await?;
-    Ok(Target {
+    Ok(ObjectSource {
         url,
-        branch: change.base,
+        target: Target::Branch(change.base),
         head_ref: head_ref(forge.kind(), pr)?,
     })
 }
@@ -420,7 +423,7 @@ fn carry_to(
     run: &Run,
     step: &str,
     pr: &str,
-    target: &Target,
+    target: &ObjectSource,
     from: &str,
     to: &str,
 ) -> Result<(Carry, Option<PathBuf>), String> {

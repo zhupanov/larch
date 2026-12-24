@@ -6,7 +6,6 @@ use super::{super::check, harness::Harness};
 use larch_core::implement_epic::{
     ci::Conclusion,
     forge::{DefaultCi, Mergeability},
-    identity::{CompareFile, Comparison, Patch},
 };
 use larch_test_support::FakePipeline;
 use std::{
@@ -98,6 +97,8 @@ pub fn serve(harness: &Harness, project: &str) {
         .get_mut(project)
         .expect("project")
         .clone_url = bare_text;
+    // Heads are compared on the served repositories' own trees.
+    harness.world.forge.state().tree_judge = Some(crate::implement_epic_commands::same::first_same);
 }
 
 /// Another change on `project`'s default branch: `file` holding `text`,
@@ -224,76 +225,16 @@ fn register(harness: &Harness, clone: &Path, project: &str, head: &str) {
         if harness.world.forge.state().parents.contains_key(&key) {
             continue;
         }
-        let base = git(clone, &["merge-base", "origin/main", &commit]);
-        let mut compared = vec![(
-            format!("{project}:main...{commit}"),
-            compare(clone, &base, &commit),
-        )];
-        // A parent is its own merge base with the commit.
-        if let Some(parent) = parents.first() {
-            compared.push((
-                format!("{project}:{parent}...{commit}"),
-                compare(clone, parent, &commit),
-            ));
-        }
-        known.push((key, parents, compared));
+        known.push((key, parents));
     }
     let mut state = harness.world.forge.state();
-    for (key, parents, compared) in known {
+    for (key, parents) in known {
         state.parents.insert(key, parents);
-        state.comparisons.extend(compared);
     }
     state
         .histories
         .insert(format!("{project}:main...{head}"), commits);
     drop(state);
-}
-
-/// `head` against `base`, its merge base, as a forge's comparison gives
-/// it: each file's paths, modes, kind and patch from its first hunk, all
-/// read by one `git diff`.
-fn compare(clone: &Path, base: &str, head: &str) -> Comparison {
-    let diff = git(
-        clone,
-        &[
-            "diff",
-            "--patch-with-raw",
-            "--no-color",
-            "--no-renames",
-            "--no-abbrev",
-            base,
-            head,
-        ],
-    );
-    let (raw, patches) = diff.split_once("\n\n").unwrap_or((&diff, ""));
-    let mut sections = patches.split("\ndiff --git ").map(|section| {
-        section
-            .find("@@")
-            .map_or("", |start| section[start..].trim_end())
-    });
-    let files = raw
-        .lines()
-        .map(|line| {
-            let (meta, path) = line.split_once('\t').expect("raw line");
-            let fields: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
-            let hunks = sections.next().expect("a patch for each file");
-            CompareFile {
-                old_path: path.to_owned(),
-                new_path: path.to_owned(),
-                old_mode: fields[0].to_owned(),
-                new_mode: fields[1].to_owned(),
-                new: fields[4] == "A",
-                deleted: fields[4] == "D",
-                renamed: false,
-                patch: Patch::Text(format!("{hunks}\n").into_bytes()),
-                blob: None,
-            }
-        })
-        .collect();
-    Comparison {
-        merge_base: Some(base.to_owned()),
-        files,
-    }
 }
 
 /// A green pipeline for `pr` at `head`, as the forge reports it.

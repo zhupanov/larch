@@ -19,7 +19,6 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
             ReviewKind, RunForge as _,
         },
         grants::{Grant, Granted, render_granted, render_grants},
-        landing::parse_unified,
         lift::{LIFT_MARKER, filed_by},
         operator_answers::{Answered, render_answered},
         table::{StateTable, Step, StepKind, StepState, WaitingKind},
@@ -869,12 +868,6 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
         }
     }
 
-    fn diff(line: &str) -> larch_core::implement_epic::landing::Change {
-        parse_unified(&format!(
-            "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+{line}\n"
-        ))
-    }
-
     #[test]
     fn a_moved_head_is_honoured_when_it_makes_the_same_change_or_carries() {
         for kind in KINDS {
@@ -883,8 +876,8 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                 let (lifted, head) = (sha('a'), sha('b'));
                 let lifting = Lifting::at(kind, StepKind::Issue, by, &head, &lifted);
                 let mut state = lifting.world.forge.state();
-                state.diffs.insert(lifted.clone(), diff("new"));
-                state.diffs.insert(head.clone(), diff("new"));
+                state.trees.insert(lifted.clone(), "new".into());
+                state.trees.insert(head.clone(), "new".into());
                 drop(state);
                 let lines = lifting.land();
                 merged_by_lift(&lifting, &lines);
@@ -893,8 +886,8 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                 for carried in [true, false] {
                     let lifting = Lifting::at(kind, StepKind::Issue, by, &head, &lifted);
                     let mut state = lifting.world.forge.state();
-                    state.diffs.insert(lifted.clone(), diff("new"));
-                    state.diffs.insert(head.clone(), diff("other"));
+                    state.trees.insert(lifted.clone(), "new".into());
+                    state.trees.insert(head.clone(), "other".into());
                     drop(state);
                     let verdict = if carried {
                         "carried".to_owned()
@@ -958,8 +951,8 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                 .get_mut(lifting.lib())
                 .expect("project")
                 .clone_url = served;
-            state.diffs.insert(repos.from.clone(), diff("new"));
-            state.diffs.insert(to.clone(), diff("other"));
+            state.trees.insert(repos.from.clone(), "new".into());
+            state.trees.insert(to.clone(), "other".into());
             drop(state);
             let lines = lifting.land();
             merged_by_lift(&lifting, &lines);

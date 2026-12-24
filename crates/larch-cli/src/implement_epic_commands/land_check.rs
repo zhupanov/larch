@@ -16,8 +16,8 @@ use super::{
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
     forge::{
-        ApprovalTarget, ChangeRequest, ChangeState, ForgeKind, Gate, Mergeability, RepoSettings,
-        Requirement, Review, ReviewKind, RunForge,
+        ApprovalTarget, ChangeRequest, ChangeState, Failure, ForgeKind, Gate, Mergeability,
+        RepoSettings, Requirement, Review, ReviewKind, RunForge,
     },
     identity::{StackResult, StepPr, stack_change},
     landing::{
@@ -190,10 +190,14 @@ impl<'a> Checker<'a> {
             }
             let head = if change.head == agreed {
                 agreed.to_owned()
-            } else if self.same(pr, agreed, &change.head).await {
-                change.head.clone()
             } else {
-                return Ok(blocked("head-moved"));
+                match self.same(pr, agreed, &change.head).await {
+                    Ok(StackResult::Same | StackResult::Stacked(_)) => change.head.clone(),
+                    Ok(StackResult::Differs) => return Ok(blocked("head-moved")),
+                    Err(error) => {
+                        return Ok(blocked(&format!("the heads can't be compared: {error}")));
+                    }
+                }
             };
             if change.draft {
                 return Ok(blocked("draft"));
@@ -233,7 +237,7 @@ impl<'a> Checker<'a> {
 
     /// Whether a moved head is one rule 11 would take: the reviewed change,
     /// or in a stack an upper PR's reviewed change merged into it.
-    async fn same(&self, pr: &str, agreed: &str, head: &str) -> bool {
+    async fn same(&self, pr: &str, agreed: &str, head: &str) -> Result<StackResult, Failure> {
         let step: Vec<StepPr> = self
             .step
             .mr
@@ -245,10 +249,7 @@ impl<'a> Checker<'a> {
                 merge_commit: None,
             })
             .collect();
-        matches!(
-            stack_change(self.forge, &step, pr, agreed, head, None).await,
-            Ok(StackResult::Same | StackResult::Stacked(_))
-        )
+        stack_change(self.forge, &step, pr, agreed, head).await
     }
 
     /// A review the forge wants: `approval` only when it owes an approval,
