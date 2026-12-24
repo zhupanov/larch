@@ -1,7 +1,9 @@
 # Run-log layout migration: 2026-07-24
 
-This is the operational record for `character-ai/larch#7966`. The migration
-used larch `v56.0.0` and operator tooling at commit
+This historical record covers the completed migration of
+`character-ai/larch#7966`. The migration command has been removed, so nothing
+here is an instruction to run. The migration used larch `v56.0.0` and operator
+tooling at commit
 `909518cb40d90e9be2fdbcf0cd2ed6ad484346b1`.
 
 ## Final mapping

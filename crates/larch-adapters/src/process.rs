@@ -691,6 +691,37 @@ fn spawn_child_with_files(
     OwnedChild::new(child)
 }
 
+/// Spawn one `cargo` call of the release build, as the leader of its own
+/// process group.
+///
+/// [`ProcessRequest`] cannot carry it: the runner adds ambient variables to
+/// every child, and this build may see only `environment`. Output goes to
+/// stderr. [`crate::runtime::shutdown_child`] stops the returned child with every
+/// process below it.
+///
+/// # Errors
+///
+/// Returns an operating-system error when `cargo` cannot start.
+pub fn spawn_release_cargo(
+    directory: &Path,
+    arguments: &[&str],
+    environment: &[(OsString, OsString)],
+) -> io::Result<impl ChildProcess<Exit = ExitStatus> + 'static> {
+    let mut command = Command::new("cargo");
+    command
+        .args(arguments)
+        .current_dir(directory)
+        .env_clear()
+        .envs(environment.iter().map(|(name, value)| (name, value)))
+        .stdin(Stdio::null())
+        .stdout(io::stderr())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    let child = command.spawn()?; // lint-subprocess-via-runner: ok shared process runner is the sole product owner
+    OwnedChild::new(child)
+}
+
 fn input_stdio(routing: &ProcessStdinRouting) -> io::Result<Stdio> {
     match routing {
         ProcessStdinRouting::Null => Ok(Stdio::null()),

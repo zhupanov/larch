@@ -451,8 +451,16 @@ impl OwnedProcessTree {
         }
         self.descendant_groups
             .sort_by_key(|group| std::cmp::Reverse(group.depth));
-        capture_error.map_or(Ok(()), Err)
+        capture_error.map_or(Ok(()), |error| Err(search_failed(&error)))
     }
+}
+
+/// A failed search for processes, whatever its cause, is never a refused signal.
+/// Callers repeat a refused signal, and once a process has exited a second search
+/// no longer finds its children.
+#[cfg(unix)]
+fn search_failed(error: &io::Error) -> io::Error {
+    io::Error::other(format!("could not find every process to stop: {error}"))
 }
 
 #[cfg(unix)]
@@ -473,17 +481,47 @@ fn anchor_matches_group(anchor: &ProcessGroupAnchor, process_group: i32) -> bool
 fn signal_process_group(process_group: i32, signal: TerminateSignal) -> io::Result<()> {
     match killpg(Pid::from_raw(process_group), to_nix_signal(signal)) {
         Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+        Err(nix::errno::Errno::EPERM) if !process_group_exists(process_group)? => Ok(()),
         Err(error) => Err(io::Error::from_raw_os_error(error as i32)),
     }
 }
 
+/// Whether a process group has a member. On macOS, one that has exited but was not
+/// collected yet does not count.
 #[cfg(unix)]
 fn process_group_exists(process_group: i32) -> io::Result<bool> {
     match kill(Pid::from_raw(-process_group), None) {
-        Ok(()) | Err(nix::errno::Errno::EPERM) => Ok(true),
+        Ok(()) => Ok(true),
+        Err(nix::errno::Errno::EPERM) => Ok(!every_member_exited(process_group)),
         Err(nix::errno::Errno::ESRCH) => Ok(false),
         Err(error) => Err(io::Error::from_raw_os_error(error as i32)),
     }
+}
+
+/// Darwin refuses to signal a group when only exited members are left, just as it
+/// does for another user's group. Only the members tell the two apart. An
+/// unreadable list proves nothing.
+#[cfg(target_os = "macos")]
+fn every_member_exited(process_group: i32) -> bool {
+    u32::try_from(process_group)
+        .ok()
+        .and_then(|pgrpid| pids_by_type(ProcFilter::ByProgramGroup { pgrpid }).ok())
+        .is_some_and(|members| {
+            members
+                .into_iter()
+                .filter(|member| *member != 0)
+                .all(|member| {
+                    i32::try_from(member).is_ok_and(|member| {
+                        darwin_process_birth_identity(member)
+                            == ProcessBirthIdentityProbeOutput::Missing
+                    })
+                })
+        })
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+const fn every_member_exited(_process_group: i32) -> bool {
+    false
 }
 
 #[cfg(unix)]
@@ -729,7 +767,11 @@ fn linux_process_birth_identity(process_id: i32) -> ProcessBirthIdentityProbeOut
     let stat_path = format!("/proc/{process_id}/stat");
     let stat = match fs::read_to_string(stat_path) {
         Ok(value) => value,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        // A process that ends between the open and the read gives `ESRCH`.
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(nix::libc::ESRCH) =>
+        {
             return ProcessBirthIdentityProbeOutput::Missing;
         }
         Err(_) => return ProcessBirthIdentityProbeOutput::Error,
@@ -778,6 +820,41 @@ mod tests {
         IdentityProbeOutput, ProcessBirthIdentity, ProcessBirthIdentityProbeOutput,
         ProcessErrorKind, ProcessOutput, ProcessStatus,
     };
+
+    #[test]
+    fn a_failed_search_is_not_taken_for_a_refused_signal() {
+        let denied = std::io::Error::from_raw_os_error(nix::libc::EPERM);
+        assert_eq!(
+            super::search_failed(&denied).kind(),
+            std::io::ErrorKind::Other
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_group_whose_members_all_exited_is_gone_before_they_are_collected() {
+        use std::{os::unix::process::CommandExt as _, process::Command};
+
+        let mut child = Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the fixture needs a child that nothing collects
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .expect("group");
+        let group = i32::try_from(child.id()).expect("process id");
+        assert!(super::process_group_exists(group).expect("running group"));
+        assert!(!super::every_member_exited(group));
+        super::signal_process_group(group, super::TerminateSignal::Kill).expect("kill");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while super::process_group_exists(group).expect("exited group") {
+            assert!(std::time::Instant::now() < deadline, "still running");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Nothing has collected the child, so Darwin still refuses the signal.
+        let raw = nix::sys::signal::killpg(nix::unistd::Pid::from_raw(group), None);
+        assert_eq!(raw, Err(nix::errno::Errno::EPERM));
+        super::signal_process_group(group, super::TerminateSignal::Kill).expect("nothing left");
+        child.wait().expect("collect");
+    }
 
     #[test]
     fn an_empty_ps_answer_means_a_missing_process_only_when_the_kernel_agrees() {

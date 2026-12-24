@@ -2977,11 +2977,6 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "cleanup-old-prefixes",
     ),
     CleanInstallCase::new(
-        "clean-install-run-log-migrate-layout",
-        "run-log",
-        "migrate-layout",
-    ),
-    CleanInstallCase::new(
         "clean-install-run-log-retro-fix-cursor",
         "run-log",
         "retro-fix-cursor",
