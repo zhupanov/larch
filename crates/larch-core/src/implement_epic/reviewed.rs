@@ -16,6 +16,7 @@ use super::checks::Files;
 use super::cost::cli::parse_usage;
 use super::forge::{ChangeRequest, ChangeState, Failure, FailureKind, RunForge};
 use super::identity::{StackResult, StepPr, first_same, same_change, stack_change};
+use super::inputs::{self, Inputs};
 use super::panel_pins::{Cli, Role};
 use super::panel_sessions::generation;
 use super::rounds::{after_of, cap_rounds, finding_heading, is_check, review_rounds};
@@ -151,8 +152,8 @@ fn stage(step: &Step<'_>, heads: &[String]) -> Stage {
         && heads
             .iter()
             .zip(&local.read.2)
-            .all(|(head, read)| read == "-" || head.eq_ignore_ascii_case(read));
-    if read {
+            .all(|(head, read)| head.eq_ignore_ascii_case(read));
+    if read && local.inputs.is_none() {
         return Stage::Done(Verdict::Reviewed(READ.to_owned()));
     }
     Stage::Forge(local)
@@ -172,6 +173,9 @@ struct Local {
     unread: Option<String>,
     /// The newest round that read heads, its file, and the heads it read.
     read: (u32, String, Vec<String>),
+    /// What the newest round that read heads was asked, `None` for a round
+    /// of an earlier larch.
+    inputs: Option<Inputs>,
 }
 
 /// A round number written in digits alone.
@@ -214,10 +218,25 @@ fn exhausted_of(text: &str) -> Option<u32> {
 }
 
 /// A file's `heads:` line before its first finding: one head per PR.
-fn heads_of(text: &str, prs: usize) -> Option<Vec<String>> {
+#[must_use]
+pub fn heads_of(text: &str, prs: usize) -> Option<Vec<String>> {
     let line = preamble(text).find_map(|line| line.strip_prefix("heads:"))?;
     let heads: Vec<String> = line.split(',').map(|head| head.trim().to_owned()).collect();
     (heads.len() == prs && heads.iter().all(|head| !head.is_empty())).then_some(heads)
+}
+
+/// Each reviewer's or check's file of round `round` with a `heads:` line of
+/// `prs` heads, and those heads.
+#[must_use]
+pub fn readings(files: &Files, round: u32, prs: usize) -> Vec<(String, Vec<String>)> {
+    files
+        .iter()
+        .filter(|(name, text)| {
+            reviewer_round(name) == Some(round)
+                || (list_round(name) == Some(round) && (is_check(text) || after_of(text).is_some()))
+        })
+        .filter_map(|(name, text)| Some((name.clone(), heads_of(text, prs)?)))
+        .collect()
 }
 
 /// Each finding of a findings file: its number, whether it blocks, its
@@ -341,11 +360,25 @@ impl Local {
         });
         // Rule 8 and 11: the heads the newest reading round read.
         let read = Self::read_heads(files, &names, last, step.prs.len())?;
+        inputs::read_in(files, read.0, step.prs.len())?;
+        let inputs = inputs::newest(files, read.0)?;
+        if let Some(inputs) = &inputs {
+            let asked: Vec<&str> = inputs.prs.iter().map(|pr| pr.reference.as_str()).collect();
+            if asked != step.prs.iter().map(String::as_str).collect::<Vec<_>>() {
+                return Err(format!(
+                    "round {} read {}, not {}",
+                    inputs.round,
+                    asked.join(","),
+                    step.prs.join(",")
+                ));
+            }
+        }
         Ok(Self {
             capped,
             past_after,
             unread,
             read,
+            inputs,
         })
     }
 
@@ -599,10 +632,53 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
         Ok(change)
     }
 
+    /// A PR read as merged, or landed as `-`, that is not the merged PR read,
+    /// or one retargeted since its reading.
+    async fn unread_target(&mut self, local: &Local) -> Result<Option<Verdict>, Failure> {
+        let prs = self.step.prs;
+        for (index, pr) in prs.iter().enumerate() {
+            let dash = local.read.2[index] == "-";
+            if !dash && self.step.heads[index] != "-" {
+                continue;
+            }
+            let change = self.change(pr).await?;
+            if change.state != ChangeState::Merged {
+                return Ok(Some(self.blocked(format!("{pr} is not merged"))));
+            }
+            let read = local.inputs.as_ref().map(|inputs| &inputs.prs[index]);
+            if let Some(read) = read.filter(|read| read.merged)
+                && change.merge_commit.as_deref() != Some(read.merge_commit.as_str())
+            {
+                return Ok(Some(self.blocked(format!(
+                    "{pr} was read as merged at {}, not {}",
+                    read.merge_commit,
+                    change.merge_commit.as_deref().unwrap_or("-")
+                ))));
+            }
+        }
+        let Some(inputs) = &local.inputs else {
+            return Ok(None);
+        };
+        for pr in prs {
+            self.change(pr).await?;
+        }
+        let moved = inputs::retargeted(self.forge, inputs, &self.changes).await?;
+        Ok(moved.map(|pr| {
+            let index = prs.iter().position(|item| *item == pr).unwrap_or_default();
+            Verdict::Blocked {
+                head: self.heads[index].clone(),
+                why: format!("{pr} retargeted"),
+            }
+        }))
+    }
+
     /// Rules 8 to 11.
     async fn accept(&mut self, local: &Local) -> Result<Verdict, Failure> {
         let (read_round, read_file, read_heads) = &local.read;
         let prs = self.step.prs;
+        if let Some(verdict) = self.unread_target(local).await? {
+            return Ok(verdict);
+        }
         let mut targets: Vec<(String, String, bool)> = read_heads
             .iter()
             .map(|head| (head.clone(), read_file.clone(), false))

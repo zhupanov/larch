@@ -17,7 +17,7 @@ use larch_core::implement_epic::{
     caps::REVIEW_CAP,
     checks::Files,
     forge::{ForgeKind, RunForge},
-    rounds,
+    inputs, reviewed, rounds,
     settings::round_lock_seconds_setting,
     table::reference_parts,
     utc_now,
@@ -331,7 +331,10 @@ async fn fetch(forge: &dyn RunForge, context: &Context) -> Result<Vec<String>, S
         let there = fs::symlink_metadata(&path).is_ok();
         let local = fs::read_to_string(&path).unwrap_or_default();
         let marker = rounds::is_vote(name) && rounds::is_marker_vote(&local);
-        if there && (!listed || marker && local != *content) {
+        // The first record posted is the round's: a call that wrote another
+        // here never started its reviewer.
+        let other_record = name.starts_with("inputs-") && local != *content;
+        if there && !other_record && (!listed || marker && local != *content) {
             results.push(format!("kept {name}"));
             continue;
         }
@@ -526,6 +529,18 @@ fn write_unless_late(dir: &Path, file: &str, content: &str, seconds: f64) -> Res
         if rounds::later_round(names.iter().map(String::as_str), round) {
             return Ok(false);
         }
+    }
+    if let Some(round) = rounds::round_of_any(file)
+        && file.starts_with("findings-")
+        && let Some(record) = inputs::of_round(&trusted_files(dir, || read_carried(dir))?, round)?
+        && let Some(heads) = reviewed::heads_of(content, record.prs.len())
+        && heads != record.heads()
+    {
+        return Err(format!(
+            "it read {}, not round {round}'s {}",
+            heads.join(","),
+            record.heads().join(",")
+        ));
     }
     write_atomic(&dir.join(file), content)?;
     Ok(true)

@@ -400,6 +400,8 @@ fn a_capped_two_pr_step_holds_the_fixed_pr_to_its_fix_and_the_other_to_its_read_
                 world.prs = vec![lower, upper];
                 if order {
                     world.prs.reverse();
+                    // Round 3's one reading, its PRs in this order.
+                    world.files.remove("findings-3-codex.md");
                     world.file(
                         "findings-3.md",
                         &format!(

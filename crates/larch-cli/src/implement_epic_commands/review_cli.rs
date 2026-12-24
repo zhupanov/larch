@@ -27,9 +27,10 @@ use super::{
     file_names, locks, looping, named_step, read_file, real_dir,
     reviewers::read_pins,
     round_files::{
-        RoundLock, adopt_text, counting, post_and_adopt, post_once, post_text, post_text_and_adopt,
+        self, RoundLock, adopt_text, counting, post_and_adopt, post_once, post_text,
+        post_text_and_adopt,
     },
-    write_atomic,
+    round_inputs, write_atomic,
 };
 use crate::git_command_runtime::exact_name_only_request;
 use larch_adapters::{
@@ -45,6 +46,7 @@ use larch_core::{
         clone::parse_prs,
         cost::cli::{USAGE_FILE, USAGE_HEADER, baseline, input_cell, total_file_name, total_line},
         forge::{ChangeRequest, ChangeState, Comment, Issue, RunForge},
+        inputs,
         panel_answer::{self, CheckGround, Grammar, VoteGround},
         panel_pins::{Cli, PanelPins, Role},
         panel_sessions::{self, Disposition, SessionChoice, Writer},
@@ -216,6 +218,8 @@ struct Request {
     findings: Option<String>,
     answers: Option<String>,
     before: Option<Vec<Option<String>>>,
+    /// The findings file's path: its name tells the round checked.
+    findings_file: Option<PathBuf>,
     only: Option<Vec<u32>>,
     thread: Option<String>,
     paths: Option<Vec<String>>,
@@ -326,8 +330,8 @@ fn check_args(
     if role == Role::Discuss && args.thread.is_none() {
         return Err("a vote needs --thread, its discussion thread".to_owned());
     }
-    if check && (args.before.is_none() || args.findings.is_none()) {
-        return Err("a check needs --before and --findings".to_owned());
+    if check && args.findings.is_none() {
+        return Err("a check needs --findings".to_owned());
     }
     let before = args
         .before
@@ -369,6 +373,7 @@ fn check_args(
         findings,
         answers: read(args.answers.as_ref())?,
         before,
+        findings_file: args.findings.clone(),
         only,
         thread: read(args.thread.as_ref())?,
         paths,
@@ -401,7 +406,7 @@ pub async fn review_cli(
     if args.work.is_some() || args.inputs.is_some() {
         return work::review_cli(run, args, setup, seconds, stop).await;
     }
-    let request = check_args(args, forge, setup.pins)?;
+    let mut request = check_args(args, forge, setup.pins)?;
     named_step(&run.table()?, &request.step)?;
     let target = Target {
         dir: run.step_dir(&request.step)?,
@@ -444,7 +449,8 @@ pub async fn review_cli(
         Err(_) => {}
     }
     let read = read_step(forge, run, &request).await?;
-    let staged = stage(run, &request, &read).await?;
+    let source = start_check(&target.dir, &mut request)?;
+    let staged = stage(forge, run, &request, &read, source).await?;
     let mut stop = Stop::new(stop);
     // The first look catches the signals: from here on a stop waits for
     // the usage row. One that came first ends the call before its CLI.
@@ -1264,6 +1270,25 @@ async fn answer<F: Future<Output = ()>>(
         lines.push(post_codex_total(forge, &request.step, &target.dir, pr, file).await);
         stopped = stopped || stop.arrived().await;
     }
+    if !stopped
+        && let Some(inputs) = &staged.inputs
+        && request.role != Role::Discuss
+    {
+        let (file, text) = inputs::ended_call(
+            inputs,
+            (request.round, request.reviewer().as_str()),
+            (request.cli.as_str(), request.attempt),
+            &called.start,
+            status,
+        );
+        if let Err(why) = round_files::write_durable(&target.dir, &file, text.as_bytes(), None) {
+            lines.push(format!("unrecorded {file} {why}"));
+        } else if let Some(pr) = &request.post {
+            let (line, _) = post_text(forge, &request.step, pr, &file, &text).await;
+            lines.extend(line.starts_with("unposted ").then_some(line));
+        }
+        stopped = stop.arrived().await;
+    }
     let mut posted = Posted::Done;
     if let End::Written(written, id) = &end
         && *written != Written::Late
@@ -1581,6 +1606,8 @@ struct Staged {
     prompt: String,
     heads: Vec<Option<String>>,
     check: Option<Checked>,
+    /// The text of the round's record, `None` for a round without one.
+    inputs: Option<String>,
 }
 
 impl Staged {
@@ -1599,10 +1626,79 @@ struct Checked {
     highest: u32,
 }
 
+/// Set a check's starting heads from the round it checks, which it returns.
+fn start_check(dir: &Path, request: &mut Request) -> Result<Option<u32>, String> {
+    if request.role != Role::Check {
+        return Ok(None);
+    }
+    let files = round_inputs::trusted(dir)?;
+    let source = round_inputs::source_of(&files, request.round, request.findings_file.as_deref());
+    let given = request.before.take();
+    request.before = Some(round_inputs::start(
+        &files,
+        (request.round, source),
+        &request.prs,
+        given,
+    )?);
+    Ok(source)
+}
+
+/// The call's inputs as staged, for its round to be bound to.
+fn call_inputs<'a>(
+    dir: &Path,
+    request: &'a Request,
+    changes: &[ChangeRequest],
+    heads: &[Option<String>],
+    bases: &[Option<String>],
+    source: Option<u32>,
+) -> round_inputs::Call<'a> {
+    let role = match request.role {
+        Role::Review => "review",
+        Role::Check if dir.join(format!("after-{}.md", request.round)).is_file() => "after",
+        Role::Check => "check",
+        Role::Discuss => inputs::PANEL,
+    };
+    let findings = request.only.clone().unwrap_or_else(|| {
+        let text = request.findings.as_deref().unwrap_or_default();
+        finding_numbers(text)
+    });
+    round_inputs::Call {
+        inputs: inputs::Inputs {
+            step: request.step.clone(),
+            round: request.round,
+            role: role.to_owned(),
+            source,
+            panel: round_inputs::panel(dir),
+            paths: request.paths.clone().unwrap_or_default(),
+            before: request
+                .before
+                .iter()
+                .flatten()
+                .map(|head| head.clone().unwrap_or_else(|| "-".to_owned()))
+                .collect(),
+            prs: changes
+                .iter()
+                .zip(heads.iter().zip(bases))
+                .map(|(change, (head, base))| {
+                    inputs::PrInput::of(change, head.as_deref(), base.as_deref())
+                })
+                .collect(),
+        },
+        part: (request.role != Role::Discuss).then(|| (request.reviewer().as_str(), findings)),
+        post: request.post.as_deref(),
+    }
+}
+
 /// Check the heads, bases and clone, write the staging directory, and move
 /// the clone to the last open head; a refused checkout removes what was
 /// staged.
-async fn stage(run: &Run, request: &Request, read: &StepRead) -> Result<Staged, String> {
+async fn stage(
+    forge: &dyn RunForge,
+    run: &Run,
+    request: &Request,
+    read: &StepRead,
+    source: Option<u32>,
+) -> Result<Staged, String> {
     let changes = &read.changes;
     let heads = staged_heads(changes)?;
     if let Some(before) = &request.before {
@@ -1619,6 +1715,9 @@ async fn stage(run: &Run, request: &Request, read: &StepRead) -> Result<Staged, 
     let clone = ReviewClone::new(&request.clone);
     clone.check(changes, &heads, &bases, request.before.as_deref())?;
     let bases = clone.stacked_bases(changes, &heads, bases)?;
+    let dir = run.step_dir(&request.step)?;
+    let call = call_inputs(&dir, request, changes, &heads, &bases, source);
+    let inputs = round_inputs::bind(forge, run, &call, changes).await?;
     let mut files = vec![
         (
             "issue.md".to_owned(),
@@ -1666,6 +1765,7 @@ async fn stage(run: &Run, request: &Request, read: &StepRead) -> Result<Staged, 
         workdir: request.clone.clone(),
         heads,
         check,
+        inputs,
     };
     write_stage(&staged.stage_dir, &staged.output_dir, &files)?;
     if let Err(why) = clone.detach(&last).await {

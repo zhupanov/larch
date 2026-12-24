@@ -163,13 +163,15 @@ mod review_cli_tests {
         }
         let run = world.run.clone();
         run.write("protocol", "2\n").expect("protocol");
+        let pr = |number: u32| format!("{}{}{number}", names.app, names.change);
+        let prs = [pr(1), pr(2)];
+        let mut step = Step::new("s1", StepKind::Issue, Some(&issue));
+        step.mr = prs.to_vec();
         run.save_table(&StateTable::new(vec![
-            Step::new("s1", StepKind::Issue, Some(&issue)),
+            step,
             Step::new("s2", StepKind::Issue, None),
         ]))
         .expect("table");
-        let pr = |number: u32| format!("{}{}{number}", names.app, names.change);
-        let prs = [pr(1), pr(2)];
         let bin = world.scratch().join("bin");
         let record = world.scratch().join("record");
         let brief = world.scratch().join("brief.md");
