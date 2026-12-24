@@ -2,14 +2,13 @@
 //! `inputs-<n>.md`, the reviewer's part and each ended call, posted on the
 //! step's first PR. The rules are [`larch_core::implement_epic::inputs`]'s.
 
-use super::{Run, cleaning::clones_dir, file_names, locks, read_optional_file, round_files};
+use super::{Run, cleaning::clones_dir, file_names, read_optional_file, round_files};
 use larch_core::implement_epic::{
     checks::Files,
-    forge::{ChangeRequest, RunForge},
+    forge::{ChangeRequest, ChangeState, RunForge},
     inputs::{self, Inputs},
-    reviewed::readings,
-    risk,
-    rounds::after_of,
+    reviewed::list_round,
+    risk, rounds,
     table::project_of,
 };
 use std::{fs, path::Path};
@@ -18,18 +17,34 @@ use std::{fs, path::Path};
 /// a checkout or a clone.
 const MADE_HERE: [&str; 6] = ["commit", "cherry-pick", "rebase", "merge", "revert", "am"];
 
-/// The round whose findings the check in round `round` checks: the one its
-/// `after-<m>.md` names, else the one of the findings file it was given.
-pub(super) fn source_of(files: &Files, round: u32, findings: Option<&Path>) -> Option<u32> {
-    files
+/// The round whose findings the check in round `round` checks: `findings` is
+/// that round's trusted `findings-<n>.md` in the step's `dir`, and the one an
+/// `after-<m>.md` names.
+///
+/// # Errors
+/// Refuses any other file: which heads its findings were read at is unknown.
+pub(super) fn source_of(
+    dir: &Path,
+    files: &Files,
+    round: u32,
+    findings: &Path,
+) -> Result<u32, String> {
+    let own = || {
+        let name = findings.file_name()?.to_str()?;
+        let there = fs::canonicalize(dir).ok()?.join(name);
+        let source = list_round(name).filter(|source| *source < round)?;
+        (files.contains_key(name) && fs::canonicalize(findings).ok()? == there).then_some(source)
+    };
+    let after = files
         .get(&format!("after-{round}.md"))
-        .and_then(|text| after_of(text))
-        .or_else(|| {
-            let name = findings?.file_name()?.to_str()?;
-            name.strip_prefix("findings-")?
-                .strip_suffix(".md")?
-                .parse()
-                .ok()
+        .and_then(|text| rounds::after_of(text));
+    own()
+        .filter(|source| after.is_none_or(|after| after == *source))
+        .ok_or_else(|| {
+            format!(
+                "--findings {} is not the step's own findings-<n>.md of the round checked: the heads it was read at are unknown",
+                findings.display()
+            )
         })
 }
 
@@ -41,35 +56,50 @@ pub(super) fn trusted(dir: &Path) -> Result<Files, String> {
     round_files::trusted_files(dir, || round_files::read_carried(dir))
 }
 
-/// A check's starting heads: those of the round its findings came from, else
-/// `given` where no file tells.
+/// A check's starting heads: those of the round its findings came from.
 ///
 /// # Errors
-/// Refuses a `given` head other than the one read, and a check with neither.
+/// Refuses a check no file gives a start, a `given` head other than the one
+/// read, a `-` for an open PR, and an open PR where a merged one was read.
 pub(super) fn start(
     files: &Files,
-    (round, source): (u32, Option<u32>),
-    prs: &[String],
+    (round, source): (u32, u32),
+    changes: &[ChangeRequest],
     given: Option<Vec<Option<String>>>,
 ) -> Result<Vec<Option<String>>, String> {
-    let read = match source {
-        Some(source) => inputs::starting(files, round, source, prs.len())?,
-        None => None,
-    };
-    let Some(read) = read else {
-        return given
-            .ok_or_else(|| "a check needs --before: no file of its round tells its heads".into());
-    };
-    let given = given.unwrap_or_else(|| vec![None; prs.len()]);
+    let read = inputs::starting(files, round, source, &references(changes))?.ok_or_else(|| {
+        format!(
+            "no file of round {source} tells the heads it read: the change needs a fresh review"
+        )
+    })?;
+    let given = given.map_or_else(
+        || vec![None; changes.len()],
+        |given| given.into_iter().map(Some).collect(),
+    );
     read.into_iter()
         .zip(given)
-        .zip(prs)
-        .map(|((read, given), pr)| match given {
-            Some(given) if read != "-" && !given.eq_ignore_ascii_case(&read) => Err(format!(
-                "--before gives {given} for {pr}, last read at {read}: what was pushed between would go unread"
-            )),
-            given => Ok((read != "-").then_some(read).or(given)),
+        .zip(changes)
+        .map(|((read, given), change)| {
+            let pr = &change.reference;
+            let open = change.state != ChangeState::Merged;
+            match given {
+                Some(Some(given)) if !given.eq_ignore_ascii_case(&read) => Err(format!(
+                    "--before gives {given} for {pr}, last read at {read}: what was pushed between would go unread"
+                )),
+                Some(None) if open => Err(format!("--before gives `-` for {pr}, which is open")),
+                _ if open && read == "-" => {
+                    Err(format!("{pr} was read as merged, and the forge has it open"))
+                }
+                _ => Ok((read != "-").then_some(read)),
+            }
         })
+        .collect()
+}
+
+fn references(changes: &[ChangeRequest]) -> Vec<String> {
+    changes
+        .iter()
+        .map(|change| change.reference.clone())
         .collect()
 }
 
@@ -108,9 +138,10 @@ async fn made_here(
     }))
 }
 
-/// Refuse a PR nothing but the call says is the step's: neither the table,
-/// an earlier round's record, the PR's own description on the forge nor a
-/// clone of the step has it.
+/// Refuse a PR nothing but the call says is the step's: neither the table, an
+/// earlier round's record, a commit made in a clone of the step nor a branch
+/// named for the step's issue, which the PR's description then confirms. A
+/// description alone shows nothing: any PR can say it.
 async fn associated(
     forge: &dyn RunForge,
     run: &Run,
@@ -122,20 +153,21 @@ async fn associated(
     let table = run.table()?;
     let row = table.get(step).ok_or_else(|| format!("no step `{step}`"))?;
     let issue = row.issue.as_deref();
-    let read = inputs::newest(files, latest(files))?;
+    let mut known = row.mr.clone();
+    for (name, text) in files {
+        if inputs::fault(step, name, text, files).is_none() {
+            known.extend(Inputs::parse(text).iter().flat_map(Inputs::references));
+        }
+    }
     for change in changes {
-        let known = row.mr.contains(&change.reference)
-            || issue.is_some_and(|issue| {
-                change.source_project.as_deref() == project_of(&change.reference)
-                    && inputs::of_issue(&change.reference, &change.description, issue)
-            })
-            || read
-                .iter()
-                .flat_map(|inputs| &inputs.prs)
-                .any(|pr| pr.reference == change.reference);
-        if !known && !made_here(forge, dir, change).await? {
+        let named = issue.is_some_and(|issue| {
+            change.source_project.as_deref() == project_of(&change.reference)
+                && inputs::branch_of(&change.branch, issue)
+                && inputs::of_issue(&change.reference, &change.description, issue)
+        });
+        if !known.contains(&change.reference) && !named && !made_here(forge, dir, change).await? {
             return Err(format!(
-                "{} is not shown to be step {step}'s: neither the state table, an earlier round, its description nor a commit made in a clone of the step has it; say `part of <the step's issue>` in its description",
+                "{} is not shown to be step {step}'s: neither the state table, an earlier round nor a commit made in a clone of the step has it, and its branch is not `<the issue's number>-<name>` with `part of <the step's issue>` in its description",
                 change.reference
             ));
         }
@@ -143,55 +175,97 @@ async fn associated(
     Ok(())
 }
 
-/// Whether a round that read the step's change has a record: one of an earlier
-/// larch has none, and its targets are unknown.
-pub(super) fn recorded(files: &Files) -> bool {
-    matches!(inputs::newest(files, latest(files)), Ok(Some(_)))
+/// Whether a round that read `prs` has a record: one of an earlier larch has
+/// none, and its targets are unknown.
+pub(super) fn recorded(files: &Files, prs: &[String]) -> bool {
+    let rounds = files.keys().filter_map(|name| rounds::round_of_any(name));
+    matches!(
+        inputs::newest(files, rounds.max().unwrap_or(0), prs),
+        Ok(Some(_))
+    )
 }
 
-/// The largest round with a record.
-fn latest(files: &Files) -> u32 {
-    files
-        .keys()
-        .filter_map(|name| {
-            name.strip_prefix("inputs-")?
-                .strip_suffix(".md")?
-                .parse()
-                .ok()
-        })
-        .max()
-        .unwrap_or(0)
-}
-
-/// Settle `file` as `text` or as what is there first: on `post`, the step's
-/// first PR, when given, else in the step directory. Returns what counts.
+/// Settle `file` as `text`, or as what is there first, on `pr`, the step's
+/// first PR. A local file counts only as one of the trusted `files`: a carried
+/// copy is never posted, and gives way to what counts, which is returned.
 async fn settle(
     forge: &dyn RunForge,
-    (step, dir): (&str, &Path),
-    post: Option<&str>,
+    (step, dir, pr): (&str, &Path, &str),
+    files: &Files,
     (file, text): (&str, &str),
 ) -> Result<String, String> {
-    let path = dir.join(file);
-    let local = read_optional_file(&path)?;
-    let text = if local.is_empty() { text } else { &local };
-    let counts = match post {
-        None => text.to_owned(),
-        Some(pr) => {
-            let (posted, counts) = round_files::post_text(forge, step, pr, file, text).await;
-            counts?.ok_or_else(|| format!("{posted}: {file} is not on {pr}, so no call starts"))?
+    let local = files.get(file).map(String::as_str);
+    let (posted, counts) =
+        round_files::post_text(forge, step, pr, file, local.unwrap_or(text)).await;
+    let counts =
+        counts?.ok_or_else(|| format!("{posted}: {file} is not on {pr}, so no call starts"))?;
+    if local != Some(counts.as_str()) {
+        round_files::write_verified(dir, file, &counts)?;
+    }
+    Ok(counts)
+}
+
+/// Post an addition to a round's record and read it back: why it is not the
+/// PR's, as a line.
+pub(super) async fn post_addition(
+    forge: &dyn RunForge,
+    step: &str,
+    pr: &str,
+    (file, text): (&str, &str),
+) -> Option<String> {
+    let (posted, counts) = round_files::post_text(forge, step, pr, file, text).await;
+    match counts {
+        Ok(Some(there)) if there == text => None,
+        Ok(Some(_)) => Some(format!("unposted {file} {pr} holds another")),
+        _ if posted.starts_with("unposted ") => Some(posted),
+        Err(why) => Some(format!("unposted {file} it was not read back: {why}")),
+        Ok(None) => Some(format!("unposted {file} it was not read back")),
+    }
+}
+
+/// Post what `pr` lacks of round `round`'s record and its additions here, as
+/// after a post that failed; nothing for a record that is not the PR's. The
+/// lines of what is still not on it.
+pub(super) async fn post_missing(
+    forge: &dyn RunForge,
+    (step, dir, pr): (&str, &Path, &str),
+    round: u32,
+) -> Vec<String> {
+    let record = Inputs::file(round);
+    let missing = async {
+        let mut files = trusted(dir)?;
+        let all = files.clone();
+        files.retain(|name, text| {
+            name.starts_with("inputs-")
+                && rounds::round_of_any(name) == Some(round)
+                && inputs::fault(step, name, text, &all).is_none()
+        });
+        let Some(text) = files.remove(&record) else {
+            return Ok(Vec::new());
+        };
+        let account = round_files::run_account(forge).await?;
+        let comments = round_files::comments_of(forge, &[pr.to_owned()]).await?;
+        let there = rounds::select(step, &comments, &account).files;
+        if there.get(&record).is_some_and(|posted| *posted != text) {
+            return Ok(Vec::new());
         }
+        files.retain(|name, _| !there.contains_key(name));
+        let mut missing = Vec::new();
+        if !there.contains_key(&record) {
+            missing.push((record.clone(), text));
+        }
+        missing.extend(files);
+        Ok::<_, String>(missing)
     };
-    if local == counts {
-        return Ok(counts);
+    let missing = match missing.await {
+        Ok(missing) => missing,
+        Err(why) => return vec![format!("unposted {record} {why}")],
+    };
+    let mut lines = Vec::new();
+    for (file, text) in &missing {
+        lines.extend(post_addition(forge, step, pr, (file, text)).await);
     }
-    if post.is_some() && !local.is_empty() {
-        round_files::write_durable(dir, file, counts.as_bytes(), None)?;
-        return Ok(counts);
-    }
-    match locks::link_whole(&path, &counts)? {
-        Ok(()) => Ok(counts),
-        Err(_) => read_optional_file(&path),
-    }
+    lines
 }
 
 /// A call as its round is bound to it.
@@ -200,7 +274,8 @@ pub(super) struct Call<'a> {
     /// The reviewer whose part it fills, and a check's finding numbers;
     /// `None` for a vote.
     pub part: Option<(&'a str, Vec<u32>)>,
-    pub post: Option<&'a str>,
+    /// The step's first PR, which holds the round's record.
+    pub pr: &'a str,
 }
 
 /// Bind the round to `call`'s inputs, or to those it has already, and
@@ -221,24 +296,29 @@ pub(super) async fn bind(
     let dir = run.step_dir(&own.step)?;
     let files = trusted(&dir)?;
     let name = Inputs::file(own.round);
-    if !files.contains_key(&name) {
-        let old = readings(&files, own.round, own.prs.len());
-        for (file, heads) in &old {
-            if *heads != own.heads() {
-                return Err(format!(
-                    "{file} read {}, not {}: a moved head takes a round of its own",
-                    heads.join(","),
-                    own.heads().join(",")
-                ));
-            }
+    let prs = own.references();
+    if !files.contains_key(&name)
+        && let Some(heads) = inputs::read_in(&files, own.round, &prs)?
+    {
+        if heads != own.heads() {
+            return Err(format!(
+                "round {} read {}, not {}: a moved head takes a round of its own",
+                own.round,
+                heads.join(","),
+                own.heads().join(",")
+            ));
         }
-        if !old.is_empty() {
-            return Ok(None);
-        }
+        return Ok(None);
     }
     associated(forge, run, &own.step, &dir, &files, changes).await?;
+    // A vote is of its own round, whose review may have read a new target.
+    let before = if own.role == inputs::PANEL {
+        own.round
+    } else {
+        own.round.saturating_sub(1)
+    };
     if own.role != "review"
-        && let Some(read) = inputs::newest(&files, own.round.saturating_sub(1))?
+        && let Some(read) = inputs::newest(&files, before, &prs)?
     {
         let now = changes
             .iter()
@@ -254,17 +334,22 @@ pub(super) async fn bind(
             ));
         }
     }
-    let at = (own.step.as_str(), dir.as_path());
-    let text = settle(forge, at, call.post, (&name, &own.text())).await?;
+    let at = (own.step.as_str(), dir.as_path(), call.pr);
+    let text = settle(forge, at, &files, (&name, &own.text())).await?;
     let bound = Inputs::parse(&text)
         .filter(|bound| (&bound.step, bound.round) == (&own.step, own.round))
         .ok_or_else(|| format!("{name} is no record of round {}", own.round))?;
     if let Some(why) = bound.differs(own) {
         return Err(format!("round {} was asked of {why}", own.round));
     }
+    let unposted = post_missing(forge, at, own.round).await;
+    if !unposted.is_empty() {
+        return Err(unposted.join("; "));
+    }
     if let Some((reviewer, findings)) = &call.part {
+        bound.planned(reviewer, findings)?;
         let (file, part) = inputs::assignment(&text, own.round, reviewer, findings);
-        let counts = settle(forge, at, call.post, (&file, &part)).await?;
+        let counts = settle(forge, at, &files, (&file, &part)).await?;
         if counts != part {
             return Err(format!(
                 "{file} gives {reviewer} another part of round {}",
@@ -275,12 +360,40 @@ pub(super) async fn bind(
     Ok(Some(text))
 }
 
-/// The reviewers the step's risk asks for; none with no risk logged.
+/// The reviewers the step was given: those `panel` last printed for it, else
+/// those its risk asks for; none with no risk logged.
 pub(super) fn panel(dir: &Path) -> Vec<String> {
     let log = read_optional_file(&dir.join("log.md")).unwrap_or_default();
-    risk::last_risk(&log)
-        .map_or_else(Vec::new, |risk| risk::panel(risk.level, &[]))
+    risk::last_panel(&log)
+        .or_else(|| risk::last_risk(&log).map(|risk| risk::panel(risk.level, &[])))
+        .unwrap_or_default()
         .iter()
         .map(|cli| cli.as_str().to_owned())
         .collect()
+}
+
+/// The tip of each PR's target branch, `None` for a branch that is gone.
+///
+/// # Errors
+/// A forge read that fails.
+pub(super) async fn tips(
+    forge: &dyn RunForge,
+    changes: &[ChangeRequest],
+) -> Result<Vec<Option<String>>, String> {
+    let mut tips = Vec::with_capacity(changes.len());
+    for change in changes {
+        let project = project_of(&change.reference).unwrap_or_default();
+        let branch = forge.branch(project, &change.base).await.map_err(|error| {
+            format!(
+                "cannot read {}'s target {}: {error}",
+                change.reference, change.base
+            )
+        })?;
+        tips.push(
+            branch
+                .map(|branch| branch.head)
+                .filter(|head| !head.is_empty()),
+        );
+    }
+    Ok(tips)
 }

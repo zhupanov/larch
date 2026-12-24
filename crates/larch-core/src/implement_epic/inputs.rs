@@ -7,10 +7,11 @@
 //! `inputs-<n>-<reviewer>-<cli>-<attempt>-<digest>.md`. A line of another key
 //! is a later larch's and is passed over.
 
-use super::checks::Files;
+use super::checks::{self, Files, Share};
 use super::forge::{ChangeRequest, ChangeState, Failure, RunForge};
-use super::reviewed::readings;
-use super::rounds::after_of;
+use super::identity::{StackResult, StepPr, stack_change};
+use super::reviewed::{answers, heads_of, reviewer_file};
+use super::rounds::{after_of, round_of_any};
 use super::table::project_of;
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
@@ -32,14 +33,20 @@ pub struct PrInput {
     pub source_branch: String,
     /// The target branch, in the reference's own project.
     pub target: String,
+    /// The target branch's tip at the reading, never the diff base.
     pub target_revision: String,
     pub merge_commit: String,
 }
 
 impl PrInput {
-    /// `change` as staged with `head` and diff base `base`.
+    /// `change` as staged with `head` and diff base `base`, its target at `tip`.
     #[must_use]
-    pub fn of(change: &ChangeRequest, head: Option<&str>, base: Option<&str>) -> Self {
+    pub fn of(
+        change: &ChangeRequest,
+        head: Option<&str>,
+        base: Option<&str>,
+        tip: Option<&str>,
+    ) -> Self {
         let or_dash = |text: Option<&str>| text.unwrap_or("-").to_owned();
         Self {
             reference: change.reference.clone(),
@@ -49,7 +56,7 @@ impl PrInput {
             source_project: or_dash(change.source_project.as_deref()),
             source_branch: change.branch.clone(),
             target: change.base.clone(),
-            target_revision: or_dash(change.base_commit.as_deref()),
+            target_revision: or_dash(tip),
             merge_commit: or_dash(change.merge_commit.as_deref()),
         }
     }
@@ -102,8 +109,10 @@ pub struct Inputs {
     pub role: String,
     /// The round whose findings a check checks.
     pub source: Option<u32>,
-    /// The reviewers the step's risk asks for; none when it has no risk.
+    /// The reviewers the step was given; none when it has no risk.
     pub panel: Vec<String>,
+    /// Each planned checker's findings; none for a round that is no check.
+    pub plan: Vec<Share>,
     /// The paths the diffs are limited to.
     pub paths: Vec<String>,
     /// A check's starting heads, one per PR.
@@ -124,6 +133,23 @@ fn listed(items: &[String]) -> String {
     } else {
         items.join(",")
     }
+}
+
+/// `<reviewer> <numbers>` of each share, `;` between them.
+fn shares(text: &str) -> Option<Vec<Share>> {
+    if text == "-" {
+        return Some(Vec::new());
+    }
+    text.split(';')
+        .map(|share| {
+            let (reviewer, numbers) = share.split_once(' ')?;
+            let numbers = numbers.split(',').map(|number| number.parse().ok());
+            Some(Share {
+                reviewer: reviewer.to_owned(),
+                numbers: numbers.collect::<Option<_>>()?,
+            })
+        })
+        .collect()
 }
 
 /// The value of the only `<key>: <value>` line of `text`.
@@ -147,8 +173,14 @@ impl Inputs {
         let source = self
             .source
             .map_or_else(|| "-".to_owned(), |n| n.to_string());
+        let plan: Vec<String> = self.plan.iter().map(Share::line).collect();
+        let plan = if plan.is_empty() {
+            "-".to_owned()
+        } else {
+            plan.join(";")
+        };
         let mut text = format!(
-            "step: {}\nround: {}\nrole: {}\nsource: {source}\npanel: {}\npaths: {}\nbefore: {}\n",
+            "step: {}\nround: {}\nrole: {}\nsource: {source}\npanel: {}\nplan: {plan}\npaths: {}\nbefore: {}\n",
             self.step,
             self.round,
             self.role,
@@ -181,6 +213,7 @@ impl Inputs {
                 Some(source.parse().ok()?)
             },
             panel: list(value(text, "panel")?),
+            plan: shares(value(text, "plan")?)?,
             paths: list(value(text, "paths")?),
             before: list(value(text, "before")?),
             prs,
@@ -196,20 +229,55 @@ impl Inputs {
         self.prs.iter().map(|pr| pr.head.clone()).collect()
     }
 
+    /// The round's PRs, in order.
+    #[must_use]
+    pub fn references(&self) -> Vec<String> {
+        self.prs.iter().map(|pr| pr.reference.clone()).collect()
+    }
+
+    /// Refuse other PRs than the round's, or another order of them.
+    fn asked_of(&self, prs: &[String]) -> Result<(), String> {
+        let had = self.references();
+        if had == prs {
+            return Ok(());
+        }
+        Err(format!(
+            "round {} read {}, not {}",
+            self.round,
+            had.join(","),
+            prs.join(",")
+        ))
+    }
+
+    /// Hold `reviewer`'s check, or a substitute's for it, to its planned
+    /// findings.
+    ///
+    /// # Errors
+    /// Other findings than the plan gives it.
+    pub fn planned(&self, reviewer: &str, findings: &[u32]) -> Result<(), String> {
+        let share = self.plan.iter().find(|share| share.reviewer == reviewer);
+        let mut asked = findings.to_vec();
+        asked.sort_unstable();
+        if self.plan.is_empty() || share.is_some_and(|share| share.numbers == asked) {
+            return Ok(());
+        }
+        let plan: Vec<String> = self.plan.iter().map(Share::line).collect();
+        Err(format!(
+            "round {} gives its findings to {}, not {} to {reviewer}",
+            self.round,
+            plan.join("; "),
+            listed(&findings.iter().map(u32::to_string).collect::<Vec<_>>())
+        ))
+    }
+
     /// What `other`, a call's own inputs, reads otherwise than this round;
     /// `None` when they agree. A target's tip may move meanwhile: the diff
     /// base is what a call reads. A vote has no role or start of its own.
     #[must_use]
     pub fn differs(&self, other: &Self) -> Option<String> {
-        let refs = |inputs: &Self| -> Vec<String> {
-            inputs.prs.iter().map(|pr| pr.reference.clone()).collect()
-        };
-        if refs(self) != refs(other) {
-            return Some(format!(
-                "the PRs {}, not {}",
-                refs(self).join(","),
-                refs(other).join(",")
-            ));
+        let (had, has) = (self.references(), other.references());
+        if had != has {
+            return Some(format!("the PRs {}, not {}", had.join(","), has.join(",")));
         }
         for (pr, now) in self.prs.iter().zip(&other.prs) {
             for (what, had, has) in [
@@ -264,32 +332,82 @@ pub fn of_round(files: &Files, round: u32) -> Result<Option<Inputs>, String> {
         .transpose()
 }
 
-/// The newest record of a round, `round` or before, that read the change.
+/// Each checker's share of round `source`'s findings in check round `round`.
+///
+/// By the rule of `checks plan`, among the reviewers of the step's first
+/// review, in `panel`'s order. None when neither tells a reviewer.
 ///
 /// # Errors
-/// As [`of_round`].
-pub fn newest(files: &Files, round: u32) -> Result<Option<Inputs>, String> {
+/// As [`checks::plan`].
+pub fn plan(
+    files: &Files,
+    (round, source): (u32, u32),
+    panel: &[String],
+) -> Result<Vec<Share>, String> {
+    let ran: Vec<(u32, &str)> = files
+        .keys()
+        .filter_map(|name| reviewer_file(name))
+        .filter(|(ran, _)| *ran < round)
+        .collect();
+    let first = ran.iter().map(|(round, _)| *round).min();
+    let first: Vec<&str> = ran
+        .iter()
+        .filter(|(round, _)| Some(*round) == first)
+        .map(|(_, reviewer)| *reviewer)
+        .collect();
+    let mut reviewers = panel.to_vec();
+    if !first.is_empty() {
+        reviewers.retain(|reviewer| first.contains(&reviewer.as_str()));
+        for reviewer in first {
+            if !reviewers.iter().any(|had| had == reviewer) {
+                reviewers.push(reviewer.to_owned());
+            }
+        }
+    }
+    if reviewers.is_empty() {
+        return Ok(Vec::new());
+    }
+    checks::plan(source, &reviewers, files)
+}
+
+/// The newest record of a round, `round` or before, under which a review or
+/// check read `prs`.
+///
+/// # Errors
+/// As [`read_in`].
+pub fn newest(files: &Files, round: u32, prs: &[String]) -> Result<Option<Inputs>, String> {
     for round in (1..=round).rev() {
-        if let Some(inputs) = of_round(files, round)?.filter(|inputs| inputs.role != PANEL) {
+        if let Some(inputs) = of_round(files, round)?.filter(|inputs| inputs.role != PANEL)
+            && read_in(files, round, prs)?.is_some()
+        {
             return Ok(Some(inputs));
         }
     }
     Ok(None)
 }
 
-/// The one set of heads round `round` read, by its record and every
-/// reviewer's file; `None` when nothing read it.
+/// The one set of heads of `prs` that round `round` read, by its record and
+/// every reviewer's and check's file; `None` when nothing read it.
 ///
 /// # Errors
-/// Readings that contradict each other or the record.
-pub fn read_in(files: &Files, round: u32, prs: usize) -> Result<Option<Vec<String>>, String> {
+/// A record of other PRs, a file that does not say one head per PR, and
+/// readings that contradict each other or the record.
+pub fn read_in(files: &Files, round: u32, prs: &[String]) -> Result<Option<Vec<String>>, String> {
     let record = of_round(files, round)?.filter(|inputs| inputs.role != PANEL);
-    let mut read = record
-        .filter(|inputs| inputs.prs.len() == prs)
-        .map(|inputs| (Inputs::file(round), inputs.heads()));
-    let mut answered = false;
-    for (name, heads) in readings(files, round, prs) {
-        answered = true;
+    let mut read: Option<(String, Vec<String>)> = None;
+    for (name, text) in answers(files, round) {
+        if read.is_none()
+            && let Some(record) = &record
+        {
+            record.asked_of(prs)?;
+            read = Some((Inputs::file(round), record.heads()));
+        }
+        let heads = heads_of(text, prs.len()).ok_or_else(|| {
+            format!(
+                "{name} has no `heads:` line of {} heads, so what it read is unknown: the change needs a fresh review",
+                prs.len()
+            )
+        })?;
         match &read {
             Some((first, had)) if !same_heads(had, &heads) => {
                 return Err(format!(
@@ -299,10 +417,10 @@ pub fn read_in(files: &Files, round: u32, prs: usize) -> Result<Option<Vec<Strin
                 ));
             }
             Some(_) => {}
-            None => read = Some((name, heads)),
+            None => read = Some((name.to_owned(), heads)),
         }
     }
-    Ok(read.filter(|_| answered).map(|(_, heads)| heads))
+    Ok(read.map(|(_, heads)| heads))
 }
 
 fn same_heads(one: &[String], other: &[String]) -> bool {
@@ -313,11 +431,13 @@ fn same_heads(one: &[String], other: &[String]) -> bool {
             .all(|(one, other)| one.eq_ignore_ascii_case(other))
 }
 
-/// The heads a check in round `round` of `source`'s findings starts from.
+/// The heads a check of `prs` in round `round` of `source`'s findings starts
+/// from.
 ///
 /// After agreement the agreed ones a landing's or conflict's file holds, else
 /// the last ones a review or check read by then, so nothing pushed since goes
-/// unread. `None` when no file tells.
+/// unread. With no reading, those of the findings file; `None` when no file
+/// tells.
 ///
 /// # Errors
 /// As [`read_in`].
@@ -325,31 +445,32 @@ pub fn starting(
     files: &Files,
     round: u32,
     source: u32,
-    prs: usize,
+    prs: &[String],
 ) -> Result<Option<Vec<String>>, String> {
+    let listed = files
+        .get(&format!("findings-{source}.md"))
+        .and_then(|text| heads_of(text, prs.len()));
     let after = files.get(&format!("after-{round}.md"));
-    if after.and_then(|text| after_of(text)) == Some(source)
-        && let Some(heads) = files
-            .get(&format!("findings-{source}.md"))
-            .and_then(|text| super::reviewed::heads_of(text, prs))
-    {
-        return Ok(Some(heads));
+    if after.and_then(|text| after_of(text)) == Some(source) && listed.is_some() {
+        // The agreed heads are of the PRs last read.
+        newest(files, source, prs)?;
+        return Ok(listed);
     }
     for round in (1..=source).rev() {
         if let Some(heads) = read_in(files, round, prs)? {
             return Ok(Some(heads));
         }
     }
-    Ok(None)
+    Ok(listed)
 }
 
-/// The first open PR of `inputs` whose target changed since in a way that can
-/// bring in commits the round did not read; `changes` are the PRs as the
-/// forge has them now.
+/// The first open PR of `inputs` whose diff may now bring in commits the
+/// round did not read; `changes` are the PRs as the forge has them now.
 ///
-/// A new target is accepted when the merge base is the one read from, or when
-/// the old one was a lower PR of this stack that merged, holding that base,
-/// into the new one.
+/// Its merge base with its target, as that branch is now, must be the one read
+/// from or hold it, whether or not the target has another name. Else the old
+/// target must be the branch of a lower PR of this stack that merged into the
+/// new one the change read. A merged PR is held to the base of its merge.
 ///
 /// # Errors
 /// A forge read that fails.
@@ -362,28 +483,35 @@ pub async fn retargeted<F: RunForge + ?Sized>(
         let Some(now) = changes.get(&pr.reference) else {
             continue;
         };
-        if now.base == pr.target {
-            continue;
-        }
         let project = project_of(&pr.reference).unwrap_or_default();
-        let current = now.merge_base_head.as_deref() == Some(now.head.as_str());
-        let base = match &now.merge_base {
-            Some(base) if current => Some(base.clone()),
-            _ => {
-                let target = now.base_commit.as_deref().unwrap_or(&now.base);
-                forge.merge_base(project, target, &now.head).await?
-            }
+        let target = match &now.base_commit {
+            Some(base) if now.state == ChangeState::Merged => base,
+            _ => &now.base,
         };
-        if base.as_deref() != Some(pr.base.as_str())
-            && !merged_under(forge, inputs, changes, pr, &now.base).await?
-        {
+        let base = forge.merge_base(project, target, &now.head).await?;
+        let kept = match &base {
+            Some(base) => holds(forge, project, base, &pr.base).await?,
+            None => false,
+        };
+        if !kept && !merged_under(forge, inputs, changes, pr, &now.base).await? {
             return Ok(Some(pr.reference.clone()));
         }
     }
     Ok(None)
 }
 
-/// Whether lower PRs of the stack merged `pr`'s diff base into `target`.
+/// Whether `head` is `commit` or holds it.
+async fn holds<F: RunForge + ?Sized>(
+    forge: &F,
+    project: &str,
+    head: &str,
+    commit: &str,
+) -> Result<bool, Failure> {
+    Ok(head == commit || forge.merge_base(project, commit, head).await?.as_deref() == Some(commit))
+}
+
+/// Whether lower PRs of the stack merged what `pr` was read on top of into
+/// `target`: each held it as read, and merged the change read, rebased or not.
 async fn merged_under<F: RunForge + ?Sized>(
     forge: &F,
     inputs: &Inputs,
@@ -392,36 +520,62 @@ async fn merged_under<F: RunForge + ?Sized>(
     target: &str,
 ) -> Result<bool, Failure> {
     let project = project_of(&pr.reference).unwrap_or_default();
-    let mut branch = pr.target.clone();
-    let mut commit = pr.base.clone();
+    let step: Vec<StepPr> = inputs
+        .prs
+        .iter()
+        .map(|pr| StepPr {
+            change: pr.reference.clone(),
+            reviewed: pr.head.clone(),
+        })
+        .collect();
+    let mut branch = &pr.target;
+    let mut commit = &pr.base;
     for _ in 1..inputs.prs.len() {
-        let Some(lower) = inputs
+        let Some((read, now)) = inputs
             .prs
             .iter()
             .find(|lower| {
                 lower.reference != pr.reference
                     && lower.source_project == project
-                    && lower.source_branch == branch
+                    && lower.source_branch == *branch
             })
-            .and_then(|lower| changes.get(&lower.reference))
-            .filter(|lower| lower.state == ChangeState::Merged)
+            .and_then(|lower| Some((lower, changes.get(&lower.reference)?)))
+            .filter(|(_, now)| now.state == ChangeState::Merged)
         else {
             return Ok(false);
         };
-        let base = forge.merge_base(project, &commit, &lower.head).await?;
-        if base.as_deref() != Some(commit.as_str()) {
+        let (head, same) = if read.merged {
+            let commit = now.merge_commit.as_deref().unwrap_or("-");
+            (&now.head, commit == read.merge_commit)
+        } else {
+            let found = stack_change(forge, &step, &read.reference, &read.head, &now.head).await?;
+            (&read.head, found != StackResult::Differs)
+        };
+        if !same || !holds(forge, project, head, commit).await? {
             return Ok(false);
         }
-        if lower.base == target {
+        if now.base == target {
             return Ok(true);
         }
-        let Some(merge) = &lower.merge_commit else {
-            return Ok(false);
+        branch = &now.base;
+        commit = if read.merged {
+            &read.merge_commit
+        } else {
+            &read.base
         };
-        branch.clone_from(&lower.base);
-        commit.clone_from(merge);
     }
     Ok(false)
+}
+
+/// Whether `branch` is named for `issue`, as an owner names a step's:
+/// `<number>-<name>`, after any `<prefix>/`.
+#[must_use]
+pub fn branch_of(branch: &str, issue: &str) -> bool {
+    let name = branch.rsplit('/').next().unwrap_or_default();
+    issue
+        .rsplit_once('#')
+        .and_then(|(_, number)| name.strip_prefix(number))
+        .is_some_and(|rest| rest.starts_with('-'))
 }
 
 /// Whether `description`, the PR `reference`'s, says that it is of the step's
@@ -494,8 +648,7 @@ pub fn ended_call(
 
 /// Whether `text` is what a file named `name` of this kind holds: a record of
 /// its round, a part of its reviewer, or a call of its digest.
-#[must_use]
-pub fn in_form(name: &str, text: &str) -> bool {
+fn in_form(name: &str, text: &str) -> bool {
     let Some(stem) = name
         .strip_prefix("inputs-")
         .and_then(|rest| rest.strip_suffix(".md"))
@@ -521,6 +674,26 @@ pub fn in_form(name: &str, text: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// Why `text`, named `name`, is no evidence of `step`'s round.
+///
+/// A record is of its form and step, and an addition is of the round's record
+/// in `files`; `None` for a file of another kind too.
+#[must_use]
+pub fn fault(step: &str, name: &str, text: &str, files: &Files) -> Option<&'static str> {
+    if !name.starts_with("inputs-") {
+        return None;
+    }
+    if !in_form(name, text) {
+        return Some("not in its file's form");
+    }
+    if let Some(inputs) = Inputs::parse(text) {
+        return (inputs.step != step).then_some("another step's record");
+    }
+    let record = round_of_any(name).and_then(|round| files.get(&Inputs::file(round)));
+    (value(text, "inputs") != record.map(|record| digest(record)).as_deref())
+        .then_some("of another record than its round's")
 }
 
 #[cfg(test)]

@@ -153,7 +153,11 @@ pub fn open_pr(
 ) -> (PathBuf, String) {
     let cloned = harness.ok(&["clone", "--run", run, "--step", step]);
     let clone = PathBuf::from(cloned[0].split('\t').nth(1).expect("clone dir"));
-    let branch = format!("{step}-work");
+    // Named for the issue its description names, as an owner's is.
+    let line = description.lines().next().unwrap_or_default();
+    let number = line.rsplit(['#', '!', '/']).next().unwrap_or_default();
+    let number = number.trim_end_matches('.');
+    let branch = format!("{number}-{step}");
     git(&clone, &["checkout", "--quiet", "-b", &branch]);
     let base = git(&clone, &["rev-parse", "HEAD"]);
     commit(&clone, file, text);

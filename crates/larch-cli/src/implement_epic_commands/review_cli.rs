@@ -235,6 +235,11 @@ impl Request {
     fn reviewer(&self) -> Cli {
         self.for_cli.unwrap_or(self.cli)
     }
+
+    /// The step's first PR, which holds each round's record.
+    fn first(&self) -> &str {
+        self.prs.first().map_or("", String::as_str)
+    }
 }
 
 /// `--cli`: the reviewer.
@@ -431,6 +436,9 @@ pub async fn review_cli(
         Ok(meta) if meta.file_type().is_file() => {
             match target.post(forge, &request, &session, &mut lines).await {
                 Posted::Done => {
+                    // What an earlier call could not post of the round.
+                    let at = (request.step.as_str(), target.dir.as_path(), request.first());
+                    lines.extend(round_inputs::post_missing(forge, at, request.round).await);
                     lines.push(format!("kept {}", target.file));
                     return Ok(Outcome::ok(lines));
                 }
@@ -449,7 +457,7 @@ pub async fn review_cli(
         Err(_) => {}
     }
     let read = read_step(forge, run, &request).await?;
-    let source = start_check(&target.dir, &mut request)?;
+    let source = start_check(&target.dir, &mut request, &read.changes)?;
     let staged = stage(forge, run, &request, &read, source).await?;
     let mut stop = Stop::new(stop);
     // The first look catches the signals: from here on a stop waits for
@@ -1270,8 +1278,7 @@ async fn answer<F: Future<Output = ()>>(
         lines.push(post_codex_total(forge, &request.step, &target.dir, pr, file).await);
         stopped = stopped || stop.arrived().await;
     }
-    if !stopped
-        && let Some(inputs) = &staged.inputs
+    if let Some(inputs) = &staged.inputs
         && request.role != Role::Discuss
     {
         let (file, text) = inputs::ended_call(
@@ -1283,11 +1290,13 @@ async fn answer<F: Future<Output = ()>>(
         );
         if let Err(why) = round_files::write_durable(&target.dir, &file, text.as_bytes(), None) {
             lines.push(format!("unrecorded {file} {why}"));
-        } else if let Some(pr) = &request.post {
-            let (line, _) = post_text(forge, &request.step, pr, &file, &text).await;
-            lines.extend(line.starts_with("unposted ").then_some(line));
+        } else if !stopped {
+            let addition = (file.as_str(), text.as_str());
+            let unposted =
+                round_inputs::post_addition(forge, &request.step, request.first(), addition);
+            lines.extend(unposted.await);
+            stopped = stop.arrived().await;
         }
-        stopped = stop.arrived().await;
     }
     let mut posted = Posted::Done;
     if let End::Written(written, id) = &end
@@ -1627,20 +1636,24 @@ struct Checked {
 }
 
 /// Set a check's starting heads from the round it checks, which it returns.
-fn start_check(dir: &Path, request: &mut Request) -> Result<Option<u32>, String> {
-    if request.role != Role::Check {
+fn start_check(
+    dir: &Path,
+    request: &mut Request,
+    changes: &[ChangeRequest],
+) -> Result<Option<u32>, String> {
+    let Some(findings) = &request.findings_file else {
         return Ok(None);
-    }
+    };
     let files = round_inputs::trusted(dir)?;
-    let source = round_inputs::source_of(&files, request.round, request.findings_file.as_deref());
+    let source = round_inputs::source_of(dir, &files, request.round, findings)?;
     let given = request.before.take();
     request.before = Some(round_inputs::start(
         &files,
         (request.round, source),
-        &request.prs,
+        changes,
         given,
     )?);
-    Ok(source)
+    Ok(Some(source))
 }
 
 /// The call's inputs as staged, for its round to be bound to.
@@ -1650,8 +1663,9 @@ fn call_inputs<'a>(
     changes: &[ChangeRequest],
     heads: &[Option<String>],
     bases: &[Option<String>],
+    tips: &[Option<String>],
     source: Option<u32>,
-) -> round_inputs::Call<'a> {
+) -> Result<round_inputs::Call<'a>, String> {
     let role = match request.role {
         Role::Review => "review",
         Role::Check if dir.join(format!("after-{}.md", request.round)).is_file() => "after",
@@ -1662,13 +1676,22 @@ fn call_inputs<'a>(
         let text = request.findings.as_deref().unwrap_or_default();
         finding_numbers(text)
     });
-    round_inputs::Call {
+    let panel = round_inputs::panel(dir);
+    let plan = match source {
+        Some(source) => {
+            let files = round_inputs::trusted(dir)?;
+            inputs::plan(&files, (request.round, source), &panel)?
+        }
+        None => Vec::new(),
+    };
+    Ok(round_inputs::Call {
         inputs: inputs::Inputs {
             step: request.step.clone(),
             round: request.round,
             role: role.to_owned(),
             source,
-            panel: round_inputs::panel(dir),
+            panel,
+            plan,
             paths: request.paths.clone().unwrap_or_default(),
             before: request
                 .before
@@ -1678,15 +1701,15 @@ fn call_inputs<'a>(
                 .collect(),
             prs: changes
                 .iter()
-                .zip(heads.iter().zip(bases))
-                .map(|(change, (head, base))| {
-                    inputs::PrInput::of(change, head.as_deref(), base.as_deref())
+                .zip(heads.iter().zip(bases).zip(tips))
+                .map(|(change, ((head, base), tip))| {
+                    inputs::PrInput::of(change, head.as_deref(), base.as_deref(), tip.as_deref())
                 })
                 .collect(),
         },
         part: (request.role != Role::Discuss).then(|| (request.reviewer().as_str(), findings)),
-        post: request.post.as_deref(),
-    }
+        pr: request.first(),
+    })
 }
 
 /// Check the heads, bases and clone, write the staging directory, and move
@@ -1701,22 +1724,13 @@ async fn stage(
 ) -> Result<Staged, String> {
     let changes = &read.changes;
     let heads = staged_heads(changes)?;
-    if let Some(before) = &request.before {
-        for ((change, head), before) in changes.iter().zip(&heads).zip(before) {
-            if head.is_some() && before.is_none() {
-                return Err(format!(
-                    "--before gives `-` for {}, which is open",
-                    change.reference
-                ));
-            }
-        }
-    }
     let bases = diff_bases(changes, &heads)?;
     let clone = ReviewClone::new(&request.clone);
     clone.check(changes, &heads, &bases, request.before.as_deref())?;
     let bases = clone.stacked_bases(changes, &heads, bases)?;
     let dir = run.step_dir(&request.step)?;
-    let call = call_inputs(&dir, request, changes, &heads, &bases, source);
+    let tips = round_inputs::tips(forge, changes).await?;
+    let call = call_inputs(&dir, request, changes, &heads, &bases, &tips, source)?;
     let inputs = round_inputs::bind(forge, run, &call, changes).await?;
     let mut files = vec![
         (

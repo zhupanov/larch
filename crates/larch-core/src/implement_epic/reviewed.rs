@@ -86,7 +86,7 @@ pub async fn judge<F: RunForge + ?Sized>(forge: &F, step: &Step<'_>) -> Result<V
     }
     let local = match stage(step, &heads) {
         Stage::Done(verdict) => return Ok(verdict),
-        Stage::Forge(local) => local,
+        Stage::Forge(local) => *local,
     };
     let mut gate = Gate {
         forge,
@@ -133,7 +133,7 @@ fn kind_verdict(kind: StepKind) -> Option<Verdict> {
 /// Where the files leave the gate.
 enum Stage {
     Done(Verdict),
-    Forge(Local),
+    Forge(Box<Local>),
 }
 
 /// Rules 4 to 7 on the files, and rule 8 where each head is the one read.
@@ -156,7 +156,7 @@ fn stage(step: &Step<'_>, heads: &[String]) -> Stage {
     if read && local.inputs.is_none() {
         return Stage::Done(Verdict::Reviewed(READ.to_owned()));
     }
-    Stage::Forge(local)
+    Stage::Forge(Box::new(local))
 }
 
 /// How a step whose heads a review or check read passes.
@@ -186,15 +186,22 @@ fn round_number(number: &str) -> Option<u32> {
 }
 
 /// The number of a compiled or merged `findings-<n>.md`.
-fn list_round(name: &str) -> Option<u32> {
+#[must_use]
+pub fn list_round(name: &str) -> Option<u32> {
     round_number(name.strip_prefix("findings-")?.strip_suffix(".md")?)
 }
 
 /// The round and reviewer of a reviewer's `findings-<n>-<reviewer>.md`.
-fn reviewer_round(name: &str) -> Option<u32> {
+#[must_use]
+pub fn reviewer_file(name: &str) -> Option<(u32, &str)> {
     let rest = name.strip_prefix("findings-")?.strip_suffix(".md")?;
     let (number, reviewer) = rest.split_once('-')?;
-    round_number(number).filter(|_| !reviewer.is_empty())
+    let round = round_number(number).filter(|_| !reviewer.is_empty())?;
+    Some((round, reviewer))
+}
+
+fn reviewer_round(name: &str) -> Option<u32> {
+    reviewer_file(name).map(|(round, _)| round)
 }
 
 /// The number of a `<kind>-<n>.md`.
@@ -225,18 +232,19 @@ pub fn heads_of(text: &str, prs: usize) -> Option<Vec<String>> {
     (heads.len() == prs && heads.iter().all(|head| !head.is_empty())).then_some(heads)
 }
 
-/// Each reviewer's or check's file of round `round` with a `heads:` line of
-/// `prs` heads, and those heads.
-#[must_use]
-pub fn readings(files: &Files, round: u32, prs: usize) -> Vec<(String, Vec<String>)> {
+/// The round `name` answers, holding `text`: a reviewer's file's, or a check's
+/// merged file's.
+fn answered(name: &str, text: &str) -> Option<u32> {
+    reviewer_round(name)
+        .or_else(|| list_round(name).filter(|_| is_check(text) || after_of(text).is_some()))
+}
+
+/// Each reviewer's and check's file of round `round`.
+pub fn answers(files: &Files, round: u32) -> impl Iterator<Item = (&str, &str)> {
     files
         .iter()
-        .filter(|(name, text)| {
-            reviewer_round(name) == Some(round)
-                || (list_round(name) == Some(round) && (is_check(text) || after_of(text).is_some()))
-        })
-        .filter_map(|(name, text)| Some((name.clone(), heads_of(text, prs)?)))
-        .collect()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .filter(move |(name, text)| answered(name, text) == Some(round))
 }
 
 /// Each finding of a findings file: its number, whether it blocks, its
@@ -359,19 +367,27 @@ impl Local {
                 .filter(|name| text(name).and_then(after_of).is_some())
         });
         // Rule 8 and 11: the heads the newest reading round read.
-        let read = Self::read_heads(files, &names, last, step.prs.len())?;
-        inputs::read_in(files, read.0, step.prs.len())?;
-        let inputs = inputs::newest(files, read.0)?;
-        if let Some(inputs) = &inputs {
-            let asked: Vec<&str> = inputs.prs.iter().map(|pr| pr.reference.as_str()).collect();
-            if asked != step.prs.iter().map(String::as_str).collect::<Vec<_>>() {
-                return Err(format!(
-                    "round {} read {}, not {}",
-                    inputs.round,
-                    asked.join(","),
-                    step.prs.join(",")
-                ));
-            }
+        let read = Self::read_heads(files, &names, last, step.prs.len());
+        // Every answer from the round read on says one set of heads.
+        let mut rounds: Vec<u32> = files
+            .iter()
+            .filter_map(|(name, text)| answered(name, text))
+            .collect();
+        rounds.sort_unstable();
+        rounds.dedup();
+        let newest = read.as_ref().map_or(0, |read| read.0);
+        let from = rounds.iter().rposition(|round| *round <= newest);
+        for round in &rounds[from.unwrap_or(0)..] {
+            inputs::read_in(files, *round, step.prs)?;
+        }
+        let read = read?;
+        let inputs = inputs::newest(files, read.0, step.prs)?;
+        if let Some(inputs) = inputs.as_ref().filter(|inputs| inputs.step != step.name) {
+            return Err(format!(
+                "{} is step {}'s",
+                Inputs::file(inputs.round),
+                inputs.step
+            ));
         }
         Ok(Self {
             capped,
@@ -647,7 +663,7 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
             }
             let read = local.inputs.as_ref().map(|inputs| &inputs.prs[index]);
             if let Some(read) = read.filter(|read| read.merged)
-                && change.merge_commit.as_deref() != Some(read.merge_commit.as_str())
+                && change.merge_commit.as_deref().unwrap_or("-") != read.merge_commit
             {
                 return Ok(Some(self.blocked(format!(
                     "{pr} was read as merged at {}, not {}",

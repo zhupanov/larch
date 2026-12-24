@@ -234,6 +234,19 @@ pub(super) fn write_carried(dir: &Path, names: &[String]) -> Result<(), String> 
     write_durable(dir, CARRIED, text.as_bytes(), None)
 }
 
+/// Write `file` in `dir` as `text`, the PR's comment of it that counts, over a
+/// carried copy or another version: it is verified from then on.
+pub(super) fn write_verified(dir: &Path, file: &str, text: &str) -> Result<(), String> {
+    let _lock = RoundLock::take(dir, &format!("settle {file}"), lock_seconds()?)?;
+    let (mut carried, _) = mend_carried(dir)?;
+    write_durable(dir, file, text.as_bytes(), None)?;
+    if carried.iter().any(|name| name == file) {
+        carried.retain(|name| name != file);
+        write_carried(dir, &carried)?;
+    }
+    Ok(())
+}
+
 /// The step's trusted round and session files, by name: every one in its
 /// directory that the list of carried copies does not name. `list` reads that
 /// list, and again after the files: a continuation lists its copies before it
@@ -533,14 +546,21 @@ fn write_unless_late(dir: &Path, file: &str, content: &str, seconds: f64) -> Res
     if let Some(round) = rounds::round_of_any(file)
         && file.starts_with("findings-")
         && let Some(record) = inputs::of_round(&trusted_files(dir, || read_carried(dir))?, round)?
-        && let Some(heads) = reviewed::heads_of(content, record.prs.len())
-        && heads != record.heads()
     {
-        return Err(format!(
-            "it read {}, not round {round}'s {}",
-            heads.join(","),
-            record.heads().join(",")
-        ));
+        let (heads, had) = (
+            reviewed::heads_of(content, record.prs.len()),
+            record.heads(),
+        );
+        if heads.as_ref() != Some(&had) {
+            return Err(format!(
+                "it read {}, not round {round}'s {}",
+                heads.map_or_else(
+                    || "no list of its heads".to_owned(),
+                    |heads| heads.join(",")
+                ),
+                had.join(",")
+            ));
+        }
     }
     write_atomic(&dir.join(file), content)?;
     Ok(true)

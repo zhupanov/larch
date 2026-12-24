@@ -718,6 +718,8 @@ pub fn select_by(step: &str, comments: &[IdComment], accounts: &[&str]) -> Selec
     let mut names: Vec<&String> = own.iter().map(|(_, _, file, _)| file).collect();
     names.sort();
     names.dedup();
+    // A round's record before its additions, which are held to it.
+    names.sort_by_key(|name| name.starts_with("inputs-") && name.matches('-').count() > 1);
     for name in names {
         let mut of_name: Vec<&Own<'_>> = own.iter().filter(|entry| &entry.2 == name).collect();
         of_name.sort_by_key(|(index, comment, _, _)| order_key(*index, &comment.id));
@@ -752,8 +754,8 @@ pub fn select_by(step: &str, comments: &[IdComment], accounts: &[&str]) -> Selec
         };
         let mut chosen = false;
         for entry in of_name {
-            if name.starts_with("inputs-") && !super::inputs::in_form(name, &entry.3) {
-                skip(&mut selection, entry.1, "not in its file's form");
+            if let Some(why) = super::inputs::fault(step, name, &entry.3, &selection.files) {
+                skip(&mut selection, entry.1, why);
             } else if chosen {
                 skip(
                     &mut selection,

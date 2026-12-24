@@ -17,6 +17,7 @@ use larch_core::implement_epic::{
     ci::full_sha,
     cost::cli::USAGE_FILE,
     forge::RunForge,
+    inputs::fault,
     reviewed::{self, Verdict},
     rounds,
     table::{Step, StepKind},
@@ -62,7 +63,20 @@ pub(super) async fn gate(
             }
         }
     }
-    let (files, usage) = inputs(step, &dir)?;
+    let (mut files, usage) = inputs(step, &dir)?;
+    // An addition to another record than its round's counts for nothing.
+    for (name, text) in files.clone() {
+        if let Some(why) = fault(&step.name, &name, &text, &files)
+            && name.matches('-').count() > 1
+        {
+            files.remove(&name);
+            let line = format!("skipped {name}: {why}");
+            eprintln!("{line}");
+            if fetch && let Err(why) = steps::note_once(run, &step.name, &line) {
+                eprintln!("{why}");
+            }
+        }
+    }
     let verdict = reviewed::judge(
         forge,
         &judged(
@@ -80,7 +94,7 @@ pub(super) async fn gate(
     if fetch
         && matches!(verdict, Verdict::Reviewed(_))
         && step.kind == StepKind::Issue
-        && !round_inputs::recorded(&files)
+        && !round_inputs::recorded(&files, prs)
         && let Err(why) = steps::note_once(run, &step.name, NO_RECORD)
     {
         eprintln!("{why}");

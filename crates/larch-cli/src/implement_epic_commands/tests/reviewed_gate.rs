@@ -535,7 +535,7 @@ mod reviewed_gate_tests {
             gate.file(
                 "inputs-1.md",
                 &format!(
-                    "step: s1\nround: 1\nrole: review\nsource: -\npanel: codex,cursor\npaths: -\nbefore: -\npr: {}\topen\t{head}\tba5e000\t{}\tfeature\tmain\t-\t-\n",
+                    "step: s1\nround: 1\nrole: review\nsource: -\npanel: codex,cursor\nplan: -\npaths: -\nbefore: -\npr: {}\topen\t{head}\tba5e000\t{}\tfeature\tmain\t-\t-\n",
                     gate.pr, gate.project
                 ),
             );
@@ -546,7 +546,12 @@ mod reviewed_gate_tests {
                 change.merge_base = Some("0ther".to_owned());
                 drop(state);
             }
+            // An addition to another record counts for nothing, and is named.
+            let stray = format!("inputs: {}\nreviewer: codex\nfindings: -\n", "0".repeat(12));
+            gate.file("inputs-1-codex.md", &stray);
             let landed = gate.land();
+            let log = fs::read_to_string(gate.dir().join("log.md")).expect("log");
+            assert!(log.contains("skipped inputs-1-codex.md: "), "{log}");
             let why = format!("no review of {head}: {} retargeted", gate.pr);
             assert_eq!(landed.last(), Some(&format!("blocked {why}")));
             let run = &gate.world.run;

@@ -13,7 +13,7 @@ mod review_cli_tests {
             bindings::set_test_var,
             clone::clone_step,
             review_cli::{CallSetup, review_cli, review_cli_verb},
-            round_files::{round_fetch, round_post},
+            round_files::{round_fetch, round_post, round_review, write_carried},
             steps,
         },
     };
@@ -23,7 +23,7 @@ mod review_cli_tests {
         gitlab::{GitLabHost, GitLabProjectPath},
         implement_epic::{
             cost::cli::{parse_usage, total_file_name, total_line},
-            forge::{ChangeState, Comment, FailureKind, ForgeKind},
+            forge::{Branch, ChangeState, Comment, FailureKind, ForgeKind},
             panel_pins::{PanelPins, Role},
             rounds,
             settings::cli_limits,
@@ -47,6 +47,7 @@ mod review_cli_tests {
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     const THREAD: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
+    const GITLAB_USER: &str = "/api/v4/user"; // lint-service-ownership: ok loopback fake GitLab route, not a client request
     const GITLAB_PROJECT: &str = "/api/v4/projects/g%2Fapp"; // lint-service-ownership: ok loopback fake GitLab route, not a client request
     const GITLAB_GRAPHQL: &str = "/api/graphql"; // lint-service-ownership: ok loopback fake GitLab route, not a client request
 
@@ -521,6 +522,15 @@ fi
             let fix = stage(&clone, "review-check-2-codex-1");
             assert!(!fix.join("fix-1.patch").exists());
             assert_eq!(read(&fix, "fix-2.patch"), "");
+            // The merged PR's slot takes no other PR, nor a head.
+            check.before = Some(format!("{0},{0}", setup.head("up")));
+            let why = setup.call(&check).expect_err("a head in the merged slot");
+            assert!(why.contains("last read at -"), "{why}");
+            check.before = None;
+            setup.change(0, |change| change.state = ChangeState::Open);
+            let why = setup.call(&check).expect_err("an open PR in its slot");
+            assert!(why.contains("was read as merged"), "{why}");
+            setup.change(0, |change| change.state = ChangeState::Merged);
             check.before = Some("-,-".to_owned());
             let why = setup.call(&check).expect_err("open PR before -");
             assert!(why.contains("which is open"), "{why}");
@@ -532,11 +542,39 @@ fi
         }
     }
 
+    /// Round 1's compiled findings in `run`, written against `heads`.
+    fn findings_at(run: &Run, heads: &str, text: &str) -> PathBuf {
+        let path = run.step_dir("s1").expect("step dir").join("findings-1.md");
+        fs::write(&path, format!("{heads}\n{text}")).expect("findings");
+        path
+    }
+
     impl Setup {
+        /// Round 1's compiled findings, written against the PRs' heads now.
         fn findings(&self, text: &str) -> PathBuf {
-            let path = self.world.scratch().join("findings-in.md");
-            fs::write(&path, text).expect("findings");
-            path
+            findings_at(&self.run, &self.heads_line(), text)
+        }
+
+        /// Files whose finding numbers count, or not, for a check of round 1
+        /// at the heads now, `read_at` those round 1 read.
+        fn numbered_files(&self, read_at: &str) {
+            let now = self.heads_line();
+            for (name, heads, text) in [
+                (
+                    "triage-1.md",
+                    read_at,
+                    "## 5. keep: a\nraised: cursor-1\n## 9. keep: a\n",
+                ),
+                (
+                    "findings-2-cursor.md",
+                    now.as_str(),
+                    "## 30. blocking: this round's\n",
+                ),
+                ("findings-1-codex.md", read_at, "## 2. blocking: earlier\n"),
+                ("findings-1-cursor.md", read_at, "result: none\n"),
+            ] {
+                self.step_file(name, &format!("{heads}\n{text}"));
+            }
         }
 
         fn step_file(&self, name: &str, text: &str) {
@@ -553,6 +591,7 @@ fi
         for kind in KINDS {
             let setup = setup(kind);
             let before = setup.head("up");
+            let read_at = setup.heads_line();
             git(&setup.source, &["checkout", "--quiet", "up"]);
             commit(&setup.source, &["fix.txt"]);
             setup
@@ -563,11 +602,11 @@ fi
             git(&setup.source, &["checkout", "--quiet", "main"]);
             setup.push(1, "up");
             let clone = setup.clone();
-            setup.step_file("triage-1.md", "## 9. keep: a\n## 4. drop: b\n");
-            setup.step_file("findings-2-cursor.md", "## 30. blocking: this round's\n");
-            setup.step_file("findings-1-codex.md", "## 2. blocking: earlier\n");
+            setup.numbered_files(&read_at);
             let mut args = setup.args(&clone, "check", "2");
-            args.findings = Some(setup.findings(
+            args.findings = Some(findings_at(
+                &setup.run,
+                &read_at,
                 "settled: 1\nlater: none\n\n## 2. blocking: two (open after round 1)\n\nsee\nsettled: 1\n\n## 5. not blocking: five (new)\n\n## 7. blocking: seven (new)\n",
             ));
             let answers = setup.world.scratch().join("answers-in.md");
@@ -603,7 +642,9 @@ fi
             );
             assert_eq!(
                 read(&dir, "findings.md"),
-                "## 2. blocking: two (open after round 1)\n\nsee\nsettled: 1\n\n## 7. blocking: seven (new)\n"
+                format!(
+                    "{read_at}\n\n## 2. blocking: two (open after round 1)\n\nsee\nsettled: 1\n\n## 7. blocking: seven (new)\n"
+                )
             );
             assert_eq!(
                 read(&dir, "answers.md"),
@@ -834,6 +875,7 @@ fi
                 "detailed_merge_status": "mergeable",
                 "web_url": format!("https://gitlab.example.com/g/app/-/merge_requests/{iid}")})
         };
+        let mut posted = Vec::new();
         move |request| {
             let (path, query) = request
                 .path
@@ -863,6 +905,16 @@ fi
                     } else {
                         json_answer(&json!(order[..2]), Some("2"))
                     }
+                }
+                GITLAB_USER => json_answer(&json!({"id": 10, "username": "run-bot"}), None),
+                "/merge_requests/1/notes" => {
+                    if request.method == "POST" {
+                        let sent: Value = serde_json::from_slice(&request.body).expect("a note");
+                        let body = sent["body"].as_str().expect("its body");
+                        posted.push(note(20 + posted.len() as u64, "run-bot", "", body, false));
+                        return json_answer(posted.last().expect("the note"), None);
+                    }
+                    json_answer(&json!(posted), None)
                 }
                 "/merge_requests/1" => {
                     json_answer(&change(1, "low", "main", &low, &main_base), None)
@@ -946,7 +998,8 @@ fi
         assert!(
             requests.iter().all(|request| {
                 request.headers.contains_key("authorization")
-                    && (request.path.starts_with(GITLAB_PROJECT) || request.path == GITLAB_GRAPHQL)
+                    && (request.path.starts_with(GITLAB_PROJECT)
+                        || [GITLAB_GRAPHQL, GITLAB_USER].contains(&request.path.as_str()))
             }),
             "every request went to the run's origin project: {:?}",
             requests
@@ -1002,7 +1055,6 @@ fi
                 ("review", "paths", "../x", "repository-relative"),
                 ("review", "thread", &thread, "--thread is a vote's"),
                 ("check", "thread", &thread, "--thread is a vote's"),
-                ("check", "before", "", "a check needs --before: no file"),
                 ("check", "findings", "", "a check needs --findings"),
                 ("check", "before", "abc", "--before names 1 heads"),
                 ("review", "only", "1", "--only is a check's"),
@@ -1017,6 +1069,7 @@ fi
             ] {
                 let mut args = setup.args(&clone, role, "1");
                 if role == "check" {
+                    args.round = Some("2".to_owned());
                     args.findings = Some(findings.clone());
                     args.before = Some(before.clone());
                 }
@@ -1646,6 +1699,11 @@ fi
             let setup = setup(kind);
             let clone = setup.clone();
             let args = setup.args(&clone, "review", "1");
+            // The round is bound already, by a call whose answer is gone.
+            setup.outcome(&args);
+            for name in ["findings-1-codex.md", ".findings-1-codex.md.writer"] {
+                fs::remove_file(setup.dir().join(name)).expect("removed");
+            }
             let lock = setup.dir().join(".round.lock");
             set_test_var("LARCH_IMPLEMENT_EPIC_ROUND_LOCK_SECONDS", "0.2");
             let live = format!("{} round of s1 other\n", std::process::id());
@@ -1666,7 +1724,7 @@ fi
                 outcome.lines
             );
             assert!(!lock.exists(), "no lock left");
-            assert_eq!(setup.statuses(), ["failed", "ok"]);
+            assert_eq!(setup.statuses(), ["ok", "failed", "ok"]);
         }
     }
 
@@ -1967,6 +2025,22 @@ fi
             let pushed = setup.next_up(&clone, "defect.txt");
             setup.next_up(&clone, "repair.txt");
             setup.step_file("after-3.md", "after: 1\n");
+            // Findings whose round, and so the heads read, nothing here shows.
+            setup.step_file("findings-1-copy.md", &list);
+            let elsewhere = setup.world.scratch().join("findings-1.md");
+            fs::write(&elsewhere, &list).expect("another directory's");
+            let mut args = setup.args(&clone, "check", "2");
+            args.before = Some(format!("{},{pushed}", setup.head("low")));
+            for path in [
+                setup.dir().join("findings-1-copy.md"),
+                setup.dir().join("findings-1-codex.md"),
+                elsewhere,
+            ] {
+                args.findings = Some(path);
+                let error = setup.refusal(&args);
+                assert!(error.contains("read at are unknown"), "{error}");
+            }
+            fs::remove_file(setup.dir().join("findings-1-copy.md")).expect("removed");
             for (round, role) in [("2", "check"), ("3", "after")] {
                 let mut args = setup.args(&clone, "check", round);
                 args.findings = Some(setup.dir().join("findings-1.md"));
@@ -2009,8 +2083,20 @@ fi
                 args
             };
             let read_at = setup.head("up");
+            // The target went on past the commit the diff starts at.
+            let (project, tip) = (names(kind).app, "7".repeat(40));
+            setup.world.forge.state().branches.insert(
+                format!("{project}:main"),
+                Branch {
+                    head: tip.clone(),
+                    protected: true,
+                    default: true,
+                },
+            );
             setup.outcome(&post("review", "1"));
             let record = read(&setup.dir(), "inputs-1.md");
+            let base = git(&setup.source, &["merge-base", "main", "low"]);
+            assert!(record.contains(&format!("\t{base}\t{project}\tlow\tmain\t{tip}\t")));
             assert!(record.contains(&format!("\t{read_at}\t{}\t", setup.head("low"))));
             let digest = read(&setup.dir(), "inputs-1-codex.md");
             // Another session's cursor part lands meanwhile, and a second
@@ -2062,12 +2148,16 @@ fi
     }
 
     /// Acceptance 2: before the table lists the PRs, a PR is the step's by its
-    /// description or by a commit made in a clone of the step, never by the
-    /// call alone, and no other PR takes a merged one's place.
+    /// branch and description or by a commit made in a clone of the step, never
+    /// by the call or its description alone, and no other PR takes a merged one's place.
     #[test]
     fn a_pr_is_shown_to_be_the_steps_before_its_first_round() {
         for kind in KINDS {
             let setup = setup(kind);
+            git(
+                &setup.source,
+                &["push", "--quiet", &setup.bare, "low:refs/heads/5-low"],
+            );
             let clone = setup.clone();
             let mut table = setup.run.table().expect("table");
             table.get_mut("s1").expect("s1").mr.clear();
@@ -2078,11 +2168,19 @@ fi
                 error.contains(&format!("{} is not shown to be step s1's", setup.prs[0])),
                 "{error}"
             );
+            // A description of the issue alone: anybody's PR can say it.
             setup.change(0, |change| {
                 change.description = "Part of #5.".to_owned();
                 change.state = ChangeState::Merged;
                 change.merge_commit = Some(change.head.clone());
             });
+            let error = setup.refusal(&review("1"));
+            assert!(error.contains(&setup.prs[0]), "{error}");
+            setup.change(0, |change| change.branch = "5-low".to_owned());
+            in_clone(
+                &clone,
+                &["fetch", "--quiet", "origin", "5-low:refs/heads/5-low"],
+            );
             let error = setup.refusal(&review("1"));
             assert!(error.contains(&setup.prs[1]), "{error}");
             // The owner's clone, where PR 2's head is committed.
@@ -2112,6 +2210,244 @@ fi
             setup.change(0, |change| change.state = ChangeState::Open);
             let error = setup.refusal(&review("1"));
             assert!(error.contains("round 1 was asked of"), "{error}");
+        }
+    }
+
+    impl Setup {
+        /// Retarget PR 1 onto `base`, where its diff starts at `at`.
+        fn retarget(&self, base: &str, at: String) {
+            self.change(0, |change| {
+                change.base = base.to_owned();
+                change.merge_base = Some(at);
+            });
+        }
+
+        /// How many times the fake Codex ran for an answer.
+        fn calls(&self) -> usize {
+            read(self.record.parent().expect("scratch"), "record.args")
+                .lines()
+                .count()
+        }
+    }
+
+    /// A vote takes the target its own round's review read, not the round's
+    /// before; a retarget or readings that disagree need a review, which the
+    /// step's cap refuses like any other, and the owner then escalates.
+    #[test]
+    fn a_retarget_takes_a_review_under_the_cap_and_a_vote_its_own_rounds() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let post = |role: &str, round: &str| ReviewCliArgs {
+                post: Some(setup.prs[0].clone()),
+                ..setup.args(&clone, role, round)
+            };
+            setup.outcome(&post("review", "1"));
+            setup.retarget("release", setup.head("low"));
+            // A review of the new target nobody answered read nothing.
+            setup.outcome(&post("review", "2"));
+            for name in ["findings-2-codex.md", ".findings-2-codex.md.writer"] {
+                fs::remove_file(setup.dir().join(name)).expect("removed");
+            }
+            setup.clear_comments(&setup.prs[0]);
+            let mut check = post("check", "3");
+            check.findings = Some(setup.findings("## 1. blocking: one\n"));
+            let error = setup.refusal(&check);
+            assert!(error.contains("retargeted since round 1"), "{error}");
+            setup.outcome(&post("review", "2"));
+            let outcome = setup.vote(
+                &clone,
+                "2-1",
+                "## 1. drop: k\nseverity: blocking\n## 3. drop: k\nseverity: blocking",
+                "keep: 0   drop: 2   amend: 0",
+            );
+            assert_eq!(
+                last(&outcome),
+                "wrote vote-2-1-codex.md",
+                "{:?}",
+                outcome.lines
+            );
+            let _ = fs::remove_file(setup.record.with_extension("answer"));
+            setup.outcome(&post("review", "3"));
+            setup.retarget("other", git(&setup.source, &["merge-base", "main", "low"]));
+            check.round = Some("4".to_owned());
+            let error = setup.refusal(&check);
+            assert!(error.contains("needs a new review"), "{error}");
+            setup.step_file("findings-3-cursor.md", "result: none\n");
+            let error = setup.refusal(&check);
+            assert!(error.contains("needs a fresh review"), "{error}");
+            let capped = round_review(&RoundFetchArgs {
+                run: setup.run.dir.clone(),
+                step: "s1".to_owned(),
+                prs: setup.prs.to_vec(),
+            })
+            .expect("counted");
+            assert_eq!(capped.code, 3, "{:?}", capped.lines);
+            assert!(
+                last(&capped).starts_with("capped 3: "),
+                "{:?}",
+                capped.lines
+            );
+        }
+        let owner = include_str!("../../../../../skills/implement-epic/references/v2/owner.md");
+        assert!(owner.contains("`needs a new review` or `a fresh review`"));
+        assert!(owner.contains("`capped 3`, hand back `escalate: question <that reason>`"));
+    }
+
+    /// A post that fails leaves its text here, and the same call again posts
+    /// it and starts no CLI; a carried record that differs binds nothing.
+    #[test]
+    fn what_a_failed_post_left_is_posted_by_the_next_call() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let args = setup.args(&clone, "review", "1");
+            // The record and the call's part go through, and no later post.
+            let forge = std::sync::Arc::clone(&setup.world.forge);
+            let mut next: Box<dyn FnOnce(&FakeRunForge) + Send> = Box::new(|forge| {
+                forge.state().failing.insert("post_comment".to_owned());
+            });
+            for _ in 0..3 {
+                let after = std::sync::Arc::clone(&forge);
+                let then = next;
+                next = Box::new(move |forge| {
+                    let hook = CallHook(Box::new(move || then(&after)));
+                    forge.state().before.insert("post_comment".to_owned(), hook);
+                });
+            }
+            next(&forge);
+            // Without `--post` the record's posts are made all the same.
+            let first = setup.outcome(&args);
+            let ended = listed(&setup.dir());
+            let ended = ended
+                .iter()
+                .find(|name| name.starts_with("inputs-1-codex-codex-1-"))
+                .expect("the ended call");
+            assert!(
+                first
+                    .lines
+                    .iter()
+                    .any(|line| line.starts_with(&format!("unposted {ended} "))),
+                "{:?}",
+                first.lines
+            );
+            let again = setup.outcome(&args);
+            assert!(
+                again.lines[0].starts_with(&format!("unposted {ended} ")),
+                "{:?}",
+                again.lines
+            );
+            forge.state().failing.clear();
+            let calls = setup.calls();
+            let on_pr = |name: &str| {
+                let marker = rounds::marker("s1", name);
+                let comments = forge.state().changes[&pr].comments.clone();
+                let of = |comment: &&Comment| comment.body.starts_with(&marker);
+                comments.iter().filter(of).count()
+            };
+            assert_eq!(on_pr(ended), 0);
+            for _ in 0..2 {
+                assert_eq!(setup.outcome(&args).lines, ["kept findings-1-codex.md"]);
+                assert_eq!((on_pr("inputs-1.md"), on_pr(ended)), (1, 1));
+            }
+            assert_eq!(setup.calls(), calls, "no CLI started");
+
+            // A successor's directory carries another record; none is posted.
+            let record = read(&setup.dir(), "inputs-1.md");
+            let other = record.replace(&setup.head("up"), &"8".repeat(40));
+            setup.step_file("inputs-1.md", &other);
+            write_carried(&setup.dir(), &["inputs-1.md".to_owned()]).expect("carried");
+            forge
+                .state()
+                .changes
+                .get_mut(&pr)
+                .expect("pr")
+                .comments
+                .clear();
+            setup.call(&args).expect("review");
+            assert_eq!(read(&setup.dir(), "inputs-1.md"), record);
+            assert!(!read(&setup.dir(), "carried").contains("inputs-1.md"));
+            assert_eq!(on_pr("inputs-1.md"), 1);
+        }
+    }
+
+    /// A check's record holds the panel the step was given, `--add` included,
+    /// and each planned part, so a successor after one of three calls asks the
+    /// others for theirs and nothing else.
+    #[test]
+    fn a_successor_asks_each_planned_checker_for_its_own_findings() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            setup.log("risk", "moderate it may break");
+            for _ in 0..2 {
+                let panel = PanelArgs {
+                    run: setup.run.dir.clone(),
+                    step: "s1".to_owned(),
+                    add: vec!["fable".to_owned()],
+                };
+                assert_eq!(lines(steps::panel(&panel)), ["panel codex cursor fable"]);
+            }
+            let log = read(&setup.dir(), "log.md");
+            assert_eq!(log.matches("its review panel: ").count(), 1, "{log}");
+            let post = |role: &str, round: &str| ReviewCliArgs {
+                post: Some(pr.clone()),
+                ..setup.args(&clone, role, round)
+            };
+            setup.outcome(&post("review", "1"));
+            assert!(
+                read(&setup.dir(), "inputs-1.md")
+                    .contains("\npanel: codex,cursor,fable\nplan: -\n")
+            );
+            let heads = setup.heads_line();
+            for reviewer in ["cursor", "fable"] {
+                setup.step_file(&format!("findings-1-{reviewer}.md"), &format!("{heads}\n"));
+            }
+            let triage = "## 1. accepted: a\nraised: codex-1\n## 2. accepted: b\nraised: cursor-1\n## 3. accepted: c\nraised: fable-1\n";
+            setup.step_file("triage-1.md", triage);
+            let list = "## 1. blocking: a\n## 2. blocking: b\n## 3. blocking: c\n";
+            let mut check = post("check", "2");
+            check.findings = Some(setup.findings(list));
+            check.only = Some("1".to_owned());
+            assert_eq!(last(&setup.outcome(&check)), "wrote findings-2-codex.md");
+            let record = read(&setup.dir(), "inputs-2.md");
+            assert!(
+                record.contains("\nplan: codex 1;cursor 2;fable 3\n"),
+                "{record}"
+            );
+            for name in ["triage-1.md", "findings-1.md"] {
+                setup.own_comment(&pr, name, &read(&setup.dir(), name));
+            }
+
+            let successor = setup.successor("run-b");
+            setup.fetch_into(&successor);
+            let dir = successor.step_dir("s1").expect("dir");
+            assert_eq!(read(&dir, "inputs-2.md"), record);
+            check.run = Some(successor.dir.clone());
+            check.findings = Some(dir.join("findings-1.md"));
+            // Codex stands in for the reviewer named.
+            for (reviewer, only) in [("cursor", "3"), ("fable", "2,3"), ("opus", "1")] {
+                check.for_cli = Some(reviewer.to_owned());
+                check.only = Some(only.to_owned());
+                let error = setup
+                    .outcome_in(&successor, &check, std::future::pending())
+                    .expect_err("another's findings");
+                assert!(
+                    error.contains("gives its findings to codex 1; cursor 2; fable 3"),
+                    "{error}"
+                );
+            }
+            for (reviewer, only) in [("cursor", "2"), ("fable", "3")] {
+                check.for_cli = Some(reviewer.to_owned());
+                check.only = Some(only.to_owned());
+                let outcome = setup
+                    .outcome_in(&successor, &check, std::future::pending())
+                    .expect("its own");
+                let wrote = format!("wrote findings-2-{reviewer}.md");
+                assert_eq!(last(&outcome), wrote, "{:?}", outcome.lines);
+            }
         }
     }
 
@@ -2700,6 +3036,15 @@ fi
                 }
             };
 
+            // Drop the ended calls here that a failed post left off the PR.
+            let forget = || {
+                for name in listed(&dir) {
+                    if name.starts_with("inputs-1-codex-codex-") {
+                        fs::remove_file(dir.join(name)).expect("removed");
+                    }
+                }
+            };
+
             // The round's record is posted already, by a call whose session and
             // answer are gone.
             setup.outcome(&args);
@@ -2724,6 +3069,8 @@ fi
                 "failed session-codex.md is on no comment of the PR yet"
             );
             failing(false);
+            // The ended call that was not posted goes on the PR first.
+            forget();
             setup.fail_reads_after_post();
             let outcome = setup.outcome(&args);
             assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
@@ -2750,6 +3097,7 @@ fi
                 ] {
                     let _ = fs::remove_file(dir.join(name));
                 }
+                forget();
                 if posts {
                     setup.fail_reads_after_post();
                 }
@@ -3850,8 +4198,8 @@ fi
             // and 4 out of its own.
             setup.usage(&turn(25, 9, 7));
             let mut check = setup.args(&clone, "check", "2");
-            check.findings = Some(setup.findings("## 1. blocking: one\n"));
-            check.before = Some(format!("{},{}", setup.head("low"), setup.head("up")));
+            let heads = setup.heads_line();
+            check.findings = Some(findings_at(&run_b, &heads, "## 1. blocking: one\n"));
             check.post = Some(pr.clone());
             let outcome = setup
                 .outcome_in(&run_b, &check, std::future::pending())

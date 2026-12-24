@@ -679,7 +679,8 @@ fn other_kinds_ask_no_review_and_a_reformat_step_passes_on_its_recheck() {
 }
 
 /// Round 1's record: PR 1 (`a` on `main`) and, for two heads, PR 2 (`b` on
-/// `a`), each open at its head from its base, or `-` as merged at `c`s.
+/// `a`), each open at its head from its base,
+/// which the forge gives too, or `-` as merged at `c`s.
 fn asked(world: &mut World, prs: &[(&str, &str)]) {
     let of = |(index, (head, base)): (usize, &(&str, &str))| PrInput {
         reference: world.prs[index].clone(),
@@ -700,6 +701,10 @@ fn asked(world: &mut World, prs: &[(&str, &str)]) {
         ..Inputs::default()
     };
     world.file("inputs-1.md", &inputs.text());
+    for (reference, (_, base)) in world.prs.iter().zip(prs) {
+        let mut state = world.forge.state();
+        state.changes.get_mut(reference).expect("change").merge_base = Some((*base).to_owned());
+    }
 }
 
 /// PR `number`'s target is now `base`, its diff from `merge_base`.
@@ -721,8 +726,9 @@ fn merged(world: &World, number: u32, commit: &str) {
     drop(state);
 }
 
-/// #9764 acceptance 1: the same head on another target blocks when its diff
-/// starts elsewhere, and passes when it starts where the round's did.
+/// #9764 acceptance 1: the same head blocks when its diff starts elsewhere, on
+/// another target or on the same one reset, whatever base the forge reported
+/// earlier; it passes from where the round's did, or from past it.
 #[test]
 fn a_retarget_at_the_same_head_passes_only_from_the_same_diff_base() {
     for kind in KINDS {
@@ -737,12 +743,24 @@ fn a_retarget_at_the_same_head_passes_only_from_the_same_diff_base() {
             world.judge(&[&sha('a')]).line("s1"),
             format!("blocked\tno review of {}: {} retargeted", sha('a'), world.pr(1))
         );
+        for base in ["release", "main"] {
+            retarget(&world, 1, base, "c0");
+            assert!(blocked(&world.judge(&[&sha('a')])).ends_with(" retargeted"), "{base}");
+            // GitLab's diff refs still name the old base.
+            retarget(&world, 1, base, "b0");
+            world.merge_base(base, &sha('a'), "c0");
+            assert!(blocked(&world.judge(&[&sha('a')])).ends_with(" retargeted"), "{base}");
+            // The target took in commits already read.
+            world.merge_base(base, &sha('a'), "d0");
+            world.merge_base("b0", "d0", "b0");
+            assert_eq!(reviewed(&world.judge(&[&sha('a')])), READ);
+        }
     }
 }
 
 /// #9764 acceptance 1: the upper PR of a stack is retargeted onto the branch
-/// its lower PR merged into. It passes only while the merged lower PR held
-/// what the upper one was read from.
+/// its lower PR merged into. It passes only while the lower PR, as read, held
+/// what the upper one was read from, and merged the change read, rebased or not.
 #[test]
 fn an_upper_pr_retargeted_as_its_lower_merged_passes() {
     for kind in KINDS {
@@ -750,18 +768,36 @@ fn an_upper_pr_retargeted_as_its_lower_merged_passes() {
         world.prs.push(world.pr(2));
         world.forge.add_change(&world.pr(2), "b", &sha('b'));
         world.review(&format!("{},{}", sha('a'), sha('b')), "");
-        asked(&mut world, &[(&sha('a'), "b0"), (&sha('b'), &sha('a'))]);
-        merged(&world, 1, &sha('c'));
+        asked(&mut world, &[(&sha('a'), "b0"), (&sha('b'), "e0")]);
+        world.merge_base("e0", &sha('a'), "e0");
         retarget(&world, 2, "main", "b0");
-        world.merge_base(&sha('a'), &sha('a'), &sha('a'));
-        assert_eq!(reviewed(&world.judge(&["-", &sha('b')])), READ);
-        retarget(&world, 2, "release", "b0");
         let blocked_at = format!("{} retargeted", world.pr(2));
-        assert_eq!(blocked(&world.judge(&["-", &sha('b')])), blocked_at);
-        // The lower PR merged without the commit the upper was read from.
+        let judge = |world: &World| world.judge(&["-", &sha('b')]);
+        merged(&world, 1, &sha('c'));
+        assert_eq!(reviewed(&judge(&world)), READ);
+        retarget(&world, 2, "release", "b0");
+        assert_eq!(blocked(&judge(&world)), blocked_at);
         retarget(&world, 2, "main", "b0");
-        world.merge_base(&sha('a'), &sha('a'), "b0");
-        assert_eq!(blocked(&world.judge(&["-", &sha('b')])), blocked_at);
+        // Rebased by the landing: another head of the same change.
+        {
+            let mut state = world.forge.state();
+            let lower = state.changes.get_mut(&world.pr(1)).expect("lower");
+            lower.head = sha('f');
+            lower.base_commit = Some("m0".to_owned());
+            drop(state);
+        }
+        world.change(&sha('a'), "one");
+        world.change(&sha('f'), "one");
+        assert!(reviewed(&judge(&world)).starts_with("its heads make the change"));
+        // A head that holds the one read, its change reverted since.
+        world.merge_base(&sha('a'), &sha('f'), &sha('a'));
+        world.merge_base("e0", &sha('f'), "e0");
+        world.change(&sha('f'), "reverted");
+        assert_eq!(blocked(&judge(&world)), blocked_at);
+        // The lower PR read did not hold what the upper was read from.
+        world.change(&sha('f'), "one");
+        world.merge_base("e0", &sha('a'), "b0");
+        assert_eq!(blocked(&judge(&world)), blocked_at);
     }
 }
 
@@ -784,6 +820,11 @@ fn a_merged_slot_holds_only_the_merged_pr_read() {
         assert!(blocked(&world.judge(&["-", &sha('b')])).contains("was read as merged at"));
         merged(&world, 1, &sha('c'));
         assert_eq!(reviewed(&world.judge(&["-", &sha('b')])), READ);
+        // GitLab may name no landed commit, at the reading and since.
+        let record = world.files["inputs-1.md"].clone();
+        world.file("inputs-1.md", &record.replace(&sha('c'), "-"));
+        world.forge.state().changes.get_mut(&world.pr(1)).expect("lower").merge_commit = None;
+        assert_eq!(reviewed(&world.judge(&["-", &sha('b')])), READ);
         world.prs.reverse();
         assert!(blocked(&world.judge(&["-", &sha('b')])).starts_with("round 1 read "));
     }
@@ -800,5 +841,16 @@ fn readings_of_different_heads_block() {
             let verdict = world.judge(&[&head]);
             assert!(blocked(&verdict).contains("readings disagree"), "{verdict:?}");
         }
+        // One good answer, one whose heads are not the PRs'.
+        for heads in [format!("heads: {},{}\n", sha('b'), sha('c')), "result: none\n".to_owned()] {
+            world.file("findings-1-cursor.md", &heads);
+            let verdict = world.judge(&[&sha('a')]);
+            assert!(blocked(&verdict).starts_with("findings-1-cursor.md has no"), "{verdict:?}");
+        }
+        world.files.remove("findings-1-cursor.md");
+        asked(&mut world, &[(&sha('a'), "b0")]);
+        let record = world.files["inputs-1.md"].replace("step: s1", "step: s2");
+        world.file("inputs-1.md", &record);
+        assert_eq!(blocked(&world.judge(&[&sha('a')])), "inputs-1.md is step s2's");
     }
 }
