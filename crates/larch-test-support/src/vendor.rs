@@ -28,7 +28,9 @@ const MAX_CHUNKS: usize = 256;
 const MAX_INTER_CHUNK_DELAY_MS: u64 = 60_000;
 const MAX_DESCENDANT_DEPTH: u8 = 2;
 const FIXTURE_ERROR_EXIT_CODE: i32 = 125;
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(2);
+/// macOS checks every new executable file when it first starts. That can take
+/// several seconds.
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_millis(250);
 const DEFAULT_OUTPUT_LIMIT: NonZeroUsize = NonZeroUsize::new(1024 * 1024).unwrap();
 
