@@ -52,23 +52,6 @@ Larch uses [pre-commit](https://pre-commit.com/) as the source of truth for lint
 | Non-ASCII bytes in dynamic awk regex | paths in `scripts/agent-lint-script-inventory.txt`, including standalone `.awk` helpers | Agent-lint G011 is promoted to an error and scans the explicit inventory on every invocation, including pre-commit runs, independent of global exclusions. It rejects non-ASCII `awk -v VAR=value` values and non-ASCII regex contexts in `match`, `gsub`, `sub`, `split`, `~`, and `!~`; display-only strings remain legal. Suppress fixtures only with a trailing `# lint-awk-multibyte-regex: ok <reason>` pragma. Run via `make agent-lint` and CI's dedicated `agent-lint` job. |
 | [gitleaks](https://github.com/gitleaks/gitleaks) | all tracked files | Secret detection (pre-commit + dedicated CI job, full-history). Path allowlist in `.gitleaks.toml`. See the [canonical scanner model](security/artifacts-redaction-and-publication.md#secret-scanning-layers). |
 
-## Migration Governance Aggregate
-
-Run `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" issue migration-audit --repo owner/name --chief 7687`
-to compose the migration checks into one stable JSON report and count table. The
-Rust aggregate runs the canonical lint owners in process for command-registry,
-caller-surface, retired-runtime regression, clean-install, and production-runtime
-checks. It exits `2` when required evidence is unavailable. Production callers
-enter only through the verified bootstrap. See
-[Migration Governance Audit](migration-governance.md) for the schema, channels,
-exit codes, and read-only boundary.
-
-Run the focused Rust command coverage with:
-
-```bash
-cargo test --locked --package larch-cli --test integration migration_audit_commands::
-```
-
 ## Usage
 
 ### Rust checks
@@ -465,7 +448,7 @@ The PR creation surface now lives in `scripts/larch.sh pr create`. Before cuttin
 | `make test-launch-claude-review` | Run the Rust launcher-contract harness for `scripts/larch.sh agent launch-claude-review`. Exercises the larch CLI with a PATH-stubbed `claude` binary, covering prompt-file and inline-prompt launches, result promotion, `.done` sentinels, and timeout validation. Focused local target; required CI ownership is [rust-full-shards](rust-testing.md#bash-shard-cargo-target-ownership). |
 | `make test-dispatch-with-waterfall` | Run the three-phase waterfall dispatcher harness against a fixture plugin root with a stub child launcher and the real in-process collector. It covers success, each fallback, no-fallback drops, slot-row grammar, result gates, competition notices, straggler cutoffs, cost warnings, and orphan-free termination. Focused local target; required CI ownership is [rust-full-shards](rust-testing.md#bash-shard-cargo-target-ownership). |
 | `make test-collect-agent-results` | Run the Rust coverage for `scripts/larch.sh agent collect-results` via `crates/larch-cli/tests/collector_commands.rs`. Covers arg validation, paths-file errors, every terminal status, retry success and metadata fail-closed handling, transient retry routing, outer-launcher retries into `agent launch-review` and `agent launch-codex-exec`, substantive and structured validation, summary-only output, stderr-tail resolution and cksum dedup, phase-output tail fallback, invalid-sentinel empty-output retry, registry-backed tool derivation, retired outer-launcher rejection, and `cap_hit` status. Focused local target; required CI ownership is [rust-full-shards](rust-testing.md#bash-shard-cargo-target-ownership). |
-| `make test-blocker` | Run Rust coverage for the shared prose blocker parser used by `/combine-issues`. Native dependency reads, fail-open behavior, and `blocker all-open` output are covered by the `blocker-all-open-*` parity goldens and the `larch-core` admission tests. Focused local target; required CI ownership is [rust-full-shards](rust-testing.md#bash-shard-cargo-target-ownership). |
+| `make test-blocker` | Run Rust coverage for the shared prose blocker parser. Native dependency reads, fail-open behavior, and `blocker all-open` output are covered by the `blocker-all-open-*` parity goldens and the `larch-core` admission tests. Focused local target; required CI ownership is [rust-full-shards](rust-testing.md#bash-shard-cargo-target-ownership). |
 | `make test-implement-bootstrap` | Run Rust tracking, plan, and coder continuation coverage after Step 0 infrastructure completes, plus a clean-install case for native plan, coder, and tail routing. This Cargo-backed target is a standalone local alias. |
 | `make test-implement-bootstrap-invoke` | Run Rust Step 0 bootstrap coverage for command arguments, routing-envelope parsing, handoff safety, and the fresh/resume stdout contract. This Cargo-backed target is a standalone local alias. |
 | `make test-git-push` | Run focused Rust integration coverage for `git push`: named-branch guards, retry exit propagation, stderr handling, and final non-zero push status. This Cargo-backed target is a standalone local alias; `rust-full` owns the required CI coverage. |
@@ -503,12 +486,11 @@ The PR creation surface now lives in `scripts/larch.sh pr create`. Before cuttin
 | `make test-render-cost-line-realism` | Compatibility alias for the same Rust token-cost suite as `make test-token-cost-per-bucket`. This Cargo-backed target is a standalone local alias; `rust-full` owns the required CI coverage. |
 | `make test-render-cost-line-callsites` | Structure check that final-summary callsites use full-body top-chat emission and reject retired standalone cost-line helpers. A `make lint` prerequisite via `test-harnesses-2`. |
 | `make test-token-report-summary-format` | Pins Rust `token report --summary` non-dollar `Tokens:` + per-vendor line (no `💰 Cost:`). Exercises `crates/larch-cli/tests/token_commands.rs`. |
-| `make test-fetch-combinable-issues-filter` | Rust regression coverage for the `/combine-issues` title-prefix filter and planner helpers. Covers managed prefixes, legacy `[PLANNED]` / `[IN PROGRESS]` busy-title exclusion, `[LOCKED]` exclusion, `[DESIGNED]` retention, source mapping, and the OOS inherited-edge boundary. Exercises `crates/larch-cli/src/combine_issues_commands.rs`. Focused local target; required CI ownership is [rust-full-shards](rust-testing.md#bash-shard-cargo-target-ownership). |
 | `make test-legacy-title-prefix-literals-scope` | **Normative scope** for legacy `[IN PROGRESS]` / `[PLANNED]` bracket literals outside `larch-logs/`: the `ALLOW=(…)` list inside `scripts/test-legacy-title-prefix-literals-scope.sh` is the source of truth (not a naive repo-wide “zero `git grep` hits” rule). The harness runs allow-listed `git grep` over hits from the same pattern. It runs through the CI harness lane and can be selected explicitly through the manual pre-commit stage. Exercises `scripts/test-legacy-title-prefix-literals-scope.sh`. A `make lint` prerequisite via the `test-harnesses-2` shard partition. |
 | `make test-quick-mode-docs-sync` | Run the regression and self-test harnesses for `/implement` Step 5 public-doc sync and required cross-references. A `make lint` prerequisite via `test-harnesses-2`. |
 | `make test-harness-shards-coverage` | Run the structural drift detector for the `test-harnesses-N` shard lists. It checks assignment, uniqueness, naming, `.PHONY` membership, aggregate membership, self-reference, and rejection of non-Bash recipes. A `make lint` prerequisite via `test-harnesses-2`. |
-| `cargo test --locked --package larch-cli --test integration developer_tooling_commands::` | Run focused Rust regression coverage for `alias generate`, `alias resolve-target`, `residual-bash paths`, and `verify skill-called`. Covers alias YAML bytes, plugin/consumer target resolution, private routing, invalid names, path spaces, manifest validation and typed Git intersection, sentinels, regex verification, and commit deltas. |
-| `make test-alias-structure` | Run the shared Rust `skill-structure` rule over the declarative live prompt contracts. The file-bug, design, implement, learn-from-bugs, research, and review structure aliases invoke the same rule for compatibility. These Cargo-backed aliases stay outside the Bash shard lists. |
+| `cargo test --locked --package larch-cli --test integration developer_tooling_commands::` | Run focused Rust regression coverage for `residual-bash paths` and `verify skill-called`. Covers path spaces, manifest validation and typed Git intersection, sentinels, regex verification, and commit deltas. |
+| `make test-implement-structure` | Run the shared Rust `skill-structure` rule over the declarative live prompt contracts. The file-bug, design, learn-from-bugs, research, and review structure targets invoke the same rule for compatibility. These Cargo-backed targets stay outside the Bash shard lists. |
 | `make test-prompt-template-invariants` | Run the cross-cutting prompt-template structural invariants harness across review dispatch, plan voters, review-and-fix, renderers, scout prompts, and vendor review. It prevents refactors from silently removing structured-output and anti-narrative requirements. A `make lint` prerequisite via `test-harnesses-2`. |
 | `make test-decompose-file-issues` | Run Rust design-decomposition integration coverage for partition filing and original-issue close helpers. |
 | `make test-decompose-panel-dispatch` | Run Rust design-decomposition integration coverage for panel dispatch, partial output binding, and degraded-panel signaling. |

@@ -6,10 +6,11 @@ use std::{
     fmt::Write as _,
     fs,
     fs::OpenOptions,
-    future::Future,
+    future::{Future, poll_fn},
     io::Write as _,
     path::{Path, PathBuf},
     process::ExitCode,
+    task::Poll,
     time::Duration,
 };
 
@@ -39,6 +40,10 @@ const IDEMPOTENCY_DEPTH: usize = 3;
 
 /// Attempts a single read-only GitHub call makes across transient failures.
 const TRANSIENT_READ_ATTEMPTS: u32 = 4;
+
+/// Pull requests read at the same time. GitHub limits concurrent requests, and
+/// a release window can hold hundreds.
+const CONCURRENT_READS: usize = 8;
 
 /// Pre-retry backoff before the 2nd, 3rd, and later attempts.
 const fn transient_read_backoff(attempt: u32) -> Duration {
@@ -80,6 +85,32 @@ where
             }
         }
     }
+}
+
+/// Await all `reads` at the same time and return their outputs in order.
+async fn read_together<F: Future>(reads: impl IntoIterator<Item = F>) -> Vec<F::Output> {
+    let mut pending: Vec<_> = reads
+        .into_iter()
+        .map(|read| (Box::pin(read), None))
+        .collect();
+    poll_fn(move |context| {
+        let mut waiting = false;
+        for (read, output) in &mut pending {
+            if output.is_none() {
+                match read.as_mut().poll(context) {
+                    Poll::Ready(value) => *output = Some(value),
+                    Poll::Pending => waiting = true,
+                }
+            }
+        }
+        if waiting {
+            Poll::Pending
+        } else {
+            let done = std::mem::take(&mut pending);
+            Poll::Ready(done.into_iter().filter_map(|(_, output)| output).collect())
+        }
+    })
+    .await
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -680,20 +711,27 @@ async fn select_pull_requests<S: ReleasePlanningService + ?Sized>(
     let mut ignored = BTreeSet::new();
     let mut release_pull_requests = BTreeSet::new();
     let mut unresolved = BTreeSet::new();
-    for number in suffix_numbers {
-        match retry_transient(|| service.pull_request(cancellation, owner, name, number)).await {
-            Ok(pull_request) if is_release_subject(&pull_request.title) => {
-                release_pull_requests.insert(pull_request.number);
-            }
-            Ok(pull_request) if is_log_housekeeping(&pull_request.title) => {
-                ignored.insert(pull_request.number);
-            }
-            Ok(pull_request) => {
-                written.insert(pull_request.number);
-                selected.push(pull_request);
-            }
-            Err(_) => {
-                unresolved.insert(number);
+    let suffix_numbers: Vec<u64> = suffix_numbers.into_iter().collect();
+    for numbers in suffix_numbers.chunks(CONCURRENT_READS) {
+        let reads = numbers.iter().map(|&number| async move {
+            let read = || service.pull_request(cancellation, owner, name, number);
+            (number, retry_transient(read).await)
+        });
+        for (number, read) in read_together(reads).await {
+            match read {
+                Ok(pull_request) if is_release_subject(&pull_request.title) => {
+                    release_pull_requests.insert(pull_request.number);
+                }
+                Ok(pull_request) if is_log_housekeeping(&pull_request.title) => {
+                    ignored.insert(pull_request.number);
+                }
+                Ok(pull_request) => {
+                    written.insert(pull_request.number);
+                    selected.push(pull_request);
+                }
+                Err(_) => {
+                    unresolved.insert(number);
+                }
             }
         }
     }

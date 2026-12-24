@@ -3,7 +3,7 @@ How skills compose to form the end-to-end development workflow in Larch.
 
 ## Skill Orchestration Hierarchy
 
-Skills are not invoked in a flat sequence. They form a hierarchical call graph where higher-level **stateful orchestrators** invoke lower-level skills and continue execution based on their side effects. The diagram below shows true orchestrators and their direct sub-skills; pure forwarders (`/im`, `/f`, `/fm`, `/block-issue`) are covered separately in the [Delegation Topology](#delegation-topology) subsection because they run no post-delegation logic. `/alias` is a hybrid (validate → delegate → verify) — it also appears in the Delegation Topology subsection.
+Skills are not invoked in a flat sequence. They form a hierarchical call graph where higher-level **stateful orchestrators** invoke lower-level skills and continue execution based on their side effects. The diagram below shows true orchestrators and their direct sub-skills; pure forwarders (`/im`, `/f`, `/fm`, `/block-issue`) are covered separately in the [Delegation Topology](#delegation-topology) subsection because they run no post-delegation logic.
 
 ```text
 graph TD
@@ -26,21 +26,19 @@ graph TD
 
 ## Delegation Topology
 
-Pure forwarders are **not** orchestrators — they validate input (when applicable), call the Skill tool exactly once, and exit. They run no logic after the child returns. This subsection also documents `/alias`, which is a hybrid: it validates, delegates to `/implement`, and then performs a mechanical sentinel-file verification (see `/alias` Step 4). Edges are labeled with the **arguments passed on that edge** (what the immediate child receives), not the final expansion — for single-hop delegation (`/im`, `/alias`) this is also what `/implement` sees.
+Pure forwarders are **not** orchestrators — they validate input (when applicable), call the Skill tool exactly once, and exit. They run no logic after the child returns. Edges are labeled with the **arguments passed on that edge** (what the immediate child receives), not the final expansion — for single-hop delegation (`/im`) this is also what `/implement` sees.
 
 ```text
 graph LR
     IM["/im"] -->|merge args| IMPLEMENT["/implement"]
-    ALIAS["/alias"] -->|args| IMPLEMENT
 ```
 
 - **`/im`** — prepends `--merge` to `$ARGUMENTS` and forwards to `/implement`. Equivalent to `/implement --merge <tail>` where `<tail>` is the forwarded argv (positional `<issue-N>` for PR-shaped flows).
 - **`/f`** — prepends `--force --self-review --self-implement` and forwards to `/implement`.
 - **`/fm`** — prepends `--force --self-review --self-implement --merge` and forwards to `/implement` (same as `/f --merge`).
-- **`/alias`** — hybrid: validates alias name, delegates to `/implement` (and any preset flags) to scaffold a new alias skill, then performs a sentinel-file verification (Step 4) that the expected `SKILL.md` was actually written. Auto-resolves the target directory: inside a Claude plugin source repo (two-file predicate `.claude-plugin/plugin.json` + `skills/implement/SKILL.md` at the git repo root) the alias goes under `skills/<n>/`; anywhere else, under `.claude/skills/<n>/`. Accepts optional `--merge` to merge the alias-creation PR and `--private` to force `.claude/skills/<n>/` even in a plugin repo (no-op in non-plugin repos).
 - **`/block-issue`** — pure delegator. Accepts two issue numbers (`ISSUE_A ISSUE_B`), resolves the blocker's numeric id, applies the native blocked-by dependency, and verifies the dependency was recorded by read-back. Thin wrapper around `scripts/larch.sh block-issue add-blocked-by`. No sub-skill delegation.
 
-Pure forwarders (`/im`, `/f`, `/fm`, `/block-issue`) are exempt from the post-invocation-verification and anti-halt-continuation rules defined in `skills/shared/subskill-invocation.md`. `/alias` is NOT exempt — it carries both the post-invocation sentinel check and the anti-halt banner/micro-reminder. See that document for the full classification rules.
+Pure forwarders (`/im`, `/f`, `/fm`, `/block-issue`) are exempt from the post-invocation-verification and anti-halt-continuation rules defined in `skills/shared/subskill-invocation.md`. See that document for the full classification rules.
 
 ## End-to-End Flow
 
@@ -100,8 +98,10 @@ Not every task requires the full `/implement` pipeline. Skills can be used indep
 - **`/report-tokens`** — Synchronize and analyze repository-scoped cached token-report JSON for `--skill=design|implement`. It optionally plots trends and posts a skill-prefixed report issue. Observability-only; no tracked run-log writes.
 - **`/clean-larch`** — Remove stale larch session temp directories from `~/.cache/larch/sessions/`, `/tmp`, and the OS temp root `$TMPDIR` resolves to (a per-user path distinct from `/tmp` on macOS) (`LARCH_CLEANUP_RETENTION_DAYS`, default 7); a directory is deleted only when the bounded `find -maxdepth 5` nested-activity scan finds no file newer than the cutoff — a directory with fresh deep activity (≤ 5 levels) is retained even when its top-level mtime is old. Reaps dangling `current-design-env-*.sh` symlinks. Always runnable; reports removal counts and an informational `SESSION_COUNT`. No git writes, no PRs — filesystem cleanup only.
 
-Shortcut aliases (covered in [Delegation Topology](#delegation-topology)):
+Shortcut skills (covered in [Delegation Topology](#delegation-topology)):
 - **`/im <args>`** ≡ `/implement --merge <args>`
+- **`/f <args>`** ≡ `/implement --force --self-review --self-implement <args>`
+- **`/fm <args>`** ≡ `/implement --force --self-review --self-implement --merge <args>`
 ## Flags
 
 Flags modify behavior across the skill hierarchy:
@@ -184,25 +184,13 @@ The invoking context performs the judgment inline. It must finish a source-item 
 
 On a GitLab `origin`, `/audit-epic <group&iid>` takes the same path. Its snapshot holds the group epic and every direct child of its hierarchy, in any project of the group. Corrective leaves are filed in the `origin` project with the `glab` user assigned, become children of the epic, and are linked by `is_blocked_by`. On both forges, `persist-proposal` and `apply` run one forge-neutral engine over the epic interface, so the same batch reaches the same outcome. The forges differ only where their models do: on GitHub every child also blocks its epic, while GitLab's close guard refuses to close an epic with an open child. GitHub's search-based snapshot also holds what GitHub's older leaf conventions name: `[LEAF OF N]` orphans and leaves listed only in the epic's leaf section, which apply attaches, and controlling epics the body references, which stay program context. For an epic whose leaves are all children and whose body references no other epic, both snapshots audit the same items. GitHub's epic interface supports only blockers in a leaf's own repository, so a child blocked from another repository stops apply before its first public mutation.
 
-## Migration governance aggregate
+## Admission checks
 
-`scripts/larch.sh issue migration-audit` composes migration admission,
-receipt, blocker, owner, lease, command-registry, retirement, clean-install, and
-runtime checks. It captures one immutable GitHub and repository snapshot, then
-passes that snapshot to every issue check. It emits JSON and a short count table
-without changing GitHub or repository state. The Rust adapter gathers its
-snapshot through typed GitHub, Git, filesystem, and in-process lint owners;
-callers enter through the verified bootstrap.
-
-The audit records closed historical Chief leaves as report-only plan or
-Rust-budget evidence, never by fabricating a retrospective plan, approval, or
-deviation. See [Issue-Anchored Plan](issue-anchored-plan.md#historical-chief-rust-line-budget-records)
-for the record's wire contract.
-
-Scheduled automation may archive the JSON and project it into one marker-keyed
-Chief issue comment. The workflow owns that write. See
-[Migration Governance Audit](migration-governance.md) for the report contract
-and failure behavior.
+An ordinary issue passes admission at `/implement` Preflight, before the coder
+launches, after a ship rebase, and before PR creation. Each check compares the
+plan receipt, native blockers, and declared owners with current evidence. See
+[Issue-Anchored Plan](issue-anchored-plan.md#plan-receipt-and-native-blocker-freshness-m4m5)
+for the tokens, the receipt refresh, and the refusals.
 
 ## CI-fix push sequencing
 

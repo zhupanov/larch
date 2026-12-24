@@ -307,24 +307,6 @@ migration_issue = 8118
 clean_install_test = "clean-install-agent-wait-reviewers"
 
 [[commands]]
-domain = "alias"
-verb = "generate"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7685
-migration_issue = 8387
-clean_install_test = "clean-install-alias-generate"
-
-[[commands]]
-domain = "alias"
-verb = "resolve-target"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7685
-migration_issue = 8387
-clean_install_test = "clean-install-alias-resolve-target"
-
-[[commands]]
 domain = "analyze-bugs"
 verb = "ledger"
 machine_stdout = false
@@ -1357,96 +1339,6 @@ owner = "rust"
 planning_issue = 7677
 migration_issue = 8067
 clean_install_test = "clean-install-cleanup-run"
-
-[[commands]]
-domain = "combine-issues"
-verb = "apply"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8181
-clean_install_test = "clean-install-combine-issues-apply"
-
-[[commands]]
-domain = "combine-issues"
-verb = "close-eligible"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8181
-clean_install_test = "clean-install-combine-issues-close-eligible"
-
-[[commands]]
-domain = "combine-issues"
-verb = "close-sources"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8181
-clean_install_test = "clean-install-combine-issues-close-sources"
-
-[[commands]]
-domain = "combine-issues"
-verb = "close-stale"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8181
-clean_install_test = "clean-install-combine-issues-close-stale"
-
-[[commands]]
-domain = "combine-issues"
-verb = "fetch"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8181
-clean_install_test = "clean-install-combine-issues-fetch"
-
-[[commands]]
-domain = "combine-issues"
-verb = "fetch-deps"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8181
-clean_install_test = "clean-install-combine-issues-fetch-deps"
-
-[[commands]]
-domain = "combine-issues"
-verb = "list-open"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8181
-clean_install_test = "clean-install-combine-issues-list-open"
-
-[[commands]]
-domain = "combine-issues"
-verb = "plan-audit"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8181
-clean_install_test = "clean-install-combine-issues-plan-audit"
-
-[[commands]]
-domain = "combine-issues"
-verb = "plan-inherited"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8181
-clean_install_test = "clean-install-combine-issues-plan-inherited"
-
-[[commands]]
-domain = "combine-issues"
-verb = "prose-audit"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8181
-clean_install_test = "clean-install-combine-issues-prose-audit"
 
 [[commands]]
 domain = "debate"
@@ -3420,15 +3312,6 @@ clean_install_test = "clean-install-issue-list-issues"
 
 [[commands]]
 domain = "issue"
-verb = "migration-audit"
-machine_stdout = true
-owner = "rust"
-planning_issue = 7685
-migration_issue = 8392
-clean_install_test = "clean-install-issue-migration-audit"
-
-[[commands]]
-domain = "issue"
 verb = "parse-input"
 machine_stdout = false
 owner = "rust"
@@ -3453,15 +3336,6 @@ owner = "rust"
 planning_issue = 9111
 migration_issue = 9111
 clean_install_test = "clean-install-issue-resolve-repo"
-
-[[commands]]
-domain = "issue"
-verb = "search-implementing"
-machine_stdout = true
-owner = "rust"
-planning_issue = 8927
-migration_issue = 8932
-clean_install_test = "clean-install-issue-search-implementing"
 
 [[commands]]
 domain = "issue"
@@ -5202,15 +5076,6 @@ owner = "rust"
 planning_issue = 7683
 migration_issue = 8079
 clean_install_test = "clean-install-run-log-materialize"
-
-[[commands]]
-domain = "run-log"
-verb = "migrate-layout"
-machine_stdout = true
-owner = "rust"
-planning_issue = 7683
-migration_issue = 8081
-clean_install_test = "clean-install-run-log-migrate-layout"
 
 [[commands]]
 domain = "run-log"
@@ -7346,11 +7211,6 @@ kind = "ci"
 rust = ["ci promote-rust-policy-candidate", "ci verify-main-cache-candidate"]
 
 [[callers]]
-path = ".github/workflows/migration-governance.yaml"
-kind = "ci"
-rust = ["issue migration-audit", "tracking-issue upsert-summary"]
-
-[[callers]]
 path = ".github/workflows/rust-release-assets.yaml"
 kind = "ci"
 rust = ["release asset-candidate", "release collect-assets", "release validate-assets"]
@@ -7496,11 +7356,6 @@ kind = "hook"
 rust = ["hook sessionstart-statusline"]
 
 [[callers]]
-path = "skills/alias/SKILL.md"
-kind = "skill"
-rust = ["alias generate", "alias resolve-target", "checks run-relevant", "verify skill-called"]
-
-[[callers]]
 path = "skills/audit-epic-run/SKILL.md"
 kind = "skill"
 rust = ["audit-epic-run check", "audit-epic-run decisions", "audit-epic-run figures", "audit-epic-run file", "audit-epic-run panel", "audit-epic-run read", "audit-epic-run rounds", "audit-epic-run start", "audit-epic-run tally", "audit-epic-run thread", "bgjob start", "bgjob wait", "run-log lifecycle-start", "session setup"]
@@ -7519,11 +7374,6 @@ rust = ["block-issue add-blocked-by"]
 path = "skills/clean-larch/SKILL.md"
 kind = "skill"
 rust = ["cleanup run"]
-
-[[callers]]
-path = "skills/combine-issues/SKILL.md"
-kind = "skill"
-rust = ["block-issue add-blocked-by", "combine-issues apply", "combine-issues close-eligible", "combine-issues close-sources", "combine-issues close-stale", "combine-issues fetch", "combine-issues fetch-deps", "combine-issues list-open", "combine-issues plan-audit", "combine-issues plan-inherited", "combine-issues prose-audit", "gh resolve-repo", "issue add-blocked-by", "issue search-implementing"]
 
 [[callers]]
 path = "skills/debate/SKILL.md"
@@ -8223,7 +8073,7 @@ rust = ["push rebase"]
 [[callers]]
 path = "skills/shared/subskill-invocation.md"
 kind = "skill"
-rust = ["alias generate", "checks run-relevant", "session setup", "verify skill-called"]
+rust = ["checks run-relevant", "session setup", "verify skill-called"]
 
 [[callers]]
 path = "skills/shared/topology.tsv"

@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::text::{positive_integer, python_str};
 
-/// One open GitHub issue, normalized for the combine and deps consumers.
+/// One open GitHub issue, normalized.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OpenIssueRow {
     number: u64,

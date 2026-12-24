@@ -568,6 +568,16 @@ fn unknown_domain_has_pinned_error_and_does_not_fallback() {
 }
 
 #[test]
+fn completed_layout_migration_has_no_command() {
+    larch()
+        .args(["run-log", "migrate-layout", "plan", "--help"])
+        .assert()
+        .code(2)
+        .stdout("")
+        .stderr("error: unrecognized subcommand\n");
+}
+
+#[test]
 fn missing_verb_has_pinned_help_and_usage_exit() {
     larch()
         .arg("example")
@@ -575,6 +585,19 @@ fn missing_verb_has_pinned_help_and_usage_exit() {
         .code(2)
         .stdout("")
         .stderr(EXAMPLE_HELP);
+}
+
+#[test]
+fn issue_rejects_the_retired_migration_audit_and_keeps_admission() {
+    larch()
+        .args(["issue", "migration-audit"])
+        .assert()
+        .code(2)
+        .stdout("")
+        .stderr("error: unrecognized subcommand\n");
+    for command in [["issue", "governance-gate"], ["plan-receipt", "refresh"]] {
+        larch().args(command).arg("--help").assert().success();
+    }
 }
 
 #[test]

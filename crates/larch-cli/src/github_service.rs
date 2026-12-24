@@ -55,20 +55,6 @@ impl ServiceFailure {
     }
 }
 
-/// List the complete issue history admitted by the service's transport policy.
-///
-/// # Errors
-///
-/// Returns an error when GitHub rejects the list request or the bounded
-/// transport cannot provide a complete history.
-pub async fn list_exhaustive_issues(
-    service: &OctocrabGitHubService,
-    cancellation: &Cancellation,
-    repository: &GitHubRepositoryRef,
-) -> Result<Vec<GitHubIssue>, String> {
-    list_exhaustive_issues_for_state(service, cancellation, repository, GitHubIssueState::All).await
-}
-
 /// List complete issue history for one state admitted by the transport policy.
 ///
 /// # Errors
@@ -122,7 +108,7 @@ pub fn with_github_service<T>(
 /// Run one operation against a hardened GitHub client using a reviewed
 /// transport policy.
 ///
-/// The migration audit and epic workflows have separately reviewed bounds.
+/// The epic auditor and the other epic workflows have separately reviewed bounds.
 /// Credential acquisition and client construction stay in this service and
 /// the adapter.
 pub fn with_github_service_policy<T>(
@@ -194,9 +180,9 @@ pub fn with_test_github_service<T>(factory: TestServiceFactory, action: impl FnO
 
 #[cfg(test)]
 mod tests {
-    use super::{ServiceFailure, list_exhaustive_issues};
+    use super::{ServiceFailure, list_exhaustive_issues_for_state};
     use larch_adapters::{github::OctocrabGitHubService, runtime::Cancellation};
-    use larch_core::GitHubRepositoryRef;
+    use larch_core::{GitHubIssueState, GitHubRepositoryRef};
     use larch_test_support::{HttpResponseBuilder, IssueServiceExchange, IssueServiceStub};
 
     #[test]
@@ -230,10 +216,11 @@ mod tests {
             .collect();
         let server = IssueServiceStub::start(exchanges).expect("start stub");
         let service = OctocrabGitHubService::with_test_base(server.base_url());
-        let error = list_exhaustive_issues(
+        let error = list_exhaustive_issues_for_state(
             &service,
             &Cancellation::new(),
             &GitHubRepositoryRef::new("o", "r").expect("repository"),
+            GitHubIssueState::All,
         )
         .await
         .expect_err("page limit refuses exhaustive history");

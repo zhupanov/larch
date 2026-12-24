@@ -238,9 +238,7 @@ session and preflight inputs are opened through canonical, no-follow confined
 paths; symlinked or non-regular routing, plan, sentinel, and lease-evidence
 files are refused rather than followed. Tracking-lease body snapshots are
 removed through the same confinement boundary after verification, including on
-the failure path. The Rust `issue migration-audit` command collects read-only
-evidence through the typed GitHub, Git, filesystem, and lint boundaries and has
-no issue mutation owner. The Rust `issue governance-gate` machine envelope
+the failure path. The Rust `issue governance-gate` machine envelope
 validates its caller-supplied repository root and body-file boundary before
 evaluating the canonical governance policy. Rust `plan-receipt refresh`
 validates its issue, repository root, preflight plan/snapshot, prior receipt,
@@ -395,14 +393,11 @@ ledgers to a separate work directory, and refuses unsafe write targets. Replay
 dispatch also forces calibration feedback off so a replay cannot feed its own
 result back into the synchronized corpus.
 
-The Rust-owned, operator-only `run-log migrate-layout` command is a bounded
-exception for creating the tool-first copies required by
-`character-ai/larch#8081`. Live mode accepts only the issue's exact S3 roots.
-It uses create-only writes, never deletes or overwrites remote objects, and
-verifies every downloaded target. Its published report contains identities,
-hashes, sizes, aggregate counts, and fixed status tokens. It excludes
-credentials, provider diagnostics, archive contents, and local absolute paths.
-The old prefixes served as rollback evidence until the separate cleanup issue
+The one-time migration that created the tool-first copies completed on
+2026-07-24. Its command has been removed, so no shipped command has authority
+to run it. The
+[operational record](../run-log-layout-migration-2026-07-24.md) is history. The
+old prefixes served as rollback evidence until the separate cleanup issue
 retired them on 2026-12-01.
 
 The Rust-owned, operator-only `run-log cleanup-old-prefixes` command (#7957)
@@ -524,9 +519,9 @@ repair state under the same lock. See
 [Run-log archive format](../run-log-archive.md).
 
 Normal synchronization rejects manifest-less archives and never loads a legacy
-migration descriptor or inventory. The retained legacy parser is available
-only to an explicit operator migration API. It does not discover normal
-repository configuration or change the sync trust boundary.
+migration descriptor or inventory. Only the operator-only `run-log
+cleanup-old-prefixes` command uses the retained legacy parser. It does not
+discover normal repository configuration or change the sync trust boundary.
 
 Corpus-derived evidence in a public run-log audit may record only
 `INVENTORY_SHA256`, aggregate sync counters, and fixed outcome tokens. It must

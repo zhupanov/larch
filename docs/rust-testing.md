@@ -394,7 +394,6 @@ followed by its table command; it has no other recipe lines.
 | --- | --- | --- |
 | `test-collect-agent-results` | `cargo test --locked --package larch-cli --test integration collector_commands::` | `collector_commands` |
 | `test-analyze` | `cargo test --locked --package larch-cli --bin larch analyze_issues_commands` | `analyze_issues_commands` |
-| `test-fetch-combinable-issues-filter` | `cargo test --locked --package larch-cli combine_issues_commands --bin larch` | `combine_issues_commands` |
 | `test-blocker` | `cargo test --locked --package larch-core --lib prose_blockers` | `prose_blockers` |
 | `test-check-clean-tree` | `cargo test --locked --package larch-cli --test integration cli::clean_tree_reports_clean_and_tracked_or_untracked_dirty_state` | `cli` |
 | `test-check-scope-reduction-marker` | `cargo test --locked --package larch-cli --test integration dirty_tree::scope_` | `dirty_tree` |

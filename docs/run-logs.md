@@ -34,11 +34,11 @@ the network. Without an explicit local corpus, analyzers require enabled
 storage and fail with configuration guidance instead of returning an empty
 corpus.
 
-## Tool-first layout migration
+## Tool-first layout migration (historical)
 
-Issue `character-ai/larch#8081` owns the Rust command that migrates the
-retained repository-first S3 corpora to the tool-first layout (the historical
-program is #7966):
+The 2026-07-24 migration (`character-ai/larch#7966`) moved the repository-first
+S3 corpora to the tool-first layout. It is complete, and its command has been
+removed:
 
 ```text
 s3://zhupanov/larch/run-logs/
@@ -48,12 +48,12 @@ s3://zhupanov/agent-lint/run-logs/
 ```
 
 The relative key remains `run-logs/<skill>/<run-id>.tar.gz`. Modern larch and
-agent-lint archives are copied byte for byte. Historical manifest-less larch
-archives are validated against the pinned migration inventory and rebuilt with
-the current canonical archive manifest. Every target then passes the normal
+agent-lint archives were copied byte for byte. Historical manifest-less larch
+archives were validated against the pinned migration inventory and rebuilt with
+the current canonical archive manifest. Every target then passed the normal
 manifest-based materializer.
 
-The migration writes its immutable audit report under
+The migration wrote its immutable audit report under
 `s3://zhupanov/larch/larch/migration-reports/`, outside `run-logs/`. The old
 source prefixes were retired on 2026-12-01 (see below). See the
 [2026-07-24 operational record](run-log-layout-migration-2026-07-24.md) for

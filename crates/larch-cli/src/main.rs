@@ -53,7 +53,6 @@ mod clarify_orchestrator;
 pub(crate) mod claude_commands;
 mod cleanup_commands;
 mod collector_commands;
-mod combine_issues_commands;
 mod debate_commands;
 mod debate_publication_commands;
 mod decompose_commands;
@@ -121,7 +120,6 @@ mod kill_background;
 mod launcher_support;
 mod learn_from_bugs_commands;
 mod merge_commands;
-mod migration_audit_commands;
 mod migration_governance_commands;
 mod oos_commands;
 mod oos_file_commands;
@@ -209,7 +207,7 @@ use audit_epic_commands::AuditEpicCommand;
 use audit_epic_run_commands::AuditEpicRunCommand;
 use ci_selection::CiCommand;
 use ci_timing::CiTimingCommand;
-use developer_tooling_commands::{AliasCommand, ResidualBashCommand, VerifyCommand};
+use developer_tooling_commands::{ResidualBashCommand, VerifyCommand};
 use external_defaults_commands::ExternalDefaultsCommand;
 use git_commands::GitCommand;
 use implement_epic_commands::ImplementEpicCommand;
@@ -250,9 +248,6 @@ enum Domain {
     /// Plan-review workflow commands.
     #[command(subcommand, name = "plan-review")]
     PlanReview(PlanReviewCommand),
-    /// Alias generation and target-resolution helpers.
-    #[command(subcommand)]
-    Alias(AliasCommand),
     /// Issue blocker discovery.
     #[command(subcommand)]
     Blocker(BlockerCommand),
@@ -301,9 +296,6 @@ enum Domain {
     /// Audit an epic's `/implement-epic` runs and vote on skill changes (`/audit-epic-run`).
     #[command(subcommand, name = "audit-epic-run")]
     AuditEpicRun(AuditEpicRunCommand),
-    /// Combine related issues while preserving their dependency graph.
-    #[command(subcommand, name = "combine-issues")]
-    CombineIssues(CombineIssuesCommand),
     /// Durable two-round debate protocol commands.
     #[command(subcommand)]
     Debate(DebateCommand),
@@ -624,9 +616,6 @@ enum RunLogCommand {
     /// Verify and atomically materialize one archived run-log tree.
     #[command(name = "materialize", disable_help_flag = true)]
     Materialize(RawCompatibilityArguments),
-    /// Plan, apply, and independently verify the one-time run-log layout migration.
-    #[command(name = "migrate-layout", disable_help_flag = true)]
-    MigrateLayout(RawCompatibilityArguments),
     /// Clean redundant artifacts from completed historical implement run logs.
     #[command(name = "cleanup-implement-logs", disable_help_flag = true)]
     CleanupImplementLogs(RawCompatibilityArguments),
@@ -1417,9 +1406,6 @@ enum IssueCommand {
     /// Emit one issue field as the single `VALUE` row.
     #[command(disable_help_flag = true)]
     Info(RawCompatibilityArguments),
-    /// Read one immutable migration-governance audit snapshot.
-    #[command(name = "migration-audit", disable_help_flag = true)]
-    MigrationAudit(RawCompatibilityArguments),
     /// Evaluate blocker, receipt, and owner admission policy.
     #[command(name = "governance-gate", disable_help_flag = true)]
     GovernanceGate(RawCompatibilityArguments),
@@ -1438,9 +1424,6 @@ enum IssueCommand {
     /// Print the project `/issue` files into, on GitHub or GitLab.
     #[command(name = "resolve-repo", disable_help_flag = true)]
     ResolveRepo(RawCompatibilityArguments),
-    /// Find one open design or implementation issue that names a path.
-    #[command(name = "search-implementing", disable_help_flag = true)]
-    SearchImplementing(RawCompatibilityArguments),
     /// Emit one issue's state, URL, and pull-request discrimination.
     #[command(disable_help_flag = true)]
     State(RawCompatibilityArguments),
@@ -2081,40 +2064,6 @@ enum ScoutCommand {
     /// Filter a scouted manifest to the caller's cap and panel mode.
     #[command(name = "filter-manifest", disable_help_flag = true)]
     FilterManifest(RawCompatibilityArguments),
-}
-
-#[derive(Subcommand)]
-enum CombineIssuesCommand {
-    /// Fetch combinable open issues.
-    #[command(disable_help_flag = true)]
-    Fetch(RawCompatibilityArguments),
-    /// Fetch native dependency edges for source issues.
-    #[command(name = "fetch-deps", disable_help_flag = true)]
-    FetchDeps(RawCompatibilityArguments),
-    /// List normalized open issue rows.
-    #[command(name = "list-open", disable_help_flag = true)]
-    ListOpen(RawCompatibilityArguments),
-    /// Decide which source issues may safely close.
-    #[command(name = "close-eligible", disable_help_flag = true)]
-    CloseEligible(RawCompatibilityArguments),
-    /// Compose remapped inherited dependency edges.
-    #[command(name = "plan-inherited", disable_help_flag = true)]
-    PlanInherited(RawCompatibilityArguments),
-    /// Audit explicit dependency declarations in issue prose.
-    #[command(name = "prose-audit", disable_help_flag = true)]
-    ProseAudit(RawCompatibilityArguments),
-    /// Combine tier-one and tier-two dependency candidates.
-    #[command(name = "plan-audit", disable_help_flag = true)]
-    PlanAudit(RawCompatibilityArguments),
-    /// Create a combined issue and optionally close its sources.
-    #[command(disable_help_flag = true)]
-    Apply(RawCompatibilityArguments),
-    /// Close sources after the dependency plan permits it.
-    #[command(name = "close-sources", disable_help_flag = true)]
-    CloseSources(RawCompatibilityArguments),
-    /// Close stale or rejected sources with an optional comment.
-    #[command(name = "close-stale", disable_help_flag = true)]
-    CloseStale(RawCompatibilityArguments),
 }
 
 #[derive(Subcommand)]
@@ -2891,7 +2840,6 @@ fn run(
                 redact_commands::scrub_submodule_paths(&arguments.arguments)
             }
         }),
-        Domain::Alias(command) => Ok(developer_tooling_commands::run_alias(command)),
         Domain::Bootstrap(BootstrapCommand::Invoke(arguments)) => {
             Ok(bootstrap_commands::invoke(&arguments.arguments))
         }
@@ -3194,38 +3142,6 @@ fn run(
             DepsCommand::Plan(arguments) => deps_audit_commands::plan(&arguments.arguments),
             DepsCommand::Apply(arguments) => deps_audit_commands::apply(&arguments.arguments),
         }),
-        Domain::CombineIssues(command) => Ok(match command {
-            CombineIssuesCommand::Fetch(arguments) => {
-                combine_issues_commands::dispatch("fetch", &arguments.arguments)
-            }
-            CombineIssuesCommand::FetchDeps(arguments) => {
-                combine_issues_commands::dispatch("fetch-deps", &arguments.arguments)
-            }
-            CombineIssuesCommand::ListOpen(arguments) => {
-                combine_issues_commands::dispatch("list-open", &arguments.arguments)
-            }
-            CombineIssuesCommand::CloseEligible(arguments) => {
-                combine_issues_commands::dispatch("close-eligible", &arguments.arguments)
-            }
-            CombineIssuesCommand::PlanInherited(arguments) => {
-                combine_issues_commands::dispatch("plan-inherited", &arguments.arguments)
-            }
-            CombineIssuesCommand::ProseAudit(arguments) => {
-                combine_issues_commands::dispatch("prose-audit", &arguments.arguments)
-            }
-            CombineIssuesCommand::PlanAudit(arguments) => {
-                combine_issues_commands::dispatch("plan-audit", &arguments.arguments)
-            }
-            CombineIssuesCommand::Apply(arguments) => {
-                combine_issues_commands::dispatch("apply", &arguments.arguments)
-            }
-            CombineIssuesCommand::CloseSources(arguments) => {
-                combine_issues_commands::dispatch("close-sources", &arguments.arguments)
-            }
-            CombineIssuesCommand::CloseStale(arguments) => {
-                combine_issues_commands::dispatch("close-stale", &arguments.arguments)
-            }
-        }),
         Domain::ExecutionIssues(command) => Ok(match command {
             ExecutionIssuesCommand::Append(arguments) => {
                 execution_issue_commands::append(&arguments.arguments)
@@ -3482,9 +3398,6 @@ fn run(
                 issue_input_commands::fetch_issue_details(&arguments.arguments)
             }
             IssueCommand::Info(arguments) => issue_commands::info(&arguments.arguments),
-            IssueCommand::MigrationAudit(arguments) => {
-                migration_audit_commands::run(&arguments.arguments)
-            }
             IssueCommand::GovernanceGate(arguments) => {
                 migration_governance_commands::governance_gate(&arguments.arguments)
             }
@@ -3508,9 +3421,6 @@ fn run(
             }
             IssueCommand::ResolveRepo(arguments) => {
                 issue_input_commands::resolve_repo(&arguments.arguments)
-            }
-            IssueCommand::SearchImplementing(arguments) => {
-                issue_commands::search_implementing(&arguments.arguments)
             }
             IssueCommand::State(arguments) => issue_commands::state(&arguments.arguments),
             IssueCommand::WriteSentinel(arguments) => {
@@ -4016,9 +3926,6 @@ fn run(
         Domain::RunLog(RunLogCommand::Materialize(arguments)) => {
             Ok(run_log_commands::materialize(&arguments.arguments))
         }
-        Domain::RunLog(RunLogCommand::MigrateLayout(arguments)) => Ok(
-            run_log_migration_commands::migrate_layout(&arguments.arguments),
-        ),
         Domain::RunLog(RunLogCommand::CleanupImplementLogs(arguments)) => Ok(
             run_log_cleanup_commands::cleanup_implement_logs(&arguments.arguments),
         ),

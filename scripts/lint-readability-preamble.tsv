@@ -14,11 +14,9 @@ skills/design/references/finalize-step5-failures.md	orchestrator-inline	1
 skills/design/references/brainstorm-prompts.md	external-prompt	3	standard	
 skills/design/references/plan-review.md	orchestrator-inline	0
 skills/design/references/plan-review-runtime.md	external-prompt	1	plan-review
-skills/alias/SKILL.md	orchestrator-inline	1		
 skills/block-issue/SKILL.md	orchestrator-inline	1		
 skills/file-bug/SKILL.md	orchestrator-inline	1		
 skills/clean-larch/SKILL.md	orchestrator-inline	1		
-skills/combine-issues/SKILL.md	orchestrator-inline	1		
 skills/deps/SKILL.md	orchestrator-inline	1		
 skills/difficulty-calibration/SKILL.md	orchestrator-inline	1		
 skills/fluff-analysis/SKILL.md	orchestrator-inline	1		

@@ -36,7 +36,7 @@ const SCHEMA_VERSION: u32 = 3;
 /// Domains whose every Rust command needs an installed case, called or not.
 /// Rust code reaches many of these commands, and caller discovery does not read
 /// Rust. A domain with no command left needs no entry change here.
-const INSTALLED_CASE_DOMAINS: [&str; 60] = [
+const INSTALLED_CASE_DOMAINS: [&str; 59] = [
     "admission",
     "agent",
     "analyze-bugs",
@@ -53,7 +53,6 @@ const INSTALLED_CASE_DOMAINS: [&str; 60] = [
     "bootstrap",
     "calibration-replay",
     "cleanup",
-    "combine-issues",
     "deps",
     "difficulty",
     "difficulty-calibration",
@@ -148,12 +147,6 @@ impl Rule for CommandRegistryRule {
         findings.extend(unregistered_caller_findings(repository, &ledger)?);
         Ok(RuleOutput::from_findings(findings))
     }
-}
-
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct CommandAuditSelector {
-    pub domain: String,
-    pub verb: String,
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -1208,26 +1201,6 @@ fn after_variable_reference<'content>(line: &'content str, name: &str) -> Option
     None
 }
 
-/// Return every command selector the canonical registry recognizes.
-///
-/// # Errors
-///
-/// Returns an error when the registry is unavailable, malformed, or contains
-/// duplicate selectors.
-pub fn command_audit_selectors(
-    repository: &Repository,
-) -> Result<Vec<CommandAuditSelector>, LintError> {
-    let ledger = repository.command_registry_analysis().ledger(repository)?;
-    let commands = command_map(&ledger)?;
-    Ok(commands
-        .keys()
-        .map(|key| CommandAuditSelector {
-            domain: key.domain.clone(),
-            verb: key.verb.clone(),
-        })
-        .collect())
-}
-
 /// Return every selector the registry marks Rust-owned.
 pub fn rust_owned_selectors(repository: &Repository) -> Result<BTreeSet<String>, LintError> {
     let ledger = repository.command_registry_analysis().ledger(repository)?;
@@ -1349,13 +1322,7 @@ pub fn audit_migration_issue_commands(
         .map_err(|error| LintError::new(format!("{}: {error}", input_path.display())))
 }
 
-/// Compare rendered migration-issue command evidence with the registry.
-///
-/// # Errors
-///
-/// Returns an error when the JSON contract, issue rows, command selectors, or
-/// command registry is invalid.
-pub fn audit_migration_issue_commands_content(
+fn audit_migration_issue_commands_content(
     repository: &Repository,
     content: &str,
 ) -> Result<RuleOutput, LintError> {

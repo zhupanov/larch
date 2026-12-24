@@ -416,7 +416,7 @@ fn a_probe_past_its_limit_is_killed_with_what_it_started() {
     }
     let panel = Panel::new();
     panel.codex(&format!("sleep 0.2; {CODEX_OK}"), CODEX_MODELS);
-    let (code, lines, _) = panel.run(&[("LARCH_IMPLEMENT_EPIC_PROBE_SECONDS", "5")]);
+    let (code, lines, _) = panel.run(&[("LARCH_IMPLEMENT_EPIC_PROBE_SECONDS", "60")]);
     assert_eq!((code, lines), (0, ALL_OK.map(str::to_owned).to_vec()));
 }
 

@@ -8,7 +8,6 @@ Commands:
   review                    Review pipeline commands
   review-and-fix            Repair code-review findings
   plan-review               Plan-review workflow commands
-  alias                     Alias generation and target-resolution helpers
   blocker                   Issue blocker discovery
   block-issue               Native issue blocked-by dependency mutations
   calibration-replay        Recorded voter-calibration fixture replay commands
@@ -24,7 +23,6 @@ Commands:
   audit-epic                Audit one managed epic and reconcile its exhaustive corrective batch
   implement-epic            Drive one epic's plan of steps to done across fresh sessions (`/implement-epic`)
   audit-epic-run            Audit an epic's `/implement-epic` runs and vote on skill changes (`/audit-epic-run`)
-  combine-issues            Combine related issues while preserving their dependency graph
   debate                    Durable two-round debate protocol commands
   dirty-tree                Working-tree checkpoint and scope compatibility commands
   deps                      The `/deps` open-issue dependency audit: reads, plan, and one apply

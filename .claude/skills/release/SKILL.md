@@ -538,7 +538,9 @@ checkout, uploads the archive to the draft, dispatches the asset
 workflow at the tag to sign it, and waits for that run. It needs an Apple
 Silicon Mac. It first waits for a running early build, then finishes in that
 build's worktree. Without a usable early build it starts from scratch in a
-temporary one. Wait for it only through this command, with Bash `timeout: 330000`:
+temporary one. The job log shows how long each phase took, in lines that start
+with `release build:`.
+Wait for it only through this command, with Bash `timeout: 330000`:
 
 ```bash
 NOTES_DIR="$(dirname "$PR_LIST_FILE")"

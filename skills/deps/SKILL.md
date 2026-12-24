@@ -131,7 +131,7 @@ CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.
 
 Read `$DEPS_TMPDIR/explicit-refs.json`. Merge every explicit edge into the proposal set with `source=explicit`, `confidence=high`, and the helper-provided reason.
 
-The explicit pass scans every open issue body and fetched comments. It uses the same prose rules as `/combine-issues`: the shared blocked-by keyword scan for blocked-by references, and a line-opening `Blocks` or `Blocking` scan for blocks references.
+The explicit pass scans every open issue body and fetched comments. It finds blocked-by references with the shared blocked-by keyword scan (`parse_prose_blockers`), and blocks references with a scan for lines that open with `Blocks` or `Blocking` (`parse_prose_blocks`).
 
 ## Step 3: Infer latent semantic dependencies
 

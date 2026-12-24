@@ -82,8 +82,8 @@ child passes them to start as `--parent-skill "<parent-name>" --parent-run-id
 "<parent-run-id>"`. Parent and child keep distinct `RUN_ID` values and distinct
 archives.
 
-Aliases are parent invocations, not alternate names for the target run. Start
-and finish the alias under its alias name. When invoking its target through the
+Forwarding skills, such as `/im`, are parent invocations, not alternate names
+for the target run. Start and finish the forwarder under its own name. When invoking its target through the
 Skill tool, pass the parsed `CONTEXT_FILE` as the target's leading internal
 `--lifecycle-parent-context` argument before all target arguments, so the target
 starts with a distinct child ID and immutable parent metadata. Apply the same

@@ -326,7 +326,9 @@ and an exclusive system lock allows one at a time.
 Then every step above runs in full: tests, release compile, and executable
 checks. Only Cargo's compiled output in `target/` carries over. The worktree is
 removed after that one use. Otherwise `build-assets` uses a new temporary
-worktree.
+worktree. A request to stop ends the running Cargo call with the processes below
+it, and then tries to remove the worktree. If that fails, the next early build
+removes an abandoned early build.
 
 A finished archive stays in the same private directory until the workflow has
 signed it, so a failed upload does not cost a new build. A rerun uses it only for
@@ -770,17 +772,11 @@ it, while new objects are verified through returned and fetched metadata. No
 run-log production route uses the AWS CLI. The complete hard-cutover boundary
 lives in [Run-log storage contracts](../run-log-archive.md#rust-handoff).
 
-The Rust-owned one-time `character-ai/larch#8081` layout migration uses the
-same normalized S3 transport. Live plan, apply, and verify operations accept
-only the fixed old and tool-first roots for the larch and agent-lint client
-repositories. Apply requires an explicit live-migration authorization flag.
-Final report publication requires a separate authorization flag. Both archive
-and report uploads are create-only. Source objects, target objects, provider
-credentials, and provider diagnostics are never mutated or disclosed by the
-migration report.
+The one-time layout migration completed on 2026-07-24. Its command and its
+live-migration authorization flag have been removed.
 
 Deletion uses a separate `ObjectDelete` port, so the shared `ObjectStore` port
-and its publish, sync, and migration consumers cannot delete. Only the #7957
+and its publish and sync consumers cannot delete. Only the #7957
 `run-log cleanup-old-prefixes apply` phase uses it. The S3 adapter sends one
 `DeleteObject` request per exact key with the planned ETag in `If-Match`. It
 never deletes by prefix, wildcard, shell command, or lifecycle rule. Apply
@@ -851,15 +847,14 @@ adapter crate. The [GitHub service inventory](../github-service-inventory.md)
 names client and operation owners. Parity fixtures independently block all
 GitHub credential variables.
 
-The read-only migration-governance aggregate is the documented
-exhaustive-history exception: its dedicated typed client policy admits at most
-100 pages and 10,000 raw issue-list rows, with a 256 KiB per-field limit for
-historical plan bodies and a fixed three-minute aggregate deadline. Each page
-read, including its bounded retry sequence, retains the ordinary 60-second
-deadline. It retains the standard response-byte and nesting limits, and refuses
-a larger corpus, field, or deadline overrun rather than silently dropping
-historical managed leaves; ordinary GitHub operations retain the smaller general
-transport bound.
+The epic auditor is the documented bounded-history exception. Its dedicated
+typed client policy admits at most 100 pages and 10,000 raw issue rows, with a
+256 KiB per-field limit for historical plan bodies. Each page of an issue list,
+including its bounded retry sequence, retains the ordinary 60-second deadline.
+The policy retains the standard response-byte and nesting limits. The
+historical search refuses incomplete results rather than silently dropping
+managed leaves. Ordinary GitHub operations retain the smaller general transport
+bound.
 
 Repository, issue, comment, label, and search responses are untrusted data. The
 Rust operation adapter converts Octocrab models immediately into larch-owned

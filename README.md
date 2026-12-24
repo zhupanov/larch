@@ -16,7 +16,7 @@ Active development, issues, and releases are hosted at [zhupanov/larch](https://
 
 ## Support Skills
 
-- Manage issues and their dependencies: `/issue`, `/epic`, `/implement-epic`, `/audit-epic-run`, `/audit-epic`, `/file-bug`, `/triage`, `/combine-issues`, `/block-issue`, `/deps`
+- Manage issues and their dependencies: `/issue`, `/epic`, `/implement-epic`, `/audit-epic-run`, `/audit-epic`, `/file-bug`, `/triage`, `/block-issue`, `/deps`
 - Various analysis tools: `/report-tokens`, `/fluff-analysis`, `/difficulty-calibration`, `/rejected-analysis`, `/analyze-issues`, `/audit-runs`
 - `larch` management: `/status`, `/upgrade-larch`
 
@@ -33,7 +33,7 @@ Active development, issues, and releases are hosted at [zhupanov/larch](https://
 - **Reference**
   - [Features](#features)
   - [Skills](#skills)
-  - [Aliases](#aliases)
+  - [Forwarding skills](#forwarding-skills)
   - [Review Agents](docs/review-agents.md) — the unified `code-reviewer` archetype
   - [Run Logs](docs/run-logs.md) — remote run archives, local cache copies, manifests, and tracking-issue comments
   - [Run-log Storage Contracts](docs/run-log-archive.md) — configuration resolution, provider operations, archive and cache layouts, sync, errors, and Rust handoff
@@ -66,7 +66,7 @@ Active development, issues, and releases are hosted at [zhupanov/larch](https://
 
 ## Skills
 
-larch ships **public skills** with the plugin (`skills/`); **private** skills live under `.claude/skills/` and are dev-only (not exported). Both are listed below; shortcut **aliases** are in the [Aliases](#aliases) section. See [docs/skills.md](docs/skills.md) for full per-skill detail.
+larch ships **public skills** with the plugin (`skills/`); **private** skills live under `.claude/skills/` and are dev-only (not exported). Both are listed below; skills that only forward to another skill are in the [Forwarding skills](#forwarding-skills) section. See [docs/skills.md](docs/skills.md) for full per-skill detail.
 
 ### Public skills
 
@@ -75,12 +75,6 @@ larch ships **public skills** with the plugin (`skills/`); **private** skills li
     <tr><th>Name</th><th>Arguments</th></tr>
   </thead>
   <tbody>
-    <tr>
-      <td><a href="docs/skills.md#alias"><code>/alias</code></a></td>
-      <td><code>[--merge] [--private] &lt;alias-name&gt; &lt;target-skill&gt; [preset-flags...]</code></td>
-    </tr>
-    <tr><td colspan="2">Create an alias for a larch skill with preset flags. Auto-routes to <code>skills/&lt;n&gt;/</code> in plugin source repos and <code>.claude/skills/&lt;n&gt;/</code> elsewhere; <code>--private</code> forces the latter.</td></tr>
-    <tr><td colspan="2"><hr></td></tr>
     <tr>
       <td><a href="docs/skills.md#block-issue"><code>/block-issue</code></a></td>
       <td><code>&lt;ISSUE_A&gt; &lt;ISSUE_B&gt; [--repo owner/name] --operator-invoked [--triage-controlled --expected-updated-at TIMESTAMP]</code></td>
@@ -104,12 +98,6 @@ larch ships **public skills** with the plugin (`skills/`); **private** skills li
       <td><code>[--run-id &lt;ID&gt;]</code></td>
     </tr>
     <tr><td colspan="2">Remove stale larch session temp directories from <code>~/.cache/larch/sessions/</code>, <code>/tmp</code>, and the OS temp root <code>$TMPDIR</code> resolves to (a per-user path distinct from <code>/tmp</code> on macOS) by a bounded five-level nested-activity scan (<code>LARCH_CLEANUP_RETENTION_DAYS</code>, default 7): a directory is deleted only when the scan finds no file newer than the cutoff, so a directory with fresh deep activity is retained even when its top-level mtime is stale. Live session directories named by current environment or session pointers are retained regardless of age. Reaps dangling <code>current-design-env-*.sh</code> symlinks. Always runnable regardless of concurrent Claude sessions.</td></tr>
-    <tr><td colspan="2"><hr></td></tr>
-    <tr>
-      <td><a href="docs/skills.md#combine-issues"><code>/combine-issues</code></a></td>
-      <td><code>[--oos]</code></td>
-    </tr>
-    <tr><td colspan="2">Combine related issues from the 100 most recent open issues into fewer broader ones (closing the sources) to reduce token spend. <code>--oos</code> operates only on <code>[OOS]</code>-prefixed issues, discards stale items, and proposes an aggressive combination scheme.</td></tr>
     <tr><td colspan="2"><hr></td></tr>
     <tr>
       <td><a href="docs/skills.md#audit-epic"><code>/audit-epic</code></a></td>
@@ -318,22 +306,16 @@ For tracked line counts and `larch-logs` sizes, run `scripts/larch.sh repo size`
       <td><code>--repo-root DIR (--changed-from-git | PATH...)</code></td>
     </tr>
     <tr><td colspan="2">Bounded local Rust selector: maps changed paths to the smallest safe default-feature Clippy package or target set. It is used by the local pre-commit hook and <code>make rust-check</code>; CI owns exhaustive Rust checks.</td></tr>
-    <tr><td colspan="2"><hr></td></tr>
-    <tr>
-      <td><a href="docs/migration-governance.md"><code>scripts/larch.sh issue migration-audit</code></a></td>
-      <td><code>--repo owner/name --chief N [--output FILE] [--table-output stderr|stdout|none]</code></td>
-    </tr>
-    <tr><td colspan="2">Read-only aggregate for migration plans, blockers, owners, leases, command migration, clean-install coverage, and production runtime escape hatches. Emits stable JSON plus an optional count table.</td></tr>
   </tbody>
 </table>
 
 See [docs/skills.md](docs/skills.md) for full details on each skill.
 
-## Aliases
+## Forwarding skills
 
-Shortcut skills shipped with the plugin. Each alias forwards to an existing skill with preset flags.
+Ordinary skills shipped with the plugin that forward to an existing skill, some with preset flags.
 
-| Alias | Equivalent |
+| Skill | Equivalent |
 |---|---|
 | [`/im`](docs/skills.md#im) | `/implement --merge` (same public flags as `/implement`; requires positional `<issue-N>`) |
 | [`/f`](docs/skills.md#f) | `/implement --force --self-review --self-implement` (same public flags as `/implement`; requires positional `<issue-N>`) |

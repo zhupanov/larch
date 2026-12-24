@@ -188,6 +188,57 @@ fn dry_run_lists_the_same_changes_as_execute_without_mutating_first() {
 }
 
 #[test]
+fn transcript_upgrade_keeps_member_order_for_missing_false_and_empty_fields() {
+    let fixture = Fixture::new();
+    let run = fixture.completed_run("run-ordered");
+    write(
+        &run.join("session-transcript.jsonl"),
+        concat!(
+            // A header with no version gains one after its existing members.
+            r#"{"zeta":false,"alpha":[]}"#,
+            "\n",
+            // An assistant record with no blocks gains an empty list last.
+            r#"{"role":"assistant","empty":{},"flag":false}"#,
+            "\n",
+            r#"{"role":"user","text":"","blocks":[]}"#,
+            "\n",
+            r#"{"zeta":0,"role":"assistant","blocks":["#,
+            // The first truthy path wins; null, false and empty ones are passed over.
+            r#"{"type":"tool_call","input":{"path":"c","file_path":"","notebook_path":"b"},"name":"Edit"},"#,
+            r#"{"type":"tool_call","name":"Write","input":{"file_path":null,"notebook_path":false,"path":[]},"id":0},"#,
+            r#"{"type":"tool_call","name":"Edit","input":{"file_path":{},"notebook_path":0,"path":["p"]}},"#,
+            r#"{"type":"tool_call","name":"Edit","input":{}},"#,
+            r#"{"type":"tool_call","name":"Edit"}"#,
+            r#"],"alpha":null}"#,
+            "\n",
+        ),
+    );
+
+    let executed = fixture.command(&["--execute"]);
+
+    assert!(executed.status.success(), "execute should succeed");
+    assert_eq!(
+        fs::read_to_string(run.join("session-transcript.jsonl")).expect("transcript should remain"),
+        concat!(
+            r#"{"zeta":false,"alpha":[],"v":2}"#,
+            "\n",
+            r#"{"role":"assistant","empty":{},"flag":false,"blocks":[]}"#,
+            "\n",
+            r#"{"role":"user","text":"","blocks":[]}"#,
+            "\n",
+            r#"{"zeta":0,"role":"assistant","blocks":["#,
+            r#"{"type":"tool_call","input":{"file_path":"b","input_bytes":52},"name":"Edit"},"#,
+            r#"{"type":"tool_call","name":"Write","input":{"file_path":"","input_bytes":55},"id":0},"#,
+            r#"{"type":"tool_call","name":"Edit","input":{"file_path":["p"],"input_bytes":52}},"#,
+            r#"{"type":"tool_call","name":"Edit","input":{}},"#,
+            r#"{"type":"tool_call","name":"Edit"}"#,
+            r#"],"alpha":null}"#,
+            "\n",
+        )
+    );
+}
+
+#[test]
 fn protects_active_partial_and_unpublished_runs() {
     let fixture = Fixture::new();
     let active = fixture.run_with_manifest(
