@@ -271,7 +271,16 @@ mod grants_tests {
             fs::remove_file(dir.join("granted.tsv")).expect("granted.tsv");
             let ledger = file(&dir.join(GRANTS)).replace("lift approvals for", "lift any of");
             fs::write(dir.join(GRANTS), &ledger).expect("earlier words");
+            // The answer was logged already, in the earlier words, with
+            // another question's answer and a note around it.
+            let log = run.join("steps/s1/log.md");
+            let logged = file(&log).replace("lift approvals for", "lift any of");
+            assert_eq!(logged.matches("standing grant g1: lift any of").count(), 1);
+            let other = "- 2026-01-01T00:00:00Z answer: q2 holds s1: go on\n";
+            let note = "- 2026-01-01T00:00:00Z note: kept\n";
+            fs::write(&log, format!("{other}{logged}{note}")).expect("log");
             let kept = [
+                log.clone(),
                 run.join("lifts"),
                 run.join("waiting.tsv"),
                 dir.join("bound.tsv"),
@@ -279,8 +288,8 @@ mod grants_tests {
                 dir.join("granted.tsv"),
             ];
             let before = bytes(&kept);
-            assert!(file(&kept[0]).ends_with("\tq1\tg1\n"));
-            assert!(!file(&kept[2]).ends_with("\t-\n"), "the binding is used");
+            assert!(file(&kept[1]).ends_with("\tq1\tg1\n"));
+            assert!(!file(&kept[3]).ends_with("\t-\n"), "the binding is used");
             let error = settle(&run, kind).expect_err("earlier words");
             assert!(error.contains("must give it again"), "{error}");
             assert!(error.contains("nothing settled"), "{error}");
@@ -289,13 +298,35 @@ mod grants_tests {
             let lines = settle(&run, kind).expect("on g2");
             assert!(lines.contains(&"grant\tg2".to_owned()), "{lines:?}");
             assert_eq!(
-                file(&kept[0]),
+                file(&kept[1]),
                 format!("{}\t{}\tq1\tg2\n", pr(kind, 5), head('a'))
             );
             let granted = file(&dir.join("granted.tsv"));
             assert_eq!(granted.lines().count(), 2, "{granted}");
             assert!(granted.contains("\ng2\t"), "{granted}");
             assert!(!file(&run.join("waiting.tsv")).contains("question\tq1"));
+            // One answer to q1 is left, the grant's that settled it; every
+            // other line stays.
+            let text = file(&log);
+            let answers: Vec<_> = text
+                .lines()
+                .filter(|line| line.contains(" answer: q1 "))
+                .collect();
+            assert_eq!(answers.len(), 1, "{text}");
+            let answer = format!(
+                "answer: q1 holds s1; lifts {} at {}: by the operator's standing grant g2: Lift approvals for {}",
+                pr(kind, 5),
+                head('a'),
+                app(kind)
+            );
+            assert!(answers[0].ends_with(&answer), "{text}");
+            let others = |text: &str| -> Vec<String> {
+                text.lines()
+                    .filter(|line| !line.contains(" answer: q1 "))
+                    .map(str::to_owned)
+                    .collect()
+            };
+            assert_eq!(others(&text), others(&format!("{other}{logged}{note}")));
         }
     }
 

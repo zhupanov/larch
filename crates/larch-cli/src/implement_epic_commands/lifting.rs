@@ -14,6 +14,7 @@ use super::{
     operator_answers::hold_ledger,
     steps::{dashed, keep_count, park, settle_reads, write_logs},
     waitlist::{add_row, held_table},
+    write_atomic,
 };
 use larch_core::implement_epic::{
     evidence::{Checked, Evidence},
@@ -23,7 +24,7 @@ use larch_core::implement_epic::{
         run_bound_line, says_not_carried,
     },
     table::{StateTable, StepState, WaitingKind, WaitingRow, list, one_line, project_of},
-    timeline::is_full_sha,
+    timeline::{Answer, Form, is_full_sha},
     utc_now,
     waiting::{self, Change},
 };
@@ -34,10 +35,6 @@ use std::{
 
 /// A step's (or the run's) timeline file.
 const TIMELINE_FILE: &str = "log.md";
-
-fn read(path: &Path) -> String {
-    fs::read_to_string(path).unwrap_or_default()
-}
 
 /// The run's loop directory, from its `run.tsv`, when it exists.
 pub(super) fn loop_dir(run: &Run) -> Option<PathBuf> {
@@ -365,7 +362,8 @@ struct Settling<'a> {
 /// `granted.tsv` row, the answer's timeline line, the question count, the
 /// parked step, and last the waiting list without the question. A retry in
 /// this run after a failure past the binding finds its `lifts` row and
-/// finishes, on the grant given since when the row's is in other words.
+/// finishes, on the grant given since when the row's is in other words, whose
+/// answer then replaces the earlier one in the timeline.
 ///
 /// # Errors
 /// Says why, writing nothing, when it can't take a grant.
@@ -429,11 +427,9 @@ fn settle_on_grant(place: &Settling, mut rows: Vec<WaitingRow>, row: &WaitingRow
     release(&mut rows, pr, step, &mut lines, &mut parked);
     lines.push(format!("lift\t{pr}\t{head}"));
     lines.push(format!("grant\t{}", grant.grant));
-    let fresh: Vec<_> = lines_to_write
-        .into_iter()
-        .filter(|line| !written_already(run, line))
-        .collect();
-    write_logs(run, &fresh)?;
+    for line in &lines_to_write {
+        log_answer(run, line)?;
+    }
     keep_count(run, reference)?;
     parked.retain(|step| !already.contains(step));
     park(run, &mut already, &parked)?;
@@ -441,23 +437,43 @@ fn settle_on_grant(place: &Settling, mut rows: Vec<WaitingRow>, row: &WaitingRow
     Ok(Outcome::ok(lines))
 }
 
-/// Whether `line`'s text, after its time, is in its step's timeline file
-/// already, so a retried settle writes it once.
-fn written_already(run: &Run, line: &waiting::LogLine) -> bool {
+/// Log the answer in `line` once: an earlier attempt's line for the same
+/// question, PR and head stays when it says the same, else `line` replaces
+/// it, since the settle goes on with another grant.
+///
+/// # Errors
+/// Names a timeline file that can't be read or written.
+fn log_answer(run: &Run, line: &waiting::LogLine) -> Result<(), String> {
     let dir = if line.step == "-" {
         run.dir.clone()
     } else {
         run.dir.join("steps").join(&line.step)
     };
-    let tail = |text: &str| {
-        text.strip_prefix("- ")
-            .and_then(|rest| rest.split_once(' '))
-            .map(|(_, rest)| rest.to_owned())
+    let path = dir.join(TIMELINE_FILE);
+    let log = read_ledger(&path)?;
+    let answer = answer_in(&line.line);
+    let same = |kept: &str| {
+        answer_in(kept)
+            .zip(answer.as_ref())
+            .is_some_and(|(kept, new)| kept.question == new.question && kept.lifts == new.lifts)
     };
-    let Some(text) = tail(&line.line) else {
-        return false;
-    };
-    read(&dir.join(TIMELINE_FILE))
-        .lines()
-        .any(|kept| tail(kept).as_deref() == Some(text.as_str()))
+    let (earlier, others): (Vec<&str>, Vec<&str>) = log.lines().partition(|kept| same(kept));
+    match earlier[..] {
+        [] => run.log(&line.step, &line.line),
+        [kept] if answer_in(kept) == answer => Ok(()),
+        _ => {
+            let mut text = String::new();
+            for kept in others.into_iter().chain([line.line.as_str()]) {
+                text.push_str(kept);
+                text.push('\n');
+            }
+            write_atomic(&path, &text)
+        }
+    }
+}
+
+/// The answer a timeline line logs, if it is an `answer` line.
+fn answer_in(line: &str) -> Option<Answer> {
+    let (_, entry) = line.strip_prefix("- ")?.split_once(' ')?;
+    Answer::parse(entry.strip_prefix("answer: ")?)
 }
