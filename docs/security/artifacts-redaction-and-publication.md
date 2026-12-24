@@ -741,8 +741,10 @@ id is random, so it says nothing about the text.
 `continuation-read` lists a step's copied files in `carried`, durably, before
 it writes the first one. A listed file is untrusted: the review gate does not
 count it until `round-fetch` has put the text the run's own account posted on
-the step's PRs in its place. A `carried` that is unreadable or malformed trusts
-no round file. `round-fetch` then lists them all and verifies each the same
+the step's PRs in its place. Each writing of the list has a new random
+generation id, and the gate reads its files again when the id changed meanwhile,
+so bytes read from a copy that was verified in between are not trusted. A
+`carried` that is unreadable or malformed trusts no round file. `round-fetch` then lists them all and verifies each the same
 way. A crash can leave a verified file listed, never a copy unlisted. A copy
 that differed from the posted text stays local as `.unverified-<name>`, which is
 never carried or counted.

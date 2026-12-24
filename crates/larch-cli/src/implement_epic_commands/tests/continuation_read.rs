@@ -6,6 +6,7 @@ mod continuation_read_tests {
     use crate::implement_epic_commands::{
         Run, StartRunArgs, carrying,
         checkpoint::{checkpoint, start_run},
+        round_files::read_carried,
         steps::check_continuation_for,
     };
     use larch_core::implement_epic::{
@@ -186,8 +187,8 @@ mod continuation_read_tests {
             "fix.patch"
         );
         assert_eq!(
-            fs::read_to_string(own.join("carried")).expect("carried"),
-            "a.txt\nfix.patch\nlog.md\nsub/round-1.md\n"
+            read_carried(&own).expect("carried").names,
+            ["a.txt", "fix.patch", "log.md", "sub/round-1.md"]
         );
         for rel in [
             "deadline",
@@ -230,8 +231,8 @@ mod continuation_read_tests {
             let own = run.dir.join("steps/s3");
             put(&own, block, "in the way");
             read(&run, &whole).expect_err("cut short");
-            let list = fs::read_to_string(own.join("carried")).unwrap_or_default();
-            assert_eq!(list.lines().count(), listed, "{block}: {list}");
+            let list = read_carried(&own).unwrap_or_default().names;
+            assert_eq!(list.len(), listed, "{block}: {list:?}");
             let there = files.iter().filter(|rel| own.join(rel).exists()).count();
             assert_eq!(there, copied, "{block}");
             let blocked = own.join(block.split('/').next().expect("name"));
@@ -241,8 +242,8 @@ mod continuation_read_tests {
                 fs::remove_file(&blocked).expect("clear");
             }
             read(&run, &whole).expect("finished");
-            let list = fs::read_to_string(own.join("carried")).expect("list");
-            assert_eq!(list.lines().collect::<Vec<_>>(), files);
+            let list = read_carried(&own).expect("list").names;
+            assert_eq!(list, files);
             for rel in files {
                 assert_eq!(fs::read_to_string(own.join(rel)).expect("copy"), rel);
             }
@@ -252,8 +253,8 @@ mod continuation_read_tests {
         let run = run_dir(&root, "case", EPIC, StepState::Todo);
         let own = run.dir.join("steps/s3");
         read(&run, &whole).expect("read");
-        let list = fs::read_to_string(own.join("carried")).expect("list");
-        assert_eq!(list.lines().collect::<Vec<_>>(), files);
+        let list = read_carried(&own).expect("list").names;
+        assert_eq!(list, files);
         // A list no writer finished is made again, and said.
         let run = run_dir(&root, "torn", EPIC, StepState::Todo);
         let own = run.dir.join("steps/s3");
@@ -266,9 +267,9 @@ mod continuation_read_tests {
                 .any(|line| line.starts_with("rebuilt s3/carried ")),
             "{lines:?}"
         );
-        let list = fs::read_to_string(own.join("carried")).expect("list");
-        assert_eq!(list.lines().next(), Some("findings-9.md"));
-        assert_eq!(list.lines().count(), 4);
+        let list = read_carried(&own).expect("list").names;
+        assert_eq!(list.first().map(String::as_str), Some("findings-9.md"));
+        assert_eq!(list.len(), 4);
     }
 
     #[test]

@@ -37,8 +37,23 @@ const LOCK: &str = ".round.lock";
 const RECLAIM: &str = ".round.lock.reclaim";
 
 /// A step's list of the files `continuation-read` carried into it and no
-/// fetch verified, one path a line. A file is listed before it is there.
+/// fetch verified, one path a line. A file is listed before it is there. The
+/// first line is the list's [`GENERATION`].
 pub const CARRIED: &str = "carried";
+
+/// Leads the line of a `carried` list that names its writing, a new id each
+/// time, so a list replaced twice never passes for the first one. No path in
+/// a step begins with `/`.
+const GENERATION: &str = "/generation ";
+
+/// A step's `carried` list as one read found it.
+#[derive(Debug, Default, Eq, PartialEq)]
+pub(super) struct Carried {
+    /// The id of its writing: `None` with no list, or one an earlier larch
+    /// wrote.
+    generation: Option<String>,
+    pub(super) names: Vec<String>,
+}
 
 /// One step's round files, as a protocol-2 command sees them.
 struct Context {
@@ -163,7 +178,7 @@ pub(super) fn listable(rel: &str) -> bool {
 /// # Errors
 /// Names a `carried` file that can't be read, or that no writer finished:
 /// then which files are copies is unknown.
-pub(super) fn read_carried(dir: &Path) -> Result<Vec<String>, String> {
+pub(super) fn read_carried(dir: &Path) -> Result<Carried, String> {
     let path = dir.join(CARRIED);
     let bad = |why: &str| {
         format!(
@@ -172,7 +187,7 @@ pub(super) fn read_carried(dir: &Path) -> Result<Vec<String>, String> {
         )
     };
     match fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Carried::default()),
         Err(error) => return Err(bad(&error.to_string())),
         Ok(meta) if !meta.is_file() => return Err(bad("it is no regular file")),
         Ok(_) => {}
@@ -181,17 +196,22 @@ pub(super) fn read_carried(dir: &Path) -> Result<Vec<String>, String> {
     if !text.is_empty() && !text.ends_with('\n') {
         return Err(bad("its last line is cut short"));
     }
-    let names: Vec<String> = text.lines().map(str::to_owned).collect();
+    let mut lines = text.lines().peekable();
+    let generation = lines
+        .next_if(|line| line.starts_with(GENERATION))
+        .map(str::to_owned);
+    let names: Vec<String> = lines.map(str::to_owned).collect();
     if let Some(line) = names.iter().find(|line| !listable(line)) {
         return Err(bad(&format!("`{}` is no path in the step", line.trim())));
     }
-    Ok(names)
+    Ok(Carried { generation, names })
 }
 
-/// Replace `dir`'s list of carried files.
+/// Replace `dir`'s list of carried files, as a new generation.
 pub(super) fn write_carried(dir: &Path, names: &[String]) -> Result<(), String> {
-    let mut text = names.join("\n");
-    if !names.is_empty() {
+    let mut text = format!("{GENERATION}{}\n", uuid::Uuid::new_v4().simple());
+    for name in names {
+        text.push_str(name);
         text.push('\n');
     }
     write_durable(dir, CARRIED, text.as_bytes(), None)
@@ -200,19 +220,20 @@ pub(super) fn write_carried(dir: &Path, names: &[String]) -> Result<(), String> 
 /// The step's trusted round and session files, by name: every one in its
 /// directory that the list of carried copies does not name. `list` reads that
 /// list, and again after the files: a continuation lists its copies before it
-/// writes them, so with the list unchanged no copy among them is unlisted.
+/// writes them, so with the same writing of the list there no copy among them
+/// is unlisted.
 ///
 /// # Errors
 /// Names a list that can't be read: any file may then be a copy.
 pub(super) fn trusted_files(
     dir: &Path,
-    mut list: impl FnMut() -> Result<Vec<String>, String>,
+    mut list: impl FnMut() -> Result<Carried, String>,
 ) -> Result<Files, String> {
     let mut carried = list()?;
     loop {
         let files = file_names(dir)
             .into_iter()
-            .filter(|name| is_counted(name) && !carried.contains(name))
+            .filter(|name| is_counted(name) && !carried.names.contains(name))
             .filter_map(|name| {
                 let text = fs::read_to_string(dir.join(&name)).ok()?;
                 Some((name, text))
@@ -232,7 +253,7 @@ pub(super) fn trusted_files(
 /// when it was made again, why.
 pub(super) fn mend_carried(dir: &Path) -> Result<(Vec<String>, Option<String>), String> {
     match read_carried(dir) {
-        Ok(names) => Ok((names, None)),
+        Ok(carried) => Ok((carried.names, None)),
         Err(why) => {
             let mut names = all_file_names(dir)
                 .map_err(|error| format!("{why}; {}: {error}", dir.display()))?;
@@ -256,7 +277,9 @@ pub(super) fn is_counted(name: &str) -> bool {
 /// fetch something to verify. Carried hand-backs, logs and other files never
 /// count, so they ask for no fetch.
 pub(super) fn carries_counted(dir: &Path) -> bool {
-    read_carried(dir).map_or(true, |names| names.iter().any(|name| is_counted(name)))
+    read_carried(dir).map_or(true, |carried| {
+        carried.names.iter().any(|name| is_counted(name))
+    })
 }
 
 /// Rule 6: write each chosen file the directory lacks, replace a carried

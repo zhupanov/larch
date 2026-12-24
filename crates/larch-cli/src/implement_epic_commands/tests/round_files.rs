@@ -10,7 +10,8 @@ mod round_files_tests {
         binding::set_test_forge,
         bindings::set_test_var,
         round_files::{
-            round, round_adopt, round_count, round_fetch, round_post, round_review, trusted_files,
+            read_carried, round, round_adopt, round_count, round_fetch, round_post, round_review,
+            trusted_files, write_carried,
         },
     };
     use larch_core::implement_epic::{
@@ -475,7 +476,8 @@ mod round_files_tests {
             assert_eq!(read("findings-1-claude.md"), "## 1. blocking: pr\n");
             assert_eq!(read("findings-1-codex.md"), "## 1. blocking: local\n");
             assert_eq!(read("vote-1-1-codex.md"), "none: codex failed\n");
-            assert_eq!(read("carried"), "vote-1-1-codex.md\n");
+            let carried = read_carried(&step_dir).expect("list");
+            assert_eq!(carried.names, ["vote-1-1-codex.md"]);
             assert_eq!(read("triage-1.md"), "triage\n");
         }
     }
@@ -525,7 +527,8 @@ mod round_files_tests {
         let list = || fs::read_to_string(step_dir.join("carried")).expect("list");
         assert_eq!(list(), "findings-1");
         round_fetch(&fetch_args(&world, &[])).expect("fetch");
-        assert_eq!(list(), "findings-1-codex.md\n");
+        let carried = read_carried(&step_dir).expect("list");
+        assert_eq!(carried.names, ["findings-1-codex.md"]);
     }
 
     /// A continuation that lists and writes its copies between the gate's
@@ -534,20 +537,51 @@ mod round_files_tests {
     fn a_copy_that_arrives_during_a_read_is_not_trusted() {
         let temp = tempfile::tempdir().expect("tmp");
         fs::write(temp.path().join("findings-1-codex.md"), "local").expect("local");
+        let copy = "findings-2-codex.md";
         let mut reads = 0;
         let files = trusted_files(temp.path(), || {
             reads += 1;
+            let list = read_carried(temp.path());
             if reads == 1 {
-                fs::write(temp.path().join("findings-2-codex.md"), "copy").expect("copy");
-                return Ok(Vec::new());
+                write_carried(temp.path(), &[copy.to_owned()]).expect("list");
+                fs::write(temp.path().join(copy), "copy").expect("copy");
             }
-            Ok(vec!["findings-2-codex.md".to_owned()])
+            list
         })
         .expect("files");
         assert_eq!(
             files.into_keys().collect::<Vec<_>>(),
             ["findings-1-codex.md"]
         );
+    }
+
+    /// A copy that arrives and is replaced by the posted text between the
+    /// gate's two reads of the list leaves the list as empty as it was: the
+    /// gate still reads the files again.
+    #[test]
+    fn a_copy_replaced_during_a_read_is_read_again() {
+        let temp = tempfile::tempdir().expect("tmp");
+        let dir = temp.path();
+        let copy = "findings-1-codex.md";
+        write_carried(dir, &[]).expect("empty list");
+        let mut reads = 0;
+        let files = trusted_files(dir, || {
+            reads += 1;
+            if reads == 2 {
+                fs::write(dir.join(copy), "posted").expect("posted");
+                write_carried(dir, &[]).expect("verified");
+            }
+            let list = read_carried(dir);
+            assert_eq!(list.as_ref().expect("list").names, Vec::<String>::new());
+            if reads == 1 {
+                write_carried(dir, &[copy.to_owned()]).expect("list");
+                fs::write(dir.join(copy), "copied").expect("copy");
+            }
+            list
+        })
+        .expect("files");
+        assert_eq!(files.get(copy).map(String::as_str), Some("posted"));
+        assert_eq!(reads, 3);
     }
 
     #[test]

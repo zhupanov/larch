@@ -205,7 +205,9 @@ mod blocks_tests {
                 assert!(part.len() <= limits::COMMENT_SPLIT, "{}", part.len());
                 joined += &parse_comment("timeline", part).expect("part").2;
             }
-            assert_eq!(joined.replace('\n', ""), text.replace('\n', ""));
+            // Only text with no last line break gains one.
+            assert_eq!(joined.trim_end_matches('\n'), text.trim_end_matches('\n'));
+            assert!(joined.ends_with('\n') && !joined.ends_with("\n\n"));
         }
         let huge = compose_comments("anomalies", "k", &"y".repeat(70_000));
         assert_eq!(huge.len(), 2);

@@ -737,11 +737,16 @@ pub fn comment_marker(name: &str, key: &str, part: usize) -> String {
     }
 }
 
+/// The line below the fence of a part that ends inside a line, which the next
+/// part continues: the line break before that fence is not the text's.
+const MIDLINE: &str = "<!-- implement-epic:midline -->\n";
+
 /// Compose a session comment without publication lines, as larch wrote it
-/// before #9763, split on line boundaries.
+/// before #9763, split on line boundaries. A line too long for one part is
+/// cut, and a [`MIDLINE`] line says so.
 ///
-/// A part has at most 65,000 characters. That counts the marker, both fences and, for
-/// [`compose_publication`], the publication line.
+/// A part has at most 65,000 characters. That counts the marker, both fences,
+/// the [`MIDLINE`] line and, for [`compose_publication`], the publication line.
 #[must_use]
 pub fn compose_comments(name: &str, key: &str, content: &str) -> Vec<String> {
     let mut parts: Vec<String> = Vec::new();
@@ -750,6 +755,7 @@ pub fn compose_comments(name: &str, key: &str, content: &str) -> Vec<String> {
     let limit = limits::COMMENT_SPLIT - 200;
     let frame = comment_marker(name, key, usize::MAX).len()
         + "\ntext\n\n\n".len()
+        + MIDLINE.len()
         + publication_line(&"0".repeat(32), usize::MAX).len();
     let fits = |length: usize, longest: usize| {
         length <= limit && length + 2 * (longest.max(2) + 1) + frame <= limits::COMMENT_SPLIT
@@ -776,13 +782,15 @@ pub fn compose_comments(name: &str, key: &str, content: &str) -> Vec<String> {
         .enumerate()
         .map(|(index, part)| {
             let fence = fence_for(part);
+            let whole = part.ends_with('\n') || part.is_empty();
             format!(
-                "{}\n{fence}text\n{part}{}{fence}\n",
+                "{}\n{fence}text\n{part}{}{fence}\n{}",
                 comment_marker(name, key, index + 1),
-                if part.ends_with('\n') || part.is_empty() {
+                if whole { "" } else { "\n" },
+                if whole || index + 1 == parts.len() {
                     ""
                 } else {
-                    "\n"
+                    MIDLINE
                 }
             )
         })
@@ -882,6 +890,9 @@ fn chunk(line: &str, fits: impl Fn(&str) -> bool) -> Vec<&str> {
 /// Read a session comment's part number and content back, if `body` is one
 /// of `name`'s parts: its marker, then a fence as [`compose_comments`] opens
 /// it, closed by a line of the same backticks.
+///
+/// The content of a part a [`MIDLINE`] line follows ends without the line break
+/// the writer added.
 #[must_use]
 pub fn parse_comment(name: &str, body: &str) -> Option<(String, usize, String)> {
     let mut lines = body.split_inclusive('\n');
@@ -893,8 +904,14 @@ pub fn parse_comment(name: &str, body: &str) -> Option<(String, usize, String)> 
     }
     let fence = "`".repeat(fence_length);
     let mut content = String::new();
-    for line in lines {
+    while let Some(line) = lines.next() {
         if line.trim_end() == fence {
+            let midline = lines
+                .next()
+                .is_some_and(|line| line.trim_end() == MIDLINE.trim_end());
+            if midline && content.ends_with('\n') {
+                content.pop();
+            }
             return Some((key, part, content));
         }
         content.push_str(line);

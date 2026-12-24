@@ -7,7 +7,8 @@
 mod reviewed_gate_tests {
     use super::super::{FakeWorkspace, World, block_on, check, lines, names, reviewed_at};
     use crate::implement_epic_commands::{
-        Outcome, ReviewedArgs, StepOnlyArgs, landing::land, reviewing::reviewed, steps,
+        Outcome, ReviewedArgs, StepOnlyArgs, landing::land, reviewing::reviewed,
+        round_files::read_carried, steps,
     };
     use larch_core::implement_epic::{
         ci::Conclusion,
@@ -283,8 +284,8 @@ mod reviewed_gate_tests {
             gate.comment("run-bot", "session-codex.md", "thread-0123456789\n");
             assert_eq!(lines(gate.record(&head)), ["next agreed"]);
             assert_eq!(gate.state(), StepState::Agreed);
-            let carried = fs::read_to_string(gate.dir().join("carried")).expect("carried");
-            assert_eq!(carried, "", "{carried}");
+            let carried = read_carried(&gate.dir()).expect("carried");
+            assert!(carried.names.is_empty(), "{carried:?}");
         }
     }
 
@@ -344,8 +345,8 @@ mod reviewed_gate_tests {
             gate.file("carried", "findings-1.md\nhandback.md\nlog.md\n");
             gate.comment("run-bot", "findings-1.md", &format!("heads: {head}\n"));
             assert_eq!(lines(gate.record(&head)), ["next agreed"]);
-            let carried = fs::read_to_string(gate.dir().join("carried")).expect("carried");
-            assert_eq!(carried, "handback.md\nlog.md\n");
+            let carried = read_carried(&gate.dir()).expect("carried");
+            assert_eq!(carried.names, ["handback.md", "log.md"]);
             let mut table = gate.world.run.table().expect("table");
             table.get_mut("s1").expect("s1").state = StepState::Review;
             gate.world.run.save_table(&table).expect("save");

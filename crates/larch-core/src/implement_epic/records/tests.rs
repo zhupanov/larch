@@ -4,7 +4,7 @@
 #[cfg(test)]
 mod records_tests {
     use super::super::*;
-    use crate::implement_epic::blocks::compose_comments;
+    use crate::implement_epic::blocks::{compose_comments, compose_publication};
     use crate::implement_epic::cost::{
         AGENTS_HEADER, AgentRow, CheckpointLine, Skills, StepFigures, context_line,
         recorded_late_line, render_agents, render_checkpoints, render_drains, render_rows,
@@ -163,6 +163,34 @@ mod records_tests {
         let ids: Vec<String> = (1..=parts.len()).map(|n| format!("c{n}")).collect();
         assert_eq!(joined.comments, ids);
         assert!(gathered.faults.is_empty(), "{:?}", gathered.faults);
+    }
+
+    /// A line cut between two parts joins to the line it was, and is read as
+    /// one entry.
+    #[test]
+    fn a_line_cut_between_parts_joins_exactly() {
+        let ticks = "`".repeat(50);
+        let mut near = format!("A1. {ticks}");
+        near.push_str(&"x".repeat(64_759 - near.len()));
+        for text in [
+            format!("{near}\n"),
+            format!("A1. {}\n", "y".repeat(200_000)),
+            format!("A1. {ticks}{}\nWhere: here\n", "é".repeat(50_000)),
+        ] {
+            let comments: Vec<Comment> =
+                compose_publication("anomalies", K1, &"0".repeat(32), &text)
+                    .iter()
+                    .enumerate()
+                    .map(|(index, body)| comment(&format!("c{index}"), true, body))
+                    .collect();
+            assert!(comments.len() > 1, "the line must be cut");
+            let gathered = gather(&comments);
+            assert!(gathered.faults.is_empty(), "{:?}", gathered.faults);
+            let joined = &gathered.sessions[K1]["anomalies"].text;
+            assert!(*joined == text, "{} of {}", joined.len(), text.len());
+            let (entries, bad) = parse_anomalies(joined);
+            assert_eq!((entries.len(), bad.len()), (1, 0));
+        }
     }
 
     #[test]
