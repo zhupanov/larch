@@ -866,6 +866,72 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
         assert!(log.contains(&format!(" merged: {} ", lifting.pr)), "{log}");
     }
 
+    /// A lifted merge whose answer is lost is found by reading the PR: one
+    /// merge, and the lift's own report line.
+    #[test]
+    fn a_lifted_merge_with_a_lost_answer_is_landed_once() {
+        for kind in KINDS {
+            let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
+            let pr = lifting.pr.clone();
+            lifting.world.forge.state().lost_merges.insert(pr.clone());
+            let lines = lifting.land();
+            assert_eq!(last(&lines), "merged s1", "{lines:?}");
+            assert!(lines.iter().any(|line| line.starts_with("approvals\t")));
+            let sent = format!("merge {pr} ");
+            let calls = lifting.calls();
+            assert_eq!(
+                calls.iter().filter(|call| call.starts_with(&sent)).count(),
+                1
+            );
+        }
+    }
+
+    /// A lifted merge refused for a base that moved owes no approval row: the
+    /// landing tries again, under the lift's cap.
+    #[test]
+    fn a_lifted_merge_refused_once_is_tried_again() {
+        for kind in KINDS {
+            let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
+            let refused = MergeResult::Refused("Base branch was modified.".to_owned());
+            let pr = lifting.pr.clone();
+            let mut state = lifting.world.forge.state();
+            state.merges.insert(pr.clone(), [refused].into());
+            drop(state);
+            let lines = lifting.land();
+            merged_by_lift(&lifting, &lines);
+            let lift = format!("lift {pr}");
+            let calls = lifting.calls();
+            assert_eq!(calls.iter().filter(|call| **call == lift).count(), 2);
+        }
+    }
+
+    /// A lifted GitLab merge the token has no right to make ends on that
+    /// failure, not on an approval row, the settings restored.
+    #[test]
+    fn a_denied_lifted_merge_is_blocked_on_its_failure() {
+        let lifting = Lifting::new(ForgeKind::GitLab, StepKind::Issue, By::Answer);
+        lifting
+            .world
+            .forge
+            .state()
+            .denied
+            .insert("merge".to_owned());
+        let lines = lifting.land();
+        assert_eq!(
+            last(&lines),
+            "blocked the merge call failed: denied: merge",
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("approvals\trestored\trule r\t")),
+            "{lines:?}"
+        );
+        let dir = lifting.world.run.step_dir("s1").expect("dir");
+        assert!(!dir.join("merge-sent.tsv").exists());
+    }
+
     /// A skill step's PR, its head a PR state under protocol 2, is never
     /// lifted, even with the operator's answer.
     #[test]

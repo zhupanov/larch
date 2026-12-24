@@ -2,12 +2,14 @@
 //! the forge; this module decides same-change, the merge method, the lock
 //! line, and the landing's last line.
 
+use super::approvals;
 use super::forge::{
-    Approvals, ChangeRequest, ForgeKind, Mergeability, RebaseResult, Review, ReviewKind,
-    SquashPolicy,
+    Approvals, ChangeRequest, ChangeState, Failure, FailureKind, ForgeKind, MergeResult,
+    Mergeability, RebaseResult, Review, ReviewKind, RunForge, SquashPolicy,
 };
 use super::settings::MergeMethod;
 use super::table::{StepKind, StepState, project_of};
+use super::timeline::is_full_sha;
 use std::collections::BTreeMap;
 
 /// One file of a diff against the target: its added and removed lines.
@@ -356,6 +358,184 @@ pub fn settle(
 #[must_use]
 pub fn branch_protection_blocks() -> Review {
     Review::new(ReviewKind::Other, "branch protection blocks the merge")
+}
+
+/// What a fresh read says of a merge asked for at `head`; `None` while the
+/// change is open at that head with no conflict, or merged with no full commit
+/// id shown yet.
+fn sent_outcome(change: &ChangeRequest, head: &str) -> Option<MergeResult> {
+    let moved = change.head != head;
+    match change.state {
+        ChangeState::Merged if moved => Some(MergeResult::MergedElsewhere(change.head.clone())),
+        ChangeState::Merged => {
+            let commit = change.merge_commit.clone().filter(|sha| is_full_sha(sha))?;
+            Some(MergeResult::Merged {
+                commit,
+                squash_commit: change.squash_commit.clone(),
+            })
+        }
+        ChangeState::Closed => Some(MergeResult::Refused("it is closed".to_owned())),
+        ChangeState::Open if moved => Some(MergeResult::HeadMoved),
+        ChangeState::Open if change.mergeable == Mergeability::Conflict => Some(
+            MergeResult::Conflict("the forge reports a conflict".to_owned()),
+        ),
+        ChangeState::Open => None,
+    }
+}
+
+/// How a merge was sent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MergeCall {
+    /// A plain merge.
+    Merge,
+    /// An enqueue, or GitLab's auto-merge.
+    Queue,
+    /// The privileged merge of an approval lift.
+    Lifted,
+}
+
+/// Settle a merge's answer by the change itself.
+///
+/// A failure that leaves the outcome open is [`MergeResult::Unknown`]. That,
+/// an unexplained refusal and a refusal that speaks of a review are read
+/// again, [`approvals::TRIES`] times at most, a pause apart: a conflict or an
+/// owed review needs the forge's evidence, never a message's word. A GitLab
+/// status with 0 approvals left may be stale, so it is no such evidence. After
+/// a lifted merge the change owes its approval again whatever refused it, so
+/// a refusal that claimed no review stays a refusal. A queue lookup that fails
+/// is read again and never says the change is not queued. An unknown outcome
+/// the reads don't resolve stays unknown, and so does any answer once a read
+/// showed the change merged with no full revision.
+///
+/// # Errors
+/// A failure that says the request was not taken: a missing right, or a
+/// request larch refused to send.
+pub async fn settle_merge(
+    forge: &dyn RunForge,
+    pr: &str,
+    head: &str,
+    call: MergeCall,
+    answer: Result<MergeResult, Failure>,
+) -> Result<MergeResult, Failure> {
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(failure) if matches!(failure.kind, FailureKind::Timeout | FailureKind::Other) => {
+            MergeResult::Unknown(failure.to_string())
+        }
+        Err(failure) => return Err(failure),
+    };
+    if !matches!(
+        answer,
+        MergeResult::Unknown(_) | MergeResult::Refused(_) | MergeResult::ReviewRequired(_)
+    ) {
+        return Ok(answer);
+    }
+    let mut unrevised = false;
+    for tried in 0..approvals::TRIES {
+        if tried > 0 {
+            forge.read_pause().await;
+        }
+        let Ok(change) = forge.read_change(pr).await else {
+            continue;
+        };
+        if let Some(outcome) = sent_outcome(&change, head) {
+            return Ok(outcome);
+        }
+        // Merged with no revision shown yet is read again whatever the answer.
+        if change.state == ChangeState::Merged {
+            unrevised = true;
+            continue;
+        }
+        if call == MergeCall::Queue {
+            match forge.queued(pr).await {
+                Ok(true) => return Ok(MergeResult::Queued),
+                Ok(false) => {}
+                Err(_) => continue,
+            }
+        }
+        let shown = match &change.mergeable {
+            Mergeability::ReviewRequired(review) if review.approvals_left != Some(0) => {
+                Some(review.clone())
+            }
+            _ => None,
+        };
+        match &answer {
+            MergeResult::Refused(_) if call == MergeCall::Lifted => return Ok(answer),
+            MergeResult::Refused(_) => {
+                return Ok(shown.map_or(answer, MergeResult::ReviewRequired));
+            }
+            MergeResult::ReviewRequired(review) => {
+                let owed = shown.is_some()
+                    || match review.kind {
+                        ReviewKind::Approval => forge.approval_owed(pr).await == Ok(true),
+                        _ => change.mergeable == Mergeability::Pending,
+                    };
+                return Ok(if owed {
+                    answer
+                } else {
+                    MergeResult::Refused(review.why.clone())
+                });
+            }
+            _ => {}
+        }
+    }
+    if unrevised {
+        return Ok(MergeResult::Unknown(
+            "it is merged, but no full commit id is shown".to_owned(),
+        ));
+    }
+    // A refusal that no read could explain stays one; it is no approval hold.
+    Ok(match answer {
+        MergeResult::ReviewRequired(review) => MergeResult::Refused(review.why),
+        other => other,
+    })
+}
+
+/// How long after it was sent a merge with an unknown outcome may still
+/// land, in seconds: far past the time either forge gives one request.
+///
+/// After it, a read that shows the change untouched says the merge was not
+/// taken.
+pub const SENT_SECONDS: i64 = 1800;
+
+/// A merge as a landing sent it, kept in the step's directory from just
+/// before the call until its outcome is known.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SentMerge {
+    pub pr: String,
+    /// The head the merge named, and the head the step's review agreed to.
+    pub head: String,
+    pub agreed: String,
+    pub queue: bool,
+    /// Unix seconds.
+    pub at: i64,
+}
+
+impl SentMerge {
+    /// The file's one line.
+    #[must_use]
+    pub fn line(&self) -> String {
+        let kind = if self.queue { "queue" } else { "merge" };
+        format!(
+            "{}\t{}\t{}\t{kind}\t{}\n",
+            self.pr, self.head, self.agreed, self.at
+        )
+    }
+
+    #[must_use]
+    pub fn parse(line: &str) -> Option<Self> {
+        let fields: Vec<&str> = line.trim_end().split('\t').collect();
+        let [pr, head, agreed, kind @ ("merge" | "queue"), at] = fields[..] else {
+            return None;
+        };
+        Some(Self {
+            pr: pr.to_owned(),
+            head: head.to_owned(),
+            agreed: agreed.to_owned(),
+            queue: kind == "queue",
+            at: at.parse().ok()?,
+        })
+    }
 }
 
 /// The landing's last line.
@@ -739,6 +919,7 @@ mod tests {
             base_commit: None,
             draft: false,
             merge_commit: None,
+            squash_commit: None,
             url: "u".into(),
             global_id: None,
             mergeable: Mergeability::Clean,

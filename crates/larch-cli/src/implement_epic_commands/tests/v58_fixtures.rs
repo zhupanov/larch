@@ -619,6 +619,7 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
                     base_commit: None,
                     draft: change["draft"].as_bool().expect("draft"),
                     merge_commit: optional(&change["merge_commit"]),
+                    squash_commit: None,
                     mergeable: match mergeable.as_str() {
                         "Clean" => Mergeability::Clean,
                         "Behind" => Mergeability::Behind,

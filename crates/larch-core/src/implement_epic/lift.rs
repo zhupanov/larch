@@ -20,6 +20,7 @@ use super::forge::{
     ApprovalTarget, Authorization, ChangeRequest, ChangeState, Failure, ForgeKind, Kept,
     LiftReport, LiftRequest, MergeResult, Owed, Requirement, RunForge,
 };
+use super::landing::{MergeCall, settle_merge};
 use super::settings::ENV_PREFIX;
 use super::table::reference_parts;
 use serde::{Deserialize, Serialize};
@@ -571,9 +572,10 @@ async fn send_merges(
         if let Err(why) = count_lift(count, request.head) {
             return (Some(why), answer);
         }
-        answer = forge
+        let sent = forge
             .merge(request.change, request.head, *method, request.merge.squash)
             .await;
+        answer = settle_merge(forge, request.change, request.head, MergeCall::Lifted, sent).await;
         if !matches!(answer, Ok(MergeResult::MethodNotAllowed)) {
             break;
         }
@@ -595,6 +597,9 @@ fn lift_outcome(result: MergeResult, what: &str, url: &str) -> LiftReport {
         MergeResult::ReviewRequired(review) => format!("GitHub refused the bypass: {}", review.why),
         MergeResult::HeadMoved => "the head moved before the merge".to_owned(),
         MergeResult::Conflict(message) => format!("conflict: {message}"),
+        MergeResult::Refused(message) => format!("GitHub refused the merge: {message}"),
+        MergeResult::MergedElsewhere(at) => format!("the PR merged at another head, {at}"),
+        MergeResult::Unknown(message) => format!("merge outcome unknown: {message}"),
         MergeResult::MethodNotAllowed => "no merge method is allowed".to_owned(),
         MergeResult::Queued => "GitHub queued the PR".to_owned(),
         MergeResult::QueueRed(why) => format!("the queue removed the PR: {why}"),
@@ -613,6 +618,11 @@ fn second_note(head: &str, outcome: Result<&str, &str>) -> String {
     match outcome {
         Ok(commit) => {
             format!("larch's admin merge of this PR at `{head}` merged it as `{commit}`.\n")
+        }
+        Err(why) if why.starts_with("merge outcome unknown") => {
+            format!(
+                "larch's admin merge of this PR at `{head}` was sent, and GitHub did not say whether it merged: {why}.\n"
+            )
         }
         Err(why) => {
             format!("larch's admin merge of this PR at `{head}` did not merge it: {why}.\n")

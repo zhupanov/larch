@@ -21,12 +21,12 @@ use larch_core::implement_epic::{
     },
     identity::{StackResult, stack_change, step_prs},
     landing::{
-        AfterRebase, BringUp, Checked, KeptSquash, Outcome as Landing, SETTLE_POLL_SECONDS, Settle,
-        Ticket, after_rebase, ahead, bring_up, check_given, kept_commit_merged,
-        kept_commit_methods, kept_commit_project, kept_commit_squash, kept_commit_squash_step,
-        landing_project, lift_log_note, lock_line, lock_name, lock_pid, may_lift, merge_methods,
-        printed_lift_lines, same_change, settle, ticket_holder, ticket_line, tickets_name,
-        wants_approvals,
+        AfterRebase, BringUp, Checked, KeptSquash, MergeCall, Outcome as Landing, SENT_SECONDS,
+        SETTLE_POLL_SECONDS, SentMerge, Settle, Ticket, after_rebase, ahead, bring_up, check_given,
+        kept_commit_merged, kept_commit_methods, kept_commit_project, kept_commit_squash,
+        kept_commit_squash_step, landing_project, lift_log_note, lock_line, lock_name, lock_pid,
+        may_lift, merge_methods, printed_lift_lines, same_change, settle, settle_merge,
+        ticket_holder, ticket_line, tickets_name, wants_approvals,
     },
     lift::{self, left, lift_settings},
     ops::{Op, write_heads},
@@ -279,16 +279,6 @@ pub fn ci_wait_verb(args: &CiWaitArgs) -> Verb {
         let result = ci_wait_for(forge, pace, protocol, &args.pr, &args.head, args.start).await?;
         Ok(Outcome::ok(result.lines))
     })
-}
-
-/// The commit a queued merge landed as: its merge commit, else the change's
-/// head, as the direct GitLab merge does, since a GitLab fast-forward merge
-/// without squash reports no merge or squash commit.
-pub(super) fn queued_commit(change: &ChangeRequest) -> String {
-    change
-        .merge_commit
-        .clone()
-        .unwrap_or_else(|| change.head.clone())
 }
 
 /// Hold the machine-wide lock of one repository under protocol 1, logging
@@ -720,6 +710,8 @@ struct Attempt {
     expected: String,
     agreed: String,
     merge_commit: Option<String>,
+    /// Whether this landing, or an earlier one it checks, sent a merge of it.
+    sent: bool,
 }
 
 enum Next {
@@ -940,9 +932,12 @@ impl Lander<'_> {
             .await
             .map_err(|error| error.to_string())?;
         if queue {
-            return match self.forge.enqueue(&attempt.pr, &attempt.expected).await {
+            self.sending(attempt, true)?;
+            let (pr, head) = (&attempt.pr, &attempt.expected);
+            let answer = self.forge.enqueue(pr, head).await;
+            return match settle_merge(self.forge, pr, head, MergeCall::Queue, answer).await {
                 Ok(MergeResult::Queued) => self.await_queue(attempt).await,
-                other => Ok(Next::Done(self.merged(attempt, other)?)),
+                other => self.merged(attempt, other),
             };
         }
         let order: Vec<MergeMethod> = if self.forge.kind() == ForgeKind::GitLab {
@@ -961,15 +956,13 @@ impl Lander<'_> {
             Err(why) => return Ok(Next::Done(Some(Landing::Blocked(why)))),
         };
         for method in methods {
-            let result = self
-                .forge
-                .merge(&attempt.pr, &attempt.expected, method, None)
-                .await;
+            let result = self.send(attempt, method, None).await?;
             if matches!(result, Ok(MergeResult::MethodNotAllowed)) {
                 continue;
             }
-            return Ok(Next::Done(self.merged(attempt, result)?).or_again());
+            return self.merged(attempt, result);
         }
+        self.sent_known()?;
         Ok(Next::Done(Some(Landing::Blocked(
             "no merge method was allowed".to_owned(),
         ))))
@@ -977,6 +970,8 @@ impl Lander<'_> {
 
     /// Wait for the merge queue's merge, within the CI wait's limit.
     async fn await_queue(&self, attempt: &mut Attempt) -> Result<Next, String> {
+        // The queue took it: the outcome is now its merge or its removal.
+        self.sent_known()?;
         let start = self.pace.now();
         loop {
             let change = self
@@ -985,11 +980,21 @@ impl Lander<'_> {
                 .await
                 .map_err(|error| error.to_string())?;
             match (change.state, &change.mergeable) {
+                (ChangeState::Merged, _) if change.head != attempt.expected => {
+                    return self.elsewhere(attempt, &change.head);
+                }
+                // One that names no full commit id yet is read again.
                 (ChangeState::Merged, _) => {
-                    let commit = queued_commit(&change);
-                    self.log_merged(&attempt.pr, &commit)?;
-                    attempt.merge_commit = Some(commit);
-                    return Ok(Next::Done(None));
+                    if let Some(commit) =
+                        change.merge_commit.filter(|sha| timeline::is_full_sha(sha))
+                    {
+                        self.log_merged(&attempt.pr, &commit)?;
+                        attempt.merge_commit = Some(commit);
+                        return Ok(Next::Done(None));
+                    }
+                    if self.queue_waited(start) {
+                        return self.unrevised(attempt, true);
+                    }
                 }
                 (ChangeState::Closed, _) => {
                     return Ok(Next::Done(Some(Landing::Blocked(format!(
@@ -1005,7 +1010,7 @@ impl Lander<'_> {
                 }
                 (ChangeState::Open, _) => {}
             }
-            if u64::try_from(self.pace.now() - start).unwrap_or(0) >= limits::CI_LIMIT_SECONDS {
+            if self.queue_waited(start) {
                 return Ok(Next::Done(Some(Landing::Red {
                     pr: attempt.pr.clone(),
                     status: "failed".to_owned(),
@@ -1016,31 +1021,203 @@ impl Lander<'_> {
         }
     }
 
+    /// Whether a queue wait begun at `start` has used up the CI wait's limit.
+    fn queue_waited(&self, start: i64) -> bool {
+        u64::try_from(self.pace.now() - start).unwrap_or(0) >= limits::CI_LIMIT_SECONDS
+    }
+
+    /// The end for a PR that reads merged while the forge shows no full
+    /// commit id for it: the outcome is still unknown. A merge this step sent
+    /// is kept, so the next landing checks it again.
+    fn unrevised(&self, attempt: &mut Attempt, queue: bool) -> Result<Next, String> {
+        if attempt.sent && !self.sent_file()?.exists() {
+            self.sending(attempt, queue)?;
+        }
+        let why = "it is merged, but no full commit id is shown".to_owned();
+        self.merged(attempt, Ok(MergeResult::Unknown(why)))
+    }
+
+    /// The file of the merge this step sent and has no known outcome of.
+    fn sent_file(&self) -> Result<std::path::PathBuf, String> {
+        Ok(self.run.step_dir(&self.step.name)?.join("merge-sent.tsv"))
+    }
+
+    /// Keep a merge about to be sent, so a landing that dies or gets no clear
+    /// answer leaves the next one something to check.
+    fn sending(&self, attempt: &mut Attempt, queue: bool) -> Result<(), String> {
+        let sent = SentMerge {
+            pr: attempt.pr.clone(),
+            head: attempt.expected.clone(),
+            agreed: attempt.agreed.clone(),
+            queue,
+            at: self.pace.now(),
+        };
+        attempt.sent = true;
+        let path = self.sent_file()?;
+        fs::write(&path, sent.line()).map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    fn sent_known(&self) -> Result<(), String> {
+        super::ledger::remove_file(&self.sent_file()?)
+    }
+
+    /// The merge an earlier landing sent for `pr` and never learned the
+    /// outcome of.
+    fn pending(&self, pr: &str) -> Result<Option<SentMerge>, String> {
+        let path = self.sent_file()?;
+        let Some(text) = larch_core::implement_epic::read_optional(&path)? else {
+            return Ok(None);
+        };
+        let sent = SentMerge::parse(&text)
+            .ok_or_else(|| format!("{}: not a sent merge", path.display()))?;
+        Ok((sent.pr == pr).then_some(sent))
+    }
+
+    /// Check a [`Self::pending`] merge of this PR. `None` when nothing stands
+    /// in the way of a new try.
+    async fn recheck_sent(&self, attempt: &mut Attempt) -> Result<Option<Next>, String> {
+        let Some(sent) = self.pending(&attempt.pr)? else {
+            return Ok(None);
+        };
+        attempt.sent = true;
+        let open = Ok(MergeResult::Unknown(
+            "sent by an earlier landing".to_owned(),
+        ));
+        let call = if sent.queue {
+            MergeCall::Queue
+        } else {
+            MergeCall::Merge
+        };
+        let result = settle_merge(self.forge, &sent.pr, &sent.head, call, open)
+            .await
+            .map_err(|error| error.to_string())?;
+        // The review agreed to the head sent, or still agrees to the head it
+        // was sent for: `land-record` takes an adopted head for the agreed one.
+        let agreed = [&sent.head, &sent.agreed].contains(&&attempt.agreed);
+        let end = |why: String| Ok(Some(Next::Done(Some(Landing::Blocked(why)))));
+        match result {
+            MergeResult::Queued if agreed => {
+                attempt.expected.clone_from(&sent.head);
+                Ok(Some(self.await_queue(attempt).await?))
+            }
+            MergeResult::Queued => end(format!(
+                "{} is queued at {}, not at {}",
+                sent.pr, sent.head, attempt.agreed
+            )),
+            MergeResult::Merged { .. } if agreed => {
+                attempt.expected.clone_from(&sent.head);
+                Ok(Some(self.merged(attempt, Ok(result))?))
+            }
+            MergeResult::Merged { .. } => end(merged_at(&sent.pr, &sent.head, &attempt.agreed)),
+            MergeResult::MergedElsewhere(at) if at != attempt.agreed => {
+                end(merged_at(&sent.pr, &at, &sent.head))
+            }
+            MergeResult::Unknown(_)
+                if self.pace.now() - sent.at < SENT_SECONDS || !self.untaken(&sent).await =>
+            {
+                Ok(Some(self.merged(attempt, Ok(result))?))
+            }
+            _ => {
+                self.sent_known()?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Whether a read shows that a merge sent long ago was never taken: the
+    /// PR open at the head sent, with no conflict, no merge under way, and,
+    /// for one sent to a queue, not queued. A failed read shows nothing.
+    async fn untaken(&self, sent: &SentMerge) -> bool {
+        let Ok(change) = self.forge.read_change(&sent.pr).await else {
+            return false;
+        };
+        change.state == ChangeState::Open
+            && change.head == sent.head
+            && change.mergeable != Mergeability::Conflict
+            && !change.checking
+            && (!sent.queue || self.forge.queued(&sent.pr).await == Ok(false))
+    }
+
+    /// The end for a PR merged at another head than this landing's. The sent
+    /// merge is kept, so the next landing doesn't take that head for agreed.
+    fn elsewhere(&self, attempt: &mut Attempt, head: &str) -> Result<Next, String> {
+        if !self.sent_file()?.exists() {
+            self.sending(attempt, false)?;
+        }
+        Ok(Next::Done(Some(Landing::Blocked(merged_at(
+            &attempt.pr,
+            head,
+            &attempt.expected,
+        )))))
+    }
+
+    /// Act on a settled merge answer.
     fn merged(
         &self,
         attempt: &mut Attempt,
         result: Result<MergeResult, larch_core::implement_epic::forge::Failure>,
-    ) -> Result<Option<Landing>, String> {
-        match result.map_err(|error| error.to_string())? {
-            MergeResult::Merged { commit, .. } => {
+    ) -> Result<Next, String> {
+        if !matches!(
+            result,
+            Ok(MergeResult::Unknown(_) | MergeResult::MergedElsewhere(_))
+        ) {
+            self.sent_known()?;
+        }
+        let end = match result.map_err(|error| error.to_string())? {
+            MergeResult::Merged {
+                commit,
+                squash_commit,
+            } => {
                 self.log_merged(&attempt.pr, &commit)?;
                 attempt.merge_commit = Some(commit);
-                Ok(None)
+                // A step that keeps its commits, merged squashed anyway, is
+                // not landed (rule 11).
+                let kept = self.protocol == 2 && self.step.keeps_commits();
+                match kept_commit_merged(&attempt.pr, squash_commit.as_deref()) {
+                    Err(line) if kept => Landing::Blocked(line),
+                    _ => return Ok(Next::Done(None)),
+                }
             }
             MergeResult::HeadMoved | MergeResult::MethodNotAllowed | MergeResult::Queued => {
-                Ok(Some(Landing::Blocked("head-moved".to_owned())))
+                return Ok(Next::Again);
             }
-            MergeResult::ReviewRequired(review) => Ok(Some(Landing::ReviewRequired {
+            MergeResult::Refused(why) => {
+                self.log("note", &format!("merge refused {}: {why}", attempt.pr))?;
+                return Ok(Next::Again);
+            }
+            MergeResult::MergedElsewhere(head) => return self.elsewhere(attempt, &head),
+            MergeResult::Unknown(why) => {
+                self.log(
+                    "note",
+                    &format!("merge outcome unknown {}: {why}", attempt.pr),
+                )?;
+                Landing::Blocked(format!("merge outcome unknown {}", attempt.pr))
+            }
+            MergeResult::ReviewRequired(review) => Landing::ReviewRequired {
                 pr: attempt.pr.clone(),
                 why: review.why,
-            })),
-            MergeResult::Conflict(why) => Ok(Some(conflict(attempt, &why))),
-            MergeResult::QueueRed(url) => Ok(Some(Landing::Red {
+            },
+            MergeResult::Conflict(why) => conflict(attempt, &why),
+            MergeResult::QueueRed(url) => Landing::Red {
                 pr: attempt.pr.clone(),
                 status: "failed".to_owned(),
                 url,
-            })),
-        }
+            },
+        };
+        Ok(Next::Done(Some(end)))
+    }
+
+    /// Send one merge at the attempt's head and settle its answer.
+    async fn send(
+        &self,
+        attempt: &mut Attempt,
+        method: MergeMethod,
+        squash: Option<bool>,
+    ) -> Result<Result<MergeResult, larch_core::implement_epic::forge::Failure>, String> {
+        self.sending(attempt, false)?;
+        let (pr, head) = (&attempt.pr, &attempt.expected);
+        let answer = self.forge.merge(pr, head, method, squash).await;
+        Ok(settle_merge(self.forge, pr, head, MergeCall::Merge, answer).await)
     }
 
     /// Read a change; under protocol 2 on GitLab, settle its merge status
@@ -1182,28 +1359,13 @@ impl Lander<'_> {
             }
         };
         for method in methods {
-            let result = self
-                .forge
-                .merge(
-                    &attempt.pr,
-                    &attempt.expected,
-                    method,
-                    kept_commit_squash(kind),
-                )
-                .await;
+            let result = self.send(attempt, method, kept_commit_squash(kind)).await?;
             if matches!(result, Ok(MergeResult::MethodNotAllowed)) {
                 continue;
             }
-            let squashed = match &result {
-                Ok(MergeResult::Merged { squash_commit, .. }) => squash_commit.clone(),
-                _ => None,
-            };
-            let end = self.merged(attempt, result)?;
-            if let Err(line) = kept_commit_merged(&attempt.pr, squashed.as_deref()) {
-                return Ok(Next::Done(Some(Landing::Blocked(line))));
-            }
-            return Ok(Next::Done(end).or_again());
+            return self.merged(attempt, result);
         }
+        self.sent_known()?;
         Ok(Next::Done(Some(Landing::Blocked(
             "no merge method was allowed".to_owned(),
         ))))
@@ -1349,6 +1511,7 @@ impl Lander<'_> {
             Err(end) => return Ok(Next::Done(Some(end))),
         };
         let settings = lift_settings(super::bindings::env)?;
+        self.sending(attempt, false)?;
         let report = {
             let (forge, run, step) = (self.forge, self.run, &self.step);
             let (pr, head) = (attempt.pr.as_str(), attempt.expected.as_str());
@@ -1379,27 +1542,28 @@ impl Lander<'_> {
                     settings: &settings,
                 })
                 .await
-                .map_err(|error| error.to_string())?
+        };
+        // A lift that fails sent no merge, or one refused for certain.
+        let report = match report {
+            Ok(report) => report,
+            Err(error) => {
+                self.sent_known()?;
+                return Err(error.to_string());
+            }
         };
         for line in &report.lines {
             self.log("note", &lift_log_note(line))?;
         }
         self.approvals.extend(printed_lift_lines(&report.lines));
         let merged = match report.result.clone() {
-            MergeResult::MethodNotAllowed => Next::Done(Some(Landing::Blocked(
-                "no merge method was allowed".to_owned(),
-            ))),
-            result => Next::Done(self.merged(attempt, Ok(result))?).or_again(),
+            MergeResult::MethodNotAllowed => {
+                self.sent_known()?;
+                Next::Done(Some(Landing::Blocked(
+                    "no merge method was allowed".to_owned(),
+                )))
+            }
+            result => self.merged(attempt, Ok(result))?,
         };
-        // A step that keeps its commits, merged squashed anyway, is not
-        // landed (rule 11), as in `merge_kept`.
-        let squashed = match &report.result {
-            MergeResult::Merged { squash_commit, .. } => squash_commit.as_deref(),
-            _ => None,
-        };
-        let kept = kept_commit_merged(&attempt.pr, squashed)
-            .err()
-            .filter(|_| self.step.keeps_commits());
         // The binding's last read found the authorization gone: the same
         // withdrawal as the second read's (rule 4.4).
         let withdrawn = match &report.result {
@@ -1408,19 +1572,25 @@ impl Lander<'_> {
             }
             _ => None,
         };
-        let end = match (kept, withdrawn) {
-            (Some(line), _) => Next::Done(Some(Landing::Blocked(line))),
-            (None, Some(why)) => {
+        let end = match withdrawn {
+            Some(why) => {
                 self.log("note", &format!("lift withdrawn {}: {why}", attempt.pr))?;
                 required(attempt, format!("lift withdrawn: {why}"))
             }
-            (None, None) => merged,
+            None => merged,
         };
         if let Some(line) =
             left::end_left_lifted(self.forge, &self.step.name, &attempt.pr, &report).await
         {
             let why = line.strip_prefix("blocked ").unwrap_or(&line).to_owned();
             return Ok(Next::Done(Some(Landing::Blocked(why))));
+        }
+        // A merge call that failed for certain, as for a missing right, owes
+        // no approval.
+        if let Some(failure) = &report.merge_failure {
+            return Ok(Next::Done(Some(Landing::Blocked(format!(
+                "the merge call failed: {failure}"
+            )))));
         }
         Ok(end)
     }
@@ -1469,6 +1639,9 @@ impl Lander<'_> {
 
     /// Land one PR: up to `TRIES` attempts.
     async fn land_one(&mut self, attempt: &mut Attempt) -> Result<Option<Landing>, String> {
+        if let Some(Next::Done(end)) = self.recheck_sent(attempt).await? {
+            return Ok(end);
+        }
         for _ in 0..limits::LANDING_TRIES {
             match self.attempt(attempt).await? {
                 Next::Again => {}
@@ -1517,8 +1690,17 @@ impl Lander<'_> {
             Err(Unsettled::End(end)) => return Ok(Next::Done(Some(end))),
         };
         match change.state {
+            ChangeState::Merged if attempt.sent && change.head != attempt.expected => {
+                return self.elsewhere(attempt, &change.head);
+            }
+            // A merge of this step's, or one whose shown id is no full commit
+            // id, is not landed until the forge names its revision.
             ChangeState::Merged => {
-                attempt.merge_commit = change.merge_commit;
+                let named = change.merge_commit.is_some();
+                attempt.merge_commit = change.merge_commit.filter(|sha| timeline::is_full_sha(sha));
+                if attempt.merge_commit.is_none() && (attempt.sent || named) {
+                    return self.unrevised(attempt, false);
+                }
                 return Ok(Next::Done(None));
             }
             ChangeState::Closed => {
@@ -1606,17 +1788,8 @@ impl Lander<'_> {
     }
 }
 
-trait OrAgain {
-    fn or_again(self) -> Next;
-}
-
-impl OrAgain for Next {
-    fn or_again(self) -> Next {
-        match self {
-            Self::Done(Some(Landing::Blocked(why))) if why == "head-moved" => Self::Again,
-            other => other,
-        }
-    }
+fn merged_at(pr: &str, at: &str, not: &str) -> String {
+    format!("{pr} merged at {at}, not at {not}")
 }
 
 fn conflict(attempt: &Attempt, why: &str) -> Landing {
@@ -1899,14 +2072,16 @@ async fn land_held(
             expected: head.clone(),
             agreed: head.clone(),
             merge_commit: None,
+            sent: false,
         };
-        let before = forge
-            .read_change(pr)
-            .await
-            .map_err(|error| error.to_string())?
-            .state;
+        // A merge still to be checked is checked even when this read fails.
+        let before = match forge.read_change(pr).await {
+            Ok(change) => Some(change.state),
+            Err(_) if lander.pending(pr)?.is_some() => None,
+            Err(error) => return Err(error.to_string()),
+        };
         let end = lander.land_one(&mut attempt).await?;
-        merged_any |= before != ChangeState::Merged && attempt.merge_commit.is_some();
+        merged_any |= before != Some(ChangeState::Merged) && attempt.merge_commit.is_some();
         heads.push(format!(
             "head {pr} {} {}",
             attempt.expected,

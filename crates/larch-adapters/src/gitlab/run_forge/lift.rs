@@ -406,7 +406,11 @@ impl GitLabRunForge<'_> {
             .await
     }
 
-    async fn lift_read_auto_merge(&self, change: &str, iid: u64) -> Result<AutoMerge, Failure> {
+    pub(super) async fn lift_read_auto_merge(
+        &self,
+        change: &str,
+        iid: u64,
+    ) -> Result<AutoMerge, Failure> {
         let row = self.lift_read_mr(change, iid).await?;
         auto_merge_row(&row).ok_or_else(|| other(format!("!{iid} shows no state")))
     }

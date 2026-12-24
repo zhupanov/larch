@@ -55,6 +55,7 @@ use larch_core::{
         ops::ChildStatus,
         parse_utc,
         settings::MergeMethod,
+        timeline::is_full_sha,
         utc_seconds,
     },
     redact_issue_text_outbound,
@@ -847,6 +848,9 @@ impl<'a> GitLabRunForge<'a> {
             review.approvals_left = self.approvals_state(reference).await?.left;
         }
         view.source_project = self.source_project(&project, &request).await;
+        if view.state == ChangeState::Merged {
+            view.merge_commit = self.landed_revision(&project, &request).await;
+        }
         // Only a merge-commit project merges a head that lacks the target's
         // tip untested; larch reads no merged-results setting, so it treats
         // every merge-commit project as having none.
@@ -1237,31 +1241,62 @@ impl<'a> GitLabRunForge<'a> {
             .merge_merge_request(&project, iid, &options, self.cancellation)
             .await
         {
-            Ok(request) if auto && request.state != GitLabState::Merged => Ok(MergeResult::Queued),
-            Ok(request) => Ok(MergeResult::Merged {
-                commit: request
-                    .merge_commit_sha
-                    .or_else(|| request.squash_commit_sha.clone())
-                    .unwrap_or_else(|| head.to_owned()),
-                squash_commit: request.squash_commit_sha,
-            }),
-            Err(error) => Ok(match error.kind() {
-                GitLabErrorKind::HeadMismatch => MergeResult::HeadMoved,
-                GitLabErrorKind::NotMergeable => {
-                    let request = self
-                        .client
-                        .merge_request(&project, iid, self.cancellation)
-                        .await
-                        .map_err(|error| failure(&error))?;
-                    match mergeability(&request.detailed_merge_status) {
-                        Mergeability::ReviewRequired(review) => MergeResult::ReviewRequired(review),
-                        _ => MergeResult::Conflict(error.to_string()),
-                    }
+            Ok(request)
+                if request.state == GitLabState::Merged && request.sha.as_deref() == Some(head) =>
+            {
+                Ok(match self.landed_revision(&project, &request).await {
+                    Some(commit) => MergeResult::Merged {
+                        commit,
+                        squash_commit: request.squash_commit_sha,
+                    },
+                    None => MergeResult::Unknown("GitLab names no merged revision".to_owned()),
+                })
+            }
+            // An open MR may be set to auto-merge, or not merged at all.
+            Ok(_) => Ok(MergeResult::Unknown(
+                "GitLab's answer doesn't show the MR merged at that head".to_owned(),
+            )),
+            Err(error) => match error.kind() {
+                // A 408 is a timeout: GitLab may have taken the request.
+                _ if error.status() == Some(408) => Ok(MergeResult::Unknown(error.to_string())),
+                GitLabErrorKind::HeadMismatch => Ok(MergeResult::HeadMoved),
+                GitLabErrorKind::NotMergeable
+                | GitLabErrorKind::MergeFailed
+                | GitLabErrorKind::Rejected
+                | GitLabErrorKind::Conflict
+                | GitLabErrorKind::NotFoundOrNoAccess => {
+                    Ok(MergeResult::Refused(error.to_string()))
                 }
-                _ if failure(&error).kind == FailureKind::Denied => return Err(failure(&error)),
-                _ => MergeResult::Conflict(error.to_string()),
-            }),
+                _ => Err(failure(&error)),
+            },
         }
+    }
+
+    /// The commit a merged MR landed as: its merge commit, else its squash
+    /// commit, else, in a fast-forward project, its own head, once the target
+    /// branch holds it: a merge commit's target holds it too. An id that is no
+    /// full commit id names no revision, and nothing else is taken for it.
+    async fn landed_revision(
+        &self,
+        project: &GitLabProjectPath,
+        request: &GitLabMergeRequest,
+    ) -> Option<String> {
+        let named = request.merge_commit_sha.as_ref();
+        if let Some(commit) = named.or(request.squash_commit_sha.as_ref()) {
+            return is_full_sha(commit).then(|| commit.clone());
+        }
+        let head = request.sha.as_deref().filter(|sha| is_full_sha(sha))?;
+        let settings = self.client.project(project, self.cancellation).await.ok()?;
+        if settings.merge_method != GitLabMergeMethod::FastForward {
+            return None;
+        }
+        let target = &request.target_branch;
+        let tip = self.client.branch(project, target, self.cancellation).await;
+        let tip = tip.ok()?.commit.id;
+        let base = self
+            .client
+            .merge_base(project, &tip, head, self.cancellation);
+        (base.await.ok()?.as_deref() == Some(head)).then(|| head.to_owned())
     }
 
     async fn update(
@@ -1475,7 +1510,8 @@ pub fn required_pipeline(
 /// Map a merge request to the run's view.
 #[must_use]
 pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeRequest {
-    // `locked` is a merge GitLab is still carrying out: the MR is open.
+    // `locked` is a merge GitLab is still carrying out: the MR is open, its
+    // status still being worked out.
     let state = match request.state {
         GitLabState::Merged => ChangeState::Merged,
         GitLabState::Closed => ChangeState::Closed,
@@ -1493,6 +1529,7 @@ pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeReque
             .merge_commit_sha
             .clone()
             .or_else(|| request.squash_commit_sha.clone()),
+        squash_commit: request.squash_commit_sha.clone(),
         url: request.web_url.clone(),
         global_id: Some(larch_core::gitlab::merge_request_global_id(request.id)),
         mergeable: mergeability(&request.detailed_merge_status),
@@ -1508,7 +1545,8 @@ pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeReque
         squash: request.squash,
         squash_on_merge: request.squash_on_merge,
         checking: request.detailed_merge_status.class()
-            == larch_core::gitlab::GitLabMergeStatusClass::Transient,
+            == larch_core::gitlab::GitLabMergeStatusClass::Transient
+            || request.state == GitLabState::Locked,
         not_ready: request.detailed_merge_status == GitLabDetailedMergeStatus::DraftStatus,
         source_project: None,
     }
@@ -2499,6 +2537,11 @@ impl GitLabRunForge<'_> {
 
     async fn enqueue(&self, change: &str, head: &str) -> Result<MergeResult, Failure> {
         self.merge_change(change, head, true, None).await
+    }
+
+    async fn queued(&self, change: &str) -> Result<bool, Failure> {
+        let (_, iid) = issue_parts(change)?;
+        Ok(self.lift_read_auto_merge(change, iid).await?.set)
     }
 
     async fn close_change(&self, change: &str) -> Result<(), Failure> {

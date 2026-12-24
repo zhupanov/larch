@@ -23,6 +23,7 @@ use crate::implement_epic::forge::{
     ApprovalLift, ApprovalSetting, ApprovalTarget, AutoMerge, ChangeState, Failure, FailureKind,
     LiftReport, LiftRequest, MergeResult, Owed, Requirement, Review, ReviewKind, RunForge,
 };
+use crate::implement_epic::landing::{MergeCall, settle_merge};
 
 /// A pause the clock makes.
 pub type Pause<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
@@ -790,7 +791,14 @@ pub async fn merge_lifting_approval(
         Ok(found) => found,
         Err(why) => {
             return Ok(LiftReport {
-                result: merge(run.forge, request).await?,
+                result: settle_merge(
+                    run.forge,
+                    pr,
+                    head,
+                    MergeCall::Merge,
+                    merge(run.forge, request).await,
+                )
+                .await?,
                 lines: texts(&[ReportLine::LiftedNone(why)]),
                 left_lifted: false,
                 merge_failure: None,
@@ -828,6 +836,12 @@ pub async fn merge_lifting_approval(
     lines.append(&mut lifting.lines);
     // Once the lift has started, a merge call that fails still returns the
     // report: its restore lines are what `end_left_lifted` reads.
+    // The answer is settled only now: its reads must not keep the settings
+    // lifted.
+    let answer = match answer {
+        Ok(sent) => Ok(settle_merge(run.forge, pr, head, MergeCall::Lifted, sent).await),
+        Err(why) => Err(why),
+    };
     let (result, merge_failure) = match answer {
         Ok(Ok(answer)) => (answer, None),
         Ok(Err(failure)) => (

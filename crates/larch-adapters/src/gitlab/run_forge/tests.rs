@@ -343,7 +343,9 @@ pub(super) mod gitlab_run_forge_tests {
         ] {
             let mut other = request.clone();
             other.state = state.clone();
-            assert_eq!(change_view("g/p!4", &other).state, read, "{state:?}");
+            let view = change_view("g/p!4", &other);
+            assert_eq!(view.state, read, "{state:?}");
+            assert_eq!(view.checking, state == GitLabState::Locked, "{state:?}");
         }
         // Just marked ready: the flag is off, the status not yet recomputed.
         let stale: GitLabMergeRequest = serde_json::from_value(serde_json::json!({
