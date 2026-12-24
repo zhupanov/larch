@@ -3,7 +3,10 @@
 use std::collections::BTreeSet;
 
 use proc_macro2::{TokenStream, TokenTree};
-use syn::{Attribute, Expr, Meta, Pat, UseTree};
+use syn::{
+    Attribute, Expr, ImplItem, Item, LitStr, Macro, Meta, Pat, Token, UseTree,
+    punctuated::Punctuated, visit,
+};
 
 /// Imported spellings that resolve to `std` or Tokio's process `Command`.
 #[derive(Clone, Default)]
@@ -83,16 +86,25 @@ impl ProcessCommandAliases {
 pub(super) fn has_cfg_test(attributes: &[Attribute]) -> bool {
     attributes.iter().any(|attribute| {
         attribute.path().is_ident("cfg")
-            && matches!(&attribute.meta, Meta::List(list) if tokens_have_test_ident(&list.tokens))
+            && attribute
+                .parse_args::<Meta>()
+                .is_ok_and(|predicate| requires_test(&predicate))
     })
 }
 
-fn tokens_have_test_ident(tokens: &TokenStream) -> bool {
-    tokens.clone().into_iter().any(|token| match token {
-        TokenTree::Ident(ident) => ident == "test",
-        TokenTree::Group(group) => tokens_have_test_ident(&group.stream()),
-        _ => false,
-    })
+/// Whether a cfg predicate can hold only in a test build.
+fn requires_test(predicate: &Meta) -> bool {
+    let Meta::List(list) = predicate else {
+        return matches!(predicate, Meta::Path(path) if path.is_ident("test"));
+    };
+    let Ok(operands) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) else {
+        return false;
+    };
+    if list.path.is_ident("all") {
+        operands.iter().any(requires_test)
+    } else {
+        list.path.is_ident("any") && !operands.is_empty() && operands.iter().all(requires_test)
+    }
 }
 
 /// Return the simple identifier bound by a pattern, if any.
@@ -116,5 +128,89 @@ pub(super) fn string_literal(expression: &Expr) -> Option<String> {
         Expr::Reference(reference) => string_literal(&reference.expr),
         Expr::Paren(parenthesized) => string_literal(&parenthesized.expr),
         _ => None,
+    }
+}
+
+/// Whether a literal scan reads `#[cfg(test)]` items.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum TestCode {
+    Include,
+    Skip,
+}
+
+/// Return every string literal of a file with its line, macro arguments
+/// included. Attributes are documentation and configuration, so they are not
+/// read.
+pub(super) fn string_literals(file: &syn::File, test_code: TestCode) -> Vec<(usize, String)> {
+    let mut visitor = StringLiteralVisitor {
+        test_code,
+        literals: Vec::new(),
+    };
+    visit::Visit::visit_file(&mut visitor, file);
+    visitor.literals
+}
+
+struct StringLiteralVisitor {
+    test_code: TestCode,
+    literals: Vec<(usize, String)>,
+}
+
+impl StringLiteralVisitor {
+    fn skips(&self, attributes: &[Attribute]) -> bool {
+        self.test_code == TestCode::Skip && has_cfg_test(attributes)
+    }
+
+    fn scan_tokens(&mut self, tokens: TokenStream) {
+        for token in tokens {
+            match token {
+                TokenTree::Group(group) => self.scan_tokens(group.stream()),
+                TokenTree::Literal(literal) => {
+                    if let Ok(parsed) = syn::parse_str::<LitStr>(&literal.to_string()) {
+                        self.literals
+                            .push((literal.span().start().line, parsed.value()));
+                    }
+                }
+                TokenTree::Ident(_) | TokenTree::Punct(_) => {}
+            }
+        }
+    }
+}
+
+impl<'ast> visit::Visit<'ast> for StringLiteralVisitor {
+    fn visit_attribute(&mut self, _attribute: &'ast Attribute) {}
+
+    fn visit_item(&mut self, item: &'ast Item) {
+        let attributes: &[Attribute] = match item {
+            Item::Const(item) => &item.attrs,
+            Item::Fn(item) => &item.attrs,
+            Item::Impl(item) => &item.attrs,
+            Item::Macro(item) => &item.attrs,
+            Item::Mod(item) => &item.attrs,
+            Item::Static(item) => &item.attrs,
+            _ => &[],
+        };
+        if !self.skips(attributes) {
+            visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast ImplItem) {
+        let attributes: &[Attribute] = match item {
+            ImplItem::Const(item) => &item.attrs,
+            ImplItem::Fn(item) => &item.attrs,
+            _ => &[],
+        };
+        if !self.skips(attributes) {
+            visit::visit_impl_item(self, item);
+        }
+    }
+
+    fn visit_lit_str(&mut self, literal: &'ast LitStr) {
+        self.literals
+            .push((literal.span().start().line, literal.value()));
+    }
+
+    fn visit_macro(&mut self, macro_call: &'ast Macro) {
+        self.scan_tokens(macro_call.tokens.clone());
     }
 }

@@ -2,7 +2,8 @@
 
 This document records the current saved, logged, and flushed guarantees for
 vendor-agent failures. It supersedes the mixed Python/Rust launch inventory
-originally assembled for #3713.
+originally assembled for #3713. That inventory and the completed #7678 command
+ledger are historical evidence, not checks.
 
 ## Ownership
 
@@ -56,8 +57,11 @@ for retention and egress rules.
 
 ## Verification
 
-`agent-python-free` pins the completed #7678 command ledger and rejects restored
-Python launch surfaces or runtime callers. `codex-exec-auth` rejects raw Codex
+These checks are enforced today. `command-registry` and the clean-install tests
+hold every agent command to one owner and an installed case.
+`no-tracked-python-source`, `developer-tooling-rust-owned-python`, and
+`larch-runtime-entrypoint` reject restored Python launch sources, directories,
+and callers. `codex-exec-auth` rejects raw Codex
 dispatch outside the authenticated launcher. `subprocess-via-runner` rejects a
 second production Rust process owner. Focused Rust tests cover process-group
 termination, credential inheritance, diagnostic composition and bounds,

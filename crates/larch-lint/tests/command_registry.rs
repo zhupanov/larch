@@ -337,3 +337,59 @@ fn every_implement_epic_clap_verb_needs_a_registry_row() {
         .stdout("")
         .stderr("");
 }
+
+#[test]
+fn installed_domains_need_a_case_without_a_discovered_caller() {
+    let selectors = [
+        ("agent", "classify-diff"),
+        ("bgjob", "reap"),
+        ("bootstrap", "parse-routing"),
+        ("plugin", "read-version"),
+        ("release", "package-asset"),
+        ("session", "entry-gate"),
+        ("upgrade-larch", "sparse-dirs"),
+    ];
+    let row = |domain: &str, verb: &str, case: Option<&str>| {
+        command_row("rust", case)
+            .replace("schema_version = 3\n\n", "")
+            .replace("\"fixture\"", &format!("\"{domain}\""))
+            .replace("\"run\"", &format!("\"{verb}\""))
+    };
+    let fixture = |with_cases: bool| {
+        let mut registry = command_row("rust", None);
+        // The launcher runs this one before every case, so it needs none.
+        registry.push('\n');
+        registry.push_str(&row("bootstrap", "self-check", None));
+        let mut cases = String::from("const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[\n");
+        for (domain, verb) in selectors {
+            let id = format!("clean-install-{domain}-{verb}");
+            registry.push('\n');
+            registry.push_str(&row(domain, verb, with_cases.then_some(id.as_str())));
+            cases.push_str(&["CleanInstallCase::new(\"", &id, "\", \"", domain, "\", \"", verb, "\"),\n"].concat());
+        }
+        cases.push_str("];\n");
+        let repository = TempRepo::new();
+        prepare(&repository, &registry);
+        repository.write("crates/larch-cli/tests/clean_install.rs", cases.as_bytes());
+        repository.commit_all();
+        repository
+    };
+
+    TempRepo::command_from(fixture(true).path())
+        .args(["rule", "command-registry"])
+        .assert()
+        .success()
+        .stdout("");
+
+    let mut assertion = TempRepo::command_from(fixture(false).path())
+        .args(["rule", "command-registry"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("fixture run").not())
+        .stdout(predicate::str::contains("bootstrap self-check").not());
+    for (domain, verb) in selectors {
+        assertion = assertion.stdout(predicate::str::contains(format!(
+            "clean-install-coverage-missing {domain} {verb}"
+        )));
+    }
+}

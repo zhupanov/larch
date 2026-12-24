@@ -28,7 +28,10 @@ use crate::{
     syntax::{FenceState, MarkdownDocument, RustSyntax, parse_bash},
 };
 
-use super::{larch_runtime_entrypoint::is_production_surface, syn_helpers};
+use super::{
+    larch_runtime_entrypoint::is_production_surface,
+    syn_helpers::{self, TestCode, string_literals},
+};
 
 const NAME: &str = "service-ownership";
 const DESCRIPTION: &str =
@@ -123,6 +126,8 @@ const CHILD_CREDENTIALS: [&str; 15] = [
 const GCLOUD_MESSAGE: &str =
     "production runtime must not invoke the gcloud CLI; use the Rust Google adapter";
 const GLAB_MESSAGE: &str = "production runtime must not invoke the glab CLI; use the Rust GitLab adapter";
+const RELEASE_GH_MESSAGE: &str =
+    "release implementation invokes gh directly; use the typed GitHub service";
 const DUPLICATE_GITLAB: &str =
     "duplicate concrete GitLab client owner; the GitLab HTTP client must be built by one adapter module";
 const GENERIC_GITLAB_CREDENTIAL: &str = "GitLab service must not read GITLAB_TOKEN, GITLAB_ACCESS_TOKEN, or OAUTH_TOKEN; its only credential is the glab login";
@@ -165,6 +170,7 @@ impl Rule for ServiceOwnershipRule {
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let mut findings = Vec::new();
         check_non_adapter_rust(repository, &mut findings)?;
+        check_release_gh_processes(repository, &mut findings)?;
         let owners = check_client_owners(repository, &mut findings)?;
         check_inventory(repository, GITHUB_INVENTORY, &owners.github, &mut findings)?;
         check_inventory(repository, GOOGLE_INVENTORY, &owners.google, &mut findings)?;
@@ -679,6 +685,47 @@ fn check_non_adapter_rust(
                 continue;
             }
             findings.push(Finding::new(path.as_str(), to_u32(line), message));
+        }
+    }
+    Ok(())
+}
+
+/// Reject a `gh` program name in the release and upgrade code: commands, their
+/// dispatch in `main.rs`, and adapters. The literal is the evidence, so naming the program through a
+/// constant or a wrapper does not hide it.
+fn check_release_gh_processes(
+    repository: &Repository,
+    findings: &mut Vec<Finding>,
+) -> Result<(), LintError> {
+    let selector = PathSelector::new(
+        &[
+            "crates/larch-cli/src/main.rs",
+            "crates/larch-cli/src/release*.rs",
+            "crates/larch-cli/src/release*/**",
+            "crates/larch-cli/src/upgrade*.rs",
+            "crates/larch-cli/src/upgrade*/**",
+            "crates/larch-adapters/src/upgrade*.rs",
+            "crates/larch-adapters/src/upgrade*/**",
+            "crates/larch-adapters/src/github/release*.rs",
+            "crates/larch-adapters/src/github/release*/**",
+        ],
+        &[],
+    )?;
+    for path in selector.select(repository) {
+        if extension(path.as_str()) != Some("rs") {
+            continue;
+        }
+        let source = repository.read_utf8(path)?;
+        let syntax = RustSyntax::parse(path.as_str(), &source)?;
+        // Only the whole literal counts: a longer string that opens with `gh`
+        // is usually a diagnostic.
+        let lines: BTreeSet<usize> = string_literals(syntax.file(), TestCode::Include)
+            .into_iter()
+            .filter(|(_, value)| value == "gh" || value.ends_with("/gh"))
+            .map(|(line, _)| line)
+            .collect();
+        for line in lines {
+            findings.push(Finding::new(path.as_str(), to_u32(line), RELEASE_GH_MESSAGE));
         }
     }
     Ok(())

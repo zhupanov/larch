@@ -577,9 +577,12 @@ Bootstrap cleanup removes only its current staging directory and lock under
 dev-only `/release` flow builds its driver from the release's source and routes it
 through `scripts/larch.sh` with the validated `LARCH_BINARY` override. Its
 internal `--plugin-root` argument keeps upgrade state bound to the separately
-validated installed cache root. The `release-python-free` rule pins the final
-command set and rejects restoration of the retired runtime, direct-binary, and
-direct-`gh` fallback drift.
+validated installed cache root. The `larch-runtime-entrypoint` rule rejects
+direct-binary release callers and any Python fallback in the launcher or the
+release asset workflow. `service-ownership` rejects a `gh` process in release or
+upgrade code, `no-tracked-python-source` rejects the retired sources, and
+`command-registry` with the clean-install tests holds each release command to
+one owner and an installed case.
 
 ### Release-version transaction
 
@@ -1331,6 +1334,6 @@ duplicating their operation ledgers:
 | GitHub credentials and operations | `crates/larch-adapters/src/github/`, `crates/larch-adapters/src/github_actions.rs`, the [GitHub service inventory](../github-service-inventory.md), and the `service-ownership` rule and tests in `crates/larch-lint/` |
 | GitLab credentials and operations | `crates/larch-core/src/gitlab/`, `crates/larch-adapters/src/gitlab/`, forge selection in `crates/larch-core/src/forge.rs`, `crates/larch-adapters/src/forge.rs`, and `crates/larch-cli/src/forge_guard.rs`, the [GitLab service inventory](../gitlab-service-inventory.md), and the `service-ownership` rule and tests in `crates/larch-lint/` |
 | Google ADC | `crates/larch-adapters/src/google_auth.rs`, the [Google service inventory](../google-service-inventory.md), and the `service-ownership` rule and tests in `crates/larch-lint/` |
-| Vendor processes, credentials, descendants, and diagnostics | `crates/larch-core/src/process.rs`, `crates/larch-core/src/vendor/`, `crates/larch-core/src/vendor_diagnostics.rs`, `crates/larch-adapters/src/process.rs`, `crates/larch-adapters/src/vendor_diagnostics.rs`, `crates/larch-cli/src/launcher_support.rs`, and the `agent-python-free`, `codex-exec-auth`, and `subprocess-via-runner` rules and tests in `crates/larch-lint/` |
+| Vendor processes, credentials, descendants, and diagnostics | `crates/larch-core/src/process.rs`, `crates/larch-core/src/vendor/`, `crates/larch-core/src/vendor_diagnostics.rs`, `crates/larch-adapters/src/process.rs`, `crates/larch-adapters/src/vendor_diagnostics.rs`, `crates/larch-cli/src/launcher_support.rs`, and the `command-registry`, `larch-runtime-entrypoint`, `codex-exec-auth`, and `subprocess-via-runner` rules and tests in `crates/larch-lint/` |
 | Object storage | `crates/larch-core/src/object_store.rs`, `crates/larch-adapters/src/google_storage.rs`, `crates/larch-adapters/src/s3_storage.rs`, `crates/larch-adapters/src/run_lifecycle.rs`, the [Google service inventory](../google-service-inventory.md), and their focused Rust tests |
 | Repository reads and Git compatibility | `docs/git-operation-inventory.md`, `crates/larch-adapters/src/git/`, `crates/larch-adapters/tests/git_repository.rs`, `crates/larch-lint/src/rules/git_ownership.rs`, and the command registry clean-install cases |

@@ -579,3 +579,53 @@ pub fn build_latest() -> Octocrab {
         .stdout(predicate::str::contains("faked.rs").not())
         .stderr("");
 }
+
+#[test]
+fn rejects_gh_processes_in_release_and_upgrade_implementations() {
+    let repository = TempRepo::new();
+    for path in [
+        "crates/larch-cli/src/main.rs",
+        "crates/larch-cli/src/release_bad.rs",
+        "crates/larch-adapters/src/upgrade/apply.rs",
+    ] {
+        repository.write(
+            path,
+            b"const PROGRAM: &str = \"gh\";\nfn run() {\n    let _ = Command::new(\n        \"/usr/bin/gh\",\n    );\n    let _ = vec![\"gh\", \"release\"];\n    let _ = format!(\"gh {}\", \"release\");\n}\n",
+        );
+    }
+    repository.write(
+        "crates/larch-cli/src/release_good.rs",
+        b"/// Replaces `gh`.\nasync fn run(service: &GitHubReleaseService) {\n    let _ = service.release_by_tag(\"v1\").await.context(\"gh authentication failed\");\n}\n",
+    );
+    repository.write(
+        "crates/larch-cli/src/other.rs",
+        b"fn run() { let _ = which(\"gh\"); }\n",
+    );
+    repository.commit_all();
+
+    let output = TempRepo::command_from(repository.path())
+        .args(["rule", "service-ownership"])
+        .assert()
+        .code(1)
+        .get_output()
+        .stdout
+        .clone();
+    let stdout = String::from_utf8(output).expect("UTF-8 findings");
+    let actual: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.contains("invokes gh directly"))
+        .collect();
+    let expected: Vec<String> = [
+        "crates/larch-adapters/src/upgrade/apply.rs",
+        "crates/larch-cli/src/main.rs",
+        "crates/larch-cli/src/release_bad.rs",
+    ]
+    .iter()
+    .flat_map(|path| {
+        [1, 4, 6].map(|line| {
+            format!("{path}:{line}: release implementation invokes gh directly; use the typed GitHub service")
+        })
+    })
+    .collect();
+    assert_eq!(actual, expected);
+}

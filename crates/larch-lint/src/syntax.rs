@@ -107,12 +107,31 @@ fn contains_nested_bash_command(node: tree_sitter::Node<'_>) -> bool {
 ///
 /// Returns an error when the Bash parser cannot parse the source.
 pub fn all_shell_command_words(source: &str) -> Result<Vec<Vec<String>>, LintError> {
+    Ok(all_shell_commands(source, 0)?
+        .into_iter()
+        .map(|command| command.words)
+        .collect())
+}
+
+/// Return every Bash command with its source line, including a command whose
+/// arguments run commands of their own.
+///
+/// # Errors
+///
+/// Returns an error when the Bash parser cannot parse the source.
+pub fn all_shell_commands(
+    source: &str,
+    line_offset: usize,
+) -> Result<Vec<ShellCommand>, LintError> {
     let tree = parse_bash(source)?;
     let mut commands = Vec::new();
     let mut pending = vec![tree.root_node()];
     while let Some(node) = pending.pop() {
         if node.kind() == "command" {
-            commands.push(shell_command_words(node, source));
+            commands.push(ShellCommand {
+                line: node.start_position().row + line_offset + 1,
+                words: shell_command_words(node, source),
+            });
         }
         let mut cursor = node.walk();
         pending.extend(node.named_children(&mut cursor));
@@ -217,7 +236,8 @@ pub fn normalize_shell_word(word: &str) -> String {
         .replace('\\', "/")
 }
 
-/// Extract executable shell commands from Bash fences and command-like inline code.
+/// Extract executable shell commands from Bash fences and command-like inline
+/// code, including a command whose arguments run commands of their own.
 ///
 /// # Errors
 ///
@@ -225,7 +245,7 @@ pub fn normalize_shell_word(word: &str) -> String {
 pub fn markdown_shell_commands(source: &str) -> Result<Vec<ShellCommand>, LintError> {
     let mut commands = Vec::new();
     for (line, block) in markdown_shell_blocks(source) {
-        commands.extend(shell_commands(&block, line - 1)?);
+        commands.extend(all_shell_commands(&block, line - 1)?);
     }
     for line in MarkdownDocument::new(source).lines() {
         if matches!(line.fence_state(), FenceState::Outside) {
@@ -368,12 +388,16 @@ fn inline_shell_commands(line: usize, text: &str) -> Result<Vec<ShellCommand>, L
         if !INLINE_COMMAND.is_match(lead_in) || NEGATED_INLINE_COMMAND.is_match(lead_in) {
             continue;
         }
-        commands.extend(shell_commands(command.as_str(), line.saturating_sub(1))?);
+        commands.extend(all_shell_commands(
+            command.as_str(),
+            line.saturating_sub(1),
+        )?);
     }
     Ok(commands)
 }
 
-/// Extract shell commands from JSON `command` string fields.
+/// Extract shell commands from JSON `command` string fields, including a
+/// command whose arguments run commands of their own.
 ///
 /// # Errors
 ///
@@ -388,7 +412,7 @@ pub fn json_shell_commands(path: &str, source: &str) -> Result<Vec<ShellCommand>
         let command: String = serde_json::from_str(&encoded)
             .map_err(|error| LintError::new(format!("{path}: invalid command string: {error}")))?;
         let line = source[..raw.start()].lines().count();
-        commands.extend(shell_commands(&command, line.saturating_sub(1))?);
+        commands.extend(all_shell_commands(&command, line.saturating_sub(1))?);
     }
     Ok(commands)
 }

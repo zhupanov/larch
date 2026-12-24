@@ -3608,6 +3608,30 @@ fn dispatcher_and_command_registry_name_the_same_commands() {
 }
 
 #[test]
+fn a_live_command_without_a_finished_row_is_drift() {
+    let selectors = [
+        ("agent", "check-reviewers"),
+        ("bgjob", "reap"),
+        ("plugin", "read-version"),
+        ("release", "package-asset"),
+        ("session", "entry-gate"),
+        ("upgrade-larch", "sparse-dirs"),
+    ];
+    let mut registered = registered_rust_commands();
+    for (domain, verb) in selectors {
+        assert!(
+            registered
+                .get_mut(domain)
+                .is_some_and(|rows| rows.remove(verb))
+        );
+    }
+    assert_eq!(
+        registry_drift(registered),
+        selectors.map(|(domain, verb)| format!("{domain} {verb} has no Rust ownership row"))
+    );
+}
+
+#[test]
 fn a_raw_argument_command_without_a_row_is_drift() {
     for (domain, verb) in [("generate", "topology-docs"), ("stall-recovery", "lint")] {
         let mut registered = registered_rust_commands();

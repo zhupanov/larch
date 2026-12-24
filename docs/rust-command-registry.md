@@ -32,7 +32,9 @@ clean_install_test = "clean-install-agent-model-args"
 - `clean_install_test` optionally names the exact case in
   `crates/larch-cli/tests/clean_install.rs`. Every Rust-owned command with a
   production caller, development skills included, requires one unique matching
-  case.
+  case. So does every Rust-owned agent, state, background-job, release,
+  upgrade, and plugin command, called or not, except `bootstrap self-check`,
+  which the launcher runs before every case.
 
 The registry also contains one `[[callers]]` row per production path:
 
@@ -96,7 +98,12 @@ The `command-registry` rule fails on:
   function that passes `"$@"` straight to the launcher counts;
 - a missing, duplicate, unknown, or selector-mismatched clean-install fixture;
 - a Rust-owned command with production callers but no matching clean-install
-  case.
+  case;
+- a Rust-owned command in one of the `INSTALLED_CASE_DOMAINS` of
+  `crates/larch-lint/src/command_registry.rs` with no matching clean-install
+  case. Those domains hold the agent, state, background-job, release, upgrade,
+  and plugin commands, which Rust code often reaches without a discovered
+  caller.
 
 `dispatcher_and_command_registry_name_the_same_commands` in the clean-install
 tests compares the executable's own help with the registry in both directions,
@@ -109,8 +116,18 @@ binary version and target through `scripts/larch.sh`, and reaches the named
 selector. The missing-coverage diagnostic is
 `clean-install-coverage-missing <domain> <verb>`.
 
-Closure rules such as `release-python-free`, `state-python-free`,
-`agent-python-free`, `issue-python-free`, `reporting-python-free`, and
+No rule pins the agent, state, or release command sets. To retire such a
+command, remove its implementation, row, callers, and clean-install case. The
+other protections of those domains belong to these rules:
+
+| Protection | Owner |
+|---|---|
+| No former source file returns | `no-tracked-python-source` |
+| No retired directory, or reference from development tooling, returns | `developer-tooling-rust-owned-python` |
+| Launcher use, no Python fallback, no packaged or production Rust reference to the retired dispatcher | `larch-runtime-entrypoint` |
+| No `gh` process in release or upgrade code | `service-ownership` |
+
+The closure rules `issue-python-free`, `reporting-python-free`, and
 `review-python-free` retain their historical names. They are Rust rules that
 prevent restoration of retired runtime packages, registrations, command
 implementations, or callers in their completed domains. They do not describe a

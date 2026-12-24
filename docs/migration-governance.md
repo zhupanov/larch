@@ -241,8 +241,7 @@ if the command produced one before failing. Exit `0` passes the workflow. Exit
 `1` publishes the finding report and then fails the workflow. Exit `2`, or an
 unexpected exit, fails the workflow as an unavailable audit.
 
-The six `*-python-free` lint rules listed in
-`docs/rust-command-registry.md` remain permanent tripwires against restoring
+The rules listed in `docs/rust-command-registry.md` remain permanent tripwires against restoring
 the retired Python runtime.
 
 The aggregate's count-table renderer supplies the bounded Chief summary. The
