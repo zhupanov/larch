@@ -35,7 +35,6 @@ make a log public-safe. See the canonical
 
 ## Rust-owned one-time maintenance verbs
 
-- `run-log migrate-layout plan|apply|verify`
 - `run-log cleanup-old-prefixes plan|apply|verify`
 - `run-log retro-v3-sweep [--root <repo-root>] [--dry-run]`
 - `run-log retro-fix-cursor [--root <repo-root>] [--run-id <id>] [--dry-run]`
@@ -235,38 +234,13 @@ Disabled success removes staging and context. Terminal errors retain diagnostic
 state, emit `RUN_LOG_PUBLICATION=failed`, `LIFECYCLE_FLUSHED=false`, and
 `LIFECYCLE_TERMINALIZED=false`, then return nonzero.
 
-## One-time tool-first S3 migration
+## Tool-first S3 migration (historical)
 
-`run-log migrate-layout` is the Rust-owned, operator-only command for
-`character-ai/larch#8081` (the historical migration program is #7966). It
-migrates the frozen larch-tool corpora from:
-
-```text
-s3://zhupanov/larch/run-logs/
-s3://zhupanov/agent-lint/run-logs/
-```
-
-to:
-
-```text
-s3://zhupanov/larch/larch/run-logs/
-s3://zhupanov/larch/agent-lint/run-logs/
-```
-
-`plan` downloads, validates, and hashes every source archive. It writes a
-self-hashed canonical plan. `apply` requires
-`--authorize-live-migration`. It creates missing target objects, verifies each
-downloaded target, and writes a resumable report. `verify` requires
-`--authorize-report-publication`. It independently checks the complete source
-and target inventories, materializes every target with the normal reader, and
-publishes the final report create-only under `migration-reports/`.
-
-The command accepts only the issue's exact S3 roots in live mode. It never
-deletes or overwrites an object. Modern archives keep their exact bytes.
-Pinned legacy larch archives are rebuilt with a canonical root
-`archive-manifest.json`, then checked against the pinned source-member
-inventory. Keep the private work directory, plan, and partial report until
-verification succeeds so an interrupted apply can resume from the same plan.
+The one-time migration to the tool-first S3 layout completed on 2026-07-24, and
+its command has been removed. The
+[2026-07-24 operational record](run-log-layout-migration-2026-07-24.md) keeps
+the final mapping, plan and report digests, corpus totals and verification
+results.
 
 ## Old run-log prefix cleanup
 
@@ -281,7 +255,8 @@ s3://zhupanov/agent-lint/run-logs/
 
 It never writes, copies, or deletes a target object, migration report, legacy
 inventory, residual archive, or any key outside those two prefixes. Every
-phase accepts only the four live roots that `migrate-layout` accepts.
+phase accepts only the fixed old and tool-first roots of the `larch` and
+`agent-lint` client repositories.
 
 The frozen #7966 plan file is unavailable, so the self-hashed #7966 final
 report is the authority. The cleanup plan records the report's pinned plan

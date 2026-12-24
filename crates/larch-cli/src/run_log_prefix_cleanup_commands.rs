@@ -5,8 +5,8 @@
 //! `plan` is read-only. `apply` is the only destructive phase: it issues
 //! exact-key, ETag-conditional deletes for the rows of one reviewed,
 //! self-hashed plan. `verify` is read-only except for one create-only report
-//! upload. Storage, JSON, and archive helpers are shared with
-//! `run-log migrate-layout` so the migration keeps one owner.
+//! upload. Storage, JSON, and archive helpers live in
+//! `run_log_migration_commands`, beside the historical repair commands.
 
 use std::{
     collections::{BTreeMap, BTreeSet},

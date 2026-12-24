@@ -82,6 +82,39 @@ impl OrderedJson {
     }
 }
 
+/// Return the value of the first member of `object` named `field`.
+#[must_use]
+pub fn ordered_field<'a>(
+    object: &'a [(String, OrderedJson)],
+    field: &str,
+) -> Option<&'a OrderedJson> {
+    object
+        .iter()
+        .find_map(|(key, value)| (key == field).then_some(value))
+}
+
+/// Replace the value of `field` in place, or append it as the last member.
+pub fn ordered_insert(object: &mut Vec<(String, OrderedJson)>, field: &str, value: OrderedJson) {
+    if let Some((_, existing)) = object.iter_mut().find(|(key, _)| key == field) {
+        *existing = value;
+    } else {
+        object.push((field.to_owned(), value));
+    }
+}
+
+/// Report Python truthiness; a number with no `f64` value is false.
+#[must_use]
+pub fn ordered_value_is_truthy(value: &OrderedJson) -> bool {
+    match value {
+        OrderedJson::Null => false,
+        OrderedJson::Bool(value) => *value,
+        OrderedJson::Number(value) => value.as_f64().is_some_and(|value| value != 0.0),
+        OrderedJson::String(value) => !value.is_empty(),
+        OrderedJson::Array(value) => !value.is_empty(),
+        OrderedJson::Object(value) => !value.is_empty(),
+    }
+}
+
 #[derive(Clone, Copy)]
 enum DuplicatePolicy {
     KeepLast,
@@ -229,7 +262,7 @@ impl<'de> Visitor<'de> for OrderedJsonVisitor {
 
 #[cfg(test)]
 mod tests {
-    use super::OrderedJson;
+    use super::{OrderedJson, ordered_field, ordered_insert, ordered_value_is_truthy};
 
     #[test]
     fn preserves_object_order_duplicate_keys_and_large_numbers() {
@@ -251,6 +284,49 @@ mod tests {
         assert!(
             matches!(&values[1].1, OrderedJson::Number(number) if number.to_string() == "123456789012345678901234567890")
         );
+    }
+
+    #[test]
+    fn insert_replaces_in_place_and_appends_missing_fields_last() {
+        let OrderedJson::Object(mut object) =
+            serde_json::from_str(r#"{"z":false,"a":[]}"#).expect("valid JSON")
+        else {
+            panic!("root must be an object");
+        };
+        assert!(matches!(
+            ordered_field(&object, "z"),
+            Some(OrderedJson::Bool(false))
+        ));
+        assert!(ordered_field(&object, "missing").is_none());
+
+        ordered_insert(&mut object, "z", OrderedJson::Null);
+        ordered_insert(&mut object, "missing", OrderedJson::Bool(true));
+
+        assert_eq!(
+            serde_json::to_string(&OrderedJson::Object(object)).expect("ordered JSON"),
+            r#"{"z":null,"a":[],"missing":true}"#
+        );
+    }
+
+    #[test]
+    fn truthiness_follows_python_for_every_kind() {
+        for (text, expected) in [
+            ("null", false),
+            ("false", false),
+            ("true", true),
+            ("0", false),
+            ("0.0", false),
+            ("1", true),
+            (r#""""#, false),
+            (r#""0""#, true),
+            ("[]", false),
+            ("[null]", true),
+            ("{}", false),
+            (r#"{"key":null}"#, true),
+        ] {
+            let value: OrderedJson = serde_json::from_str(text).expect("valid JSON");
+            assert_eq!(ordered_value_is_truthy(&value), expected, "{text}");
+        }
     }
 
     #[test]

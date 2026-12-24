@@ -317,11 +317,11 @@ because the skill asks before it runs the command. Its closes go through
 
 Two run-log writes go to object storage rather than GitHub:
 
-- **Final report publication.** `run-log migrate-layout verify` and `run-log
-  cleanup-old-prefixes verify` each upload one report, and each refuses without
-  `--authorize-report-publication`. Both call `publish_final_report` in
-  `run_log_migration_commands.rs`. It uses the shared create-only
-  `ObjectStore::upload_create`, then reads the object back. This is separate from
+- **Final report publication.** `run-log cleanup-old-prefixes verify` uploads
+  one report and refuses without `--authorize-report-publication`. It calls
+  `publish_final_report` in `run_log_migration_commands.rs`, which uses the
+  shared create-only `ObjectStore::upload_create`, then reads the object back.
+  This is separate from
   the migration governance summary in the table, which is a GitHub comment.
 - **Remote object deletion.** `run-log cleanup-old-prefixes` is the only
   production command that performs it, through `ObjectDelete` in

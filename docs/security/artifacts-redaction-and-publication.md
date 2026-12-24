@@ -395,14 +395,11 @@ ledgers to a separate work directory, and refuses unsafe write targets. Replay
 dispatch also forces calibration feedback off so a replay cannot feed its own
 result back into the synchronized corpus.
 
-The Rust-owned, operator-only `run-log migrate-layout` command is a bounded
-exception for creating the tool-first copies required by
-`character-ai/larch#8081`. Live mode accepts only the issue's exact S3 roots.
-It uses create-only writes, never deletes or overwrites remote objects, and
-verifies every downloaded target. Its published report contains identities,
-hashes, sizes, aggregate counts, and fixed status tokens. It excludes
-credentials, provider diagnostics, archive contents, and local absolute paths.
-The old prefixes served as rollback evidence until the separate cleanup issue
+The one-time migration that created the tool-first copies completed on
+2026-07-24. Its command has been removed, so no shipped command has authority
+to run it. The
+[operational record](../run-log-layout-migration-2026-07-24.md) is history. The
+old prefixes served as rollback evidence until the separate cleanup issue
 retired them on 2026-12-01.
 
 The Rust-owned, operator-only `run-log cleanup-old-prefixes` command (#7957)

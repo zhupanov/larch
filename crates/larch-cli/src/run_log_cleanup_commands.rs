@@ -20,13 +20,10 @@ use larch_adapters::{
 };
 use larch_core::{
     OrderedJson, RunLogCorpus, RunLogCorpusEvent, RunLogRun, RunLogSelection, RunLogSlug,
-    python_json_dumps,
+    ordered_field, ordered_insert, ordered_value_is_truthy, python_json_dumps,
 };
 
-use crate::{
-    argparse_compat::parse_with_flags,
-    run_log_migration_commands::{ordered_field, ordered_insert, ordered_value_is_truthy},
-};
+use crate::argparse_compat::parse_with_flags;
 
 const OPTIONS: &[&str] = &["--run-dir"];
 const FLAGS: &[&str] = &["--execute"];

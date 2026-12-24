@@ -473,7 +473,7 @@ pub use migration_governance::{
 pub use object_store::{
     ObjectDelete, ObjectPage, ObjectStore, ObjectStoreError, ObjectStoreFuture, RemoteObject,
 };
-pub use ordered_json::OrderedJson;
+pub use ordered_json::{OrderedJson, ordered_field, ordered_insert, ordered_value_is_truthy};
 pub use outcome::{ExitCode, WorkflowOutcome};
 pub use plan_scope::{SCOPE_PATH_FALLBACK, extract_firm_scope_paths, extract_scope_paths};
 pub use process::{
