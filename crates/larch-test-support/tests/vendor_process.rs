@@ -24,9 +24,10 @@ fn warm(harness: &VendorProcessHarness, vendors: &[VendorProgram]) {
         let request = harness
             .request(&VendorScript::new(*vendor))
             .expect("warm request");
-        runtime()
+        let output = runtime()
             .block_on(TokioProcessRunner::default().run(request, &NeverCancelled))
             .expect("warm run");
+        assert!(output.status().success(), "{vendor:?}");
     }
 }
 
