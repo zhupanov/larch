@@ -1045,9 +1045,11 @@ mod tests {
         value["body"] = json!(body);
         value["state"] = json!("open");
         value["url"] = json!(format!(
-            "https://api.github.com/repos/owner/repo/issues/{number}"
+            "https://example.test/repos/owner/repo/issues/{number}"
         ));
-        value["repository_url"] = json!("https://api.github.com/repos/owner/repo");
+        // Issue lists drop rows of another repository, so keep the recorded API host.
+        let recorded = value["repository_url"].as_str().expect("repository URL");
+        value["repository_url"] = json!(recorded.replace("/o/r", "/owner/repo"));
         value["html_url"] = json!(format!("https://github.com/owner/repo/issues/{number}"));
         value["labels"] = json!([]);
         value["updated_at"] = json!(updated_at);
@@ -1426,7 +1428,7 @@ mod tests {
         let plan = "Correct one sentence.\n<!-- larch:plan:start -->\n### UPDATED: tracked.txt\n\nCorrect it.\n<!-- larch:plan:end -->\n";
         let stamped =
             upsert_receipt(plan, &receipt(plan, &sha(&repository, "HEAD"))).expect("receipt");
-        let blocked = format!("{plan}Native blocker: #9.\n");
+        let dependent = format!("{plan}Native blocker: #9.\n");
         let owned = format!(
             "{plan}{}",
             owner_rows("COMMAND\tissue\tcreate\nCREATE\tshared-owner\ttracked.txt")
@@ -1445,7 +1447,7 @@ mod tests {
 
         for (name, body, live) in [
             ("current receipt", stamped.as_str(), live(&[], &[])),
-            ("native edge present", &blocked, live(&[9], &[&blocker])),
+            ("native edge present", &dependent, live(&[9], &[&blocker])),
             ("no active rival", &owned, live(&[], &[&blocker])),
         ] {
             assert_eq!(
@@ -1456,7 +1458,7 @@ mod tests {
         }
         for (body, live, reason) in [
             (
-                blocked.as_str(),
+                dependent.as_str(),
                 live(&[], &[&blocker]),
                 "missing-native-blocker-edge issue=#9",
             ),
