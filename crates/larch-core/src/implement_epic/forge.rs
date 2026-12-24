@@ -359,6 +359,11 @@ pub enum UpdateResult {
     /// The forge asked to try again.
     Timeout,
     Conflict,
+    /// Refused: the change's branch is not at the head given but at this one,
+    /// read from the branch's own ref. The change's record may lag behind it.
+    HeadMoved(String),
+    /// Refused for a reason that ends the landing.
+    Refused(String),
 }
 
 /// What a GitLab rebase did.

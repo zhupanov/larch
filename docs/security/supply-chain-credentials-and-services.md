@@ -845,15 +845,14 @@ adapter crate. The [GitHub service inventory](../github-service-inventory.md)
 names client and operation owners. Parity fixtures independently block all
 GitHub credential variables.
 
-The read-only migration-governance aggregate is the documented
-exhaustive-history exception: its dedicated typed client policy admits at most
-100 pages and 10,000 raw issue-list rows, with a 256 KiB per-field limit for
-historical plan bodies and a fixed three-minute aggregate deadline. Each page
-read, including its bounded retry sequence, retains the ordinary 60-second
-deadline. It retains the standard response-byte and nesting limits, and refuses
-a larger corpus, field, or deadline overrun rather than silently dropping
-historical managed leaves; ordinary GitHub operations retain the smaller general
-transport bound.
+The epic auditor is the documented bounded-history exception. Its dedicated
+typed client policy admits at most 100 pages and 10,000 raw issue rows, with a
+256 KiB per-field limit for historical plan bodies. Each page of an issue list,
+including its bounded retry sequence, retains the ordinary 60-second deadline.
+The policy retains the standard response-byte and nesting limits. The
+historical search refuses incomplete results rather than silently dropping
+managed leaves. Ordinary GitHub operations retain the smaller general transport
+bound.
 
 Repository, issue, comment, label, and search responses are untrusted data. The
 Rust operation adapter converts Octocrab models immediately into larch-owned

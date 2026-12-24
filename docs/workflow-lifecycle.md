@@ -184,25 +184,13 @@ The invoking context performs the judgment inline. It must finish a source-item 
 
 On a GitLab `origin`, `/audit-epic <group&iid>` takes the same path. Its snapshot holds the group epic and every direct child of its hierarchy, in any project of the group. Corrective leaves are filed in the `origin` project with the `glab` user assigned, become children of the epic, and are linked by `is_blocked_by`. On both forges, `persist-proposal` and `apply` run one forge-neutral engine over the epic interface, so the same batch reaches the same outcome. The forges differ only where their models do: on GitHub every child also blocks its epic, while GitLab's close guard refuses to close an epic with an open child. GitHub's search-based snapshot also holds what GitHub's older leaf conventions name: `[LEAF OF N]` orphans and leaves listed only in the epic's leaf section, which apply attaches, and controlling epics the body references, which stay program context. For an epic whose leaves are all children and whose body references no other epic, both snapshots audit the same items. GitHub's epic interface supports only blockers in a leaf's own repository, so a child blocked from another repository stops apply before its first public mutation.
 
-## Migration governance aggregate
+## Admission checks
 
-`scripts/larch.sh issue migration-audit` composes migration admission,
-receipt, blocker, owner, lease, command-registry, retirement, clean-install, and
-runtime checks. It captures one immutable GitHub and repository snapshot, then
-passes that snapshot to every issue check. It emits JSON and a short count table
-without changing GitHub or repository state. The Rust adapter gathers its
-snapshot through typed GitHub, Git, filesystem, and in-process lint owners;
-callers enter through the verified bootstrap.
-
-The audit records closed historical Chief leaves as report-only plan or
-Rust-budget evidence, never by fabricating a retrospective plan, approval, or
-deviation. See [Issue-Anchored Plan](issue-anchored-plan.md#historical-chief-rust-line-budget-records)
-for the record's wire contract.
-
-Scheduled automation may archive the JSON and project it into one marker-keyed
-Chief issue comment. The workflow owns that write. See
-[Migration Governance Audit](migration-governance.md) for the report contract
-and failure behavior.
+An ordinary issue passes admission at `/implement` Preflight, before the coder
+launches, after a ship rebase, and before PR creation. Each check compares the
+plan receipt, native blockers, and declared owners with current evidence. See
+[Issue-Anchored Plan](issue-anchored-plan.md#plan-receipt-and-native-blocker-freshness-m4m5)
+for the tokens, the receipt refresh, and the refusals.
 
 ## CI-fix push sequencing
 
