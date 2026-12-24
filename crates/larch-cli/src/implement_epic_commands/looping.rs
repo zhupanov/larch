@@ -4,6 +4,7 @@
 //! hand-back, the next continuation, the questions asked, and the answers.
 
 use super::binding::{Pace, epic_host, is_gitlab};
+use super::installation::{self, Admitted};
 use super::ledger::{self, Located, SessionStart};
 use super::locks::{
     EpicLocks, LoopStart, Processes, SystemProcesses, find_loop_process, lock_dir, release_loop,
@@ -23,6 +24,7 @@ use larch_adapters::runtime::LarchRuntime;
 use larch_core::implement_epic::{
     blocks, brief,
     forge::ForgeKind,
+    installation::INSTALLATION_FILE,
     ledger::loop_key,
     limit::parse_count,
     looping::{End, answer_entry, decide_end, end_lines, parse_session},
@@ -42,7 +44,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn read(dir: &Path, name: &str) -> String {
+pub(super) fn read(dir: &Path, name: &str) -> String {
     fs::read_to_string(dir.join(name)).unwrap_or_default()
 }
 
@@ -342,7 +344,24 @@ pub fn start_loop(
             .map_err(|error| error.to_string())
     })?;
     let host = epic_host(site.epic)?;
-    match ledger::locate(site.scratch, &host, site.epic)? {
+    let two_dir = ledger::v2_loop_dir(site.scratch, &host, site.epic);
+    let kept = installation::Start {
+        epic: site.epic,
+        root: site.root,
+        dir: &two_dir,
+        given,
+        limit,
+        body: &body,
+    };
+    let located = ledger::locate(site.scratch, &host, site.epic).map_err(|why| {
+        let own = read(&two_dir, "epic").trim() == site.epic;
+        if own && two_dir.join(INSTALLATION_FILE).exists() {
+            installation::damaged(&kept, &why)
+        } else {
+            why
+        }
+    })?;
+    match located {
         Located::One(dir) => Err(end_v58(&dir, site.epic, &running)?),
         Located::Two { dir, new_loop } => {
             if !open {
@@ -352,21 +371,53 @@ pub fn start_loop(
             let body = with_forge(site.epic, async |forge, _| {
                 blocks::parts::unfold(forge, site.epic, &body).await
             })?;
+            let kept = installation::Start {
+                body: &body,
+                ..kept
+            };
+            let (pin, taken) = match installation::admit_loop(&kept, &|| comments(site.epic))? {
+                Admitted::Here(pin, taken) => (pin, taken),
+                Admitted::There(root) => {
+                    return Ok(vec![format!(
+                        "installation\t{}\t{}",
+                        root.display(),
+                        root.join("skills/implement-epic/SKILL.md").display()
+                    )]);
+                }
+            };
             let two = Two {
+                pin: &pin,
                 dir: &dir,
                 new_loop,
                 key: &loop_key(&host, site.epic),
                 body: &body,
                 limit,
             };
-            start_two(site, &two, given, transcript, lookup, pace, stops, probe)
+            let mut lines = start_two(site, &two, given, transcript, lookup, pace, stops, probe)?;
+            if let Some(taken) = taken {
+                let at = lines.iter().position(|line| line.starts_with("skill\t"));
+                lines.insert(at.map_or(lines.len(), |at| at + 1), taken);
+            }
+            Ok(lines)
         }
     }
+}
+
+/// The comments of `epic`.
+fn comments(epic: &str) -> Result<Vec<larch_core::implement_epic::forge::Comment>, String> {
+    with_forge(epic, async |forge, _| {
+        forge
+            .comments(epic)
+            .await
+            .map_err(|error| error.to_string())
+    })
 }
 
 /// A protocol-2 loop located: its directory, whether this start begins it,
 /// the epic's key, and the epic's description as read.
 struct Two<'a> {
+    /// The installation the loop keeps.
+    pin: &'a larch_core::implement_epic::installation::Installation,
     dir: &'a Path,
     new_loop: bool,
     key: &'a str,
@@ -416,6 +467,7 @@ fn start_two(
         },
     )?;
     let result = (|| {
+        installation::keep(two.dir, site.epic, two.pin)?;
         // The first start of a new loop moves protocol-1 records to
         // protocol 2 (#9141) before its session's prompt is written.
         let migrated = if two.new_loop && needs_migration(two.body)? {
@@ -433,12 +485,7 @@ fn start_two(
         let body = migrated
             .as_ref()
             .map_or(two.body, |done| done.body.as_str());
-        let comments = with_forge(site.epic, async |forge, _| {
-            forge
-                .comments(site.epic)
-                .await
-                .map_err(|error| error.to_string())
-        })?;
+        let comments = comments(site.epic)?;
         let mut lines = ledger::start_session(
             &SessionStart {
                 dir: two.dir,
@@ -453,6 +500,7 @@ fn start_two(
                 template: &template,
                 panel,
                 skill: &|first| skill_line(site, two.dir, body, first),
+                keep: &|id| installation::keep_id(site.epic, id, two.pin),
                 stopped: &|| stops.stopped(),
                 limit: two.limit,
             },
@@ -670,6 +718,17 @@ pub fn end_loop(
     } else {
         conclude(dir)?
     };
+    // What `scripts/larch.sh`, which reads no ledger for it, tells an
+    // operator to resume a refused run with.
+    let resume = lines.iter().find_map(|line| line.strip_prefix("resume\t"));
+    let file = dir.join("resume");
+    let text = resume.map_or_default(|command| format!("{command}\n"));
+    // The verdict is in the ledger: the lines are printed and the lock is let
+    // go of all the same, and no earlier stop's command stays.
+    if let Err(why) = write_atomic(&file, &text) {
+        let _ = fs::remove_file(&file);
+        eprintln!("{why}: keep the resume line of this loop-end");
+    }
     let goes_on = lines
         .first()
         .and_then(|line| line.split_whitespace().next())

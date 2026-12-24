@@ -22,6 +22,8 @@ mod finding;
 mod fixing;
 mod gating;
 mod granting;
+mod installation;
+mod installation_refusal;
 mod land_check;
 mod landing;
 mod ledger;
@@ -1501,6 +1503,9 @@ pub fn emit(result: Verb) -> ExitCode {
 
 fn dispatch(command: ImplementEpicCommand) -> Verb {
     refuse_protocol_one(&command)?;
+    if let Some(root) = installation::admit_verb(&command)? {
+        return Err(installation::hand_over(&root));
+    }
     dispatch_verb(command)
 }
 
@@ -1520,9 +1525,23 @@ fn refuse_protocol_one(command: &ImplementEpicCommand) -> Result<(), String> {
             &version::Identity::running().version,
         )
     };
-    let run: Option<&Path> = match command {
-        C::StartRun(StartRunArgs { protocol: 1, .. })
-        | C::Round(RoundArgs { dir: Some(_), .. }) => return Err(removed()),
+    if let C::StartRun(StartRunArgs { protocol: 1, .. })
+    | C::Round(RoundArgs { dir: Some(_), .. }) = command
+    {
+        return Err(removed());
+    }
+    // A path that is no run directory is left to the verb to refuse.
+    match named_run(command).map(Run::open) {
+        Some(Ok(run)) if run.protocol()? == 1 => Err(removed()),
+        _ => Ok(()),
+    }
+}
+
+/// The run directory a verb names, other than `record` and `checkpoint`,
+/// which drain a protocol-1 run too.
+fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
+    use ImplementEpicCommand as C;
+    match command {
         C::Draft(DraftArgs { run, .. })
         | C::Split(SplitArgs { run, .. })
         | C::SplitStart(StepOnlyArgs { run, .. })
@@ -1578,12 +1597,15 @@ fn refuse_protocol_one(command: &ImplementEpicCommand) -> Result<(), String> {
         | C::Table(TableArgs { run, .. }) => Some(run),
         C::LiftCarry(args) => Some(&args.run),
         C::Round(RoundArgs { run, .. })
-        | C::CheckWorker(CheckWorkerArgs { run, .. })
         | C::ReviewCli(ReviewCliArgs { run, .. })
         | C::Price(PriceArgs { run, .. })
         | C::RecordSession(RecordSessionArgs { run, .. })
         | C::Reviewers(ReviewersArgs { run, .. })
         | C::Rows(RowsArgs { run, .. }) => run.as_deref(),
+        // Its compiled form names its run by the step directory alone.
+        C::CheckWorker(CheckWorkerArgs { run, dir, .. }) => run
+            .as_deref()
+            .or_else(|| dir.as_deref()?.parent().and_then(Path::parent)),
         C::Settle(SettleArgs { dir, .. }) | C::Decide(DecideArgs { dir, .. }) => {
             dir.parent().and_then(Path::parent)
         }
@@ -1606,11 +1628,6 @@ fn refuse_protocol_one(command: &ImplementEpicCommand) -> Result<(), String> {
         | C::Rule(_)
         | C::LiftSection(_)
         | C::Approvals(ApprovalsCommand::Restore(_)) => None,
-    };
-    // A path that is no run directory is left to the verb to refuse.
-    match run.map(Run::open) {
-        Some(Ok(run)) if run.protocol()? == 1 => Err(removed()),
-        _ => Ok(()),
     }
 }
 

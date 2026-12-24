@@ -6,6 +6,7 @@
 //! files are written first, so the `reviewed` gate (#9191) lets `agreed` in.
 #![cfg(unix)]
 
+use crate::implement_epic_installation::hold_run;
 use assert_cmd::Command as AssertCommand;
 use std::{
     fs,
@@ -43,6 +44,7 @@ impl Sandbox {
             "{header}\ns4\tissue\ta/app#4\t-\t-\treview\ta/app#51\t{HEAD}\t-\t1\t0\t0\t0\t0\t-\t0\ns5\tissue\ta/app#5\t-\t-\ttodo\t-\t-\t-\t0\t0\t0\t0\t0\t-\t0\n"
         );
         fs::write(run.join("state.tsv"), state).expect("state");
+        hold_run(sandbox.root.path(), "a/app#1");
         sandbox
     }
 
@@ -63,6 +65,7 @@ impl Sandbox {
         let mut command = AssertCommand::cargo_bin("larch").expect("larch binary");
         command
             .env("HOME", self.path("home"))
+            .env("CLAUDE_PLUGIN_ROOT", self.path("plugin"))
             .env("LARCH_BGJOB_REGISTRY_ROOT", self.path("registry"))
             .env("LARCH_TEST_BGJOB_DAEMON_POLL_INTERVAL_S", "0.1")
             .env("LARCH_TEST_BGJOB_OWNER_GRACE_S", "0.2")

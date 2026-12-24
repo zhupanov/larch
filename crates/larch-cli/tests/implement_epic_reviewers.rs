@@ -469,8 +469,10 @@ fn with_run_each_line_is_logged_with_its_utc_time() {
     fs::write(run.join("epic"), "o/r#1\n").expect("epic");
     // #9212: a run directory with no `protocol` file is protocol 1's.
     fs::write(run.join("protocol"), "2\n").expect("protocol");
+    crate::implement_epic_installation::hold_run(panel.root.path(), "o/r#1");
     let output = panel
         .command()
+        .env("CLAUDE_PLUGIN_ROOT", panel.path("plugin"))
         .arg("--run")
         .arg(&run)
         .output()
