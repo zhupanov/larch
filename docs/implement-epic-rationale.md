@@ -54,7 +54,7 @@ Round files posted on a PR are read back only when the run's own forge account p
 
 A required approval is lifted only on a lift section already in an issue, or on the operator's own recorded answer or standing grant. A lift lets code merge without the review the repository's rules demand, so only the person accountable for that may allow it, in words that are recorded and can be audited. An agent's reading of other words is never enough.
 
-`/issue` and `/epic` no longer write that section (#9709). At filing, nobody knows the change, its review or the approval it will need, so consent given then covers something no one has seen. Sections already filed, and the copies `found` makes of them, keep their effect until #9524 removes their readers.
+`/issue` and `/epic` never write that section. At filing, nobody knows the change, its review or the approval it will need, so consent given then covers something no one has seen. Sections already filed, and the copies `found` makes of them, keep their effect for now.
 
 ## Why a protocol is pinned per loop
 
