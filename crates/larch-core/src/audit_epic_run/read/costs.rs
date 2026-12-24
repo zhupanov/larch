@@ -633,7 +633,12 @@ mod tests {
 
     #[test]
     fn every_recorded_agent_column_has_its_short_name() {
-        let mut recorded: Vec<&str> = AGENTS_HEADER.split('\t').skip(1).collect();
+        // `held_ids` serves a later pricing alone.
+        let mut recorded: Vec<&str> = AGENTS_HEADER
+            .split('\t')
+            .skip(1)
+            .filter(|column| *column != "held_ids")
+            .collect();
         let mut read: Vec<&str> = AGENT_COLUMNS.iter().map(|(_, column)| *column).collect();
         recorded.sort_unstable();
         read.sort_unstable();

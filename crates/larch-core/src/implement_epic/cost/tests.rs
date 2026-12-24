@@ -1722,6 +1722,104 @@ mod known_cost_tests {
     }
 
     #[test]
+    fn another_duplicate_does_not_settle_a_disputed_request() {
+        // One disputed request, all of them named; then three, two named.
+        for count in [1_u32, 3] {
+            let held = |name: &str, dollars| -> Vec<String> {
+                (0..count)
+                    .map(|n| paid(&format!("msg_{name}{n}"), 3, dollars))
+                    .collect()
+            };
+            let (disputed, other) = (held("x", 25), held("y", 1));
+            let mut files = family();
+            files.push(file("agent-f", "a fix", Some("s"), &disputed));
+            files.push(file("agent-b", "b own", Some("s"), &disputed));
+            files.push(file("agent-c", "c own", Some("s"), &other));
+            files.push(file("agent-d", "c fix", Some("s"), &other));
+            let whole = recorded(&session_members(&read(&files), 1, &[]).rows);
+            files[3].transcript = String::new();
+            let kept = session_kept(&read(&files), 1, &[], &whole, false);
+            let spent = 3 + 26 * u128::from(count);
+            assert_eq!(sum(&kept), Amount::AtLeast(spent * DOLLAR), "{count}");
+            let mut steps = earlier(Amount::ZERO);
+            steps.carried.clear();
+            steps.steps.extend(["b".to_owned(), "c".to_owned()]);
+            let totals = step_totals(&kept.rows, &steps);
+            assert_eq!(totals["a"], Amount::AtLeast(2 * DOLLAR), "{count}");
+            let trip = step_tripwire(&kept.rows, &TripInputs::default(), &steps, 2_000, 3);
+            assert!(!trip.tripped, "{:?}", trip.lines);
+        }
+    }
+
+    #[test]
+    fn a_lost_agent_takes_no_other_request_of_its_time() {
+        let mut files = family();
+        files.push(file("agent-f", "a fix", Some("s"), &[paid("msg_x", 3, 1)]));
+        let whole = recorded(&session_members(&read(&files), 1, &[]).rows);
+        files[2] = file("agent-b", "b own", Some("s"), &[paid("msg_y", 3, 25)]);
+        let kept = session_kept(&read(&files), 1, &[], &whole, false);
+        let mut steps = earlier(Amount::ZERO);
+        steps.carried.clear();
+        steps.steps.push("b".to_owned());
+        let totals = step_totals(&kept.rows, &steps);
+        assert_eq!(totals["a"], Amount::AtLeast(3 * DOLLAR));
+        assert_eq!(totals["b"], Amount::Known(25 * DOLLAR));
+        let trip = step_tripwire(&kept.rows, &TripInputs::default(), &steps, 2_000, 3);
+        assert!(trip.tripped, "{:?}", trip.lines);
+    }
+
+    #[test]
+    fn a_request_two_agents_still_dispute_survives_a_third_holder() {
+        let shared = paid("msg_x", 3, 25);
+        for own in [1, 3] {
+            let mut lines = vec![shared.clone()];
+            lines.extend((0..own).map(|n| paid(&format!("msg_b{n}"), 4 + n, 1)));
+            let mut files = family();
+            files.push(file(
+                "agent-f",
+                "a fix",
+                Some("s"),
+                std::slice::from_ref(&shared),
+            ));
+            files.push(file("agent-b", "b own", Some("s"), &lines));
+            files.push(file(
+                "agent-c",
+                "c own",
+                Some("s"),
+                std::slice::from_ref(&shared),
+            ));
+            let whole = Amount::AtLeast(u128::from(28 + own) * DOLLAR);
+            for lost in ["agent-f", "agent-b", "agent-c"] {
+                assert_eq!(sum(&without(&files, lost)), whole, "{lost} {own}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_record_names_what_its_cost_holds_and_how_its_transcript_begins() {
+        // The first and the last request are disputed, the $4 one is its own.
+        let ends = [paid("msg_x", 3, 25), paid("msg_y", 5, 25)];
+        let mine = paid("msg_m", 4, 4);
+        let all = [ends[0].clone(), mine.clone(), ends[1].clone()];
+        let mut files = family();
+        files.push(file("agent-f", "a fix", Some("s"), &all));
+        files.push(file("agent-b", "b own", Some("s"), &ends));
+        files.push(file("agent-c", "c own", Some("s"), &ends));
+        let whole = recorded(&session_members(&read(&files), 1, &[]).rows);
+        let row = whole.iter().find(|row| row.column("agent") == "f");
+        let cell = |name| row.expect("a row").column(name);
+        // Another session's agent that begins alike is still found by these.
+        assert_eq!((cell("first_id"), cell("last_id")), ("msg_x", "msg_y"));
+        assert_eq!(cell("held_ids"), "msg_m,msg_m");
+        // Its files are lost, and another agent holds its own request.
+        files[2] = file("agent-g", "a fix 2", Some("s"), &[mine]);
+        let kept = session_kept(&read(&files), 1, &[], &whole, false);
+        assert_eq!(sum(&kept), Amount::AtLeast(57 * DOLLAR));
+        let again = session_kept(&read(&files), 1, &[], &recorded(&kept.rows), false);
+        assert_eq!(sum(&again), sum(&kept));
+    }
+
+    #[test]
     fn a_request_kept_with_a_lost_agent_is_not_counted_with_another() {
         let shared = paid("msg_x", 3, 12);
         let middle = [paid("msg_1", 2, 1), shared.clone(), paid("msg_2", 5, 1)];

@@ -75,7 +75,7 @@ mod cost_table_tests {
             description.to_owned(),
         ];
         cells.extend(bands);
-        cells.extend(["-", "-", "-", "-"].map(str::to_owned));
+        cells.extend(["-", "-", "-", "-", "-"].map(str::to_owned));
         assert_eq!(cells.len(), AGENTS_HEADER.split('\t').count());
         cells.join("\t")
     }

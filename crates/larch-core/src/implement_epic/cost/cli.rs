@@ -358,6 +358,13 @@ pub fn recorded_row(row: &CostRow) -> Option<AgentRow> {
         opening: row.column("opening").parse().ok(),
         first_id: id("first_id"),
         last_id: id("last_id"),
+        held: row
+            .column("held_ids")
+            .split_once(',')
+            .and_then(|(first, last)| {
+                let decode = super::driver::decode_id;
+                Some([decode(first)?, decode(last)?])
+            }),
         description: row.description.clone(),
         item: row.item.clone(),
         role: row.role.clone(),

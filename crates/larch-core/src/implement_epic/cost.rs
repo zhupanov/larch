@@ -774,6 +774,9 @@ pub struct AgentRow {
     /// The first and last request's ids.
     pub first_id: String,
     pub last_id: String,
+    /// The ids of the first and last request its cost holds, when requests
+    /// that count elsewhere left it; else those are the two above.
+    pub held: Option<[String; 2]>,
     /// A panel CLI call's `cli:` key; such a row has no transcript, so its
     /// agent, context bands, opening and request ids are `-`.
     pub cli_key: Option<String>,
@@ -956,6 +959,13 @@ fn untally(row: &mut AgentRow, request: &Request, cost: u128) {
     row.bands[band(context)] -= 1;
     row.cost = row.cost.map(|sum| sum - cost);
     row.taken += cost;
+}
+
+/// Name the first and last of the requests still in `row`, once some left it.
+fn name_held(row: &mut AgentRow) {
+    if let (Some((first, _)), Some((last, _))) = (row.events.first(), row.events.last()) {
+        row.held = Some([first.id.clone(), last.id.clone()]);
+    }
 }
 
 fn band(context: u64) -> usize {
@@ -1145,10 +1155,13 @@ fn count_once(rows: &mut Vec<AgentRow>) {
         role: "other".to_owned(),
         ..AgentRow::default()
     };
+    let mut disputed = Vec::new();
     for index in 0..rows.len() {
         let mut doubt = false;
         let mut counted = Vec::new();
-        for (request, cost) in std::mem::take(&mut rows[index].events) {
+        let events = std::mem::take(&mut rows[index].events);
+        let had = events.len();
+        for (request, cost) in events {
             let holders = &held[&event(&request)];
             let first = holders[0] == index;
             if holders
@@ -1157,9 +1170,7 @@ fn count_once(rows: &mut Vec<AgentRow>) {
             {
                 doubt = true;
                 if first {
-                    tally(&mut shared, &request, true);
-                    shared.cost = shared.cost.plus(cost.into());
-                    shared.events.push((request.clone(), cost));
+                    disputed.push((request.clone(), cost));
                 }
             } else if first {
                 counted.push((request, cost));
@@ -1169,6 +1180,9 @@ fn count_once(rows: &mut Vec<AgentRow>) {
         }
         let row = &mut rows[index];
         row.events = counted;
+        if row.events.len() < had {
+            name_held(row);
+        }
         if doubt {
             row.gaps
                 .push("another step's agent holds some of its requests".to_owned());
@@ -1177,6 +1191,13 @@ fn count_once(rows: &mut Vec<AgentRow>) {
             row.cost = row.cost.lacking();
         }
     }
+    // By time, so the row's first and last request bound the others.
+    disputed.sort_by(|(one, _), (other, _)| one.time.cmp(&other.time));
+    for (request, cost) in &disputed {
+        tally(&mut shared, request, true);
+        shared.cost = shared.cost.plus((*cost).into());
+    }
+    shared.events = disputed;
     if shared.requests > 0 {
         rows.push(shared);
     }
@@ -1264,25 +1285,54 @@ fn is_lost(old: &AgentRow, rows: &[AgentRow], all: &[AgentRow]) -> bool {
     }
     // Two agents still hold each request, of two steps or by now of one; one
     // holder alone doesn't show whose it is.
-    let mut held: BTreeMap<String, usize> = BTreeMap::new();
+    let mut held: BTreeMap<String, Vec<&Request>> = BTreeMap::new();
     for row in all
         .iter()
         .filter(|row| rows.iter().any(|one| one.id == row.id))
     {
         for (request, _) in row.events.iter().filter(|(one, _)| may_hold(old, one)) {
-            *held.entry(event(request)).or_default() += 1;
+            held.entry(event(request)).or_default().push(request);
         }
     }
-    held.values().filter(|holders| **holders > 1).count() < old.requests.max(1)
+    let twice: Vec<&Request> = held
+        .into_values()
+        .filter(|holders| holders.len() > 1)
+        .map(|holders| holders[0])
+        .collect();
+    // Another request they hold twice doesn't stand in for one it names.
+    twice.len() < old.requests.max(1)
+        || held_ids(old)
+            .iter()
+            .any(|id| !id.is_empty() && !twice.iter().any(|request| request.id == **id))
 }
 
-/// Whether `request` may be one `old` was recorded for: a record names its
-/// first and last request, and times the rest between them.
+/// The ids of the first and last request `row`'s cost holds.
+fn held_ids(row: &AgentRow) -> [&String; 2] {
+    row.held
+        .as_ref()
+        .map_or([&row.first_id, &row.last_id], |[first, last]| [first, last])
+}
+
+/// Whether `request` may be one `old` was recorded for. A record names the
+/// first and last request it holds: all of them when they are one or two, and
+/// only then no time tells of another.
 fn may_hold(old: &AgentRow, request: &Request) -> bool {
+    let named_all = old.requests <= 2 && held_ids(old).iter().all(|id| !id.is_empty());
+    old.requests > 0 && (is_named(old, request) || (!named_all && in_time(old, request)))
+}
+
+/// Whether `old` names `request`: by its id, which is unique only in an API
+/// message ([`event`]), so any other id only with its time.
+fn is_named(old: &AgentRow, request: &Request) -> bool {
+    old.requests > 0
+        && held_ids(old).contains(&&request.id)
+        && (request.id.starts_with("msg_") || in_time(old, request))
+}
+
+/// Whether `request` may be of `old`'s time.
+fn in_time(old: &AgentRow, request: &Request) -> bool {
     let time = to_second(&request.time);
-    [&old.first_id, &old.last_id].contains(&&request.id)
-        || time == "-"
-        || (to_second(&old.first)..=to_second(&old.last)).contains(&time)
+    time == "-" || (to_second(&old.first)..=to_second(&old.last)).contains(&time)
 }
 
 /// Take out of `rows` what `old` may have been recorded for, since its cost is
@@ -1305,9 +1355,8 @@ fn take_out(rows: &mut [AgentRow], old: &AgentRow, earlier: &[AgentRow]) {
             .filter(|(request, _)| to_second(&request.time) <= recorded)
             .map(|(_, cost)| cost)
             .sum();
-        let named = |request: &Request| [&old.first_id, &old.last_id].contains(&&request.id);
         if by_then <= had + TEN_THOUSANDTH / 2
-            && !row.events.iter().any(|(request, _)| named(request))
+            && !row.events.iter().any(|(request, _)| is_named(old, request))
         {
             continue;
         }
@@ -1322,6 +1371,7 @@ fn take_out(rows: &mut [AgentRow], old: &AgentRow, earlier: &[AgentRow]) {
         for (request, cost) in &out {
             untally(row, request, *cost);
         }
+        name_held(row);
         // Unlike what another row counts now, this isn't known to be its own.
         row.taken = taken;
         row.cost = row.cost.lacking();
@@ -1356,6 +1406,12 @@ fn keep_more(row: &mut AgentRow, old: AgentRow) {
             last_context: live.last_context,
             ..old
         };
+    } else {
+        // Its cost holds what `old` was recorded for, so a later reading must
+        // find those requests by this row.
+        row.held = Some(held_ids(&old).map(Clone::clone));
+        row.requests = row.requests.max(old.requests);
+        row.last = std::mem::take(&mut row.last).max(old.last);
     }
 }
 
@@ -2311,7 +2367,7 @@ const fn dash(text: &str) -> &str {
 }
 
 /// Protocol 2's agents table header (#9151).
-pub const AGENTS_HEADER: &str = "key\tagent\titem\trole\tmodel\trequests\tover_200k\tpeak\tinput\toutput\tcache_read\twrite_5m\twrite_1h\trewrites\trewritten\tstarts\tnotices\tfirst\tlast\tcost\tdescription\tto_150k\tto_200k\tto_250k\tpast_250k\topening\twritten_at\tfirst_id\tlast_id";
+pub const AGENTS_HEADER: &str = "key\tagent\titem\trole\tmodel\trequests\tover_200k\tpeak\tinput\toutput\tcache_read\twrite_5m\twrite_1h\trewrites\trewritten\tstarts\tnotices\tfirst\tlast\tcost\tdescription\tto_150k\tto_200k\tto_250k\tpast_250k\topening\twritten_at\tfirst_id\tlast_id\theld_ids";
 
 /// The costs comment's line naming a table part.
 pub const AGENTS_TABLE: &str = "table agents";
@@ -2391,6 +2447,10 @@ pub fn render_agents(
             dash(&written_at).to_owned(),
             id(&row.first_id),
             id(&row.last_id),
+            row.held.as_ref().filter(|_| row.requests > 0).map_or_else(
+                || "-".to_owned(),
+                |held| held.each_ref().map(|id| encode_id(id)).join(","),
+            ),
         ];
         text.push_str(&cells.join("\t"));
         text.push('\n');
@@ -2401,7 +2461,7 @@ pub fn render_agents(
 /// A panel CLI call's agents-table cells: no Claude Code transcript, no
 /// Claude request, and no context to band, so its agent, bands, opening,
 /// `written_at` and request ids are `-`.
-fn cli_cells(key: &str, row: &AgentRow) -> [String; 29] {
+fn cli_cells(key: &str, row: &AgentRow) -> [String; 30] {
     let dash = || "-".to_owned();
     let models = row.models.iter().cloned().collect::<Vec<_>>().join(",");
     [
@@ -2426,6 +2486,7 @@ fn cli_cells(key: &str, row: &AgentRow) -> [String; 29] {
         to_second(&row.last),
         show4(row.cost),
         super::table::one_line(&row.description),
+        dash(),
         dash(),
         dash(),
         dash(),
