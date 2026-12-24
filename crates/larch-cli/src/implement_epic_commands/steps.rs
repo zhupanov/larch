@@ -1502,8 +1502,7 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     run.waiting()?;
     let mut lines = Vec::new();
     let whole = protocol == 2 && handback.finished;
-    let mut read_states = Vec::new();
-    if whole {
+    let read_states = if whole {
         let prs: Vec<String> = handback
             .merged
             .iter()
@@ -1518,8 +1517,10 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
             })?
         };
         lines.extend(read);
-        read_states = states;
-    }
+        states
+    } else {
+        Vec::new()
+    };
     let _lock = StateLock::take(&run, &args.step)?;
     let mut table = run.table()?;
     let mut lists = run.lists();

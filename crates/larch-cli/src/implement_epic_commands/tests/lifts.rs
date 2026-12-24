@@ -5,18 +5,19 @@
 #[cfg(test)]
 mod lifts_tests {
     use super::super::{
-        lines,
+        World, block_on, lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
         names,
     };
     use crate::implement_epic_commands::{
         Outcome, Run, WaitingAddArgs, WaitingSettleArgs,
         binding::Pace,
+        checkpoint::check_waiting,
         looping::record_answer,
         steps::{waiting_add, waiting_settle},
     };
     use larch_core::implement_epic::{
-        forge::ForgeKind,
+        forge::{ChangeState, ForgeKind, Mergeability},
         operator_answers::{BOUND, BOUND_HEADER},
         table::{StateTable, Step, StepKind, StepState},
     };
@@ -496,5 +497,78 @@ mod lifts_tests {
             ["settled q1"]
         );
         assert!(file(&run.join("steps/s1/log.md")).ends_with(" answer: q1: go\n"));
+    }
+
+    /// Acceptance 2 of #9773: a normal approval at the bound head, or a
+    /// merge, retires the PR's lift question alone, taking no lift; an owed,
+    /// unread or stale approval, or a recorded answer, leaves it.
+    #[test]
+    fn a_normal_approval_retires_the_lift_question() {
+        for kind in KINDS {
+            for merged in [false, true] {
+                let (looped, run) = running(kind);
+                let five = pr(kind, 5);
+                let world = World::new(kind, names(kind).epic);
+                world.forge.add_change(&five, "b", &head('a'));
+                let check = || {
+                    let run = Run::open(&run).expect("run");
+                    block_on(check_waiting(world.dyn_forge(), &run)).expect("check")
+                };
+                add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
+                add(&run, "-", "s1", "Other?", None).expect("other");
+                let kept = ["waitlist 2 q1,q2".to_owned()];
+                let set = |head: String, state, owed| {
+                    let mut forge = world.forge.state();
+                    let change = forge.changes.get_mut(&five).expect("change");
+                    change.head = head;
+                    change.state = state;
+                    change.mergeable = Mergeability::Clean;
+                    forge.owed.insert(five.clone(), owed);
+                };
+                set(head('a'), ChangeState::Open, true);
+                assert_eq!(check(), kept);
+                set(head('b'), ChangeState::Open, false);
+                assert_eq!(check(), kept);
+                set(head('a'), ChangeState::Open, false);
+                let failing = || "approval_owed".to_owned();
+                world.forge.state().failing.insert(failing());
+                assert_eq!(check(), kept);
+                world.forge.state().failing.remove(&failing());
+
+                let how = if merged { "merged" } else { "approved" };
+                if merged {
+                    set(head('a'), ChangeState::Merged, false);
+                }
+                let gone = format!("settled question q1 {how} s1");
+                assert_eq!(check(), [gone, "waitlist 1 q2".to_owned()]);
+                assert_eq!(check(), ["waitlist 1 q2".to_owned()]);
+                let log = file(&run.join("steps/s1/log.md"));
+                let note = format!("q1 retired: {five} at {} {how}; no lift", head('a'));
+                assert_eq!(log.matches(&note).count(), 1, "{log}");
+                assert!(!run.join("lifts").exists());
+                assert!(!file(&looped.dir().join(BOUND)).trim_end().ends_with("\t-"));
+                record_answer(&looped.dir(), "q1", "lift", Some("lift"), &Pace::fake(0))
+                    .expect_err("late");
+                settle(&run, "q1", Some(&five)).expect_err("retired");
+            }
+
+            // The operator's recorded word is the session's to act on.
+            let (looped, run) = running(kind);
+            let five = pr(kind, 5);
+            let world = World::new(kind, names(kind).epic);
+            world.forge.add_change(&five, "b", &head('a'));
+            add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
+            grant(&looped, "q1", "Wait.", "hold");
+            world
+                .forge
+                .state()
+                .changes
+                .get_mut(&five)
+                .expect("change")
+                .state = ChangeState::Merged;
+            let run = Run::open(&run).expect("run");
+            let printed = block_on(check_waiting(world.dyn_forge(), &run)).expect("check");
+            assert_eq!(printed, ["waitlist 1 q1"]);
+        }
     }
 }

@@ -8,6 +8,7 @@ mod found_v2_tests {
     use crate::implement_epic_commands::{FoundArgs, Outcome, checkpoint::sync_children, steps};
     use larch_core::implement_epic::{
         forge::{FailureKind, ForgeKind},
+        scheduler,
         sync::unadopted_marker,
         table::{StateTable, Step, StepKind, StepState},
         utc_now,
@@ -520,5 +521,35 @@ mod found_v2_tests {
     #[test]
     fn found_under_protocol_two_on_gitlab() {
         every_case(ForgeKind::GitLab);
+    }
+
+    /// Acceptance 3 of #9773: a `found --kind person` cut short right after
+    /// its step was saved holds its steps, and its retry restores the row.
+    #[test]
+    fn a_person_find_cut_short_keeps_its_holds() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let world = world(kind, 2);
+            let mut person = args(&world, kind, "Decide it");
+            person.kind = "person".to_owned();
+            person.against = Some("none".to_owned());
+            person.name = Some("decide".to_owned());
+            person.holds = Some("s2".to_owned());
+            person.blocked_by = Some("s2".to_owned());
+            assert!(found(&person).is_err());
+            person.blocked_by = None;
+            lines(found(&person));
+            std::fs::remove_file(world.run.dir.join("waiting.tsv")).expect("cut");
+            std::fs::remove_file(world.run.dir.join("steps/s2/log.md")).expect("cut log");
+            let table = world.run.table().expect("table");
+            assert!(scheduler::held(&table, &[]).contains("s2"));
+
+            assert_eq!(lines(found(&person))[1], "already\tdecide\ttodo");
+            lines(found(&person));
+            let rows = world.run.waiting().expect("waiting");
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].holds, ["s2"]);
+            let log = std::fs::read_to_string(world.run.dir.join("steps/s2/log.md")).expect("log");
+            assert_eq!(log.matches("held for decide: ").count(), 1);
+        }
     }
 }

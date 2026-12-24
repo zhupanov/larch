@@ -352,7 +352,7 @@ fn still_asked(
     let lifts = Evidence::<Lift>::read(&run.dir)?;
     let lifted = lifts
         .of(&binding.pr)
-        .is_ok_and(|lift| lift.question == row.reference && lift.head == binding.head);
+        .is_ok_and(|lift| (&lift.question, &lift.head) == (&binding.reference, &binding.head));
     if lifted || answered.to(&row.reference, &row.why).is_some() {
         return Ok(None);
     }

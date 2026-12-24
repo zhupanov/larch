@@ -484,4 +484,81 @@ mod waitlist_v2_tests {
             );
         }
     }
+
+    /// Acceptance 1 of #9773: questions asked at once keep their own refs,
+    /// rows and logs, beside a row that was there before.
+    #[test]
+    fn questions_asked_at_once_are_all_kept() {
+        let world = world(ForgeKind::GitHub, 2);
+        add(&world, "question", "-", "s6", "Old?");
+        let dir = &world.run.dir;
+        std::thread::scope(|scope| {
+            for number in 1..=5 {
+                scope.spawn(move || {
+                    let run = crate::implement_epic_commands::Run::open(dir).expect("run");
+                    let step = format!("s{number}");
+                    steps::add_question(&run, &[step], &format!("Which {number}?")).expect("added");
+                });
+            }
+        });
+        let rows = world.run.waiting().expect("rows");
+        let mut refs: Vec<&str> = rows.iter().map(|row| row.reference.as_str()).collect();
+        assert_eq!(refs[0], "q1");
+        refs.sort_unstable();
+        assert_eq!(refs, ["q1", "q2", "q3", "q4", "q5", "q6"]);
+        for row in &rows[1..] {
+            let ask = format!("ask: {} holds {}: {}", row.reference, row.holds[0], row.why);
+            assert_eq!(count(&log(&world, &row.holds[0]), &ask), 1);
+        }
+        assert_eq!(world.run.read("questions").trim(), "6");
+        assert!(!world.run.exists("state.lock"));
+    }
+
+    /// #9773: a person step holds its steps between one question and the
+    /// next, a row from before the change included, until the step ends.
+    #[test]
+    fn a_person_step_holds_until_it_ends() {
+        for kind in KINDS {
+            let world = world(kind, 2);
+            let mut table = world.run.table().expect("table");
+            table.get_mut("s6").expect("s6").kind = StepKind::Person;
+            world.run.save_table(&table).expect("saved");
+            add(&world, "person", "s6", "s1,s2", "Sign it.");
+            // As an earlier larch left it: the row alone knows its steps.
+            world.run.save_table(&table).expect("old table");
+            steps::settle_two(
+                &world.run,
+                "s6",
+                None,
+                Some("not yet"),
+                &crate::implement_epic_commands::binding::Pace::fake(0),
+            )
+            .expect("settled");
+            let next = lines(steps::next(&world.run));
+            assert!(next.contains(&"person s6".to_owned()), "{next:?}");
+            assert!(!next.iter().any(|line| line.starts_with("start s1 ")));
+            assert!(next.iter().any(|line| line.starts_with("start s3 ")));
+            steps::set(&crate::implement_epic_commands::SetArgs {
+                run: world.run.dir.clone(),
+                step: "s6".to_owned(),
+                fields: vec!["note=ask Ann".to_owned()],
+                force: false,
+            })
+            .expect("set");
+
+            add(&world, "person", "s6", "-", "Signed now?");
+            assert_eq!(world.run.waiting().expect("rows")[0].holds, ["s1", "s2"]);
+            let issue = format!("{}#7", names(kind).app);
+            world
+                .forge
+                .state()
+                .issues
+                .get_mut(&issue)
+                .expect("issue")
+                .open = false;
+            assert_eq!(check(&world)[0], "settled person s6 closed s1,s2");
+            let next = lines(steps::next(&world.run));
+            assert!(next.iter().any(|line| line.starts_with("start s1 ")));
+        }
+    }
 }

@@ -108,7 +108,7 @@ impl StateLock {
     /// # Errors
     /// Names the lock and its holder when it can't be had.
     pub(super) fn take(run: &Run, what: &str) -> Result<Self, String> {
-        RecordLock::take(run.dir.join(STATE_LOCK), "state", what).map(|_lock| Self { _lock })
+        RecordLock::take(run.dir.join(STATE_LOCK), "state", what).map(|lock| Self { _lock: lock })
     }
 }
 
