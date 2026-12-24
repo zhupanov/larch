@@ -44,8 +44,8 @@ suppress = [
 #
 # scripts/test-anti-halt-banners.sh is the regression harness for the
 # anti-halt continuation banner (closes #177). The harness asserts banner
-# presence in four orchestrator SKILL.md files (implement, review,
-# alias, research) and absence in two pure-delegator SKILL.md files (im, imaq).
+# presence in the orchestrator SKILL.md files and absence in the pure-delegator
+# SKILL.md files that it lists.
 # It is structurally referenced from Makefile (test-anti-halt target) and
 # skills/shared/subskill-invocation.md (normative scope-list source),
 # matching the same Makefile-only pattern as the other test-* harnesses above.
@@ -578,7 +578,6 @@ reason = "Larch centralizes installation and runtime prerequisites in docs/insta
 
 [[lint.overrides]]
 files = [
-  "skills/alias/SKILL.md",
   "skills/audit-epic/SKILL.md",
   "skills/audit-epic-run/SKILL.md",
   "skills/implement-epic/SKILL.md",
@@ -673,7 +672,6 @@ files = [
   "agents/reviewer-security.md",
   "agents/reviewer-structure.md",
   "agents/reviewer-testing.md",
-  "skills/alias/SKILL.md",
   "skills/audit-epic/SKILL.md",
   "skills/implement-epic/SKILL.md",
   "skills/file-bug/SKILL.md",
@@ -732,7 +730,6 @@ files = [
   ".claude/skills/rebalance-tests/SKILL.md",
   ".claude/skills/release/SKILL.md",
   ".claude/skills/validate-merged/SKILL.md",
-  "skills/alias/SKILL.md",
   "skills/audit-epic/SKILL.md",
   "skills/audit-epic-run/SKILL.md",
   "skills/implement-epic/SKILL.md",
@@ -772,7 +769,6 @@ reason = "These lifecycle skills require dynamic Bash operations whose valid arg
 # enforcement. See docs/skills.md#claude-and-codex-skill-metadata.
 [[lint.overrides]]
 files = [
-  "skills/alias/SKILL.md",
   "skills/audit-epic/SKILL.md",
   "skills/audit-epic-run/SKILL.md",
   "skills/implement-epic/SKILL.md",

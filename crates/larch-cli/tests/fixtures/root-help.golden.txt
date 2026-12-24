@@ -8,7 +8,6 @@ Commands:
   review                    Review pipeline commands
   review-and-fix            Repair code-review findings
   plan-review               Plan-review workflow commands
-  alias                     Alias generation and target-resolution helpers
   blocker                   Issue blocker discovery
   block-issue               Native issue blocked-by dependency mutations
   calibration-replay        Recorded voter-calibration fixture replay commands

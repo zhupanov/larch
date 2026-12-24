@@ -209,7 +209,7 @@ use audit_epic_commands::AuditEpicCommand;
 use audit_epic_run_commands::AuditEpicRunCommand;
 use ci_selection::CiCommand;
 use ci_timing::CiTimingCommand;
-use developer_tooling_commands::{AliasCommand, ResidualBashCommand, VerifyCommand};
+use developer_tooling_commands::{ResidualBashCommand, VerifyCommand};
 use external_defaults_commands::ExternalDefaultsCommand;
 use git_commands::GitCommand;
 use implement_epic_commands::ImplementEpicCommand;
@@ -250,9 +250,6 @@ enum Domain {
     /// Plan-review workflow commands.
     #[command(subcommand, name = "plan-review")]
     PlanReview(PlanReviewCommand),
-    /// Alias generation and target-resolution helpers.
-    #[command(subcommand)]
-    Alias(AliasCommand),
     /// Issue blocker discovery.
     #[command(subcommand)]
     Blocker(BlockerCommand),
@@ -2912,7 +2909,6 @@ fn run(
                 redact_commands::scrub_submodule_paths(&arguments.arguments)
             }
         }),
-        Domain::Alias(command) => Ok(developer_tooling_commands::run_alias(command)),
         Domain::Bootstrap(BootstrapCommand::Invoke(arguments)) => {
             Ok(bootstrap_commands::invoke(&arguments.arguments))
         }
