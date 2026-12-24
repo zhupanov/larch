@@ -1365,11 +1365,14 @@ fn a_dead_daemons_epic_job_is_recovered_only_once_its_nested_child_is_gone() {
     let nested = written_pid(&file);
     kill_daemon(&entry);
     assert_recovered_in_chunks(&sandbox, step, nested);
+    // The kill can land in a heartbeat, whose temporary file then stays.
+    let cut_short = format!(".tmp.{}.", entry.daemon.pid);
     let left: Vec<_> = fs::read_dir(sandbox.registry())
         .expect("registry")
         .filter_map(Result::ok)
         .map(|entry| entry.file_name())
         .filter(|name| !name.to_string_lossy().ends_with(".lock"))
+        .filter(|name| !name.to_string_lossy().contains(&cut_short))
         .collect();
     assert!(left.is_empty(), "the end left {left:?}");
 }
