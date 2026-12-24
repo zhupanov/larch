@@ -76,6 +76,7 @@ mod scripted_access_tests {
             .values_mut()
             .find(|issue| issue.title == "Clean up");
         issue.expect("issue").edits = vec![editor];
+        drop(state);
     }
 
     fn chore_run(world: &World) -> (Vec<String>, u8) {
@@ -135,6 +136,7 @@ mod scripted_access_tests {
             let state = world.forge.state();
             assert!(!state.branches.contains_key(&format!("{}:old", n.lib)));
             assert!(!state.issues[&format!("{}#9", n.lib)].open);
+            drop(state);
         }
     }
 
@@ -146,7 +148,7 @@ mod scripted_access_tests {
                 edited(world, Some(named("eve")));
             }),
             ("no account for the last editor", |world| {
-                edited(world, None)
+                edited(world, None);
             }),
             ("no account for the author", |world| {
                 let mut state = world.forge.state();

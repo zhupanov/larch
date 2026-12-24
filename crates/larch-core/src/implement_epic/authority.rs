@@ -105,7 +105,7 @@ mod tests {
         }
         let nobody = text(None, LastEditor::Unnamed);
         let (accounts, missing) = writers(&nobody);
-        assert!(accounts.is_empty());
+        assert_eq!(accounts, Vec::new());
         assert_eq!(missing.len(), 2, "{missing:?}");
     }
 

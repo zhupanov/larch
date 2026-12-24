@@ -2164,14 +2164,8 @@ mod gitlab_tests {
     }
 
     #[test]
-    fn the_run_forge_fails_closed_on_editor_lookups_and_flags_a_stale_base() {
-        use larch_core::implement_epic::forge::{
-            Account, LastEditor, Mergeability, ReviewKind, RunForge,
-        };
-        let approvals = format!("{P}/merge_requests/7/approvals");
-        let issue = r#"{"id":1003,"iid":3,"project_id":42,"title":"Issue 3","description":"b",
-            "state":"closed","labels":[],"author":{"id":1,"username":"ann"},
-            "web_url":"https://gitlab.example.com/group/sub/project/-/issues/3"}"#;
+    fn the_run_forge_fails_closed_on_editor_lookups() {
+        use larch_core::implement_epic::forge::{Account, LastEditor, RunForge};
         let text = |edit: &str| {
             format!(
                 r#"{{"data":{{"namespace":{{"workItem":{{"author":{{"id":"gid://gitlab/User/1","username":"ann"}},"widgets":[{{"type":"DESCRIPTION","description":"b",{edit}}}]}}}}}}}}"#
@@ -2201,6 +2195,39 @@ mod gitlab_tests {
                     &text(r#""lastEditedAt":"2026-12-01T10:00:00Z","lastEditedBy":null"#),
                 ),
                 Exchange::new("POST", GQL, 200, &text(r#""lastEditedBy":null"#)),
+            ],
+            &["glpat-one"],
+        );
+        let forge = GitLabRunForge::new(
+            &harness.client,
+            larch_core::gitlab::GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let text = || harness.run(forge.issue_text("group/sub/project#3"));
+        assert!(text().is_err(), "a failed editor lookup names no editor");
+        let unedited = text().expect("unedited");
+        assert_eq!(unedited.body, "b");
+        assert_eq!(unedited.author.expect("author").login, "ann");
+        assert_eq!(unedited.editor, LastEditor::Never);
+        let bob = Account {
+            id: "2".to_owned(),
+            login: "bob".to_owned(),
+        };
+        assert_eq!(text().expect("edited").editor, LastEditor::Account(bob));
+        assert_eq!(text().expect("no name").editor, LastEditor::Unnamed);
+        assert!(text().is_err(), "an answer that says nothing of an edit");
+        harness.finish();
+    }
+
+    #[test]
+    fn the_run_forge_reads_no_resolution_on_a_failed_lookup_and_flags_a_stale_base() {
+        use larch_core::implement_epic::forge::{Mergeability, ReviewKind, RunForge};
+        let approvals = format!("{P}/merge_requests/7/approvals");
+        let issue = r#"{"id":1003,"iid":3,"project_id":42,"title":"Issue 3","description":"b",
+            "state":"closed","labels":[],"author":{"id":1,"username":"ann"},
+            "web_url":"https://gitlab.example.com/group/sub/project/-/issues/3"}"#;
+        let harness = Harness::new(
+            vec![
                 Exchange::new("GET", &format!("{P}/issues/3"), 200, issue),
                 // A closed issue's work item read for how it ended fails: no
                 // resolution.
@@ -2258,19 +2285,6 @@ mod gitlab_tests {
             larch_core::gitlab::GitLabLifecycleConfig::default(),
             &NeverCancelled,
         );
-        let text = || harness.run(forge.issue_text("group/sub/project#3"));
-        assert!(text().is_err(), "a failed editor lookup names no editor");
-        let unedited = text().expect("unedited");
-        assert_eq!(unedited.body, "b");
-        assert_eq!(unedited.author.expect("author").login, "ann");
-        assert_eq!(unedited.editor, LastEditor::Never);
-        let bob = Account {
-            id: "2".to_owned(),
-            login: "bob".to_owned(),
-        };
-        assert_eq!(text().expect("edited").editor, LastEditor::Account(bob));
-        assert_eq!(text().expect("no name").editor, LastEditor::Unnamed);
-        assert!(text().is_err(), "an answer that says nothing of an edit");
         let read = harness
             .run(forge.read_issue("group/sub/project#3"))
             .expect("issue");
