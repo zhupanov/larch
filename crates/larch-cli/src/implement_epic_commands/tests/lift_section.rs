@@ -1,19 +1,14 @@
-//! `lift-section` (#9201) on both fake forges: nothing for `none`, the
-//! one-line note for `kept`, the section with each forge's sentence for
-//! `lift`, and exit 1 with nothing printed when a read fails or a GitLab
-//! lift was left unrestored. Also
-//! `found`'s copy of the section under protocol 2, and none under protocol 1
-//! or on a comment.
+//! `found`'s copy of an approvals-lift section (#9201) on both fake forges
+//! under protocol 2, and none under protocol 1, on a comment, or when a
+//! GitLab lift was left unrestored.
 #[cfg(test)]
 mod lift_section_tests {
     use super::super::{World, block_on, lines, names};
-    use crate::implement_epic_commands::{
-        FoundArgs, LiftSectionArgs, approvals::lift_section, finding::lift_body, steps,
-    };
+    use crate::implement_epic_commands::{FoundArgs, finding::lift_body, steps};
     use larch_core::implement_epic::{
-        approvals::{GitHubBranch, GitLabBranch, KEEP_FILE, ProjectRule, RuleKind},
+        approvals::{GitHubBranch, GitLabBranch, ProjectRule, RuleKind},
         forge::{AccessTier, Account, ForgeKind},
-        lift::{LIFT_MARKER, filed_by, forge_sentence},
+        lift::{LIFT_MARKER, filed_by},
         table::{StateTable, Step, StepKind},
     };
     use larch_test_support::{FakeApprovalBranch, run_account};
@@ -81,75 +76,8 @@ mod lift_section_tests {
         (world, n.lib)
     }
 
-    fn read(project: &str) -> Result<Vec<String>, String> {
-        lift_section(&LiftSectionArgs {
-            project: project.to_owned(),
-        })
-        .map(|outcome| {
-            assert_eq!(outcome.code, 0);
-            outcome.lines
-        })
-    }
-
     #[test]
-    fn none_prints_nothing() {
-        for kind in KINDS {
-            let (_world, lib) = world(kind, 0);
-            assert_eq!(read(lib), Ok(Vec::new()), "{kind:?}");
-        }
-    }
-
-    #[test]
-    fn lift_prints_the_section_with_the_forge_sentence() {
-        for kind in KINDS {
-            let (_world, lib) = world(kind, 1);
-            let printed = lines(lift_section(&LiftSectionArgs {
-                project: lib.to_owned(),
-            }));
-            assert_eq!(printed[0], "## Merging without an approval", "{kind:?}");
-            assert!(
-                printed[2].starts_with("This project requires an approval to merge into `main`: "),
-                "{printed:?}"
-            );
-            assert!(
-                printed.contains(&forge_sentence(kind).to_owned()),
-                "{printed:?}"
-            );
-            assert_eq!(printed.last().map(String::as_str), Some(LIFT_MARKER));
-        }
-    }
-
-    #[test]
-    fn kept_prints_one_line_with_no_marker() {
-        for kind in KINDS {
-            let (world, lib) = world(kind, 1);
-            world
-                .forge
-                .state()
-                .contents
-                .insert(format!("{lib}:main:{KEEP_FILE}"), b"no\n".to_vec());
-            assert_eq!(
-                read(lib),
-                Ok(vec![
-                    "Its PR needs a person's approval to merge: larch keeps this project's requirement (.larch-keep-approvals: no)."
-                        .to_owned()
-                ]),
-                "{kind:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_failed_read_exits_one_and_prints_nothing() {
-        for kind in KINDS {
-            let (_world, _) = world(kind, 1);
-            let refused = read("nobody/missing").expect_err("refused");
-            assert!(refused.contains("can't read nobody/missing"), "{refused}");
-        }
-    }
-
-    #[test]
-    fn a_gitlab_lift_left_unrestored_exits_one_and_names_no_path() {
+    fn found_copies_no_section_while_a_gitlab_lift_is_unrestored() {
         use larch_core::implement_epic::lift::{LiftState, disk, live::LiftWatch, state_path};
         let (world, lib) = world(ForgeKind::GitLab, 1);
         let dir = world.scratch().join("lift-state");
@@ -162,16 +90,14 @@ mod lift_section_tests {
             dir,
             alive: |_| false,
         });
-        let refused = read(lib).expect_err("refused");
-        assert!(refused.contains("left unrestored"), "{refused}");
-        assert!(refused.contains("approvals restore"), "{refused}");
         let path = path.display().to_string();
-        assert!(!refused.contains(&path), "{refused}");
         let n = names(ForgeKind::GitLab);
         let (body, note) = block_on(lift_body(&*world.forge, n.epic, "s1", lib, "Found.\n"));
         assert_eq!(body, "Found.\n");
         assert!(
-            note.is_some_and(|line| line.contains("left unrestored") && !line.contains(&path)),
+            note.is_some_and(|line| line.contains("left unrestored")
+                && line.contains("approvals restore")
+                && !line.contains(&path)),
             "found files as given"
         );
     }

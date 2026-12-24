@@ -45,6 +45,9 @@ use larch_adapters::{
     read_utf8,
     runtime::Cancellation,
 };
+use larch_core::epic_lift_removal::{
+    LIFT_SECTION_NEEDS_APPROVAL, LiftRemovalRefusal, pending_batch_digest, remove_unfiled_lifts,
+};
 use larch_core::{
     DescriptionWriter, EpicSnapshot, ExpectedLeaf, LeafState, ProcessCancellation, ProposalRecord,
     check_shared_description_write, compose_gitlab_epic_description, emit_kv,
@@ -67,10 +70,9 @@ use std::{env, ffi::OsString, future::Future, path::Path, process::ExitCode};
 const WIRE_USAGE: &str = "Usage: epic wire --proposal PATH";
 const PREPARE_USAGE: &str =
     "Usage: epic gitlab-prepare --issue IID --output PATH [--group GROUP_PATH]";
-const CREATE_USAGE: &str = "Usage: epic gitlab-create --snapshot PATH --batch-input PATH [--deps PATH] [--approvals-lift PATH --approvals-lift-run RUN] --output PATH --issue-input-output PATH --deps-output PATH";
-const SYNC_USAGE: &str = "Usage: epic gitlab-sync --proposal PATH";
-const RESUME_USAGE: &str =
-    "Usage: epic gitlab-resume --epic GROUP&IID --output PATH --issue-input-output PATH";
+const CREATE_USAGE: &str = "Usage: epic gitlab-create --snapshot PATH --batch-input PATH [--deps PATH] --output PATH --issue-input-output PATH --deps-output PATH";
+const SYNC_USAGE: &str = "Usage: epic gitlab-sync --proposal PATH [--approved-batch SHA256]";
+const RESUME_USAGE: &str = "Usage: epic gitlab-resume --epic GROUP&IID --output PATH --issue-input-output PATH [--approved-batch SHA256]";
 const FINISH_USAGE: &str = "Usage: epic gitlab-finish --proposal PATH";
 
 /// The marker that starts a `/design` plan block, which no source may carry.
@@ -128,6 +130,12 @@ impl From<&'static str> for Refusal {
 impl From<larch_core::EpicRefusal> for Refusal {
     fn from(refusal: larch_core::EpicRefusal) -> Self {
         Self::new(refusal.reason())
+    }
+}
+
+impl From<LiftRemovalRefusal> for Refusal {
+    fn from(refused: LiftRemovalRefusal) -> Self {
+        Self::with_detail(refused.refusal.reason(), refused.detail)
     }
 }
 
@@ -588,6 +596,10 @@ async fn create_epic(
         return Err(Refusal::new("blocking-links-unavailable"));
     }
     let description = compose_gitlab_epic_description(&source.body)?;
+    // Composing trims the drafted text, which can complete a filing marker, so
+    // the check reads what would be published.
+    let bodies = draft.leaves.iter().map(|leaf| leaf.body.as_str());
+    crate::epic_commands::refuse_lift_section(bodies.chain([description.as_str()]))?;
     check_description(&description, GITLAB_DESCRIPTION_LIMIT)?;
     let preview = preflight(&draft, &description)?;
     let ids = vec!["gid://gitlab/Note/18446744073709551615".to_owned(); preview.parts().len()];
@@ -612,7 +624,7 @@ async fn create_epic(
         prepare_gitlab_proposal(&source.snapshot(&epic.to_string()), batch, deps)?;
     // Both copies are attempted, so either one is left to continue from.
     let local = persist(&record, &issue_input);
-    let synced = sync_record(host, &epic, &record).await;
+    let synced = sync_record(host, &epic, &record, None).await;
     local?;
     synced?;
     let note =
@@ -627,11 +639,13 @@ async fn create_epic(
 }
 
 /// Write `record` into the epic's proposal block, keeping every other block,
-/// and prove by read-back that the block holds exactly the record.
+/// and prove by read-back that the block holds exactly the record. `approved`
+/// is as in [`staged_description`].
 async fn sync_record(
     host: &impl GitLabEpicHost,
     epic: &EpicRef,
     record: &ProposalRecord,
+    approved: Option<&str>,
 ) -> Result<(), Refusal> {
     let read = async || {
         host.forge()
@@ -641,7 +655,7 @@ async fn sync_record(
             .map_err(|error| Refusal::forge("read-failed", &error))
     };
     let before = trusted_epic_description(host, epic).await?;
-    let after = staged_description(host, epic, &before, record).await?;
+    let after = staged_description(host, epic, &before, record, approved).await?;
     if after != before {
         host.replace_description(epic, &before, &after)
             .await
@@ -732,7 +746,7 @@ async fn finish_epic(host: &impl GitLabEpicHost, record: &ProposalRecord) -> Res
     {
         return Err("incomplete-graph-state".into());
     }
-    sync_record(host, &refs.epic, record).await?;
+    sync_record(host, &refs.epic, record, None).await?;
     wire_epic(host.forge(), &refs, record, host.cancellation()).await
 }
 
@@ -943,7 +957,10 @@ pub fn gitlab_create(arguments: &[OsString]) -> ExitCode {
         "--deps-output",
     ];
     let mut permitted = required.to_vec();
-    permitted.extend(["--deps", "--approvals-lift", "--approvals-lift-run"]);
+    permitted.push("--deps");
+    if let Some(exit_code) = crate::epic_commands::refuse_lift_options(arguments) {
+        return exit_code;
+    }
     let Some(values) = parse_values(arguments, &permitted) else {
         return refuse_with_usage("usage", CREATE_USAGE);
     };
@@ -984,13 +1001,8 @@ fn create_with_paths(
         &format!("{}.creating", values["--output"]),
         PathIntent::Write,
     )?;
-    let lift_path = values
-        .get("--approvals-lift")
-        .map(|path| root.confine(path, PathIntent::Read))
-        .transpose()?;
     let mut paths: Vec<&Path> = vec![snapshot.path(), batch.path()];
     paths.extend(deps.iter().map(ConfinedPath::path));
-    paths.extend(lift_path.iter().map(ConfinedPath::path));
     for output in &outputs {
         if paths.contains(&output.path()) {
             return Err(Refusal::new("invalid-standard-path"));
@@ -1006,10 +1018,6 @@ fn create_with_paths(
     let source =
         GitLabSource::parse(&read_utf8(&snapshot).map_err(|_| Refusal::new("invalid-snapshot"))?)?;
     let batch_text = read_utf8(&batch).map_err(|_| Refusal::new("invalid-prepared-partition"))?;
-    // `/epic --approvals-lift` (#9201): each leaf body carries the addition
-    // before the leaves are composed.
-    let lift = crate::epic_commands::approvals_lift(&root, values)?;
-    let batch_text = crate::epic_commands::lift_batch(&batch_text, lift.as_ref())?;
     let deps_text = deps.as_ref().map_or_else(
         || Ok(String::new()),
         |path| read_utf8(path).map_err(|_| Refusal::new("invalid-prepared-partition")),
@@ -1047,7 +1055,7 @@ pub fn gitlab_sync(arguments: &[OsString]) -> ExitCode {
     if let Some(exit_code) = help_requested(arguments, SYNC_USAGE) {
         return exit_code;
     }
-    let Some(values) = parse_values(arguments, &["--proposal"]) else {
+    let Some(values) = parse_values(arguments, &["--proposal", "--approved-batch"]) else {
         return refuse_with_usage("usage", SYNC_USAGE);
     };
     if !has_required(&values, &["--proposal"]) {
@@ -1057,7 +1065,8 @@ pub fn gitlab_sync(arguments: &[OsString]) -> ExitCode {
         let (record, refs) = gitlab_record(&values["--proposal"], &origin)?;
         let group = refs.gitlab()?.1.clone();
         on_gitlab(&origin, Some(group), async |host| {
-            sync_record(host, &refs.epic, &record).await
+            let approved = values.get("--approved-batch").map(String::as_str);
+            sync_record(host, &refs.epic, &record, approved).await
         })
     });
     match outcome {
@@ -1075,7 +1084,8 @@ pub fn gitlab_resume(arguments: &[OsString]) -> ExitCode {
         return exit_code;
     }
     let required = ["--epic", "--output", "--issue-input-output"];
-    let Some(values) = parse_values(arguments, &required) else {
+    let permitted = [&required[..], &["--approved-batch"]].concat();
+    let Some(values) = parse_values(arguments, &permitted) else {
         return refuse_with_usage("usage", RESUME_USAGE);
     };
     if !has_required(&values, &required) {
@@ -1111,8 +1121,33 @@ fn publish_resume(
         if output.path() == batch.path() {
             return Err(Refusal::new("invalid-standard-path"));
         }
-        atomic_write_utf8(&batch, &pending_batch(&record), RECORD_MODE)
+        let (record, changed) = match remove_unfiled_lifts(&record)? {
+            Some(removal) => (removal.record, removal.changed),
+            None => (record, Vec::new()),
+        };
+        let pending = pending_batch(&record);
+        atomic_write_utf8(&batch, &pending, RECORD_MODE)
             .map_err(|_| Refusal::new("proposal-write-failed"))?;
+        // A leaf approved with a lift section is filed without it only after
+        // the operator approves the changed batch, named by its digest. The
+        // epic keeps the original record until then.
+        let digest = pending_batch_digest(&pending);
+        let approved = values.get("--approved-batch");
+        if approved.map_or(!changed.is_empty(), |named| *named != digest) {
+            emit_kv("PENDING_BATCH_SHA256", &digest);
+            return Err(Refusal::with_detail(
+                LIFT_SECTION_NEEDS_APPROVAL.reason(),
+                format!(
+                    "approve the pending batch {digest} in {}; changed leaves: {}",
+                    values["--issue-input-output"],
+                    if changed.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        changed.join("; ")
+                    }
+                ),
+            ));
+        }
         persist_record(&values["--output"], &record)?;
         Ok((epic, record))
     });

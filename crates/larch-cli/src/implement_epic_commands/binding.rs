@@ -193,22 +193,6 @@ pub fn with_github_forge<T>(
     on_github(operation)
 }
 
-/// A reference that picks this checkout's forge for [`with_forge`] when a
-/// verb names a project and no epic: GitLab in a GitLab checkout, else
-/// GitHub.
-#[must_use]
-pub fn checkout_reference() -> String {
-    #[cfg(test)]
-    if TEST_FORGE.with(|slot| slot.borrow().is_some()) {
-        return String::new();
-    }
-    if current_gitlab_origin().is_some() {
-        "&checkout".to_owned()
-    } else {
-        String::new()
-    }
-}
-
 /// Where a GitLab approval read looks for a live or left lift (#9198,
 /// rule 14): the lift's state directory.
 ///

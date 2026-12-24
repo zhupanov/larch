@@ -633,6 +633,9 @@ pub const FILING_SKILLS: [&str; 3] = ["issue", "epic", "implement-epic"];
 /// The heading that opens the section.
 pub const HEADING: &str = "## Merging without an approval";
 
+/// How the section's first sentence opens, before the branch.
+const SECTION_OPENING: &str = "This project requires an approval to merge into `";
+
 /// The forge's sentence: how the merge without an approval is made there.
 #[must_use]
 pub const fn forge_sentence(kind: ForgeKind) -> &'static str {
@@ -649,9 +652,13 @@ pub const fn forge_sentence(kind: ForgeKind) -> &'static str {
 /// The section for a project whose requirement on `branch` is `lift <owed>`.
 #[must_use]
 pub fn section(kind: ForgeKind, branch: &str, owed: &[Owed]) -> String {
-    let what = owed_text(owed);
+    section_text(kind, branch, &owed_text(owed))
+}
+
+/// The section with `what` the requirement owes already spelled out.
+fn section_text(kind: ForgeKind, branch: &str, what: &str) -> String {
     format!(
-        "{HEADING}\n\nThis project requires an approval to merge into `{branch}`: {what}.\n\n\
+        "{HEADING}\n\n{SECTION_OPENING}{branch}`: {what}.\n\n\
          The run that merges this issue's PR may merge it without one, for that merge alone, \
          once the PR is green and reviewed to agreement, at its agreed head.\n{}\n\n{LIFT_MARKER}\n",
         forge_sentence(kind)
@@ -668,7 +675,7 @@ pub fn kept_note(why: &str) -> String {
     format!("{KEPT_OPENING}{why}).\n")
 }
 
-/// What `lift-section` prints for a requirement on `branch`: nothing for
+/// The text about a requirement on `branch`: nothing for
 /// `none`, the kept note, or the section.
 #[must_use]
 pub fn text_for(kind: ForgeKind, branch: &str, requirement: &Requirement) -> String {
@@ -687,76 +694,6 @@ pub fn filed_by(skill: &str, run: &str, key: &str) -> Option<String> {
     let token = |value: &str| !value.is_empty() && !value.chars().any(char::is_whitespace);
     (FILING_SKILLS.contains(&skill) && token(run) && token(key))
         .then(|| format!("<!-- larch:filed-by {skill} {run} {key} -->"))
-}
-
-/// What `/issue --approvals-lift` and `/epic --approvals-lift` add to each
-/// issue they file, read back from `lift-section`'s output: nothing for
-/// `none`, the one-line note for `kept`, the section for `lift`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Addition {
-    None,
-    Kept(String),
-    Lift(String),
-}
-
-impl Addition {
-    /// Read `lift-section`'s output.
-    ///
-    /// # Errors
-    /// Text that is none of the three outputs.
-    pub fn parse(text: &str) -> Result<Self, String> {
-        if text.trim().is_empty() {
-            return Ok(Self::None);
-        }
-        let text = text.trim_end_matches('\n');
-        if text.starts_with(HEADING)
-            && text.ends_with(LIFT_MARKER)
-            && text.matches(LIFT_MARKER).count() == 1
-        {
-            return Ok(Self::Lift(text.to_owned()));
-        }
-        if !text.contains('\n') && text.starts_with(KEPT_OPENING) && text.ends_with(").") {
-            return Ok(Self::Kept(text.to_owned()));
-        }
-        Err("the approvals-lift text is not `lift-section` output".to_owned())
-    }
-
-    /// The requirement it came from: `none`, `kept` or `lift`.
-    #[must_use]
-    pub const fn name(&self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Kept(_) => "kept",
-            Self::Lift(_) => "lift",
-        }
-    }
-
-    /// What follows a body that `skill`'s filing `run` files as item `key`:
-    /// the note, or the section and its filing marker; `None` for `none`.
-    ///
-    /// # Errors
-    /// A `run` or `key` that is not a single token.
-    pub fn tail(&self, skill: &str, run: &str, key: &str) -> Result<Option<String>, String> {
-        match self {
-            Self::None => Ok(None),
-            Self::Kept(note) => Ok(Some(note.clone())),
-            Self::Lift(section) => filed_by(skill, run, key)
-                .map(|marker| Some(format!("{section}\n{marker}")))
-                .ok_or_else(|| format!("`{run}` or `{key}` is no single token")),
-        }
-    }
-
-    /// `body`, then a blank line and the [`Addition::tail`], with no trailing
-    /// newline; `body` unchanged for `none`.
-    ///
-    /// # Errors
-    /// As [`Addition::tail`].
-    pub fn apply(&self, body: &str, skill: &str, run: &str, key: &str) -> Result<String, String> {
-        Ok(self.tail(skill, run, key)?.map_or_else(
-            || body.to_owned(),
-            |tail| format!("{}\n\n{tail}", body.trim_end_matches('\n')),
-        ))
-    }
 }
 
 /// Whether `line` is a filing marker.
@@ -788,6 +725,85 @@ pub fn markers_missing(issue: &str, body: &str) -> Option<String> {
             "{issue}'s approvals-lift section has no filing marker after it"
         ))
     }
+}
+
+/// Whether the reader would take `body` for one that carries a lift section.
+#[must_use]
+pub fn carries_lift_section(body: &str) -> bool {
+    markers_missing("", body).is_none()
+}
+
+/// `body` without the section and filing marker an earlier `/issue` or
+/// `/epic` put after it; `None` unless they end the body exactly as written
+/// there, so no text a person added is dropped unseen.
+#[must_use]
+pub fn without_lift_section(body: &str) -> Option<&str> {
+    let start = body.rfind(&format!("\n\n{HEADING}\n"))?;
+    let rest = &body[..start];
+    let (section, marker) = body[start + 2..].trim_end().rsplit_once('\n')?;
+    (is_written_section(section) && is_filing_marker(marker) && !carries_lift_section(rest))
+        .then_some(rest)
+}
+
+/// Whether `text` is a [`section`] for either forge, with nothing added.
+fn is_written_section(text: &str) -> bool {
+    let Some((branch, what)) = text
+        .strip_prefix(HEADING)
+        .and_then(|rest| rest.strip_prefix("\n\n"))
+        .and_then(|rest| rest.strip_prefix(SECTION_OPENING))
+        .and_then(|rest| rest.split_once("`: "))
+        .and_then(|(branch, rest)| Some((branch, rest.split_once(".\n\n")?.0)))
+    else {
+        return false;
+    };
+    is_branch(branch)
+        && what.split("; ").all(is_owed)
+        && [ForgeKind::GitHub, ForgeKind::GitLab]
+            .into_iter()
+            .any(|kind| section_text(kind, branch, what).trim_end() == text)
+}
+
+/// Whether `text` can be a branch name: one word.
+fn is_branch(text: &str) -> bool {
+    !text.is_empty() && !text.contains(char::is_whitespace)
+}
+
+/// Whether `text` is one [`Owed`] as [`owed_text`] writes it. A rule's name
+/// is free text on one line, so only its place is checked; one with `; ` in
+/// it is not recognized, and its section stays for a person to judge.
+fn is_owed(text: &str) -> bool {
+    let count = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let reviews = |text: &str| text.strip_suffix(" approving review(s)").is_some_and(count);
+    let required = |text: &str| {
+        text.strip_suffix(')')
+            .and_then(|text| text.rsplit_once(" ("))
+            .is_some_and(|(name, required)| !name.is_empty() && count(required))
+    };
+    if text.contains('\n') {
+        return false;
+    }
+    if let Some(branch) = text.strip_prefix("code owners on ") {
+        return is_branch(branch);
+    }
+    if let Some(rest) = text.strip_prefix("protection on ") {
+        return rest.split_once(": ").is_some_and(|(branch, rest)| {
+            is_branch(branch) && reviews(rest.strip_suffix(", last push approval").unwrap_or(rest))
+        });
+    }
+    if let Some(rest) = text.strip_prefix("ruleset ") {
+        return rest.rsplit_once(": ").is_some_and(|(name, rest)| {
+            !name.is_empty() && (rest == "code owners" || reviews(rest))
+        });
+    }
+    if let Some(rest) = text.strip_prefix("approvals before merge ") {
+        return rest
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(')'))
+            .is_some_and(count);
+    }
+    text.strip_prefix("MR rule ")
+        .or_else(|| text.strip_prefix("rule "))
+        .is_some_and(required)
 }
 
 /// Whether an issue's lift section is honoured for a PR in `pr_project`.

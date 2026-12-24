@@ -2,10 +2,7 @@
 //! as the run's forge reads it from the PR's own base branch. `approvals
 //! restore` (#9198): put back what a killed or failed GitLab lift left.
 
-use super::{
-    ApprovalsReadArgs, ApprovalsRestoreArgs, LiftSectionArgs, Outcome, Run, Verb,
-    binding::with_forge,
-};
+use super::{ApprovalsReadArgs, ApprovalsRestoreArgs, Outcome, Run, Verb, binding::with_forge};
 use crate::gitlab_service::{current_gitlab_origin, with_gitlab_client};
 use larch_adapters::gitlab::{GitLabRunForge, LiftWallClock};
 use larch_core::gitlab::GitLabLifecycleConfig;
@@ -102,24 +99,9 @@ fn methods_for(
     methods
 }
 
-/// `lift-section` (#9201): what an issue filed in `project` carries about
-/// its project's approval requirement on the default branch, with no PR:
-/// nothing for `none`, the one-line note for `kept`, the section for `lift`.
-///
-/// # Errors
-/// A read that fails, with the reason; nothing is printed.
-pub fn lift_section(args: &LiftSectionArgs) -> Verb {
-    with_forge(
-        &super::binding::checkout_reference(),
-        async |forge, _pace| {
-            let text = lift_text(forge, &args.project).await?;
-            Ok(Outcome::ok(text.lines().map(str::to_owned).collect()))
-        },
-    )
-}
-
-/// The text `lift-section` prints for `project`, one string ending in a
-/// newline, or empty for `none`.
+/// What `found` reads about `project`'s approval requirement on the default
+/// branch (#9201): empty for `none`, a one-line note for `kept`, the lift
+/// section for `lift`, each ending in a newline.
 ///
 /// # Errors
 /// Names the read that failed, or a GitLab lift of `project` left
