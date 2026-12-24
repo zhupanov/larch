@@ -1158,16 +1158,20 @@ pub fn panel(args: &PanelArgs) -> Verb {
     if !larch_core::implement_epic::is_token(&args.step) {
         return Err(format!("`{}` is not a step name", args.step));
     }
-    // Read only: a step with no log has no risk; any other read failure is
+    // A step with no log has no risk; any other read failure is
     // an error, not an absent risk.
     let path = run.dir.join("steps").join(&args.step).join("log.md");
     let log = read_optional_file(&path)?;
     let level = risk::last_risk(&log)
         .ok_or_else(|| risk::no_risk(&args.step))?
         .level;
-    Ok(Outcome::ok(vec![risk::panel_line(&risk::panel(
-        level, &added,
-    ))]))
+    let panel = risk::panel(level, &added);
+    // A round's record names the panel the step was given.
+    if risk::last_panel(&log).as_ref() != Some(&panel) {
+        let line = waiting::log_line(&utc_now(), "note", &risk::panel_note(&panel));
+        run.log(&args.step, &line)?;
+    }
+    Ok(Outcome::ok(vec![risk::panel_line(&panel)]))
 }
 
 pub fn deadline(args: &DeadlineArgs) -> Verb {

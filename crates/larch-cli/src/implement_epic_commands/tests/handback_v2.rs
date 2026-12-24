@@ -293,6 +293,13 @@ mod handback_v2_tests {
                 pr(kind, 54)
             )
         );
+        // The heads read as `-` are merged PRs, as the gate confirms.
+        for (number, head) in [(53, KEPT_SECOND), (51, KEPT)] {
+            let merged = pr(kind, number);
+            world.forge.add_change(&merged, "feature", head);
+            let mut state = world.forge.state();
+            state.changes.get_mut(&merged).expect("change").state = ChangeState::Merged;
+        }
         let recorded = lines(record(&world, "s5", &staged_at("s5", [53, 52])));
         assert_eq!(recorded, ["next agreed"]);
         assert_eq!(row(&world, "s5").head, [KEPT_SECOND, HEAD]);

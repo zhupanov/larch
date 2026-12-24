@@ -109,6 +109,7 @@ fn check(run: &Run, args: &ReviewCliArgs, pins: &PanelPins) -> Result<WorkCall, 
         findings: None,
         answers: None,
         before: None,
+        findings_file: None,
         only: None,
         thread: None,
         paths: None,
@@ -189,6 +190,7 @@ pub(super) async fn review_cli(
         stage_dir,
         heads: Vec::new(),
         check: None,
+        inputs: None,
     };
     write_stage(&staged.stage_dir, &staged.output_dir, &files).map_err(refused)?;
     let mut lines = vec![format!("staged {}", staged.stage_dir.display())];

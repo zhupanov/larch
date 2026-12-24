@@ -20,7 +20,7 @@ mod scripted_owner_tests {
         implement_epic::{
             brief::NextPhase,
             ci::Conclusion,
-            forge::ForgeKind,
+            forge::{Branch, ForgeKind},
             panel_pins::PanelPins,
             settings::{Settings, cli_limits},
             table::{StateTable, Step, StepKind, StepState},
@@ -439,9 +439,17 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         owner.world.forge.add_change(&owner.pr, "5-make-x", &head);
         let mut state = owner.world.forge.state();
         let change = state.changes.get_mut(&owner.pr).expect("pr");
-        change.merge_base = Some(base);
+        change.merge_base = Some(base.clone());
         "Make X".clone_into(&mut change.title);
         "Closes #5.\n\n## What is left\n\nnone\n".clone_into(&mut change.description);
+        state.branches.insert(
+            format!("{}:main", owner.pr.rsplit_once(['#', '!']).expect("a PR").0),
+            Branch {
+                head: base,
+                protected: true,
+                default: true,
+            },
+        );
         drop(state);
         let head = owner.push(&clone, "make X");
         assert_eq!(owner.read_context(), "go-on");
