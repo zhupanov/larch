@@ -586,6 +586,47 @@ mod gating_tests {
         }
     }
 
+    /// #9756: a gate that failed only with an infrastructure failure does not
+    /// stop the retry. The failed job alone is rerun, and the gate with it.
+    #[test]
+    fn a_gate_beside_an_infrastructure_failure_is_rerun_with_it_and_turns_green() {
+        for protocol in [1, 2] {
+            let (world, pr, project) = world(ForgeKind::GitHub);
+            let mut root = check("deny", Conclusion::Failure);
+            root.infra = Some("action-image".to_owned());
+            let mut gate = check("gate", Conclusion::Failure);
+            gate.infra = Some(larch_core::implement_epic::ci::NEEDS_FAILED.to_owned());
+            world.forge.script_checks(
+                &project,
+                HEAD,
+                vec![
+                    vec![root, gate],
+                    vec![
+                        check("deny", Conclusion::Success),
+                        check("gate", Conclusion::Success),
+                    ],
+                ],
+            );
+            let result = block_on(ci_wait_for(
+                world.dyn_forge(),
+                &world.pace,
+                protocol,
+                &pr,
+                HEAD,
+                false,
+            ))
+            .expect("green");
+            assert_eq!(result.verdict, CiVerdict::Green, "protocol {protocol}");
+            let calls = world.forge.state().calls.clone();
+            let retried: Vec<&String> = calls
+                .iter()
+                .filter(|call| call.starts_with("retry "))
+                .collect();
+            assert_eq!(retried.len(), 1, "{retried:?}");
+            assert!(retried[0].contains("deny-1"), "{retried:?}");
+        }
+    }
+
     /// Any other refused retry still ends either wait with the forge's error.
     #[test]
     fn a_retry_refused_otherwise_still_fails_the_wait() {

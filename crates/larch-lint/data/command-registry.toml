@@ -5061,24 +5061,6 @@ clean_install_test = "clean-install-run-log-render-session-transcript"
 
 [[commands]]
 domain = "run-log"
-verb = "retro-fix-cursor"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7683
-migration_issue = 8081
-clean_install_test = "clean-install-run-log-retro-fix-cursor"
-
-[[commands]]
-domain = "run-log"
-verb = "retro-v3-sweep"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7683
-migration_issue = 8081
-clean_install_test = "clean-install-run-log-retro-v3-sweep"
-
-[[commands]]
-domain = "run-log"
 verb = "storage-preflight"
 machine_stdout = true
 owner = "rust"

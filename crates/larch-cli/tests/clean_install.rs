@@ -2965,16 +2965,6 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "run-log",
         "cleanup-implement-logs",
     ),
-    CleanInstallCase::new(
-        "clean-install-run-log-retro-fix-cursor",
-        "run-log",
-        "retro-fix-cursor",
-    ),
-    CleanInstallCase::new(
-        "clean-install-run-log-retro-v3-sweep",
-        "run-log",
-        "retro-v3-sweep",
-    ),
     CleanInstallCase::new("clean-install-run-log-sync", "run-log", "sync"),
     CleanInstallCase::new(
         "clean-install-run-log-validate-run-id",

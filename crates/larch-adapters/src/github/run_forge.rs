@@ -22,7 +22,8 @@ use larch_core::{
         },
         ci::{
             ChangedFile, Check, CheckState, Conclusion, github_action_build, github_checkout_error,
-            github_default_infra, github_infra, landed_change, wall_seconds,
+            github_default_infra, github_gate_step, github_infra, github_reported_needs,
+            inherit_infra, landed_change, wall_seconds,
         },
         first_parents::FirstParents,
         forge::{
@@ -1635,6 +1636,8 @@ impl<'a> GitHubRunForge<'a> {
             }
             let workflow = text(&run, "name");
             let id = run.get("id").and_then(Value::as_u64).unwrap_or(0);
+            let first = checks.len();
+            let mut gates = BTreeMap::new();
             if text(&run, "status") == "waiting" {
                 checks.push(job_check(&workflow, &json!({"id": id, "name": "approval", "status": "waiting", "html_url": text(&run, "html_url")}), &[]));
                 continue;
@@ -1671,8 +1674,15 @@ impl<'a> GitHubRunForge<'a> {
                 } else {
                     job_check(&workflow, &job, &messages)
                 };
+                if failed
+                    && check.infra.is_none()
+                    && let Some(needs) = self.reported_needs(&repository, &job).await
+                {
+                    gates.insert(check.job.clone(), needs);
+                }
                 checks.push(check);
             }
+            inherit_infra(&mut checks[first..], &gates);
         }
         for status in self
             .get(&route(&repository, &format!("commits/{sha}/status")))
@@ -1687,6 +1697,36 @@ impl<'a> GitHubRunForge<'a> {
         let required = self.required_checks(&repository, &base).await;
         mark_required(&mut checks, &required);
         Ok((checks, retries))
+    }
+
+    /// The jobs a failed `job` names, when it says only that jobs it needs
+    /// failed ([`github_reported_needs`]). Its annotations are all read, and
+    /// only for a gate's step; a failed or cut read gives none.
+    async fn reported_needs(
+        &self,
+        repository: &GitHubRepositoryRef,
+        job: &Value,
+    ) -> Option<Vec<String>> {
+        let steps: Vec<String> = job
+            .get("steps")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|step| text(step, "conclusion") == "failure")
+            .map(|step| text(step, "name"))
+            .collect();
+        if !steps.iter().any(|step| github_gate_step(step)) {
+            return None;
+        }
+        let id = job.get("id").and_then(Value::as_u64).unwrap_or(0);
+        let annotations = route(repository, &format!("check-runs/{id}/annotations"));
+        let annotations = self.pages_complete(&annotations, None).await.ok()?;
+        let messages: Vec<String> = annotations
+            .iter()
+            .filter(|annotation| text(annotation, "annotation_level") == "failure")
+            .map(|annotation| text(annotation, "message"))
+            .collect();
+        github_reported_needs(&steps, &messages)
     }
 
     async fn durations(

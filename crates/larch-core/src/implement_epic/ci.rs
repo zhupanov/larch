@@ -218,7 +218,9 @@ pub fn decide(
     let retry: Vec<Check> = failed
         .iter()
         .filter(|check| {
-            retries.get(&check.label()).copied().unwrap_or(0) < limits::CI_INFRA_RETRIES
+            // The forge reruns such a job together with the one it needs.
+            check.infra.as_deref() != Some(NEEDS_FAILED)
+                && retries.get(&check.label()).copied().unwrap_or(0) < limits::CI_INFRA_RETRIES
         })
         .map(|check| (*check).clone())
         .collect();
@@ -382,6 +384,85 @@ pub fn github_infra(
     }
     let checkout = step.contains("actions/checkout") || step.starts_with("checkout");
     checkout.then_some("source-fetch")
+}
+
+/// The infrastructure reason of a gate job that failed only because a job it
+/// needs failed on infrastructure ([`inherit_infra`]).
+pub const NEEDS_FAILED: &str = "needs-failed";
+
+/// Whether a GitHub Actions step is a gate's check of the jobs it needs:
+/// `Require <what> to pass`.
+#[must_use]
+pub fn github_gate_step(step: &str) -> bool {
+    let step = step.trim();
+    step.starts_with("Require ") && step.ends_with(" to pass")
+}
+
+/// The jobs a failed GitHub Actions job names, when it says only that jobs it
+/// needs failed.
+///
+/// Its one failed step is a gate's ([`github_gate_step`]), and its
+/// failure-level annotations are `<name> result=failure`, at least one, and
+/// the exit code 1 GitHub adds. A name may hold spaces.
+#[must_use]
+pub fn github_reported_needs(failed_steps: &[String], messages: &[String]) -> Option<Vec<String>> {
+    let [step] = failed_steps else {
+        return None;
+    };
+    let (exits, needs): (Vec<&str>, Vec<&str>) = messages
+        .iter()
+        .map(|message| message.trim())
+        .partition(|message| *message == "Process completed with exit code 1.");
+    if !github_gate_step(step) || exits.is_empty() || needs.is_empty() {
+        return None;
+    }
+    needs
+        .into_iter()
+        .map(|message| {
+            let name = message.strip_suffix(" result=failure")?.trim();
+            (!name.is_empty()).then(|| name.to_owned())
+        })
+        .collect()
+}
+
+/// Give each gate of one workflow run the infrastructure cause of the job it
+/// needs.
+///
+/// `gates` maps the job id of each failed job that says only that jobs it
+/// needs failed to the names it gives them ([`github_reported_needs`]). A name
+/// is a failed check's when the check's display name is that name, or that
+/// name, a space and more, as a matrix job's is. Gates take [`NEEDS_FAILED`]
+/// when each name of each gate is another failed check's, the run has a failed
+/// job that is no gate, and every such job is infrastructure; else nothing
+/// changes.
+pub fn inherit_infra(checks: &mut [Check], gates: &BTreeMap<String, Vec<String>>) {
+    let is_gate = |check: &Check| check.infra.is_none() && gates.contains_key(&check.job);
+    let names_failed = |gate: &str, need: &str| {
+        checks.iter().any(|check| {
+            check.failed()
+                && check.job != gate
+                && check
+                    .name
+                    .strip_prefix(need)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        })
+    };
+    if !gates
+        .iter()
+        .all(|(gate, needs)| needs.iter().all(|need| names_failed(gate, need)))
+    {
+        return;
+    }
+    let mut roots = checks
+        .iter()
+        .filter(|check| check.failed() && !is_gate(check))
+        .peekable();
+    if roots.peek().is_none() || !roots.all(|check| check.infra.is_some()) {
+        return;
+    }
+    for check in checks.iter_mut().filter(|check| is_gate(check)) {
+        check.infra = Some(NEEDS_FAILED.to_owned());
+    }
 }
 
 /// Whether a GitHub Actions step is the one GitHub adds to build a container
@@ -1275,6 +1356,137 @@ mod tests {
             2,
             "a PR that changed source fetching does not escalate"
         );
+    }
+
+    #[test]
+    fn a_gate_takes_the_infrastructure_cause_of_the_job_it_needs() {
+        let mut root = done("deny", Conclusion::Failure);
+        root.infra = Some("action-image".to_owned());
+        let gate = done("gate", Conclusion::Failure);
+        let naming = |needs: &[&str]| {
+            let needs = needs.iter().map(|need| (*need).to_owned()).collect();
+            BTreeMap::from([(gate.job.clone(), needs)])
+        };
+        let gates = naming(&["deny"]);
+        let mut retries = BTreeMap::new();
+
+        let mut checks = [root.clone(), gate.clone()];
+        inherit_infra(&mut checks, &gates);
+        assert_eq!(checks[1].infra.as_deref(), Some(NEEDS_FAILED));
+        assert_eq!(
+            decide(&checks, &retries, 0, true),
+            Decision::Retry(vec![root.clone()]),
+            "the forge reruns the gate with the job it needs"
+        );
+        retries.insert(root.label(), limits::CI_INFRA_RETRIES);
+        assert_eq!(
+            decide(&checks, &retries, 0, true),
+            Decision::Final(CiVerdict::Red)
+        );
+        let lines = render(CiVerdict::Red, &checks, &[], &BTreeMap::new(), "U", false);
+        assert_eq!(lines.last().map(String::as_str), Some("infra U"));
+
+        let code = done("test", Conclusion::Failure);
+        for (mut checks, gates, why) in [
+            (
+                vec![root.clone(), gate.clone(), code],
+                gates.clone(),
+                "code",
+            ),
+            (
+                vec![root.clone(), gate.clone()],
+                BTreeMap::new(),
+                "a reason of its own",
+            ),
+            (vec![gate.clone()], gates, "no other failed job"),
+            (
+                vec![root.clone(), gate.clone()],
+                naming(&["tests"]),
+                "an unrelated infrastructure failure",
+            ),
+            (
+                vec![root.clone(), gate.clone()],
+                naming(&["deny", "tests"]),
+                "one name of two unmatched",
+            ),
+            (
+                vec![root.clone(), gate.clone()],
+                naming(&["den"]),
+                "a part of a word",
+            ),
+            (
+                vec![root.clone(), gate.clone()],
+                naming(&["gate"]),
+                "its own name",
+            ),
+            (
+                vec![root, done("tests", Conclusion::Success), gate.clone()],
+                naming(&["tests"]),
+                "a job that passed",
+            ),
+        ] {
+            inherit_infra(&mut checks, &gates);
+            assert!(
+                checks
+                    .iter()
+                    .all(|check| check.name != "gate" || check.infra.is_none()),
+                "{why}"
+            );
+            assert_eq!(
+                decide(&checks, &BTreeMap::new(), 0, true),
+                Decision::Final(CiVerdict::Red),
+                "{why}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gate_names_a_matrix_job_and_a_name_with_spaces() {
+        for (name, need) in [
+            ("test-harnesses (1)", "test-harnesses"),
+            ("rust-full shard 1", "rust-full shard"),
+            ("rust-full LCOV tool", "rust-full LCOV tool"),
+        ] {
+            let mut root = done(name, Conclusion::Failure);
+            root.infra = Some("source-fetch".to_owned());
+            let gate = done("gate", Conclusion::Failure);
+            let gates = BTreeMap::from([(gate.job.clone(), vec![need.to_owned()])]);
+            let mut checks = [root, gate];
+            inherit_infra(&mut checks, &gates);
+            assert_eq!(checks[1].infra.as_deref(), Some(NEEDS_FAILED), "{need}");
+        }
+    }
+
+    #[test]
+    fn only_a_gate_step_naming_failed_needs_reports_a_need() {
+        let needs = |steps: &[&str], messages: &[&str]| {
+            let owned = |texts: &[&str]| texts.iter().map(|text| (*text).to_owned()).collect();
+            let (steps, messages): (Vec<String>, Vec<String>) = (owned(steps), owned(messages));
+            github_reported_needs(&steps, &messages)
+        };
+        let gate = "Require every Rust lane to pass";
+        let exit = "Process completed with exit code 1.";
+        let need = "rust-deny result=failure";
+        let named = |names: &[&str]| Some(names.iter().map(|name| (*name).to_owned()).collect());
+        assert_eq!(needs(&[gate], &[exit, need]), named(&["rust-deny"]));
+        assert_eq!(
+            needs(&[gate], &[need, "rust-full shard result=failure", exit]),
+            named(&["rust-deny", "rust-full shard"])
+        );
+        for (steps, messages) in [
+            (&["Run tests"][..], &[exit, need][..]),
+            (&[gate, "Upload"], &[exit, need]),
+            (&[], &[exit, need]),
+            (&[gate], &[exit]),
+            (&[gate], &[need]),
+            (&[gate], &[]),
+            (&[gate], &[exit, need, "coverage is under 88%"]),
+            (&[gate], &["Process completed with exit code 2.", need]),
+            (&[gate], &[exit, "rust-deny result=cancelled"]),
+            (&[gate], &[exit, " result=failure"]),
+        ] {
+            assert_eq!(needs(steps, messages), None, "{steps:?} {messages:?}");
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@
 `scripts/larch.sh run-log ...` owns Rust run-log initialization, entry writes,
 mutable flushes, transcript capture, durable manifest updates, archive creation,
 materialization, publication, synchronization, storage preflight, the five
-shared lifecycle verbs, and retroactive repair sweeps.
+shared lifecycle verbs, and local cleanup of completed implement runs.
 The language-neutral URI, provider, archive, cache, sync, and error rules live
 in [Run-log storage contracts](run-log-archive.md).
 
@@ -32,18 +32,9 @@ secret-survival failure blocks publication, but a clean pattern scan does not
 make a log public-safe. See the canonical
 [artifact classification and redaction contract](security/artifacts-redaction-and-publication.md#redaction-invariants).
 
-## Rust-owned one-time maintenance verbs
+## Rust-owned maintenance verb
 
-- `run-log retro-v3-sweep [--root <repo-root>] [--dry-run]`
-- `run-log retro-fix-cursor [--root <repo-root>] [--run-id <id>] [--dry-run]`
 - `run-log cleanup-implement-logs [--execute] [--run-dir <run-dir>]`
-
-The two retro sweeps enumerate only regular files below the configured root;
-they reject a symlinked root or run ID that could escape it. A dry run emits a
-`DRY_RUN_PATH=` row for every file a live invocation would change; the live
-invocation emits the matching `CHANGED_PATH=` rows before its established
-summary line. Re-running either sweep converges without rewriting already
-correct files.
 
 `run-log cleanup-implement-logs` is an operator-only local cleanup. It uses
 the shared corpus reader below `<cwd>/larch-logs/implement`, and it changes
@@ -246,6 +237,13 @@ The one-time deletion of the old run-log prefixes completed on 2026-12-01, and
 its command has been removed. No run-log command deletes a remote object. The
 [2026-12-01 operational record](run-log-old-prefix-cleanup-2026-12-01.md) keeps
 the result, report digest, timeline and verification evidence.
+
+## Committed run-log repairs (historical)
+
+Two repairs once rewrote run logs committed under `larch-logs/`: one converted
+session transcripts to schema v3, the other corrected Cursor cost lines in run
+summaries. On 2026-12-23 a dry run of each on the default branches of larch and
+agent-lint found no file to change, and both commands have been removed.
 
 `exists` exits 0 only after argument, log-root, slug, and batch validation
 succeed. It sets `UNCHANGED=true` when the batch file exists.
