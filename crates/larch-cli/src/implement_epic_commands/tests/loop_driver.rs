@@ -7,14 +7,14 @@ mod loop_driver_tests {
     use super::super::{World, block_on, lines, names};
     use crate::audit_epic_run_commands::audited::audited;
     use crate::implement_epic_commands::{
-        RecordSessionArgs, Run,
+        RecordSessionArgs, Run, TripwireArgs,
         binding::Pace,
         bindings::{bindings_dir, read_binding, write_binding},
         checkpoint::checkpoint_with,
         ledger::{LEDGER, RUN_TSV, render_pairs},
         loop_driver::{LoopRow, recorded_late},
         record_session::record_session,
-        watching::watch_once,
+        watching::{EXIT_UNPRICED, tripwire_verb, watch_once},
     };
     use larch_core::implement_epic::{
         bindings::{Binding, render_binding},
@@ -1097,6 +1097,71 @@ mod loop_driver_tests {
                 run.read("trip-lines").lines().take(2).collect::<Vec<_>>(),
                 ["spend 0.00", "loop 50.00"]
             );
+        }
+    }
+
+    /// #9526: a gap in the loop driver's transcript is in the verdict of a
+    /// checkpoint, a wait and `tripwire --set` alike; a model with no price
+    /// stops the first two alike.
+    #[test]
+    fn the_loop_drivers_gap_is_in_every_verdict_on_both_forges() {
+        for kind in KINDS {
+            let fixture = Fixture::new(kind, 1, &[0]);
+            let run = &fixture.runs[0];
+            let wait = || {
+                block_on(watch_once(
+                    run,
+                    &Pace::fake(second("2026-01-01T00:06:00Z")),
+                    &Settings {
+                        await_seconds: 0,
+                        ..Settings::default()
+                    },
+                    None,
+                    false,
+                ))
+                .expect("watch")
+            };
+            fixture.session_agent(0, "2026-01-01T00:03:00Z");
+            let mut lines = driver_lines(&[2]);
+            lines.push(
+                request("d3", HAIKU, "2026-01-01T00:03:30Z")
+                    .replace("\"output_tokens\":1000", "\"output_tokens\":\"x\""),
+            );
+            fixture.write_driver(&lines);
+            let gap = "request d3's `output_tokens` is unread";
+            let verdict = |limit: &str| format!("tripwire {limit} can't tell: {gap}");
+            let (code, printed) = fixture.checkpoint(0, "2026-01-01T00:05:00Z");
+            assert_eq!(code, 0, "{printed:?}");
+            assert!(printed.contains(&verdict("20.00")), "{printed:?}");
+            // Under a cent is known: no floor to show.
+            assert!(printed.contains(&"loop ?".to_owned()), "{printed:?}");
+            assert_eq!(
+                printed
+                    .iter()
+                    .filter(|line| line.starts_with("missing loop "))
+                    .count(),
+                1,
+                "{printed:?}"
+            );
+            assert_eq!(wait().code, 0);
+            assert!(
+                run.read("trip-lines").contains(&verdict("20.00")),
+                "{}",
+                run.read("trip-lines")
+            );
+            let set = tripwire_verb(&TripwireArgs {
+                run: run.dir.clone(),
+                set: Some("30".to_owned()),
+            })
+            .expect("tripwire");
+            assert_eq!(set.lines.last(), Some(&verdict("30.00")), "{:?}", set.lines);
+
+            lines.push(request("d4", "claude-mystery-1", "2026-01-01T00:04:30Z"));
+            fixture.write_driver(&lines);
+            let (code, printed) = fixture.checkpoint(0, "2026-01-01T00:05:30Z");
+            assert_eq!(code, EXIT_UNPRICED, "{printed:?}");
+            let waited = wait();
+            assert_eq!(waited.code, EXIT_UNPRICED, "{:?}", waited.lines);
         }
     }
 }

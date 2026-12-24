@@ -130,6 +130,7 @@ pub fn tripwire(trip: Option<&TripLine>) -> String {
     match trip {
         None => "not recorded".to_owned(),
         Some(TripLine::Ok) => "ok".to_owned(),
+        Some(TripLine::CantTell { missing }) => format!("can't tell: {missing}"),
         Some(TripLine::Tripped { which, figure }) if is_average(which) => {
             format!("tripped: {which} average {figure} USD")
         }

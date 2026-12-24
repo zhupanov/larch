@@ -207,7 +207,7 @@ impl<'a> Conflict<'a> {
         let dollars = if is_free {
             money(0.0)
         } else {
-            cost::spent(&paid).map_or_else(|| UNTOLD.to_owned(), money)
+            cost::spent(&paid).map_or_else(|| UNTOLD.to_owned(), |_| cost::paid(&paid))
         };
         let end = self.end.map(|(i, _)| i);
         let read = [Some(self.at), end]

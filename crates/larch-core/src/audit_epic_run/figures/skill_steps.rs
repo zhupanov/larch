@@ -6,16 +6,20 @@
 //! session's timeline comment, so they need no transcript. A field the skill
 //! did not give is `-` there, and stays `-` here.
 
+use super::cost::paid;
 use super::{
     context::timeline_ids,
-    cost::{evidence, is_call, only, spent},
-    helpers::{UNKNOWN, known, money, sum_count},
+    cost::{amount_in, evidence, is_call, only},
+    helpers::{UNKNOWN, known, shown_amount, sum_count},
     listed,
     page::{Cell, Column, Page, TableRow},
     run::{Row, Run, STATE_FILE, cell},
     sentences,
 };
-use crate::{audit_epic_run::read::AGENTS_FILE, implement_epic::table::StepKind};
+use crate::{
+    audit_epic_run::read::AGENTS_FILE,
+    implement_epic::{cost::Amount, table::StepKind},
+};
 use std::collections::BTreeMap;
 
 /// The hand-back and the report rows `read` took from the timeline comments.
@@ -193,7 +197,8 @@ fn targets(run: &Run, steps: &[SkillStep<'_>], page: &mut Page<'_>) {
 }
 
 /// The agents the skill of `step` started, and the targets its latest
-/// hand-back gave.
+/// hand-back gave. Their dollars are of every session covered, so one that
+/// lacks what may be any agent's leaves them lacking.
 fn started(run: &Run, step: &SkillStep<'_>) -> TableRow {
     let subs = only(&step.costs, |row| cell(row, "role") == SKILL_SUB);
     // That it started none rests on the rows of the agents that ran it, and
@@ -202,12 +207,15 @@ fn started(run: &Run, step: &SkillStep<'_>) -> TableRow {
         let starts = known(sum_count(subs.iter().copied(), "starts"), |starts| {
             starts.to_string()
         });
-        let dollars = known(spent(&subs), money);
+        let dollars = shown_amount(amount_in(run, &run.sessions(), &subs));
         ([subs.len().to_string(), starts, dollars], &subs)
     } else if step.agents.is_empty() {
         ([UNKNOWN; 3].map(str::to_owned), &subs)
     } else {
-        (["0".to_owned(), "0".to_owned(), money(0.0)], &step.agents)
+        let short = run.sessions().iter().any(|key| run.is_short(key));
+        let none = if short { Amount::Unknown } else { Amount::ZERO };
+        let dollars = shown_amount(Some(none));
+        (["0".to_owned(), "0".to_owned(), dollars], &step.agents)
     };
     let costs = evidence(run, rests);
     let latest: Vec<&Row> = step.handbacks.last().copied().into_iter().collect();
@@ -265,7 +273,7 @@ fn handoffs(run: &Run, steps: &[SkillStep<'_>], page: &mut Page<'_>) {
                     Cell::text(step.name),
                     Cell::code(cell(agent, "agent")),
                     Cell::text(cell(agent, "description")),
-                    Cell::text(known(spent(&[agent]), money)),
+                    Cell::text(paid(&[agent])),
                     Cell::text(cell(agent, "notices")),
                     Cell::text(finished.unwrap_or_else(|| said("finished"))),
                     Cell::text(outstanding.unwrap_or_else(|| said("outstanding").to_owned())),
