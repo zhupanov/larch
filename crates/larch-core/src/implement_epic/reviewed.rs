@@ -236,6 +236,16 @@ pub fn heads_line(text: &str) -> Option<Vec<String>> {
     heads.iter().all(whole).then_some(heads)
 }
 
+/// Whether a file gives its heads twice before its first finding, which
+/// [`heads_line`] refuses.
+#[must_use]
+pub fn two_heads_lines(text: &str) -> bool {
+    preamble(text)
+        .filter(|line| line.starts_with("heads:"))
+        .nth(1)
+        .is_some()
+}
+
 /// [`heads_line`] of one head per PR.
 #[must_use]
 pub fn heads_of(text: &str, prs: usize) -> Option<Vec<String>> {

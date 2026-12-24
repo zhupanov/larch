@@ -613,6 +613,10 @@ mod round_files_tests {
                 fs::write(step_dir.join(&file), "result: none\n").expect("local");
                 let error = adopt(&world, &pr, &file).expect_err("refused");
                 assert!(error.starts_with(&format!("{file} has no one")), "{error}");
+                // The same text here already is no better.
+                fs::write(step_dir.join(&file), &text).expect("local");
+                let error = adopt(&world, &pr, &file).expect_err("refused");
+                assert!(error.starts_with(&format!("{file} has no one")), "{error}");
             }
             fs::write(step_dir.join("session-codex.md"), "019ae1c2-session\n").expect("session");
             assert_eq!(

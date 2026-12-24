@@ -7,13 +7,13 @@ mod review_cli_tests {
     use crate::{
         gitlab_service::with_test_gitlab,
         implement_epic_commands::{
-            LogArgs, Outcome, PanelArgs, ReviewCliArgs, RoundFetchArgs, RoundPostArgs, Run,
-            SettleArgs,
+            LogArgs, Outcome, PanelArgs, ReviewCliArgs, RoundAdoptArgs, RoundFetchArgs,
+            RoundPostArgs, Run, SettleArgs,
             binding::set_test_forge,
             bindings::set_test_var,
             clone::clone_step,
             review_cli::{CallSetup, review_cli, review_cli_verb},
-            round_files::{round_fetch, round_post, round_review, write_carried},
+            round_files::{round_adopt, round_fetch, round_post, round_review, write_carried},
             steps,
         },
     };
@@ -1718,6 +1718,10 @@ fi
                 (format!("{heads}\nresult: none"), "no counts line"),
                 (format!("first\n{counts}"), "no heads line"),
                 (
+                    format!("{heads}\n{heads}\nresult: none\n{counts}"),
+                    "two `heads:` lines",
+                ),
+                (
                     format!("heads: abc,def\nresult: none\n{counts}"),
                     "differ from the staged ones",
                 ),
@@ -1914,6 +1918,59 @@ fi
                 .filter(|body| body.contains("findings-2-cursor.md"))
                 .count();
             assert_eq!(round_two, 1, "{posted:?}");
+        }
+    }
+
+    /// #9764: an answer the gate cannot read, or of other heads than the
+    /// round's, is not adopted, though the PR's text of it is the file's.
+    #[test]
+    fn an_unreadable_answer_is_not_adopted_as_the_same() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let mut args = setup.args(&clone, "review", "1");
+            args.post = Some(pr.clone());
+            assert_eq!(last(&setup.outcome(&args)), "wrote findings-1-codex.md");
+            let heads = setup.heads_line();
+            for (cli, text, why) in [
+                (
+                    "cursor",
+                    format!("{heads}\n{heads}\nresult: none\n"),
+                    "has no one `heads:` line",
+                ),
+                (
+                    "opus",
+                    format!("heads: {ANOTHER}\nresult: none\n"),
+                    "not round 1's",
+                ),
+            ] {
+                let file = format!("findings-1-{cli}.md");
+                setup.step_file(&file, &text);
+                setup.own_comment(&pr, &file, &text);
+                let outcome = setup.outcome(&ReviewCliArgs {
+                    cli: Some(cli.to_owned()),
+                    post: Some(pr.clone()),
+                    ..setup.args(&clone, "review", "1")
+                });
+                assert!(
+                    outcome
+                        .lines
+                        .iter()
+                        .any(|line| line.starts_with(&format!("unadopted {file} "))
+                            && line.contains(why)),
+                    "{:?}",
+                    outcome.lines
+                );
+                let error = round_adopt(&RoundAdoptArgs {
+                    run: setup.run.dir.clone(),
+                    step: "s1".to_owned(),
+                    pr: pr.clone(),
+                    file,
+                })
+                .expect_err("refused");
+                assert!(error.contains(why), "{error}");
+            }
         }
     }
 

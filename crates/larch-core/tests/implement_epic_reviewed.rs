@@ -804,7 +804,7 @@ fn an_upper_pr_retargeted_as_its_lower_merged_passes() {
 /// #9764: the landing rebased the lower PR of a stack and ended before its
 /// merge, so the upper one's unchanged target no longer holds the lower head it
 /// was read on. It passes on that head's reading; the lower PR is held to its
-/// own, open or merged since.
+/// own, open or merged since. Once it merged, its branch must hold what merged.
 #[test]
 fn an_upper_pr_passes_on_its_rebased_lower_one() {
     for kind in KINDS {
@@ -827,8 +827,28 @@ fn an_upper_pr_passes_on_its_rebased_lower_one() {
             Some("b0".to_owned());
         let blocked_at = format!("{} retargeted", world.pr(2));
         assert_eq!(blocked(&judge(&world)), blocked_at);
+        // Its branch, still in place, holds the head that merged.
+        world.merge_base("a", &sha('f'), &sha('f'));
+        assert_eq!(blocked(&judge(&world)), blocked_at);
         world.change(&sha('f'), "one");
         assert!(reviewed(&judge(&world)).starts_with("its heads make the change"));
+        // Reset since, or made again with no history in common.
+        world.merge_base("a", &sha('f'), "b0");
+        assert_eq!(blocked(&judge(&world)), blocked_at);
+        world.forge.state().merge_bases.clear();
+        assert_eq!(blocked(&judge(&world)), blocked_at);
+        // The upper one merged too: the base of its merge counts, whatever its
+        // target's branch holds now.
+        merged(&world, 2, &sha('d'));
+        world.forge.state().changes.get_mut(&world.pr(2)).expect("upper").base_commit =
+            Some("m1".to_owned());
+        assert_eq!(blocked(&judge(&world)), blocked_at);
+        world.merge_base("a", &sha('f'), &sha('f'));
+        assert_eq!(blocked(&judge(&world)), blocked_at);
+        world.merge_base("a", &sha('f'), "b0");
+        world.merge_base("m1", &sha('f'), &sha('f'));
+        assert!(reviewed(&judge(&world)).starts_with("its heads make the change"));
+        world.forge.state().changes.get_mut(&world.pr(2)).expect("upper").state = ChangeState::Open;
         // A lower PR that as read did not hold what the upper one was read from.
         world.forge.state().changes.get_mut(&world.pr(1)).expect("lower").state = ChangeState::Open;
         asked(&mut world, &[(&sha('a'), "b0"), (&sha('b'), "e0")]);

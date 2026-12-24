@@ -501,8 +501,9 @@ pub fn starting(
 /// Its merge base with its target, as that branch is now, must be the one read
 /// from or hold it, whether or not the target has another name. Else the old
 /// target must be the branch of a lower PR of this stack that held that base as
-/// read: still open and still the target, or merged into the target the change
-/// read. A merged PR is held to the base of its merge.
+/// read: still open and still the target, or merged, its own change as read,
+/// into the new target or with the target still holding the head that merged. A
+/// merged PR is held to the base of its merge.
 ///
 /// # Errors
 /// A forge read that fails.
@@ -527,7 +528,7 @@ pub async fn retargeted<F: RunForge + ?Sized>(
         };
         if !kept
             && !on_open_lower(forge, inputs, changes, pr, &now.base).await?
-            && !merged_under(forge, inputs, changes, pr, &now.base).await?
+            && !merged_under(forge, inputs, changes, pr, (&now.base, target)).await?
         {
             return Ok(Some(pr.reference.clone()));
         }
@@ -585,13 +586,15 @@ async fn on_open_lower<F: RunForge + ?Sized>(
 /// Whether lower PRs of the stack merged what `pr` was read on top of into
 /// `target`, or into another while `pr` still targets the merged branch: each
 /// held it as read, and merged its own change as read, rebased or not. One
-/// read as merged must be the merge the forge still names.
+/// read as merged must be the merge the forge still names. A merged branch still
+/// targeted may have been reset since, so `revision`, the target as `pr` is held
+/// to it, must hold the head that merged.
 async fn merged_under<F: RunForge + ?Sized>(
     forge: &F,
     inputs: &Inputs,
     changes: &BTreeMap<String, ChangeRequest>,
     pr: &PrInput,
-    target: &str,
+    (target, revision): (&str, &str),
 ) -> Result<bool, Failure> {
     let project = project_of(&pr.reference).unwrap_or_default();
     let mut branch = &pr.target;
@@ -611,7 +614,10 @@ async fn merged_under<F: RunForge + ?Sized>(
         if !same || !holds(forge, project, head, commit).await? {
             return Ok(false);
         }
-        if now.base == target || pr.target == target {
+        if pr.target == target {
+            return holds(forge, project, revision, &now.head).await;
+        }
+        if now.base == target {
             return Ok(true);
         }
         branch = &now.base;

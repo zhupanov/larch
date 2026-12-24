@@ -543,6 +543,17 @@ fn write_unless_late(dir: &Path, file: &str, content: &str, seconds: f64) -> Res
             return Ok(false);
         }
     }
+    check_heads(dir, file, content)?;
+    write_atomic(&dir.join(file), content)?;
+    Ok(true)
+}
+
+/// Whether `content` may stand as `file`: a findings file's one `heads:` line
+/// gives full commit ids, those of its round's record.
+///
+/// # Errors
+/// Names the file and what it read, or a record that cannot be read.
+fn check_heads(dir: &Path, file: &str, content: &str) -> Result<(), String> {
     if let Some(round) = rounds::round_of_any(file)
         && file.starts_with("findings-")
     {
@@ -559,8 +570,7 @@ fn write_unless_late(dir: &Path, file: &str, content: &str, seconds: f64) -> Res
             ));
         }
     }
-    write_atomic(&dir.join(file), content)?;
-    Ok(true)
+    Ok(())
 }
 
 /// `round`: fetch, then reserve the next round under the lock. Version
@@ -795,7 +805,12 @@ pub(super) fn adopt_text(
         match chosen {
             Err(why) => format!("unadopted {file} {why}"),
             Ok(None) => format!("unadopted {file} no comment of it counts on {pr}"),
-            Ok(Some(text)) if current.as_deref() == Some(text.as_str()) => format!("same {file}"),
+            Ok(Some(text)) if current.as_deref() == Some(text.as_str()) => {
+                match check_heads(dir, file, &text) {
+                    Ok(()) => format!("same {file}"),
+                    Err(why) => format!("unadopted {file} {why}"),
+                }
+            }
             Ok(Some(text)) => match write_unless_late(dir, file, &text, seconds) {
                 Ok(true) => format!("adopted {file}"),
                 Ok(false) => format!("unadopted {file} a later round was reserved since"),
@@ -834,7 +849,10 @@ pub fn round_adopt(args: &RoundAdoptArgs) -> Verb {
     } else {
         match chosen {
             None => "none",
-            Some(text) if text == local => "same",
+            Some(text) if text == local => {
+                check_heads(&context.dir, file, &text)?;
+                "same"
+            }
             Some(text) => {
                 if write_unless_late(&context.dir, file, &text, seconds)? {
                     "adopted"
