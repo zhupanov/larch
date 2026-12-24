@@ -218,7 +218,9 @@ pub fn decide(
     let retry: Vec<Check> = failed
         .iter()
         .filter(|check| {
-            retries.get(&check.label()).copied().unwrap_or(0) < limits::CI_INFRA_RETRIES
+            // The forge reruns such a job together with the one it needs.
+            check.infra.as_deref() != Some(NEEDS_FAILED)
+                && retries.get(&check.label()).copied().unwrap_or(0) < limits::CI_INFRA_RETRIES
         })
         .map(|check| (*check).clone())
         .collect();
@@ -382,6 +384,61 @@ pub fn github_infra(
     }
     let checkout = step.contains("actions/checkout") || step.starts_with("checkout");
     checkout.then_some("source-fetch")
+}
+
+/// The infrastructure reason of a gate job that failed only because a job it
+/// needs failed on infrastructure ([`inherit_infra`]).
+pub const NEEDS_FAILED: &str = "needs-failed";
+
+/// Whether a GitHub Actions step is a gate's check of the jobs it needs:
+/// `Require <what> to pass`.
+#[must_use]
+pub fn github_gate_step(step: &str) -> bool {
+    let step = step.trim();
+    step.starts_with("Require ") && step.ends_with(" to pass")
+}
+
+/// Whether a failed GitHub Actions job says only that a job it needs failed.
+///
+/// Its one failed step is a gate's ([`github_gate_step`]), and its
+/// failure-level annotations are `<job> result=failure`, at least one, and
+/// the exit code 1 GitHub adds.
+#[must_use]
+pub fn github_reports_need(failed_steps: &[String], messages: &[String]) -> bool {
+    let [step] = failed_steps else {
+        return false;
+    };
+    let mut needs = messages
+        .iter()
+        .map(|message| message.trim())
+        .filter(|message| *message != "Process completed with exit code 1.")
+        .peekable();
+    github_gate_step(step)
+        && needs.peek().is_some()
+        && needs.all(|message| {
+            message
+                .strip_suffix(" result=failure")
+                .is_some_and(|job| !job.is_empty() && !job.contains(char::is_whitespace))
+        })
+}
+
+/// Give each gate of one workflow run the infrastructure cause of the job it
+/// needs. `gates` holds the job ids of the failed jobs that say only that a
+/// job they need failed ([`github_reports_need`]). They take
+/// [`NEEDS_FAILED`] when the run has another failed job and every other one
+/// is infrastructure; else nothing changes.
+pub fn inherit_infra(checks: &mut [Check], gates: &[String]) {
+    let is_gate = |check: &Check| check.infra.is_none() && gates.contains(&check.job);
+    let mut roots = checks
+        .iter()
+        .filter(|check| check.failed() && !is_gate(check))
+        .peekable();
+    if roots.peek().is_none() || !roots.all(|check| check.infra.is_some()) {
+        return;
+    }
+    for check in checks.iter_mut().filter(|check| is_gate(check)) {
+        check.infra = Some(NEEDS_FAILED.to_owned());
+    }
 }
 
 /// Whether a GitHub Actions step is the one GitHub adds to build a container
@@ -1275,6 +1332,78 @@ mod tests {
             2,
             "a PR that changed source fetching does not escalate"
         );
+    }
+
+    #[test]
+    fn a_gate_takes_the_infrastructure_cause_of_the_job_it_needs() {
+        let mut root = done("deny", Conclusion::Failure);
+        root.infra = Some("action-image".to_owned());
+        let gate = done("gate", Conclusion::Failure);
+        let gates = [gate.job.clone()];
+        let mut retries = BTreeMap::new();
+
+        let mut checks = [root.clone(), gate.clone()];
+        inherit_infra(&mut checks, &gates);
+        assert_eq!(checks[1].infra.as_deref(), Some(NEEDS_FAILED));
+        assert_eq!(
+            decide(&checks, &retries, 0, true),
+            Decision::Retry(vec![root.clone()]),
+            "the forge reruns the gate with the job it needs"
+        );
+        retries.insert(root.label(), limits::CI_INFRA_RETRIES);
+        assert_eq!(
+            decide(&checks, &retries, 0, true),
+            Decision::Final(CiVerdict::Red)
+        );
+        let lines = render(CiVerdict::Red, &checks, &[], &BTreeMap::new(), "U", false);
+        assert_eq!(lines.last().map(String::as_str), Some("infra U"));
+
+        let code = done("test", Conclusion::Failure);
+        for (mut checks, gates, why) in [
+            (vec![root.clone(), gate.clone(), code], &gates[..], "code"),
+            (vec![root, gate.clone()], &[], "a reason of its own"),
+            (vec![gate], &gates[..], "no other failed job"),
+        ] {
+            inherit_infra(&mut checks, gates);
+            assert!(
+                checks
+                    .iter()
+                    .all(|check| check.name != "gate" || check.infra.is_none()),
+                "{why}"
+            );
+            assert_eq!(
+                decide(&checks, &BTreeMap::new(), 0, true),
+                Decision::Final(CiVerdict::Red),
+                "{why}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_gate_step_naming_failed_needs_reports_a_need() {
+        let reports = |steps: &[&str], messages: &[&str]| {
+            let owned = |texts: &[&str]| texts.iter().map(|text| (*text).to_owned()).collect();
+            let (steps, messages): (Vec<String>, Vec<String>) = (owned(steps), owned(messages));
+            github_reports_need(&steps, &messages)
+        };
+        let gate = "Require every Rust lane to pass";
+        let exit = "Process completed with exit code 1.";
+        let need = "rust-deny result=failure";
+        assert!(reports(&[gate], &[exit, need]));
+        assert!(reports(&[gate], &[need, "rust-lint result=failure"]));
+        for (steps, messages) in [
+            (&["Run tests"][..], &[exit, need][..]),
+            (&[gate, "Upload"], &[exit, need]),
+            (&[], &[exit, need]),
+            (&[gate], &[exit]),
+            (&[gate], &[]),
+            (&[gate], &[exit, need, "coverage is under 88%"]),
+            (&[gate], &["Process completed with exit code 2.", need]),
+            (&[gate], &[exit, "rust-deny result=cancelled"]),
+            (&[gate], &[exit, "the job result=failure"]),
+        ] {
+            assert!(!reports(steps, messages), "{steps:?} {messages:?}");
+        }
     }
 
     #[test]

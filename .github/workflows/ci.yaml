@@ -1684,6 +1684,11 @@ jobs:
           skip_result="${{ needs.rust-skip.result }}"
           [ "$lint_result" = success ] || { echo "::error::rust-lint result=$lint_result"; exit 1; }
           [ "$deny_result" = success ] || { echo "::error::rust-deny result=$deny_result"; exit 1; }
+          # `implement-epic ci-wait` reads `<job> result=failure` as a failure of that job alone.
+          for lane in "rust-full-shards $full_shards_result" "rust-full-policy $full_policy_result" \
+            "rust-partial $partial_result" "rust-skip $skip_result"; do
+            [ "${lane#* }" != failure ] || { echo "::error::${lane%% *} result=failure"; exit 1; }
+          done
           case "$full_shards_result:$full_policy_result:$partial_result:$skip_result" in
             success:success:skipped:skipped|skipped:skipped:success:skipped|skipped:skipped:skipped:success) ;;
             *)

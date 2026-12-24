@@ -2318,6 +2318,87 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_gate_that_failed_with_an_infrastructure_failure_is_infrastructure() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(gate_reads());
+    }
+
+    /// The jobs and annotations of zhupanov/larch's Actions run 51502866640.
+    async fn gate_reads() {
+        const GATE: &str = "/repos/o/r/check-runs/8/annotations";
+        const FIRST: &str = "/repos/o/r/check-runs/8/annotations?per_page=100&page=1";
+        const SECOND: &str = "/repos/o/r/check-runs/8/annotations?per_page=100&page=2";
+        let cancellation = crate::runtime::Cancellation::new();
+        let failure = |message: &str| json!({"annotation_level": "failure", "message": message});
+        let exit = failure("Process completed with exit code 1.");
+        let need = failure("rust-deny result=failure");
+        let own = failure("coverage is under 88%");
+        let warning = json!({"annotation_level": "warning", "message": "slow runner"});
+        let full = vec![need.clone(); 100];
+        for (pages, infra, why) in [
+            (
+                vec![(GATE, 200, json!([exit, need, warning]))],
+                Some("needs-failed"),
+                "only the failed need",
+            ),
+            (
+                vec![(GATE, 200, json!([exit, need, own]))],
+                None,
+                "a reason of its own",
+            ),
+            (
+                vec![(FIRST, 200, json!(full)), (SECOND, 200, json!([own]))],
+                None,
+                "a reason of its own on a later page",
+            ),
+            (
+                vec![(FIRST, 200, json!(full)), (SECOND, 500, json!({}))],
+                None,
+                "a page that cannot be read",
+            ),
+        ] {
+            let runs = json!({"workflow_runs": [{"id": 1, "name": "CI", "status": "completed"}]});
+            let jobs = json!({"jobs": [
+                {"id": 7, "name": "rust-deny", "status": "completed", "conclusion": "failure", "steps": [
+                    {"name": "Set up job", "conclusion": "success"},
+                    {"name": "Build EmbarkStudios/cargo-deny-action@bb119f7", "conclusion": "failure"}
+                ]},
+                {"id": 8, "name": "rust-gate", "status": "completed", "conclusion": "failure", "steps": [
+                    {"name": "Set up job", "conclusion": "success"},
+                    {"name": "Require every Rust lane to pass", "conclusion": "failure"},
+                    {"name": "Complete job", "conclusion": "success"}
+                ]}
+            ]});
+            let mut answers = vec![
+                ("GET", "/repos/o/r", 200, json!({"default_branch": "main"})),
+                ("GET", "/repos/o/r/actions/runs", 200, runs),
+                ("GET", "/repos/o/r/actions/runs/1/jobs", 200, jobs),
+                (
+                    "GET",
+                    "/repos/o/r/commits/h1/status",
+                    200,
+                    json!({"statuses": []}),
+                ),
+                // The one-page read the runner messages come from.
+                ("GET", GATE, 200, json!([])),
+            ];
+            answers.extend(
+                pages
+                    .into_iter()
+                    .map(|(path, status, body)| ("GET", path, status, body)),
+            );
+            let (service, _) = scripted(answers);
+            let checks = GitHubRunForge::new(&service, &cancellation)
+                .all_checks("o/r", "h1")
+                .await
+                .expect("checks");
+            assert_eq!(checks[0].infra.as_deref(), Some("action-image"), "{why}");
+            assert_eq!(checks[1].infra.as_deref(), infra, "{why}");
+        }
+    }
+
+    #[test]
     fn the_gating_ci_is_the_heads_checks_and_no_start_is_sent() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")

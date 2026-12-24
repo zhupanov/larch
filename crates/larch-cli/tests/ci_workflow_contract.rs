@@ -186,6 +186,7 @@ fn required_rust_checks_cover_each_execution_shape_without_a_serial_full_gate() 
             "if: always()",
             "[ \"$lint_result\" = success ]",
             "[ \"$deny_result\" = success ]",
+            "::error::${lane%% *} result=failure",
             "success:success:skipped:skipped|skipped:skipped:success:skipped|skipped:skipped:skipped:success",
         ],
     );
