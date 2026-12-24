@@ -528,7 +528,7 @@ mod reviewed_gate_tests {
             reviewed_at(&gate.dir(), &head);
             // A step without a record is noted once, and lands as before.
             for _ in 0..2 {
-                assert_eq!(gate.verb(&head, false).expect("reviewed").code, 0);
+                assert_eq!(gate.verb(&head, true).expect("reviewed").code, 0);
             }
             let log = fs::read_to_string(gate.dir().join("log.md")).expect("log");
             assert_eq!(log.matches("have no inputs-<n>.md").count(), 1, "{log}");

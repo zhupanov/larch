@@ -76,7 +76,9 @@ pub(super) async fn gate(
     )
     .await
     .map_err(|failure| failure.to_string())?;
-    if matches!(verdict, Verdict::Reviewed(_))
+    // A gate with no fetch, `land --check`'s among them, writes nothing.
+    if fetch
+        && matches!(verdict, Verdict::Reviewed(_))
         && step.kind == StepKind::Issue
         && !round_inputs::recorded(&files)
         && let Err(why) = steps::note_once(run, &step.name, NO_RECORD)

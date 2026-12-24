@@ -1390,7 +1390,7 @@ Before a round's first paid call, `review-cli` binds the round to what it was as
 - **Refused before the CLI starts** (exit 1): other PRs, or another head, diff base, source, target, merge commit, path limit or starting head than the round's (`round <n> was asked of …`); and a check or vote on a PR retargeted since the last reading, which needs a new review. A target branch whose tip moved is no difference. An answer whose heads are not the round's is not written. A repair that moves a head takes a round of its own.
 - **A check's start.** A check starts at the heads last read by its source round, and the check after agreement at the agreed heads its red's or conflict's `findings-<n>.md` holds. A `--before` that names another head is refused: what was pushed between would go unread.
 - **A retarget.** A PR on another target passes when its diff still starts at the commit read, or when its old target was the branch of a lower PR of the stack that merged into the new target holding that commit. Otherwise the reviewed gate blocks with `<PR> retargeted`.
-- **A round without a record**, one an earlier larch began, is read by its answers: a further call must read their heads, and gets no record. The gate treats it as before and notes once that a changed target is not seen. Rounds and caps count as before, record or not.
+- **A round without a record**, one an earlier larch began, is read by its answers: a further call must read their heads, and gets no record. The gate treats it as before, and with `--fetch`, as `land` runs it, notes once that a changed target is not seen. Rounds and caps count as before, record or not.
 
 ### Answers and decisions
 
