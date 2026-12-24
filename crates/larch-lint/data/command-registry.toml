@@ -307,24 +307,6 @@ migration_issue = 8118
 clean_install_test = "clean-install-agent-wait-reviewers"
 
 [[commands]]
-domain = "alias"
-verb = "generate"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7685
-migration_issue = 8387
-clean_install_test = "clean-install-alias-generate"
-
-[[commands]]
-domain = "alias"
-verb = "resolve-target"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7685
-migration_issue = 8387
-clean_install_test = "clean-install-alias-resolve-target"
-
-[[commands]]
 domain = "analyze-bugs"
 verb = "ledger"
 machine_stdout = false
@@ -7383,11 +7365,6 @@ kind = "hook"
 rust = ["hook sessionstart-statusline"]
 
 [[callers]]
-path = "skills/alias/SKILL.md"
-kind = "skill"
-rust = ["alias generate", "alias resolve-target", "checks run-relevant", "verify skill-called"]
-
-[[callers]]
 path = "skills/audit-epic-run/SKILL.md"
 kind = "skill"
 rust = ["audit-epic-run check", "audit-epic-run decisions", "audit-epic-run figures", "audit-epic-run file", "audit-epic-run panel", "audit-epic-run read", "audit-epic-run rounds", "audit-epic-run start", "audit-epic-run tally", "audit-epic-run thread", "bgjob start", "bgjob wait", "run-log lifecycle-start", "session setup"]
@@ -8105,7 +8082,7 @@ rust = ["push rebase"]
 [[callers]]
 path = "skills/shared/subskill-invocation.md"
 kind = "skill"
-rust = ["alias generate", "checks run-relevant", "session setup", "verify skill-called"]
+rust = ["checks run-relevant", "session setup", "verify skill-called"]
 
 [[callers]]
 path = "skills/shared/topology.tsv"

@@ -44,9 +44,7 @@ impl CleanInstallCase {
             // `issue state` refuses its own missing-value line, and neither
             // `create-one` nor `write-sentinel` has a `--help` action, so the
             // clean-install token reads as an unknown option there too.
-            "clean-install-alias-generate"
-            | "clean-install-alias-resolve-target"
-            | "clean-install-issue-create-one"
+            "clean-install-issue-create-one"
             | "clean-install-issue-fetch-issue-details"
             | "clean-install-issue-parse-input"
             | "clean-install-issue-state"
@@ -651,12 +649,6 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clean-install-admission-preflight",
         "admission",
         "preflight",
-    ),
-    CleanInstallCase::new("clean-install-alias-generate", "alias", "generate"),
-    CleanInstallCase::new(
-        "clean-install-alias-resolve-target",
-        "alias",
-        "resolve-target",
     ),
     CleanInstallCase::new(
         "clean-install-architectural-assessment-materialize",
