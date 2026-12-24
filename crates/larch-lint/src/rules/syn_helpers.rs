@@ -3,7 +3,10 @@
 use std::collections::BTreeSet;
 
 use proc_macro2::{TokenStream, TokenTree};
-use syn::{Attribute, Expr, ImplItem, Item, LitStr, Macro, Meta, Pat, UseTree, visit};
+use syn::{
+    Attribute, Expr, ImplItem, Item, LitStr, Macro, Meta, Pat, Token, UseTree,
+    punctuated::Punctuated, visit,
+};
 
 /// Imported spellings that resolve to `std` or Tokio's process `Command`.
 #[derive(Clone, Default)]
@@ -83,16 +86,25 @@ impl ProcessCommandAliases {
 pub(super) fn has_cfg_test(attributes: &[Attribute]) -> bool {
     attributes.iter().any(|attribute| {
         attribute.path().is_ident("cfg")
-            && matches!(&attribute.meta, Meta::List(list) if tokens_have_test_ident(&list.tokens))
+            && attribute
+                .parse_args::<Meta>()
+                .is_ok_and(|predicate| requires_test(&predicate))
     })
 }
 
-fn tokens_have_test_ident(tokens: &TokenStream) -> bool {
-    tokens.clone().into_iter().any(|token| match token {
-        TokenTree::Ident(ident) => ident == "test",
-        TokenTree::Group(group) => tokens_have_test_ident(&group.stream()),
-        _ => false,
-    })
+/// Whether a cfg predicate can hold only in a test build.
+fn requires_test(predicate: &Meta) -> bool {
+    let Meta::List(list) = predicate else {
+        return matches!(predicate, Meta::Path(path) if path.is_ident("test"));
+    };
+    let Ok(operands) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) else {
+        return false;
+    };
+    if list.path.is_ident("all") {
+        operands.iter().any(requires_test)
+    } else {
+        list.path.is_ident("any") && !operands.is_empty() && operands.iter().all(requires_test)
+    }
 }
 
 /// Return the simple identifier bound by a pattern, if any.

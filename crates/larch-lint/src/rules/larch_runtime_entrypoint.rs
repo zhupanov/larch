@@ -7,8 +7,8 @@ use regex::Regex;
 use crate::{
     Finding, LintError, Repository, Rule, RuleMetadata, RuleOutput, command_registry,
     syntax::{
-        RustSyntax, ShellCommand, all_shell_commands, json_shell_commands, markdown_shell_blocks,
-        markdown_shell_commands, yaml_shell_blocks,
+        RustSyntax, ShellCommand, all_shell_commands, json_shell_commands, markdown_shell_commands,
+        yaml_shell_blocks,
     },
 };
 
@@ -219,23 +219,19 @@ fn check_python_fallback(path: &str, source: &str, findings: &mut Vec<Finding>) 
 
 /// Every shell command a production surface runs, in line order.
 fn production_commands(path: &str, source: &str) -> Result<Vec<ShellCommand>, LintError> {
-    let (mut commands, blocks) = if has_extension(path, "md") {
-        (markdown_shell_commands(source)?, markdown_shell_blocks(source))
+    let mut commands = if has_extension(path, "md") {
+        markdown_shell_commands(source)?
     } else if has_extension(path, "sh") {
-        (Vec::new(), vec![(1, source.to_owned())])
+        all_shell_commands(source, 0)?
     } else if has_extension(path, "json") {
-        (json_shell_commands(path, source)?, Vec::new())
+        json_shell_commands(path, source)?
     } else {
-        (Vec::new(), yaml_shell_blocks(source))
-    };
-    for (line, block) in blocks {
-        for command in all_shell_commands(&block, line.saturating_sub(1))? {
-            // Markdown lists the plain commands of its fences already.
-            if !commands.contains(&command) {
-                commands.push(command);
-            }
+        let mut commands = Vec::new();
+        for (line, block) in yaml_shell_blocks(source) {
+            commands.extend(all_shell_commands(&block, line.saturating_sub(1))?);
         }
-    }
+        commands
+    };
     commands.sort_by_key(ShellCommand::line);
     Ok(commands)
 }

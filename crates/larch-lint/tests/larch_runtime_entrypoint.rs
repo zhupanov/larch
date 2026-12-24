@@ -228,19 +228,22 @@ fn larch_runtime_entrypoint_rejects_a_binary_path_quoted_in_parts() {
     );
     repository.write(
         "skills/example/SKILL.md",
-        b"```bash\n\"${CLAUDE_PLUGIN_ROOT}/bin\"/\"larch\" agent check-reviewers\n```\n",
+        b"```bash\n\"${CLAUDE_PLUGIN_ROOT}/bin\"/\"larch\" agent check-reviewers\n```\nRun `\"$root/bin\"/\"larch\" agent run --out \"$(mktemp)\"`.\n",
     );
     repository.write(
         "hooks/hooks.json",
         br#"{"command": "\"${CLAUDE_PLUGIN_ROOT}/bin\"/\"larch\" hook run"}
+{"command": "\"$root/bin\"/\"larch\" agent check-reviewers --out \"$(mktemp)\""}
 "#,
     );
 
     let expected: Vec<String> = [
         "hooks/hooks.json:1",
+        "hooks/hooks.json:2",
         "scripts/parts.sh:2",
         "scripts/parts.sh:3",
         "skills/example/SKILL.md:2",
+        "skills/example/SKILL.md:4",
     ]
     .iter()
     .map(|location| {
@@ -262,6 +265,36 @@ fn larch_runtime_entrypoint_rejects_retired_python_names_in_production_rust() {
     repository.write("crates/example/tests/history.rs", source);
 
     let expected: Vec<String> = [2, 4, 5]
+        .iter()
+        .map(|line| {
+            format!("crates/example/src/lib.rs:{line}: production Rust references a retired Python dispatcher, package, or test path")
+        })
+        .collect();
+    assert_eq!(
+        entrypoint_findings(&repository),
+        expected.join("\n") + "\n"
+    );
+}
+
+#[test]
+fn larch_runtime_entrypoint_skips_only_rust_that_requires_test_mode() {
+    let repository = TempRepo::new();
+    repository.write(
+        "crates/example/src/lib.rs",
+        br#"#[cfg(not(test))]
+fn run() { shell("python/cli.py agent check-reviewers"); }
+#[cfg(any(test, feature = "test-support"))]
+fn shared() { shell("python/cli.py agent run"); }
+#[cfg(test)]
+fn history() { shell("python/cli.py agent run"); }
+#[cfg(all(test, unix))]
+fn unix_history() { shell("python/cli.py agent run"); }
+#[cfg(any(test, all(test, unix)))]
+fn any_history() { shell("python/cli.py agent run"); }
+"#,
+    );
+
+    let expected: Vec<String> = [2, 4]
         .iter()
         .map(|line| {
             format!("crates/example/src/lib.rs:{line}: production Rust references a retired Python dispatcher, package, or test path")

@@ -236,7 +236,8 @@ pub fn normalize_shell_word(word: &str) -> String {
         .replace('\\', "/")
 }
 
-/// Extract executable shell commands from Bash fences and command-like inline code.
+/// Extract executable shell commands from Bash fences and command-like inline
+/// code, including a command whose arguments run commands of their own.
 ///
 /// # Errors
 ///
@@ -244,7 +245,7 @@ pub fn normalize_shell_word(word: &str) -> String {
 pub fn markdown_shell_commands(source: &str) -> Result<Vec<ShellCommand>, LintError> {
     let mut commands = Vec::new();
     for (line, block) in markdown_shell_blocks(source) {
-        commands.extend(shell_commands(&block, line - 1)?);
+        commands.extend(all_shell_commands(&block, line - 1)?);
     }
     for line in MarkdownDocument::new(source).lines() {
         if matches!(line.fence_state(), FenceState::Outside) {
@@ -387,12 +388,16 @@ fn inline_shell_commands(line: usize, text: &str) -> Result<Vec<ShellCommand>, L
         if !INLINE_COMMAND.is_match(lead_in) || NEGATED_INLINE_COMMAND.is_match(lead_in) {
             continue;
         }
-        commands.extend(shell_commands(command.as_str(), line.saturating_sub(1))?);
+        commands.extend(all_shell_commands(
+            command.as_str(),
+            line.saturating_sub(1),
+        )?);
     }
     Ok(commands)
 }
 
-/// Extract shell commands from JSON `command` string fields.
+/// Extract shell commands from JSON `command` string fields, including a
+/// command whose arguments run commands of their own.
 ///
 /// # Errors
 ///
@@ -407,7 +412,7 @@ pub fn json_shell_commands(path: &str, source: &str) -> Result<Vec<ShellCommand>
         let command: String = serde_json::from_str(&encoded)
             .map_err(|error| LintError::new(format!("{path}: invalid command string: {error}")))?;
         let line = source[..raw.start()].lines().count();
-        commands.extend(shell_commands(&command, line.saturating_sub(1))?);
+        commands.extend(all_shell_commands(&command, line.saturating_sub(1))?);
     }
     Ok(commands)
 }
