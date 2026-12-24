@@ -299,16 +299,6 @@ epic #9677 touch. A shared operation outlives any one caller in its row.
 or a run context. `block-issue add-blocked-by` requires
 `--operator-invoked` and has no run-context flags.
 
-Two run-log writes go to object storage rather than GitHub:
-
-- **Final report publication.** `run-log cleanup-old-prefixes verify` uploads
-  one report and refuses without `--authorize-report-publication`. It calls
-  `publish_final_report` in `run_log_migration_commands.rs`, which uses the
-  shared create-only `ObjectStore::upload_create`, then reads the object back.
-- **Remote object deletion.** `run-log cleanup-old-prefixes` is the only
-  production command that performs it, through `ObjectDelete` in
-  `crates/larch-core/src/object_store.rs`.
-
 `crates/larch-lint/data/command-registry.toml` is the authoritative per-command
 ledger. Its required `planning_issue` records historical roadmap placement and
 `migration_issue` records the exact executable leaf that established the final

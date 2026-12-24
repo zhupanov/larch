@@ -105,6 +105,9 @@ fn rules_lists_registered_rules_in_name_order() {
             "markdown-heading-fence-state\tRequire fence-aware Markdown heading regex parsing\n",
         ))
         .stdout(predicate::str::contains(
+            "reserved-skill-names\tReject public skill names that a supported coding tool or another skill already uses\n",
+        ))
+        .stdout(predicate::str::contains(
             "result-env-key-parity\tReject divergent key sets across sibling writers of the same result-env basename\n",
         ))
         .stdout(predicate::str::contains(

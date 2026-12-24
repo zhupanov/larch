@@ -1133,7 +1133,7 @@ closed route requests without interpreting assessment prose.
 
 ### Destructive and background workflows
 
-`/set-up-forked-open-source-repo` verifies the immediate fork parent through the
+`/set-up-fork` verifies the immediate fork parent through the
 typed GitHub service, reads repository state through `RepositoryRead`, and uses
 only closed `GitCli` mutations. It prints exact branch identities, requires
 explicit confirmation, and reprobes immediately before its scoped destructive
@@ -1142,7 +1142,7 @@ Remote renames record typed inverse operations, changed config values are
 snapshotted, and both are reverified after rollback. URL overrides remain
 operator-supplied test-seam trust inputs.
 
-Rust-owned `/cleanup` and SessionStart cleanup use fixed roots, name
+Rust-owned `/clean-larch` and SessionStart cleanup use fixed roots, name
 allowlists, age gates, bounded nested-activity checks, and symlink rejection.
 The sweep collects session directories named by live environment state and
 current pointers before it considers deletion, then re-reads that pointer
@@ -1204,6 +1204,10 @@ caps lifts at `APPROVALS_LIFTS` per PR (3 by default) and asks the caller's
 authorization once more. It sends the agreed head as the merge's expected
 `sha` and changes no repository, protection, or ruleset setting. Its PR notes
 name only the authorization's kind and reference, never the operator's words.
+
+The run's GitHub calls name a branch in a URL only percent-encoded (#9755), so
+a `#`, `?` or `%` in its name cannot make them read the protection, rulesets
+or `.larch-keep-approvals` of another branch, or delete another branch.
 
 On GitLab, which has no per-MR bypass, the same protocol-2 lift (#9198)
 changes repository settings: it lifts the project's approval settings that the
