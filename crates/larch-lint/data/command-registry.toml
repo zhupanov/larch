@@ -4981,15 +4981,6 @@ clean_install_test = "clean-install-run-log-cleanup-implement-logs"
 
 [[commands]]
 domain = "run-log"
-verb = "cleanup-old-prefixes"
-machine_stdout = true
-owner = "rust"
-planning_issue = 7957
-migration_issue = 7957
-clean_install_test = "clean-install-run-log-cleanup-old-prefixes"
-
-[[commands]]
-domain = "run-log"
 verb = "exists"
 machine_stdout = false
 owner = "rust"
@@ -5121,24 +5112,6 @@ owner = "rust"
 planning_issue = 7683
 migration_issue = 8091
 clean_install_test = "clean-install-run-log-render-session-transcript"
-
-[[commands]]
-domain = "run-log"
-verb = "retro-fix-cursor"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7683
-migration_issue = 8081
-clean_install_test = "clean-install-run-log-retro-fix-cursor"
-
-[[commands]]
-domain = "run-log"
-verb = "retro-v3-sweep"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7683
-migration_issue = 8081
-clean_install_test = "clean-install-run-log-retro-v3-sweep"
 
 [[commands]]
 domain = "run-log"
@@ -7371,7 +7344,7 @@ kind = "skill"
 rust = ["block-issue add-blocked-by"]
 
 [[callers]]
-path = "skills/cleanup/SKILL.md"
+path = "skills/clean-larch/SKILL.md"
 kind = "skill"
 rust = ["cleanup run"]
 
@@ -8011,7 +7984,7 @@ kind = "skill"
 rust = ["review emit-tally"]
 
 [[callers]]
-path = "skills/set-up-forked-open-source-repo/SKILL.md"
+path = "skills/set-up-fork/SKILL.md"
 kind = "skill"
 rust = ["forked-repo setup"]
 

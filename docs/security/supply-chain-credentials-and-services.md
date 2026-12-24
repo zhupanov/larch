@@ -772,18 +772,10 @@ it, while new objects are verified through returned and fetched metadata. No
 run-log production route uses the AWS CLI. The complete hard-cutover boundary
 lives in [Run-log storage contracts](../run-log-archive.md#rust-handoff).
 
-The one-time layout migration completed on 2026-07-24. Its command and its
-live-migration authorization flag have been removed.
-
-Deletion uses a separate `ObjectDelete` port, so the shared `ObjectStore` port
-and its publish and sync consumers cannot delete. Only the #7957
-`run-log cleanup-old-prefixes apply` phase uses it. The S3 adapter sends one
-`DeleteObject` request per exact key with the planned ETag in `If-Match`. It
-never deletes by prefix, wildcard, shell command, or lifecycle rule. Apply
-requires both `--authorize-old-prefix-deletion` and
-`--confirm-rollback-not-required`, spelled in full, and accepts only the two
-old `run-logs/` prefixes. Report publication requires its own authorization
-flag and stays create-only.
+The one-time layout migration completed on 2026-07-24, and the deletion of the
+old `run-logs/` prefixes completed on 2026-12-01. Both commands and their
+authorization flags have been removed. The `ObjectStore` port has no delete
+operation, and no larch command deletes a stored run-log object.
 
 ### GitHub credential and transport boundary
 
