@@ -4,7 +4,9 @@
 mod continuation_read_tests {
     use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
-        Run, StartRunArgs, carrying,
+        Run, StartRunArgs,
+        bindings::set_test_var,
+        carrying,
         checkpoint::{checkpoint, start_run},
         round_files::read_carried,
         steps::check_continuation_for,
@@ -248,6 +250,16 @@ mod continuation_read_tests {
                 assert_eq!(fs::read_to_string(own.join(rel)).expect("copy"), rel);
             }
         }
+        // Under another's round lock nothing is listed or copied.
+        let run = run_dir(&root, "held", EPIC, StepState::Todo);
+        let own = run.dir.join("steps/s3");
+        let lock = format!("{} fetch of s3 other\n", std::process::id());
+        put(&own, ".round.lock", &lock);
+        set_test_var("LARCH_IMPLEMENT_EPIC_ROUND_LOCK_SECONDS", "0");
+        let held = read(&run, &whole).expect_err("held");
+        assert!(held.contains("is held by"), "{held}");
+        assert!(!own.join("carried").exists());
+        assert!(!own.join("findings-2.md").exists());
         // On a volume that ignores letter case, this copy would be the list.
         put(&r1.dir.join("steps/s3"), "CARRIED", "");
         let run = run_dir(&root, "case", EPIC, StepState::Todo);

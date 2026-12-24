@@ -11,7 +11,9 @@ use super::{
     ledger::{RUN_TSV, read_pairs},
     read_file,
     recording::RECORDED,
-    round_files::{CARRIED, listable, mend_carried, write_carried, write_durable},
+    round_files::{
+        CARRIED, RoundLock, listable, lock_seconds, mend_carried, write_carried, write_durable,
+    },
     steps::check_continuation_for,
 };
 use larch_core::implement_epic::{
@@ -282,6 +284,8 @@ impl Plan<'_> {
         }
         for (step, copies) in by_step {
             let dir = self.run.item_dir(step)?;
+            let who = format!("continuation-read of {step}");
+            let _lock = RoundLock::take(&dir, &who, lock_seconds()?)?;
             let (mut listed, mended) = mend_carried(&dir)?;
             lines.extend(mended.map(|why| format!("rebuilt {step}/{CARRIED} {why}")));
             for copy in &copies {

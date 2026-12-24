@@ -112,7 +112,7 @@ fn protocol_two(
 }
 
 /// The round lock's wait, read before any work.
-fn lock_seconds() -> Result<f64, String> {
+pub(super) fn lock_seconds() -> Result<f64, String> {
     round_lock_seconds_setting(bindings::env)
 }
 
@@ -285,20 +285,28 @@ pub(super) fn carries_counted(dir: &Path) -> bool {
 /// Rule 6: write each chosen file the directory lacks, replace a carried
 /// copy, and keep every other local file and every local marker vote. A
 /// carried copy leaves the list only once the posted text is in its place;
-/// one that differed is kept beside it as `.unverified-<name>`.
+/// one that differed is kept beside it as `.unverified-<name>`. The files are
+/// written under the round lock, taken once the forge is read, so no
+/// continuation lists copies meanwhile.
 async fn fetch(forge: &dyn RunForge, context: &Context) -> Result<Vec<String>, String> {
+    let selection = if context.prs.is_empty() {
+        None
+    } else {
+        let account = run_account(forge).await?;
+        let comments = comments_of(forge, &context.prs).await?;
+        Some(rounds::select(&context.step, &comments, &account))
+    };
+    let who = format!("fetch of {}", context.step);
+    let _lock = RoundLock::take(&context.dir, &who, lock_seconds()?)?;
     let (mut carried, mended) = mend_carried(&context.dir)?;
     let mut results: Vec<String> = mended
         .into_iter()
         .map(|why| format!("rebuilt {CARRIED}: {why}"))
         .collect();
-    if context.prs.is_empty() {
+    let Some(selection) = selection else {
         results.push("none".to_owned());
         return Ok(results);
-    }
-    let account = run_account(forge).await?;
-    let comments = comments_of(forge, &context.prs).await?;
-    let selection = rounds::select(&context.step, &comments, &account);
+    };
     let carried_before = carried.len();
     for (name, content) in &selection.files {
         let path = context.dir.join(name);

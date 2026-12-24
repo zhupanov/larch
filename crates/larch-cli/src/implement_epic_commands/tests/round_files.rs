@@ -838,6 +838,7 @@ mod round_files_tests {
             );
             assert!(started.elapsed() >= std::time::Duration::from_millis(200));
             assert!(reservations(&world).is_empty(), "nothing counted");
+            assert!(!step_dir.join("triage-1.md").exists(), "nothing fetched");
 
             // No system gives a process pid i32::MAX: kill(2) finds none.
             let dead = i32::MAX;
