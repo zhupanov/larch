@@ -1736,3 +1736,4 @@
 {"id":"f preset: makes one Skill call","path":"skills/f/SKILL.md","kind":"exact_count","needle":"Invoke the Skill tool:","expected":1,"count_unit":"substring"}
 {"id":"fm preset: forwards to /implement with its flags","path":"skills/fm/SKILL.md","kind":"contains","needle":"- Try skill: \"implement\" first (bare name). If no skill matches, try skill: \"larch:implement\" (fully-qualified plugin name).\n- args: --lifecycle-parent-context \"$CONTEXT_FILE\" --force --self-review --self-implement --merge $ARGUMENTS\n"}
 {"id":"fm preset: makes one Skill call","path":"skills/fm/SKILL.md","kind":"exact_count","needle":"Invoke the Skill tool:","expected":1,"count_unit":"substring"}
+{"id":"issue: single mode refuses --blocked-by-issue","path":"skills/issue/SKILL.md","kind":"contains","needle":"- `MODE=single` + `--blocked-by-issue`: abort with `**ERROR: --blocked-by-issue requires --input-file (batch mode); single-mode is not supported in this release.**`"}

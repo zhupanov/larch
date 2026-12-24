@@ -1083,11 +1083,9 @@ creation uses the scoped live-mutation gate and outbound redaction. Public issue
 text still requires prompt-level removal of internal URLs, PII, and sensitive
 context that token-pattern redaction does not cover.
 
-`/deps` applies the same untrusted-corpus treatment to open issue titles,
-bodies, and comments. It validates rewrite, close, and dependency targets
-against the fetched snapshot, requires operator approval before mutation, and
-revalidates issue state during apply. Delimiter wrapping and endpoint checks
-reduce prompt-injection risk but do not create a parser-enforced sandbox.
+Dependency edges come from filing, from an approved plan, or from an explicit
+`/block-issue` request. No command holds the authority to scan the backlog and
+rewrite, close, or re-link the issues it finds there.
 
 ### Rejected analysis
 
