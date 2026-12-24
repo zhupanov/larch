@@ -26,6 +26,7 @@ use larch_core::implement_epic::{
     ledger::loop_key,
     limit::parse_count,
     looping::{End, answer_entry, decide_end, end_lines, parse_session},
+    origins::{Input, answering},
     panel_pins::ReviewerProbe,
     settings::{
         Settings, loop_pid_setting, parse_protocol, probe_limits, protocol_1_loop_removed,
@@ -683,18 +684,20 @@ pub fn end_loop(
 /// question it answers (see `operator_answers.rs`); else as version 58 did.
 ///
 /// # Errors
-/// Refuses a ref that was not asked, `grant` outside protocol 2, and an
+/// Refuses a ref that was not asked, an answer that none of `inputs`, the
+/// host's operator inputs, gives, `grant` outside protocol 2, and an
 /// `answers.md` that is there but can't be read.
-pub fn record_answer(
+pub fn record_answer_from(
     dir: &Path,
     reference: &str,
     answer: &str,
     grant: Option<&str>,
+    inputs: &[Input],
     pace: &Pace,
 ) -> Result<Vec<String>, String> {
     let pinned = read(dir, "protocol");
     if pinned.strip_suffix('\n').unwrap_or(&pinned) == "2" && dir.join(ledger::LEDGER).exists() {
-        return super::operator_answers::record(dir, reference, answer, grant, pace);
+        return super::operator_answers::record(dir, reference, answer, grant, inputs, pace);
     }
     if grant.is_some() {
         return Err("--grant answers a lift question, which only protocol 2 asks".to_owned());
@@ -706,6 +709,7 @@ pub fn record_answer(
     {
         return Err(format!("`{reference}` was not asked"));
     }
+    answering(inputs, reference, answer, None, |_| true)?;
     let path = dir.join("answers.md");
     let mut answers = super::granting::read_ledger(&path)?;
     answers.push_str(&answer_entry(reference, answer));
@@ -713,12 +717,26 @@ pub fn record_answer(
     Ok(vec![format!("answered {reference}")])
 }
 
+/// [`record_answer_from`] with the operator's `answer` given in this host.
+#[cfg(test)]
+pub fn record_answer(
+    dir: &Path,
+    reference: &str,
+    answer: &str,
+    grant: Option<&str>,
+    pace: &Pace,
+) -> Result<Vec<String>, String> {
+    let inputs = super::origins::answered_here(dir, reference, answer);
+    record_answer_from(dir, reference, answer, grant, &inputs, pace)
+}
+
 pub fn answer(args: &LoopAnswerArgs) -> Verb {
-    Ok(Outcome::ok(record_answer(
+    Ok(Outcome::ok(record_answer_from(
         &args.dir,
         &args.reference,
         &args.answer,
         args.grant.as_deref(),
+        &super::origins::host_inputs()?,
         &Pace::real(),
     )?))
 }

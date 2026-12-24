@@ -463,6 +463,46 @@ impl Harness {
         .expect("version 58's loop-start")
     }
 
+    /// The operator types `words` in the loop driver's session, whose
+    /// transcript the verbs of this thread then read.
+    pub fn operator_types(&self, words: &str) {
+        self.driver_entry(&serde_json::json!({
+            "type": "user",
+            "uuid": format!("typed {words}"),
+            "origin": {"kind": "human"},
+            "message": {"content": words},
+        }));
+    }
+
+    /// The loop driver puts `asked` with `AskUserQuestion`, and the operator
+    /// answers `answer`.
+    pub fn operator_answers(&self, asked: &str, answer: &str) {
+        self.driver_entry(&serde_json::json!({
+            "type": "assistant",
+            "uuid": format!("ask {asked}"),
+            "message": {"content": [
+                {"type": "tool_use", "id": asked, "name": "AskUserQuestion"},
+            ]},
+        }));
+        self.driver_entry(&serde_json::json!({
+            "type": "user",
+            "uuid": format!("answer {asked}"),
+            "message": {"content": [{"type": "tool_result", "tool_use_id": asked}]},
+            "toolUseResult": {"answers": {asked: answer}},
+        }));
+    }
+
+    /// Add `entry` to the loop driver's transcript, the host's own.
+    fn driver_entry(&self, entry: &serde_json::Value) {
+        use std::io::Write as _;
+        set_test_var("CLAUDE_CODE_SESSION_ID", DRIVER_SESSION);
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&self.transcript)
+            .expect("transcript");
+        writeln!(file, "{entry}").expect("entry");
+    }
+
     /// `loop-answer` on the loop directory `dir`.
     pub fn loop_answer_at(
         &self,

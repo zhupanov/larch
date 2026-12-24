@@ -6401,6 +6401,33 @@ clean_install_test = "clean-install-voting-write-tally"
 
 [[commands]]
 domain = "implement-epic"
+verb = "inbox"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9734
+migration_issue = 9734
+clean_install_test = "clean-install-implement-epic-inbox"
+
+[[commands]]
+domain = "implement-epic"
+verb = "loop-report"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9734
+migration_issue = 9734
+clean_install_test = "clean-install-implement-epic-loop-report"
+
+[[commands]]
+domain = "implement-epic"
+verb = "loop-word"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9734
+migration_issue = 9734
+clean_install_test = "clean-install-implement-epic-loop-word"
+
+[[commands]]
+domain = "implement-epic"
 verb = "start-run"
 machine_stdout = false
 owner = "rust"
@@ -7502,7 +7529,7 @@ rust = ["fluff-analysis analyze"]
 [[callers]]
 path = "skills/implement-epic/SKILL.md"
 kind = "skill"
-rust = ["implement-epic loop-answer", "implement-epic loop-end", "implement-epic loop-grant", "implement-epic loop-hold", "implement-epic loop-start"]
+rust = ["implement-epic loop-answer", "implement-epic loop-end", "implement-epic loop-grant", "implement-epic loop-hold", "implement-epic loop-report", "implement-epic loop-start", "implement-epic loop-word"]
 
 [[callers]]
 path = "skills/implement-epic/references/v2/fix.md"

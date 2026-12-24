@@ -8,6 +8,7 @@ use super::{
 };
 use larch_core::implement_epic::{
     bindings::transcript_id,
+    brief::prompted_brief,
     cost::{
         AgentFile, AgentRow, CARRIED_FILE, CARRIED_PARTIAL_FILE, Pricing, StepInputs, Trip,
         TripInputs, add_loop_line, agent_id, cli, kept_trip_line, measure, measure_tiered,
@@ -15,6 +16,7 @@ use larch_core::implement_epic::{
         session_root, session_rows, step_tripwire, tripwire, unpriced_trip_line,
     },
     is_token,
+    origins::text_of,
     settings::{Settings, context_tiers, dollars, parse_dollars},
     table::{StepKind, one_line, parse_list},
     timeline::{self, Context},
@@ -496,6 +498,42 @@ fn newest_described<'a>(
             Ok(timed[0].1)
         }
     }
+}
+
+/// The descriptions of the agent `id` and of each agent that started it,
+/// nearest first, as the session directory `dir` records them (#9734). A `<`
+/// in one reads `_`, so that a joined chain gains no agent from it.
+///
+/// # Errors
+/// Names an unreadable `subagents/`, or an agent of the chain it does not
+/// hold or that has no description.
+pub fn agent_origin(dir: &Path, id: &str) -> Result<Vec<String>, String> {
+    let (metas, _) = agent_metas(dir)?;
+    let mut chain = Vec::new();
+    let mut next = Some(agent_id(id));
+    while let Some(id) = next {
+        let meta = metas
+            .iter()
+            .find(|meta| meta.id == id && !meta.description.is_empty())
+            .filter(|_| chain.len() < metas.len())
+            .ok_or_else(|| format!("{} gives no agent {id}", dir.display()))?;
+        chain.push(one_line(&meta.description).replace('<', "_"));
+        next = meta.parent.as_deref();
+    }
+    Ok(chain)
+}
+
+/// The brief file the host started the agent `id` with, read from the first
+/// message of its transcript under the session directory `dir` (#9734).
+pub fn agent_brief(dir: &Path, id: &str) -> Option<String> {
+    let path = dir.join(format!("subagents/agent-{}.jsonl", agent_id(id)));
+    let first = BufReader::new(fs::File::open(path).ok()?)
+        .lines()
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_str::<Value>(&line).ok())
+        .find(|entry| entry["type"] == "user" && entry["isMeta"] != Value::Bool(true))?;
+    let prompt = text_of(&first["message"]["content"])?;
+    prompted_brief(&prompt).map(str::to_owned)
 }
 
 /// Whether the round's fixers described `description` have ended: at least

@@ -11,19 +11,24 @@ use super::{
     checks::read_optional,
     ledger::{self, LEDGER},
     operator_answers::hold_ledger,
+    origins::{add_word, host_inputs, read_inputs, write_inputs},
     write_atomic,
 };
 use larch_core::implement_epic::{
     grants::{
-        GRANTS, Grant, end_grants, grant_entry, grant_refusal, hold_ended, hold_entry, loop_ended,
-        loop_ended_cell, next_grant, parse_grants, render_grants, split_projects,
+        GRANTS, Grant, end_grants, grant_entry, grant_refusal, hold_ended, hold_entry, hold_head,
+        loop_ended, loop_ended_cell, next_grant, parse_grants, render_grants, split_projects,
     },
     ledger::cell_text,
     operator_answers::{ASKED, parse_asked},
+    origins::{Input, WORDS, Word, cut_hold, parse_words, put_hold, said, said_grant, take_grant},
     table::project_of,
     utc_now,
 };
 use std::{fs, path::Path};
+
+#[cfg(test)]
+use super::origins::typed_here;
 
 /// Protocol 1's refusal of `verb`.
 fn protocol_one(verb: &str) -> String {
@@ -88,10 +93,11 @@ fn add_answer(dir: &Path, entry: &str, before: &str) -> Result<(), String> {
 }
 
 pub fn grant(args: &LoopGrantArgs) -> Verb {
-    Ok(Outcome::ok(give(
+    Ok(Outcome::ok(give_from(
         &args.dir,
         &args.projects,
         &args.words,
+        &host_inputs()?,
         &Pace::real(),
     )?))
 }
@@ -101,9 +107,16 @@ pub fn grant(args: &LoopGrantArgs) -> Verb {
 ///
 /// # Errors
 /// Refuses protocol 1, no loop under way, a malformed or unnamed project,
-/// empty words, an unreadable `grants.tsv`, or a lock that can't be taken;
+/// empty words, words none of `inputs`, the host's operator inputs, holds,
+/// a turn that gave a grant already (#9734), an unreadable `grants.tsv`, or a lock that can't be taken;
 /// each writes nothing.
-pub fn give(dir: &Path, projects: &str, words: &str, pace: &Pace) -> Result<Vec<String>, String> {
+pub fn give_from(
+    dir: &Path,
+    projects: &str,
+    words: &str,
+    inputs: &[Input],
+    pace: &Pace,
+) -> Result<Vec<String>, String> {
     if !protocol_two(dir) {
         return Err(protocol_one("loop-grant"));
     }
@@ -114,9 +127,20 @@ pub fn give(dir: &Path, projects: &str, words: &str, pace: &Pace) -> Result<Vec<
     if let Some(why) = grant_refusal(projects, words, gitlab) {
         return Err(refused(why));
     }
+    let turn = said_grant(inputs, words).map_err(refused)?;
     let before = read_ledger(&dir.join(GRANTS)).map_err(refused)?;
     let mut rows = parse_grants(&before).map_err(refused)?;
     let id = next_grant(&rows);
+    // First, naming the grant: with no such grant it was cut short.
+    let mut taken = read_inputs(dir).map_err(refused)?;
+    let known = |grant: &str| rows.iter().any(|row| row.grant == grant);
+    take_grant(&mut taken, &turn, &id, known).map_err(refused)?;
+    write_inputs(dir, &taken).map_err(refused)?;
+    let input = turn
+        .iter()
+        .map(|input| input.id.as_str())
+        .collect::<Vec<_>>()
+        .join("+");
     let list = split_projects(projects).join(",");
     rows.push(Grant {
         grant: id.clone(),
@@ -130,43 +154,167 @@ pub fn give(dir: &Path, projects: &str, words: &str, pace: &Pace) -> Result<Vec<
     write_atomic(&dir.join(GRANTS), &render_grants(&rows))?;
     if !mid_session(dir)? {
         add_answer(dir, &grant_entry(&id, &list, words), &before)?;
+    } else if let Err(why) = add_word(dir, &format!("grant {id}"), &input, words) {
+        let _ = write_atomic(&dir.join(GRANTS), &before);
+        return Err(refused(why));
     }
     Ok(vec![format!("granted {id} {list}")])
 }
 
 pub fn hold(args: &LoopHoldArgs) -> Verb {
-    Ok(Outcome::ok(end_all(&args.dir, &args.words, &Pace::real())?))
+    Ok(Outcome::ok(end_all_from(
+        &args.dir,
+        &args.words,
+        &host_inputs()?,
+        &Pace::real(),
+    )?))
+}
+
+/// Whether the words of the hold of `input` are kept already: in `sent`, the
+/// rows of `words.tsv`, or in an answers file, one a start moved included.
+///
+/// # Errors
+/// Names an answers file that can't be read.
+fn hold_kept(dir: &Path, sent: &[Word], input: &str) -> Result<bool, String> {
+    if sent
+        .iter()
+        .any(|word| word.kind == "hold" && word.input == input)
+    {
+        return Ok(true);
+    }
+    let head = hold_head(input);
+    let files = fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    for file in files {
+        let path = file.map_err(|error| error.to_string())?.path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if name.starts_with("answers")
+            && name.ends_with(".md")
+            && read_ledger(&path)?.contains(&head)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// `loop-hold`: end every open grant of the loop with `<time> hold:
-/// <words>`, and between sessions, when it ended one, add the hold to
-/// `answers.md`.
+/// <words>`. The words are kept for the session: in `answers.md` between
+/// sessions when a grant was open, else in `words.tsv`.
+///
+/// The input's row in `inputs.tsv` comes first, cut short, with the grants
+/// open then. They end next, so no session reads a hold whose grants are
+/// open; then the words are kept, and last the row is done. A retry of a
+/// hold cut short goes on from that row: it ends only the row's grants
+/// still open, none given since, and keeps the words once.
 ///
 /// # Errors
-/// Refuses protocol 1, an unreadable `grants.tsv`, or a lock that can't be
-/// taken; each writes nothing.
-pub fn end_all(dir: &Path, words: &str, pace: &Pace) -> Result<Vec<String>, String> {
+/// Refuses protocol 1, words none of `inputs`, the host's operator inputs,
+/// holds, a turn that gave a hold already (#9734), an unreadable
+/// `grants.tsv`, `words.tsv` or `answers.md`, a first write that fails, or a
+/// lock that can't be taken; each writes nothing. A later fault says `cut
+/// short`, with which grants are ended, whether the words are kept, and to
+/// run it again.
+pub fn end_all_from(
+    dir: &Path,
+    words: &str,
+    inputs: &[Input],
+    pace: &Pace,
+) -> Result<Vec<String>, String> {
     if !protocol_two(dir) {
         return Err(protocol_one("loop-hold"));
     }
     let refused = |why: String| format!("loop-hold refused: {why}; nothing ended");
     let _lock = hold_ledger(pace, dir).map_err(refused)?;
-    let before = read_ledger(&dir.join(GRANTS)).map_err(refused)?;
-    let mut rows = parse_grants(&before).map_err(refused)?;
-    let ended = end_grants(
+    let input = said(inputs, words).map_err(refused)?;
+    let mut taken = read_inputs(dir).map_err(refused)?;
+    let begun = cut_hold(&taken, input).map_err(refused)?;
+    let retried = begun.is_some();
+    let cut = |why: String, state: &str| {
+        format!("loop-hold cut short: {why}; {state}: run it again with the same words")
+    };
+    let unread = |why: String| {
+        if retried {
+            cut(why, "this retry changed nothing")
+        } else {
+            refused(why)
+        }
+    };
+    let mut rows = read_ledger(&dir.join(GRANTS))
+        .and_then(|text| parse_grants(&text))
+        .map_err(unread)?;
+    let sent = read_ledger(&dir.join(WORDS))
+        .and_then(|text| parse_words(&text))
+        .map_err(unread)?;
+    let kept = retried && hold_kept(dir, &sent, &input.id).map_err(unread)?;
+    let listed = begun.unwrap_or_else(|| {
+        let open = rows.iter().filter(|grant| grant.open());
+        open.map(|grant| grant.grant.clone()).collect()
+    });
+    let path = dir.join("answers.md");
+    let answers = if !kept && !listed.is_empty() && !mid_session(dir).map_err(unread)? {
+        Some(read_ledger(&path).map_err(unread)?)
+    } else {
+        None
+    };
+    if !retried {
+        put_hold(&mut taken, input, Some(&listed));
+        write_inputs(dir, &taken).map_err(refused)?;
+    }
+    let by = cell_text(&format!("loop-hold {}", input.id));
+    let ends = end_grants(
         &mut rows,
-        |_| true,
+        |grant| listed.contains(&grant.grant),
         &hold_ended(&utc_now(), words),
-        "loop-hold",
+        &by,
     );
+    if !ends.is_empty() {
+        write_atomic(&dir.join(GRANTS), &render_grants(&rows)).map_err(|why| {
+            let open = ends.join(", ");
+            cut(why, &format!("still open: {open}; the words are not kept"))
+        })?;
+    }
+    let state = if listed.is_empty() {
+        "no grant was open".to_owned()
+    } else {
+        format!("ended: {}", listed.join(", "))
+    };
+    if !kept {
+        answers
+            .map_or_else(
+                || add_word(dir, "hold", &input.id, words).map(|_| ()),
+                |answers| {
+                    let entry = hold_entry(&input.id, words);
+                    write_atomic(&path, &format!("{answers}{entry}"))
+                },
+            )
+            .map_err(|why| cut(why, &format!("{state}; the words are not kept")))?;
+    }
+    put_hold(&mut taken, input, None);
+    write_inputs(dir, &taken).map_err(|why| {
+        let state = format!("{state}; the words are kept, but the hold is not marked done");
+        cut(why, &state)
+    })?;
+    let ended: Vec<String> = rows
+        .iter()
+        .filter(|grant| grant.by == by)
+        .map(|grant| format!("ended {}", grant.grant))
+        .collect();
     if ended.is_empty() {
         return Ok(vec!["ended none".to_owned()]);
     }
-    write_atomic(&dir.join(GRANTS), &render_grants(&rows))?;
-    if !mid_session(dir)? {
-        add_answer(dir, &hold_entry(words), &before)?;
-    }
-    Ok(ended.iter().map(|grant| format!("ended {grant}")).collect())
+    Ok(ended)
+}
+
+/// [`give_from`] with the operator's `words` typed in this host.
+#[cfg(test)]
+pub fn give(dir: &Path, projects: &str, words: &str, pace: &Pace) -> Result<Vec<String>, String> {
+    give_from(dir, projects, words, &typed_here(words), pace)
+}
+
+/// [`end_all_from`] with the operator's `words` typed in this host.
+#[cfg(test)]
+pub fn end_all(dir: &Path, words: &str, pace: &Pace) -> Result<Vec<String>, String> {
+    end_all_from(dir, words, &typed_here(words), pace)
 }
 
 /// A `hold` answer to a question bound to `pr` (#9203): under the ledger

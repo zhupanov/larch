@@ -837,6 +837,16 @@ pub fn prompt_line(brief_path: &str) -> String {
     format!("Read the brief at {brief_path} in full and follow it exactly.")
 }
 
+/// The brief file a prompt of [`prompt_line`]'s points at.
+#[must_use]
+pub fn prompted_brief(prompt: &str) -> Option<&str> {
+    prompt.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("Read the brief at ")?
+            .strip_suffix(" in full and follow it exactly.")
+    })
+}
+
 /// Words that tell an agent to start another one.
 const SPAWN_WORDS: [&str; 6] = [
     "agent tool",

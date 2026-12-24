@@ -251,6 +251,7 @@ mod owner_lift_tests {
                 reference: "q1".to_owned(),
                 answer: None,
                 lift: Some(pr.clone()),
+                withdrawn: None,
             })
             .map(|outcome| outcome.lines),
             Ok(settled),
