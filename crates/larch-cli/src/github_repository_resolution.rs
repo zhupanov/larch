@@ -13,9 +13,7 @@ use std::{
 
 use crate::github_service::{ServiceFailure, with_github_service};
 use larch_adapters::GixRepository;
-use larch_core::{
-    Commit, GitHubRepositoryRef, GitHubService, Remote, RepositoryRead, Revision,
-};
+use larch_core::{Commit, GitHubRepositoryRef, GitHubService, Remote, RepositoryRead, Revision};
 
 const REMOTE_USAGE: &str = "Usage: github-remote-repo.sh <remote-name-or-url>";
 const REMOTE_PARSE_ERROR: &str = "github-remote-repo.sh: cannot parse remote";
