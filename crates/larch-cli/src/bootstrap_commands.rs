@@ -831,7 +831,7 @@ fn refresh_reviewer_state(
     write_base_session_env(state, options)
 }
 
-pub const LARCH_RUN_SH: &str = r#"#!/usr/bin/env bash
+const LARCH_RUN_SH: &str = r#"#!/usr/bin/env bash
 set -uo pipefail
 
 IMPLEMENT_TMPDIR="${IMPLEMENT_TMPDIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)}"
@@ -1326,7 +1326,7 @@ fn parent_invocation_non_interactive() -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        BootstrapOptions, activatable_run_id, first_kv_value, is_help, parse_routing,
+        BootstrapOptions, LARCH_RUN_SH, activatable_run_id, first_kv_value, is_help, parse_routing,
         parse_routing_envelope, shell_assignments, valid_claude_pid, write_larch_run_sh,
     };
     #[cfg(unix)]
@@ -1334,6 +1334,40 @@ mod tests {
     #[cfg(unix)]
     use std::process::Command;
     use std::{ffi::OsString, fs, process::ExitCode};
+
+    /// Name each interpreter that a command of the launcher text runs.
+    ///
+    /// The `production-cargo-run` rule scans on-disk runtime files, so it never
+    /// reads the launcher this module embeds as a string.
+    fn launcher_interpreters(launcher: &str) -> Vec<String> {
+        let tree = larch_lint::syntax::parse_bash(launcher).expect("launcher is valid Bash");
+        larch_lint::syntax::leaf_bash_commands(&tree)
+            .into_iter()
+            .filter_map(|command| {
+                let words = larch_lint::syntax::shell_command_words(command, launcher);
+                let program = words.get(larch_lint::syntax::executable_index(&words)?)?;
+                let basename = program.rsplit('/').next().unwrap_or(program);
+                matches!(basename, "python" | "python3").then(|| basename.to_owned())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn generated_launcher_dispatches_no_interpreter() {
+        const PYTHON_LAUNCHER: &str = r#"#!/usr/bin/env bash
+case "$script" in
+  *.py)
+    owner="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+    /usr/bin/python "$CLAUDE_PLUGIN_ROOT/$script" "$@"
+    ;;
+  *.sh) exec "$CLAUDE_PLUGIN_ROOT/$script" "$@" ;;
+esac
+"#;
+        let mut found = launcher_interpreters(PYTHON_LAUNCHER);
+        found.sort();
+        assert_eq!(found, ["python", "python3"]);
+        assert_eq!(launcher_interpreters(LARCH_RUN_SH), Vec::<String>::new());
+    }
 
     #[test]
     fn routing_parser_drops_unknown_keys_and_shell_quotes_values() {
