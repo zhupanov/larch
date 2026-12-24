@@ -34,7 +34,6 @@ MICRO_SIGNATURE='> **Continue after'
 ORCHESTRATORS=(
   "skills/implement/SKILL.md"
   "skills/review/SKILL.md"
-  "skills/alias/SKILL.md"  # has Step 4 post-delegation verification
   "skills/research/SKILL.md"  # may invoke /issue via the Skill tool and continue to report/cleanup
   "skills/file-bug/SKILL.md"  # invokes /issue via the Skill tool and continues to verify/cleanup/report
   "skills/triage/SKILL.md"  # invokes /block-issue and /issue, then verifies and cleans up

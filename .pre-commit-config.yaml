@@ -47,7 +47,6 @@ repos:
             scripts/resolve\-upstream\-larch\-repo\.sh|
             scripts/sessionstart\-health\.sh|
             scripts/sleep\-seconds\.sh|
-            scripts/test\-alias\-structure\.sh|
             scripts/test\-anti\-halt\-banners\.sh|
             scripts/test\-anti\-improvised\-wakeup\.sh|
             scripts/test\-audit\-edit\-write\.sh|
@@ -271,7 +270,6 @@ repos:
             scripts/resolve\-upstream\-larch\-repo\.sh|
             scripts/sessionstart\-health\.sh|
             scripts/sleep\-seconds\.sh|
-            scripts/test\-alias\-structure\.sh|
             scripts/test\-anti\-halt\-banners\.sh|
             scripts/test\-anti\-improvised\-wakeup\.sh|
             scripts/test\-audit\-edit\-write\.sh|
