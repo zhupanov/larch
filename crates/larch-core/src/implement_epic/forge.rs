@@ -812,9 +812,10 @@ pub struct LiftReport {
     pub lines: Vec<String>,
     /// Whether anything was left lifted (GitLab). GitHub changes no setting.
     pub left_lifted: bool,
-    /// The merge call's failure once a lift had started (GitLab): the report
-    /// still carries the restore's lines, and `result` is `ReviewRequired`
-    /// with that failure as its why.
+    /// The merge call's failure once a lift had started (GitLab), when it
+    /// says for certain that nothing merged: the report still carries the
+    /// restore's lines, and `result` is `ReviewRequired` with that failure as
+    /// its why. A failure that leaves the outcome open is `Unknown` there.
     pub merge_failure: Option<Failure>,
 }
 

@@ -1037,23 +1037,15 @@ impl Lander<'_> {
     }
 
     fn sent_known(&self) -> Result<(), String> {
-        let path = self.sent_file()?;
-        match fs::remove_file(&path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                Err(format!("{}: {error}", path.display()))
-            }
-            _ => Ok(()),
-        }
+        super::ledger::remove_file(&self.sent_file()?)
     }
 
     /// Check a merge an earlier landing sent for this PR and never learned
     /// the outcome of. `None` when nothing stands in the way of a new try.
     async fn recheck_sent(&self, attempt: &mut Attempt) -> Result<Option<Next>, String> {
         let path = self.sent_file()?;
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(format!("{}: {error}", path.display())),
+        let Some(text) = larch_core::implement_epic::read_optional(&path)? else {
+            return Ok(None);
         };
         let sent = SentMerge::parse(&text)
             .ok_or_else(|| format!("{}: not a sent merge", path.display()))?;

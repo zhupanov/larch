@@ -860,8 +860,8 @@ fn a_merge_call_that_fails_after_the_lift_keeps_the_report_and_blocks() {
     world.forge.state().fail_times.insert("write_approval".to_owned(), 1);
     let report = world.lift();
     assert!(report.left_lifted, "{report:?}");
-    assert!(report.merge_failure.is_some(), "{report:?}");
-    assert!(not_sent(&report), "{report:?}");
+    // A 502 doesn't say whether the merge was taken.
+    assert!(matches!(report.result, MergeResult::Unknown(_)), "{report:?}");
     assert!(!world.merged());
     assert!(lines(&report).contains(&
         "left lifted\trule Security\t0\tset `rule Security` back to 2".to_owned()));
