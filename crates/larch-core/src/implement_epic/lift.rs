@@ -496,9 +496,13 @@ fn cap(settings: &LiftSettings) -> String {
     format!("the lifts-per-PR cap ({}) is used", settings.lifts)
 }
 
+/// Why a lift stopped when the head no longer holds the target's tip: the
+/// landing brings the base in and starts over.
+pub const BASE_ADVANCED: &str = "the target advanced past the head's base";
+
 /// The PR read again before a lift: open, marked ready, at `head`, its
 /// requirement `lift`, and, read after the requirement, the same base branch
-/// and head. The PR as read first and what owes its approval, or the
+/// and head, with the target's tip in the head. The PR as read first and what owes its approval, or the
 /// `lifted none` report.
 async fn reread(
     forge: &dyn RunForge,
@@ -542,6 +546,9 @@ async fn reread(
         return Ok(Err(LiftReport::none(
             Kept::HeadMoved(again.head).to_string(),
         )));
+    }
+    if again.behind {
+        return Ok(Err(LiftReport::none(BASE_ADVANCED)));
     }
     if !markable(&request.authorization.reference) {
         return Ok(Err(LiftReport::none(

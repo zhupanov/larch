@@ -96,6 +96,8 @@ pub struct FakeChange {
     pub mergeable: Mergeability,
     /// `Behind` is a stale base, not a rebase the forge asks for.
     pub stale_base: bool,
+    /// The head lacks the target's tip; a `Behind` one always does.
+    pub behind: bool,
     pub queue: bool,
     pub merge_base: Option<String>,
     /// The head the forge reports `merge_base` for; `None` reads as the
@@ -514,6 +516,7 @@ impl FakeRunForge {
                 squash_commit: None,
                 mergeable: Mergeability::Clean,
                 stale_base: false,
+                behind: false,
                 queue: false,
                 merge_base: Some("ba5e000".to_owned()),
                 merge_base_head: None,
@@ -917,6 +920,7 @@ impl FakeRunForge {
                 .map(|(_, iid)| format!("gid://gitlab/MergeRequest/{iid}")),
             mergeable: change.mergeable.clone(),
             stale_base: change.stale_base,
+            behind: change.behind || change.mergeable == Mergeability::Behind,
             queue: change.queue,
             merge_base: change.merge_base.clone(),
             merge_base_head: change.merge_base.as_ref().map(|_| {
@@ -1922,7 +1926,10 @@ impl RunForge for FakeRunForge {
                 .ok_or_else(|| not_found(change))?;
             if let UpdateResult::Updated(new_head) = &result {
                 item.head.clone_from(new_head);
-                item.mergeable = Mergeability::Clean;
+                item.behind = false;
+                if !matches!(item.mergeable, Mergeability::ReviewRequired(_)) {
+                    item.mergeable = Mergeability::Clean;
+                }
                 if !state.diffs.contains_key(new_head)
                     && let Some(diff) = state.diffs.get(head).cloned()
                 {
@@ -2001,7 +2008,10 @@ impl RunForge for FakeRunForge {
                 .ok_or_else(|| not_found(change))?;
             if let RebaseResult::Rebased(new_head) = &result {
                 item.head.clone_from(new_head);
-                item.mergeable = Mergeability::Clean;
+                item.behind = false;
+                if !matches!(item.mergeable, Mergeability::ReviewRequired(_)) {
+                    item.mergeable = Mergeability::Clean;
+                }
             }
             drop(state);
             Ok(result)

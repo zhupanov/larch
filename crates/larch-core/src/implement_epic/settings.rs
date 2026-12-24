@@ -75,6 +75,8 @@ pub mod limits {
     pub const SLOW_SECONDS: u64 = 120;
     /// Landing: tries, lock poll, lock note interval, merge-status wait.
     pub const LANDING_TRIES: u32 = 5;
+    /// The target's advances one landing brings into a PR, apart from its tries.
+    pub const BASE_ADVANCES: u32 = 3;
     pub const LOCK_POLL_SECONDS: u64 = 10;
     pub const LOCK_NOTE_SECONDS: u64 = 300;
     pub const MERGE_STATUS_SECONDS: u64 = 300;

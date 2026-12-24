@@ -16,7 +16,7 @@ use super::{
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
     forge::{
-        ApprovalTarget, ChangeRequest, ChangeState, Failure, ForgeKind, Gate, Mergeability,
+        ApprovalTarget, ChangeRequest, ChangeState, Failure, ForgeKind, Gate, Kept, Mergeability,
         RepoSettings, Requirement, Review, ReviewKind, RunForge,
     },
     identity::{StackResult, stack_change, step_prs},
@@ -25,7 +25,7 @@ use larch_core::implement_epic::{
         kept_commit_project, kept_commit_squash_step, merge_methods,
     },
     reviewed::Verdict,
-    scheduler::unfreed_blockers,
+    scheduler::unmet,
     settings::MergeMethod,
     table::{Step, project_of},
 };
@@ -74,10 +74,9 @@ pub(super) async fn check_one(
     pr: &str,
     agreed: &str,
 ) -> Result<String, String> {
-    Checker::new(forge, pace, run, step)
-        .await?
-        .line(pr, agreed)
-        .await
+    let mut checker = Checker::new(forge, pace, run, step).await?;
+    checker.landing = true;
+    checker.line(pr, agreed).await
 }
 
 /// The landing's `reviewed` gate, with no fetch: `None` when reviewed.
@@ -98,6 +97,9 @@ struct Checker<'a> {
     /// Why the step can't land at all: its blockers, `merge_after`, or its
     /// review gate.
     gate: Option<String>,
+    /// A landing under way with an authorized lift: a stale base comes before
+    /// the owed approval.
+    landing: bool,
 }
 
 impl<'a> Checker<'a> {
@@ -110,19 +112,9 @@ impl<'a> Checker<'a> {
         step: &'a Step,
     ) -> Result<Self, String> {
         let table = run.table()?;
-        let unfree = unfreed_blockers(&table, step);
-        let unmet: Vec<&str> = step
-            .merge_after
-            .iter()
-            .filter(|item| !table.freed(item))
-            .map(String::as_str)
-            .collect();
-        let gate = if !unfree.is_empty() {
-            Some(format!("blocked_by {}", unfree.join(",")))
-        } else if !unmet.is_empty() {
-            Some(format!("merge_after {}", unmet.join(",")))
-        } else {
-            reviewed(forge, run, step).await
+        let gate = match unmet(&table, step) {
+            Some(why) => Some(why),
+            None => reviewed(forge, run, step).await,
         };
         // The project the landing locks: its PRs not yet merged (#9407).
         let project = landing::open_project(forge, &step.mr).await?;
@@ -142,6 +134,7 @@ impl<'a> Checker<'a> {
             repo,
             order,
             gate,
+            landing: false,
         })
     }
 
@@ -267,6 +260,19 @@ impl<'a> Checker<'a> {
             methods: &methods,
         };
         let requirement = self.forge.approval_requirement(target).await;
+        // The base comes in before anything is lifted, and only where nothing
+        // but the approval, or the stale base itself, keeps the PR.
+        if self.landing
+            && review.kind == ReviewKind::Approval
+            && change.behind
+            && !change.queue
+            && matches!(
+                requirement,
+                Ok(Requirement::Lift(_) | Requirement::Kept(Kept::Behind))
+            )
+        {
+            return Ok(format!("blocked behind {url}"));
+        }
         Ok(match requirement {
             Ok(Requirement::Lift(_)) if review.kind == ReviewKind::Approval => {
                 if let Some(line) = self.ci(pr, head, url).await? {

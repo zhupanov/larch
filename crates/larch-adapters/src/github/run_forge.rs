@@ -652,15 +652,15 @@ pub fn issue_text_of(data: &Value) -> Result<IssueText, Failure> {
 }
 
 /// Map a PR's `mergeable_state`, review decision, and whether a review
-/// thread is unresolved. An open thread is never an approval owed. A blocked
-/// PR with no review decision stays pending, as in protocol 1.
+/// thread is unresolved. An open thread is never an approval owed. A PR that
+/// is behind and also owes a review reads as owing it: the change's own
+/// `behind` says the rest. A blocked PR with no review decision stays pending, as in protocol 1.
 #[must_use]
 pub fn mergeability(state: &str, review_decision: &str, open_thread: bool) -> Mergeability {
     match (state, review_decision) {
         ("clean" | "has_hooks" | "unstable", _) => Mergeability::Clean,
-        ("behind", _) => Mergeability::Behind,
         ("dirty", _) => Mergeability::Conflict,
-        ("blocked", "REVIEW_REQUIRED") => Mergeability::ReviewRequired(Review::new(
+        ("blocked" | "behind", "REVIEW_REQUIRED") => Mergeability::ReviewRequired(Review::new(
             if open_thread {
                 ReviewKind::Thread
             } else {
@@ -668,9 +668,10 @@ pub fn mergeability(state: &str, review_decision: &str, open_thread: bool) -> Me
             },
             "a review is required",
         )),
-        ("blocked", "CHANGES_REQUESTED") => {
+        ("blocked" | "behind", "CHANGES_REQUESTED") => {
             Mergeability::ReviewRequired(Review::new(ReviewKind::Changes, "changes were requested"))
         }
+        ("behind", _) => Mergeability::Behind,
         _ => Mergeability::Pending,
     }
 }
@@ -1485,7 +1486,7 @@ impl<'a> GitHubRunForge<'a> {
             review,
             open_thread(&extra),
         );
-        let stale_base = behind && mergeable == Mergeability::Clean;
+        let stale_base = behind && text(&value, "mergeable_state") != "behind";
         Ok((
             ChangeRequest {
                 reference: reference.to_owned(),
@@ -1509,6 +1510,7 @@ impl<'a> GitHubRunForge<'a> {
                 global_id: None,
                 mergeable: larch_core::implement_epic::forge::with_stale_base(mergeable, behind),
                 stale_base,
+                behind,
                 queue,
                 merge_base,
                 merge_base_head,

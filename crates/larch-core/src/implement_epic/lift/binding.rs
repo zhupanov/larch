@@ -20,8 +20,9 @@ use super::{
 };
 use crate::implement_epic::approvals::branch_matches;
 use crate::implement_epic::forge::{
-    ApprovalLift, ApprovalSetting, ApprovalTarget, AutoMerge, ChangeState, Failure, FailureKind,
-    LiftReport, LiftRequest, MergeResult, Owed, Requirement, Review, ReviewKind, RunForge,
+    ApprovalLift, ApprovalSetting, ApprovalTarget, AutoMerge, ChangeRequest, ChangeState, Failure,
+    FailureKind, LiftReport, LiftRequest, MergeResult, Owed, Requirement, Review, ReviewKind,
+    RunForge,
 };
 use crate::implement_epic::landing::{MergeCall, settle_merge};
 
@@ -621,6 +622,9 @@ impl Lifting<'_, '_> {
         if now.head != head || now.base != base || now.state != ChangeState::Open {
             return Err("the MR changed in the window".to_owned());
         }
+        if now.behind {
+            return Err(super::BASE_ADVANCED.to_owned());
+        }
         // Rule 9: the deadline and the signals, again just before the call.
         if self.left() == 0 {
             return Err("the window's cap passed before the merge".to_owned());
@@ -657,12 +661,12 @@ impl Lifting<'_, '_> {
 
 /// Rule 4: the MR is open, ready, at `head`, and its live requirement is
 /// `lift`. Returns its base and the setting names to lift.
-async fn check(run: &LiftRun<'_>, pr: &str, head: &str) -> Result<(String, Vec<String>), String> {
-    let change = run
-        .forge
-        .read_change(pr)
-        .await
-        .map_err(|failure| format!("the MR can't be read: {failure}"))?;
+async fn check(
+    run: &LiftRun<'_>,
+    change: ChangeRequest,
+    head: &str,
+) -> Result<(String, Vec<String>), String> {
+    let pr = change.reference.as_str();
     if change.state != ChangeState::Open {
         return Err("not open".to_owned());
     }
@@ -787,7 +791,14 @@ pub async fn merge_lifting_approval(
     request: &LiftRequest<'_>,
 ) -> Result<LiftReport, Failure> {
     let (pr, head) = (request.change, request.head);
-    let (base, names) = match check(run, pr, head).await {
+    // An MR that can't be read, or whose head lacks the target's tip, is sent
+    // no merge at all, not even the plain one of a rule-4 refusal.
+    let change = match run.forge.read_change(pr).await {
+        Ok(change) if change.behind => return Ok(LiftReport::none(super::BASE_ADVANCED)),
+        Ok(change) => change,
+        Err(failure) => return Ok(LiftReport::none(format!("the MR can't be read: {failure}"))),
+    };
+    let (base, names) = match check(run, change, head).await {
         Ok(found) => found,
         Err(why) => {
             return Ok(LiftReport {

@@ -369,10 +369,25 @@ fn pr_open(pr: &PrState, head: &str) -> Result<(), Kept> {
 
 fn pr_merges(pr: &PrState) -> Result<(), Kept> {
     match got(pr.merge.as_ref(), "merge status")? {
-        MergeStatus::Clear => Ok(()),
+        MergeStatus::Clear | MergeStatus::Behind => Ok(()),
         MergeStatus::Conflict => Err(Kept::Conflict),
-        MergeStatus::Behind => Err(Kept::Behind),
         MergeStatus::Other(status) => Err(Kept::MergeStatus(status.clone())),
+    }
+}
+
+/// A PR behind its base is told last: `kept behind its base` says that nothing
+/// else keeps the PR, so an authorized landing may bring the base in.
+fn unless_behind(requirement: Requirement, behind: Result<(), Kept>) -> Requirement {
+    match (requirement, behind) {
+        (Requirement::Lift(_) | Requirement::None, Err(kept)) => Requirement::Kept(kept),
+        (requirement, _) => requirement,
+    }
+}
+
+fn status_behind(pr: &PrState) -> Result<(), Kept> {
+    match pr.merge {
+        Some(MergeStatus::Behind) => Err(Kept::Behind),
+        _ => Ok(()),
     }
 }
 
@@ -393,7 +408,11 @@ fn owed_items(items: Vec<Owed>) -> Result<Requirement, Kept> {
 /// GitLab's requirement: of `branch` alone, or of the MR `change` at `head`.
 #[must_use]
 pub fn gitlab(branch: &GitLabBranch, change: Option<(&GitLabChange, &str)>) -> Requirement {
-    gitlab_decide(branch, change).unwrap_or_else(Requirement::Kept)
+    let behind = change.map_or(Ok(()), |(change, _)| status_behind(&change.pr));
+    unless_behind(
+        gitlab_decide(branch, change).unwrap_or_else(Requirement::Kept),
+        behind,
+    )
 }
 
 fn gitlab_decide(
@@ -517,7 +536,11 @@ fn gitlab_owed(branch: &GitLabBranch, mr_rules: Option<&Vec<MrRule>>) -> Result<
 /// GitHub's requirement: of `branch` alone, or of the PR `change` at `head`.
 #[must_use]
 pub fn github(branch: &GitHubBranch, change: Option<(&GitHubChange, &str)>) -> Requirement {
-    github_decide(branch, change).unwrap_or_else(Requirement::Kept)
+    let behind = change.map_or(Ok(()), |(change, _)| github_behind(branch, change));
+    unless_behind(
+        github_decide(branch, change).unwrap_or_else(Requirement::Kept),
+        behind,
+    )
 }
 
 fn github_decide(
@@ -659,12 +682,25 @@ fn github_gates(
             }
         }
     }
-    let strict = protection.is_some_and(|protection| protection.strict)
-        || rulesets.iter().any(|ruleset| ruleset.strict);
+    pr_merges(&change.pr)
+}
+
+/// Whether the PR is behind a base branch that requires it up to date.
+fn github_behind(branch: &GitHubBranch, change: &GitHubChange) -> Result<(), Kept> {
+    let strict = branch
+        .protection
+        .iter()
+        .flatten()
+        .any(|protection| protection.strict)
+        || branch
+            .rulesets
+            .iter()
+            .flatten()
+            .any(|ruleset| ruleset.strict);
     if strict {
         flag(change.behind, "compare", Kept::Behind)?;
     }
-    pr_merges(&change.pr)
+    status_behind(&change.pr)
 }
 
 /// A required check's state at the head: `success`, `pending`, `failed`,

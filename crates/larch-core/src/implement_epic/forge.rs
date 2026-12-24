@@ -318,11 +318,15 @@ pub struct ChangeRequest {
     /// GitHub, whose closer is the change's `url`.
     pub global_id: Option<String>,
     pub mergeable: Mergeability,
-    /// `mergeable` is `Behind` only because the head lacks the target's tip,
-    /// which the forge would merge untested (section 6, The landing's course, stale base). A
+    /// The head lacks the target's tip and the forge does not insist on it: it
+    /// would merge the result untested (section 6, The landing's course, stale base). A
     /// `Behind` the forge reports itself, as GitLab's `need_rebase`, leaves
-    /// it false.
+    /// it false. An owed approval does not hide it.
     pub stale_base: bool,
+    /// The open change's head lacks the target's tip, whatever `mergeable`
+    /// says first: an owed approval hides no stale base. A comparison that
+    /// can't be read fails the change's read.
+    pub behind: bool,
     /// The base branch merges through a merge queue or train.
     pub queue: bool,
     /// The merge base of the head and its target, when the forge reports it.
