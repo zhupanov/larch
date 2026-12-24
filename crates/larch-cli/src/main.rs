@@ -152,7 +152,6 @@ mod run_lifecycle_commands;
 mod run_log_cleanup_commands;
 mod run_log_commands;
 mod run_log_entry_commands;
-pub(crate) mod run_log_migration_commands;
 mod run_log_publication_commands;
 mod runtime_entrypoint;
 mod scout_commands;
@@ -627,15 +626,9 @@ enum RunLogCommand {
     /// Synchronize the immutable remote run-log corpus into the local cache.
     #[command(name = "sync", disable_help_flag = true)]
     Sync(RawCompatibilityArguments),
-    /// Correct historical Cursor cost lines in committed run summaries.
-    #[command(name = "retro-fix-cursor", disable_help_flag = true)]
-    RetroFixCursor(RawCompatibilityArguments),
     /// Render one raw Claude Code session JSONL as the committed chat view.
     #[command(name = "render-session-transcript", disable_help_flag = true)]
     RenderSessionTranscript(RawCompatibilityArguments),
-    /// Rewrite historical session transcripts to the v3 redaction policy.
-    #[command(name = "retro-v3-sweep", disable_help_flag = true)]
-    RetroV3Sweep(RawCompatibilityArguments),
     /// Prepare the complete mutable snapshot immediately before publication.
     #[command(name = "prepare-terminal-snapshot", disable_help_flag = true)]
     PrepareTerminalSnapshot(RawCompatibilityArguments),
@@ -3998,12 +3991,6 @@ fn run(
         }
         Domain::RunLog(RunLogCommand::RenderSessionTranscript(arguments)) => Ok(
             run_log_commands::render_session_transcript(&arguments.arguments),
-        ),
-        Domain::RunLog(RunLogCommand::RetroFixCursor(arguments)) => Ok(
-            run_log_migration_commands::retro_fix_cursor(&arguments.arguments),
-        ),
-        Domain::RunLog(RunLogCommand::RetroV3Sweep(arguments)) => Ok(
-            run_log_migration_commands::retro_v3_sweep(&arguments.arguments),
         ),
         Domain::RunLog(RunLogCommand::Checkpoint(arguments)) => {
             Ok(run_log_flush_commands::checkpoint(&arguments.arguments))
