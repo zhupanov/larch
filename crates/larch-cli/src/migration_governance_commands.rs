@@ -21,15 +21,16 @@ use larch_adapters::{
 };
 use larch_core::{
     BlockerSnapshotRow, FreshnessVerdict, GitHubIssue, GitHubIssueState, GitHubRepositoryRef,
-    GitHubService, GovernanceGateVerdict, GovernanceIssueSnapshot, IssueMutationSnapshot,
-    OrderedJson, OwnerAdmissionRequest, OwnerAdmissionVerdict, PLAN_MARKER, ParityVerdict,
-    PlanReceipt, REASON_BLOCKER_READ_UNAVAILABLE, REASON_PLAN_BASE_SCOPE_UNAVAILABLE,
-    REASON_STALE_PLAN_BASE_SCOPE, ReceiptFreshnessRequest, ReceiptRefreshStage, RepositoryName,
-    RepositoryRead, Revision, ScopeFile, ScopeSnapshot, compare_blocker_parity,
-    declared_scope_paths, evaluate_governance_gate, evaluate_owner_admission, format_gate_refusal,
-    hash_blocker_rows, hash_owner_rows, hash_plan_block, parse_named_block,
-    parse_native_blocker_refs, parse_owner_block, parse_receipt, python_json_dumps,
-    redact_secrets_only, upsert_receipt, validate_receipt_freshness, validate_run_id,
+    GitHubService, GovernanceGateVerdict, GovernanceIssueSnapshot, IMPLEMENTING_PREFIX,
+    IssueMutationSnapshot, OrderedJson, OwnerAdmissionRequest, OwnerAdmissionVerdict, PLAN_MARKER,
+    ParityVerdict, PlanReceipt, REASON_BLOCKER_READ_UNAVAILABLE,
+    REASON_PLAN_BASE_SCOPE_UNAVAILABLE, REASON_STALE_PLAN_BASE_SCOPE, ReceiptFreshnessRequest,
+    ReceiptRefreshStage, RepositoryName, RepositoryRead, Revision, ScopeFile, ScopeSnapshot,
+    compare_blocker_parity, declared_scope_paths, evaluate_governance_gate,
+    evaluate_owner_admission, format_gate_refusal, hash_blocker_rows, hash_owner_rows,
+    hash_plan_block, parse_implementation_lease, parse_named_block, parse_native_blocker_refs,
+    parse_owner_block, parse_receipt, python_json_dumps, redact_secrets_only,
+    render_implementation_lease, upsert_receipt, validate_receipt_freshness, validate_run_id,
 };
 
 use crate::{
@@ -39,7 +40,7 @@ use crate::{
     github_repository_resolution::{repository_ref, repository_repo},
     github_service::{ServiceFailure, list_exhaustive_issues_for_state, with_github_service},
     issue_mutation_support::{authorization_request, flat_error},
-    issue_wire_commands::named_block_mutation_request_for_run,
+    issue_wire_commands::{named_block_mutation_request_for_run, resolve_named_block_run_id},
 };
 
 const GATE_PROGRAM: &str = "larch issue governance-gate";
@@ -50,6 +51,9 @@ const REFRESH_USAGE: &str = "usage: larch plan-receipt refresh [-h] --issue ISSU
 const REFRESH_HELP: &str = "usage: larch plan-receipt refresh [-h] --issue ISSUE [--repo REPO] --repo-root\n                                  REPO_ROOT --preflight-tmpdir\n                                  PREFLIGHT_TMPDIR --base-ref BASE_REF\n                                  --previous-base-sha PREVIOUS_BASE_SHA\n                                  --base-sha BASE_SHA [--run-id RUN_ID]\n                                  [--stage STAGE]\n\noptions:\n  -h, --help            show this help message and exit\n  --issue ISSUE\n  --repo REPO\n  --repo-root REPO_ROOT\n  --preflight-tmpdir PREFLIGHT_TMPDIR\n  --base-ref BASE_REF\n  --previous-base-sha PREVIOUS_BASE_SHA\n  --base-sha BASE_SHA\n  --run-id RUN_ID       implementation run lease; required after Step 0 when\n                        no RUN_ID/LARCH_RUN_ID/SESSION_ID env key names it\n  --stage STAGE         scope-drift record stage: preflight (default) or ship";
 /// Operator guidance appended to the lease refusal a managed-prefix title raises.
 const MISSING_LEASE_GUIDANCE: &str = "missing-lease: a managed-prefix title ([IMPLEMENTING] after Step 0) accepts the receipt refresh only under the implementation run lease; pass --run-id <LARCH_RUN_ID from session-env.sh> or export LARCH_RUN_ID";
+/// Refusal for an implementing issue whose body does not prove who owns it.
+const MISSING_STORED_LEASE: &str =
+    "missing-lease: the [IMPLEMENTING] issue body carries no valid implementation lease";
 const MAX_SCOPE_FILES: usize = 20_000;
 const MAX_SCOPE_DIFF_ROWS: usize = 128;
 
@@ -620,6 +624,7 @@ fn refresh_receipt(request: &RefreshArguments) -> Result<PlanReceipt, String> {
         persist_refreshed_receipt(
             service,
             cancellation,
+            &repository,
             &repository_ref,
             request,
             &expected_plan_sha,
@@ -685,14 +690,18 @@ fn resolve_refresh_repository(
         .ok_or_else(|| "repository slug required to refresh plan receipt".to_owned())
 }
 
-fn require_base(repository: &GixRepository, reference: &str, expected: &str) -> Result<(), String> {
+fn require_base(
+    repository: &GixRepository,
+    reference: &str,
+    expected: &str,
+) -> Result<(), &'static str> {
     let actual = repository
         .resolve_revision(&Revision::new(reference.as_bytes()))
-        .map_err(|_| "plan-receipt-refresh-base-moved".to_owned())?
+        .map_err(|_| "plan-receipt-refresh-base-moved")?
         .to_hex();
     (actual == expected)
         .then_some(())
-        .ok_or_else(|| "plan-receipt-refresh-base-moved".to_owned())
+        .ok_or("plan-receipt-refresh-base-moved")
 }
 
 fn render_scope_drift(
@@ -815,9 +824,30 @@ fn render_scope_diff_rows(rows: &[String]) -> Result<String, String> {
     Ok(indented)
 }
 
+/// Require an implementing issue's stored lease to name the refreshing run.
+fn require_stored_lease(snapshot: &IssueMutationSnapshot, run_id: &str) -> Result<(), String> {
+    if !snapshot.title.starts_with(IMPLEMENTING_PREFIX) {
+        return Ok(());
+    }
+    let explicit = run_id.trim();
+    let run_id = if explicit.is_empty() {
+        resolve_named_block_run_id("").ok_or_else(|| MISSING_LEASE_GUIDANCE.to_owned())?
+    } else {
+        explicit.to_owned()
+    };
+    // The parser checks the line's shape; the renderer also checks its values.
+    let stored = parse_implementation_lease(&snapshot.body)
+        .filter(|lease| render_implementation_lease(lease).is_ok())
+        .ok_or_else(|| MISSING_STORED_LEASE.to_owned())?;
+    (stored.run_id == run_id)
+        .then_some(())
+        .ok_or_else(|| "lease-run-mismatch".to_owned())
+}
+
 async fn persist_refreshed_receipt(
     service: &OctocrabGitHubService,
     cancellation: &Cancellation,
+    git: &GixRepository,
     repository: &GitHubRepositoryRef,
     request: &RefreshArguments,
     expected_plan_sha: &str,
@@ -828,6 +858,7 @@ async fn persist_refreshed_receipt(
         .read_snapshot(repository, request.issue, cancellation)
         .await
         .map_err(|error| error.reason().to_owned())?;
+    require_stored_lease(&snapshot, &request.run_id)?;
     if parse_receipt(&snapshot.body).as_ref() != Some(prior) {
         return Err("plan-receipt-refresh-source-receipt-mismatch".to_owned());
     }
@@ -866,7 +897,7 @@ async fn persist_refreshed_receipt(
     } else {
         let authorization = authorization_request("", "", "", true);
         owner
-            .apply(
+            .apply_if(
                 cancellation,
                 &authorization,
                 &named_block_mutation_request_for_run(
@@ -877,6 +908,8 @@ async fn persist_refreshed_receipt(
                     updated,
                     &request.run_id,
                 ),
+                // The remote reads take time, so the base may have moved since.
+                || require_base(git, &request.base_ref, &request.base_sha),
             )
             .await
             .map_err(|error| refresh_mutation_detail(error.reason()))?
@@ -999,19 +1032,33 @@ const fn state_upper(state: GitHubIssueState) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        governance_gate, parse_refresh_arguments, plan_receipt_refresh, receipt_refresh_stage,
-        render_scope_drift,
+        MISSING_LEASE_GUIDANCE, MISSING_STORED_LEASE, evaluate_live_gate, governance_gate,
+        parse_gate_arguments, parse_refresh_arguments, plan_receipt_refresh, receipt_refresh_stage,
+        refresh_receipt, render_scope_drift,
     };
-    use crate::github_service::with_test_github_service;
+    use crate::{
+        github_service::with_test_github_service, issue_wire_commands::resolve_named_block_run_id,
+    };
     use larch_adapters::GixRepository;
     use larch_core::{
-        BlockerSnapshotRow, DESIGNED_PREFIX, PLAN_MARKER, PlanReceipt, ReceiptRefreshStage,
-        hash_blocker_rows, hash_owner_rows, hash_plan_block, parse_named_block, parse_owner_block,
-        upsert_receipt,
+        BlockerSnapshotRow, DESIGNED_PREFIX, IMPLEMENTING_PREFIX, ImplementationLease, PLAN_MARKER,
+        PlanReceipt, ReceiptRefreshStage, hash_blocker_rows, hash_owner_rows, hash_plan_block,
+        parse_named_block, parse_owner_block, upsert_implementation_lease, upsert_receipt,
     };
-    use larch_test_support::{GitFixture, GitRepository, IssueServiceExchange, IssueServiceStub};
+    use larch_test_support::{
+        GitFixture, GitRepository, HttpResponse, HttpResponseBuilder, IssueServiceExchange,
+        IssueServiceStub,
+    };
     use serde_json::json;
-    use std::{ffi::OsString, fs, process::ExitCode, sync::Arc};
+    use std::{
+        ffi::OsString,
+        fs,
+        process::ExitCode,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
     use tempfile::TempDir;
 
     fn loopback_service(
@@ -1041,7 +1088,9 @@ mod tests {
         value["url"] = json!(format!(
             "https://example.test/repos/owner/repo/issues/{number}"
         ));
-        value["repository_url"] = json!("https://example.test/repos/owner/repo");
+        // Issue lists drop rows of another repository, so keep the recorded API host.
+        let recorded = value["repository_url"].as_str().expect("repository URL");
+        value["repository_url"] = json!(recorded.replace("/o/r", "/owner/repo"));
         value["html_url"] = json!(format!("https://github.com/owner/repo/issues/{number}"));
         value["labels"] = json!([]);
         value["updated_at"] = json!(updated_at);
@@ -1124,9 +1173,39 @@ mod tests {
         assert_eq!(server.finish().expect("stub completed").len(), 1);
     }
 
-    #[test]
-    #[allow(clippy::too_many_lines)] // One ordered mutation exchange verifies CAS, read-back, and refreshed evidence.
-    fn refresh_mutates_only_the_plan_block_and_rewrites_preflight_evidence() {
+    const REFRESH_PLAN: &str = "### UPDATED: tracked.txt\n\nKeep the tracked fixture stable.\n\n## Breaking changes and migration\n\nNone.\n";
+
+    /// A preflight-bound receipt whose base target has advanced by one commit.
+    struct RefreshFixture {
+        repository: GitRepository,
+        preflight: TempDir,
+        previous_base: String,
+        base_sha: String,
+        old_body: String,
+    }
+
+    impl RefreshFixture {
+        fn arguments(&self) -> Vec<OsString> {
+            vec![
+                "--issue".into(),
+                "7".into(),
+                "--repo".into(),
+                "owner/repo".into(),
+                "--repo-root".into(),
+                self.repository.root().as_os_str().into(),
+                "--preflight-tmpdir".into(),
+                self.preflight.path().as_os_str().into(),
+                "--base-ref".into(),
+                "origin/main".into(),
+                "--previous-base-sha".into(),
+                self.previous_base.clone().into(),
+                "--base-sha".into(),
+                self.base_sha.clone().into(),
+            ]
+        }
+    }
+
+    fn refresh_fixture(title: &str) -> RefreshFixture {
         let repository = GitRepository::builder(GitFixture::Refs)
             .build()
             .expect("git fixture");
@@ -1134,35 +1213,20 @@ mod tests {
         repository
             .write("second.txt", b"second\n")
             .expect("write second file");
-        assert!(
-            repository
-                .git(["add", "second.txt"])
-                .expect("git add")
-                .success()
-        );
-        assert!(
-            repository
-                .git(["commit", "--quiet", "-m", "second"])
-                .expect("git commit")
-                .success()
-        );
-        assert!(
-            repository
-                .git(["update-ref", "refs/remotes/origin/main", "HEAD"])
-                .expect("update base ref")
-                .success()
-        );
+        for arguments in [
+            &["add", "second.txt"][..],
+            &["commit", "--quiet", "-m", "second"],
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        ] {
+            assert!(repository.git(arguments).expect("run git").success());
+        }
         let base_sha = sha(&repository, "origin/main");
-        let plan = "### UPDATED: tracked.txt\n\nKeep the tracked fixture stable.\n\n## Breaking changes and migration\n\nNone.\n";
-        let seed =
-            format!("Before.\n<!-- larch:plan:start -->\n{plan}<!-- larch:plan:end -->\nAfter.\n");
-        let prior = receipt(&seed, &previous_base);
-        let old_body = upsert_receipt(&seed, &prior).expect("old receipt");
-        let next = receipt(&old_body, &base_sha);
-        let new_body = upsert_receipt(&old_body, &next).expect("new receipt");
-        let title = format!("{DESIGNED_PREFIX}refresh");
+        let seed = format!(
+            "Before.\n<!-- larch:plan:start -->\n{REFRESH_PLAN}<!-- larch:plan:end -->\nAfter.\n"
+        );
+        let old_body = upsert_receipt(&seed, &receipt(&seed, &previous_base)).expect("old receipt");
         let preflight = TempDir::new().expect("preflight root");
-        fs::write(preflight.path().join("plan-from-issue.txt"), plan).expect("write plan");
+        fs::write(preflight.path().join("plan-from-issue.txt"), REFRESH_PLAN).expect("write plan");
         fs::write(
             preflight.path().join("issue.json"),
             format!(
@@ -1178,6 +1242,30 @@ mod tests {
             ),
         )
         .expect("write issue snapshot");
+        RefreshFixture {
+            repository,
+            preflight,
+            previous_base,
+            base_sha,
+            old_body,
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // One ordered mutation exchange verifies CAS, read-back, and refreshed evidence.
+    fn refresh_mutates_only_the_plan_block_and_rewrites_preflight_evidence() {
+        let title = format!("{DESIGNED_PREFIX}refresh");
+        let fixture = refresh_fixture(&title);
+        let arguments = fixture.arguments();
+        let RefreshFixture {
+            repository,
+            preflight,
+            base_sha,
+            old_body,
+            ..
+        } = fixture;
+        let next = receipt(&old_body, &base_sha);
+        let new_body = upsert_receipt(&old_body, &next).expect("new receipt");
         let old_issue = issue_response(7, &title, &old_body, "2026-08-20T00:00:00Z");
         let new_issue = issue_response(7, &title, &new_body, "2026-08-20T00:00:01Z");
         let (github, server) = loopback_service([
@@ -1224,23 +1312,6 @@ mod tests {
             )
             .expect("snapshot read-back"),
         ]);
-        let arguments: Vec<OsString> = vec![
-            "--issue".into(),
-            "7".into(),
-            "--repo".into(),
-            "owner/repo".into(),
-            "--repo-root".into(),
-            repository.root().as_os_str().into(),
-            "--preflight-tmpdir".into(),
-            preflight.path().as_os_str().into(),
-            "--base-ref".into(),
-            "origin/main".into(),
-            "--previous-base-sha".into(),
-            previous_base.into(),
-            "--base-sha".into(),
-            base_sha.clone().into(),
-        ];
-
         let code = with_test_github_service(github, || plan_receipt_refresh(&arguments));
 
         assert_eq!(code, ExitCode::SUCCESS);
@@ -1263,12 +1334,334 @@ mod tests {
         ship_arguments.extend(["--stage".into(), "ship".into()]);
         let ship_request = parse_refresh_arguments(&ship_arguments).expect("ship arguments");
         let git = GixRepository::open(repository.root()).expect("repository");
-        let ship_drift = render_scope_drift(&ship_request, &git, plan).expect("ship drift");
+        let ship_drift = render_scope_drift(&ship_request, &git, REFRESH_PLAN).expect("ship drift");
         assert!(
             ship_drift.starts_with(
                 "- **Ship plan-receipt scope refresh**: semantic materiality passed.\n"
             )
         );
         assert!(!ship_drift.contains("**Preflight plan-receipt scope refresh**"));
+    }
+
+    /// The live GitHub state one admission or refresh reads. `None` refuses the read.
+    #[derive(Clone)]
+    struct LiveIssues {
+        blocked_by: Option<Vec<u64>>,
+        open: Option<Vec<serde_json::Value>>,
+    }
+
+    /// Answer each read from `live`; a write is answered `405` and stays in the log.
+    ///
+    /// `on_read` runs before each read is answered.
+    fn live_service(
+        live: LiveIssues,
+        on_read: impl Fn() + Send + Sync + 'static,
+    ) -> (
+        Arc<dyn Fn() -> larch_adapters::github::OctocrabGitHubService + Send + Sync>,
+        IssueServiceStub,
+    ) {
+        let server = IssueServiceStub::start_with_handler(move |request| {
+            if request.method != "GET" {
+                return stub_response(405, &json!({}));
+            }
+            on_read();
+            let path = request.path.split('?').next().unwrap_or_default();
+            let issues = live.open.as_deref();
+            let find = |number: u64| {
+                issues
+                    .unwrap_or_default()
+                    .iter()
+                    .find(|issue| issue["number"] == number)
+                    .cloned()
+            };
+            let answer = match path.strip_prefix("/repos/owner/repo/") {
+                Some("issues/7/dependencies/blocked_by") => {
+                    live.blocked_by.as_ref().map(|numbers| {
+                        json!(
+                            numbers
+                                .iter()
+                                .filter_map(|number| find(*number))
+                                .collect::<Vec<_>>()
+                        )
+                    })
+                }
+                Some("issues") => issues.map(|issues| json!(issues)),
+                Some("pulls") => Some(json!([])),
+                Some(other) => other
+                    .strip_prefix("issues/")
+                    .and_then(|number| find(number.parse().ok()?)),
+                None => None,
+            };
+            answer.map_or_else(
+                || stub_response(404, &json!({"message": "Not Found"})),
+                |body| stub_response(200, &body),
+            )
+        })
+        .expect("start live issue stub");
+        let base_url = server.base_url().to_owned();
+        let factory = Arc::new(move || {
+            larch_adapters::github::OctocrabGitHubService::with_test_base(&base_url)
+        });
+        (factory, server)
+    }
+
+    fn stub_response(status: u16, body: &serde_json::Value) -> HttpResponse {
+        HttpResponseBuilder::new(status)
+            .header("content-type", "application/json")
+            .expect("response header")
+            .body(body.to_string())
+            .build()
+            .expect("stub response")
+    }
+
+    fn owner_rows(rows: &str) -> String {
+        format!("<!-- larch:owners:start -->\n{rows}\n<!-- larch:owners:end -->\n")
+    }
+
+    fn lease(run_id: &str, updated_at: &str) -> ImplementationLease {
+        ImplementationLease {
+            run_id: run_id.to_owned(),
+            branch: "feature/other".to_owned(),
+            base: "a".repeat(40),
+            plan: "b".repeat(64),
+            updated_at: updated_at.to_owned(),
+        }
+    }
+
+    /// Admit issue 7 on `body` and return its blocking and report-only rows.
+    fn admit(
+        repository: &GitRepository,
+        body: &str,
+        live: &LiveIssues,
+    ) -> (ExitCode, Vec<String>, Vec<String>) {
+        let body_file = repository.root().join("gate-body.md");
+        fs::write(&body_file, body).expect("write body");
+        let arguments: [OsString; 10] = [
+            "--issue".into(),
+            "7".into(),
+            "--repo".into(),
+            "owner/repo".into(),
+            "--body-file".into(),
+            body_file.into_os_string(),
+            "--repo-root".into(),
+            repository.root().as_os_str().into(),
+            "--head-sha".into(),
+            sha(repository, "HEAD").into(),
+        ];
+        let request = parse_gate_arguments(&arguments).expect("gate arguments");
+        let (github, server) = live_service(live.clone(), || ());
+        let (code, verdict) = with_test_github_service(github, || {
+            (governance_gate(&arguments), evaluate_live_gate(&request))
+        });
+        assert!(
+            server
+                .finish()
+                .expect("stub requests")
+                .iter()
+                .all(|request| request.method == "GET"),
+            "admission must not write"
+        );
+        let mut report_only = verdict.parity.report_only();
+        report_only.extend(verdict.owners.report_only.iter().cloned());
+        (code, verdict.blocking_reasons(), report_only)
+    }
+
+    /// The issue under test has no parent, leaf title, or migration marker.
+    #[test]
+    fn an_ordinary_issue_is_refused_on_each_failed_admission_check() {
+        let repository = GitRepository::builder(GitFixture::Refs)
+            .build()
+            .expect("git fixture");
+        let plan = "Correct one sentence.\n<!-- larch:plan:start -->\n### UPDATED: tracked.txt\n\nCorrect it.\n<!-- larch:plan:end -->\n";
+        let stamped =
+            upsert_receipt(plan, &receipt(plan, &sha(&repository, "HEAD"))).expect("receipt");
+        let dependent = format!("{plan}Native blocker: #9.\n");
+        let owned = format!(
+            "{plan}{}",
+            owner_rows("COMMAND\tissue\tcreate\nCREATE\tshared-owner\ttracked.txt")
+        );
+        let blocker = issue_response(9, "Blocker", "", "2026-08-20T00:00:00Z");
+        let rival = issue_response(
+            8,
+            &format!("{IMPLEMENTING_PREFIX}Other"),
+            &owner_rows("COMMAND\tissue\tlist\nCREATE\tshared-owner\ttracked.txt"),
+            "2026-08-20T00:00:00Z",
+        );
+        let live = |blocked_by: &[u64], open: &[&serde_json::Value]| LiveIssues {
+            blocked_by: Some(blocked_by.to_vec()),
+            open: Some(open.iter().map(|issue| (*issue).clone()).collect()),
+        };
+
+        for (name, body, live) in [
+            ("current receipt", stamped.as_str(), live(&[], &[])),
+            ("native edge present", &dependent, live(&[9], &[&blocker])),
+            ("no active rival", &owned, live(&[], &[&blocker])),
+        ] {
+            assert_eq!(
+                admit(&repository, body, &live),
+                (ExitCode::SUCCESS, vec![], vec![]),
+                "{name}"
+            );
+        }
+        for (body, live, reason) in [
+            (
+                dependent.as_str(),
+                live(&[], &[&blocker]),
+                "missing-native-blocker-edge issue=#9",
+            ),
+            (
+                plan,
+                LiveIssues {
+                    blocked_by: None,
+                    open: Some(vec![]),
+                },
+                "blocker-read-unavailable",
+            ),
+            (
+                &stamped.replace("Correct it.", "Rewrite it."),
+                live(&[], &[]),
+                "stale-plan-body",
+            ),
+            (
+                &format!("{plan}{}", owner_rows("CREATE\tshared-owner\ttracked.txt")),
+                live(&[], &[]),
+                "owner-block-invalid defect=invalid-owner-command",
+            ),
+            (
+                &owned,
+                live(&[], &[&rival]),
+                "active-owner-conflict owner=shared-owner issue=#8",
+            ),
+            (
+                &owned,
+                LiveIssues {
+                    blocked_by: Some(vec![]),
+                    open: None,
+                },
+                "owner-scan-unavailable",
+            ),
+        ] {
+            assert_eq!(
+                admit(&repository, body, &live),
+                (ExitCode::FAILURE, vec![reason.to_owned()], vec![]),
+                "{reason}"
+            );
+        }
+
+        let abandoned = issue_response(
+            8,
+            &format!("{IMPLEMENTING_PREFIX}Other"),
+            &upsert_implementation_lease("", &lease("run-8", "2026-01-01T00:00:00Z"))
+                .expect("stale lease"),
+            "2026-01-01T00:00:00Z",
+        );
+        let (code, blocking, report_only) = admit(&repository, &owned, &live(&[], &[&abandoned]));
+        assert_eq!((code, blocking), (ExitCode::SUCCESS, vec![]));
+        assert_eq!(report_only.len(), 1, "{report_only:?}");
+        assert!(
+            report_only[0].starts_with("stale-implementation-lease issue=#8 age_hours="),
+            "{report_only:?}"
+        );
+    }
+
+    #[test]
+    fn refresh_refuses_a_moved_base_a_changed_blocker_and_a_lease_it_lacks() {
+        let managed = format!("{IMPLEMENTING_PREFIX}refresh");
+        let fixture = refresh_fixture(&managed);
+        let leased = upsert_implementation_lease(
+            &fixture.old_body,
+            &lease("run-owner", "2026-08-20T00:00:00Z"),
+        )
+        .expect("lease");
+        let malformed = format!(
+            "{}<!-- larch:implementation-lease v1 run_id=run-owner -->\n",
+            fixture.old_body
+        );
+        let bad_branch = leased.replace("branch=feature/other", "branch=a..b");
+        let bad_time = leased.replace("updated_at=2026-08-20", "updated_at=2026-13-20");
+        assert!(bad_branch != leased && bad_time != leased);
+        let blocker = issue_response(9, "Blocker", "", "2026-08-20T00:00:00Z");
+        let base_ref = fixture
+            .repository
+            .root()
+            .join(".git/refs/remotes/origin/main");
+        // The base moves while GitHub answers read number `moving_read`, if any.
+        let refresh = |body: &str, run_id: Option<&str>, blocked_by: &[u64], moving_read: usize| {
+            let mut arguments = fixture.arguments();
+            if let Some(run_id) = run_id {
+                arguments.extend(["--run-id".into(), run_id.into()]);
+            }
+            let request = parse_refresh_arguments(&arguments).expect("refresh arguments");
+            let target = issue_response(7, &managed, body, "2026-08-20T00:00:00Z");
+            let live = LiveIssues {
+                blocked_by: Some(blocked_by.to_vec()),
+                open: Some(vec![target, blocker.clone()]),
+            };
+            let (base_ref, moved) = (base_ref.clone(), format!("{}\n", fixture.previous_base));
+            let reads = AtomicUsize::new(0);
+            let (github, server) = live_service(live, move || {
+                if reads.fetch_add(1, Ordering::Relaxed) + 1 == moving_read {
+                    fs::write(&base_ref, &moved).expect("move base ref");
+                }
+            });
+            let result = with_test_github_service(github, || refresh_receipt(&request));
+            let methods = server
+                .finish()
+                .expect("stub requests")
+                .into_iter()
+                .map(|request| request.method)
+                .collect::<Vec<_>>();
+            (result.expect_err("refresh must refuse"), methods)
+        };
+
+        // The owning run reaches the write, so each refusal below is its own check.
+        let (_, methods) = refresh(&leased, Some("run-owner"), &[], 0);
+        let reads_before_write = methods
+            .iter()
+            .position(|method| method != "GET")
+            .expect("the owning run writes");
+
+        // An ambient run id names a run other than the lease holder.
+        let unleased = if resolve_named_block_run_id("").is_none() {
+            MISSING_LEASE_GUIDANCE
+        } else {
+            "lease-run-mismatch"
+        };
+        for (body, run_id, blocked_by, reason) in [
+            (&leased, None, &[][..], unleased),
+            (
+                &fixture.old_body,
+                Some("run-owner"),
+                &[],
+                MISSING_STORED_LEASE,
+            ),
+            (&malformed, Some("run-owner"), &[], MISSING_STORED_LEASE),
+            (&bad_branch, Some("run-owner"), &[], MISSING_STORED_LEASE),
+            (&bad_time, Some("run-owner"), &[], MISSING_STORED_LEASE),
+            (&leased, Some("run-other"), &[], "lease-run-mismatch"),
+            (
+                &leased,
+                Some("run-owner"),
+                &[9],
+                "plan-receipt-refresh-governance-input-mismatch",
+            ),
+        ] {
+            let (detail, methods) = refresh(body, run_id, blocked_by, 0);
+            assert_eq!(detail, reason);
+            assert!(methods.iter().all(|method| method == "GET"), "{reason}");
+        }
+
+        // A base that moves during any read, the last one before the write
+        // included, refuses. It then stays moved.
+        for moving_read in 1..=reads_before_write {
+            fs::write(&base_ref, format!("{}\n", fixture.base_sha)).expect("restore base ref");
+            let (detail, methods) = refresh(&leased, Some("run-owner"), &[], moving_read);
+            assert_eq!(detail, "plan-receipt-refresh-base-moved");
+            assert_eq!(methods, vec!["GET"; reads_before_write], "{moving_read}");
+        }
+        assert_eq!(
+            refresh(&leased, Some("run-owner"), &[], 0),
+            ("plan-receipt-refresh-base-moved".to_owned(), vec![])
+        );
     }
 }

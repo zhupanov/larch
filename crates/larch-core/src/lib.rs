@@ -41,7 +41,6 @@ mod logging_util;
 mod main_cache;
 pub mod mermaid;
 mod message_error;
-mod migration_audit;
 mod migration_governance;
 mod object_store;
 mod ordered_json;
@@ -433,16 +432,6 @@ pub use main_cache::{
     resolve_main_cache_merge_group_source, stage_candidate, validate_main_cache_source_sha,
     verify_candidate,
 };
-pub use migration_audit::{
-    AggregateFinding, CommandAuditIssue, CommandAuditKey, DependencySnapshot, FindingCategory,
-    IssueAuditEvidence, MIGRATION_AUDIT_COUNT_KEYS, MIGRATION_AUDIT_SCHEMA_VERSION,
-    MigrationAuditDefect, MigrationAuditReport, MigrationAuditRequest, MigrationAuditSnapshot,
-    MigrationIssueSnapshot, PLAN_DEFECT_TOKENS, PlanAuditEvidence, RepositoryAuditFinding,
-    RepositoryFindingSource, RustLineBudgetDeviation, RustLineBudgetDeviationParse,
-    build_command_audit_issue, build_migration_audit_report, is_chief_migration_leaf,
-    parse_rust_line_budget_deviation, render_command_audit_input, render_migration_audit_json,
-    render_migration_audit_table, validate_plan_facets,
-};
 pub use migration_governance::{
     BlockerSnapshotRow, FreshnessVerdict, GovernanceGateVerdict, GovernanceIssueSnapshot,
     LeaseAuditFinding, OwnerAdmissionRequest, OwnerAdmissionVerdict, OwnerBlock, OwnerBlockParse,
@@ -456,8 +445,8 @@ pub use migration_governance::{
     audit_stale_implementation_leases, compare_blocker_parity, compute_scope_fingerprint,
     declared_scope_paths, evaluate_governance_gate, evaluate_owner_admission, format_gate_refusal,
     hash_blocker_rows, hash_owner_rows, hash_plan_block, migration_requires_owner_block,
-    normalize_state, owner_keys_from_rows, parse_native_blocker_refs, parse_owner_block,
-    parse_receipt, plan_scope_declarations, receipt_marker_present, render_receipt, upsert_receipt,
+    owner_keys_from_rows, parse_native_blocker_refs, parse_owner_block, parse_receipt,
+    plan_scope_declarations, receipt_marker_present, render_receipt, upsert_receipt,
     validate_receipt_freshness,
 };
 pub use object_store::{

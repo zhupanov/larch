@@ -923,8 +923,8 @@ impl GitHubResponseLimits {
 
 /// Scope for the overall deadline of one paginated issue-list operation.
 ///
-/// The exhaustive-history exception keeps each page read bounded while its
-/// caller owns a separately bounded aggregate deadline.
+/// The exhaustive-history exception gives each page read its own deadline. The
+/// policy's page limit bounds how many pages one operation may read.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GitHubIssueListTimeoutScope {
     /// One overall deadline covers the complete paginated issue list.
@@ -1014,16 +1014,6 @@ impl GitHubTransportPolicy {
                 nesting_depth: 64,
             },
         }
-    }
-
-    /// Fixed deadline for one complete migration-audit snapshot.
-    ///
-    /// This is intentionally separate from the client's per-operation timeout:
-    /// a slow individual request keeps the ordinary 60-second bound, while the
-    /// complete exhaustive-history read may consume up to three minutes.
-    #[must_use]
-    pub const fn migration_audit_aggregate_timeout() -> Duration {
-        Duration::from_secs(180)
     }
 
     #[must_use]
@@ -1754,10 +1744,6 @@ mod tests {
         assert_eq!(
             audit.issue_list_timeout_scope(),
             GitHubIssueListTimeoutScope::PerPage
-        );
-        assert_eq!(
-            GitHubTransportPolicy::migration_audit_aggregate_timeout(),
-            Duration::from_secs(180)
         );
         assert_eq!(audit.limits().body_bytes(), standard.limits().body_bytes());
         assert_eq!(audit.limits().string_bytes(), 256 * 1024);

@@ -531,6 +531,24 @@ impl<'service> IssueMutationOwner<'service> {
         authorization: &LiveMutationRequest<'_>,
         request: &IssueMutationRequest,
     ) -> Result<VerifiedIssueMutation, IssueMutationError> {
+        self.apply_if(cancellation, authorization, request, || Ok(()))
+            .await
+    }
+
+    /// [`Self::apply`], with a local `precondition` checked after the last read
+    /// and right before the write.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::apply`], or the reason `precondition` refuses with, in which
+    /// case nothing is written.
+    pub async fn apply_if(
+        &self,
+        cancellation: &dyn ProcessCancellation,
+        authorization: &LiveMutationRequest<'_>,
+        request: &IssueMutationRequest,
+        precondition: impl FnOnce() -> Result<(), &'static str>,
+    ) -> Result<VerifiedIssueMutation, IssueMutationError> {
         authorize(authorization)?;
         validate_issue_mutation_request(request)?;
         let _mutation = self.service.mutation_lock.lock().await;
@@ -549,6 +567,7 @@ impl<'service> IssueMutationOwner<'service> {
                 fields: redacted.fields.clone(),
             });
         }
+        precondition().map_err(IssueMutationError::new)?;
         if let Err(error) = self
             .perform_write(cancellation, &redacted, &before, body.as_deref())
             .await
