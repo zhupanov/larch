@@ -9,7 +9,7 @@ use super::{
     land_check::check_one,
     locks::{Taken, alive, lock_dir, take, try_lock, unlock},
     read_file,
-    scripted::{GitWorkspace, MergeInFailure, Workspace, merge_target_in},
+    scripted::{GitWorkspace, MergeInFailure, Workspace, await_head, merge_target_in},
     steps::{question_reads, step_op},
 };
 use larch_core::implement_epic::{
@@ -852,6 +852,26 @@ impl Lander<'_> {
                         attempt,
                         "the base does not merge cleanly",
                     ))));
+                }
+                // The PR's record may lag behind its branch (#9747). Once it
+                // shows the branch's head, the next try judges that head as
+                // one this landing did not make.
+                UpdateResult::HeadMoved(at) => {
+                    let why = match await_head(self.forge, self.pace, &attempt.pr, &at).await {
+                        Ok(shown) if shown == at => return Ok(Next::Again),
+                        Ok(shown) => format!(
+                            "{} shows {shown} though its branch is at {at}: ask again",
+                            attempt.pr
+                        ),
+                        Err(error) => format!("{}: {error}", attempt.pr),
+                    };
+                    return Ok(Next::Done(Some(Landing::Blocked(why))));
+                }
+                UpdateResult::Refused(why) => {
+                    return Ok(Next::Done(Some(Landing::Blocked(format!(
+                        "{}: {why}",
+                        attempt.pr
+                    )))));
                 }
                 // Under protocol 2 the fallback is the guarded merge-in: from
                 // the source project, at a head it knows, never a default
