@@ -98,6 +98,31 @@ fn checks_the_directory_the_declared_name_and_command_files() {
 }
 
 #[test]
+fn rejects_frontmatter_that_hides_the_declared_name() {
+    for frontmatter in [
+        "  name: clear\n  description: fixture",
+        "{name: clear, description: fixture}",
+        "{\n  name: clear,\n  description: fixture\n}",
+        "? name\n: clear",
+        "description: fixture",
+    ] {
+        let repository = repository();
+        repository.write(
+            "skills/harmless/SKILL.md",
+            format!("---\n{frontmatter}\n---\n\nname: body\n").as_bytes(),
+        );
+        assert_finding(
+            &repository,
+            "skills/harmless/SKILL.md:1: frontmatter must declare the skill",
+        );
+    }
+
+    let folded = repository();
+    folded.write("skills/harmless/SKILL.md", b"---\nname:\n  clear\n---\n");
+    assert_finding(&folded, "skills/harmless/SKILL.md:2: public name \"\" must use");
+}
+
+#[test]
 fn applies_each_tool_name_comparison_and_the_public_grammar() {
     let folded = repository();
     write_skill(&folded, "skills/harmless", "WhoAmI");
@@ -169,6 +194,13 @@ fn an_exception_admits_only_its_recorded_skill() {
     let elsewhere = repository();
     write_skill(&elsewhere, "skills/other", "status");
     assert_finding(&elsewhere, "skills/other/SKILL.md:4: /status is already");
+
+    let replaced = repository();
+    write_skill(&replaced, "skills/status", "unrelated");
+    assert_finding(
+        &replaced,
+        "exception for /status does not cover /unrelated, which skills/status/SKILL.md declares",
+    );
 
     for (from, to, expected) in [
         (

@@ -153,7 +153,7 @@ The agent tool-contract checks (rules A012 and A013) are owned by the pinned `ag
 
 #### Reserved skill names
 
-A tool runs its own command when a skill has the same name, so `larch lint rule reserved-skill-names` refuses such a name. It compares whole names: `/status-report` is fine although `/status` is taken. A skill that can also be typed as `/larch:<name>` is checked by its bare name.
+A tool runs its own command when a skill has the same name, so `larch lint rule reserved-skill-names` refuses such a name. It compares whole names: `/status-report` is fine although `/status` is taken. A skill that can also be typed as `/larch:<name>` is checked by its bare name. Each skill must declare its name on an unindented `name:` line of its frontmatter; other YAML forms are refused, because they could hide a name from the rule.
 
 `crates/larch-lint/data/reserved-skill-names.toml` has one `[[hosts]]` row per tool. A row records the version it applies to (`scope`), the date it was read (`checked`), where it was read (`sources`), and how the tool compares names (`matching`). A missing field, a malformed name, or a name listed twice stops the rule with exit code 2.
 
@@ -164,7 +164,7 @@ To refresh a row, install the tool's current release, read its list again, and u
 3. **Cursor**: in the `*.js` files beside the installed `cursor-agent`, find the command objects, which have an `id`, a `title` and sometimes `boostedAlts`, the aliases. Add the directory names under `~/.cursor/skills-cursor` and the built-in skills at <https://cursor.com/docs/skills> as `bundled`. List a name that is both a command and a skill once, as a command.
 4. Run `scripts/larch.sh lint rule reserved-skill-names`. If a tool has taken a name larch uses, rename the skill.
 
-The three `[[exceptions]]` rows cover `/design`, `/review` and `/status` until their agreed renames. Each row names one skill file, its replacement, the epic, the date and the condition for removal. The rule accepts no other skill there, and a row fails once its skill is gone, its replacement exists or no tool reserves the name. Delete the row in the pull request that renames the skill.
+The three `[[exceptions]]` rows cover `/design`, `/review` and `/status` until their agreed renames. Each row names one skill file, its replacement, the epic, the date and the condition for removal. The rule accepts no other skill there, and a row fails once its skill is gone or declares another name, its replacement exists or no tool reserves the name. Delete the row in the pull request that renames the skill.
 
 There are four pre-commit-driven paths:
 

@@ -112,8 +112,8 @@ impl Rule for ReservedSkillNamesRule {
             format!("{INVENTORY_PATH}: reserved-name inventory is missing"),
         )?;
         let inventory = parse_inventory(&text)?;
-        let names = public_names(repository)?;
         let mut findings = check_manifests(repository)?;
+        let names = public_names(repository, &mut findings)?;
         for name in &names {
             findings.extend(check_name(name, &inventory));
         }
@@ -228,12 +228,26 @@ fn invalid(message: impl std::fmt::Display) -> LintError {
 }
 
 /// Collect the directory name and the declared name of every entry file.
-fn public_names(repository: &Repository) -> Result<Vec<PublicName>, LintError> {
+///
+/// A skill must declare its name on a plain unindented line. Every other YAML
+/// form, such as an indented or a flow-style mapping, is a finding, so it can't
+/// hide a name from this rule.
+fn public_names(
+    repository: &Repository,
+    findings: &mut Vec<Finding>,
+) -> Result<Vec<PublicName>, LintError> {
     let mut names = Vec::new();
     for path in PathSelector::new(SKILL_PATTERNS, &[])?.select(repository) {
         let directory = path.as_str().split('/').nth_back(1).unwrap_or_default();
         let source = repository.read_utf8(path)?;
         let declared = declared_names(&source);
+        if declared.is_empty() {
+            findings.push(Finding::new(
+                path.as_str(),
+                1,
+                "frontmatter must declare the skill on an unindented `name: <name>` line",
+            ));
+        }
         if declared.iter().all(|(_, name)| name != directory) {
             names.push(PublicName {
                 name: directory.to_owned(),
@@ -399,6 +413,12 @@ fn check_exception(
         .any(|public| public.name == *skill && public.path == *path)
     {
         problems.push("is stale: the skill is gone".to_owned());
+    }
+    if let Some(other) = names
+        .iter()
+        .find(|public| public.path == *path && public.name != *skill)
+    {
+        problems.push(format!("does not cover /{}, which {path} declares", other.name));
     }
     if names.iter().any(|public| public.name == *replacement) {
         problems.push(format!("is stale: /{replacement} exists"));
