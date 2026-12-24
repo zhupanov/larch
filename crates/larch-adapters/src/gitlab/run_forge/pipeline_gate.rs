@@ -275,6 +275,44 @@ mod pipeline_gate_tests {
     }
 
     #[tokio::test]
+    async fn a_required_failure_beside_a_button_below_is_red() {
+        let child =
+            |allowed: bool| json!([bridge(8, "running", allowed, &pipeline(60, 43, "running"))]);
+        let jobs = |first: Value| json!([first, job(3, "manual", false), job(4, "created", false)]);
+        let below = |jobs: Value, bridges: Value| vec![("g%2Fq", 60, jobs, bridges)];
+        let at = |id: u64| [("8".to_owned(), format!("https://gl/p/{id}"))];
+        for status in ["failed", "canceled"] {
+            let failed = below(jobs(job(2, status, false)), json!([]));
+            let red = with("running", child(false), failed).await;
+            assert_eq!((red.decision, red.failed), (RED, at(60).to_vec()));
+            // Allowed to fail, in the child or at its bridge: the button holds.
+            for (outer, inner) in [(false, true), (true, false)] {
+                let allowed = below(jobs(job(2, status, inner)), json!([]));
+                let allowed = with("running", child(outer), allowed).await;
+                assert_eq!(allowed.decision, MANUAL, "{status} {outer} {inner}");
+                assert!(allowed.failed.is_empty(), "{:?}", allowed.failed);
+            }
+        }
+        let green = || jobs(job(2, "success", false));
+        for (allowed, decision) in [(false, RED), (true, MANUAL)] {
+            let nested = json!([bridge(9, "failed", allowed, &pipeline(61, 43, "failed"))]);
+            let nested = with("running", child(false), below(green(), nested)).await;
+            assert_eq!(nested.decision, decision, "a failed bridge below");
+            assert_eq!(
+                nested.failed,
+                if allowed { vec![] } else { at(61).to_vec() }
+            );
+        }
+        let runs = json!([
+            job(2, "failed", false),
+            job(3, "manual", false),
+            job(4, "running", false)
+        ]);
+        let runs = with("running", child(false), below(runs, json!([]))).await;
+        assert_eq!(runs.decision, Decision::Wait, "the rest still runs");
+    }
+
+    #[tokio::test]
     async fn a_downstream_pipeline_with_no_status_is_noted() {
         let mut null = pipeline(60, 43, "running");
         null["status"] = Value::Null;
@@ -295,6 +333,20 @@ mod pipeline_gate_tests {
                 "{:?}",
                 waits.notes
             );
+            // Other work that runs, at either level, hides it no more.
+            let beside = json!([
+                job(7, "running", false),
+                bridge(8, "running", false, &child)
+            ]);
+            let beside = with("running", beside, vec![]).await;
+            assert_eq!(beside.decision, Decision::Wait);
+            assert_eq!(beside.notes, waits.notes);
+            let first = json!([bridge(6, "running", false, &pipeline(61, 43, "running"))]);
+            let nested = json!([bridge(8, "running", false, &child)]);
+            let jobs = json!([job(2, "running", false)]);
+            let nested = with("running", first, vec![("g%2Fq", 61, jobs, nested)]).await;
+            assert_eq!(nested.decision, Decision::Wait);
+            assert_eq!(nested.notes, waits.notes);
         }
     }
 

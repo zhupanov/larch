@@ -15,7 +15,7 @@ mod gating_tests {
         settings::limits,
         table::{StateTable, Step, StepKind, StepState},
     };
-    use larch_test_support::{CallHook, FakePipeline, FakeStart};
+    use larch_test_support::{CallHook, FakePipeline, FakeRunForge, FakeStart};
 
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
     const MERGE: &str = "feedfacefeedfacefeedfacefeedfacefeedface";
@@ -1011,6 +1011,37 @@ mod gating_tests {
                 verdict.starts_with("full CI timeout: ") && verdict.ends_with("read with no head"),
                 "{verdict}"
             );
+        }
+    }
+
+    /// Take the change's head away for each gate's read of it, and give it
+    /// back for the wait's own.
+    fn headless_gates(forge: &std::sync::Arc<FakeRunForge>, pr: &str) {
+        let hook = |head: &'static str, again: bool| {
+            let (forge, pr) = (forge.clone(), pr.to_owned());
+            CallHook(Box::new(move || {
+                forge.state().changes.get_mut(&pr).expect("change").head = head.to_owned();
+                if again {
+                    headless_gates(&forge, &pr);
+                }
+            }))
+        };
+        let mut state = forge.state();
+        state.before.insert("gating_ci".to_owned(), hook("", false));
+        let back = hook(HEAD, true);
+        state.before.insert("read_change".to_owned(), back);
+    }
+
+    #[test]
+    fn a_gate_read_with_no_head_is_no_absent_ci() {
+        for start in [true, false] {
+            let (world, pr, _) = world(ForgeKind::GitLab);
+            headless_gates(&world.forge, &pr);
+            let (result, notes) = wait(&world, &pr, HEAD, start);
+            let error = timed_out(result);
+            assert!(error.ends_with("read with no head"), "{error}");
+            assert_eq!(notes, [format!("{pr} was read with no head")]);
+            assert_eq!(starts(&world), 0);
         }
     }
 

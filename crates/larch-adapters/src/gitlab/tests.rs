@@ -3583,6 +3583,15 @@ mod gitlab_tests {
                 Exchange::new("GET", &format!("{P}/pipelines/60"), 502, "bad gateway"),
                 Exchange::new("GET", &request, 200, &merge_request_at(HEAD, "null")),
                 Exchange::new(
+                    "GET",
+                    &request,
+                    200,
+                    &merge_request_at(HEAD, "null")
+                        .replace(&format!("\"sha\":\"{HEAD}\""), "\"sha\":null"),
+                ),
+                Exchange::new("GET", &request, 200, &merge_request_at("", merged)),
+                Exchange::new("GET", &request, 200, &merge_request_at("moved", "null")),
+                Exchange::new(
                     "POST",
                     &starts,
                     201,
@@ -3658,6 +3667,14 @@ mod gitlab_tests {
             harness.run(forge.gating_ci(change, HEAD)).expect("absent"),
             Gate::Absent
         );
+        for (why, gate) in [
+            ("neither head nor pipeline", Gate::NoHead),
+            ("a pipeline and no head", Gate::NoHead),
+            ("another head and no pipeline", Gate::NotYet),
+        ] {
+            let read = harness.run(forge.gating_ci(change, HEAD)).expect(why);
+            assert_eq!(read, gate, "{why}");
+        }
         assert_eq!(
             harness.run(forge.start_ci(change)).expect("started"),
             StartResult::Started {

@@ -974,6 +974,8 @@ pub enum Gate {
     /// A gating pipeline is there, but it is another commit's, or whose it is
     /// cannot yet be told.
     NotYet,
+    /// The change was read with no head, so nothing tells whose its CI is.
+    NoHead,
     /// No gating pipeline at all on the change.
     Absent,
 }

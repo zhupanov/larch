@@ -1125,6 +1125,12 @@ impl FakeRunForge {
             let item = state.changes.get(change).ok_or_else(|| not_found(change))?;
             (item.head.clone(), state.head_pipelines.get(change).cloned())
         };
+        if item_head.is_empty() {
+            return Ok(Gate::NoHead);
+        }
+        if !item_head.eq_ignore_ascii_case(head) {
+            return Ok(Gate::NotYet);
+        }
         let Some(id) = id else {
             return Ok(Gate::Absent);
         };
@@ -1143,18 +1149,17 @@ impl FakeRunForge {
             },
         };
         let iid = change.rsplit_once('!').map_or("", |(_, iid)| iid);
-        let ours = item_head.eq_ignore_ascii_case(head)
-            && match ci::head_pipeline(iid, &item_head, &sha, &pipeline.git_ref) {
-                HeadPipeline::Head => true,
-                HeadPipeline::MergedResults => {
-                    let key = format!("{}@{sha}", pipeline.project);
-                    match self.state().parents.get(&key) {
-                        Some(parents) => ci::merge_commit_of(parents, &item_head),
-                        None => return Ok(Gate::NotYet),
-                    }
+        let ours = match ci::head_pipeline(iid, &item_head, &sha, &pipeline.git_ref) {
+            HeadPipeline::Head => true,
+            HeadPipeline::MergedResults => {
+                let key = format!("{}@{sha}", pipeline.project);
+                match self.state().parents.get(&key) {
+                    Some(parents) => ci::merge_commit_of(parents, &item_head),
+                    None => return Ok(Gate::NotYet),
                 }
-                HeadPipeline::Other => false,
-            };
+            }
+            HeadPipeline::Other => false,
+        };
         if !ours {
             return Ok(Gate::NotYet);
         }

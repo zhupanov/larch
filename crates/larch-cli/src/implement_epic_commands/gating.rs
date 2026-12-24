@@ -92,9 +92,7 @@ impl<'a> Waiter<'a> {
         // With no head given, nothing shows whether it moved.
         if change.state == ChangeState::Open && change.head.is_empty() && ci::full_sha(head).is_ok()
         {
-            self.conflicts = 0;
-            self.note(vec![format!("{pr} was read with no head")]);
-            return Ok(None);
+            return Ok(self.no_head());
         }
         // A short head is refused whatever the state: a prefix of a merged
         // change's head would otherwise wait to the limit.
@@ -121,6 +119,10 @@ impl<'a> Waiter<'a> {
         }
         let what = format!("{pr}'s gating CI");
         let gate = self.read(&what, move || forge.gating_ci(pr, head)).await?;
+        // The gate reads the change again.
+        if gate == Gate::NoHead {
+            return Ok(self.no_head());
+        }
         // GitHub runs no PR CI at a head that conflicts with its target: a
         // conflict read twice in a row with no gating checks ends the wait.
         let checked = matches!(&gate, Gate::Ours { checks, .. } if !checks.is_empty());
@@ -142,9 +144,16 @@ impl<'a> Waiter<'a> {
                 self.decide(&change, settings, &checks, &url, seconds, &runs_in)
                     .await
             }
-            Gate::NotYet => Ok(None),
+            Gate::NotYet | Gate::NoHead => Ok(None),
             Gate::Absent => self.absent(settings, open).await,
         }
+    }
+
+    /// The change was read with no head: said, and asked again at the next poll.
+    fn no_head(&mut self) -> Option<CiResult> {
+        self.conflicts = 0;
+        self.note(vec![format!("{} was read with no head", self.pr)]);
+        None
     }
 
     async fn decide(

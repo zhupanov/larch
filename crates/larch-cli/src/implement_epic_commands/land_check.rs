@@ -296,7 +296,7 @@ impl<'a> Checker<'a> {
             .await
             .map_err(|error| error.to_string())?;
         let status = match gate {
-            Gate::NotYet => Some("pending"),
+            Gate::NotYet | Gate::NoHead => Some("pending"),
             // The landing would start the CI a configured head lacks.
             Gate::Absent => {
                 let project = project_of(pr).unwrap_or_default();
