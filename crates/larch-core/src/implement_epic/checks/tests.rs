@@ -72,6 +72,8 @@ mod checks_tests {
                 "findings-1.md",
                 "## 1. blocking: a\n## 2. not blocking: b\n## 3. not blocking: c\n",
             ),
+            ("findings-1-cursor.md", "heads: a\nresult: none\n"),
+            ("findings-1-opus.md", "heads: a\nresult: none\n"),
             (
                 "findings-1-codex.md",
                 "heads: x\n## 1. blocking: a\n## 2. not blocking: x\n## 3. not blocking: y\n## 4. not blocking: z\n",
@@ -112,6 +114,13 @@ mod checks_tests {
 
     const MERGED: &str = "settled: none\nlater: 2\n## 1. blocking: a still (open after round 1)\nraised by: cursor\nsrc/b.rs:2\n## 3. not blocking: c still (open after round 1)\nraised by: opus\n## 5. not blocking: codex new (new)\nraised by: codex\nsrc/a.rs:1\nwhy\nFix: x\n## 6. blocking: cursor new (new)\nraised by: cursor\n## 7. not blocking: opus new (new)\nraised by: opus\n";
 
+    /// [`reviewed`] by codex and cursor alone.
+    fn two_reviewed() -> Files {
+        let mut files = reviewed();
+        files.remove("findings-1-opus.md");
+        files
+    }
+
     /// Acceptance 2: codex settles 1, cursor holds it open and leaves 2 for
     /// later, opus holds 3 open, and each raises one new finding.
     #[test]
@@ -142,7 +151,7 @@ mod checks_tests {
     #[test]
     fn a_blocking_checkers_text_wins() {
         let step = with(
-            reviewed(),
+            two_reviewed(),
             &[
                 (
                     "findings-2-codex.md",
@@ -280,7 +289,7 @@ mod checks_tests {
         );
         let reviewers = names(&["codex", "cursor"]);
         let step = with(
-            reviewed(),
+            two_reviewed(),
             &[
                 (
                     "findings-2-codex.md",

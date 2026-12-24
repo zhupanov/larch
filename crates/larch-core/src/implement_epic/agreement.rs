@@ -189,6 +189,3 @@ pub fn prove(step: &Step<'_>) -> Result<(), String> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

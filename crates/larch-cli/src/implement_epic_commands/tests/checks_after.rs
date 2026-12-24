@@ -81,6 +81,7 @@ mod checks_after_tests {
             &world,
             &[
                 ("findings-1-codex.md", "heads: a\n## 1. blocking: x\n"),
+                ("findings-1-cursor.md", "heads: a\nresult: none\n"),
                 (
                     "findings-2.md",
                     "heads: a\nsettled: none\nlater: none\n## 1. blocking: x (open after round 1)\nraised by: codex\n",

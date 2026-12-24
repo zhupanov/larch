@@ -382,12 +382,7 @@ fn a_check_after_agreement_must_end_merged_or_exhausted() {
 fn a_merged_check_after_agreement_binds_its_answered_fix() {
     for kind in KINDS {
         let mut world = red_after_agreement(kind);
-        let check = format!(
-            "heads: {}\nsettled: none\nlater: none\nafter: 2\n\n## 1. blocking: still red\n\nwhy\n",
-            sha('b')
-        );
-        world.file("findings-3-codex.md", &check);
-        world.file("findings-3.md", &check);
+        world.check(3, &sha('b'), "\n## 1. blocking: still red\n\nwhy\n");
         let why = world.judge(&[&sha('b')]);
         assert!(
             blocked(&why).starts_with("finding 1 of findings-3.md blocks, and nothing decides it or answers it fixed"),
@@ -409,10 +404,19 @@ fn capped(kind: ForgeKind, heads: &str) -> World {
     world.review(heads, "\n## 1. blocking: a bug\n\nx\nsettled: accepted\n");
     world.check(2, heads, "\n## 1. blocking: a bug (open after round 2)\n\nx\n");
     world.check(3, heads, "\n## 1. blocking: a bug (open after round 3)\n\nx\n");
-    world.file("triage-4.md", "reviewers: codex\n");
+    world.file(
+        "triage-4.md",
+        "reviewers: codex\n\n## 1. contested: a bug\nraised: check-1\nseverity: blocking\nfix 1a (check-1): mend it\n",
+    );
+    for party in ["owner", "codex"] {
+        world.file(
+            &format!("vote-4-1-{party}.md"),
+            "## 1. keep: it is real\nseverity: blocking\n",
+        );
+    }
     world.file(
         "findings-4.md",
-        &format!("heads: {heads}\n\n## 1. blocking: a bug\n\nx\nsettled: majority\n"),
+        &format!("heads: {heads}\n\n## 1. blocking: a bug\nFix 1a: mend it\nsettled: agreed in round 1\n"),
     );
     world
 }
@@ -444,15 +448,11 @@ fn a_capped_two_pr_step_holds_the_fixed_pr_to_its_fix_and_the_other_to_its_read_
                 if order {
                     world.prs.reverse();
                     // Round 3's one reading, its PRs in this order.
-                    world.files.remove("findings-3-codex.md");
-                    world.file(
-                        "findings-3.md",
-                        &format!(
-                            "settled: none\nlater: none\nheads: {},{}\n\n## 1. blocking: a bug (open after round 3)\n\nx\n",
-                            sha('b'),
-                            sha('a')
-                        ),
-                    );
+                    let turned = format!("{},{}", sha('b'), sha('a'));
+                    for name in ["findings-3-codex.md", "findings-3.md"] {
+                        let text = world.files[name].replace(&heads, &turned);
+                        world.file(name, &text);
+                    }
                     landing.reverse();
                 }
                 let refs: Vec<&str> = landing.iter().map(String::as_str).collect();
@@ -530,7 +530,7 @@ fn two_fix_rounds(kind: ForgeKind, first: &str, second: &str) -> World {
     world.file("answers-4.md", &format!("## 1. fixed in {first}\n"));
     world.file(
         "findings-5.md",
-        &format!("heads: {first}\n\n## 2. blocking: a second bug\n\ny\nsettled: accepted\n"),
+        &format!("heads: {first}\n\n## 2. blocking: the job lint failed\nu\n"),
     );
     world.file("answers-5.md", &format!("## 2. fixed in {second}\n"));
     world
@@ -595,13 +595,6 @@ fn fixes_with_no_last_one_are_blocked() {
     for kind in KINDS {
         // The later fix of the same answers file: no ancestry, one round.
         let mut world = capped(kind, &sha('a'));
-        world.file(
-            "findings-4.md",
-            &format!(
-                "heads: {}\n\n## 1. blocking: a bug\n\nx\nsettled: majority\n\n## 2. blocking: b\n\ny\nsettled: majority\n",
-                sha('a')
-            ),
-        );
         world.file(
             "answers-4.md",
             &format!("## 1. fixed in {}\n## 2. fixed in {}\n", sha('1'), sha('2')),
@@ -988,5 +981,130 @@ fn readings_of_different_heads_block() {
         let record = world.files["inputs-1.md"].replace("step: s1", "step: s2");
         world.file("inputs-1.md", &record);
         assert_eq!(blocked(&world.judge(&[&sha('a')])), "inputs-1.md is step s2's");
+    }
+}
+
+/// #9765, acceptance 1: neither a red job's repair and its check nor a session
+/// file stands for a review, and a clean review does.
+#[test]
+fn only_a_full_review_establishes_agreement() {
+    for kind in KINDS {
+        let mut world = World::new(kind);
+        world.file("session-codex.md", "thread-0123456789\n");
+        world.file("findings-1.md", "## 1. blocking: the job test failed\nu\n");
+        world.check(2, &sha('a'), "");
+        let why = world.judge(&[&sha('a')]);
+        assert!(blocked(&why).starts_with("no full review ran"), "{why:?}");
+        world.review_round(3, &sha('a'), "");
+        assert_eq!(reviewed(&world.judge(&[&sha('a')])), READ);
+        world.file("findings-3-codex.md", &format!("heads: {}\n", sha('a')));
+        assert!(blocked(&world.judge(&[&sha('a')])).contains("neither a finding nor `result: none`"));
+    }
+}
+
+/// #9765: a call that answered owes its file, and one that failed is no review.
+#[test]
+fn a_review_is_held_to_its_calls() {
+    for kind in KINDS {
+        let mut world = World::new(kind);
+        world.review(&sha('a'), "");
+        let row = |round: &str, reviewer: &str, status: &str| {
+            format!("s1\treview\t{round}\t{reviewer}\t1\tgpt-6.3-astra\t6\t4\t0\t3\t0\t9\t2026-01-01T00:00:00Z\t2026-01-01T00:01:00Z\t{status}\t0\tsubscription\n")
+        };
+        world.usage = Some(format!(
+            "{USAGE_HEADER}\n{}{}",
+            row("1", "codex", "ok"),
+            row("1", "cursor", "ok")
+        ));
+        let why = world.judge(&[&sha('a')]);
+        assert!(blocked(&why).contains("findings-1-cursor.md is missing"), "{why:?}");
+        world.usage = Some(format!(
+            "{USAGE_HEADER}\n{}{}",
+            row("1", "codex", "failed"),
+            row("7", "cursor", "ok")
+        ));
+        let why = world.judge(&[&sha('a')]);
+        assert!(blocked(&why).starts_with("no full review ran"), "{why:?}");
+    }
+}
+
+/// #9765, acceptance 2: a list without its settled blocker fails, also after a
+/// later check.
+#[test]
+fn a_list_that_omits_a_settled_blocker_is_blocked() {
+    const TWO: &str = "\n## 1. blocking: a bug\n\n## 2. blocking: b\n";
+    for kind in KINDS {
+        let mut world = World::new(kind);
+        world.review(&sha('a'), TWO);
+        let list = world.files["findings-1.md"].clone();
+        world.file("findings-1.md", &format!("heads: {}\n", sha('a')));
+        let omitted = "item 1 settled fix 1a has no heading";
+        assert!(blocked(&world.judge(&[&sha('a')])).contains(omitted));
+        let (one, _) = list.split_once("\n## 2.").expect("two findings");
+        world.file("findings-1.md", &format!("{one}\n"));
+        world.check(2, &sha('b'), "");
+        let why = world.judge(&[&sha('b')]);
+        assert!(blocked(&why).contains("item 2 settled fix 2a has no heading"), "{why:?}");
+        world.file("findings-1.md", &list);
+        let why = world.judge(&[&sha('b')]);
+        assert!(blocked(&why).contains("gives finding 2 no disposition"), "{why:?}");
+        world.check(2, &sha('b'), "");
+        assert_eq!(reviewed(&world.judge(&[&sha('b')])), READ);
+    }
+}
+
+/// #9765, acceptance 3: a merged list without the checker that holds a shared
+/// finding open is no list of the round; a substitute's complete answer is.
+#[test]
+fn a_merged_list_owes_every_checker_s_answer() {
+    for kind in KINDS {
+        let mut world = World::new(kind);
+        world.review(&sha('a'), "\n## 1. blocking: a bug\n");
+        let raised = world.files["findings-1-codex.md"].clone();
+        world.file("findings-1-cursor.md", &raised);
+        world.file(
+            "triage-1.md",
+            "reviewers: codex cursor\n\n## 1. accepted: a bug\nraised: codex-1, cursor-1\nseverity: blocking\nfix 1a (codex-1, cursor-1): mend it\n",
+        );
+        let settles = format!("heads: {}\nsettled: 1\nlater: none\n", sha('b'));
+        world.file("findings-2-codex.md", &settles);
+        world.file("findings-2.md", &settles);
+        let codex = ["codex".to_owned()];
+        assert!(merge(1, 2, &codex, &world.files).is_err());
+        let why = world.judge(&[&sha('b')]);
+        assert!(blocked(&why).contains("reviewer cursor has no findings-2-cursor.md"), "{why:?}");
+        let held = format!(
+            "heads: {}\nsettled: none\nlater: none\n## 1. blocking: a bug (open after round 1)\nx\n",
+            sha('b')
+        );
+        world.file("findings-2-cursor.md", &held);
+        let why = world.judge(&[&sha('b')]);
+        assert!(blocked(&why).contains("is not what `checks merge` makes"), "{why:?}");
+        let by = |by: &str| settles.replace("settled:", &format!("checked by: {by}\nsettled:"));
+        world.file("findings-2-cursor.md", &by("opus"));
+        assert!(blocked(&world.judge(&[&sha('b')])).contains("none of the step's reviewers"));
+        world.file("findings-2-cursor.md", &by("codex"));
+        assert_eq!(reviewed(&world.judge(&[&sha('b')])), READ);
+    }
+}
+
+/// #9765: a round limited to some paths reads the change whole only by the
+/// scripted reformat's recheck.
+#[test]
+fn a_path_limit_needs_the_recheck_of_a_scripted_reformat() {
+    for kind in KINDS {
+        let mut world = World::new(kind);
+        world.review(&sha('a'), "");
+        let pr = world.prs[0].clone();
+        asked(&mut world, &[(&sha('a'), "main")]);
+        let record = world.files["inputs-1.md"].replace("paths: -", "paths: src/a.rs");
+        world.file("inputs-1.md", &record);
+        let why = world.judge(&[&sha('a')]);
+        assert!(blocked(&why).starts_with("round 1 read only the paths"), "{why:?}");
+        world.recheck = Some(format!("differs {pr} {} src/a.rs,src/b.rs\n", sha('a')));
+        assert!(blocked(&world.judge(&[&sha('a')])).starts_with("round 1 read only"));
+        world.recheck = Some(format!("differs {pr} {} src/a.rs\n", sha('a')));
+        let verdict = world.judge(&[&sha('a')]);
+        assert!(matches!(verdict, Verdict::Reviewed(_)), "{verdict:?}");
     }
 }

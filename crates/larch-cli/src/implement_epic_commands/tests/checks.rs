@@ -64,6 +64,8 @@ mod checks_tests {
             "findings-1.md",
             "## 1. blocking: a\n## 2. not blocking: b\n## 3. not blocking: c\n",
         );
+        write(&dir, "findings-1-cursor.md", "heads: a\nresult: none\n");
+        write(&dir, "findings-1-opus.md", "heads: a\nresult: none\n");
         write(
             &dir,
             "findings-1-codex.md",
