@@ -443,6 +443,45 @@ mod epic_forge_scenarios {
         (host, epic, record)
     }
 
+    /// Composing trims the text it publishes, so a filing marker that ends in
+    /// blanks is refused too. Nothing is marked, created, persisted or closed.
+    #[test]
+    fn a_new_group_epic_with_a_lift_section_is_refused_before_any_write() {
+        let tail = lift_tail(false, 1);
+        for blanks in ["", " ", " \t\n"] {
+            let lifted = format!("{tail}{blanks}");
+            let batch = format!("### A\n\nA.\n\n### B\n\nB.\n\n{lifted}");
+            let context = format!("Context.\n\n{lifted}");
+            for (batch, body) in [(batch.as_str(), SOURCE_BODY), (BATCH, context.as_str())] {
+                let host = FakeHost::gitlab();
+                body.clone_into(
+                    &mut host
+                        .issues
+                        .lock()
+                        .expect("lock")
+                        .get_mut(&1)
+                        .expect("source")
+                        .body,
+                );
+                let source = prepared(&host, None).expect("prepared");
+                let refused = block_on(create_epic(
+                    &host,
+                    &source,
+                    (batch, ""),
+                    || panic!("no attempt is marked before the refusal"),
+                    |_, _| panic!("nothing is persisted before the refusal"),
+                ));
+                assert_eq!(
+                    refused.map(drop).map_err(|refusal| refusal.reason),
+                    Err("approvals-lift-section"),
+                    "{blanks:?}"
+                );
+                assert!(host.issues.lock().expect("lock")[&1].open);
+                assert!(host.notes.lock().expect("lock").is_empty());
+            }
+        }
+    }
+
     fn recover_to_fresh_scratch(host: &FakeHost, epic: &EpicRef) -> (ProposalRecord, String) {
         let dir = tempfile::tempdir().expect("scratch");
         let path = |name| dir.path().join(name).to_str().expect("path").to_owned();

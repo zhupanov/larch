@@ -214,25 +214,26 @@ fn verify_completion_publishes_the_epic_as_a_typed_reference() {
     );
 }
 
-/// The snapshot `verb` reads, for a source with `body`.
-fn composer_snapshot(verb: &str, body: &str) -> String {
+/// The snapshot `verb` reads.
+fn composer_snapshot(verb: &str) -> String {
     let value = if verb == "gitlab-create" {
         serde_json::json!({
             "version": 1, "forge": "gitlab", "project": "g/p", "group": "", "source": 1,
-            "title": "Split", "body": body, "blocking_links": true,
+            "title": "Split", "body": "", "blocking_links": true,
         })
     } else {
         serde_json::json!({
-            "repository": "owner/repo", "number": "12", "title": "Split", "body": body,
+            "repository": "owner/repo", "number": "12", "title": "Split", "body": "",
             "state": "OPEN", "updated_at": "2026-08-03T00:00:00Z",
         })
     };
     value.to_string()
 }
 
-/// Both proposal composers refuse a removed option, a drafted leaf that
-/// carries a lift section and, on GitLab, a source that does. The reason is
-/// their own, not a usage error, and nothing is written (#9709).
+/// Both proposal composers refuse a removed option, and `persist-proposal` a
+/// drafted leaf that carries a lift section. The reason is their own, not a
+/// usage error, and nothing is written (#9709). `gitlab-create` checks the
+/// sections against its forge, in the forge scenarios.
 #[test]
 fn the_proposal_composers_refuse_a_lift_before_any_effect() {
     use larch_core::implement_epic::{
@@ -247,20 +248,22 @@ fn the_proposal_composers_refuse_a_lift_before_any_effect() {
     let options = [["--approvals-lift", "value"], ["--approvals-lift-run", "value"]];
     for verb in ["persist-proposal", "gitlab-create"] {
         let section_reason = ("approvals-lift-section", "carries an approvals-lift section");
-        let option_reason = ("approvals-lift-removed", "were removed");
+        let option_reason = (
+            "approvals-lift-removed",
+            "were removed: filing an issue gives no authority over a merge",
+        );
         let mut cases = vec![
-            (&plain, String::new(), &options[0][..], option_reason),
-            (&plain, String::new(), &options[1][..], option_reason),
-            (&lifted, String::new(), &[][..], section_reason),
+            (&plain, &options[0][..], option_reason),
+            (&plain, &options[1][..], option_reason),
         ];
-        if verb == "gitlab-create" {
-            cases.push((&plain, format!("Context.\n\n{lift}"), &[][..], section_reason));
+        if verb == "persist-proposal" {
+            cases.push((&lifted, &[][..], section_reason));
         }
-        for (batch, body, extra, (reason, why)) in cases {
+        for (batch, extra, (reason, why)) in cases {
             let directory = tempfile::TempDir::new().expect("temporary directory");
             let root = std::fs::canonicalize(directory.path()).expect("resolve the root");
             let path = |name: &str| root.join(name).to_str().expect("utf-8 path").to_owned();
-            std::fs::write(path("snapshot.json"), composer_snapshot(verb, &body))
+            std::fs::write(path("snapshot.json"), composer_snapshot(verb))
                 .expect("snapshot");
             std::fs::write(path("batch.md"), batch).expect("batch");
             let named = [

@@ -60,8 +60,8 @@ use larch_core::{
         GitLabAccessLevel, GitLabLifecycle, GitLabLifecycleConfig, GitLabNamespacePath,
         GitLabProjectPath, GitLabReference, GitLabState, parse_iid,
     },
-    has_implement_epic_marker, has_proposal_token, parse_issue_input, prepare_gitlab_proposal,
-    redact, render_proposal,
+    has_implement_epic_marker, has_proposal_token, prepare_gitlab_proposal, redact,
+    render_proposal,
 };
 use proposal::{ProposalHost, preflight, resume_record, staged_description};
 use serde_json::{Value, json};
@@ -596,6 +596,10 @@ async fn create_epic(
         return Err(Refusal::new("blocking-links-unavailable"));
     }
     let description = compose_gitlab_epic_description(&source.body)?;
+    // Composing trims the drafted text, which can complete a filing marker, so
+    // the check reads what would be published.
+    let bodies = draft.leaves.iter().map(|leaf| leaf.body.as_str());
+    crate::epic_commands::refuse_lift_section(bodies.chain([description.as_str()]))?;
     check_description(&description, GITLAB_DESCRIPTION_LIMIT)?;
     let preview = preflight(&draft, &description)?;
     let ids = vec!["gid://gitlab/Note/18446744073709551615".to_owned(); preview.parts().len()];
@@ -1018,10 +1022,6 @@ fn create_with_paths(
         || Ok(String::new()),
         |path| read_utf8(path).map_err(|_| Refusal::new("invalid-prepared-partition")),
     )?;
-    // The source's body becomes the epic's description.
-    let items = parse_issue_input(&batch_text).items;
-    let bodies = items.iter().map(|item| item.body.as_str());
-    crate::epic_commands::refuse_lift_section(bodies.chain([source.body.as_str()]))?;
     let origin = gitlab_origin()?;
     if source.project != origin.project {
         return Err(Refusal::new("stale-snapshot"));
