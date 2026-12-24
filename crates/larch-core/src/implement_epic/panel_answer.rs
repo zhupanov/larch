@@ -440,6 +440,23 @@ const fn severity_name(blocking: bool) -> &'static str {
     if blocking { "blocking" } else { "not blocking" }
 }
 
+/// Why a check may not hold finding `number` open as `blocking`, when it was
+/// `given` with another severity.
+pub(super) fn open_fault(number: u32, blocking: bool, given: bool) -> Option<String> {
+    (given != blocking).then(|| {
+        format!(
+            "open finding {number} is {}, but was given {}: an open finding keeps its severity",
+            severity_name(blocking),
+            severity_name(given)
+        )
+    })
+}
+
+/// Why a check may not leave finding `number`, given as `blocking`, for later.
+pub(super) fn later_fault(number: u32, blocking: bool) -> Option<String> {
+    blocking.then(|| format!("`later:` holds finding {number}, which is blocking"))
+}
+
 /// A check's file as `review-cli` wrote it, `findings-<m>-<cli>.md` (#9188):
 /// its `heads:` line, then the check's grammar against `ground`, with
 /// `blocking` and `not_blocking` the counts its dropped counts line gave.
@@ -491,12 +508,7 @@ fn check(body: &[&str], last: &str, ground: &CheckGround<'_>) -> Result<Vec<Stri
             None => faults.push(format!(
                 "finding {number} is headed `(open after round …)`, but it is no finding checked"
             )),
-            Some(given) if given != blocking => faults.push(format!(
-                "open finding {number} is {}, but was given {}: an open finding keeps its severity",
-                severity_name(*blocking),
-                severity_name(*given)
-            )),
-            Some(_) => {}
+            Some(given) => faults.extend(open_fault(*number, *blocking, *given)),
         }
     }
     for (number, blocking) in &findings {
@@ -512,10 +524,8 @@ fn check(body: &[&str], last: &str, ground: &CheckGround<'_>) -> Result<Vec<Stri
         } else if given > 1 {
             faults.push(format!("finding {number} is given two dispositions"));
         }
-        if *blocking && lists.later.contains(number) {
-            faults.push(format!(
-                "`later:` holds finding {number}, which is blocking"
-            ));
+        if lists.later.contains(number) {
+            faults.extend(later_fault(*number, *blocking));
         }
     }
     if given != headings {

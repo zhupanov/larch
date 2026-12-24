@@ -5,7 +5,7 @@
 //! `checks same`.
 
 use super::{
-    CheckWorkerArgs, Outcome, Verb, file_names, locks, read_file,
+    CheckWorkerArgs, Outcome, Verb, all_file_names, file_names, locks, read_file,
     same::{SameArgs, same},
     steps::{KINDS, note_once, read_worker_file, settle_files, step_of},
 };
@@ -13,8 +13,9 @@ use clap::{Args, Subcommand};
 pub(super) use larch_core::implement_epic::read_optional;
 use larch_core::implement_epic::{
     checks,
-    inputs::Inputs,
+    inputs::drop_strays,
     panel_answer::{self, CheckGround},
+    rounds::round_of_any,
     staging::{counts_for_highest, filter_findings, highest, parse_numbers},
     timeline::CheckedNote,
 };
@@ -207,9 +208,18 @@ fn merge(args: &MergeArgs) -> Verb {
     let into = whole(&args.into, "--into")?;
     let (run, step) = protocol_two(&args.dir, "checks merge")?;
     let mut files = settle_files(&args.dir)?;
-    let record = Inputs::file(into);
-    if let Some(text) = read_optional(&args.dir.join(&record))? {
-        files.insert(record, text);
+    // What each round was asked and who answered it.
+    for name in all_file_names(&args.dir)
+        .map_err(|error| format!("{}: {error}", args.dir.display()))?
+        .into_iter()
+        .filter(|name| name.starts_with("inputs-") && round_of_any(name).is_some())
+    {
+        if let Some(text) = read_optional(&args.dir.join(&name))? {
+            files.insert(name, text);
+        }
+    }
+    for line in drop_strays(&step, &mut files) {
+        eprintln!("{line}");
     }
     let merged = checks::merge(round, into, &args.reviewers, &files)?;
     let answers = read_optional(&args.dir.join(format!("answers-{round}.md")))?;

@@ -347,6 +347,30 @@ mod reviewed_gate_tests {
         }
     }
 
+    /// #9765: a file that is there and can't be read is refused by its name,
+    /// never taken for one that is not there.
+    #[test]
+    fn an_unreadable_file_is_no_absent_one_on_both_forges() {
+        for kind in KINDS {
+            let head = sha('a');
+            let gate = Gate::new(kind, StepState::Review, &head);
+            reviewed_at(&gate.dir(), &head);
+            assert_eq!(gate.verb(&head, false).expect("reviewed").code, 0);
+            for name in ["cli-usage.tsv", "reformat-recheck.txt", "inputs-1.md"] {
+                let path = gate.dir().join(name);
+                fs::write(&path, b"\xff\n").expect("unreadable");
+                let refused = gate.verb(&head, false).expect_err(name);
+                assert!(refused.contains(name), "{refused}");
+                let unread = gate.record(&head).expect("unread");
+                assert_eq!(unread.code, 3, "{:?}", unread.lines);
+                assert!(unread.lines[0].contains(name), "{:?}", unread.lines);
+                assert_eq!(gate.state(), StepState::Review);
+                fs::remove_file(&path).expect("rm");
+            }
+            assert_eq!(gate.verb(&head, false).expect("reviewed").code, 0);
+        }
+    }
+
     /// A round this run wrote counts beside a copy still pending: the list
     /// names the copy before the file is there.
     #[test]
@@ -556,7 +580,7 @@ mod reviewed_gate_tests {
             gate.file(
                 "inputs-1.md",
                 &format!(
-                    "step: s1\nround: 1\nrole: review\nsource: -\npanel: codex,cursor\nplan: -\npaths: -\nbefore: -\npr: {}\topen\t{head}\tba5e000\t{}\tfeature\tmain\t-\t-\n",
+                    "step: s1\nround: 1\nrole: review\nsource: -\npanel: codex\nplan: -\npaths: -\nbefore: -\npr: {}\topen\t{head}\tba5e000\t{}\tfeature\tmain\t-\t-\n",
                     gate.pr, gate.project
                 ),
             );

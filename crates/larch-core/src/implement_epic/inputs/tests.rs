@@ -259,6 +259,48 @@ mod inputs_tests {
         assert_eq!(plan, [share("fable", &[1])]);
     }
 
+    /// #9765: a failed job's round and its check by codex come before the first
+    /// review, whose own check is still its two reviewers'.
+    #[test]
+    fn a_check_before_the_first_review_is_no_review() {
+        let review = heads(&["a1"]) + "result: none\n";
+        let raised = heads(&["a1"]) + "## 1. blocking: x\n";
+        let settled = heads(&["a1"]) + "settled: 1\nlater: none\n";
+        let mut had = files(&[
+            ("findings-1.md", "## 1. blocking: the job test failed\nu\n"),
+            ("findings-2-codex.md", &settled),
+            ("findings-2.md", &settled),
+            ("findings-3-codex.md", &review),
+            ("findings-3-cursor.md", &raised),
+            ("triage-3.md", "## 1. accepted: x\nraised: cursor-1\n"),
+            ("findings-3.md", &raised),
+        ]);
+        let of = |round: u32, role: &str| Inputs {
+            role: role.to_owned(),
+            panel: ["codex", "cursor"].map(str::to_owned).to_vec(),
+            ..record(round, "a1")
+        };
+        for recorded in [false, true] {
+            if recorded {
+                for (round, role) in [(2, "check"), (3, REVIEW)] {
+                    had.insert(Inputs::file(round), of(round, role).text());
+                }
+                assert_eq!(first_panel("s1", &had, 4), Some(of(3, REVIEW).panel));
+            }
+            assert_eq!(parties(&had, 4), ["codex", "cursor"], "{recorded}");
+            let plan = plan(&had, (4, 3), &[]).expect("plan");
+            assert_eq!(plan, [share("cursor", &[1])], "{recorded}");
+        }
+        // Its mark or its record alone tells a check.
+        had.insert("findings-2-codex.md".to_owned(), review);
+        had.remove("inputs-3.md");
+        assert_eq!(parties(&had, 4), ["codex", "cursor"], "by its record");
+        had.remove("inputs-2.md");
+        assert_eq!(parties(&had, 4), ["codex"]);
+        had.insert("after-2.md".to_owned(), "after: 1\n".to_owned());
+        assert_eq!(parties(&had, 4), ["codex", "cursor"], "by its mark");
+    }
+
     #[test]
     fn only_a_records_own_file_is_a_record() {
         let quoted = record(1, "a1").text().replace("#1", "#9");

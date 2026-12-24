@@ -71,6 +71,7 @@ pub mod authority;
 pub mod bindings;
 pub mod blocks;
 pub mod brief;
+pub mod calls;
 pub mod caps;
 pub mod checks;
 pub mod chore;

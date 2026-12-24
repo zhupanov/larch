@@ -6,7 +6,7 @@ use larch_core::implement_epic::{
     checks::{Files, merge},
     cost::cli::USAGE_HEADER,
     forge::{ChangeState, ForgeKind},
-    inputs::{Inputs, PrInput},
+    inputs::{Inputs, PrInput, assignment, ended_call},
     reviewed::{Step, Verdict, judge},
     rounds::finding_heading,
     table::StepKind,
@@ -1010,7 +1010,7 @@ fn a_review_is_held_to_its_calls() {
         let mut world = World::new(kind);
         world.review(&sha('a'), "");
         let row = |round: &str, reviewer: &str, status: &str| {
-            format!("s1\treview\t{round}\t{reviewer}\t1\tgpt-6.3-astra\t6\t4\t0\t3\t0\t9\t2026-01-01T00:00:00Z\t2026-01-01T00:01:00Z\t{status}\t0\tsubscription\n")
+            call_row(round, reviewer, 1, status)
         };
         world.usage = Some(format!(
             "{USAGE_HEADER}\n{}{}",
@@ -1021,11 +1021,126 @@ fn a_review_is_held_to_its_calls() {
         assert!(blocked(&why).contains("findings-1-cursor.md is missing"), "{why:?}");
         world.usage = Some(format!(
             "{USAGE_HEADER}\n{}{}",
-            row("1", "codex", "failed"),
+            row("1", "codex", "ok"),
             row("7", "cursor", "ok")
         ));
         let why = world.judge(&[&sha('a')]);
+        assert!(blocked(&why).contains("findings-7-cursor.md is missing"), "{why:?}");
+        // Cursor's answer was set aside, and its retry failed: nothing to fetch.
+        world.usage = Some(format!(
+            "{USAGE_HEADER}\n{}{}{}",
+            row("1", "codex", "ok"),
+            row("1", "cursor", "ok"),
+            call_row("1", "cursor", 2, "failed")
+        ));
+        assert_eq!(reviewed(&world.judge(&[&sha('a')])), READ);
+    }
+}
+
+/// A usage row of a review call.
+fn call_row(round: &str, reviewer: &str, attempt: u8, status: &str) -> String {
+    format!("s1\treview\t{round}\t{reviewer}\t{attempt}\tgpt-6.3-astra\t6\t4\t0\t3\t0\t9\t2026-01-01T00:00:00Z\t2026-01-01T00:01:00Z\t{status}\t0\tsubscription\n")
+}
+
+/// #9765: every reviewer a recorded round was given is accounted for, by its
+/// file or by a failure after its retry, by either record of its calls.
+#[test]
+fn a_recorded_review_accounts_for_its_whole_panel() {
+    for kind in KINDS {
+        let mut world = World::new(kind);
+        world.review(&sha('a'), "");
+        asked(&mut world, &[(&sha('a'), "main")]);
+        let passes = |world: &World| reviewed(&world.judge(&[&sha('a')])).to_owned();
+        passes(&world);
+        let record = world.files["inputs-1.md"].replace("panel: -", "panel: codex,cursor");
+        world.file("inputs-1.md", &record);
+        let call = |world: &mut World, by: &str, attempt: u8, result: &str| {
+            let at = "2026-01-01T00:00:00Z";
+            let (name, text) = ended_call(&record, (1, by), (by, attempt), at, result);
+            world.file(&name, &text);
+        };
+        let given = "round 1 was given to cursor, and neither its review nor a call";
+        assert!(blocked(&world.judge(&[&sha('a')])).starts_with(given));
+        let (name, part) = assignment(&record, 1, "cursor", &[]);
+        world.file(&name, &part);
+        assert!(blocked(&world.judge(&[&sha('a')])).starts_with(given), "a reservation");
+        call(&mut world, "cursor", 1, "failed");
+        assert!(blocked(&world.judge(&[&sha('a')])).starts_with(given), "one failed attempt");
+        call(&mut world, "cursor", 2, "failed");
+        passes(&world);
+
+        // The usage table is missing, and codex's only recorded calls failed.
+        call(&mut world, "codex", 1, "failed");
+        call(&mut world, "codex", 2, "failed");
+        let why = world.judge(&[&sha('a')]);
         assert!(blocked(&why).starts_with("no full review ran"), "{why:?}");
+        // Opus stood in for both.
+        for name in ["findings-1.md", "triage-1.md"] {
+            let text = world.files[name].replace("codex", "opus");
+            world.file(name, &text);
+        }
+        let review = world.files.remove("findings-1-codex.md").expect("review");
+        world.file("findings-1-opus.md", &review);
+        call(&mut world, "opus", 1, "ok");
+        passes(&world);
+        world.files.remove("findings-1-opus.md");
+        world.review_round(3, &sha('a'), "");
+        let why = world.judge(&[&sha('a')]);
+        assert!(blocked(&why).contains("findings-1-opus.md is missing"), "{why:?}");
+    }
+}
+
+/// #9765: a round's record says whether it reviewed or checked, whatever its
+/// files hold.
+#[test]
+fn a_record_s_role_decides_what_a_round_is() {
+    for kind in KINDS {
+        let mut world = World::new(kind);
+        world.review(&sha('a'), "");
+        asked(&mut world, &[(&sha('a'), "main")]);
+        let record = world.files["inputs-1.md"].clone();
+        for role in ["check", "after", "panel"] {
+            world.file("inputs-1.md", &record.replace("role: review", &format!("role: {role}")));
+            let why = world.judge(&[&sha('a')]);
+            assert!(
+                blocked(&why).ends_with(&format!("files are not of the `{role}` its inputs-1.md records")),
+                "{why:?}"
+            );
+        }
+        world.file("inputs-1.md", &record.replace("role: review", "role: other"));
+        assert!(blocked(&world.judge(&[&sha('a')])).contains("role `other` is none of"));
+        world.file("inputs-1.md", &record);
+        world.file("after-1.md", "after: 1\n");
+        world.review_round(3, &sha('a'), "");
+        assert!(blocked(&world.judge(&[&sha('a')])).contains("not of the `review`"));
+    }
+}
+
+/// #9765: a review of one PR and a check of both are no full review of both.
+#[test]
+fn a_full_review_reads_every_pr() {
+    for kind in KINDS {
+        let mut world = World::new(kind);
+        let both = format!("{},{}", sha('a'), sha('b'));
+        world.review(&sha('a'), "\n## 1. blocking: a bug\n");
+        world.prs.push(world.pr(2));
+        world.forge.add_change(&world.pr(2), "b", &sha('b'));
+        world.check(2, &both, "");
+        for recorded in [false, true] {
+            if recorded {
+                asked(&mut world, &[(&sha('a'), "main"), (&sha('b'), &sha('a'))]);
+                let of_both = world.files["inputs-1.md"].replace("round: 1", "round: 2");
+                world.file("inputs-2.md", &of_both.replace("role: review", "role: check"));
+                asked(&mut world, &[(&sha('a'), "main")]);
+            }
+            let why = world.judge(&[&sha('a'), &sha('b')]);
+            assert!(
+                blocked(&why).starts_with("no full review ran: round 1's did not read every PR"),
+                "{why:?}"
+            );
+        }
+        world.review_round(3, &both, "");
+        reviewed(&world.judge(&[&sha('a'), &sha('b')]));
     }
 }
 
@@ -1104,8 +1219,19 @@ fn a_path_limit_needs_the_recheck_of_a_scripted_reformat() {
         assert!(blocked(&why).starts_with("round 1 read only the paths"), "{why:?}");
         world.recheck = Some(format!("differs {pr} {} src/a.rs,src/b.rs\n", sha('a')));
         assert!(blocked(&world.judge(&[&sha('a')])).starts_with("round 1 read only"));
-        world.recheck = Some(format!("differs {pr} {} src/a.rs\n", sha('a')));
+        let recheck = format!("differs {pr} {} src/a.rs\n", sha('a'));
+        world.recheck = Some(recheck.clone());
         let verdict = world.judge(&[&sha('a')]);
+        assert!(matches!(verdict, Verdict::Reviewed(_)), "{verdict:?}");
+        // The rest was verified at that head alone: a limited reading of
+        // another needs its own recheck.
+        let other = record.replace(&sha('a'), &sha('b')).replace("round: 1", "round: 3");
+        world.review_round(3, &sha('b'), "");
+        world.file("inputs-3.md", &other);
+        let why = world.judge(&[&sha('b')]);
+        assert!(blocked(&why).starts_with("round 3 read only the paths"), "{why:?}");
+        world.recheck = Some(format!("{recheck}differs {pr} {} src/a.rs\n", sha('b')));
+        let verdict = world.judge(&[&sha('b')]);
         assert!(matches!(verdict, Verdict::Reviewed(_)), "{verdict:?}");
     }
 }

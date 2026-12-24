@@ -10,7 +10,7 @@ mod checks_tests {
         steps,
     };
     use clap::Parser;
-    use larch_core::implement_epic::forge::ForgeKind;
+    use larch_core::implement_epic::{forge::ForgeKind, inputs::ended_call};
     use std::{fs, path::Path};
 
     const H: &str = "heads: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -144,6 +144,33 @@ mod checks_tests {
             .chain(reviewers)
             .collect();
         assert_eq!(ok(&next), ["codex 5", "cursor 1,6", "opus 3,7"]);
+    }
+
+    /// #9765: `merge` reads who answered the round's calls.
+    #[test]
+    fn a_merge_reads_the_rounds_calls() {
+        let world = world("2\n");
+        let dir = world.run.step_dir("s1").expect("step");
+        let at = dir.display().to_string();
+        let record = "step: s1\nround: 2\nrole: check\nsource: 1\npanel: codex,cursor,opus\nplan: codex 1;cursor 1,2;opus 3\npaths: -\nbefore: -\npr: a/app#2\topen\ta\tb\ta/app\tf\tmain\t-\t-\n";
+        write(&dir, "inputs-2.md", record);
+        let merge = [
+            "merge", "--dir", &at, "--round", "1", "--into", "2", "codex", "cursor", "opus",
+        ];
+        let ended = |reviewer: &str| {
+            let (name, text) = ended_call(record, (2, reviewer), (reviewer, 1), "now", "ok");
+            write(&dir, &name, &text);
+        };
+        ended("codex");
+        ended("opus");
+        let refused = run(&merge).expect_err("cursor's call is not recorded");
+        assert!(
+            refused.starts_with("findings-2-cursor.md is checked by cursor, and no "),
+            "{refused}"
+        );
+        assert!(!dir.join("findings-2.md").exists());
+        ended("cursor");
+        assert_eq!(ok(&merge)[0], "wrote findings-2.md");
     }
 
     /// Acceptance 3's verb-level refusals: a round that is no whole number,

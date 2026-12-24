@@ -146,34 +146,169 @@ mod checks_tests {
         assert_eq!(again.text, merged.text);
     }
 
-    /// Two checkers holding one finding open with different text: the
-    /// blocking one's text, both named.
+    /// Two checkers holding one finding open with different text: the first
+    /// one's text, both named.
     #[test]
-    fn a_blocking_checkers_text_wins() {
+    fn the_first_checkers_text_stands_for_all() {
+        let codex =
+            format!("{H}\nsettled: 3\nlater: none\n## 1. blocking: first (open after round 1)\n");
         let step = with(
             two_reviewed(),
             &[
-                (
-                    "findings-2-codex.md",
-                    &format!(
-                        "{H}\nsettled: 3\nlater: none\n## 1. not blocking: soft (open after round 1)\n"
-                    ),
-                ),
+                ("findings-2-codex.md", &codex),
                 (
                     "findings-2-cursor.md",
                     &format!(
-                        "{H}\nsettled: 2\nlater: none\n## 1. blocking: hard (open after round 1)\n"
+                        "{H}\nsettled: 2\nlater: none\n## 1. blocking: second (open after round 1)\n"
                     ),
                 ),
             ],
         );
-        let merged = merge(1, 2, &names(&["codex", "cursor"]), &step).expect("merge");
+        let reviewers = names(&["codex", "cursor"]);
         assert_eq!(
-            merged.text,
+            merge(1, 2, &reviewers, &step).expect("merge").text,
             format!(
-                "{H}\nsettled: 2,3\nlater: none\n## 1. blocking: hard (open after round 1)\nraised by: codex, cursor\n"
+                "{H}\nsettled: 2,3\nlater: none\n## 1. blocking: first (open after round 1)\nraised by: codex, cursor\n"
             )
         );
+        // #9765: neither an open finding's severity nor a blocker is waived.
+        for (text, why) in [
+            (
+                codex.replace("blocking: first", "not blocking: first"),
+                "findings-2-codex.md: open finding 1 is not blocking, but was given blocking: an open finding keeps its severity",
+            ),
+            (
+                format!("{H}\nsettled: 3\nlater: 1\n"),
+                "findings-2-codex.md: `later:` holds finding 1, which is blocking",
+            ),
+        ] {
+            let step = with(step.clone(), &[("findings-2-codex.md", &text)]);
+            assert_eq!(merge(1, 2, &reviewers, &step), Err(why.to_owned()));
+        }
+    }
+
+    /// A check round 2 of [`two_reviewed`] whose two findings codex and cursor
+    /// raised, with its record, its parts and `calls`, each the reviewer, who
+    /// ran it, its attempt and its result.
+    fn recorded(calls: &[(&str, &str, u8, &str)]) -> Files {
+        let record = "step: s1\nround: 2\nrole: check\nsource: 1\npanel: codex,cursor,opus\nplan: codex 1,3;cursor 1,2\npaths: -\nbefore: -\npr: o/r#1\topen\ta\tb\to/r\tf\tmain\t-\t-\n";
+        let mut step = with(two_reviewed(), &[("inputs-2.md", record)]);
+        for (reviewer, numbers) in [("codex", &[1, 3]), ("cursor", &[1, 2])] {
+            let (name, text) = inputs::assignment(record, 2, reviewer, numbers);
+            step.insert(name, text);
+            step.insert(
+                format!("findings-2-{reviewer}.md"),
+                format!("{H}\nsettled: {},{}\nlater: none\n", numbers[0], numbers[1]),
+            );
+        }
+        for (reviewer, by, attempt, result) in calls {
+            let (name, text) = inputs::ended_call(
+                record,
+                (2, reviewer),
+                (by, *attempt),
+                "2026-01-01T00:00:00Z",
+                result,
+            );
+            step.insert(name, text);
+        }
+        step
+    }
+
+    /// #9765: a check is its assigned reviewer's, or its substitute's once
+    /// those before it failed their retry, by the round's own calls.
+    #[test]
+    fn a_check_is_held_to_the_calls_that_made_it() {
+        let reviewers = names(&["codex", "cursor"]);
+        let refused = |step: &Files| merge(1, 2, &reviewers, step).expect_err("refused");
+        let codex = ("codex", "codex", 1, "ok");
+        let cursor = ("cursor", "cursor", 1, "ok");
+        merge(1, 2, &reviewers, &recorded(&[codex, cursor])).expect("both answered");
+        merge(1, 2, &reviewers, &recorded(&[])).expect("no call recorded");
+        assert!(refused(&recorded(&[codex])).contains("its newest call for cursor answered"));
+        let mut part = recorded(&[codex, cursor]);
+        let given = part["inputs-2-cursor.md"].replace("findings: 1,2", "findings: 2");
+        part.insert("inputs-2-cursor.md".to_owned(), given);
+        assert_eq!(
+            refused(&part),
+            "inputs-2-cursor.md gives cursor the findings 2, not 1,2"
+        );
+
+        // Cursor's part, checked by `by` in a round of `calls`.
+        let by = |by: &str, calls: &[(&str, &str, u8, &str)]| {
+            let mut step = recorded(&[&[codex], calls].concat());
+            let text = step["findings-2-cursor.md"]
+                .replace("settled:", &format!("checked by: {by}\nsettled:"));
+            step.insert("findings-2-cursor.md".to_owned(), text);
+            step
+        };
+        let (first, retry) = (
+            ("cursor", "cursor", 1, "failed"),
+            ("cursor", "cursor", 2, "failed"),
+        );
+        let stood = ("cursor", "codex", 1, "ok");
+        let unproven =
+            "do not show that cursor, and each substitute before codex, failed its retry";
+        assert!(refused(&by("codex", &[cursor, stood])).contains(unproven));
+        assert!(refused(&by("codex", &[first, stood])).contains(unproven));
+        let failed = ("cursor", "codex", 1, "failed");
+        assert!(
+            refused(&by("codex", &[first, retry, failed]))
+                .contains("its newest call for cursor answered")
+        );
+        // Opus, of the panel, answered no first review: the order passes it.
+        let merged = merge(1, 2, &reviewers, &by("codex", &[first, retry, stood]));
+        merged.expect("a substitute after the retry");
+        // Out of the order: codex is before it only when it failed too.
+        let mut three = by("opus", &[first, retry, ("cursor", "opus", 1, "ok")]);
+        merge(1, 2, &reviewers, &three).expect("opus is next after cursor");
+        let record = three["inputs-2.md"].replace("codex,cursor,opus", "opus,codex,cursor");
+        three.insert("inputs-2.md".to_owned(), record);
+        merge(1, 2, &reviewers, &three).expect("opus is next after cursor, wrapping");
+        let record = three["inputs-2.md"].replace("opus,codex,cursor", "codex,opus,cursor");
+        three.insert("inputs-2.md".to_owned(), record);
+        assert!(refused(&three).contains("each substitute before opus"));
+    }
+
+    /// #9765: a round of an earlier larch is rebuilt from the newest list
+    /// before it, past failed jobs' and conflicts' alone.
+    #[test]
+    fn an_old_check_is_of_the_newest_list_before_it() {
+        let reviewers = names(&["codex"]);
+        let mut step = files(&[
+            ("findings-1-codex.md", &format!("{H}\n## 1. blocking: a\n")),
+            (
+                "triage-1.md",
+                "reviewers: codex\n## 1. accepted: a\nraised: codex-1\n",
+            ),
+            ("findings-1.md", "## 1. blocking: a\n"),
+            (
+                "findings-2-codex.md",
+                &format!(
+                    "{H}\nsettled: none\nlater: none\n## 1. blocking: a (open after round 1)\n## 2. blocking: b (new)\n"
+                ),
+            ),
+        ]);
+        let list = merge(1, 2, &reviewers, &step).expect("round 2").text;
+        step.insert("findings-2.md".to_owned(), list);
+        let settles = format!("{H}\nsettled: 1\nlater: none\n");
+        step.insert("findings-3-codex.md".to_owned(), settles.clone());
+        // It fits round 1's list, and passes over round 2's new blocker.
+        step.insert("findings-3.md".to_owned(), settles);
+        let why = verify(3, &step).expect_err("blocker 2 is gone");
+        assert!(
+            why.contains("findings-3-codex.md gives finding 2 no disposition"),
+            "{why}"
+        );
+        // A failed job's list between a list and its check is passed over.
+        let both = format!("{H}\nsettled: 1,2\nlater: none\n");
+        step.remove("findings-3-codex.md");
+        step.insert(
+            "findings-3.md".to_owned(),
+            "## 1. blocking: the job test failed\nu\n".to_owned(),
+        );
+        step.insert("findings-4-codex.md".to_owned(), both.clone());
+        step.insert("findings-4.md".to_owned(), both);
+        assert_eq!(verify(4, &step), Ok(()));
     }
 
     /// Acceptance 3: each refusal of `merge`, one case each.

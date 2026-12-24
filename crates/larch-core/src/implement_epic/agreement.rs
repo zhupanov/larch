@@ -1,31 +1,29 @@
 //! What an agreement rests on (#9765): a full review of the step's change, and
 //! every list of findings the one its panel or its checkers made.
 //!
-//! [`prove`] reads the step's trusted round files alone. A review round's and
-//! a panel round's list is held to `settle`'s tally, a check round's to
-//! `checks merge` of its checkers' files, and at least one review must have
-//! read the whole change. A generated job or conflict list stands by itself,
-//! and never for a review.
+//! [`prove`] reads the step's trusted round files, its usage table and its
+//! scripted reformat's rechecks. A review round's and a panel round's list is
+//! held to `settle`'s tally, a check round's to `checks merge` of its
+//! checkers' files, and at least one review must have read the whole change of
+//! every PR. A generated job or conflict list stands by itself, and never for
+//! a review.
 
-use super::checks::{self, Files};
+use super::calls::Calls;
+use super::checks::{self, Files, generated};
 use super::cost::cli::{UsageRow, parse_usage};
 use super::handback::compiled;
-use super::inputs::{self, Inputs, PANEL};
+use super::inputs::{self, Inputs, PANEL, REVIEW};
 use super::migrate::version_58_rounds;
 use super::panel_pins::Role;
 use super::reformat::Verdict;
-use super::reviewed::{Step, list_round, reviewer_file};
-use super::rounds::{after_of, finding_heading, is_check};
+use super::reviewed::{Step, heads_of, list_round, reviewer_file};
+use super::rounds::{after_of, finding_heading, is_check, round_of_any};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The step directory's record of a scripted reformat's recheck that found
-/// other paths changed: the recheck's own `differs <PR> <head> <paths>` line.
+/// The step directory's record of a scripted reformat's rechecks that found
+/// other paths changed: each one's own `differs <PR> <head> <paths>` line,
+/// which the recheck alone writes.
 pub const RECHECK_FILE: &str = "reformat-recheck.txt";
-
-/// Whether a call of this status answered.
-fn answered(status: &str) -> bool {
-    matches!(status, "ok" | "kept")
-}
 
 fn triage_round(name: &str) -> Option<u32> {
     name.strip_prefix("triage-")?
@@ -34,89 +32,233 @@ fn triage_round(name: &str) -> Option<u32> {
         .ok()
 }
 
-/// Whether every finding of a list is a failed job's or a conflict's, as
-/// `checks red` and `merge-target` write them.
-fn generated(text: &str) -> bool {
-    let mut headings = text.lines().filter(|line| line.starts_with("## "));
-    let own = |line: &str| finding_heading(line).is_some() && checks::after_form(line);
-    headings.clone().next().is_some() && headings.all(own)
-}
-
 /// Whether the paths `record` limits its diffs to leave out nothing a review
-/// owes: none, or all a verified recheck of the step's one PR found beyond the
-/// formatters. Neither a note nor the caller's list shows that.
+/// owes: none, or all a recheck found beyond the formatters of the step's one
+/// PR at the head the round read. Neither a note nor the caller's list shows
+/// that, and nothing shows it of another head.
 fn whole(step: &Step<'_>, record: Option<&Inputs>) -> bool {
     let Some(record) = record.filter(|record| !record.paths.is_empty()) else {
         return true;
     };
-    match step
+    let ([pr], [read]) = (step.prs, &record.prs[..]) else {
+        return false;
+    };
+    let mut rechecks = step
         .recheck
-        .and_then(|text| Verdict::parse(text.trim_end()))
-    {
-        Some(Verdict::Differs { pr, paths, .. }) => {
-            step.prs == [pr]
+        .unwrap_or("")
+        .lines()
+        .filter_map(Verdict::parse);
+    rechecks.any(|recheck| match recheck {
+        Verdict::Differs {
+            pr: of,
+            head,
+            paths,
+        } => {
+            of == *pr
+                && read.reference == *pr
+                && head.eq_ignore_ascii_case(&read.head)
                 && !paths.is_empty()
                 && paths.iter().all(|path| record.paths.contains(path))
         }
         _ => false,
-    }
+    })
 }
 
-/// The reviewers a call of review round `round` answered for, by the usage
-/// table and the round's own record.
-fn answering<'a>(files: &'a Files, rows: &'a [UsageRow], round: u32) -> BTreeSet<&'a str> {
-    let named = round.to_string();
-    let ran = rows
-        .iter()
-        .filter(|row| row.role == Role::Review && row.round == named && answered(&row.status))
-        .map(|row| row.reviewer.as_str());
-    let recorded = inputs::ended(files, round)
-        .filter(|(_, status)| answered(status))
-        .map(|(reviewer, _)| reviewer);
-    ran.chain(recorded).collect()
+/// What made a round's list.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Kind {
+    Review,
+    Check,
+    Panel,
+    /// Nothing but the list itself.
+    List,
 }
 
-/// Whether review round `round` holds a successful review; `texts` are its
-/// reviewers' files.
-///
-/// # Errors
-/// An answered call whose file is missing, and a file that holds neither a
-/// finding nor `result: none`.
-fn reviewed(
-    files: &Files,
-    rows: &[UsageRow],
-    round: u32,
-    texts: &BTreeMap<&str, &str>,
-) -> Result<bool, String> {
-    let answers = answering(files, rows, round);
-    if let Some(reviewer) = answers.iter().find(|name| !texts.contains_key(*name)) {
-        return Err(format!(
-            "round {round}'s review by {reviewer} answered, and its findings-{round}-{reviewer}.md is missing: `round-fetch` it"
-        ));
+/// A round of the step: its files, its record and its recorded calls.
+struct Round<'a> {
+    number: u32,
+    files: &'a Files,
+    list: Option<&'a String>,
+    /// Its reviewers' files.
+    texts: BTreeMap<&'a str, &'a str>,
+    record: Option<Inputs>,
+    calls: Calls<'a>,
+}
+
+impl<'a> Round<'a> {
+    fn read(files: &'a Files, rows: &'a [UsageRow], number: u32) -> Result<Self, String> {
+        let texts = files
+            .iter()
+            .filter_map(|(name, text)| Some((reviewer_file(name)?, text)))
+            .filter(|((of, _), _)| *of == number)
+            .map(|((_, reviewer), text)| (reviewer, text.as_str()))
+            .collect();
+        Ok(Self {
+            number,
+            files,
+            list: files.get(&format!("findings-{number}.md")),
+            texts,
+            record: inputs::of_round(files, number)?,
+            calls: Calls::ended(files, number).with_reviews(rows, number),
+        })
     }
-    let named = round.to_string();
-    let mut any = false;
-    for (reviewer, text) in texts {
-        let found = text.lines().any(|line| finding_heading(line).is_some());
-        if !found && !text.lines().any(|line| line.trim() == "result: none") {
+
+    /// What the round is: by its record's role, else by its files.
+    ///
+    /// # Errors
+    /// A record of no known role, and files that contradict it.
+    fn kind(&self) -> Result<Kind, String> {
+        let number = self.number;
+        let marked = self.files.contains_key(&format!("after-{number}.md"));
+        let triaged = self.files.contains_key(&format!("triage-{number}.md"));
+        let list_checks = self
+            .list
+            .is_some_and(|text| is_check(text) || after_of(text).is_some());
+        let checks = marked || list_checks || self.texts.values().any(|text| is_check(text));
+        let Some(record) = &self.record else {
+            return Ok(if checks {
+                Kind::Check
+            } else if !self.texts.is_empty() || !self.calls.answering().is_empty() {
+                Kind::Review
+            } else if triaged {
+                Kind::Panel
+            } else {
+                Kind::List
+            });
+        };
+        let (kind, contradicted) = match record.role.as_str() {
+            REVIEW => (Kind::Review, checks),
+            role @ ("check" | "after") => (
+                Kind::Check,
+                triaged
+                    || (marked && role == "check")
+                    || (self.list.is_some() && !list_checks)
+                    || self.texts.values().any(|text| !is_check(text)),
+            ),
+            PANEL => (Kind::Panel, checks || !self.texts.is_empty()),
+            role => {
+                return Err(format!(
+                    "inputs-{number}.md's role `{role}` is none of review, check, after, panel"
+                ));
+            }
+        };
+        if contradicted {
             return Err(format!(
-                "findings-{round}-{reviewer}.md holds neither a finding nor `result: none`, so it is no review"
+                "round {number}'s files are not of the `{}` its inputs-{number}.md records",
+                record.role
             ));
         }
-        let called = rows.iter().any(|row| {
-            row.role == Role::Review && row.round == named && row.reviewer.as_str() == *reviewer
-        });
-        any |= !called || answers.contains(reviewer);
+        Ok(kind)
     }
-    Ok(any)
+
+    /// Whether every reviewer the review round was given is accounted for.
+    ///
+    /// # Errors
+    /// An answered call whose file is missing, and, for a round with a record,
+    /// a reviewer with neither an answer nor a failure after its retry.
+    fn accounted(&self) -> Result<(), String> {
+        let number = self.number;
+        let answering = self.calls.answering();
+        if let Some(reviewer) = answering
+            .iter()
+            .find(|name| !self.texts.contains_key(*name))
+        {
+            return Err(format!(
+                "round {number}'s review by {reviewer} answered, and its findings-{number}-{reviewer}.md is missing: `round-fetch` it"
+            ));
+        }
+        let Some(record) = &self.record else {
+            return Ok(());
+        };
+        let parts = inputs::parts(self.files, number).map(|(reviewer, _)| reviewer);
+        let mut given = record.panel.iter().map(String::as_str).chain(parts);
+        let missing = given.find(|reviewer| {
+            let read = self.texts.contains_key(reviewer) && !self.calls.all_failed(reviewer);
+            !read && !self.calls.failed(reviewer, reviewer)
+        });
+        missing.map_or(Ok(()), |reviewer| {
+            Err(format!(
+                "round {number} was given to {reviewer}, and neither its review nor a call that failed after its retry is recorded: `round-fetch`, or call it again with `review-cli`"
+            ))
+        })
+    }
+
+    /// Whether the round holds a successful review of every one of `prs`.
+    ///
+    /// # Errors
+    /// A file that holds neither a finding nor `result: none`.
+    fn reviewed(&self, prs: &[String]) -> Result<Reviewed, String> {
+        let mut found = Reviewed::No;
+        for (reviewer, text) in &self.texts {
+            let finding = text.lines().any(|line| finding_heading(line).is_some());
+            if !finding && !text.lines().any(|line| line.trim() == "result: none") {
+                return Err(format!(
+                    "findings-{}-{reviewer}.md holds neither a finding nor `result: none`, so it is no review",
+                    self.number
+                ));
+            }
+            if self.calls.all_failed(reviewer) {
+                continue;
+            }
+            let all = self.record.as_ref().map_or_else(
+                || heads_of(text, prs.len()).is_some(),
+                |record| {
+                    let read = record.references();
+                    prs.iter().all(|pr| read.contains(pr))
+                },
+            );
+            if all {
+                found = Reviewed::Every;
+            } else if found == Reviewed::No {
+                found = Reviewed::Some;
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// Which of the step's PRs a round's successful reviews read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Reviewed {
+    No,
+    Some,
+    Every,
+}
+
+/// The step's rounds with a list, a triage, a reviewer's file or a review call
+/// that answered.
+fn rounds(files: &Files, rows: &[UsageRow]) -> Result<BTreeSet<u32>, String> {
+    let of = |name: &String| {
+        list_round(name)
+            .or_else(|| reviewer_file(name).map(|(round, _)| round))
+            .or_else(|| triage_round(name))
+    };
+    let mut rounds: BTreeSet<u32> = files.keys().filter_map(of).collect();
+    let called = rows
+        .iter()
+        .filter(|row| row.role == Role::Review)
+        .filter_map(|row| row.round.parse().ok());
+    let recorded = files.keys().filter_map(|name| round_of_any(name));
+    let called: BTreeSet<u32> = called.chain(recorded).collect();
+    for round in called {
+        let calls = Calls::ended(files, round).with_reviews(rows, round);
+        // An ended call's file is a review's only where the round's record is.
+        if !calls.answering().is_empty()
+            && inputs::of_round(files, round)?.is_none_or(|record| record.role == REVIEW)
+        {
+            rounds.insert(round);
+        }
+    }
+    Ok(rounds)
 }
 
 /// Hold `step`'s agreement to its evidence.
 ///
 /// # Errors
 /// Names the round and what is missing: a list that is not the one its triage
-/// and votes, or its checkers' answers, make; a list of no known origin; a
-/// round limited to some paths; and no full review.
+/// and votes, or its checkers' answers, make; a list of no known origin; files
+/// that contradict the round's record; a reviewer not accounted for; a round
+/// limited to some paths; and no full review.
 pub fn prove(step: &Step<'_>) -> Result<(), String> {
     let files = step.files;
     let names: Vec<String> = files.keys().cloned().collect();
@@ -127,65 +269,70 @@ pub fn prove(step: &Step<'_>) -> Result<(), String> {
     };
     let rows = step.usage.map(|text| parse_usage("cli-usage.tsv", text));
     let rows = rows.transpose()?.unwrap_or_default();
-    let round_of = |name: &String| {
-        list_round(name)
-            .or_else(|| reviewer_file(name).map(|(round, _)| round))
-            .or_else(|| triage_round(name))
-    };
-    let rounds: BTreeSet<u32> = names.iter().filter_map(round_of).collect();
     let mut full = false;
     let mut limited = None;
-    for round in rounds.into_iter().filter(|round| !old.contains(round)) {
-        let list = files.get(&format!("findings-{round}.md"));
-        let texts: BTreeMap<&str, &str> = files
-            .iter()
-            .filter_map(|(name, text)| Some((reviewer_file(name)?, text)))
-            .filter(|((of, _), _)| *of == round)
-            .map(|((_, reviewer), text)| (reviewer, text.as_str()))
-            .collect();
-        let record = inputs::of_round(files, round)?;
-        let whole = whole(step, record.as_ref());
-        let check = files.contains_key(&format!("after-{round}.md"))
-            || list.is_some_and(|text| is_check(text) || after_of(text).is_some())
-            || texts.values().any(|text| is_check(text));
-        if check {
-            checks::verify(round, files)?;
-        } else if !texts.is_empty() || files.contains_key(&format!("triage-{round}.md")) {
-            compiled::check(round, files, step.migrated).map_err(|faults| {
-                format!(
-                    "round {round}'s findings-{round}.md is not what its triage and votes settle: {}; write it again, check it with `check-worker --kind compiled` and post it with `round-post`",
-                    faults.join("; ")
-                )
-            })?;
-            if texts.is_empty() {
-                continue;
+    let mut partial = None;
+    let numbers = rounds(files, &rows)?;
+    for number in numbers.into_iter().filter(|round| !old.contains(round)) {
+        let round = Round::read(files, &rows, number)?;
+        let kind = round.kind()?;
+        if kind == Kind::Review {
+            round.accounted()?;
+        }
+        match kind {
+            Kind::Check => checks::verify(number, files)?,
+            Kind::Review | Kind::Panel => {
+                compiled::check(number, files, step.migrated).map_err(|faults| {
+                    format!(
+                        "round {number}'s findings-{number}.md is not what its triage and votes settle: {}; write it again, check it with `check-worker --kind compiled` and post it with `round-post`",
+                        faults.join("; ")
+                    )
+                })?;
             }
-            let review = reviewed(files, &rows, round, &texts)?
-                && record.is_none_or(|record| record.role != PANEL);
-            if review && whole {
-                full = true;
-                limited = None;
-                continue;
+            Kind::List => {
+                if round.list.is_some_and(|text| !generated(text)) {
+                    return Err(format!(
+                        "findings-{number}.md is of no review, check, failed job or conflict: round {number} has no triage-{number}.md and no reviewer's file"
+                    ));
+                }
             }
-        } else if list.is_some_and(|text| !generated(text)) {
-            return Err(format!(
-                "findings-{round}.md is of no review, check, failed job or conflict: round {round} has no triage-{round}.md and no reviewer's file"
-            ));
+        }
+        if kind == Kind::Panel {
+            continue;
+        }
+        let whole = whole(step, round.record.as_ref());
+        if kind == Kind::Review {
+            match round.reviewed(step.prs)? {
+                Reviewed::Every if whole => {
+                    full = true;
+                    limited = None;
+                    continue;
+                }
+                Reviewed::Some => partial = Some(number),
+                Reviewed::Every | Reviewed::No => {}
+            }
         }
         if !whole {
-            limited = Some(round);
+            limited = Some(number);
         }
     }
     if let Some(round) = limited {
         return Err(format!(
-            "round {round} read only the paths of its inputs-{round}.md, and no {RECHECK_FILE} of the step's scripted reformat shows the rest is a formatter's: the change needs a full review, `round-review` and `review-cli` with no --paths"
+            "round {round} read only the paths of its inputs-{round}.md, and no {RECHECK_FILE} of the step's scripted reformat shows that the rest is a formatter's at the head it read: run `reformat-check` at that head, or a full review, `round-review` and `review-cli` with no --paths"
         ));
     }
-    if !full {
-        return Err(
-            "no full review ran: a check, a vote, a session file or a failed job's round is none. Run one with `round-review`, within the step's 3 review rounds"
-                .to_owned(),
-        );
+    if full {
+        return Ok(());
     }
-    Ok(())
+    Err(partial.map_or_else(
+        || {
+            "no full review ran: a check, a vote, a session file or a failed job's round is none. Run one with `round-review`, within the step's 3 review rounds"
+                .to_owned()
+        },
+        |round| {
+            format!(
+                "no full review ran: round {round}'s did not read every PR of the step. Run one of all of them with `round-review`, within the step's 3 review rounds"
+            )
+        },
+    ))
 }
