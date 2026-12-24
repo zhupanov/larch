@@ -1207,6 +1207,10 @@ authorization once more. It sends the agreed head as the merge's expected
 `sha` and changes no repository, protection, or ruleset setting. Its PR notes
 name only the authorization's kind and reference, never the operator's words.
 
+The run's GitHub calls name a branch in a URL only percent-encoded (#9755), so
+a `#`, `?` or `%` in its name cannot make them read the protection, rulesets
+or `.larch-keep-approvals` of another branch, or delete another branch.
+
 On GitLab, which has no per-MR bypass, the same protocol-2 lift (#9198)
 changes repository settings: it lifts the project's approval settings that the
 MR owes, and the MR's own rules, for one merge at the agreed head. It does so
