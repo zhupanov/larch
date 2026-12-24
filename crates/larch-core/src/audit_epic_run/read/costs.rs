@@ -10,8 +10,8 @@
 use super::split_table;
 use crate::implement_epic::{
     cost::{
-        AGENTS_TABLE, CHECKPOINTS_TABLE, DRAINS_TABLE, LOOP_AGENT, ROWS_HEADER, SESSION_TABLE,
-        cli::is_cli_key, driver::ROLE as LOOP_ROLE, parse_dollars4,
+        AGENTS_TABLE, Amount, CHECKPOINTS_TABLE, DRAINS_TABLE, LOOP_AGENT, ROWS_HEADER,
+        SESSION_TABLE, cli::is_cli_key, driver::ROLE as LOOP_ROLE, parse_dollars4,
     },
     parse_utc,
     records::{CostPart, Costs, cost_parts, named_rows, tagged_line},
@@ -57,11 +57,12 @@ pub const AGENT_COLUMNS: [(&str, &str); 28] = [
 
 /// The first words of the tagged lines the reader knows: one of these in
 /// another form is a bad line, any other word another writer's line.
-const KNOWN_TAGS: [&str; 9] = [
+const KNOWN_TAGS: [&str; 10] = [
     "table",
     "driver",
     "context",
     "tripwire",
+    "missing",
     "transcript",
     "prices",
     "recorded-late",
@@ -148,6 +149,14 @@ fn is_count(text: &str) -> bool {
     text.parse::<u64>().is_ok()
 }
 
+/// A figure of dollars to 4 places, `≥ <figure>`, or `?` (#9526).
+fn is_amount(text: &str) -> bool {
+    Amount::parse(text, |text| {
+        parse_dollars4(text).or_else(|| parse_dollars(text))
+    })
+    .is_some()
+}
+
 fn is_time(text: &str) -> bool {
     text == "-" || parse_utc(text).is_some()
 }
@@ -226,9 +235,9 @@ fn agent_row(header: &[&str], line: &str, session: &str, old: bool) -> Result<Ro
             "cost" => {
                 (is_loop && unknown)
                     || if old {
-                        parse_dollars(cell).is_some()
+                        Amount::parse(cell, parse_dollars).is_some()
                     } else {
-                        parse_dollars4(cell).is_some()
+                        is_amount(cell)
                     }
             }
             "first" | "last" => is_time(cell),
@@ -276,7 +285,7 @@ fn figure_rows(
                         cell == "-" || is_count(cell)
                     }
                     "driver" | "agents" | "total" | "average_finished" | "average_started"
-                    | "average_skills" | "dollars" => cell == "-" || parse_dollars4(cell).is_some(),
+                    | "average_skills" | "dollars" => cell == "-" || is_amount(cell),
                     "first" | "last" | "time" => is_time(cell),
                     "session" => good_key(cell),
                     _ => !cell.trim().is_empty(),

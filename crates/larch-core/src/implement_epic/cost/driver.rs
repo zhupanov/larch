@@ -335,14 +335,16 @@ pub fn interval(
         started: BTreeSet::new(),
         starts: counts.starts,
         notices: counts.notices,
+        gaps: read.gaps,
+        fault: None,
     };
     let file = AgentFile {
         id: LOOP_AGENT.to_owned(),
         description: DESCRIPTION.to_owned(),
-        tool_use: None,
-        transcript: String::new(),
+        ..AgentFile::default()
     };
-    let mut row = super::row(&file, &transcript, pricing, &[])?;
+    let mut row = super::row(&file, &transcript, pricing, &[]);
+    super::check_priced(std::slice::from_ref(&row))?;
     "-".clone_into(&mut row.item);
     ROLE.clone_into(&mut row.role);
     Ok(Interval {

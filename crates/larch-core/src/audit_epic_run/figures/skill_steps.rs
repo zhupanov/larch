@@ -6,9 +6,10 @@
 //! session's timeline comment, so they need no transcript. A field the skill
 //! did not give is `-` there, and stays `-` here.
 
+use super::cost::paid;
 use super::{
     context::timeline_ids,
-    cost::{evidence, is_call, only, spent},
+    cost::{evidence, is_call, only},
     helpers::{UNKNOWN, known, money, sum_count},
     listed,
     page::{Cell, Column, Page, TableRow},
@@ -202,7 +203,7 @@ fn started(run: &Run, step: &SkillStep<'_>) -> TableRow {
         let starts = known(sum_count(subs.iter().copied(), "starts"), |starts| {
             starts.to_string()
         });
-        let dollars = known(spent(&subs), money);
+        let dollars = paid(&subs);
         ([subs.len().to_string(), starts, dollars], &subs)
     } else if step.agents.is_empty() {
         ([UNKNOWN; 3].map(str::to_owned), &subs)
@@ -265,7 +266,7 @@ fn handoffs(run: &Run, steps: &[SkillStep<'_>], page: &mut Page<'_>) {
                     Cell::text(step.name),
                     Cell::code(cell(agent, "agent")),
                     Cell::text(cell(agent, "description")),
-                    Cell::text(known(spent(&[agent]), money)),
+                    Cell::text(paid(&[agent])),
                     Cell::text(cell(agent, "notices")),
                     Cell::text(finished.unwrap_or_else(|| said("finished"))),
                     Cell::text(outstanding.unwrap_or_else(|| said("outstanding").to_owned())),

@@ -6,6 +6,7 @@
 //! adds the rows [`counted`] keeps, so a loop driver whose whole transcript
 //! protocol 1 priced at every checkpoint is counted once.
 
+use super::helpers::{shown_amount, sum_amount};
 use super::{
     helpers::{
         UNKNOWN, count, dollars, each, float, known, money, pct, sum_count, sum_dollars,
@@ -145,8 +146,21 @@ pub(super) fn evidence(run: &Run, rows: &[&Row]) -> Vec<String> {
         .collect()
 }
 
+/// The reliable part of what `rows` cost, for shares and orders.
 pub(super) fn spent(rows: &[&Row]) -> Option<f64> {
     sum_dollars(rows.iter().copied(), "cost")
+}
+
+/// What `rows` cost, as a reader is shown it (#9526).
+pub(super) fn paid(rows: &[&Row]) -> String {
+    shown_amount(sum_amount(rows.iter().copied(), "cost"))
+}
+
+/// What `rows` cost over `count`, of the same kind as their sum.
+pub(super) fn paid_each(rows: &[&Row], count: usize) -> String {
+    let count = u128::try_from(count.max(1)).unwrap_or(1);
+    let sum = sum_amount(rows.iter().copied(), "cost");
+    shown_amount(sum.map(|sum| sum.map(|sum| (sum + count / 2) / count)))
 }
 
 pub(super) fn requests(rows: &[&Row]) -> Cell {
@@ -156,7 +170,7 @@ pub(super) fn requests(rows: &[&Row]) -> Cell {
 }
 
 fn recorded(rows: &[&Row]) -> Cell {
-    Cell::text(known(spent(rows), money))
+    Cell::text(paid(rows))
 }
 
 /// High to low, the unknown last; equals keep their order.
@@ -605,7 +619,7 @@ fn drivers(run: &Run, page: &mut Page<'_>, rows: &[&Row], once: &[&Row]) {
     let looped = |row: &Row| cell(row, "agent") == LOOP_AGENT && dollars(row, "cost").is_some();
     let (every, summed) = (only(rows, looped), only(once, looped));
     let sessions: BTreeSet<&str> = every.iter().map(|row| cell(row, "session")).collect();
-    let spend = known(spent(&summed), money);
+    let spend = paid(&summed);
     page.text(&format!(
         "The loop driver's spend: {spend} over {} sessions.",
         sessions.len()

@@ -6,6 +6,7 @@
 //! review figures count, so that a step moved through review with no reviewer
 //! counts nowhere.
 
+use super::cost::{paid, paid_each};
 use super::{
     cost::{counted, evidence, spent},
     helpers::{UNKNOWN, count, each, float, known, money, pct, sum_count},
@@ -225,10 +226,9 @@ impl Against {
 /// Steps' dollars, and those dollars for each step; `-` with none recorded.
 fn spend(steps: &[&Step<'_>]) -> [Cell; 2] {
     let rows: Vec<&Row> = steps.iter().flat_map(|step| step.charged.clone()).collect();
-    let dollars = spent(&rows);
     [
-        Cell::text(known(dollars, money)),
-        Cell::text(known(dollars, |dollars| each(dollars, steps.len() as u64))),
+        Cell::text(paid(&rows)),
+        Cell::text(paid_each(&rows, steps.len())),
     ]
 }
 
@@ -339,7 +339,7 @@ impl<'a> Steps<'a> {
                         text("step"),
                         text("kind"),
                         text("state"),
-                        Cell::text(known(spent(&step.charged), money)),
+                        Cell::text(paid(&step.charged)),
                         Cell::text(step.agents()),
                         Cell::text(cell(step.row, "mr").replace(',', ", ")),
                         Cell::text(&step.risk),
@@ -419,8 +419,13 @@ impl<'a> Steps<'a> {
         let share = sum
             .zip(all)
             .map_or_else(|| UNKNOWN.to_owned(), |(sum, all)| pct(sum, all));
-        let [sum, driving, other] =
-            [sum, dollars(&drivers), dollars(&others)].map(|dollars| known(dollars, money));
+        let [sum, driving, other] = [&charged, &drivers, &others].map(|rows| {
+            if rows.is_empty() {
+                known(all.map(|_| 0.0), money)
+            } else {
+                paid(rows)
+            }
+        });
         page.text(&format!(
             "Charged to no step: {sum}, {share} of all (the drivers {driving}, the other agents {other})."
         ));
@@ -450,7 +455,7 @@ impl<'a> Steps<'a> {
         let mut named = String::new();
         for (name, rows) in items {
             let comma = if named.is_empty() { "" } else { ", " };
-            let _ = write!(named, "{comma}{name} ({})", known(spent(&rows), money));
+            let _ = write!(named, "{comma}{name} ({})", paid(&rows));
         }
         page.text(&format!(
             "Charged to items the state has no step for: {named}."

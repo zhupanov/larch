@@ -10,10 +10,11 @@ use larch_core::implement_epic::{
     bindings::transcript_id,
     brief::prompted_brief,
     cost::{
-        AgentFile, AgentRow, CARRIED_FILE, CARRIED_PARTIAL_FILE, Pricing, StepInputs, Trip,
-        TripInputs, add_loop_line, agent_id, cli, kept_trip_line, measure, measure_tiered,
-        owner_reading, owner_step, parse_carried, price_agents_in, prices::PriceTable, rejudge,
-        session_root, session_rows, step_tripwire, tripwire, unpriced_trip_line,
+        AgentFile, AgentRow, Amount, CARRIED_FILE, CARRIED_PARTIAL_FILE, LOOP_AGENT, Pricing,
+        StepInputs, Trip, TripInputs, TripLine, add_loop_line, agent_id, check_priced, cli,
+        kept_trip_line, measure, measure_tiered, owner_reading, owner_step, parse_carried,
+        parse_trip_line, prices::PriceTable, read_agents_in, rejudge, session_members,
+        session_root, step_tripwire, tripwire, unpriced_trip_line,
     },
     is_token,
     origins::text_of,
@@ -672,41 +673,95 @@ pub fn agent_descriptions(dir: &Path) -> Vec<String> {
 }
 
 /// Read every agent's files under a session directory, plus the main
-/// transcript as the loop driver (`id` `loop`).
+/// transcript as the loop driver (`id` `loop`), and name what can't be read
+/// (#9526). An agent is found by its transcript or its `.meta.json` alone;
+/// what one of the two leaves out is a gap of that agent.
 #[must_use]
-pub fn agent_files(dir: &Path) -> Vec<AgentFile> {
+pub fn agent_files(dir: &Path) -> (Vec<AgentFile>, Vec<String>) {
     let mut files = Vec::new();
-    let main = dir.with_extension("jsonl");
-    if let Ok(transcript) = fs::read_to_string(&main) {
-        files.push(AgentFile {
-            id: "loop".to_owned(),
+    let mut gaps = Vec::new();
+    match fs::read(dir.with_extension("jsonl")) {
+        Ok(bytes) => files.push(AgentFile {
+            id: LOOP_AGENT.to_owned(),
             description: "loop driver".to_owned(),
-            tool_use: None,
-            transcript,
-        });
+            transcript: String::from_utf8_lossy(&bytes).into_owned(),
+            ..AgentFile::default()
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => gaps.push(format!(
+            "the loop driver's transcript is unread: {}",
+            error.kind()
+        )),
     }
-    let Ok(entries) = fs::read_dir(dir.join("subagents")) else {
-        return files;
-    };
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-    paths.sort();
-    for path in paths
-        .iter()
-        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
-    {
-        let id = path
-            .file_stem()
-            .map_or_default(|stem| stem.to_string_lossy().into_owned());
-        let (description, tool_use) = description_of(&path.with_extension("meta.json"));
-        let transcript = fs::read_to_string(path).unwrap_or_default();
-        files.push(AgentFile {
-            id,
-            description,
-            tool_use,
-            transcript,
-        });
+    let mut stems = BTreeSet::new();
+    match fs::read_dir(dir.join("subagents")) {
+        Ok(entries) => {
+            for entry in entries {
+                match entry {
+                    Ok(entry) => {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        let stem = name
+                            .strip_suffix(".meta.json")
+                            .or_else(|| name.strip_suffix(".jsonl"));
+                        stems.extend(stem.map(str::to_owned));
+                    }
+                    Err(error) => gaps.push(format!(
+                        "an agent's directory entry is unread: {}",
+                        error.kind()
+                    )),
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => gaps.push(format!("the agents' directory is unread: {}", error.kind())),
     }
-    files
+    files.extend(stems.into_iter().map(|stem| agent_file(dir, stem)));
+    (files, gaps)
+}
+
+/// One agent's files under a session directory; the gaps name no path.
+fn agent_file(dir: &Path, stem: String) -> AgentFile {
+    let at = |suffix: &str| dir.join("subagents").join(format!("{stem}{suffix}"));
+    let mut gaps = Vec::new();
+    let transcript = fs::read(at(".jsonl")).map_or_else(
+        |error| {
+            gaps.push(format!("its transcript is unread: {}", error.kind()));
+            String::new()
+        },
+        |bytes| String::from_utf8_lossy(&bytes).into_owned(),
+    );
+    let meta = fs::read(at(".meta.json"))
+        .map_err(|error| error.kind().to_string())
+        .and_then(|bytes| {
+            serde_json::from_slice::<Value>(&bytes).map_err(|_| "malformed".to_owned())
+        });
+    let unattributed = meta.is_err();
+    if let Err(why) = &meta {
+        gaps.push(format!("its metadata is unread: {why}"));
+    }
+    let meta = meta.unwrap_or_default();
+    let text = |key: &str| meta.get(key).and_then(Value::as_str).map(str::to_owned);
+    AgentFile {
+        description: text("description").unwrap_or_default(),
+        tool_use: text("toolUseId"),
+        parent: text("parentAgentId"),
+        transcript,
+        gaps,
+        unattributed,
+        id: stem,
+    }
+}
+
+/// The agents an earlier checkpoint of the session `key` found, by its
+/// binding; a binding that can't be read is a gap.
+pub fn recorded_agents(key: &str, epic: &str, gaps: &mut Vec<String>) -> Vec<String> {
+    match read_binding(key, epic) {
+        Ok(binding) => binding.map_or_default(|binding| binding.agents),
+        Err(_) => {
+            gaps.push("the session's record of its agents is unread".to_owned());
+            Vec::new()
+        }
+    }
 }
 
 /// A session's priced agents, the loop driver, and the session directory read.
@@ -714,6 +769,8 @@ pub struct SessionCosts {
     pub rows: Vec<AgentRow>,
     pub driver: Option<AgentRow>,
     pub dir: PathBuf,
+    /// What may be missing that belongs to no one row.
+    pub gaps: Vec<String>,
 }
 
 /// The prices file: `PRICES` when set, else the shipped one.
@@ -768,39 +825,64 @@ pub fn session_costs(
     transcripts: Option<&Path>,
     pricing: &Pricing,
 ) -> Result<SessionCosts, String> {
-    let (session, _) = run.session();
+    let (session, key) = run.session();
     let dir = find_transcripts(run, transcripts, &format!("session {session}"))?;
-    let rows = price_agents_in(&agent_files(&dir), pricing, &step_names(run)?)?;
-    let driver = rows.iter().find(|row| row.id == "loop").cloned();
-    let mut rows = session_rows(&rows, session);
-    rows.extend(cli_costs(run, pricing)?);
-    Ok(SessionCosts { rows, driver, dir })
+    let (files, mut gaps) = agent_files(&dir);
+    let all = read_agents_in(&files, pricing, &step_names(run)?);
+    let recorded = recorded_agents(&key, &run.epic(), &mut gaps);
+    let members = session_members(&all, session, &recorded);
+    let driver = all.into_iter().find(|row| row.id == LOOP_AGENT);
+    // Only the session's own agents can stop it (#9526).
+    check_priced(&members.rows)?;
+    check_priced(driver.as_slice())?;
+    if members.rows.is_empty() && recorded.is_empty() && run.exists("trip-lines") {
+        gaps.push(format!("the agent `session {session}` has no files"));
+    }
+    gaps.extend(members.gaps);
+    let mut rows = members.rows;
+    let (cli, unread) = cli_costs(run, pricing)?;
+    rows.extend(cli);
+    gaps.extend(unread);
+    Ok(SessionCosts {
+        rows,
+        driver,
+        dir,
+        gaps,
+    })
 }
 
 /// Protocol 2's `cli:` rows (#9183): one per row of each step's
 /// `cli-usage.tsv` in the run, read again at each pricing so no row counts
-/// twice. A step directory that is a link is another run's, whose session
+/// twice, and what can't be listed. A step directory that is a link is another run's, whose session
 /// counts its calls. Protocol 1 has none.
 ///
 /// # Errors
 /// Names a usage file that cannot be read or parsed, with its line, a row
 /// whose model and billing mode have no price, and a work's call with no
 /// row.
-pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<Vec<AgentRow>, String> {
+pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<(Vec<AgentRow>, Vec<String>), String> {
     let Pricing::Table(table) = pricing else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
     let steps = run.dir.join("steps");
-    let mut dirs: Vec<PathBuf> = fs::read_dir(&steps).map_or_else(
-        |_| Vec::new(),
-        |entries| {
-            entries
-                .filter_map(Result::ok)
-                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-                .map(|entry| entry.path())
-                .collect()
-        },
-    );
+    let mut gaps = Vec::new();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut unread = |error: &std::io::Error| {
+        gaps.push(format!("the panel's calls are unread: {}", error.kind()));
+    };
+    match fs::read_dir(&steps) {
+        Ok(entries) => {
+            for entry in entries {
+                match entry.and_then(|entry| Ok((entry.file_type()?, entry.path()))) {
+                    Ok((kind, path)) if kind.is_dir() => dirs.push(path),
+                    Ok(_) => {}
+                    Err(error) => unread(&error),
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => unread(&error),
+    }
     dirs.sort();
     let mut rows = Vec::new();
     for dir in dirs {
@@ -837,7 +919,7 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<Vec<AgentRow>, String> 
         let usage = cli::parse_usage(&path.display().to_string(), &text)?;
         rows.extend(cli::price_usage(&usage, table)?);
     }
-    Ok(rows)
+    Ok((rows, gaps))
 }
 
 /// The tripwire inputs of this session.
@@ -864,6 +946,7 @@ pub fn trip_inputs(run: &Run) -> TripInputs {
         finished: parse_list(&run.read("finished")),
         skill_targets: targets,
         excluded,
+        missing: Vec::new(),
     }
 }
 
@@ -879,10 +962,22 @@ pub fn step_inputs(run: &Run) -> StepInputs {
         .filter(|step| !matches!(step.kind, StepKind::Skill | StepKind::Reformat))
         .map(|step| step.name.clone())
         .collect();
+    // A file that is there and can't be read, or a line that is no row, leaves
+    // the carry partial.
+    let read = |name: &str| match fs::read_to_string(run.path(name)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => None,
+        text => Some(text.unwrap_or_default()),
+    };
+    let rows = read(CARRIED_FILE).map(|text| parse_carried(&text));
+    let mark = read(CARRIED_PARTIAL_FILE);
+    let partial = mark.is_none_or(|mark| !mark.trim().is_empty())
+        || rows
+            .as_ref()
+            .is_none_or(|rows| rows.iter().any(Option::is_none));
     StepInputs {
         steps,
-        carried: parse_carried(&run.read(CARRIED_FILE)),
-        partial: !run.read(CARRIED_PARTIAL_FILE).trim().is_empty(),
+        carried: rows.into_iter().flatten().flatten().collect(),
+        partial,
     }
 }
 
@@ -908,35 +1003,46 @@ pub fn price_session(
 ) -> Result<(Vec<String>, bool), String> {
     #[cfg(test)]
     PRICINGS.with(|count| count.set(count.get() + 1));
-    let rows = session_costs(run, transcripts, pricing)?.rows;
+    let found = session_costs(run, transcripts, pricing)?;
     let loop_cost = if run.protocol()? == 2 {
         super::loop_driver::at_checkpoint(run, pricing, now)
-            .ok()
-            .and_then(|loop_row| loop_row.row().map(|row| row.cost))
+            .map_or(Some(Amount::Unknown), |loop_row| {
+                loop_row.row().map(|row| row.cost)
+            })
     } else {
         None
     };
-    let trip = judge(run, settings, &rows, loop_cost);
+    let trip = judge(run, settings, &found, loop_cost);
     Ok((trip.lines, trip.tripped))
 }
 
-/// The tripwire over the session's `rows` at the run's limit, with
+/// The tripwire over the session's costs at the run's limit, with
 /// protocol 2's `loop` line when `loop_cost` is given; its lines kept.
 /// Protocol 1 judges version 58's averages; protocol 2 each step's own
 /// cost across the run's sessions (#9354).
 #[must_use]
-pub fn judge(run: &Run, settings: &Settings, rows: &[AgentRow], loop_cost: Option<u128>) -> Trip {
+pub fn judge(
+    run: &Run,
+    settings: &Settings,
+    found: &SessionCosts,
+    loop_cost: Option<Amount>,
+) -> Trip {
     let limit = limit_cents(run, settings);
+    let rows = &found.rows;
+    let inputs = TripInputs {
+        missing: found.gaps.clone(),
+        ..trip_inputs(run)
+    };
     let mut trip = if run.protocol() == Ok(2) {
         step_tripwire(
             rows,
-            &trip_inputs(run),
+            &inputs,
             &step_inputs(run),
             limit,
             settings.tripwire_steps,
         )
     } else {
-        tripwire(rows, &trip_inputs(run), limit, settings.tripwire_steps)
+        tripwire(rows, &inputs, limit, settings.tripwire_steps)
     };
     if let Some(cost) = loop_cost {
         add_loop_line(&mut trip.lines, cost);
@@ -1029,7 +1135,7 @@ pub fn tripwire_verb(args: &TripwireArgs) -> Verb {
         }
         let tripped = last
             .iter()
-            .any(|line| line.starts_with("tripwire ") && line.contains(" tripped "));
+            .any(|line| matches!(parse_trip_line(line), Some(TripLine::Tripped { .. })));
         return Ok(Outcome::with_code(
             last,
             if tripped { EXIT_TRIPWIRE } else { 0 },
@@ -1115,7 +1221,7 @@ pub fn context(args: &ContextArgs) -> Verb {
     };
     let dir = find_transcripts(&run, args.transcripts.as_deref(), description)?;
     let steps = step_names(&run)?;
-    let rows = price_agents_in(&agent_files(&dir), &pricing(&run, &settings)?, &steps)?;
+    let rows = read_agents_in(&agent_files(&dir).0, &pricing(&run, &settings)?, &steps);
     let line = if protocol == 2 && !args.driver {
         measure_tiered(&rows, description, context_tiers(env_var)?, limit, &steps)
     } else {
@@ -1152,11 +1258,12 @@ pub fn owner_context(run: &Run, step: &str, transcripts: Option<&Path>) -> Resul
     let tiers = context_tiers(env_var)?;
     let settings = Run::settings()?;
     let dir = find_transcripts(run, transcripts, &format!("{step} own"))?;
-    let rows = price_agents_in(
-        &agent_files(&dir),
+    // Another agent's price or tier has no part in this reading (#9526).
+    let rows = read_agents_in(
+        &agent_files(&dir).0,
         &pricing(run, &settings)?,
         &step_names(run)?,
-    )?;
+    );
     // The run's own session agent, as `checkpoint` finds it: only the
     // owners it started count.
     let starter = session_root(&rows, run.session().0).map(|row| agent_id(&row.id));

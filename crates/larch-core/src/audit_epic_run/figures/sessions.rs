@@ -1,7 +1,8 @@
 //! *Sessions*: one row a session, and with more than one a row for them all.
 
+use super::helpers::{shown_amount, sum_amount};
 use super::{
-    helpers::{UNKNOWN, code, dollars, fold, known, money, over, secs, sum_count, sum_dollars},
+    helpers::{UNKNOWN, code, fold, known, over, secs, sum_count},
     page::{Cell, Column, Page, TableRow},
     run::{Row, Run, Writer, cell},
     sentences,
@@ -91,7 +92,7 @@ pub(super) fn recorded(run: &Run, row: &Row) -> &'static str {
 fn session_row(run: &Run, row: &Row) -> TableRow {
     let session = cell(row, "session");
     let text = |column: &str| Cell::text(cell(row, column));
-    let spent = |column: &str| Cell::text(known(dollars(row, column), money));
+    let spent = |column: &str| Cell::text(shown_amount(sum_amount([row], column)));
     let evidence = block_id("costs", session);
     TableRow {
         cells: vec![
@@ -137,7 +138,7 @@ fn all_cells(sessions: &[Row]) -> Vec<Cell> {
             .filter(|time| *time != UNKNOWN)
     };
     let counted = |column: &str| Cell::text(known(sum_count(sessions, column), |n| n.to_string()));
-    let spent = |column: &str| Cell::text(known(sum_dollars(sessions, column), money));
+    let spent = |column: &str| Cell::text(shown_amount(sum_amount(sessions, column)));
     vec![
         Cell::text("all"),
         Cell::text(

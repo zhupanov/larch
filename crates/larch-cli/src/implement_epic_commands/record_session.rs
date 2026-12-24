@@ -8,20 +8,23 @@ use super::{
     bindings::read_binding,
     checkpoint::{update_from, write_comments},
     loop_driver::{LoopRow, recorded_late},
-    watching::{agent_files, check_transcript, cli_costs, price_table, session_dir_of, step_names},
+    watching::{
+        agent_files, check_transcript, cli_costs, price_table, recorded_agents, session_dir_of,
+        step_names,
+    },
 };
 use larch_core::implement_epic::{
     bindings::transcript_id,
     blocks::{self, parts},
     cost::{
-        AgentFile, AgentRow, CheckpointLine, Pricing, Skills, StepFigures, cents, check_note,
-        cli::recorded_row, parse_context_line, parse_drain, parse_trip_line, price_agents_in,
-        prices_read_line, recorded_late_line, render_agents, render_checkpoints, render_drains,
-        render_session, session_rows, transcript_line,
+        AgentFile, AgentRow, Amount, CheckpointLine, Members, Pricing, Skills, StepFigures,
+        agent_id, check_note, check_priced, cli::recorded_row, missing_lines, parse_context_line,
+        parse_drain, parse_trip_line, prices_read_line, read_agents_in, recorded_late_line,
+        render_agents, render_checkpoints, render_drains, render_session, session_members,
+        show_cents, transcript_line,
     },
     forge::{Comment, RunForge},
     records::{Costs, gather, is_session_key, parse_costs},
-    settings::dollars,
     utc_now,
     version::parse_skill_line,
 };
@@ -114,6 +117,8 @@ struct Priced {
     driver: LoopRow,
     read_date: String,
     transcript_id: Option<String>,
+    /// What may be missing that belongs to no one row.
+    gaps: Vec<String>,
 }
 
 /// The costs comment's text: the session's tables from its transcripts,
@@ -181,6 +186,7 @@ fn compose(
             },
             &figures,
             note,
+            priced.gaps.is_empty(),
         ),
         render_checkpoints(&named, &points),
     ];
@@ -200,6 +206,7 @@ fn compose(
         .map(str::to_owned)
         .into_iter()
         .chain(kept)
+        .chain(missing_lines(&priced.rows, &priced.gaps))
         .chain([prices_read_line(&priced.read_date)])
         .chain(priced.transcript_id.as_deref().map(transcript_line))
         .chain([recorded_late_line(&utc_now())]);
@@ -244,19 +251,19 @@ async fn price_session(
     epic: &str,
     files: &[AgentFile],
     pricing: &Pricing,
-    session: u32,
+    (session, recorded): (u32, &[String]),
     transcript: &Path,
-) -> Result<Result<Vec<AgentRow>, String>, String> {
+) -> Result<Result<Members, String>, String> {
     let steps = match run {
         Some(run) => step_names(run)?,
         None => epic_step_names(forge, epic).await?,
     };
-    let all = match price_agents_in(files, pricing, &steps) {
-        Ok(rows) => rows,
-        Err(why) => return Ok(Err(why)),
-    };
-    let mut rows = session_rows(&all, session);
-    if rows.is_empty() {
+    let all = read_agents_in(files, pricing, &steps);
+    let mut members = session_members(&all, session, recorded);
+    if let Err(why) = check_priced(&members.rows) {
+        return Ok(Err(why));
+    }
+    if members == Members::default() {
         return Err(format!(
             "no agent described `session {session}` in {}",
             transcript.display()
@@ -264,11 +271,34 @@ async fn price_session(
     }
     if let Some(run) = run.filter(|run| run.protocol() == Ok(2)) {
         match cli_costs(run, pricing) {
-            Ok(cli) => rows.extend(cli),
+            Ok((cli, unread)) => {
+                members.rows.extend(cli);
+                members.gaps.extend(unread);
+            }
             Err(why) => return Ok(Err(why)),
         }
     }
-    Ok(Ok(rows))
+    Ok(Ok(members))
+}
+
+/// Keep what the session's last costs comment knows of an agent whose files
+/// no longer give it: at least that was spent (#9526).
+fn keep_recorded(rows: &mut Vec<AgentRow>, earlier: &Costs) {
+    for mut old in earlier.rows.iter().filter_map(recorded_row) {
+        if old.cli_key.is_some() {
+            continue;
+        }
+        let same =
+            |row: &&mut AgentRow| row.cli_key.is_none() && agent_id(&row.id) == agent_id(&old.id);
+        if let Some(row) = rows.iter_mut().find(same) {
+            row.cost = row.cost.or_more(old.cost.lacking());
+        } else {
+            old.cost = old.cost.lacking();
+            old.gaps
+                .push("its files are gone, its cost as last recorded".to_owned());
+            rows.push(old);
+        }
+    }
 }
 
 pub fn record_session(args: &RecordSessionArgs) -> Verb {
@@ -307,25 +337,29 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
     let table = price_table(&Run::settings()?)?;
     let read_date = table.read_date().to_owned();
     let pricing = Pricing::Table(table);
-    let files = agent_files(&session_dir_of(&transcript));
+    let (files, mut gaps) = agent_files(&session_dir_of(&transcript));
+    let recorded = recorded_agents(&key, &epic, &mut gaps);
     let transcript_id = transcript
         .file_name()
         .and_then(|name| name.to_str())
         .and_then(transcript_id)
         .map(str::to_owned);
     with_forge(&epic, async |forge, pace| {
-        let mut rows = match price_session(
+        let Members {
+            mut rows,
+            gaps: unsure,
+        } = match price_session(
             forge,
             run.as_ref(),
             &epic,
             &files,
             &pricing,
-            args.session,
+            (args.session, &recorded),
             &transcript,
         )
         .await?
         {
-            Ok(rows) => rows,
+            Ok(members) => members,
             Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
         };
         let comments = forge
@@ -337,9 +371,19 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         // keep the `cli:` rows the session's last checkpoint recorded.
         if run.is_none() {
             let recorded = earlier.iter().flat_map(|(costs, _)| &costs.rows);
-            rows.extend(recorded.filter_map(recorded_row));
+            let calls = recorded.filter_map(recorded_row);
+            rows.extend(calls.filter(|row| row.cli_key.is_some()));
         }
-        let spent = dollars(cents(rows.iter().map(|row| row.cost).sum()));
+        if let Some((costs, _)) = &earlier {
+            keep_recorded(&mut rows, costs);
+        }
+        let gaps: Vec<String> = gaps.iter().cloned().chain(unsure).collect();
+        let spent: Amount = rows.iter().map(|row| row.cost).sum();
+        let spent = show_cents(if gaps.is_empty() {
+            spent
+        } else {
+            spent.lacking()
+        });
         let driver = match recorded_late(
             run.as_ref(),
             &epic,
@@ -357,6 +401,7 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
             driver,
             read_date,
             transcript_id,
+            gaps,
         };
         let text = compose(
             &key,

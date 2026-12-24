@@ -5,10 +5,11 @@
 //! timeline, read by the parser it writes them with; the dollars and the calls
 //! from the calls' cost rows, by their `cli:` keys. Neither needs the state.
 
+use super::cost::paid;
 use super::{
     context::timeline_ids,
-    cost::{evidence, is_call, only, spent},
-    helpers::{UNKNOWN, dollars, known, money, secs},
+    cost::{evidence, is_call, only},
+    helpers::{UNKNOWN, dollars, known, secs},
     listed,
     page::{Cell, Column, Page, TableRow},
     run::{Row, Run, cell},
@@ -489,7 +490,7 @@ impl Panel<'_> {
                 count(&|finding| finding.reviewers.len() == 1),
                 count(&|finding| finding.fate == Fate::Kept { blocking: true }),
                 count(&|finding| finding.fate.is_kept()),
-                Cell::text(known(spent(&rows), money)),
+                Cell::text(paid(&rows)),
             ],
             evidence: self.rests(&calls, &self.told(reviewer)),
         }
@@ -668,7 +669,7 @@ fn plain_reviews(run: &Run, page: &mut Page<'_>, rows: &[&Row]) {
     if plain.is_empty() {
         return;
     }
-    let dollars = known(spent(&plain), money);
+    let dollars = paid(&plain);
     page.text(&format!(
         "Beside them, {} review agent(s) naming no reviewer (role review, from before the panel): {dollars}.",
         plain.len()

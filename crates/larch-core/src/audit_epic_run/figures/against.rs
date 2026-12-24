@@ -5,6 +5,7 @@
 //! Each cell rests on its column's session alone, so that no figure one
 //! session supports reads as a trend of several.
 
+use super::helpers::{shown_amount, sum_amount};
 use super::{
     cost::{is_call, only, spent},
     helpers::{UNKNOWN, count, dollars, each, float, known, mean, money, over, pct, sum_count},
@@ -136,7 +137,7 @@ impl<'a> Session<'a> {
     }
 
     fn money(&self, column: &str) -> Cell {
-        Cell::text(known(dollars(self.row, column), money))
+        Cell::text(shown_amount(sum_amount([self.row], column)))
     }
 
     /// The session row's figures.
@@ -204,7 +205,11 @@ impl<'a> Session<'a> {
             ("Paid CLI calls", figure(read.then_some(paid.len()))),
             (
                 "Paid CLI calls, dollars",
-                Cell::text(known(read.then(|| spent(&paid).unwrap_or_default()), money)),
+                Cell::text(if read && paid.is_empty() {
+                    money(0.0)
+                } else {
+                    super::cost::paid(&paid)
+                }),
             ),
             (
                 "Items its agents were charged to",

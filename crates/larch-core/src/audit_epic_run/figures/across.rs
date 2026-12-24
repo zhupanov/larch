@@ -2,12 +2,13 @@
 
 use super::{
     ending::{Drain, Ending, Signs, ending, tripwire},
-    helpers::{UNKNOWN, known, money, sum_dollars},
+    helpers::{UNKNOWN, shown_amount, sum_amount},
     page::{Cell, Column, Page, TableRow},
     run::{RUN_LABEL, Row, Run, STATE_FILE, cell, is_driver},
     sentences,
     timeline::owner_start,
 };
+use crate::implement_epic::cost::Amount;
 use crate::{
     audit_epic_run::read::{
         AGENTS_FILE, SESSIONS_FILE, TIMELINE_FILE,
@@ -460,21 +461,22 @@ impl<'a> Across<'a> {
                         .copied()
                         .filter(|row| cell(row, "session") == session.key)
                         .collect();
-                    let recorded = sum_dollars(own.iter().copied(), "cost");
+                    let recorded = sum_amount(own.iter().copied(), "cost");
                     if recorded.is_some() {
                         paid.push(session.key);
                     }
-                    let spent = if own.is_empty() && is_read(session.key) {
-                        Some(0.0)
+                    let paid_in = if own.is_empty() && is_read(session.key) {
+                        Some(Amount::ZERO)
                     } else {
                         recorded
                     };
                     cells.push(
-                        Cell::text(known(spent, money)).resting_on(evidence(kind, &[session.key])),
+                        Cell::text(shown_amount(paid_in))
+                            .resting_on(evidence(kind, &[session.key])),
                     );
                 }
-                let total = sum_dollars(charged.iter().copied(), "cost");
-                cells.push(Cell::text(known(total, money)));
+                let total = sum_amount(charged.iter().copied(), "cost");
+                cells.push(Cell::text(shown_amount(total)));
                 TableRow {
                     cells,
                     evidence: evidence(kind, &paid),
