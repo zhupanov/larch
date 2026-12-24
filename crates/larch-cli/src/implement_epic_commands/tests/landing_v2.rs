@@ -16,7 +16,8 @@ mod landing_v2_tests {
     use larch_core::implement_epic::{
         ci::Conclusion,
         forge::{
-            Approvals, ForgeKind, Mergeability, RebaseResult, Review, ReviewKind, UpdateResult,
+            Approvals, FailureKind, ForgeKind, Mergeability, RebaseResult, Review, ReviewKind,
+            UpdateResult,
         },
         identity::{CompareFile, Comparison, Patch},
         landing::lock_name,
@@ -538,6 +539,179 @@ mod landing_v2_tests {
             landing.calls()
         );
         landing.notes_parse();
+    }
+
+    /// Run `act` as the read of a change after `reads` more starts.
+    fn after_reads(forge: Arc<FakeRunForge>, reads: u32, act: Box<dyn FnOnce() + Send>) {
+        let hook: Box<dyn FnOnce() + Send> = if reads == 0 {
+            act
+        } else {
+            let next = forge.clone();
+            Box::new(move || after_reads(next, reads - 1, act))
+        };
+        forge
+            .state()
+            .before
+            .insert("read_change".to_owned(), CallHook(hook));
+    }
+
+    /// A PR behind its target whose record stays at `a…a` while its branch is
+    /// at `moved` (#9747). The updates answer `updates`. The record shows
+    /// `moved`, its merge status `then`, at the third read after the first.
+    fn lagging(moved: &str, updates: &[UpdateResult], then: Mergeability) -> Landing {
+        let landing = behind(ForgeKind::GitHub, moved);
+        let pr = landing.pr("7");
+        let forge = landing.world.forge.clone();
+        forge
+            .state()
+            .updates
+            .insert(pr.clone(), updates.to_vec().into());
+        let catch_up = {
+            let (forge, moved) = (forge.clone(), moved.to_owned());
+            move || {
+                let mut state = forge.state();
+                let item = state.changes.get_mut(&pr).expect("pr");
+                item.head = moved;
+                item.mergeable = then;
+                drop(state);
+            }
+        };
+        let reads = forge.clone();
+        forge.state().before.insert(
+            "update_branch".to_owned(),
+            CallHook(Box::new(move || {
+                after_reads(reads, 2, Box::new(catch_up));
+            })),
+        );
+        landing
+    }
+
+    fn merges(landing: &Landing) -> Vec<String> {
+        let mut calls = landing.calls();
+        calls.retain(|call| call.starts_with("merge "));
+        calls
+    }
+
+    #[test]
+    fn a_pr_record_that_lags_behind_its_updated_branch_lands_once_it_catches_up() {
+        let moved = sha('e');
+        let landing = lagging(
+            &moved,
+            &[
+                UpdateResult::Timeout,
+                UpdateResult::HeadMoved(moved.clone()),
+            ],
+            Mergeability::Clean,
+        );
+        landing.change(&moved, 4, &["one", "two"]);
+        let start = landing.world.pace.now();
+        let lines = landing.land();
+        assert_eq!(last(&lines), "merged s1", "{lines:?}");
+        assert!(landing.world.pace.now() - start >= 20, "it polled");
+        let pr = landing.pr("7");
+        let update = format!("update {pr} {} rebase=false", sha('a'));
+        let calls = landing.calls();
+        assert_eq!(calls.iter().filter(|call| **call == update).count(), 2);
+        let merged = merges(&landing);
+        assert_eq!(merged.len(), 1, "{merged:?}");
+        assert!(merged[0].starts_with(&format!("merge {pr} {moved} ")));
+        landing.notes_parse();
+    }
+
+    #[test]
+    fn a_lag_that_outlasts_the_wait_or_a_refused_update_ends_blocked() {
+        let moved = sha('e');
+        let landing = behind(ForgeKind::GitHub, &moved);
+        let pr = landing.pr("7");
+        let script = |landing: &Landing, result: UpdateResult| {
+            landing
+                .world
+                .forge
+                .state()
+                .updates
+                .insert(pr.clone(), [result].into());
+        };
+        script(&landing, UpdateResult::HeadMoved(moved.clone()));
+        let start = landing.world.pace.now();
+        let lines = landing.land();
+        assert_eq!(
+            last(&lines),
+            format!(
+                "blocked {pr} shows {} though its branch is at {moved}: ask again",
+                sha('a')
+            ),
+            "{lines:?}"
+        );
+        assert!(landing.world.pace.now() - start >= 300);
+        assert_eq!(merges(&landing), [""; 0]);
+
+        let landing = behind(ForgeKind::GitHub, &moved);
+        script(&landing, UpdateResult::Refused("its reason".to_owned()));
+        let lines = landing.land();
+        assert_eq!(last(&lines), format!("blocked {pr}: its reason"));
+        assert_eq!(merges(&landing), [""; 0]);
+
+        // A failed read during the wait has its last line too.
+        let landing = behind(ForgeKind::GitHub, &moved);
+        script(&landing, UpdateResult::HeadMoved(moved));
+        let forge = landing.world.forge.clone();
+        landing.world.forge.state().before.insert(
+            "update_branch".to_owned(),
+            CallHook(Box::new(move || {
+                forge.script_refusal("read_change", FailureKind::Other, "GET returned 502");
+            })),
+        );
+        let lines = landing.land();
+        assert!(
+            last(&lines).starts_with(&format!("blocked {pr}: "))
+                && last(&lines).contains("GET returned 502"),
+            "{lines:?}"
+        );
+        assert_eq!(merges(&landing), [""; 0]);
+    }
+
+    #[test]
+    fn a_head_somebody_else_moved_is_judged_and_never_taken_as_the_landings_update() {
+        let moved = sha('e');
+        let landing = lagging(
+            &moved,
+            &[UpdateResult::HeadMoved(moved.clone())],
+            Mergeability::Clean,
+        );
+        landing.change(&moved, 1, &["one", "other"]);
+        let pr = landing.pr("7");
+        let lines = landing.land();
+        assert_eq!(
+            last(&lines),
+            format!("conflict {pr} {moved} doesn't make the reviewed change"),
+            "{lines:?}"
+        );
+        assert_eq!(merges(&landing), [""; 0]);
+
+        // The same change pushed by somebody else, still behind the target,
+        // brought nothing in: it is updated from there before it merges.
+        let updated = sha('f');
+        let landing = lagging(
+            &moved,
+            &[
+                UpdateResult::HeadMoved(moved.clone()),
+                UpdateResult::Updated(updated.clone()),
+            ],
+            Mergeability::Behind,
+        );
+        landing.change(&moved, 1, &["one", "two"]);
+        landing.change(&updated, 4, &["one", "two"]);
+        landing.green(&updated);
+        let lines = landing.land();
+        assert_eq!(last(&lines), "merged s1", "{lines:?}");
+        assert!(
+            landing
+                .calls()
+                .contains(&format!("update {pr} {moved} rebase=false"))
+        );
+        let merged = merges(&landing);
+        assert_eq!(merged.len(), 1, "{merged:?}");
+        assert!(merged[0].starts_with(&format!("merge {pr} {updated} ")));
     }
 
     #[test]

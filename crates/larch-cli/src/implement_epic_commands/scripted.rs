@@ -516,15 +516,31 @@ pub async fn merge_target_in(
             )));
         }
     };
+    if await_head(forge, pace, pr, &head).await.map_err(failed)? != head {
+        return Err(MergeInFailure::Timeout(format!(
+            "{pr} does not show its merged-in head {head} yet: ask again"
+        )));
+    }
+    Ok(head)
+}
+
+/// Wait, within the merge-in's limit, for the PR to show `head`, and return
+/// the head it showed last.
+///
+/// # Errors
+/// A failed read of the PR.
+pub async fn await_head(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    pr: &str,
+    head: &str,
+) -> Result<String, Failure> {
     let start = pace.now();
     loop {
-        if forge.read_change(pr).await.map_err(failed)?.head == head {
-            return Ok(head);
-        }
-        if u64::try_from(pace.now() - start).unwrap_or(0) >= MERGE_IN_LIMIT_SECONDS {
-            return Err(MergeInFailure::Timeout(format!(
-                "{pr} does not show its merged-in head {head} yet: ask again"
-            )));
+        let shown = forge.read_change(pr).await?.head;
+        if shown == head || u64::try_from(pace.now() - start).unwrap_or(0) >= MERGE_IN_LIMIT_SECONDS
+        {
+            return Ok(shown);
         }
         pace.sleep(MERGE_IN_POLL_SECONDS).await;
     }

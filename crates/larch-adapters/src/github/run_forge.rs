@@ -1770,9 +1770,49 @@ impl<'a> GitHubRunForge<'a> {
             {
                 Ok(UpdateResult::Conflict)
             }
+            // The PR's record can lag behind its branch, so the branch's own
+            // ref says where it is.
+            422 if text(&value, "message")
+                .to_ascii_lowercase()
+                .contains("expected head sha") =>
+            {
+                Ok(match self.branch_head(&repository, number).await {
+                    Ok(at) if at == head => UpdateResult::Refused(format!(
+                        "GitHub refused its update as not at {head}, where its branch is: ask again"
+                    )),
+                    Ok(at) => UpdateResult::HeadMoved(at),
+                    Err(error) => UpdateResult::Refused(format!(
+                        "GitHub refused its update as not at {head}, and its branch can't be read: {error}"
+                    )),
+                })
+            }
             404 | 405 => Ok(UpdateResult::Unavailable),
             _ => Err(status_failure(status, &value, "update-branch")),
         }
+    }
+
+    /// Where a PR's branch is by its own ref, in its source project (the
+    /// fork, for a fork PR).
+    async fn branch_head(
+        &self,
+        repository: &GitHubRepositoryRef,
+        number: u64,
+    ) -> Result<String, Failure> {
+        let pull = self
+            .get(&route(repository, &format!("pulls/{number}")))
+            .await?;
+        let part = |pointer: &str| {
+            pull.pointer(pointer)
+                .and_then(Value::as_str)
+                .ok_or_else(|| failure(FailureKind::Other, format!("the PR names no {pointer}")))
+        };
+        let (project, branch) = (part("/head/repo/full_name")?, part("/head/ref")?);
+        self.get(&format!("/repos/{project}/git/ref/heads/{branch}"))
+            .await?
+            .pointer("/object/sha")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| failure(FailureKind::Other, "the branch's ref names no commit"))
     }
 }
 

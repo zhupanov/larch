@@ -2372,6 +2372,65 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn an_update_refused_for_its_head_reads_the_branchs_own_ref() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(refused_updates());
+    }
+
+    async fn refused_updates() {
+        let update = "/repos/o/r/pulls/5/update-branch";
+        let reference = "/repos/fork/r/git/ref/heads/my/branch";
+        let refused = || {
+            let message = "expected head sha didn\u{2019}t match current head ref.";
+            ("PUT", update, 422, json!({"message": message}))
+        };
+        // The PR's record still shows the old head; its branch is the fork's.
+        let pull = || {
+            let head = json!({"sha": "old", "ref": "my/branch", "repo": {"full_name": "fork/r"}});
+            ("GET", "/repos/o/r/pulls/5", 200, json!({"head": head}))
+        };
+        let at = |sha: &str| ("GET", reference, 200, json!({"object": {"sha": sha}}));
+        let cancellation = crate::runtime::Cancellation::new();
+        let (service, _) = scripted(vec![
+            refused(),
+            pull(),
+            at("new"),
+            refused(),
+            pull(),
+            at("old"),
+            refused(),
+            pull(),
+            ("GET", reference, 410, json!({"message": "Gone"})),
+            (
+                "PUT",
+                update,
+                422,
+                json!({"message": "merge conflict between base and head"}),
+            ),
+            ("PUT", update, 422, json!({"message": "Validation Failed"})),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let send = || forge.update_branch("o/r#5", "old", false);
+        assert_eq!(
+            send().await.expect("moved"),
+            UpdateResult::HeadMoved("new".to_owned())
+        );
+        for why in ["where its branch is", "can't be read"] {
+            let answer = send().await.expect(why);
+            assert!(
+                matches!(&answer, UpdateResult::Refused(text) if text.contains(why)),
+                "{answer:?}"
+            );
+        }
+        assert_eq!(send().await.expect("conflict"), UpdateResult::Conflict);
+        assert_eq!(
+            send().await.expect_err("another 422").kind,
+            FailureKind::Rejected
+        );
+    }
+
+    #[test]
     fn the_gate_s_commit_reads_use_the_documented_routes_and_refuse_partial_answers() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")
