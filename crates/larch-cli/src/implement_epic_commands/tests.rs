@@ -224,7 +224,7 @@ impl World {
         std::fs::write(brief, "An owner.\n").expect("brief");
         set_test_var("CLAUDE_PLUGIN_ROOT", &root.display().to_string());
         let looped = self.scratch().join("loop");
-        super::installation::keep_running(&looped, &root);
+        super::installation::keep_running(&looped, &self.run.epic(), &root);
         for (name, text) in [
             ("epic", format!("{}\n", self.run.epic())),
             ("protocol", "2\n".to_owned()),

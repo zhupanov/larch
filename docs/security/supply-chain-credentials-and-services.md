@@ -527,20 +527,25 @@ its digest in larch's state directory, outside the scratch directory. The pin
 detects a changed or replaced installation; it does not protect against a process
 of the same user that can rewrite the installation, the pin and that record.
 
-`scripts/larch.sh` compares the executable with the pin before it runs or
-installs one for a run held to its own plugin root. A path is executed from a pin
-only when the state directory records that `loop-start` wrote that pin, the loop's
-pin and the run's copy agree, the path is a plain directory beside the running
-installation, its `bin/larch` is a plain file, and every digest matches. A path
+`scripts/larch.sh` finds the pin before it runs or installs an executable for a
+run, and then runs only the pinned one. A path is executed from a pin only when
+the state directory records that `loop-start` wrote that pin for that epic and
+loop, the loop's pin and the run's copy agree, the path is a plain directory
+beside the running installation, its `bin/larch` is a plain file, and every
+digest matches. A path
 from an issue, a comment, a continuation or an agent is never executed or
 downloaded, and a brief's template from another installation is refused. An
 installation that holds a symbolic link among the files a run reads is refused.
 
 A run with no pin gets one only when trusted, uncontradicted costs comments name
 one release. That release is the running one, or the one in the same plugin cache
-directory under its version, whose executable must hold the recorded commits and
-is read, not run, to check them. This trusts the installed files as found, since
-no earlier record holds their digests. Restoring approvals, holding a grant and
+directory under its version. Its executable is read, not run: it must hold the
+recorded commits and have the digest of the executable in that published release,
+which `scripts/larch.sh --release-executable` downloads and verifies, with its
+attestations, and does not install. This trusts the other installed files as
+found, since no earlier record holds their digests. A release without these
+checks is checked by the newer script at the loop driver's commands, not at the
+commands its agents run. Restoring approvals, holding a grant and
 stopping jobs stay available under every installation.
 
 ### Upgrade and rollback boundaries

@@ -10,7 +10,7 @@ mod kept_installation_tests {
         binding::Pace,
         bindings::{set_test_env, set_test_var},
         dispatch,
-        installation::set_test_executable,
+        installation::{set_test_executable, set_test_released},
         ledger::v2_loop_dir,
         looping::{LoopPlace, Stops, start_loop},
         version::{Release, set_test_release},
@@ -577,12 +577,31 @@ mod kept_installation_tests {
             why.contains("no record that `loop-start` wrote it"),
             "{why}"
         );
-        // A run that is one no more establishes nothing.
-        fs::remove_file(run.join("epic")).expect("no run");
-        let why = kept
-            .start_with(&new, Some(&run.join("notes/later/continue.md")), None)
-            .expect_err("no origin");
-        assert!(why.contains("left no record"), "{why}");
+        // A run of another epic, or one that is a run no more, establishes
+        // nothing, for a loop that goes on too.
+        fs::write(&pin, &text).expect("pin");
+        put(&kept.root, "bin/larch", "old build");
+        let ledger = kept.sessions();
+        for verdict in ["limit", "tripwire"] {
+            let rows = ledger.replace("\tlimit\t", &format!("\t{verdict}\t"));
+            put(&kept.dir(), "sessions.tsv", &rows);
+            let refused = |missing: &str| {
+                let why = kept
+                    .start_with(&kept.root, Some(&run.join("notes/later/continue.md")), None)
+                    .expect_err("no origin");
+                assert!(why.contains(missing), "{verdict}: {why}");
+            };
+            put(&run, "epic", "other/app#9\n");
+            refused("is other/app#9's");
+            put(&run, "epic", &format!("{}\n", kept.epic));
+            let pairs = fs::read_to_string(run.join("run.tsv")).expect("run.tsv");
+            put(&run, "run.tsv", "epic\tother/app#9\n");
+            refused("names no run of");
+            put(&run, "run.tsv", &pairs);
+            fs::remove_file(run.join("epic")).expect("no run");
+            refused("left no record");
+            put(&run, "epic", &format!("{}\n", kept.epic));
+        }
     }
 
     #[test]
@@ -591,6 +610,7 @@ mod kept_installation_tests {
         let build = format!("old build {projection} {source}");
         for kind in KINDS {
             let kept = Kept::new(kind);
+            set_test_released(None);
             put(&kept.root, "bin/larch", &build);
             kept.start(&kept.root).expect("first");
             kept.costs(&format!("skill 60.0.0 {projection} {source}"), true);
@@ -612,6 +632,13 @@ mod kept_installation_tests {
             put(&kept.root, "bin/larch", "another build");
             let why = kept.refused(&new);
             assert!(why.contains("is not that build"), "{why}");
+            // The commits alone prove nothing: the published one is needed.
+            put(&kept.root, "bin/larch", &format!("patched {build}"));
+            let why = kept.refused(&new);
+            assert!(why.contains("cannot be verified: there is none"), "{why}");
+            set_test_released(Some(build.as_bytes()));
+            let why = kept.refused(&new);
+            assert!(why.contains("is not the one the release"), "{why}");
             let away = cache.join("away");
             fs::rename(&kept.root, &away).expect("uninstall");
             let why = kept.refused(&new);
@@ -628,6 +655,9 @@ mod kept_installation_tests {
             assert!(pin.is_file());
             assert_eq!(kept.sessions(), sessions);
             assert_eq!(kept.start(&new).expect("pinned"), there);
+            // A later replacement of it is refused.
+            put(&kept.root, "bin/larch", &format!("patched {build}"));
+            assert!(kept.refused(&new).contains("has changed: executable"));
         }
     }
 
@@ -690,6 +720,17 @@ mod kept_installation_tests {
         fs::write(kept.dir().join("loop"), "20270101T000000Z-0000\n").expect("loop");
         let opened = Run::open(&run).expect("run");
         assert_eq!(opened.epic(), kept.epic);
+        // That record is of the loop's id and its ledger's session alone.
+        for (key, id) in [("id", "none"), ("loop_id", "20270101T000001Z-0000")] {
+            let own = pairs
+                .lines()
+                .find(|line| line.starts_with(&format!("{key}\t")))
+                .expect("a pair");
+            let other = pairs.replace(own, &format!("{key}\t{id}"));
+            fs::write(run.join("run.tsv"), other).expect("run.tsv");
+            assert!(why(&show).contains("and the run records larch 60.0.0"));
+        }
+        fs::write(run.join("run.tsv"), &pairs).expect("run.tsv");
         put(&kept.root, BRIEF, "changed");
         assert!(why(&show).contains("(changed: "));
         fs::remove_file(&loops).expect("no pin");
@@ -707,6 +748,25 @@ mod kept_installation_tests {
             "2",
         ];
         assert!(why(&start).contains("no intact record"));
+        // A pin is not enough: the loop is the epic's and issued the session.
+        fs::write(&loops, &text).expect("pin");
+        let at = kept.dir().display().to_string();
+        let id = kept.sessions();
+        let id = id.lines().last().and_then(|line| line.split('\t').nth(1));
+        let id = id.expect("id");
+        let copied = kept.world.scratch().join("copied");
+        put(&copied, INSTALLATION_FILE, &text);
+        let copied = copied.display().to_string();
+        for (looped, epic, id) in [
+            (&copied, kept.epic, id),
+            (&at, "other/app#9", id),
+            (&at, kept.epic, "20270101T000000Z-0000"),
+        ] {
+            let mut start = start;
+            start[4] = epic;
+            let start = [start.as_slice(), &["--session-id", id, "--loop", looped]].concat();
+            assert!(why(&start).contains("no intact record"), "{start:?}");
+        }
     }
 
     #[test]

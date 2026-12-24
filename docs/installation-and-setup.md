@@ -420,8 +420,8 @@ While the required executable is replaced or missing, `scripts/larch.sh` neither
 runs nor installs one for that run.
 
 A run started by a larch that kept no installation record goes on with the
-release it was started by, when that release is still in the plugin cache and the
-epic's cost records name it. Otherwise it resumes the same way. See
+release it was started by, when the epic's cost records name it and the plugin
+cache still holds it, with the executable that release published. Otherwise it resumes the same way. See
 [The installation a run keeps](implement-epic.md#the-installation-a-run-keeps).
 
 ### Moving from character-ai/larch

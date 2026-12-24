@@ -167,27 +167,86 @@ fn plain_executable(root: &Path) -> Option<PathBuf> {
         .then_some(executable)
 }
 
-/// The file whose presence says `loop-start` wrote this very `pin` on this
-/// machine. It is in larch's state directory, outside the scratch directory
-/// that holds the loops and the runs.
-fn record_of(pin: &Installation) -> Result<PathBuf, String> {
-    let sha = hex_lower(&Sha256::digest(pin.render()?));
+/// The file in larch's state directory, outside the scratch directory that
+/// holds the loops and the runs, where this machine records the pins
+/// `loop-start` wrote for `epic`: a `<key>\t<sha of the pin>` line each, the
+/// key a loop's directory or a loop's id.
+fn record_of(epic: &str) -> Result<PathBuf, String> {
     Ok(super::bindings::state_dir()?
         .join("installations")
-        .join(sha))
+        .join(hex_lower(&Sha256::digest(epic))))
 }
 
-fn is_recorded(pin: &Installation) -> bool {
-    record_of(pin).is_ok_and(|path| path.is_file())
+fn record_line(key: &str, pin: &Installation) -> Result<String, String> {
+    let sha = hex_lower(&Sha256::digest(pin.render()?));
+    Ok(format!("{key}\t{sha}"))
+}
+
+/// Whether `loop-start` recorded `pin` for the loop `key` of `epic`.
+fn is_recorded(epic: &str, key: &str, pin: &Installation) -> bool {
+    let text = record_of(epic).map(fs::read_to_string);
+    let (Ok(Ok(text)), Ok(line)) = (text, record_line(key, pin)) else {
+        return false;
+    };
+    text.lines().any(|own| own == line)
+}
+
+/// Record `pin` for the loop `key` of `epic`, in place of an earlier one.
+fn record(epic: &str, key: &str, pin: &Installation) -> Result<(), String> {
+    let path = record_of(epic)?;
+    let text = match fs::read_to_string(&path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(format!("{}: {error}", path.display()));
+        }
+        text => text.unwrap_or_default(),
+    };
+    let of_key = format!("{key}\t");
+    let mut lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.starts_with(&of_key))
+        .collect();
+    let line = record_line(key, pin)?;
+    lines.push(&line);
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    }
+    write_atomic(&path, &(lines.join("\n") + "\n"))
+}
+
+/// The key of the loop in `dir` itself.
+fn key_of(dir: &Path) -> Result<String, String> {
+    Ok(real_path(dir)?.display().to_string())
+}
+
+/// Whether the pin of the loop in `dir` is recorded as its own.
+fn own_recorded(dir: &Path, epic: &str, pin: &Installation) -> bool {
+    key_of(dir).is_ok_and(|key| is_recorded(epic, &key, pin))
+}
+
+/// Whether the copy `pin` of the run that `pairs`, its `run.tsv`, describes
+/// is the pin its loop had: larch recorded it for that loop's id, and the
+/// ledger `rows` of the loop's directory hold the run's session under it.
+fn copy_recorded(
+    epic: &str,
+    pairs: &BTreeMap<String, String>,
+    rows: &[LedgerRow],
+    pin: &Installation,
+) -> bool {
+    let (Some(id), Some(loop_id)) = (pairs.get("id"), pairs.get("loop_id")) else {
+        return false;
+    };
+    rows.iter()
+        .any(|row| row.id == *id && row.loop_id == *loop_id)
+        && is_recorded(epic, loop_id, pin)
 }
 
 /// Judge `found`, the running installation, by `pin`.
 ///
 /// Another installation gives way to the pinned one only when that one is
 /// installed beside it, in the same plugin cache, with its own `bin/larch`,
-/// `loop-start` recorded this very pin on this machine, and every file
+/// `loop-start` `recorded` this very pin for the loop, and every file
 /// matches it. A path a record names is run nowhere else.
-fn fit(pin: &Installation, found: &Installation, loop_dir: &Path) -> Fit {
+fn fit(pin: &Installation, found: &Installation, loop_dir: &Path, recorded: bool) -> Fit {
     if let Some(why) = changed_settings(pin, loop_dir) {
         return Fit::Not(why);
     }
@@ -203,7 +262,7 @@ fn fit(pin: &Installation, found: &Installation, loop_dir: &Path) -> Fit {
     if root.parent() != Path::new(&found.root).parent() {
         return Fit::Not("it is installed at another place".to_owned());
     }
-    if !is_recorded(pin) {
+    if !recorded {
         return Fit::Not(
             "this machine has no record that `loop-start` wrote this installation record"
                 .to_owned(),
@@ -255,26 +314,31 @@ fn pin_in(dir: &Path, recovery: &Recovery) -> Result<Option<Installation>, Strin
     })
 }
 
-/// Keep `pin` as the loop's own in `dir`, and record on this machine that it
-/// was written here.
+/// Keep `pin` as the own of `epic`'s loop in `dir`, and record on this
+/// machine that it was written here.
 ///
 /// # Errors
 /// Fails when either can't be written.
-pub fn keep(dir: &Path, pin: &Installation) -> Result<(), String> {
-    let text = pin.render()?;
-    let record = record_of(pin)?;
-    for dir in [Some(dir), record.parent()].into_iter().flatten() {
-        fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    }
-    write_atomic(&record, &format!("{}\n", pin.root))?;
-    write_atomic(&dir.join(INSTALLATION_FILE), &text)
+pub fn keep(dir: &Path, epic: &str, pin: &Installation) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    record(epic, &key_of(dir)?, pin)?;
+    write_atomic(&dir.join(INSTALLATION_FILE), &pin.render()?)
 }
 
-/// Keep the running installation at `root` in the loop `dir`, as `loop-start`
-/// does.
+/// Record `pin` for the id of the loop in `dir` once it has one: what proves
+/// a run's copy when the directory has begun a later loop.
+///
+/// # Errors
+/// Fails when the record can't be written.
+pub fn keep_id(dir: &Path, epic: &str, pin: &Installation) -> Result<(), String> {
+    record(epic, super::looping::read(dir, "loop").trim(), pin)
+}
+
+/// Keep the running installation at `root` in `epic`'s loop `dir`, as
+/// `loop-start` does.
 #[cfg(test)]
-pub fn keep_running(dir: &Path, root: &Path) {
-    keep(dir, &running(root).expect("installation")).expect("pin");
+pub fn keep_running(dir: &Path, epic: &str, root: &Path) {
+    keep(dir, epic, &running(root).expect("installation")).expect("pin");
 }
 
 /// Copy the loop's pin into the run directory `run`, beside the
@@ -372,19 +436,35 @@ pub fn damaged(start: &Start, why: &str) -> String {
     }
 }
 
-/// The run directory beside the loop that holds the continuation `file`, at
-/// any depth; none for the epic's own, or a file kept elsewhere.
+/// The run directory beside the loop in `dir` that holds the continuation
+/// `file`, at any depth; none for the epic's own, a file kept elsewhere, or
+/// one of a protocol-1 run, which never kept an installation: its migrated
+/// epic begins a new run.
 ///
 /// # Errors
-/// Refuses a file whose directory is there and is no run any more.
-fn run_of_continuation(dir: &Path, file: &str) -> Result<Option<PathBuf>, String> {
+/// Refuses a file whose directory is there and is no run any more, or is
+/// another epic's.
+fn run_of_continuation(dir: &Path, epic: &str, file: &str) -> Result<Option<PathBuf>, String> {
     let held = dir
         .parent()
         .filter(|_| file != "epic")
         .and_then(|root| place_holding(dir, root, Path::new(file)));
-    held.map(|run| Run::open(&run).map(|run| run.dir))
-        .transpose()
-        .map_err(|why| format!("the run that wrote {file} left no record: {why}"))
+    let Some(held) = held else {
+        return Ok(None);
+    };
+    let lost = |why: String| format!("the run that wrote {file} left no record: {why}");
+    let run = Run::open(&held).map_err(lost)?;
+    let own = run.epic();
+    if own != epic {
+        return Err(format!("the run that wrote {file} is {own}'s"));
+    }
+    if protocol_one(&run.dir) {
+        return Ok(None);
+    }
+    if read_pairs(&run.dir.join(RUN_TSV)).get("epic") != Some(&own) {
+        return Err(lost(format!("its {RUN_TSV} names no run of {epic}")));
+    }
+    Ok(Some(run.dir))
 }
 
 /// Whether the run at `dir` is protocol 1's, and keeps no pin.
@@ -414,15 +494,13 @@ pub fn admit_loop(
         .last()
         .is_none_or(|row| matches!(row.verdict.as_str(), "done" | "limit"));
     let file = choose_continuation(start.dir, start.epic, start.given, &rows, start.body)?;
-    let carried = match run_of_continuation(start.dir, &file) {
-        Err(why) if ended => {
-            let found = format!("larch at {}", start.root.display());
-            return Err(recovery.unestablished("no installation", &found, &why));
-        }
-        // A protocol-1 run never kept an installation: its migrated epic
-        // begins a new run.
-        carried => carried.unwrap_or_default().filter(|run| !protocol_one(run)),
-    };
+    let carried = run_of_continuation(start.dir, start.epic, &file).map_err(|why| {
+        let found = format!("larch at {}", start.root.display());
+        recovery.unestablished("no installation", &found, &why)
+    })?;
+    let pairs = carried
+        .as_deref()
+        .map_or_default(|run| read_pairs(&run.join(RUN_TSV)));
     let of_run = carried
         .as_deref()
         .map(|run| pin_in(run, &recovery))
@@ -449,14 +527,18 @@ pub fn admit_loop(
             return Err(recovery.not_pinned(two, &found.named(), &why));
         }
         // The run's copy alone is no authority: larch's record must hold it.
-        (Some(one), None) if !is_recorded(one) => {
-            let why = "only the continuation's run names it, and this machine has no record that `loop-start` wrote it";
+        (Some(one), None) if !copy_recorded(start.epic, &pairs, &rows, one) => {
+            let why = "only the continuation's run names it, and this machine has no record that `loop-start` wrote it for that run's loop";
             return Err(recovery.not_pinned(one, &found.named(), why));
         }
         _ => {}
     }
+    // Judged above, a run's copy is recorded.
+    let recorded = of_loop
+        .as_ref()
+        .is_none_or(|pin| own_recorded(start.dir, start.epic, pin));
     if let Some(pin) = of_loop.or(of_run) {
-        return match fit(&pin, &found, start.dir) {
+        return match fit(&pin, &found, start.dir, recorded) {
             Fit::Same => Ok(Admitted::Here(pin, None)),
             Fit::Original(root) => Ok(Admitted::There(root)),
             Fit::Not(why) => Err(recovery.not_pinned(&pin, &found.named(), &why)),
@@ -466,18 +548,19 @@ pub fn admit_loop(
         let line = start.taken(&found, !rows.is_empty());
         return Ok(Admitted::Here(found, Some(line)));
     }
-    let run = carried.as_deref().map(|run| read_pairs(&run.join(RUN_TSV)));
-    let sessions: Vec<String> = match (&run, ended) {
-        (Some(pairs), true) => pairs.get("id").cloned().into_iter().collect(),
-        _ => this_loop(&rows),
+    let sessions = if ended {
+        pairs.get("id").cloned().into_iter().collect()
+    } else {
+        this_loop(&rows)
     };
     let first = version::or_unknown(super::looping::read(start.dir, "skill").trim());
-    let pin = establish(&first, &sessions, &found, &comments()?)
+    let digest = |version: &str| released_digest(start.root, version);
+    let pin = establish(&first, &sessions, &found, &comments()?, &digest)
         .map_err(|(last, why)| recovery.unestablished(&last, &found.named(), &why))?;
     if pin.root == found.root {
         return Ok(Admitted::Here(pin, None));
     }
-    keep(start.dir, &pin)?;
+    keep(start.dir, start.epic, &pin)?;
     Ok(Admitted::There(PathBuf::from(pin.root)))
 }
 
@@ -544,6 +627,7 @@ fn establish(
     sessions: &[String],
     found: &Installation,
     comments: &[Comment],
+    digest: &dyn Fn(&str) -> Result<String, String>,
 ) -> Result<Installation, (String, String)> {
     let none = || format!("larch {first}, with no release evidence");
     let recorded = recorded_releases(sessions, comments).map_err(|why| (none(), why))?;
@@ -565,14 +649,19 @@ fn establish(
     {
         return Ok(found.clone());
     }
-    released_beside(found, release)
+    released_beside(found, release, digest)
         .map_err(|why| (last, format!("its records name another release, and {why}")))
 }
 
 /// The installation of the released build `release` in the plugin cache that
 /// holds `found`, by the version its directory there is named for. Its
-/// executable is read, never run: a release build holds its two commits.
-fn released_beside(found: &Installation, release: &[String; 3]) -> Result<Installation, String> {
+/// executable is read, never run: it holds the two commits the records name,
+/// and it is, by `digest`, the one the published release holds.
+fn released_beside(
+    found: &Installation,
+    release: &[String; 3],
+    digest: &dyn Fn(&str) -> Result<String, String>,
+) -> Result<Installation, String> {
     let [version, projection, source] = release;
     let root = Path::new(&found.root).with_file_name(version);
     let at = root.display();
@@ -589,6 +678,13 @@ fn released_beside(found: &Installation, release: &[String; 3]) -> Result<Instal
     if !holds(projection) || !holds(source) {
         return Err(format!("the executable at {at} is not that build"));
     }
+    let published = digest(version)
+        .map_err(|why| format!("the published release {version} cannot be verified: {why}"))?;
+    if sha_of(&executable)? != published {
+        return Err(format!(
+            "the executable at {at} is not the one the release {version} published"
+        ));
+    }
     let built = Release {
         projection: Some(projection.clone()),
         source: Some(source.clone()),
@@ -602,6 +698,64 @@ fn released_beside(found: &Installation, release: &[String; 3]) -> Result<Instal
             one.version
         ))
     }
+}
+
+/// The SHA-256 of the executable of larch's published release `version`:
+/// the plugin's script at `root` downloads and verifies it as an install
+/// does, attestations included, and installs nothing.
+#[cfg(not(test))]
+fn released_digest(root: &Path, version: &str) -> Result<String, String> {
+    let data = match super::bindings::env("CLAUDE_PLUGIN_DATA").filter(|dir| !dir.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => super::bindings::state_dir()?,
+    };
+    fs::create_dir_all(&data).map_err(|error| format!("{}: {error}", data.display()))?;
+    let output = std::process::Command::new(root.join("scripts/larch.sh")) // lint-subprocess-via-runner: ok the running plugin's own script verifies a published release with fixed arguments
+        .args(["--release-executable", version])
+        .env("CLAUDE_PLUGIN_DATA", &data)
+        .output()
+        .map_err(|error| error.to_string())?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines()
+        .find_map(|line| line.strip_prefix("LARCH_RELEASE_EXECUTABLE="))
+        .filter(|_| output.status.success())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            let why = String::from_utf8_lossy(&output.stderr);
+            why.lines().next().unwrap_or("no answer").to_owned()
+        })
+}
+
+#[cfg(test)]
+thread_local! {
+    // What a test's published release holds: no release at all, or a digest.
+    static TEST_RELEASED: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Make this thread's published release hold the executable `bytes`, or none
+/// be published.
+#[cfg(test)]
+pub fn set_test_released(bytes: Option<&[u8]>) {
+    let sha = bytes.map(|bytes| hex_lower(&Sha256::digest(bytes)));
+    TEST_RELEASED.with(|slot| *slot.borrow_mut() = sha);
+}
+
+#[cfg(test)]
+fn released_digest(_: &Path, _: &str) -> Result<String, String> {
+    TEST_RELEASED
+        .with(|slot| slot.borrow().clone())
+        .ok_or_else(|| "there is none".to_owned())
+}
+
+/// Whether the loop in `dir` issued the session `args` names, for its epic.
+fn issued(args: &super::StartRunArgs, dir: &Path) -> bool {
+    let epic = super::looping::read(dir, "epic");
+    super::binding::normalize_epic(&args.epic).is_ok_and(|named| named == epic.trim())
+        && ledger(dir).is_ok_and(|rows| {
+            rows.iter()
+                .any(|row| row.session == args.session && Some(&row.id) == args.session_id.as_ref())
+        })
 }
 
 /// Where a verb's pin is: its run, when it names one, and the loop's
@@ -634,7 +788,7 @@ fn place(command: &ImplementEpicCommand) -> Result<Option<Place>, String> {
             }
             return Ok(Some(Place {
                 run: None,
-                dir: args.loop_dir.clone(),
+                dir: args.loop_dir.clone().filter(|dir| issued(args, dir)),
             }));
         }
         C::LoopEnd(args) => return of_loop(&args.dir),
@@ -661,13 +815,17 @@ fn place(command: &ImplementEpicCommand) -> Result<Option<Place>, String> {
     }))
 }
 
-/// The pin a verb of `place` is held to: the loop's own, which the run's
-/// copy must agree with. When the loop has begun a later run since, the
-/// run's copy stands only by larch's record that `loop-start` wrote it.
+/// The pin a verb of `place` is held to, and whether larch recorded it: the
+/// loop's own, which the run's copy must agree with. When the loop has begun
+/// a later run since, the run's copy stands only by [`copy_recorded`].
 ///
 /// # Errors
 /// Refuses a run whose installation its records do not establish.
-fn pin_for(place: &Place, recovery: &Recovery, found: &str) -> Result<Installation, String> {
+fn pin_for(
+    place: &Place,
+    recovery: &Recovery,
+    found: &str,
+) -> Result<(Installation, bool), String> {
     let run = place.run.as_ref();
     let copy = run
         .map(|run| pin_in(&run.dir, recovery))
@@ -680,21 +838,24 @@ fn pin_for(place: &Place, recovery: &Recovery, found: &str) -> Result<Installati
         .transpose()?
         .flatten();
     let why = match (own, &copy, &place.dir) {
-        (Some(own), None, _) => return Ok(own),
-        (Some(own), Some(copy), _) if own == *copy => return Ok(own),
+        (Some(own), copy, Some(dir)) if copy.as_ref().is_none_or(|copy| own == *copy) => {
+            let recorded = own_recorded(dir, recovery.epic, &own);
+            return Ok((own, recorded));
+        }
         (Some(own), Some(copy), Some(dir)) => {
             let of_run = run.map_or_default(|run| read_pairs(&run.dir.join(RUN_TSV)));
             let now = super::looping::read(dir, "loop");
             let over = of_run
                 .get("loop_id")
                 .is_some_and(|id| !now.trim().is_empty() && id != now.trim());
-            if over && is_recorded(copy) {
-                return Ok(copy.clone());
+            let rows = ledger(dir)?;
+            if over && copy_recorded(recovery.epic, &of_run, &rows, copy) {
+                return Ok((copy.clone(), true));
             }
             let why = format!("the loop records it, and the run records {}", copy.named());
             return Err(recovery.not_pinned(&own, found, &why));
         }
-        (None, _, None) => "no intact record names the run's loop",
+        (_, _, None) => "no intact record names the run's loop",
         (None, Some(_), _) => "the loop's own installation record is missing",
         _ => "only `loop-start` can establish it, from the epic's records",
     };
@@ -765,10 +926,10 @@ pub fn admit_verb(command: &ImplementEpicCommand) -> Result<Option<PathBuf>, Str
         |_| format!("the installation at {}", root.display()),
         Installation::named,
     );
-    let pin = pin_for(&place, &recovery, &named)?;
+    let (pin, recorded) = pin_for(&place, &recovery, &named)?;
     let found = found
         .map_err(|why| recovery.not_pinned(&pin, &named, &format!("it cannot be read: {why}")))?;
-    match fit(&pin, &found, dir) {
+    match fit(&pin, &found, dir, recorded) {
         Fit::Same => check_template(command, Path::new(&found.root)).map(|()| None),
         Fit::Original(root) => check_template(command, &root).map(|()| Some(root)),
         Fit::Not(why) => Err(recovery.not_pinned(&pin, &named, &why)),

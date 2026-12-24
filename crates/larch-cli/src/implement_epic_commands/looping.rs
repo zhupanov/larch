@@ -466,7 +466,7 @@ fn start_two(
         },
     )?;
     let result = (|| {
-        installation::keep(two.dir, two.pin)?;
+        installation::keep(two.dir, site.epic, two.pin)?;
         // The first start of a new loop moves protocol-1 records to
         // protocol 2 (#9141) before its session's prompt is written.
         let migrated = if two.new_loop && needs_migration(two.body)? {
@@ -505,6 +505,7 @@ fn start_two(
             pace,
             &locks,
         )?;
+        installation::keep_id(two.dir, site.epic, two.pin)?;
         if let Some(done) = &migrated {
             let mut printed = vec![done.summary()];
             printed.extend(done.warnings());
@@ -716,6 +717,13 @@ pub fn end_loop(
     } else {
         conclude(dir)?
     };
+    // What `scripts/larch.sh`, which reads no ledger for it, tells an
+    // operator to resume a refused run with.
+    let resume = lines.iter().find_map(|line| line.strip_prefix("resume\t"));
+    write_atomic(
+        &dir.join("resume"),
+        &resume.map_or_default(|command| format!("{command}\n")),
+    )?;
     let goes_on = lines
         .first()
         .and_then(|line| line.split_whitespace().next())
