@@ -723,7 +723,7 @@ impl NextPhase {
                 "Your predecessor handed back more while implementing, with this left: {left}. Go on from its work: look on the forge for an open PR of the issue and its branch, and go on at that branch, its What is left and git log read first; with none, as for a new step."
             ),
             Phase::Implement(left) => format!(
-                "Your predecessor handed back more while implementing, with this left: {left}. Go on from its work: in a clone at the branches of PR {pr} (clone --prs), its description's What is left and git log read first; implement what is left."
+                "Your predecessor handed back more while implementing, with this left: {left}. Go on from its work: in its clone, or a new one, at the branches of PR {pr} (clone --prs), its description's What is left and git log read first; implement what is left."
             ),
             Phase::FirstReview => format!(
                 "Your predecessor handed back more with the implementation done, before the first review: PR {pr} at {head} is ready. Wait for its CI where your log has no green CI line for that head, set its risk where your log has no risk line, then the first review."
@@ -2048,7 +2048,7 @@ mod tests {
         };
         assert_eq!(
             line("implement the docs", &prs),
-            "Your predecessor handed back more while implementing, with this left: the docs. Go on from its work: in a clone at the branches of PR o/r#5 (clone --prs), its description's What is left and git log read first; implement what is left."
+            "Your predecessor handed back more while implementing, with this left: the docs. Go on from its work: in its clone, or a new one, at the branches of PR o/r#5 (clone --prs), its description's What is left and git log read first; implement what is left."
         );
         assert!(
             line("implement the docs", &[])

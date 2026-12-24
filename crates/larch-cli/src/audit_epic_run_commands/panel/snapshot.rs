@@ -295,6 +295,7 @@ async fn shared_clone(from: &Path, to: &Path) -> Result<(), String> {
         directory: Some(GitPath::new(name).map_err(|error| error.to_string())?),
         mirror: false,
         shared: true,
+        reference: None,
     };
     git.cli()?
         .clone_repository(request, &git.cancellation)

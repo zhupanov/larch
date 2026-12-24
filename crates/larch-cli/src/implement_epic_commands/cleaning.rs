@@ -10,14 +10,20 @@
 //! While the step is open, only the build output of a clone whose agent has
 //! ended goes (#9467): `fixer-check` and `checkpoint` free a fixer's once its
 //! hand-back was taken in, and `checkpoint` an owner's once it handed back or
-//! was replaced. The clone itself stays.
+//! was replaced. The clone itself stays. In this run an owner's build output
+//! waits while a successor may go on in the clone: it goes only once the
+//! newest owner handed back anything but `more`.
 
 use super::{CleanArgs, Outcome, Run, Verb, binding::with_forge, fixing, replying};
 use larch_adapters::{
     GixRepository, NoopProcessObserver, TokioProcessRunner, probe_working_directories,
     runtime::Cancellation,
 };
-use larch_core::implement_epic::{forge::ChangeState, is_token};
+use larch_core::implement_epic::{
+    forge::ChangeState,
+    handback::{Verdict, v2::parse_owner_v2},
+    is_token,
+};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -27,14 +33,28 @@ use std::{
 /// The directory under a step directory that holds its workers' clones.
 pub const CLONES: &str = "clones";
 
+/// The step directory's `clones/`, made when it is not there.
+///
+/// # Errors
+/// Names one that could not be made, and refuses a symlink: a clone made
+/// through it would lie outside the run.
+pub fn clones_dir(step_dir: &Path) -> Result<PathBuf, String> {
+    let clones = step_dir.join(CLONES);
+    fs::create_dir_all(&clones).map_err(|error| format!("{}: {error}", clones.display()))?;
+    if fs::symlink_metadata(&clones).is_ok_and(|meta| meta.file_type().is_dir()) {
+        Ok(clones)
+    } else {
+        Err(format!("{} is no directory of the run", clones.display()))
+    }
+}
+
 /// Make a new empty clone directory for a worker: `clones/<word>-<n>`, with
 /// the first `n` not taken.
 ///
 /// # Errors
 /// Names the directory that could not be made.
 pub fn new_clone_dir(step_dir: &Path, word: &str) -> Result<PathBuf, String> {
-    let parent = step_dir.join(CLONES);
-    fs::create_dir_all(&parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+    let parent = clones_dir(step_dir)?;
     for number in 1_u32.. {
         let path = parent.join(format!("{word}-{number}"));
         match fs::create_dir(&path) {
@@ -162,8 +182,10 @@ fn build_output(clone: PathBuf) -> Option<Entry> {
 /// The build output of an open step's clones whose agent has ended, in this
 /// run and each earlier session's: a fixer's whose hand-back was taken in,
 /// and that of an owner that has handed back or was replaced, its fixers'
-/// with it unless one may still run. A line says why each other one stays,
-/// except one of the owner this run lists as at work.
+/// with it unless one may still run. An owner's clone in this run waits for a
+/// successor, which goes on in it, until an owner hands back anything but
+/// `more`. A line says why each other one stays, except one of the owner this
+/// run lists as at work.
 fn find_ended(run: &Run, step: &str) -> Found {
     let mut found = Found::default();
     let at_work = run.lists().running.iter().any(|name| name == step);
@@ -186,6 +208,13 @@ fn find_ended(run: &Run, step: &str) -> Found {
     for (root, clones) in places {
         let dir = dir_of(&root);
         let handed_back = replying::handed_back(&dir, step);
+        // A hand-back out of form ends no step.
+        let last_owner = handed_back
+            && fs::read_to_string(dir.join("handback.md")).is_ok_and(|text| {
+                parse_owner_v2(&text, step)
+                    .is_ok_and(|handback| handback.owner.verdict != Verdict::More)
+            });
+        let goes_on = root == run.dir && !last_owner;
         let open_fixer = !replying::open_fixers(&dir, step).is_ok_and(|open| open.is_empty());
         let ended_fixers = fixing::ended_clones(&dir);
         for build in clones.into_iter().filter_map(build_output) {
@@ -194,18 +223,23 @@ fn find_ended(run: &Run, step: &str) -> Found {
                 .and_then(|meta| meta.created().or_else(|_| meta.modified()));
             let owner_ended =
                 handed_back || newest.is_some_and(|newest| made.is_ok_and(|made| made < newest));
+            // A step named `fix` has both named alike: read as its owner's.
+            let fixer_clone = step != "fix" && fixing::is_fixer_clone(&build.clone);
             let who = if ended_fixers.contains(&build.clone) {
                 None
             } else if !owner_ended {
                 Some("its owner")
-            } else if open_fixer && fixing::is_fixer_clone(&build.clone) {
+            } else if goes_on && !fixer_clone {
+                Some("a successor")
+            } else if open_fixer {
+                // In a clone of its own, or in its owner's.
                 Some("a fixer")
             } else {
                 None
             };
             match who {
                 None => found.entries.push(build),
-                Some("its owner") if at_work && root == run.dir => {}
+                Some("its owner" | "a successor") if at_work && root == run.dir => {}
                 Some(who) => found.kept.push(format!(
                     "kept {} {who} may be at work",
                     build.path.display()

@@ -683,6 +683,7 @@ mod tests {
                 directory: Some(GitPath::new("clone").unwrap()),
                 mirror: false,
                 shared: false,
+                reference: None,
             },
             &["clone", "https://example.invalid/repo.git", "clone"],
         );
@@ -692,6 +693,7 @@ mod tests {
                 directory: Some(GitPath::new("replay").unwrap()),
                 mirror: false,
                 shared: true,
+                reference: None,
             },
             &[
                 "clone",
@@ -707,8 +709,26 @@ mod tests {
                 directory: Some(GitPath::new("m").unwrap()),
                 mirror: true,
                 shared: false,
+                reference: None,
             },
             &["clone", "--mirror", "https://x/y", "m"],
+        );
+        check(
+            &CloneRequest {
+                url: GitUrl::new("https://x/y").unwrap(),
+                directory: Some(GitPath::new("s1-2").unwrap()),
+                mirror: false,
+                shared: false,
+                reference: Some(GitPath::new("s1-1").unwrap()),
+            },
+            &[
+                "clone",
+                "--reference-if-able",
+                "s1-1",
+                "--dissociate",
+                "https://x/y",
+                "s1-2",
+            ],
         );
         check(
             &SparseCheckoutRequest::Set {

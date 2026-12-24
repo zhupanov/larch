@@ -9,8 +9,11 @@
 //! unmerged PR's branch is a local branch: tracking `origin` when its source
 //! is the cloned project, else fetched untracked from a remote `project-<n>`,
 //! `n` counting the other projects in order of appearance.
+//!
+//! The objects another clone of the step has already are copied from it, not
+//! fetched again; the new clone doesn't depend on it afterwards.
 
-use super::{CloneArgs, Outcome, Run, Verb, binding::with_forge, cleaning::CLONES};
+use super::{CloneArgs, Outcome, Run, Verb, binding::with_forge, cleaning::clones_dir, file_names};
 use larch_adapters::{
     BranchMutationRequest, CheckoutRequest, CloneRequest, FetchMode, FetchRequest, GitCli,
     GitCliError, GitCliPolicy, GitPath, GitRef, GitRefspec, GitRemote, GitUrl, GixRepository,
@@ -90,11 +93,8 @@ pub async fn clone_step(
         .await
         .map_err(|error| format!("cannot read {}'s settings: {error}", plan.project))?;
     let checkout = plan.checkout.unwrap_or(settings.default_branch);
-    let clones = run.step_dir(name)?.join(CLONES);
-    let (dir, directory) = claim(&clones, name)?;
-    let git = Git::new(&clones);
-    git.clone_into(&settings.clone_url, &directory, &plan.project)
-        .await?;
+    let clones = clones_dir(&run.step_dir(name)?)?;
+    let dir = clone_beside(&clones, name, &settings.clone_url, &plan.project).await?;
     let git = Git::new(&dir);
     git.check_out(&checkout).await?;
     let mut remotes: Vec<&str> = Vec::new();
@@ -138,13 +138,58 @@ pub async fn clone_step(
     Ok(lines)
 }
 
+/// Clone `url` into a directory claimed in `clones`, with the objects of a
+/// clone of it already there. A clone that fails with those is made again
+/// without them, in a directory of its own: the other clone may have been
+/// repacked or deleted meanwhile.
+async fn clone_beside(
+    clones: &Path,
+    step: &str,
+    url: &str,
+    project: &str,
+) -> Result<PathBuf, String> {
+    let git = Git::new(clones);
+    if let Some(reference) = finished_clone(clones, url) {
+        let (dir, directory) = claim(clones, step)?;
+        let borrowed = git
+            .clone_into(url, &directory, project, Some(&reference))
+            .await;
+        if borrowed.is_ok() {
+            return Ok(dir);
+        }
+    }
+    let (dir, directory) = claim(clones, step)?;
+    git.clone_into(url, &directory, project, None).await?;
+    Ok(dir)
+}
+
+/// The name of a clone of `url` in `clones` that has its objects: `url` is
+/// its `origin` and its HEAD names a commit, which it does only once fetched.
+fn finished_clone(clones: &Path, url: &str) -> Option<String> {
+    file_names(clones).into_iter().find(|name| {
+        let dir = clones.join(name);
+        std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir())
+            && GixRepository::open(&dir).is_ok_and(|repository| {
+                repository.resolve_revision(&Revision::new("HEAD")).is_ok()
+                    && repository.remotes().is_ok_and(|remotes| {
+                        remotes.iter().any(|remote| {
+                            remote.name == b"origin"
+                                && remote
+                                    .fetch_url
+                                    .as_ref()
+                                    .is_some_and(|fetch| fetch == url.as_bytes())
+                        })
+                    })
+            })
+    })
+}
+
 /// Claim `<clones>/<step>-<n>` for the first `n` whose directory does not
 /// exist, by creating it exclusively; returns the path and its name.
 ///
 /// # Errors
 /// Names the directory that could not be created.
 pub fn claim(clones: &Path, step: &str) -> Result<(PathBuf, String), String> {
-    std::fs::create_dir_all(clones).map_err(|error| format!("{}: {error}", clones.display()))?;
     for number in 1.. {
         let name = clone_name(step, number);
         let dir = clones.join(&name);
@@ -209,12 +254,22 @@ impl Git {
         Ok(GitCli::new(&self.runner, policy))
     }
 
-    async fn clone_into(&self, url: &str, directory: &str, project: &str) -> Result<(), String> {
+    async fn clone_into(
+        &self,
+        url: &str,
+        directory: &str,
+        project: &str,
+        reference: Option<&str>,
+    ) -> Result<(), String> {
         let request = CloneRequest {
             url: GitUrl::new(url).map_err(|error| error.to_string())?,
             directory: Some(GitPath::new(directory).map_err(|error| error.to_string())?),
             mirror: false,
             shared: false,
+            reference: reference
+                .map(GitPath::new)
+                .transpose()
+                .map_err(|error| error.to_string())?,
         };
         self.cli()?
             .clone_repository(request, &self.cancellation)

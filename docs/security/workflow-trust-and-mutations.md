@@ -1176,8 +1176,20 @@ the top of an ended agent's clone, and only when cargo marked it and git tracks
 nothing in it (#9467). It does so in the same places and with the same symlink
 and process checks. `fixer-check` and `checkpoint` do it for a fixer whose
 hand-back was accepted, and `checkpoint` for an owner that has handed back or
-was replaced. Where `checkpoint` cannot tell that the agent has ended, it keeps
-the directory and says so.
+was replaced. A fixer's clone here is one made for it, `clones/fix-<k>`. An
+owner's clone it was handed (#9744) stays its owner's: `fixer-check` never frees
+it. In the current run an owner's clone also waits, through any replacement,
+until the newest owner hands back a verdict other than `more`, because the
+successor works in it; a hand-back that cannot be parsed frees nothing. While a
+fixer may still run, no clone of the step's ended owners is freed. Where
+`checkpoint` cannot tell that the agent has ended, it keeps the directory and
+says so.
+
+`brief` hands an owner's clone to a fixer only after it has checked that the
+path is a real directory made for that step in this run, holds no reviewer's
+files, no open git operation and no uncommitted change, and has every open pull
+request's branch at the head the forge reports. On any doubt the fixer gets a
+new empty directory.
 
 SessionStart maintenance hooks are fail-soft and non-blocking. They must not
 turn local paths, logs, or subprocess diagnostics into advisory instructions.

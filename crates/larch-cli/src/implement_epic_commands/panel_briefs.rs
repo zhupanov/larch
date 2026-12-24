@@ -12,7 +12,7 @@ use super::{BriefArgs, Run, binding::with_forge};
 use larch_core::implement_epic::{
     brief::{self, Role},
     clone::parse_prs,
-    forge::ChangeState,
+    forge::{ChangeRequest, ChangeState},
     panel_pins::Cli,
     rounds,
     table::Step,
@@ -28,6 +28,8 @@ pub(super) struct Panel {
     pub file: Option<String>,
     /// Values that take the built-ins' place, or add to them.
     pub values: BTreeMap<&'static str, String>,
+    /// The PRs the brief lists, as the forge has them.
+    pub changes: Vec<ChangeRequest>,
 }
 
 /// The extras of a protocol-2 brief for `role`, none for any other brief.
@@ -96,15 +98,19 @@ pub(super) fn panel(
     };
     values.insert("note_line", brief::panel_note_line(&step.note, context));
     values.insert("reformat_line", brief::reformat_line(role, &step.note));
-    if template.contains("{{pr_lines}}") || template.contains("{{issue_url}}") {
-        let (url, lines) = forge_lines(run, step, set.get("prs").map(String::as_str))?;
+    let changes = if template.contains("{{pr_lines}}") || template.contains("{{issue_url}}") {
+        let (url, lines, read) = forge_lines(run, step, set.get("prs").map(String::as_str))?;
         values.insert("issue_url", url);
         values.insert("pr_lines", lines);
-    }
+        read
+    } else {
+        Vec::new()
+    };
     Ok(Panel {
         description,
         file,
         values,
+        changes,
     })
 }
 
@@ -161,13 +167,17 @@ pub(super) fn issue_url(run: &Run, step: &Step) -> Result<String, String> {
     })
 }
 
-/// The issue's URL and `{{pr_lines}}`, read from the forge: the PRs are
+/// The issue's URL, `{{pr_lines}}` and the PRs, read from the forge: they are
 /// `--set prs`'s, else the step's.
 ///
 /// # Errors
 /// Refuses a step with no issue or no PR, a malformed `--set prs`, and an
 /// issue or PR the forge cannot read.
-fn forge_lines(run: &Run, step: &Step, set: Option<&str>) -> Result<(String, String), String> {
+fn forge_lines(
+    run: &Run,
+    step: &Step,
+    set: Option<&str>,
+) -> Result<(String, String, Vec<ChangeRequest>), String> {
     let issue = step
         .issue
         .clone()
@@ -189,6 +199,7 @@ fn forge_lines(run: &Run, step: &Step, set: Option<&str>) -> Result<(String, Str
             .map_err(|error| format!("cannot read {issue}: {error}"))?
             .url;
         let mut lines = Vec::with_capacity(prs.len());
+        let mut changes = Vec::with_capacity(prs.len());
         for pr in &prs {
             let change = forge
                 .read_change(pr)
@@ -196,7 +207,8 @@ fn forge_lines(run: &Run, step: &Step, set: Option<&str>) -> Result<(String, Str
                 .map_err(|error| format!("cannot read {pr}: {error}"))?;
             let head = (change.state != ChangeState::Merged).then_some(change.head.as_str());
             lines.push(brief::pr_line(pr, &change.branch, &change.base, head));
+            changes.push(change);
         }
-        Ok((url, lines.join("\n")))
+        Ok((url, lines.join("\n"), changes))
     })
 }
