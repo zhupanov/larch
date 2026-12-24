@@ -12,7 +12,7 @@ use crate::argparse_compat::{split_inline_option, take_option_value, utf8_argume
 use larch_adapters::{
     SystemProcessIdentityHost,
     bgjob_recovery::{
-        BgjobRecoveryOutcome, append_teardown_diagnostic_at, open_verified_log,
+        BgjobRecoveryOutcome, RecoveryRequest, append_teardown_diagnostic_at, open_verified_log,
         read_completed_result, read_result, recover_abandoned_entry, remove_result_residue,
     },
 };
@@ -21,24 +21,23 @@ use larch_core::{
     BGJOB_RC_TIMEOUT, BGJOB_STATUS_DEAD, BGJOB_STATUS_DONE, BGJOB_STATUS_KEY, BGJOB_STATUS_STARTED,
     BGJOB_STATUS_WAIT, BGJOB_STDERR_TAIL_KEY, BGJOB_STDOUT_TAIL_KEY, BGJOB_WAIT_DEFAULT_CHUNK_S,
     BGJOB_WAIT_HARD_DEADLINE_GRACE_S, BGJOB_WAIT_LEASE_TTL_S, BGJOB_WAIT_MAX_CHUNK_S, BgjobError,
-    DaemonStatus, DaemonTermination, ENV_BGJOB_CAFFEINATE, JobSpec, MonitorLivenessState,
-    OwnerIdentity, ParseOptions, ProcessBirthIdentity, ProcessIdentityHost,
+    DaemonStatus, DaemonTermination, ENV_BGJOB_CAFFEINATE, JobSpec, JobStopRequest,
+    MonitorLivenessState, OwnerIdentity, ParseOptions, ProcessBirthIdentity, ProcessIdentityHost,
     ProcessIdentityValidationPolicy, RecordedProcessIdentity, RegistryEntry, ValidationResult,
-    bgjob_dir, check_monitor_liveness, checked_dir, child_identity_policy, child_liveness,
-    clear_completion_residue, collect_process_group_members_checked, confirm_process_group_absent,
-    daemon_liveness, daemon_poll_interval_s, daemon_status_path, daemon_status_rows, ensure_under,
-    epoch_now, finish_completion_transaction, iter_entries, iter_entries_at, log_paths,
-    log_tail_bytes, merge_rows, ordered_rows, orphan_diagnostic, owner_grace_s,
-    owner_pid_candidate, parse_daemon_status, parse_single_kv_row, phase_barrier,
-    prepare_completion_transaction, private_atomic_write, read_confined_regular_tail,
-    read_confined_result_env, read_entry, read_for_at, read_merge_result_env,
-    read_process_identity, refresh_wait_lease, registry_path, render_rows, resolve_run_id,
-    result_env_path, result_rows, startup_ack_timeout_s, startup_env_path, startup_in_progress,
-    startup_rows, terminate_validated_process_group_with_grace,
-    terminate_validated_process_group_with_policy, unlink_entry, validate_merge_result_env,
-    validate_run_id, validate_slug, validate_terminal_stdout_key, validate_timing_overrides,
-    wait_lease_is_fresh_at, worker_status_path, write_entry, write_entry_at,
-    write_merge_result_env as write_merge_result_env_file,
+    bgjob_dir, check_monitor_liveness, checked_dir, child_liveness, clear_completion_residue,
+    collect_process_group_members_checked, confirm_process_group_absent, daemon_liveness,
+    daemon_poll_interval_s, daemon_status_path, daemon_status_rows, ensure_under, entry_stop_grace,
+    epic_stop_grace_from_env, epoch_now, finish_completion_transaction, is_epic_command,
+    iter_entries, iter_entries_at, job_groups, log_paths, log_tail_bytes, merge_rows, ordered_rows,
+    orphan_diagnostic, owner_grace_s, owner_pid_candidate, parse_daemon_status,
+    parse_single_kv_row, phase_barrier, prepare_completion_transaction, private_atomic_write,
+    read_confined_regular_tail, read_confined_result_env, read_entry, read_for_at,
+    read_merge_result_env, read_process_identity, refresh_wait_lease, registry_path, render_rows,
+    resolve_run_id, result_env_path, result_rows, startup_ack_timeout_s, startup_env_path,
+    startup_in_progress, startup_rows, terminate_validated_process_group_with_policy, unlink_entry,
+    validate_merge_result_env, validate_run_id, validate_slug, validate_terminal_stdout_key,
+    validate_timing_overrides, wait_lease_is_fresh_at, worker_status_path, write_entry,
+    write_entry_at, write_merge_result_env as write_merge_result_env_file,
 };
 use nix::{
     sys::signal::{Signal, killpg},
@@ -326,11 +325,25 @@ pub fn status(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Remove finished, unreadable, and recoverably abandoned registry entries.
+///
+/// `--max-s` bounds the whole call, for a caller with a timeout of its own: a
+/// row it leaves is a later call's.
 pub fn reap(arguments: &[OsString]) -> ExitCode {
     if requests_help(arguments) {
-        return help("usage: bgjob reap");
+        return help("usage: bgjob reap [--max-s SECONDS]");
     }
-    let (count, mut failures) = reap_entries(&SystemProcessIdentityHost::new(), iter_entries());
+    let limit = match arguments {
+        [] => None,
+        [option, value] if option == "--max-s" => {
+            let Some(seconds) = value.to_str().and_then(|value| value.parse().ok()) else {
+                return error("invalid-max-s");
+            };
+            Some(Duration::from_secs(seconds))
+        }
+        _ => return error("unknown-argument"),
+    };
+    let (count, mut failures) =
+        reap_entries(&SystemProcessIdentityHost::new(), iter_entries(), limit);
     if failures.is_empty() {
         println!("BGJOB_REAPED={count}");
         return ExitCode::SUCCESS;
@@ -350,14 +363,22 @@ pub fn reap(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Reap `entries`: the count of rows removed, and why each other row whose
-/// daemon is not live was kept.
+/// daemon is not live was kept. Every probe ends within `limit`, and past it no
+/// further row is looked at.
 fn reap_entries(
     host: &dyn ProcessIdentityHost,
     entries: Vec<(PathBuf, Option<RegistryEntry>)>,
+    limit: Option<Duration>,
 ) -> (u64, Vec<String>) {
+    let until = limit.map(|limit| host.monotonic_now().saturating_add(limit));
+    host.bound_probes(until);
     let mut count = 0_u64;
     let mut failures = Vec::new();
     for (path, entry) in entries {
+        if until.is_some_and(|until| host.monotonic_now() >= until) {
+            failures.push("reap-time-limit".to_owned());
+            break;
+        }
         let Some(entry) = entry else {
             // A malformed row may be the last durable record for work whose
             // identity cannot be decoded. Never discard it merely because
@@ -388,7 +409,12 @@ fn reap_entries(
         } else {
             "reap-daemon-dead"
         };
-        match recover_abandoned_entry(host, &path, &entry, REAP_CALLER, context) {
+        let request = RecoveryRequest {
+            caller: REAP_CALLER,
+            context,
+            until,
+        };
+        match recover_abandoned_entry(host, &path, &entry, request) {
             BgjobRecoveryOutcome::Recovered | BgjobRecoveryOutcome::Gone => count += 1,
             BgjobRecoveryOutcome::Failed(reason) | BgjobRecoveryOutcome::Unverified(reason) => {
                 failures.push(recovery_diag(&reason));
@@ -534,8 +560,11 @@ fn teardown_unacknowledged_daemon(
         &host,
         &registry,
         &entry,
-        RECOVERY_CALLER,
-        "startup-acknowledgement-failed",
+        RecoveryRequest {
+            caller: RECOVERY_CALLER,
+            context: "startup-acknowledgement-failed",
+            until: None,
+        },
     );
 }
 
@@ -1161,6 +1190,16 @@ fn daemon_body(spec: &JobSpec) -> Result<(), String> {
     }
 }
 
+/// The stop grace a job's row records: an epic landing has cleanup to finish
+/// and a reviewer call a CLI to end. Every other job has none.
+fn teardown_grace_ms(command: &[String]) -> Result<Option<u64>, String> {
+    if !is_epic_command(command) {
+        return Ok(None);
+    }
+    let grace = epic_stop_grace_from_env()?;
+    Ok(Some(u64::try_from(grace.as_millis()).unwrap_or(u64::MAX)))
+}
+
 fn register_startup(
     host: &SystemProcessIdentityHost,
     spec: &JobSpec,
@@ -1196,6 +1235,7 @@ fn register_startup(
         start_epoch,
         heartbeat_epoch: start_epoch,
         budget_s: spec.budget_s,
+        teardown_grace_ms: teardown_grace_ms(&spec.command)?,
         stdout_log: stdout_log.to_path_buf(),
         stderr_log: stderr_log.to_path_buf(),
         result_env: result_env_path(&spec.tmpdir, &spec.step).map_err(|error| one_line(&error))?,
@@ -1591,18 +1631,30 @@ fn monitor(
         }
     };
     let elapsed_s = i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX);
-    if let Err(reason) = terminate_and_confirm_child(
-        host,
-        child,
-        child_identity,
-        ProcessIdentityValidationPolicy::ExactCommand,
-        &TeardownRequest {
-            log_dir: &spec.log_dir,
-            step: &spec.step,
-            reason: teardown_reason,
-            caller: DAEMON_CALLER,
-        },
-    ) {
+    let request = TeardownRequest {
+        log_dir: &spec.log_dir,
+        step: &spec.step,
+        reason: teardown_reason,
+        caller: DAEMON_CALLER,
+    };
+    let ended = match entry.teardown_grace_ms {
+        Some(grace) => end_epic_job(
+            host,
+            child,
+            entry,
+            registry,
+            &request,
+            Duration::from_millis(grace),
+        ),
+        None => terminate_and_confirm_child(
+            host,
+            child,
+            child_identity,
+            ProcessIdentityValidationPolicy::ExactCommand,
+            &request,
+        ),
+    };
+    if let Err(reason) = ended {
         append_teardown_diagnostic(spec, teardown_reason, &reason);
         // Retain the registry and omit a terminal result: daemon-death
         // recovery can retry from the durable identity instead of claiming a
@@ -1671,6 +1723,45 @@ fn terminate_and_confirm_child(
     // retains its zombie in the numeric group.
     reap_child(child, CHILD_REAP_TIMEOUT);
     let confirmation = confirm_process_group_absent(host, child_identity, policy);
+    if confirmation.terminated {
+        Ok(())
+    } else {
+        Err(confirmation.reason)
+    }
+}
+
+/// End every process group of an epic job within one grace, and prove it.
+///
+/// The heartbeat goes on meanwhile, so the row does not read as stale. A
+/// heartbeat that cannot be written stops nothing.
+fn end_epic_job(
+    host: &SystemProcessIdentityHost,
+    child: &mut Child,
+    entry: &RegistryEntry,
+    registry: &Path,
+    request: &TeardownRequest<'_>,
+    grace: Duration,
+) -> Result<(), String> {
+    let kill_log = request
+        .log_dir
+        .join(format!("{}.kill.log.jsonl", request.step));
+    let mut row = entry.clone();
+    let mut job = job_groups(entry, registry);
+    job.stop(
+        host,
+        &JobStopRequest {
+            log_path: Some(&kill_log),
+            caller: request.caller,
+            reason: request.reason,
+            grace,
+            until: None,
+        },
+        &mut || {
+            let _ = refresh_registry_heartbeat(&mut row, registry, host.wall_time_secs());
+        },
+    )?;
+    reap_child(child, CHILD_REAP_TIMEOUT);
+    let confirmation = job.confirm_absent(host, None);
     if confirmation.terminated {
         Ok(())
     } else {
@@ -1760,18 +1851,40 @@ fn wait_once(
     let chunk = Duration::from_secs(u64::try_from(parsed.max_wait_s.max(0)).unwrap_or_default());
     let deadline = now + chunk;
     let hard_deadline = deadline + Duration::from_secs(BGJOB_WAIT_HARD_DEADLINE_GRACE_S);
+    let on_host_clock = |at: Instant| {
+        Some(
+            host.monotonic_now()
+                .saturating_add(at.saturating_duration_since(Instant::now())),
+        )
+    };
+    // The first look at the daemon has the hard deadline, so that a wait of no
+    // seconds still sees one that is dead. Each later one ends with the wait.
+    let mut probes_until = hard_deadline;
     loop {
+        host.bound_probes(on_host_clock(probes_until));
+        probes_until = deadline;
         if Instant::now() >= hard_deadline {
             return Err("hard-deadline".to_owned());
         }
         // Refresh before every poll so an ephemeral start-time owner cannot
         // orphan a job the orchestrator is still waiting on (#8639).
         refresh_wait_lease(&tmpdir, &step).map_err(|error| one_line(&error))?;
-        if let Some(rows) = read_completed_result(&tmpdir, &result_path, &step) {
-            return Ok(done_rows(&rows));
+        let completed = read_completed_result(&tmpdir, &result_path, &step);
+        let row = read_for_at(&tmpdir, &step, run_id.as_deref(), registry_root);
+        // A daemon ends its job before it publishes the result, but one of an
+        // older larch did not see every group of an epic job. While such a row
+        // is left without a live daemon, only its recovery proves the end.
+        let is_epic = row.as_ref().is_ok_and(|(_, entry)| {
+            entry
+                .as_ref()
+                .is_some_and(|entry| !matches!(entry_stop_grace(entry), Ok(None)))
+        });
+        if let Some(rows) = &completed
+            && !is_epic
+        {
+            return Ok(done_rows(rows));
         }
-        let (registry, entry) = read_for_at(&tmpdir, &step, run_id.as_deref(), registry_root)
-            .map_err(|error| one_line(&error))?;
+        let (registry, entry) = row.map_err(|error| one_line(&error))?;
         let Some(entry) = entry else {
             // `None` means the daemon published its registry row while the
             // startup marker was being watched, so re-read it next iteration.
@@ -1785,18 +1898,31 @@ fn wait_once(
             continue;
         };
         // A daemon that could not be checked is waited for like a live one.
-        if daemon_liveness(host, &entry).gone {
+        let daemon = daemon_liveness(host, &entry);
+        if let Some(rows) = &completed
+            && daemon.live
+        {
+            return Ok(done_rows(rows));
+        }
+        if daemon.gone {
             // The daemon writes its result before exiting; re-read once so a
             // completion observed between the two reads is not reported dead.
-            if let Some(rows) = read_completed_result(&tmpdir, &result_path, &step) {
+            // Recovery reads an epic job's.
+            if !is_epic && let Some(rows) = read_completed_result(&tmpdir, &result_path, &step) {
                 return Ok(done_rows(&rows));
             }
+            // An epic job's stop may be cut short: a later wait goes on with
+            // it. Any other job's is as short as the time past the wait.
+            let until = on_host_clock(if is_epic { deadline } else { hard_deadline });
             match recover_abandoned_entry(
                 host,
                 &registry,
                 &entry,
-                RECOVERY_CALLER,
-                "daemon-dead-wait",
+                RecoveryRequest {
+                    caller: RECOVERY_CALLER,
+                    context: "daemon-dead-wait",
+                    until,
+                },
             ) {
                 BgjobRecoveryOutcome::Recovered => {
                     let evidence = dead_daemon_evidence(&entry);
@@ -1992,16 +2118,17 @@ fn recovery_diag(reason: &str) -> String {
 /// What stopping one registered job came to.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum JobStop {
-    /// Its process group is gone: it ended on the TERM, or on the KILL.
+    /// Every process group of it is gone: it ended on the TERM, or on the KILL.
     Stopped,
-    /// Its process group outlived the KILL, or could not be checked: the
-    /// child's PID, for the operator.
+    /// A process group of it outlived the KILL, or could not be checked: that
+    /// group's number, the worker's PID for the worker's own, for the operator.
     Unanswered(i32),
 }
 
-/// Stop every registered job whose tmpdir is `tmpdir` and whose child is not
-/// proven gone, by its registry entry alone, never by a name or a pattern:
-/// TERM to the job's process group, KILL to what is left of it `grace` later.
+/// Stop every registered job whose tmpdir is `tmpdir` and which is not proven
+/// gone, by its registry entry alone, never by a name or a pattern: TERM to
+/// the job's process group, then to a group it leaves behind, KILL to what is
+/// left of them all `grace` after the first TERM.
 /// The entries are read under `registry_root`.
 ///
 /// The jobs are stopped side by side, so the whole stop waits at most
@@ -2018,23 +2145,27 @@ pub fn stop_jobs_under(
 ) -> Vec<(String, JobStop)> {
     let target = fs::canonicalize(tmpdir).unwrap_or_else(|_| tmpdir.to_path_buf());
     let host = SystemProcessIdentityHost::new();
-    let running: Vec<RegistryEntry> = iter_entries_at(registry_root)
+    let running: Vec<(PathBuf, RegistryEntry)> = iter_entries_at(registry_root)
         .into_iter()
-        .filter_map(|(_, entry)| entry)
-        .filter(|entry| {
+        .filter_map(|(path, entry)| Some((path, entry?)))
+        .filter(|(_, entry)| {
             fs::canonicalize(&entry.tmpdir).unwrap_or_else(|_| entry.tmpdir.clone()) == target
         })
-        .filter(|entry| !child_liveness(&host, entry).gone)
+        .filter(|(path, entry)| {
+            !child_liveness(&host, entry).gone || job_groups(entry, path).may_survive(&host)
+        })
         .collect();
     thread::scope(|scope| {
         let stops: Vec<_> = running
             .iter()
-            .map(|entry| scope.spawn(move || stop_entry(entry, grace, caller, reason)))
+            .map(|(path, entry)| {
+                scope.spawn(move || stop_entry(path, entry, grace, caller, reason))
+            })
             .collect();
         running
             .iter()
             .zip(stops)
-            .map(|(entry, stop)| {
+            .map(|((_, entry), stop)| {
                 let outcome = stop.join().unwrap_or(JobStop::Unanswered(entry.child.pid));
                 (entry.step.clone(), outcome)
             })
@@ -2044,23 +2175,32 @@ pub fn stop_jobs_under(
 
 /// Stop one registered job by its entry's child identity, logging each
 /// signal in the job's kill log.
-fn stop_entry(entry: &RegistryEntry, grace: Duration, caller: &str, reason: &str) -> JobStop {
+fn stop_entry(
+    registry: &Path,
+    entry: &RegistryEntry,
+    grace: Duration,
+    caller: &str,
+    reason: &str,
+) -> JobStop {
     let host = SystemProcessIdentityHost::new();
-    let policy = child_identity_policy(entry);
     let kill_log = entry.log_dir.join(format!("{}.kill.log.jsonl", entry.step));
-    let _ = terminate_validated_process_group_with_grace(
+    let mut job = job_groups(entry, registry);
+    // A worker that could not be signaled is not absent below either.
+    let _ = job.stop(
         &host,
-        &entry.child,
-        policy,
-        Some(&kill_log),
-        caller,
-        reason,
-        grace,
+        &JobStopRequest {
+            log_path: Some(&kill_log),
+            caller,
+            reason,
+            grace,
+            until: None,
+        },
+        &mut || {},
     );
-    if confirm_process_group_absent(&host, &entry.child, policy).terminated {
+    if job.confirm_absent(&host, None).terminated {
         JobStop::Stopped
     } else {
-        JobStop::Unanswered(entry.child.pid)
+        JobStop::Unanswered(job.survivor().unwrap_or(entry.child.pid))
     }
 }
 
@@ -2076,8 +2216,9 @@ mod tests {
     };
     use larch_core::{
         BGJOB_ELAPSED_KEY, BGJOB_RC_KEY, BGJOB_WAIT_DEFAULT_CHUNK_S, BGJOB_WAIT_MAX_CHUNK_S,
-        BgjobError, JobSpec, OwnerIdentity, ProcessBirthIdentity, RecordedProcessIdentity,
-        iter_entries_at, ordered_rows, render_rows, validate_merge_result_env, write_entry_at,
+        BgjobError, JobSpec, OwnerIdentity, ProcessBirthIdentity, ProcessIdentityHost as _,
+        RecordedProcessIdentity, iter_entries_at, ordered_rows, render_rows,
+        validate_merge_result_env, write_entry_at,
     };
     use larch_test_support::{
         FAKE_CHILD_PID, FAKE_DAEMON_PID,
@@ -2176,7 +2317,7 @@ mod tests {
         let reap = |daemon| {
             let root = tempfile::tempdir().expect("job root");
             let (host, registry, row) = job_with_daemon(root.path(), daemon);
-            let reaped = reap_entries(&host, iter_entries_at(&registry));
+            let reaped = reap_entries(&host, iter_entries_at(&registry), None);
             (reaped, row.exists(), host.signals().len())
         };
         for daemon in [Unanswered, RecycledOnce] {
@@ -2190,6 +2331,47 @@ mod tests {
         for daemon in [None, Some(Recycled)] {
             assert_eq!(reap(daemon), ((1, Vec::new()), false, 1), "{daemon:?}");
         }
+        // Past its time a reap starts no recovery and says so.
+        let root = tempfile::tempdir().expect("job root");
+        let (host, registry, row) = job_with_daemon(root.path(), None);
+        assert_eq!(
+            reap_entries(&host, iter_entries_at(&registry), Some(Duration::ZERO)),
+            (0, vec!["reap-time-limit".to_owned()])
+        );
+        assert!(row.exists() && host.signals().is_empty());
+    }
+
+    #[test]
+    fn a_limited_reap_ends_within_its_time_whatever_its_rows_take() {
+        let root = tempfile::tempdir().expect("job root");
+        let (host, registry, _) = job_with_daemon(root.path(), None);
+        for step in ["second", "third", "fourth"] {
+            let entry = fake_registry_entry(root.path(), "run-1", step);
+            write_entry_at(&entry, Some(&registry)).expect("registry row");
+        }
+        let limit = Duration::from_secs(3);
+        // Too little is left for the time between a TERM and the KILL, so no
+        // child is signaled, and the last row is not looked at.
+        host.slow_probes(Duration::from_millis(700));
+        let stop = "stop-time-limit".to_owned();
+        assert_eq!(
+            reap_entries(&host, iter_entries_at(&registry), Some(limit)),
+            (
+                0,
+                vec![
+                    stop.clone(),
+                    stop.clone(),
+                    stop,
+                    "reap-time-limit".to_owned()
+                ]
+            )
+        );
+        assert_eq!((host.monotonic_now(), host.signals()), (limit, vec![]));
+
+        // With time enough the first row's job is ended, and no other begun.
+        let (host, ..) = job_with_daemon(root.path(), None);
+        let (count, _) = reap_entries(&host, iter_entries_at(&registry), Some(limit));
+        assert!(count > 0 && host.monotonic_now() <= limit);
     }
 
     #[test]

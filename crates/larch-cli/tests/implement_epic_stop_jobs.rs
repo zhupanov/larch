@@ -258,3 +258,31 @@ fn jobs_left_running_are_stopped_at_a_refused_record() {
     );
     assert_eq!(sandbox.verb(&["stop-jobs"]), Vec::<String>::new());
 }
+
+/// The sweep accounts for a reviewer's CLI in a process group of its own
+/// (#9775), also by a row that records no stop grace, as an older larch wrote
+/// it: the wrapper ends at the TERM, the CLI at the KILL.
+#[test]
+fn the_sweep_ends_a_group_the_wrapper_left_behind() {
+    let sandbox = Sandbox::new();
+    let file = sandbox.path("nested");
+    let script = r#"perl -e 'setpgrp(0, 0); $SIG{TERM} = "IGNORE"; open(F, ">", $ARGV[0]); print F "$$\n"; close(F); sleep 120' "$0" & wait"#;
+    let path = file.to_str().expect("utf8 path");
+    let worker = sandbox.start("s4", "cli", &["/bin/sh", "-c", script, path]);
+    let read = || fs::read_to_string(&file).unwrap_or_default();
+    wait_until("the nested child", || read().ends_with('\n'));
+    let nested: i32 = read().trim().parse().expect("PID");
+    assert_ne!(nested, worker);
+    let row = fs::read_dir(sandbox.path("registry"))
+        .expect("registry")
+        .filter_map(Result::ok)
+        .find(|entry| entry.file_name().to_string_lossy().ends_with("-cli.env"))
+        .expect("registry row");
+    let row = fs::read_to_string(row.path()).expect("row");
+    assert!(!row.contains("TEARDOWN_GRACE_MS"), "{row}");
+
+    let started = Instant::now();
+    assert_eq!(sandbox.verb(&["stop-jobs"]), ["stopped s4 cli"]);
+    assert!(started.elapsed() >= Duration::from_secs(GRACE_S));
+    assert!(!group_alive(nested) && !group_alive(worker));
+}
