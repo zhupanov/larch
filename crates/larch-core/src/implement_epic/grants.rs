@@ -10,7 +10,7 @@
 //! owns the files and the ledger lock.
 
 use super::ledger::{BROKEN, LedgerRow, broke_before, cell_text};
-use super::operator_answers::{parsed, render};
+use super::operator_answers::{all_given, at_head, parsed, render};
 
 /// Every grant of the loop directory.
 pub const GRANTS: &str = "grants.tsv";
@@ -110,11 +110,17 @@ pub fn render_grants(rows: &[Grant]) -> String {
 /// Read `grants.tsv`; empty text holds no row.
 ///
 /// # Errors
-/// Refuses another header, a row of another width, or a malformed id.
+/// Refuses another header, a row of another width, a malformed id, an empty
+/// cell, or a project that is no path. Words other than the instruction are
+/// read: an earlier grant may hold them (#9523).
 pub fn parse_grants(text: &str) -> Result<Vec<Grant>, String> {
     parsed(text, GRANTS, GRANTS_HEADER, |cells| match cells {
         [grant, loop_id, projects, given, ended, words, by]
-            if grant_number(grant).is_some() && !ended.is_empty() =>
+            if grant_number(grant).is_some()
+                && all_given(&[loop_id, given, ended, words, by])
+                && split_projects(projects)
+                    .iter()
+                    .all(|project| valid_project(project, true)) =>
         {
             Some(Grant {
                 grant: grant.clone(),
@@ -154,16 +160,23 @@ pub fn render_granted(rows: &[Granted]) -> String {
 /// Read `granted.tsv`; empty text holds no row.
 ///
 /// # Errors
-/// Refuses another header or a row of another width.
+/// Refuses another header, a row of another width, a malformed id, an empty
+/// cell, or a row of no PR at a full head.
 pub fn parse_granted(text: &str) -> Result<Vec<Granted>, String> {
     parsed(text, GRANTED, GRANTED_HEADER, |cells| match cells {
-        [grant, run, reference, pr, head] if grant_number(grant).is_some() => Some(Granted {
-            grant: grant.clone(),
-            run: run.clone(),
-            reference: reference.clone(),
-            pr: pr.clone(),
-            head: head.clone(),
-        }),
+        [grant, run, reference, pr, head]
+            if grant_number(grant).is_some()
+                && all_given(&[run, reference])
+                && at_head(pr, head) =>
+        {
+            Some(Granted {
+                grant: grant.clone(),
+                run: run.clone(),
+                reference: reference.clone(),
+                pr: pr.clone(),
+                head: head.clone(),
+            })
+        }
         _ => None,
     })
 }

@@ -8,7 +8,8 @@
 
 use super::ledger::cell_text;
 use super::looping::recorded_entry;
-use super::table::{WaitingKind, WaitingRow};
+use super::table::{WaitingKind, WaitingRow, project_of};
+use super::timeline::is_full_sha;
 use std::fmt::Write as _;
 
 /// The questions the last `loop-end` kept, in the loop directory.
@@ -151,11 +152,13 @@ pub fn render_answered(rows: &[Answered]) -> String {
 /// Read `answered.tsv`; empty text holds no row.
 ///
 /// # Errors
-/// Refuses another header or a row of another width.
+/// Refuses another header, a row of another width, an empty cell, or a grant
+/// that its PR, head or answer contradicts.
 pub fn parse_answered(text: &str) -> Result<Vec<Answered>, String> {
     parsed(text, ANSWERED, ANSWERED_HEADER, |cells| match cells {
         [run, reference, grant, pr, head, used, answer, question]
-            if matches!(grant.as_str(), "-" | "lift" | "hold") && !used.is_empty() =>
+            if all_given(&[run, reference, used, answer, question])
+                && answer_agrees(grant, pr, head, answer) =>
         {
             Some(Answered {
                 run: run.clone(),
@@ -170,6 +173,18 @@ pub fn parse_answered(text: &str) -> Result<Vec<Answered>, String> {
         }
         _ => None,
     })
+}
+
+/// Whether an `answered.tsv` row's `grant` agrees with its other cells: `lift`
+/// and `hold` name a PR and its full head, `lift` only in the words that
+/// lift, and an ordinary answer names neither.
+fn answer_agrees(grant: &str, pr: &str, head: &str, answer: &str) -> bool {
+    match grant {
+        "-" => pr == "-" && head == "-",
+        "lift" => at_head(pr, head) && says_lift(answer),
+        "hold" => at_head(pr, head),
+        _ => false,
+    }
 }
 
 /// Whether `reference`, asked by `run`, has an answer still open.
@@ -261,17 +276,22 @@ pub fn render_bound(rows: &[Bound]) -> String {
 /// Read `bound.tsv`; empty text holds no row.
 ///
 /// # Errors
-/// Refuses another header or a row of another width.
+/// Refuses another header, a row of another width, an empty cell, or a row of
+/// no PR at a full head.
 pub fn parse_bound(text: &str) -> Result<Vec<Bound>, String> {
     parsed(text, BOUND, BOUND_HEADER, |cells| match cells {
-        [run, reference, pr, head, why, used] => Some(Bound {
-            run: run.clone(),
-            reference: reference.clone(),
-            pr: pr.clone(),
-            head: head.clone(),
-            why: why.clone(),
-            used: used.clone(),
-        }),
+        [run, reference, pr, head, why, used]
+            if all_given(&[run, reference, why, used]) && at_head(pr, head) =>
+        {
+            Some(Bound {
+                run: run.clone(),
+                reference: reference.clone(),
+                pr: pr.clone(),
+                head: head.clone(),
+                why: why.clone(),
+                used: used.clone(),
+            })
+        }
         _ => None,
     })
 }
@@ -389,10 +409,7 @@ pub fn parse_lifts(text: &str) -> Result<Vec<Lift>, String> {
                 _ => return Err(malformed()),
             };
             let [pr, head, question] = row;
-            if pr.is_empty()
-                || !super::timeline::is_full_sha(head)
-                || super::waiting::question_number(question).is_none()
-            {
+            if !at_head(pr, head) || super::waiting::question_number(question).is_none() {
                 return Err(malformed());
             }
             Ok(Lift {
@@ -455,8 +472,7 @@ impl Carry {
         let [pr, from, to] = words[..] else {
             return None;
         };
-        let full = super::timeline::is_full_sha;
-        if pr.is_empty() || !full(from) || !full(to) {
+        if pr.is_empty() || !is_full_sha(from) || !is_full_sha(to) {
             return None;
         }
         let not_carried = match verdict {
@@ -472,31 +488,6 @@ impl Carry {
     }
 }
 
-/// Why a recorded answer can't lift `pr` for the question it answers,
-/// bound by `bound`; `None` when it lifts.
-#[must_use]
-pub(super) fn lift_refusal(answer: &Answered, bound: &Bound, pr: &str) -> Option<String> {
-    if bound.pr != pr {
-        return Some(format!(
-            "{} is bound to {}, not {pr}",
-            bound.reference, bound.pr
-        ));
-    }
-    if answer.grant != "lift" {
-        return Some(format!(
-            "the answer recorded for {} is a hold, not a lift",
-            bound.reference
-        ));
-    }
-    if answer.pr != bound.pr || answer.head != bound.head {
-        return Some(format!(
-            "the answer recorded for {} lifts {} at {}, not the binding's {} at {}",
-            bound.reference, answer.pr, answer.head, bound.pr, bound.head
-        ));
-    }
-    None
-}
-
 /// Render a table: `header`, then each row's cells on one line.
 pub(super) fn render<'a>(header: &str, rows: impl Iterator<Item = Vec<&'a String>>) -> String {
     let mut text = format!("{header}\n");
@@ -505,6 +496,16 @@ pub(super) fn render<'a>(header: &str, rows: impl Iterator<Item = Vec<&'a String
         let _ = writeln!(text, "{}", cells.join("\t"));
     }
     text
+}
+
+/// Whether every one of a row's required `cells` holds something.
+pub(super) fn all_given(cells: &[&String]) -> bool {
+    cells.iter().all(|cell| !cell.trim().is_empty())
+}
+
+/// Whether `pr` names a project's PR and `head` is a full commit id.
+pub(super) fn at_head(pr: &str, head: &str) -> bool {
+    project_of(pr).is_some() && is_full_sha(head)
 }
 
 /// The rows of the table `name` read from `text`, after its `header`.
@@ -621,31 +622,6 @@ mod tests {
             not_carried_suffix(&carry, "/r/carry-1.txt"),
             format!("; not carried from {a}: why; carry: /r/carry-1.txt")
         );
-    }
-
-    #[test]
-    fn only_a_lift_at_the_binding_lifts() {
-        let a = "a".repeat(40);
-        let bound = Bound {
-            run: "/r".to_owned(),
-            reference: "q1".to_owned(),
-            pr: "o/r#5".to_owned(),
-            head: a.clone(),
-            why: "Lift?".to_owned(),
-            used: "-".to_owned(),
-        };
-        let mut answer = Answered::new("/r", "q1", "lift", "Lift?");
-        answer.grant = "lift".to_owned();
-        answer.pr = "o/r#5".to_owned();
-        answer.head = a;
-        assert_eq!(lift_refusal(&answer, &bound, "o/r#5"), None);
-        assert!(lift_refusal(&answer, &bound, "o/r#6").is_some());
-        let mut held = answer.clone();
-        held.grant = "hold".to_owned();
-        assert!(lift_refusal(&held, &bound, "o/r#5").is_some());
-        let mut moved = answer;
-        moved.head = "b".repeat(40);
-        assert!(lift_refusal(&moved, &bound, "o/r#5").is_some());
     }
 
     #[test]

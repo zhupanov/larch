@@ -53,13 +53,13 @@ use super::grants::{
     GRANTED, GRANTS, Grant, Granted, end_grants, next_grant, parse_granted, parse_grants,
     render_granted, render_grants, unconfirmed,
 };
-use super::landing::{answer_holds, grant_holds};
 use super::ledger::cell_text;
 use super::operator_answers::{
     ANSWERED, Answered, Asked, BOUND, Bound, LIFTS, Lift, answer_for, answered_already, binding_of,
-    carried_entries, lift_refusal, parse_answered, parse_bound, parse_lifts, put_lift,
-    render_answered, render_bound, render_lifts,
+    carried_entries, parse_answered, parse_bound, parse_lifts, put_lift, render_answered,
+    render_bound, render_lifts,
 };
+use super::table::project_of;
 use std::{
     fmt, fs, io,
     ops::Deref,
@@ -180,20 +180,25 @@ impl<R: Record> Evidence<R> {
     pub fn read(dir: &Path) -> Result<Self, EvidenceError> {
         let path = dir.join(R::FILE);
         let text = fs::read_to_string(&path);
-        Self::observed(path, text)
+        Self::observed(path, text, |path| path.symlink_metadata().map(|_| ()))
     }
 
-    fn observed(path: PathBuf, text: io::Result<String>) -> Result<Self, EvidenceError> {
+    /// `entry` checks that the directory has the entry `path`, a broken link
+    /// included.
+    fn observed(
+        path: PathBuf,
+        text: io::Result<String>,
+        entry: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<Self, EvidenceError> {
+        const GONE: io::ErrorKind = io::ErrorKind::NotFound;
         let original = match text {
             Ok(text) => Some(text),
-            // Certain only in a directory that is there, and of no broken link.
-            Err(cause)
-                if cause.kind() == io::ErrorKind::NotFound
-                    && path.parent().is_some_and(Path::is_dir)
-                    && path.symlink_metadata().is_err() =>
-            {
-                None
-            }
+            Err(cause) if cause.kind() == GONE => match entry(&path) {
+                // Certain only in a directory that is there.
+                Err(none) if none.kind() == GONE && path.parent().is_some_and(Path::is_dir) => None,
+                Err(cause) => return Err(EvidenceError::Unreadable { path, cause }),
+                Ok(()) => return Err(EvidenceError::Unreadable { path, cause }),
+            },
             Err(cause) => return Err(EvidenceError::Unreadable { path, cause }),
         };
         let rows = original
@@ -292,7 +297,9 @@ impl Evidence<Grant> {
 
     /// The grant that settles a lift question of the loop `loop_id` about a
     /// PR of `project`: open, naming the project in the operator's explicit
-    /// instruction, and `earlier` itself when a settle cut short took it.
+    /// instruction, and `earlier` itself when a settle cut short took it. An
+    /// `earlier` in other words binds no choice: the settle goes on with the
+    /// one the operator gave since.
     ///
     /// # Errors
     /// Says that there is none, or that an earlier one must be given again.
@@ -302,10 +309,12 @@ impl Evidence<Grant> {
         project: &str,
         earlier: Option<&str>,
     ) -> Result<Checked<'_, Grant>, String> {
+        let rows = self.rows();
+        let vague = |id: &str| rows.iter().any(|row| row.grant == id && !row.explicit());
+        let earlier = earlier.filter(|id| !vague(id));
         let covers = |row: &Grant| {
             row.covers(loop_id, project) && earlier.is_none_or(|earlier| earlier == row.grant)
         };
-        let rows = self.rows();
         rows.iter()
             .position(|row| covers(row) && row.explicit())
             .map(|index| self.checked(index))
@@ -480,6 +489,114 @@ pub fn granted_holds(
     grant_holds(grants.rows(), granted.rows(), lift, loop_id, run)
 }
 
+/// Whether the operator's recorded answer behind `lift` still holds (#9204).
+///
+/// That is an answer `lift` to the row's question, at the row's PR and head,
+/// that a settle used, with no `hold` recorded for that PR after it.
+///
+/// # Errors
+/// Why the answer no longer authorizes the lift.
+fn answer_holds(answered: &[Answered], lift: &Lift) -> Result<(), String> {
+    let at = answered
+        .iter()
+        .rposition(|row| {
+            row.reference == lift.question
+                && row.grant == "lift"
+                && row.pr == lift.pr
+                && row.head == lift.head
+                && !row.open()
+        })
+        .ok_or_else(|| {
+            format!(
+                "no used answer \"lift\" to {} for {} at {} is recorded",
+                lift.question, lift.pr, lift.head
+            )
+        })?;
+    if let Some(hold) = answered[at + 1..]
+        .iter()
+        .find(|row| row.pr == lift.pr && row.grant == "hold")
+    {
+        return Err(format!(
+            "the operator's hold on {} was recorded after the lift ({})",
+            lift.pr, hold.reference
+        ));
+    }
+    Ok(())
+}
+
+/// Whether the operator's standing grant behind `lift` still holds (#9204).
+///
+/// The grant is open, of the loop `loop_id`, lists the PR's project, and its
+/// `granted.tsv` entry for the run `run`, the row's question, PR and head is
+/// there, and its words give that scope (#9523). Why not never quotes the
+/// grant's words or how it ended.
+///
+/// # Errors
+/// Why the grant no longer authorizes the lift.
+fn grant_holds(
+    grants: &[Grant],
+    granted: &[Granted],
+    lift: &Lift,
+    loop_id: &str,
+    run: &str,
+) -> Result<(), String> {
+    let id = lift.grant.as_deref().unwrap_or("-");
+    let grant = grants
+        .iter()
+        .find(|grant| grant.grant == id)
+        .ok_or_else(|| format!("the standing grant {id} is not recorded"))?;
+    if !grant.open() {
+        return Err(format!("the standing grant {id} ended"));
+    }
+    let project = project_of(&lift.pr).unwrap_or_default();
+    if !grant.covers(loop_id, project) {
+        return Err(format!(
+            "the standing grant {id} does not cover {project} in this loop"
+        ));
+    }
+    if !grant.explicit() {
+        return Err(unconfirmed(id));
+    }
+    let entry = Granted {
+        grant: id.to_owned(),
+        run: run.to_owned(),
+        reference: lift.question.clone(),
+        pr: lift.pr.clone(),
+        head: lift.head.clone(),
+    };
+    if !granted.contains(&entry) {
+        return Err(format!(
+            "the standing grant {id} has no granted.tsv entry for {} at {}",
+            lift.pr, lift.head
+        ));
+    }
+    Ok(())
+}
+
+/// Why a recorded answer can't lift `pr` for the question it answers,
+/// bound by `bound`; `None` when it lifts.
+fn lift_refusal(answer: &Answered, bound: &Bound, pr: &str) -> Option<String> {
+    if bound.pr != pr {
+        return Some(format!(
+            "{} is bound to {}, not {pr}",
+            bound.reference, bound.pr
+        ));
+    }
+    if answer.grant != "lift" {
+        return Some(format!(
+            "the answer recorded for {} is a hold, not a lift",
+            bound.reference
+        ));
+    }
+    if answer.pr != bound.pr || answer.head != bound.head {
+        return Some(format!(
+            "the answer recorded for {} lifts {} at {}, not the binding's {} at {}",
+            bound.reference, answer.pr, answer.head, bound.pr, bound.head
+        ));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{
@@ -510,18 +627,28 @@ mod tests {
             assert!(error.contains(&line), "{error}");
         }
         for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::NotFound] {
-            let error = Evidence::<R>::observed(path.clone(), Err(kind.into()));
+            let error = Evidence::<R>::observed(path.clone(), Err(kind.into()), |_| Ok(()));
             let error = error.expect_err("it is there").to_string();
             assert!(error.contains(R::FILE), "{error}");
         }
         fs::remove_file(&path).expect("remove");
+        // No file was read, and whether one is there can't be told.
+        let gone = Err(io::ErrorKind::NotFound.into());
+        let denied = |_: &Path| Err(io::ErrorKind::PermissionDenied.into());
+        let error = Evidence::<R>::observed(path.clone(), gone, denied).expect_err("not certain");
+        assert!(
+            matches!(&error, EvidenceError::Unreadable { cause, .. }
+                if cause.kind() == io::ErrorKind::PermissionDenied),
+            "{error}"
+        );
         fs::create_dir(&path).expect("directory");
         read().expect_err("a directory");
         Evidence::<R>::read(&dir.path().join("gone")).expect_err("no directory to look in");
     }
 
     fn evidence<R: Record>(text: &str) -> Evidence<R> {
-        Evidence::observed(R::FILE.into(), Ok(text.to_owned())).unwrap_or_else(|_| panic!("{text}"))
+        Evidence::observed(R::FILE.into(), Ok(text.to_owned()), |_| Ok(()))
+            .unwrap_or_else(|_| panic!("{text}"))
     }
 
     #[test]
@@ -562,7 +689,225 @@ mod tests {
         let both = format!("{vague}g2\tL\to/r\tt\t-\tlift approvals for o/r\t-\n");
         let read: Evidence<Grant> = evidence(&both);
         assert_eq!(read.taking("L", "o/r", None).expect("g2").grant, "g2");
-        assert!(read.taking("L", "o/r", Some("g1")).is_err());
+        // A settle cut short on g1 goes on with g2; one on g2 takes no other.
+        let next = read.taking("L", "o/r", Some("g1")).expect("g2");
+        assert_eq!(next.grant, "g2");
         assert_eq!(read.open_ids(), ["g1", "g2"]);
+        let held = both.replace("g2\tL\to/r\tt\t-", "g2\tL\to/r\tt\tt hold: no");
+        let read: Evidence<Grant> = evidence(&format!(
+            "{held}g3\tL\to/r\tt\t-\tlift approvals for o/r\t-\n"
+        ));
+        assert!(read.taking("L", "o/r", Some("g2")).is_err());
+    }
+
+    /// Each of `bad`, a row of the right width, after the valid row `valid`
+    /// of a ledger that starts with `header`: the read fails and names it.
+    fn refuses<R: Record + fmt::Debug>(header: &str, valid: &str, bad: &[&str]) {
+        let whole = format!("{header}{valid}\n");
+        drop(evidence::<R>(&whole));
+        for row in bad {
+            assert_eq!(row.matches('\t').count(), valid.matches('\t').count());
+            let text = format!("{whole}{row}\n");
+            let error = Evidence::<R>::observed(R::FILE.into(), Ok(text), |_| Ok(()));
+            let error = error.expect_err(row).to_string();
+            let line = format!("{}: line {}", R::FILE, whole.lines().count() + 1);
+            assert!(error.contains(&line), "{row}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_row_of_the_right_width_is_refused_beside_a_valid_one() {
+        let rows = |rows: &[&str]| -> Vec<String> {
+            let head = "a".repeat(40);
+            rows.iter().map(|row| row.replace("HEAD", &head)).collect()
+        };
+        let check = |refuses: fn(&str, &str, &[&str]), header: &str, given: &[&str]| {
+            let given = rows(given);
+            let given: Vec<&str> = given.iter().map(String::as_str).collect();
+            refuses(header, given[0], &given[1..]);
+        };
+        check(
+            refuses::<Grant>,
+            &format!("{GRANTS_HEADER}\n"),
+            &[
+                // Earlier words are well formed.
+                "g1\tL\to/r,g/s/p\tt\t-\tLift R, please\t-",
+                "g1\tL\to/r,never for o/q\tt\t-\tlift approvals for o/r,never for o/q\t-",
+                "g1\tL\tr\tt\t-\tlift approvals for r\t-",
+                "g1\tL\t\tt\t-\tw\t-",
+                "x\tL\to/r\tt\t-\tw\t-",
+                "g1\t\to/r\tt\t-\tw\t-",
+                "g1\tL\to/r\t\t-\tw\t-",
+                "g1\tL\to/r\tt\t\tw\t-",
+                "g1\tL\to/r\tt\t-\t \t-",
+                "g1\tL\to/r\tt\t-\tw\t",
+            ],
+        );
+        check(
+            refuses::<Granted>,
+            &format!("{GRANTED_HEADER}\n"),
+            &[
+                "g1\t/run\tq1\to/r#7\tHEAD",
+                "x\t/run\tq1\to/r#7\tHEAD",
+                "g1\t\tq1\to/r#7\tHEAD",
+                "g1\t/run\t\to/r#7\tHEAD",
+                "g1\t/run\tq1\tr#7\tHEAD",
+                "g1\t/run\tq1\to/r#7\tabc",
+            ],
+        );
+        check(
+            refuses::<Lift>,
+            "",
+            &[
+                "o/r!7\tHEAD\tq1",
+                "o/r\tHEAD\tq1",
+                "o/r!7\tabc\tq1",
+                "o/r!7\tHEAD\t",
+            ],
+        );
+        check(
+            refuses::<Bound>,
+            &format!("{BOUND_HEADER}\n"),
+            &[
+                "/run\tq1\to/r#7\tHEAD\tLift it?\t-",
+                "\t\t\t\t\t",
+                "\tq1\to/r#7\tHEAD\tLift it?\t-",
+                "/run\t\to/r#7\tHEAD\tLift it?\t-",
+                "/run\tq1\t#7\tHEAD\tLift it?\t-",
+                "/run\tq1\to/r#7\t-\tLift it?\t-",
+                "/run\tq1\to/r#7\tHEAD\t\t-",
+                "/run\tq1\to/r#7\tHEAD\tLift it?\t",
+            ],
+        );
+        check(
+            refuses::<Answered>,
+            &format!("{ANSWERED_HEADER}\n"),
+            &[
+                "/run\tq1\tlift\to/r#7\tHEAD\tt\tLift.\tLift it?",
+                // A hold, or an ordinary answer, recorded as a lift.
+                "/run\tq1\tlift\to/r#7\tHEAD\tt\thold\tLift it?",
+                "/run\tq1\tlift\to/r#7\tHEAD\tt\tlift it\tLift it?",
+                "/run\tq1\tlift\t-\t-\tt\tlift\tLift it?",
+                "/run\tq1\thold\to/r#7\tabc\tt\thold\tLift it?",
+                "/run\tq1\thold\tr#7\tHEAD\tt\thold\tLift it?",
+                "/run\tq1\t-\to/r#7\t-\tt\tgo\tWhich?",
+                "/run\tq1\t-\t-\tHEAD\tt\tgo\tWhich?",
+                "/run\tq1\tmaybe\t-\t-\tt\tgo\tWhich?",
+                "\tq1\t-\t-\t-\tt\tgo\tWhich?",
+                "/run\t\t-\t-\t-\tt\tgo\tWhich?",
+                "/run\tq1\t-\t-\t-\t\tgo\tWhich?",
+                "/run\tq1\t-\t-\t-\tt\t\tWhich?",
+                "/run\tq1\t-\t-\t-\tt\tgo\t",
+            ],
+        );
+    }
+
+    #[test]
+    fn only_a_lift_at_the_binding_lifts() {
+        let a = "a".repeat(40);
+        let bound = Bound {
+            run: "/r".to_owned(),
+            reference: "q1".to_owned(),
+            pr: "o/r#5".to_owned(),
+            head: a.clone(),
+            why: "Lift?".to_owned(),
+            used: "-".to_owned(),
+        };
+        let mut answer = Answered::new("/r", "q1", "lift", "Lift?");
+        answer.grant = "lift".to_owned();
+        answer.pr = "o/r#5".to_owned();
+        answer.head = a;
+        assert_eq!(lift_refusal(&answer, &bound, "o/r#5"), None);
+        assert!(lift_refusal(&answer, &bound, "o/r#6").is_some());
+        let mut held = answer.clone();
+        held.grant = "hold".to_owned();
+        assert!(lift_refusal(&held, &bound, "o/r#5").is_some());
+        let mut moved = answer;
+        moved.head = "b".repeat(40);
+        assert!(lift_refusal(&moved, &bound, "o/r#5").is_some());
+    }
+
+    fn lift(grant: Option<&str>) -> Lift {
+        Lift {
+            pr: "o/r#7".to_owned(),
+            head: "a".repeat(40),
+            question: "q3".to_owned(),
+            grant: grant.map(str::to_owned),
+        }
+    }
+
+    fn answer(reference: &str, grant: &str, used: &str) -> Answered {
+        let mut row = Answered::new("/run", reference, "lift", "Lift it?");
+        grant.clone_into(&mut row.grant);
+        "o/r#7".clone_into(&mut row.pr);
+        row.head = "a".repeat(40);
+        used.clone_into(&mut row.used);
+        row
+    }
+
+    #[test]
+    fn an_answer_holds_until_a_hold_for_its_pr_is_recorded() {
+        let lift = lift(None);
+        let used = answer("q3", "lift", "20261217T000000Z");
+        assert_eq!(answer_holds(std::slice::from_ref(&used), &lift), Ok(()));
+        // An answer no settle used, or one for another head, lifts nothing.
+        assert!(answer_holds(&[answer("q3", "lift", "-")], &lift).is_err());
+        let mut moved = used.clone();
+        moved.head = "b".repeat(40);
+        assert!(answer_holds(&[moved], &lift).is_err());
+        let held = answer_holds(&[used.clone(), answer("q4", "hold", "-")], &lift);
+        assert!(held.is_err_and(|why| why.contains("hold") && why.contains("q4")));
+        // A hold before the lift was answered again by it.
+        assert_eq!(
+            answer_holds(&[answer("q2", "hold", "-"), used], &lift),
+            Ok(())
+        );
+    }
+
+    fn grant(ended: &str) -> Grant {
+        Grant {
+            grant: "g1".to_owned(),
+            loop_id: "L1".to_owned(),
+            projects: "o/r".to_owned(),
+            given: "20261217T000000Z".to_owned(),
+            ended: ended.to_owned(),
+            words: "lift approvals for o/r".to_owned(),
+            by: "-".to_owned(),
+        }
+    }
+
+    fn granted() -> Granted {
+        Granted {
+            grant: "g1".to_owned(),
+            run: "/run".to_owned(),
+            reference: "q3".to_owned(),
+            pr: "o/r#7".to_owned(),
+            head: "a".repeat(40),
+        }
+    }
+
+    #[test]
+    fn a_grant_holds_while_open_of_its_loop_and_granted() {
+        let lift = lift(Some("g1"));
+        assert_eq!(
+            grant_holds(&[grant("-")], &[granted()], &lift, "L1", "/run"),
+            Ok(())
+        );
+        let ended = grant_holds(
+            &[grant("20261217T010000Z hold: stop it all")],
+            &[granted()],
+            &lift,
+            "L1",
+            "/run",
+        );
+        // The grant's end is named, never its words or the hold's.
+        assert_eq!(ended, Err("the standing grant g1 ended".to_owned()));
+        assert!(grant_holds(&[grant("-")], &[granted()], &lift, "L2", "/run").is_err());
+        assert!(grant_holds(&[grant("-")], &[], &lift, "L1", "/run").is_err());
+        assert!(grant_holds(&[], &[granted()], &lift, "L1", "/run").is_err());
+        let mut vague = grant("-");
+        vague.words = "lift anything in o/r".to_owned();
+        let refused = grant_holds(&[vague], &[granted()], &lift, "L1", "/run");
+        assert_eq!(refused, Err(unconfirmed("g1")));
     }
 }

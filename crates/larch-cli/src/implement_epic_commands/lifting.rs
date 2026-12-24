@@ -365,7 +365,7 @@ struct Settling<'a> {
 /// `granted.tsv` row, the answer's timeline line, the question count, the
 /// parked step, and last the waiting list without the question. A retry in
 /// this run after a failure past the binding finds its `lifts` row and
-/// finishes.
+/// finishes, on the grant given since when the row's is in other words.
 ///
 /// # Errors
 /// Says why, writing nothing, when it can't take a grant.

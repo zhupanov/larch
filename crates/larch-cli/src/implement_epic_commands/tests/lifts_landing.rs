@@ -630,6 +630,26 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
         }
     }
 
+    /// #9523: a row that says `lift` of an answer that holds is malformed, so
+    /// a landing on it lifts nothing.
+    #[test]
+    fn a_hold_recorded_as_a_lift_lands_nothing() {
+        for kind in KINDS {
+            let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
+            let mut row = lifting.answered("q3", "lift", &lifting.head);
+            "hold".clone_into(&mut row.answer);
+            let path = lifting.world.scratch().join("loop/answered.tsv");
+            fs::write(&path, render_answered(&[row])).expect("contradictory");
+            let lines = lifting.land();
+            assert!(
+                last(&lines).starts_with(&format!("review-required {}", lifting.pr)),
+                "{kind:?}: {lines:?}"
+            );
+            assert!(!lifting.lifted(), "{kind:?}");
+            assert_eq!(lifting.notes(), Vec::<String>::new());
+        }
+    }
+
     #[test]
     fn no_authorization_runs_no_check_and_keeps_the_approval_row() {
         for kind in KINDS {

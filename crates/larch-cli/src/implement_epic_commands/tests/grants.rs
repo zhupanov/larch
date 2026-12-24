@@ -254,6 +254,51 @@ mod grants_tests {
         }
     }
 
+    /// #9523: a settle an earlier release cut short on a grant in ambiguous
+    /// words, its `lifts` row written and its binding used, is refused, then
+    /// goes on with the grant the operator gives.
+    #[test]
+    fn a_settle_cut_short_on_an_ambiguous_grant_goes_on_with_the_new_one() {
+        for kind in KINDS {
+            let (looped, run) = running(kind);
+            let dir = looped.dir();
+            add(&run, kind).expect("bound");
+            allow(&looped, app(kind)).expect("g1");
+            let waiting = file(&run.join("waiting.tsv"));
+            settle(&run, kind).expect("on g1");
+            // As it was when cut before granted.tsv and the waiting list.
+            fs::write(run.join("waiting.tsv"), &waiting).expect("waiting");
+            fs::remove_file(dir.join("granted.tsv")).expect("granted.tsv");
+            let ledger = file(&dir.join(GRANTS)).replace("lift approvals for", "lift any of");
+            fs::write(dir.join(GRANTS), &ledger).expect("earlier words");
+            let kept = [
+                run.join("lifts"),
+                run.join("waiting.tsv"),
+                dir.join("bound.tsv"),
+                dir.join(GRANTS),
+                dir.join("granted.tsv"),
+            ];
+            let before = bytes(&kept);
+            assert!(file(&kept[0]).ends_with("\tq1\tg1\n"));
+            assert!(!file(&kept[2]).ends_with("\t-\n"), "the binding is used");
+            let error = settle(&run, kind).expect_err("earlier words");
+            assert!(error.contains("must give it again"), "{error}");
+            assert!(error.contains("nothing settled"), "{error}");
+            assert_eq!(bytes(&kept), before);
+            again(&looped, app(kind)).expect("g2");
+            let lines = settle(&run, kind).expect("on g2");
+            assert!(lines.contains(&"grant\tg2".to_owned()), "{lines:?}");
+            assert_eq!(
+                file(&kept[0]),
+                format!("{}\t{}\tq1\tg2\n", pr(kind, 5), head('a'))
+            );
+            let granted = file(&dir.join("granted.tsv"));
+            assert_eq!(granted.lines().count(), 2, "{granted}");
+            assert!(granted.contains("\ng2\t"), "{granted}");
+            assert!(!file(&run.join("waiting.tsv")).contains("question\tq1"));
+        }
+    }
+
     /// Acceptance 3: a settle on a grant at the current agreed head writes
     /// `lifts` with the grant, `granted.tsv` and the log line.
     #[test]

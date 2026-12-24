@@ -5,6 +5,11 @@ use support::TempRepo;
 
 const READER: &str = "crates/larch-cli/src/reader.rs";
 
+const FORMATS: [&str; 2] = [
+    "crates/larch-core/src/implement_epic/grants.rs",
+    "crates/larch-core/src/implement_epic/operator_answers.rs",
+];
+
 fn check(files: &[(&str, &str)]) -> assert_cmd::assert::Assert {
     let repository = TempRepo::new();
     for (path, text) in files {
@@ -36,13 +41,38 @@ fn approval_ledger_read_rejects_a_read_by_name_or_constant() {
     }
 }
 
+/// The modules of the formats name the ledgers and touch no file.
+#[test]
+fn approval_ledger_read_rejects_file_access_in_the_format_modules() {
+    for path in FORMATS {
+        for (line, name) in [
+            ("use std::fs;", "fs"),
+            ("use std::{io, fs as disk};", "fs"),
+            ("use std::fs::File;", "File"),
+            ("use tokio::fs::OpenOptions as Open;", "OpenOptions"),
+            ("fn f(d: &std::path::Path) {}", "Path"),
+            ("fn f(d: PathBuf) {}", "PathBuf"),
+            ("fn f() { let _ = disk::read_to_string(GRANTS); }", "read_to_string"),
+            ("fn f() { let _ = read_optional(&d.join(GRANTS)); }", "read_optional"),
+            ("fn f() { let _ = all!(read_optional_file(LIFTS)); }", "read_optional_file"),
+        ] {
+            check(&[(path, &format!("//! A format.\n{line}\n"))])
+                .code(1)
+                .stdout(predicate::str::contains(format!(
+                    "{path}:2: `{name}` in a module of the approval ledgers' formats"
+                )))
+                .stderr("");
+        }
+    }
+}
+
 #[test]
 fn approval_ledger_read_passes_its_owners_tests_and_other_names() {
     let read = "fn f(d: &Path) { let _ = read_optional(&d.join(GRANTS)); let _ = read(\"grants.tsv\"); }\n";
     check(&[
         ("crates/larch-core/src/implement_epic/evidence.rs", read),
-        ("crates/larch-core/src/implement_epic/grants.rs", read),
-        ("crates/larch-core/src/implement_epic/operator_answers.rs", read),
+        (FORMATS[0], "/// See `Path`.\npub const GRANTS: &str = \"grants.tsv\";\n#[cfg(test)]\nmod tests { use std::fs; }\n"),
+        (FORMATS[1], "pub const LIFTS: &str = \"lifts\";\nfn f() -> &'static str { LIFTS }\n"),
         ("crates/larch-cli/src/implement_epic_commands/tests/grants.rs", read),
         (
             READER,
