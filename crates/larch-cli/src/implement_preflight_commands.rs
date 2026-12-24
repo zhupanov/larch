@@ -965,9 +965,13 @@ mod tests {
     use crate::{
         github_service::with_test_github_service,
         implement_child_seam::{declare_plugin_root, install_larch},
+        migration_governance_commands::preflight_gate_answer,
     };
     use larch_adapters::github::OctocrabGitHubService;
-    use larch_core::{ProcessOutput, ProcessStatus, TrailerKey};
+    use larch_core::{
+        PlanReceipt, ProcessOutput, ProcessStatus, REASON_STALE_PLAN_BODY, TrailerKey,
+        hash_blocker_rows, hash_owner_rows, hash_plan_block, parse_named_block, upsert_receipt,
+    };
     use larch_test_support::{GitFixture, GitRepository, IssueServiceExchange, IssueServiceStub};
     use serde_json::{Value, json};
     use std::{
@@ -976,7 +980,7 @@ mod tests {
         fs,
         path::{Path, PathBuf},
         process::ExitCode,
-        sync::Arc,
+        sync::{Arc, Mutex},
     };
     use tempfile::TempDir;
 
@@ -1950,6 +1954,112 @@ mod tests {
         assert!(tmpdir.join("main-health.env").is_file());
         server.join().expect("the issue and main-health reads");
         clear_hooks();
+    }
+
+    /// The command runs its own plan check and the real governance gate. Only
+    /// the admission and plan-block children answer from the fixture.
+    #[test]
+    fn preflight_refuses_an_invalid_plan_and_a_stale_receipt() {
+        let repository = upstream_repository();
+        let head = repository.git(["rev-parse", "HEAD"]).expect("read HEAD");
+        let plan = VALID_PLAN.replace("Cargo.toml", "tracked.txt");
+        let current = plan_body(&plan);
+        let block = parse_named_block(&current, "plan")
+            .expect("plan parses")
+            .expect("plan exists");
+        let receipt = PlanReceipt {
+            plan_sha256: hash_plan_block(&block),
+            base_sha: String::from_utf8_lossy(&head.stdout).trim().to_owned(),
+            blockers_sha256: hash_blocker_rows(&[]),
+            owners_sha256: hash_owner_rows(&[]),
+        };
+        let stamped = upsert_receipt(&current, &receipt).expect("stamp the receipt");
+        let edited = stamped.replace("Wire callers.", "Wire other callers.");
+        let invalid = plan_body(&plan.replace("tracked.txt", "missing.txt"));
+
+        // Each case: the issue body, then the gate's blocking reasons, or none
+        // when preflight must stop before the gate.
+        for (body, reasons, expected) in [
+            (&stamped, Some(""), ExitCode::SUCCESS),
+            (&edited, Some(REASON_STALE_PLAN_BODY), ExitCode::from(2)),
+            (&invalid, None, ExitCode::from(2)),
+        ] {
+            clear_hooks();
+            let root = TempDir::new().expect("temp");
+            let tmpdir = root.path().join("preflight");
+            declare_plugin_root(&workspace_root());
+            declare_repo_root(repository.root());
+            let envelopes = Arc::new(Mutex::new(Vec::new()));
+            let recorded = Arc::clone(&envelopes);
+            install_larch(move |arguments, _environment| {
+                if arguments.starts_with(&["issue".into(), "governance-gate".into()]) {
+                    let (admitted, envelope) = preflight_gate_answer(&arguments[2..]);
+                    recorded.lock().expect("record").push(envelope.clone());
+                    return Ok(output(i32::from(!admitted), &envelope, ""));
+                }
+                Ok(output(0, "ADMISSION_RESULT=pass\nRESUME=false\n", ""))
+            });
+            let issue = issue_response(12, "[DESIGNED] Fix the gate", body);
+            let mut exchanges = vec![
+                IssueServiceExchange::json(
+                    "GET",
+                    "/repos/owner/repo/issues/12",
+                    200,
+                    serde_json::to_vec(&issue).expect("issue body"),
+                )
+                .expect("issue response"),
+            ];
+            if reasons.is_some() {
+                exchanges.push(
+                    IssueServiceExchange::json(
+                        "GET",
+                        "/repos/owner/repo/issues/12/dependencies/blocked_by",
+                        200,
+                        b"[]".to_vec(),
+                    )
+                    .expect("dependency response"),
+                );
+            }
+            if expected == ExitCode::SUCCESS {
+                exchanges.push(
+                    IssueServiceExchange::any_json(200, br#"{"workflow_runs":[]}"#.to_vec())
+                        .expect("runs response"),
+                );
+            }
+            let (github, server) = service(exchanges);
+
+            let code = with_test_github_service(github, || {
+                preflight(&arguments(&[
+                    "--issue",
+                    "12",
+                    "--repo",
+                    "owner/repo",
+                    "--preflight-tmpdir",
+                    tmpdir.to_str().expect("utf8"),
+                ]))
+            });
+
+            assert_eq!(code, expected, "{reasons:?}");
+            server.join().expect("only the reads the case allows");
+            let envelopes = envelopes.lock().expect("envelopes").clone();
+            assert_eq!(envelopes.len(), usize::from(reasons.is_some()));
+            if let Some(reasons) = reasons {
+                assert!(
+                    envelopes[0].contains(&format!("\nBLOCKING_REASONS={reasons}\n")),
+                    "{}",
+                    envelopes[0]
+                );
+            }
+            assert_eq!(
+                tmpdir.join("plan-from-issue.txt").exists(),
+                reasons.is_some()
+            );
+            assert_eq!(
+                tmpdir.join("main-health.env").exists(),
+                expected == ExitCode::SUCCESS
+            );
+            clear_hooks();
+        }
     }
 
     #[test]

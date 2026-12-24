@@ -540,7 +540,13 @@ mod tests {
         projection_errors, runtime_paths, sync, validate_root,
     };
     use larch_adapters::RepositoryRoot;
-    use std::{collections::BTreeSet, fs, path::Path, process::Command};
+    use std::{
+        collections::BTreeSet,
+        ffi::OsStr,
+        fs,
+        path::{Path, PathBuf},
+        process::Command,
+    };
     use tempfile::TempDir;
 
     #[test]
@@ -622,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn projects_the_maintenance_skills_only_under_their_current_names() {
+    fn projects_the_maintenance_skills_under_their_current_names() {
         let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let external = tempfile::tempdir().expect("external destination root");
         let destination = external.path().join("plugin");
@@ -641,27 +647,138 @@ mod tests {
                 "{name}"
             );
         }
-        for entry in fs::read_dir(destination.join("skills")).expect("projected skills") {
-            let path = entry
-                .expect("projected skill entry")
-                .path()
-                .join("SKILL.md");
-            let Ok(skill) = fs::read_to_string(&path) else {
-                continue;
-            };
-            for retired in ["cleanup", "set-up-forked-open-source-repo"] {
-                assert!(
-                    !path.ends_with(format!("{retired}/SKILL.md")),
-                    "{}",
-                    path.display()
+    }
+
+    /// The installed plugin offers each shipped skill and agent of the checkout
+    /// and nothing else: no development entry, and no retired one in either root.
+    #[test]
+    fn projects_exactly_the_shipped_skills_and_agents() {
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let external = tempfile::tempdir().expect("external destination root");
+        let destination = external.path().join("plugin");
+        generate_projection(&repository_root(&checkout), &destination)
+            .expect("checkout projection generation");
+
+        let shipped = skill_names(&checkout.join("skills"));
+        let development = skill_names(&checkout.join(".claude/skills"));
+        assert_eq!(skill_names(&destination.join("skills")), shipped);
+        assert_eq!(
+            agent_names(&destination.join("agents")),
+            agent_names(&checkout.join("agents"))
+        );
+        assert!(!destination.join(".claude").exists());
+        assert!(!development.is_empty());
+        assert!(shipped.is_disjoint(&development));
+
+        for retired in [
+            "agnix-fix",
+            "alias",
+            "cleanup",
+            "combine-issues",
+            "deps",
+            "larch-size",
+            "set-up-forked-open-source-repo",
+        ] {
+            assert!(!shipped.contains(retired), "{retired}");
+            assert!(!development.contains(retired), "{retired}");
+        }
+        for agents in [checkout.join(".claude/agents"), destination.join("agents")] {
+            assert!(!agent_names(&agents).contains("sweep-bug-finder"));
+        }
+        for (preset, flags) in [
+            ("im", "--merge"),
+            ("f", "--force --self-review --self-implement"),
+            ("fm", "--force --self-review --self-implement --merge"),
+        ] {
+            let skill = fs::read_to_string(destination.join(format!("skills/{preset}/SKILL.md")))
+                .expect("read projected preset");
+            assert!(skill.contains("\"larch:implement\""), "{preset}");
+            assert!(
+                skill.contains(&format!("\"$CONTEXT_FILE\" {flags} $ARGUMENTS")),
+                "{preset}"
+            );
+        }
+    }
+
+    /// A permission outlives its skill silently, so each allowed Skill entry
+    /// must name a skill that exists. `skill-judge` belongs to another plugin.
+    #[test]
+    fn skill_permissions_name_only_current_skills() {
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let shipped = skill_names(&checkout.join("skills"));
+        let development = skill_names(&checkout.join(".claude/skills"));
+        for document in [
+            ".claude/settings.json",
+            "docs/configuration-and-permissions.md",
+        ] {
+            let text = fs::read_to_string(checkout.join(document)).expect("read permissions");
+            let entries: Vec<&str> = text
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("\"Skill("))
+                .filter_map(|line| line.split_once(")\""))
+                .map(|(name, _)| name)
+                .collect();
+            assert!(!entries.is_empty(), "{document}");
+            for name in entries {
+                let current = name.strip_prefix("larch:").map_or_else(
+                    || {
+                        shipped.contains(name)
+                            || development.contains(name)
+                            || matches!(name, "skill-judge" | "skill-judge:skill-judge")
+                    },
+                    |bare| shipped.contains(bare),
                 );
-                assert!(
-                    !skill.contains(&format!("\nname: {retired}\n")),
-                    "{}",
-                    path.display()
-                );
+                assert!(current, "{document}: Skill({name})");
             }
         }
+    }
+
+    fn skill_names(root: &Path) -> BTreeSet<String> {
+        entry_names(root, |path| {
+            let document = path.join("SKILL.md");
+            document
+                .is_file()
+                .then(|| path.file_name().zip(Some(document)))
+                .flatten()
+        })
+    }
+
+    fn agent_names(root: &Path) -> BTreeSet<String> {
+        entry_names(root, |path| {
+            (path.extension()? == "md")
+                .then(|| path.file_stem().zip(Some(path.to_path_buf())))
+                .flatten()
+        })
+    }
+
+    /// Name each entry by its path, and require its frontmatter to declare that
+    /// name, so a retired name cannot return under another path. The shared
+    /// agent base is no agent of its own and declares none.
+    fn entry_names(root: &Path, entry: fn(&Path) -> Option<(&OsStr, PathBuf)>) -> BTreeSet<String> {
+        fs::read_dir(root)
+            .expect("read inventory directory")
+            .filter_map(|item| {
+                let path = item.expect("inventory entry").path();
+                let (name, document) = entry(&path)?;
+                let name = name.to_string_lossy().into_owned();
+                let text = fs::read_to_string(&document).expect("read inventory document");
+                let declared = declared_name(&text);
+                if name == "_implementer-base" {
+                    assert_eq!(declared, None, "{}", document.display());
+                } else {
+                    assert_eq!(declared, Some(name.as_str()), "{}", document.display());
+                }
+                Some(name)
+            })
+            .collect()
+    }
+
+    fn declared_name(document: &str) -> Option<&str> {
+        let (frontmatter, _body) = document.strip_prefix("---\n")?.split_once("\n---\n")?;
+        frontmatter
+            .lines()
+            .find_map(|line| line.strip_prefix("name:"))
+            .map(str::trim)
     }
 
     #[test]
