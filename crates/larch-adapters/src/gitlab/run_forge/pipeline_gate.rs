@@ -1,259 +1,262 @@
 //! The gating checks of a merge request's head pipeline on a GitLab stub: its
 //! jobs, its bridges, the pipelines they wait for, and its own state.
-use super::{
-    tests::gitlab_run_forge_tests::{json_answer, stub_client},
-    *,
-};
-use larch_core::implement_epic::ci::{CiVerdict, Decision, decide};
-use serde_json::json;
-
-const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
-
-/// A pipeline as a list or a bridge names it.
-fn pipeline(id: u64, project: u64, status: &str) -> Value {
-    json!({"id": id, "project_id": project, "sha": HEAD, "ref": "b", "status": status,
-        "web_url": format!("https://gl/p/{id}")})
-}
-
-fn job(id: u64, status: &str, allow_failure: bool) -> Value {
-    json!({"id": id, "name": format!("job-{id}"), "stage": "ci", "status": status,
-        "allow_failure": allow_failure})
-}
-
-fn bridge(id: u64, status: &str, allow_failure: bool, child: &Value) -> Value {
-    let mut bridge = job(id, status, allow_failure);
-    bridge["downstream_pipeline"] = child.clone();
-    bridge
-}
-
-/// What the gate read once: the decision, the failed checks' ids and pages,
-/// the notes, and the paths asked for.
-struct Read {
-    decision: Decision,
-    failed: Vec<(String, String)>,
-    notes: Vec<String>,
-    paths: Vec<String>,
-}
-
-/// Read the gate of `g/p!7` whose head pipeline 50 has `status`. `lists`
-/// gives each pipeline's jobs and bridges as `(project, id, jobs, bridges)`,
-/// where project 42 is `g/p` and 43 `g/q`; every other list is a 404, and a
-/// read of pipeline 50 itself answers `own`.
-async fn read(status: &str, own: &str, lists: Vec<(&str, u64, Value, Value)>) -> Read {
-    let request = json!({"id": 1007, "iid": 7, "project_id": 42, "title": "T",
-        "state": "opened", "source_branch": "b", "target_branch": "main", "sha": HEAD,
-        "detailed_merge_status": "mergeable", "web_url": "u",
-        "head_pipeline": pipeline(50, 42, status)});
-    let mut answers = BTreeMap::from([
-        ("g%2Fp/merge_requests/7".to_owned(), request),
-        ("g%2Fp/pipelines/50".to_owned(), pipeline(50, 42, own)),
-        (
-            "43".to_owned(),
-            json!({"id": 43, "path_with_namespace": "g/q", "merge_method": "merge"}),
-        ),
-    ]);
-    for (project, id, jobs, bridges) in lists {
-        answers.insert(format!("{project}/pipelines/{id}/jobs"), jobs);
-        answers.insert(format!("{project}/pipelines/{id}/bridges"), bridges);
-    }
-    let stub = larch_test_support::IssueServiceStub::start_with_handler(move |request| {
-        let path = request.path.split('?').next().unwrap_or_default();
-        let rest = path.strip_prefix("/api/v4/projects/").unwrap_or(path);
-        answers.get(rest).map_or_else(
-            || json_answer(404, &json!({"message": "404 Not found"})),
-            |body| json_answer(200, body),
-        )
-    })
-    .expect("GitLab stub");
-    let client = stub_client(stub.base_url()).await;
-    let cancellation = crate::runtime::Cancellation::new();
-    let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
-    let gate = forge.gating_ci("g/p!7", HEAD).await.expect("gate");
-    let Gate::Ours { checks, notes, .. } = gate else {
-        panic!("the pipeline at the head is the head's");
+#[cfg(test)]
+mod pipeline_gate_tests {
+    use super::super::{
+        tests::gitlab_run_forge_tests::{json_answer, stub_client},
+        *,
     };
-    let failed = checks
-        .iter()
-        .filter(|check| matches!(check.state, CheckState::Done(end) if !end.passed()))
-        .map(|check| (check.job.clone(), check.url.clone()))
-        .collect();
-    Read {
-        decision: decide(&checks, &BTreeMap::new(), 90, false),
-        failed,
-        notes,
-        paths: stub
-            .finish()
-            .expect("stub")
-            .into_iter()
-            .map(|request| request.path)
-            .collect(),
+    use larch_core::implement_epic::ci::{CiVerdict, Decision, decide};
+    use serde_json::json;
+
+    const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    /// A pipeline as a list or a bridge names it.
+    fn pipeline(id: u64, project: u64, status: &str) -> Value {
+        json!({"id": id, "project_id": project, "sha": HEAD, "ref": "b", "status": status,
+            "web_url": format!("https://gl/p/{id}")})
     }
-}
 
-/// [`read`] of a pipeline with one green job and `bridges`.
-async fn with(status: &str, bridges: Value, below: Vec<(&str, u64, Value, Value)>) -> Read {
-    let mut lists = vec![("g%2Fp", 50, json!([job(1, "success", false)]), bridges)];
-    lists.extend(below);
-    read(status, status, lists).await
-}
+    fn job(id: u64, status: &str, allow_failure: bool) -> Value {
+        json!({"id": id, "name": format!("job-{id}"), "stage": "ci", "status": status,
+            "allow_failure": allow_failure})
+    }
 
-const GREEN: Decision = Decision::Final(CiVerdict::Green);
-const RED: Decision = Decision::Final(CiVerdict::Red);
-const MANUAL: Decision = Decision::Final(CiVerdict::Manual);
+    fn bridge(id: u64, status: &str, allow_failure: bool, child: &Value) -> Value {
+        let mut bridge = job(id, status, allow_failure);
+        bridge["downstream_pipeline"] = child.clone();
+        bridge
+    }
 
-#[tokio::test]
-async fn a_bridge_that_mirrors_its_pipeline_decides_with_the_jobs() {
-    let failed = json!([bridge(8, "failed", false, &pipeline(60, 42, "failed"))]);
-    let red = with("failed", failed, vec![]).await;
-    assert_eq!(red.decision, RED, "no retry of a bridge");
-    assert_eq!(red.failed, [("8".to_owned(), "https://gl/p/60".to_owned())]);
-    let unmade = with("failed", json!([job(8, "failed", false)]), vec![]).await;
-    assert_eq!(unmade.decision, RED, "a bridge that made no pipeline");
-    let allowed = json!([
-        bridge(8, "failed", true, &pipeline(60, 42, "failed")),
-        bridge(9, "canceled", true, &pipeline(61, 42, "canceled")),
-        job(10, "manual", true)
-    ]);
-    let allowed = with("success", allowed, vec![]).await;
-    assert_eq!(allowed.decision, GREEN);
-    assert_eq!(
-        with("manual", json!([job(8, "manual", false)]), vec![])
-            .await
-            .decision,
-        MANUAL
-    );
-}
+    /// What the gate read once: the decision, the failed checks' ids and pages,
+    /// the notes, and the paths asked for.
+    struct Read {
+        decision: Decision,
+        failed: Vec<(String, String)>,
+        notes: Vec<String>,
+        paths: Vec<String>,
+    }
 
-#[tokio::test]
-async fn an_independent_pipeline_is_only_noted() {
-    for status in ["running", "failed", "pending"] {
-        let bridges = json!([bridge(8, "success", false, &pipeline(60, 43, status))]);
-        let read = with("success", bridges, vec![]).await;
-        assert_eq!(read.decision, GREEN, "{status}");
-        assert_eq!(read.notes.len(), 1, "{:?}", read.notes);
+    /// Read the gate of `g/p!7` whose head pipeline 50 has `status`. `lists`
+    /// gives each pipeline's jobs and bridges as `(project, id, jobs, bridges)`,
+    /// where project 42 is `g/p` and 43 `g/q`; every other list is a 404, and a
+    /// read of pipeline 50 itself answers `own`.
+    async fn read(status: &str, own: &str, lists: Vec<(&str, u64, Value, Value)>) -> Read {
+        let request = json!({"id": 1007, "iid": 7, "project_id": 42, "title": "T",
+            "state": "opened", "source_branch": "b", "target_branch": "main", "sha": HEAD,
+            "detailed_merge_status": "mergeable", "web_url": "u",
+            "head_pipeline": pipeline(50, 42, status)});
+        let mut answers = BTreeMap::from([
+            ("g%2Fp/merge_requests/7".to_owned(), request),
+            ("g%2Fp/pipelines/50".to_owned(), pipeline(50, 42, own)),
+            (
+                "43".to_owned(),
+                json!({"id": 43, "path_with_namespace": "g/q", "merge_method": "merge"}),
+            ),
+        ]);
+        for (project, id, jobs, bridges) in lists {
+            answers.insert(format!("{project}/pipelines/{id}/jobs"), jobs);
+            answers.insert(format!("{project}/pipelines/{id}/bridges"), bridges);
+        }
+        let stub = larch_test_support::IssueServiceStub::start_with_handler(move |request| {
+            let path = request.path.split('?').next().unwrap_or_default();
+            let rest = path.strip_prefix("/api/v4/projects/").unwrap_or(path);
+            answers.get(rest).map_or_else(
+                || json_answer(404, &json!({"message": "404 Not found"})),
+                |body| json_answer(200, body),
+            )
+        })
+        .expect("GitLab stub");
+        let client = stub_client(stub.base_url()).await;
+        let cancellation = crate::runtime::Cancellation::new();
+        let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
+        let gate = forge.gating_ci("g/p!7", HEAD).await.expect("gate");
+        let Gate::Ours { checks, notes, .. } = gate else {
+            panic!("the pipeline at the head is the head's");
+        };
+        let failed = checks
+            .iter()
+            .filter(|check| matches!(check.state, CheckState::Done(end) if !end.passed()))
+            .map(|check| (check.job.clone(), check.url.clone()))
+            .collect();
+        Read {
+            decision: decide(&checks, &BTreeMap::new(), 90, false),
+            failed,
+            notes,
+            paths: stub
+                .finish()
+                .expect("stub")
+                .into_iter()
+                .map(|request| request.path)
+                .collect(),
+        }
+    }
+
+    /// [`read`] of a pipeline with one green job and `bridges`.
+    async fn with(status: &str, bridges: Value, below: Vec<(&str, u64, Value, Value)>) -> Read {
+        let mut lists = vec![("g%2Fp", 50, json!([job(1, "success", false)]), bridges)];
+        lists.extend(below);
+        read(status, status, lists).await
+    }
+
+    const GREEN: Decision = Decision::Final(CiVerdict::Green);
+    const RED: Decision = Decision::Final(CiVerdict::Red);
+    const MANUAL: Decision = Decision::Final(CiVerdict::Manual);
+
+    #[tokio::test]
+    async fn a_bridge_that_mirrors_its_pipeline_decides_with_the_jobs() {
+        let failed = json!([bridge(8, "failed", false, &pipeline(60, 42, "failed"))]);
+        let red = with("failed", failed, vec![]).await;
+        assert_eq!(red.decision, RED, "no retry of a bridge");
+        assert_eq!(red.failed, [("8".to_owned(), "https://gl/p/60".to_owned())]);
+        let unmade = with("failed", json!([job(8, "failed", false)]), vec![]).await;
+        assert_eq!(unmade.decision, RED, "a bridge that made no pipeline");
+        let allowed = json!([
+            bridge(8, "failed", true, &pipeline(60, 42, "failed")),
+            bridge(9, "canceled", true, &pipeline(61, 42, "canceled")),
+            job(10, "manual", true)
+        ]);
+        let allowed = with("success", allowed, vec![]).await;
+        assert_eq!(allowed.decision, GREEN);
+        assert_eq!(
+            with("manual", json!([job(8, "manual", false)]), vec![])
+                .await
+                .decision,
+            MANUAL
+        );
+    }
+
+    #[tokio::test]
+    async fn an_independent_pipeline_is_only_noted() {
+        for status in ["running", "failed", "pending"] {
+            let bridges = json!([bridge(8, "success", false, &pipeline(60, 43, status))]);
+            let read = with("success", bridges, vec![]).await;
+            assert_eq!(read.decision, GREEN, "{status}");
+            assert_eq!(read.notes.len(), 1, "{:?}", read.notes);
+            assert!(
+                read.notes[0].contains(&format!("https://gl/p/60 is {status}")),
+                "{:?}",
+                read.notes
+            );
+            assert!(
+                read.paths.iter().all(|path| !path.contains("/60/")),
+                "nothing of it is read"
+            );
+        }
+        let unnamed = with("success", json!([job(8, "success", false)]), vec![]).await;
+        assert_eq!(unnamed.decision, GREEN);
+        assert_eq!(unnamed.notes.len(), 1);
+        let passed = json!([bridge(8, "success", false, &pipeline(60, 42, "success"))]);
+        assert_eq!(with("success", passed, vec![]).await.notes, [""; 0]);
+    }
+
+    #[tokio::test]
+    async fn a_running_child_waits_and_a_button_below_is_manual() {
+        let child = json!([bridge(8, "running", false, &pipeline(60, 43, "running"))]);
+        let below = |nested: Value, jobs: Value| {
+            vec![
+                ("g%2Fq", 60, json!([job(2, "success", false)]), nested),
+                ("g%2Fq", 61, jobs, json!([])),
+            ]
+        };
+        let nested = json!([bridge(9, "running", false, &pipeline(61, 43, "running"))]);
+        let running = json!([job(3, "running", false), job(4, "manual", false)]);
+        let waits = with("running", child.clone(), below(nested.clone(), running)).await;
+        assert_eq!(waits.decision, Decision::Wait);
+        assert!(waits.notes.is_empty(), "{:?}", waits.notes);
+        let held = json!([job(3, "success", false), job(4, "manual", false)]);
+        let held = with("running", child.clone(), below(nested, held)).await;
+        assert_eq!(held.decision, MANUAL, "a nested child's button");
+        let direct = json!([bridge(8, "running", false, &pipeline(60, 43, "manual"))]);
+        assert_eq!(with("running", direct, vec![]).await.decision, MANUAL);
+        // A child that ended waits for its bridge to take the result.
+        let ended = json!([bridge(8, "running", false, &pipeline(60, 43, "failed"))]);
+        assert_eq!(
+            with("running", ended, vec![]).await.decision,
+            Decision::Wait
+        );
+        // A failure beside a child held by a button is definite.
+        let both = json!([
+            bridge(8, "running", false, &pipeline(60, 43, "manual")),
+            bridge(9, "failed", false, &pipeline(61, 43, "failed"))
+        ]);
+        assert_eq!(with("running", both, vec![]).await.decision, RED);
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_observation_waits_and_says_why() {
+        let child = |project: Value| {
+            let mut child = pipeline(60, 42, "running");
+            child["project_id"] = project;
+            json!([bridge(8, "running", false, &child)])
+        };
+        let unread = with("running", child(json!(42)), vec![]).await;
+        assert_eq!(unread.decision, Decision::Wait);
         assert!(
-            read.notes[0].contains(&format!("https://gl/p/60 is {status}")),
+            unread.notes[0].contains("https://gl/p/60"),
             "{:?}",
-            read.notes
+            unread.notes
         );
-        assert!(
-            read.paths.iter().all(|path| !path.contains("/60/")),
-            "nothing of it is read"
-        );
+        let homeless = with("running", child(Value::Null), vec![]).await;
+        assert_eq!(homeless.decision, Decision::Wait);
+        assert!(homeless.notes[0].contains("names no project"));
+        let back = json!([bridge(9, "running", false, &pipeline(50, 42, "running"))]);
+        let cycle = with(
+            "running",
+            child(json!(42)),
+            vec![("g%2Fp", 60, json!([]), back)],
+        )
+        .await;
+        assert_eq!(cycle.decision, Decision::Wait);
+        assert!(cycle.notes[0].contains("met twice"), "{:?}", cycle.notes);
+        let reads = |name: &str| {
+            cycle
+                .paths
+                .iter()
+                .filter(|path| path.contains(name))
+                .count()
+        };
+        assert_eq!((reads("/50/jobs"), reads("/60/jobs")), (1, 1));
+        // The same id in another project is another pipeline.
+        let twin = json!([bridge(9, "running", false, &pipeline(50, 43, "running"))]);
+        let twin = with(
+            "running",
+            child(json!(42)),
+            vec![
+                ("g%2Fp", 60, json!([]), twin),
+                ("g%2Fq", 50, json!([job(5, "running", false)]), json!([])),
+            ],
+        )
+        .await;
+        assert_eq!(twin.decision, Decision::Wait);
+        assert!(twin.notes.is_empty(), "{:?}", twin.notes);
     }
-    let unnamed = with("success", json!([job(8, "success", false)]), vec![]).await;
-    assert_eq!(unnamed.decision, GREEN);
-    assert_eq!(unnamed.notes.len(), 1);
-    let passed = json!([bridge(8, "success", false, &pipeline(60, 42, "success"))]);
-    assert!(with("success", passed, vec![]).await.notes.is_empty());
-}
 
-#[tokio::test]
-async fn a_running_child_waits_and_a_button_below_is_manual() {
-    let child = json!([bridge(8, "running", false, &pipeline(60, 43, "running"))]);
-    let below = |nested: Value, jobs: Value| {
-        vec![
-            ("g%2Fq", 60, json!([job(2, "success", false)]), nested),
-            ("g%2Fq", 61, jobs, json!([])),
-        ]
-    };
-    let nested = json!([bridge(9, "running", false, &pipeline(61, 43, "running"))]);
-    let running = json!([job(3, "running", false), job(4, "manual", false)]);
-    let waits = with("running", child.clone(), below(nested.clone(), running)).await;
-    assert_eq!(waits.decision, Decision::Wait);
-    assert!(waits.notes.is_empty(), "{:?}", waits.notes);
-    let held = json!([job(3, "success", false), job(4, "manual", false)]);
-    let held = with("running", child.clone(), below(nested, held)).await;
-    assert_eq!(held.decision, MANUAL, "a nested child's button");
-    let direct = json!([bridge(8, "running", false, &pipeline(60, 43, "manual"))]);
-    assert_eq!(with("running", direct, vec![]).await.decision, MANUAL);
-    // A child that ended waits for its bridge to take the result.
-    let ended = json!([bridge(8, "running", false, &pipeline(60, 43, "failed"))]);
-    assert_eq!(
-        with("running", ended, vec![]).await.decision,
-        Decision::Wait
-    );
-    // A failure beside a child held by a button is definite.
-    let both = json!([
-        bridge(8, "running", false, &pipeline(60, 43, "manual")),
-        bridge(9, "failed", false, &pipeline(61, 43, "failed"))
-    ]);
-    assert_eq!(with("running", both, vec![]).await.decision, RED);
-}
-
-#[tokio::test]
-async fn an_incomplete_observation_waits_and_says_why() {
-    let child = |project: Value| {
-        let mut child = pipeline(60, 42, "running");
-        child["project_id"] = project;
-        json!([bridge(8, "running", false, &child)])
-    };
-    let unread = with("running", child(json!(42)), vec![]).await;
-    assert_eq!(unread.decision, Decision::Wait);
-    assert!(
-        unread.notes[0].contains("https://gl/p/60"),
-        "{:?}",
-        unread.notes
-    );
-    let homeless = with("running", child(Value::Null), vec![]).await;
-    assert_eq!(homeless.decision, Decision::Wait);
-    assert!(homeless.notes[0].contains("names no project"));
-    let back = json!([bridge(9, "running", false, &pipeline(50, 42, "running"))]);
-    let cycle = with(
-        "running",
-        child(json!(42)),
-        vec![("g%2Fp", 60, json!([]), back)],
-    )
-    .await;
-    assert_eq!(cycle.decision, Decision::Wait);
-    assert!(cycle.notes[0].contains("met twice"), "{:?}", cycle.notes);
-    let reads = |name: &str| {
-        cycle
-            .paths
-            .iter()
-            .filter(|path| path.contains(name))
-            .count()
-    };
-    assert_eq!((reads("/50/jobs"), reads("/60/jobs")), (1, 1));
-    // The same id in another project is another pipeline.
-    let twin = json!([bridge(9, "running", false, &pipeline(50, 43, "running"))]);
-    let twin = with(
-        "running",
-        child(json!(42)),
-        vec![
-            ("g%2Fp", 60, json!([]), twin),
-            ("g%2Fq", 50, json!([job(5, "running", false)]), json!([])),
-        ],
-    )
-    .await;
-    assert_eq!(twin.decision, Decision::Wait);
-    assert!(twin.notes.is_empty(), "{:?}", twin.notes);
-}
-
-#[tokio::test]
-async fn the_pipelines_own_state_is_read_again_before_it_decides() {
-    let jobs = || vec![("g%2Fp", 50, json!([job(1, "success", false)]), json!([]))];
-    let failed = read("failed", "failed", jobs()).await;
-    assert_eq!(failed.decision, RED);
-    assert_eq!(
-        failed.failed,
-        [("50".to_owned(), "https://gl/p/50".to_owned())]
-    );
-    assert_eq!(
-        read("running", "running", jobs()).await.decision,
-        Decision::Wait
-    );
-    // The merge request's copy was older than the jobs.
-    assert_eq!(read("failed", "success", jobs()).await.decision, GREEN);
-    let plain = read("success", "failed", jobs()).await;
-    assert_eq!(plain.decision, GREEN);
-    assert!(
-        plain
-            .paths
-            .iter()
-            .all(|path| !path.ends_with("/pipelines/50")),
-        "a pipeline its checks explain is not read again"
-    );
-    let empty = vec![("g%2Fp", 50, json!([]), json!([]))];
-    assert_eq!(read("failed", "failed", empty).await.decision, RED);
+    #[tokio::test]
+    async fn the_pipelines_own_state_is_read_again_before_it_decides() {
+        let jobs = || vec![("g%2Fp", 50, json!([job(1, "success", false)]), json!([]))];
+        let failed = read("failed", "failed", jobs()).await;
+        assert_eq!(failed.decision, RED);
+        assert_eq!(
+            failed.failed,
+            [("50".to_owned(), "https://gl/p/50".to_owned())]
+        );
+        assert_eq!(
+            read("running", "running", jobs()).await.decision,
+            Decision::Wait
+        );
+        // The merge request's copy was older than the jobs.
+        assert_eq!(read("failed", "success", jobs()).await.decision, GREEN);
+        let plain = read("success", "failed", jobs()).await;
+        assert_eq!(plain.decision, GREEN);
+        assert!(
+            plain
+                .paths
+                .iter()
+                .all(|path| !path.ends_with("/pipelines/50")),
+            "a pipeline its checks explain is not read again"
+        );
+        let empty = vec![("g%2Fp", 50, json!([]), json!([]))];
+        assert_eq!(read("failed", "failed", empty).await.decision, RED);
+    }
 }

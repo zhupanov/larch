@@ -374,6 +374,9 @@ pub struct FakeState {
     /// Every mutation, in order.
     pub calls: Vec<String>,
     pub next_number: u64,
+    /// The head a created change gets on a branch not in `branches`, in place
+    /// of the short `c0ffee1` that version 58's fixtures hold.
+    pub created_head: Option<String>,
     /// Edits applied one per body write, before its compare.
     pub body_edits: VecDeque<BodyEdit>,
     /// Lost answers, one per body write that reaches its compare.
@@ -1631,6 +1634,7 @@ impl RunForge for FakeRunForge {
                     .branches
                     .get(&format!("{project}:{branch}"))
                     .map(|_| "b0b0b0b".to_owned())
+                    .or_else(|| state.created_head.clone())
             }
             .unwrap_or_else(|| "c0ffee1".to_owned());
             self.add_change(&reference, branch, &head);
