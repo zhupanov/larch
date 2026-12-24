@@ -7245,6 +7245,11 @@ kind = "hook"
 rust = ["hook deny-run-in-background"]
 
 [[callers]]
+path = "scripts/larch.sh"
+kind = "script"
+rust = ["implement-epic approvals"]
+
+[[callers]]
 path = "scripts/pre-commit-bash-syntax.sh"
 kind = "script"
 rust = ["residual-bash paths"]

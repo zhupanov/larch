@@ -24,6 +24,7 @@ use larch_adapters::runtime::LarchRuntime;
 use larch_core::implement_epic::{
     blocks, brief,
     forge::ForgeKind,
+    installation::INSTALLATION_FILE,
     ledger::loop_key,
     limit::parse_count,
     looping::{End, answer_entry, decide_end, end_lines, parse_session},
@@ -342,7 +343,24 @@ pub fn start_loop(
             .map_err(|error| error.to_string())
     })?;
     let host = epic_host(site.epic)?;
-    match ledger::locate(site.scratch, &host, site.epic)? {
+    let two_dir = ledger::v2_loop_dir(site.scratch, &host, site.epic);
+    let kept = installation::Start {
+        epic: site.epic,
+        root: site.root,
+        dir: &two_dir,
+        given,
+        limit,
+        body: &body,
+    };
+    let located = ledger::locate(site.scratch, &host, site.epic).map_err(|why| {
+        let own = read(&two_dir, "epic").trim() == site.epic;
+        if own && two_dir.join(INSTALLATION_FILE).exists() {
+            installation::damaged(&kept, &why)
+        } else {
+            why
+        }
+    })?;
+    match located {
         Located::One(dir) => Err(end_v58(&dir, site.epic, &running)?),
         Located::Two { dir, new_loop } => {
             if !open {
@@ -352,15 +370,12 @@ pub fn start_loop(
             let body = with_forge(site.epic, async |forge, _| {
                 blocks::parts::unfold(forge, site.epic, &body).await
             })?;
-            let found = installation::Start {
-                epic: site.epic,
-                root: site.root,
-                dir: &dir,
-                given,
+            let kept = installation::Start {
                 body: &body,
+                ..kept
             };
-            let pin = match installation::admit_loop(&found, &|| comments(site.epic))? {
-                Admitted::Here(pin) => pin,
+            let (pin, taken) = match installation::admit_loop(&kept, &|| comments(site.epic))? {
+                Admitted::Here(pin, taken) => (pin, taken),
                 Admitted::There(root) => {
                     return Ok(vec![format!(
                         "installation\t{}\t{}",
@@ -377,7 +392,12 @@ pub fn start_loop(
                 body: &body,
                 limit,
             };
-            start_two(site, &two, given, transcript, lookup, pace, stops, probe)
+            let mut lines = start_two(site, &two, given, transcript, lookup, pace, stops, probe)?;
+            if let Some(taken) = taken {
+                let at = lines.iter().position(|line| line.starts_with("skill\t"));
+                lines.insert(at.map_or(lines.len(), |at| at + 1), taken);
+            }
+            Ok(lines)
         }
     }
 }

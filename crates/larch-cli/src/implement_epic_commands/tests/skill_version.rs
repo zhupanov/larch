@@ -321,8 +321,14 @@ mod skill_version_tests {
             .iter()
             .position(|line| line.starts_with("skill"))
             .expect("a skill line");
+        // A new run's `pinned` line (#9735) comes between.
+        let next = if printed[at + 1].starts_with("pinned\t") {
+            at + 2
+        } else {
+            at + 1
+        };
         assert!(
-            printed[at + 1].starts_with("description\tsession "),
+            printed[next].starts_with("description\tsession "),
             "{printed:?}"
         );
         printed[at].clone()

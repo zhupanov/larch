@@ -128,6 +128,7 @@ mod scripted_session_tests {
             let mut table = StateTable::new(table);
             table.protocol = 2;
             world.run.save_table(&table).expect("table");
+            world.keep_installation();
             let run = world.run.dir.display().to_string();
             Self { world, run, kind }
         }

@@ -400,6 +400,8 @@ CLAUDE_PLUGIN_ROOT=<new-cache-root> CLAUDE_PLUGIN_DATA=<absolute-dir> <new-cache
 ```
 
 Restart `claude` after a successful install or marketplace repair.
+The first upgrade from the old sparse GitHub marketplace registration replaces
+that registration with the runtime-only remote source.
 
 An `/implement-epic` run under way keeps the installation it started with. After
 an upgrade it goes on with the old version's cache directory while that is still
@@ -410,14 +412,17 @@ installation it needs. To go on:
    with any installed larch.
 2. Put the required installation back unchanged at the path the message names:
    that release's plugin files and its `bin/larch`.
-3. Resume from it with `claude --plugin-dir <that path>` and
-   `/implement-epic <epic>`.
+3. Resume from it with `claude --plugin-dir <that path>` and the commands the
+   message gives. They conclude a session still open and keep the run's
+   continuation and limit.
 
-A run started by a larch that kept no installation record resumes the same way,
-with the release it was started by. See
+While the required executable is replaced or missing, `scripts/larch.sh` neither
+runs nor installs one for that run.
+
+A run started by a larch that kept no installation record goes on with the
+release it was started by, when that release is still in the plugin cache and the
+epic's cost records name it. Otherwise it resumes the same way. See
 [The installation a run keeps](implement-epic.md#the-installation-a-run-keeps).
-The first upgrade from the old sparse GitHub marketplace registration replaces
-that registration with the runtime-only remote source.
 
 ### Moving from character-ai/larch
 

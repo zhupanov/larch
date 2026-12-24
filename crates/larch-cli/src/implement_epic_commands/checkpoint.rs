@@ -316,7 +316,7 @@ fn one_line_of(text: &str) -> String {
 }
 
 /// `start-run --limit <n>/<since>` (#9161), refused under protocol 1.
-fn run_limit(args: &StartRunArgs) -> Result<Option<RunLimit>, String> {
+pub(super) fn run_limit(args: &StartRunArgs) -> Result<Option<RunLimit>, String> {
     args.limit
         .as_deref()
         .map(|value| {

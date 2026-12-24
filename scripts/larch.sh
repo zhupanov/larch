@@ -157,11 +157,7 @@ binary_passes_self_check() {
     [ "$reported" = "$expected" ]
 }
 
-require_commands() {
-    local command_name=""
-    for command_name in awk chmod cmp dd gh gzip kill ln mkdir mktemp mv rm rmdir sed sleep sort tar tr uname wc; do
-        command -v "$command_name" >/dev/null 2>&1 || die "required tool is missing: $command_name"
-    done
+find_sha_command() {
     if command -v sha256sum >/dev/null 2>&1; then
         sha_command="sha256sum"
     elif command -v shasum >/dev/null 2>&1; then
@@ -169,6 +165,14 @@ require_commands() {
     else
         die "required SHA-256 tool is missing: install sha256sum or shasum"
     fi
+}
+
+require_commands() {
+    local command_name=""
+    for command_name in awk chmod cmp dd gh gzip kill ln mkdir mktemp mv rm rmdir sed sleep sort tar tr uname wc; do
+        command -v "$command_name" >/dev/null 2>&1 || die "required tool is missing: $command_name"
+    done
+    find_sha_command
     gh release verify --help >/dev/null 2>&1 || die "GitHub CLI is too old: gh release verify is required"
     gh attestation verify --help >/dev/null 2>&1 || die "GitHub CLI is too old: gh attestation verify is required"
     gh release view --help 2>/dev/null | awk '/isImmutable/ { found = 1 } END { exit(found ? 0 : 1) }' || die "GitHub CLI is too old: immutable release metadata is required"
@@ -605,6 +609,150 @@ run_binary() {
     die "verified larch executable could not be started"
 }
 
+# The value of the first `key<TAB>value` line of a file; empty without one.
+tab_value() {
+    awk -F '\t' -v key="$2" '$1 == key { print $2; exit }' "$1" 2>/dev/null || true
+}
+
+# The loop directories under a scratch directory that a `loop-start` of the
+# epic goes on with: a loop whose last session ended `done` or at its limit,
+# or that never had one, starts afresh on any installation.
+loops_going_on() {
+    local scratch="$1"
+    local epic="$2"
+    local dir="" named="" number="" verdict="" entry=""
+    epic="$(printf '%s' "${epic%/}" | tr '[:upper:]' '[:lower:]')"
+    for dir in "$scratch"/implement-epic/loop-*; do
+        [ -f "$dir/epic" ] || continue
+        named="$(head -n 1 "$dir/epic" | tr '[:upper:]' '[:lower:]')"
+        number="${named##*[!0-9]}"
+        # The argument may be the reference, its number alone, or its URL.
+        case "$epic" in
+            "$named"|"$number"|[!0-9]"$number"|*"/${named%[!0-9]*}/"*[!0-9]"$number") ;;
+            *) continue ;;
+        esac
+        if [ -s "$dir/sessions.tsv" ]; then
+            verdict="$(awk -F '\t' 'END { print $6 }' "$dir/sessions.tsv" 2>/dev/null || true)"
+            case "$verdict" in done|limit) continue ;; esac
+            printf '%s\n' "$dir"
+            continue
+        fi
+        for entry in "$dir"/session-*; do
+            [ -e "$entry" ] || continue
+            printf '%s\n' "$dir"
+            break
+        done
+    done
+}
+
+# The run directory under a scratch directory that holds a continuation file.
+run_of_continuation() {
+    local base="" held=""
+    base="$(CDPATH='' cd -- "$1/implement-epic" 2>/dev/null && pwd -P)" || return 0
+    held="$(CDPATH='' cd -- "$(dirname -- "$2")" 2>/dev/null && pwd -P)" || return 0
+    case "$held" in
+        "$base"/*) held="${held#"$base"/}"; printf '%s\n' "$base/${held%%/*}" ;;
+    esac
+}
+
+# The directories whose `installation.tsv` holds an `implement-epic` command
+# to one installation: the run's or the loop's it names, by flag. The verbs
+# that work with any installed larch name none.
+pinned_directories() {
+    local verb="${1:-}"
+    local flag="" value="" run="" loop="" scratch="" epic="" continuation=""
+    [ "$#" -gt 0 ] || return 0
+    shift
+    case "$verb" in stop-jobs|loop-hold|migrate) return 0 ;; esac
+    if [ "$verb" = approvals ] && [ "${1:-}" = restore ]; then
+        return 0
+    fi
+    while [ "$#" -gt 0 ]; do
+        flag="$1"
+        value="${2:-}"
+        case "$flag" in --*=*) value="${flag#*=}"; flag="${flag%%=*}" ;; esac
+        case "$flag" in
+            --run) run="$value" ;;
+            --loop) loop="$value" ;;
+            --dir|--step-dir)
+                # A step directory is `<run>/steps/<step>`.
+                value="${value%/}"
+                value="${value%/*}"
+                run="${value%/*}"
+                ;;
+            --scratch) scratch="$value" ;;
+            --epic) epic="$value" ;;
+            --continuation) continuation="$value" ;;
+        esac
+        shift
+    done
+    if [ "$verb" = loop-start ]; then
+        [ -n "$scratch" ] && [ -n "$epic" ] || return 0
+        loops_going_on "$scratch" "$epic"
+        if [ -n "$continuation" ]; then
+            run_of_continuation "$scratch" "$continuation"
+        fi
+        return 0
+    fi
+    if [ -n "$run" ]; then
+        printf '%s\n' "$run"
+        loop="$(tab_value "$run/run.tsv" loop)"
+    fi
+    if [ -n "$loop" ]; then
+        printf '%s\n' "$loop"
+    fi
+}
+
+# Refuse a run whose pin in the directory $1 the executable $2 does not meet.
+refuse_pinned() {
+    local dir="$1"
+    local candidate="$2"
+    local why="$3"
+    local pin="$dir/installation.tsv"
+    local root="" version="" epic=""
+    root="$(tab_value "$pin" root)"
+    version="$(tab_value "$pin" version)"
+    epic="$(head -n 1 "$dir/epic" 2>/dev/null || true)"
+    # shellcheck disable=SC2016 # the backquotes are the message's own
+    printf 'refused the run of %s keeps the installation it started with: it needs larch %s (executable %s) at %s, as %s records; found %s (%s). First, in case an approval restoration is outstanding, run `"%s/scripts/larch.sh" implement-epic approvals restore`, which works with any installed larch. Restore the required installation, unchanged, then resume with `claude --plugin-dir %s` and `/implement-epic %s`, with the continuation and `--limit` its last `loop-end` printed, if any. Nothing was run, installed or changed.\n' \
+        "${epic:-the epic}" "${version:--}" "$(tab_value "$pin" executable)" "${root:--}" "$pin" \
+        "$candidate" "$why" "$plugin_root" "${root:-<its directory>}" "${epic:-<epic>}" >&2
+    exit 1
+}
+
+# An /implement-epic run keeps the installation it started with (#9735).
+# Before the executable is run or installed for a command of such a run,
+# compare it with the run's pin: a pin of this plugin root needs that very
+# executable. A pin of another root is judged by the installed executable
+# here, which hands the command to the original; none is installed for it.
+check_run_pins() {
+    local candidate="$1"
+    local directories="" dir="" pin="" root="" digest=""
+    shift
+    [ "${1:-}" = implement-epic ] || return 0
+    shift
+    directories="$(pinned_directories "$@")"
+    while IFS= read -r dir; do
+        pin="$dir/installation.tsv"
+        [ -n "$dir" ] && [ -e "$pin" ] || continue
+        root="$(tab_value "$pin" root)"
+        digest="$(tab_value "$pin" executable)"
+        if [ -z "$root" ] || [ "${#digest}" -ne 64 ]; then
+            refuse_pinned "$dir" "$candidate" "the run's installation record cannot be read"
+        fi
+        if [ ! -f "$candidate" ] || [ -L "$candidate" ]; then
+            refuse_pinned "$dir" "$candidate" "no plain executable is there"
+        fi
+        [ "$root" = "$plugin_root" ] || continue
+        find_sha_command
+        if [ "$(sha256_file "$candidate")" != "$digest" ]; then
+            refuse_pinned "$dir" "$candidate" "it is another executable"
+        fi
+    done <<EOF_DIRECTORIES
+$directories
+EOF_DIRECTORIES
+}
+
 # When callers invoke this shim by absolute path without exporting
 # CLAUDE_PLUGIN_ROOT (direct /design fences), derive the plugin root as the
 # parent of this script's resolved scripts/ directory. Explicit CLAUDE_PLUGIN_ROOT
@@ -650,6 +798,7 @@ main() {
     export CLAUDE_PLUGIN_ROOT="$plugin_root"
     version="$(read_plugin_version "$plugin_root/.claude-plugin/plugin.json")"
     target="$(resolve_target)"
+    check_run_pins "${override:-$plugin_root/bin/larch}" "$@"
 
     if [ -n "$override" ]; then
         if [ "$no_install" = "1" ]; then

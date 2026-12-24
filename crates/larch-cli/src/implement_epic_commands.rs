@@ -23,6 +23,7 @@ mod fixing;
 mod gating;
 mod granting;
 mod installation;
+mod installation_refusal;
 mod land_check;
 mod landing;
 mod ledger;
@@ -1547,12 +1548,15 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::Table(TableArgs { run, .. }) => Some(run),
         C::LiftCarry(args) => Some(&args.run),
         C::Round(RoundArgs { run, .. })
-        | C::CheckWorker(CheckWorkerArgs { run, .. })
         | C::ReviewCli(ReviewCliArgs { run, .. })
         | C::Price(PriceArgs { run, .. })
         | C::RecordSession(RecordSessionArgs { run, .. })
         | C::Reviewers(ReviewersArgs { run, .. })
         | C::Rows(RowsArgs { run, .. }) => run.as_deref(),
+        // Its compiled form names its run by the step directory alone.
+        C::CheckWorker(CheckWorkerArgs { run, dir, .. }) => run
+            .as_deref()
+            .or_else(|| dir.as_deref()?.parent().and_then(Path::parent)),
         C::Settle(SettleArgs { dir, .. }) | C::Decide(DecideArgs { dir, .. }) => {
             dir.parent().and_then(Path::parent)
         }

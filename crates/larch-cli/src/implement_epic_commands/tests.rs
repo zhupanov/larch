@@ -215,6 +215,28 @@ impl World {
         }
     }
 
+    /// Hold the run to an installation of its own (#9735): a plugin root
+    /// under the scratch directory, and the loop that pins it.
+    pub fn keep_installation(&self) {
+        let root = self.scratch().join("plugin");
+        let brief = root.join("skills/implement-epic/references/v2/owner.md");
+        std::fs::create_dir_all(brief.parent().expect("parent")).expect("plugin");
+        std::fs::write(brief, "An owner.\n").expect("brief");
+        set_test_var("CLAUDE_PLUGIN_ROOT", &root.display().to_string());
+        let looped = self.scratch().join("loop");
+        super::installation::keep_running(&looped, &root);
+        for (name, text) in [
+            ("epic", format!("{}\n", self.run.epic())),
+            ("protocol", "2\n".to_owned()),
+        ] {
+            std::fs::write(looped.join(name), text).expect("loop file");
+        }
+        super::installation::keep_in_run(&looped, &self.run.dir).expect("copy");
+        self.run
+            .write("run.tsv", &format!("loop\t{}\n", looped.display()))
+            .expect("run.tsv");
+    }
+
     pub fn dyn_forge(&self) -> &dyn RunForge {
         self.forge.as_ref()
     }

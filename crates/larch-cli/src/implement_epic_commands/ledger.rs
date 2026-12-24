@@ -126,7 +126,7 @@ pub(super) fn pin_of(dir: &Path) -> Result<Option<u8>, String> {
         })
 }
 
-fn answered(dir: &Path) -> bool {
+pub(super) fn answered(dir: &Path) -> bool {
     !read(dir, "answers.md").trim().is_empty()
 }
 
@@ -150,12 +150,48 @@ pub(super) fn v58_dir_running(dir: &Path) -> bool {
     )
 }
 
-/// The ledger of the loop directory `dir`.
+/// The ledger of the loop directory `dir`, empty when it has none.
 ///
 /// # Errors
-/// Refuses a malformed `sessions.tsv`.
+/// Refuses a malformed `sessions.tsv`, and one that is there but can't be
+/// read.
 pub fn ledger(dir: &Path) -> Result<Vec<LedgerRow>, String> {
-    parse_ledger(&read(dir, LEDGER)).map_err(|why| format!("{}: {why}", dir.display()))
+    let text = super::granting::read_ledger(&dir.join(LEDGER))?;
+    parse_ledger(&text).map_err(|why| format!("{}: {why}", dir.display()))
+}
+
+/// What the command that goes on with the stopped loop in `dir` names after
+/// the epic, as `loop-end`'s `resume` line did: the last session's
+/// continuation when the epic doesn't hold it, and what is left of the
+/// `--limit`. Empty while the loop goes on, since it keeps both itself.
+/// `body` is the epic's description, else it is read here, or taken as the
+/// session's run left it when it can't be.
+pub fn resume_tail(dir: &Path, epic: &str, body: Option<&str>) -> String {
+    let rows = ledger(dir).unwrap_or_default();
+    let Some(last) = rows
+        .last()
+        .filter(|_| !ledger_running(&rows, answered(dir)))
+    else {
+        return String::new();
+    };
+    let own = handback_run(dir, last.session);
+    let run = session_run(dir, own.as_deref(), epic, last.session, &last.id);
+    let left_by_run = || run.as_deref().map_or_default(|run| read(run, "epic.md"));
+    let body = body.map_or_else(
+        || read_body(epic).unwrap_or_else(|_| left_by_run()),
+        str::to_owned,
+    );
+    let file = choose_continuation(dir, epic, None, &rows, &body)
+        .ok()
+        .filter(|file| file != "epic")
+        .map_or_default(|file| format!(" {file}"));
+    let left = if matches!(last.verdict.as_str(), "done" | "limit") {
+        String::new()
+    } else {
+        let limit = loop_limit(dir);
+        left_suffix(limit.as_ref(), run.as_deref(), epic, last.session, &last.id)
+    };
+    format!("{file}{left}")
 }
 
 /// Find the loop of `epic`, whose forge is on `host`, under `scratch`:
@@ -377,14 +413,18 @@ fn check_given(dir: &Path, path: &Path, text: &str, body: &str) -> Result<(), St
 /// The run directory under `root`, other than the loop's `dir`, that holds
 /// `file`, if any.
 fn run_holding(dir: &Path, root: &Path, file: &Path) -> Option<Run> {
+    Run::open(&place_holding(dir, root, file)?).ok()
+}
+
+/// The directory under `root`, other than the loop's `dir`, that holds
+/// `file` at any depth, whether it is still a run directory or not.
+pub(super) fn place_holding(dir: &Path, root: &Path, file: &Path) -> Option<PathBuf> {
     let root = fs::canonicalize(root).ok()?;
     let file = fs::canonicalize(file).ok()?;
     let first = file.strip_prefix(&root).ok()?.components().next()?;
     let candidate = root.join(first);
-    if fs::canonicalize(dir).ok().as_ref() == Some(&candidate) || !candidate.is_dir() {
-        return None;
-    }
-    Run::open(&candidate).ok()
+    (fs::canonicalize(dir).ok().as_ref() != Some(&candidate) && candidate.is_dir())
+        .then_some(candidate)
 }
 
 /// What the panel probe says for `loop-start`: the `panel` lines of the

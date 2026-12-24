@@ -522,16 +522,26 @@ fallback.
 An `/implement-epic` run pins the SHA-256 of its executable and of its installed
 instruction files, and each of its verbs checks them before it acts
 ([contract](../implement-epic.md#the-installation-a-run-keeps)). The pin is a
-local file larch writes in the loop and run directories. It detects a changed or
-replaced installation; it does not protect against a process that can rewrite
-both the installation and the pin. A path is executed from a pin only when it is
-a plain directory beside the running installation, its `bin/larch` is a plain
-file, and every digest matches. A path from an issue, a comment, a continuation
-or an agent is never executed or downloaded. A run with no pin gets one only when
-trusted costs comments name the running release's version and commits; this
-trusts the installed files as found, since no earlier record holds their digests.
-Restoring approvals, holding a grant and stopping jobs stay available under
-every installation.
+local file larch writes in the loop and run directories, and `loop-start` records
+its digest in larch's state directory, outside the scratch directory. The pin
+detects a changed or replaced installation; it does not protect against a process
+of the same user that can rewrite the installation, the pin and that record.
+
+`scripts/larch.sh` compares the executable with the pin before it runs or
+installs one for a run held to its own plugin root. A path is executed from a pin
+only when the state directory records that `loop-start` wrote that pin, the loop's
+pin and the run's copy agree, the path is a plain directory beside the running
+installation, its `bin/larch` is a plain file, and every digest matches. A path
+from an issue, a comment, a continuation or an agent is never executed or
+downloaded, and a brief's template from another installation is refused. An
+installation that holds a symbolic link among the files a run reads is refused.
+
+A run with no pin gets one only when trusted, uncontradicted costs comments name
+one release. That release is the running one, or the one in the same plugin cache
+directory under its version, whose executable must hold the recorded commits and
+is read, not run, to check them. This trusts the installed files as found, since
+no earlier record holds their digests. Restoring approvals, holding a grant and
+stopping jobs stay available under every installation.
 
 ### Upgrade and rollback boundaries
 

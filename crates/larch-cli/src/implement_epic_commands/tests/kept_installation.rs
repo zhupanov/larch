@@ -6,7 +6,7 @@
 mod kept_installation_tests {
     use super::super::{World, names, panel};
     use crate::implement_epic_commands::{
-        ImplementEpicCommand, LoopDirArgs, LoopHoldArgs,
+        ImplementEpicCommand, LoopDirArgs, LoopHoldArgs, Run,
         binding::Pace,
         bindings::{set_test_env, set_test_var},
         dispatch,
@@ -15,7 +15,10 @@ mod kept_installation_tests {
         looping::{LoopPlace, Stops, start_loop},
         version::{Release, set_test_release},
     };
+    use clap::Parser;
     use larch_core::implement_epic::{
+        blocks::{self, DurableState},
+        cost::AGENTS_HEADER,
         forge::{Comment, ForgeKind},
         installation::INSTALLATION_FILE,
     };
@@ -29,6 +32,9 @@ mod kept_installation_tests {
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     const BRIEF: &str = "skills/implement-epic/references/v2/session.md";
     const PRICES: &str = "skills/implement-epic/prices.tsv";
+
+    const CONTINUATION: &str =
+        "#### Where the run stands\nx\n#### First\nx\n#### Instructions\nx\n";
 
     struct NoStops;
 
@@ -81,6 +87,15 @@ mod kept_installation_tests {
         }
 
         fn start(&self, root: &Path) -> Result<Vec<String>, String> {
+            self.start_with(root, None, None)
+        }
+
+        fn start_with(
+            &self,
+            root: &Path,
+            given: Option<&Path>,
+            limit: Option<&str>,
+        ) -> Result<Vec<String>, String> {
             Self::run_from(root);
             let scratch = self.world.scratch();
             let pid = std::process::id().to_string();
@@ -90,9 +105,9 @@ mod kept_installation_tests {
                     epic: self.epic,
                     root,
                     workdir: scratch,
-                    limit: None,
+                    limit,
                 },
-                None,
+                given,
                 &|| Ok(scratch.join("driver.jsonl")),
                 &|name: &str| (name == "LARCH_IMPLEMENT_EPIC_LOOP_PID").then(|| pid.clone()),
                 &Pace::fake(0),
@@ -112,6 +127,52 @@ mod kept_installation_tests {
         fn dir(&self) -> PathBuf {
             let scratch = fs::canonicalize(self.world.scratch()).expect("scratch");
             v2_loop_dir(&scratch, "forge.test", self.epic)
+        }
+
+        /// The run directory of session 1, holding the loop's pin, and its
+        /// continuation file.
+        fn run(&self, name: &str) -> PathBuf {
+            let run = self.dir().with_file_name(name);
+            let id = fs::read_to_string(self.dir().join("loop")).expect("loop id");
+            let pairs = format!(
+                "epic\t{}\nsession\t1\nid\t{}\nloop\t{}\nloop_id\t{}\n",
+                self.epic,
+                id.trim(),
+                self.dir().display(),
+                id.trim()
+            );
+            for (path, text) in [
+                ("epic", format!("{}\n", self.epic)),
+                ("protocol", "2\n".to_owned()),
+                ("state.tsv", String::new()),
+                ("run.tsv", pairs),
+                ("continue.md", CONTINUATION.to_owned()),
+                ("notes/later/continue.md", CONTINUATION.to_owned()),
+            ] {
+                put(&run, path, &text);
+            }
+            if self.dir().join(INSTALLATION_FILE).exists() {
+                fs::copy(
+                    self.dir().join(INSTALLATION_FILE),
+                    run.join(INSTALLATION_FILE),
+                )
+                .expect("copy");
+            }
+            run
+        }
+
+        /// Hand back session 1 from `run` with `verdict`, and end it.
+        fn hand_back(&self, run: &Path, verdict: &str) {
+            let text = format!(
+                "session: 1\nverdict: {verdict}\nrun: {0}\ncontinuation: {0}/continue.md\nsummary: none\nwhy: a reason\n",
+                run.display()
+            );
+            put(&self.dir(), "session-1.md", &text);
+            self.ended(verdict);
+            // `loop-end` keeps the continuation handed back.
+            let file = run.join("continue.md").display().to_string();
+            let rows = self.sessions().replace("\tepic\t", &format!("\t{file}\t"));
+            put(&self.dir(), "sessions.tsv", &rows);
         }
 
         fn sessions(&self) -> String {
@@ -137,7 +198,9 @@ mod kept_installation_tests {
                 .last()
                 .and_then(|line| line.split('\t').nth(1).map(str::to_owned))
                 .expect("session id");
-            let body = format!("<!-- implement-epic:costs:{id} -->\n```text\n{skill}\n```\n");
+            let body = format!(
+                "<!-- implement-epic:costs:{id} -->\n```text\ntable agents\n{AGENTS_HEADER}\n\n{skill}\n```\n"
+            );
             let mut state = self.world.forge.state();
             let issue = state.issues.get_mut(self.epic).expect("epic");
             let comment = Comment {
@@ -175,6 +238,19 @@ mod kept_installation_tests {
         let path = root.join(path);
         fs::create_dir_all(path.parent().expect("parent")).expect("dir");
         fs::write(path, text).expect("file");
+    }
+
+    /// One command line of `implement-epic`.
+    #[derive(Parser)]
+    struct Line {
+        #[command(subcommand)]
+        verb: ImplementEpicCommand,
+    }
+
+    /// Dispatch one verb, which is refused: why.
+    fn why(argv: &[&str]) -> String {
+        let line = std::iter::once("implement-epic").chain(argv.iter().copied());
+        dispatch(Line::try_parse_from(line).expect("a verb").verb).expect_err("refused")
     }
 
     fn is_session(printed: &[String], n: u32) -> bool {
@@ -291,7 +367,13 @@ mod kept_installation_tests {
             for (skill, trusted, missing) in [
                 (ours.as_str(), true, None),
                 (ours.as_str(), false, Some("no trusted costs comment")),
-                ("", true, Some("no trusted costs comment")),
+                ("", true, Some("it names no larch")),
+                ("skill 60.0.0 x", true, Some("is no line of one")),
+                (
+                    &format!("{ours}\n{}", ours.replace("1111", "3333")),
+                    true,
+                    Some("names its larch twice"),
+                ),
                 ("skill 60.0.0 - -", true, Some("no released build")),
                 (
                     &ours.replace("1111", "3333"),
@@ -339,12 +421,368 @@ mod kept_installation_tests {
     fn a_pin_that_cannot_be_read_is_not_a_missing_one() {
         let kept = Kept::new(ForgeKind::GitHub);
         kept.start(&kept.root).expect("first");
-        fs::write(kept.dir().join(INSTALLATION_FILE), "installation\t1\n").expect("pin");
-        assert!(
-            kept.start(&kept.root)
-                .expect_err("malformed")
-                .contains("cannot be verified")
-        );
+        let pin = kept.dir().join(INSTALLATION_FILE);
+        let root = kept.root.display().to_string();
+        let text = fs::read_to_string(&pin).expect("pin");
+        let broken = text.replace("executable\t", "executable\tx");
+        fs::write(&pin, &broken).expect("pin");
+        let state = kept.world.scratch().join("larch-implement-epic-approvals");
+        put(&state, "forge.test_7.20260101T000000Z.4242.json", "{");
+        let dir = kept.dir().display().to_string();
+        for why in [kept.refused(&kept.root), why(&["loop-end", "--loop", &dir])] {
+            assert!(why.contains("cannot be verified"), "{why}");
+            assert!(
+                why.contains(&format!("records, larch 60.0.0 at {root}")),
+                "{why}"
+            );
+            assert!(!why.contains("${CLAUDE_PLUGIN_ROOT}"), "{why}");
+            let first = why
+                .find(&format!(
+                    "`\"{root}/scripts/larch.sh\" implement-epic approvals restore`"
+                ))
+                .expect("the restoration");
+            let then = why.find("claude --plugin-dir").expect("the resume command");
+            assert!(first < then, "{why}");
+            assert!(
+                why.contains(&format!("`/implement-epic {}`", kept.epic)),
+                "{why}"
+            );
+        }
+        assert_eq!(fs::read_to_string(&pin).expect("pin"), broken, "kept");
+        // An installation that can't be read is refused the same way.
+        fs::write(&pin, text).expect("pin");
+        fs::remove_file(kept.root.join("bin/larch")).expect("no executable");
+        let why = kept.refused(&kept.root);
+        assert!(why.contains("it cannot be read"), "{why}");
+        assert!(why.contains("needs larch 60.0.0"), "{why}");
+        assert!(why.contains("approvals restore`"), "{why}");
         set_test_env(Some(BTreeMap::new()));
+    }
+
+    #[test]
+    fn a_new_run_says_which_installation_it_took() {
+        let kept = Kept::new(ForgeKind::GitHub);
+        let line = format!("pinned\t60.0.0\t{}", kept.root.display());
+        assert!(kept.start(&kept.root).expect("first").contains(&line));
+        let next = kept.start(&kept.root).expect("second");
+        assert!(
+            !next.iter().any(|line| line.starts_with("pinned")),
+            "{next:?}"
+        );
+        // A scratch directory that lost the loop of an epic at work.
+        let kept = Kept::new(ForgeKind::GitHub);
+        let state = blocks::render_state_written(&DurableState::default(), "59.0.0");
+        let body = blocks::write_block("Plan.\n", "state", Some(&state)).expect("body");
+        kept.world
+            .forge
+            .state()
+            .issues
+            .get_mut(kept.epic)
+            .expect("epic")
+            .body = body;
+        let printed = kept.start(&kept.root).expect("first");
+        assert!(
+            printed.contains(&format!(
+                "pinned\t60.0.0\t{}\tthe epic was last written by larch 59.0.0, and this scratch directory has no record of that run",
+                kept.root.display()
+            )),
+            "{printed:?}"
+        );
+    }
+
+    #[test]
+    fn a_link_among_the_installed_files_is_refused() {
+        let kept = Kept::new(ForgeKind::GitHub);
+        let outside = kept.world.scratch().join("outside");
+        put(&outside, "x.md", "text\n");
+        for link in ["skills/implement-epic/references/v2/x.md", "agents"] {
+            let link = kept.root.join(link);
+            std::os::unix::fs::symlink(&outside, &link).expect("link");
+            let why = kept.start(&kept.root).expect_err("a link");
+            assert!(why.contains("is a symbolic link"), "{why}");
+            assert!(why.contains(kept.epic), "{why}");
+            assert_eq!(kept.sessions(), "", "nothing started");
+            fs::remove_file(link).expect("unlink");
+        }
+        kept.start(&kept.root).expect("plain files");
+    }
+
+    #[test]
+    fn a_loop_that_lost_its_ledger_keeps_its_pin() {
+        let kept = Kept::new(ForgeKind::GitHub);
+        kept.start(&kept.root).expect("first");
+        let ledger = kept.dir().join("sessions.tsv");
+        let pin = kept.dir().join(INSTALLATION_FILE);
+        let was = fs::read_to_string(&pin).expect("pin");
+        let rows = kept.sessions();
+        let new = install(
+            kept.root.parent().and_then(Path::parent).expect("cache"),
+            "61.0.0",
+            "new build",
+        );
+        fs::remove_file(&ledger).expect("lost");
+        let refused = |what: &str| {
+            let why = kept.start(&new).expect_err(what);
+            assert!(why.contains("needs larch 60.0.0"), "{what}: {why}");
+            assert!(why.contains("sessions.tsv"), "{what}: {why}");
+            assert_eq!(fs::read_to_string(&pin).expect("pin"), was, "{what}");
+        };
+        refused("missing");
+        fs::write(&ledger, "").expect("empty");
+        refused("empty");
+        fs::write(&ledger, "x\n").expect("malformed");
+        refused("malformed");
+        fs::remove_file(&ledger).expect("file");
+        fs::create_dir(&ledger).expect("unreadable");
+        refused("unreadable");
+        fs::remove_dir(&ledger).expect("dir");
+        fs::write(&ledger, rows).expect("restored");
+        assert!(is_session(&kept.start(&kept.root).expect("goes on"), 2));
+    }
+
+    #[test]
+    fn a_continuation_keeps_its_runs_installation_at_any_depth() {
+        let kept = Kept::new(ForgeKind::GitHub);
+        kept.start(&kept.root).expect("first");
+        let run = kept.run("one");
+        kept.hand_back(&run, "limit");
+        let new = install(
+            kept.root.parent().and_then(Path::parent).expect("cache"),
+            "61.0.0",
+            "new build",
+        );
+        let there = format!(
+            "installation\t{0}\t{0}/skills/implement-epic/SKILL.md",
+            kept.root.display()
+        );
+        for file in ["continue.md", "notes/later/continue.md"] {
+            let printed = kept.start_with(&new, Some(&run.join(file)), None);
+            assert_eq!(
+                printed.expect("the original"),
+                std::slice::from_ref(&there),
+                "{file}"
+            );
+        }
+        // The run's copy alone, which `loop-start` never wrote, is refused.
+        let pin = run.join(INSTALLATION_FILE);
+        let text = fs::read_to_string(&pin).expect("pin");
+        let own = larch_core::hex_lower(&Sha256::digest("old build"));
+        let forged = larch_core::hex_lower(&Sha256::digest("forged"));
+        fs::write(&pin, text.replace(&own, &forged)).expect("forged");
+        put(&kept.root, "bin/larch", "forged");
+        let why = kept
+            .start_with(&new, Some(&run.join("continue.md")), None)
+            .expect_err("forged");
+        assert!(
+            why.contains("no record that `loop-start` wrote it"),
+            "{why}"
+        );
+        // A run that is one no more establishes nothing.
+        fs::remove_file(run.join("epic")).expect("no run");
+        let why = kept
+            .start_with(&new, Some(&run.join("notes/later/continue.md")), None)
+            .expect_err("no origin");
+        assert!(why.contains("left no record"), "{why}");
+    }
+
+    #[test]
+    fn an_earlier_release_beside_the_upgrade_gets_the_pin() {
+        let (projection, source) = ("1".repeat(40), "2".repeat(40));
+        let build = format!("old build {projection} {source}");
+        for kind in KINDS {
+            let kept = Kept::new(kind);
+            put(&kept.root, "bin/larch", &build);
+            kept.start(&kept.root).expect("first");
+            kept.costs(&format!("skill 60.0.0 {projection} {source}"), true);
+            // Larch 60.0.0 keeps neither the pin nor a record of it.
+            let pin = kept.dir().join(INSTALLATION_FILE);
+            fs::remove_file(&pin).expect("no pin");
+            fs::remove_dir_all(
+                kept.world
+                    .scratch()
+                    .join("larch/implement-epic/installations"),
+            )
+            .expect("no record");
+            let cache = kept.root.parent().and_then(Path::parent).expect("cache");
+            let new = install(cache, "61.0.0", "new build");
+            set_test_release(Some(Release {
+                projection: Some("3".repeat(40)),
+                source: Some("4".repeat(40)),
+            }));
+            put(&kept.root, "bin/larch", "another build");
+            let why = kept.refused(&new);
+            assert!(why.contains("is not that build"), "{why}");
+            let away = cache.join("away");
+            fs::rename(&kept.root, &away).expect("uninstall");
+            let why = kept.refused(&new);
+            assert!(why.contains("is not installed at"), "{why}");
+            fs::rename(&away, &kept.root).expect("install");
+            assert!(!pin.exists());
+            put(&kept.root, "bin/larch", &build);
+            let sessions = kept.sessions();
+            let root = kept.root.display();
+            let there = [format!(
+                "installation\t{root}\t{root}/skills/implement-epic/SKILL.md"
+            )];
+            assert_eq!(kept.start(&new).expect("established"), there);
+            assert!(pin.is_file());
+            assert_eq!(kept.sessions(), sessions);
+            assert_eq!(kept.start(&new).expect("pinned"), there);
+        }
+    }
+
+    #[test]
+    fn contradictory_costs_records_establish_nothing() {
+        let kept = Kept::new(ForgeKind::GitHub);
+        kept.start(&kept.root).expect("first");
+        let ours = format!("skill 60.0.0 {} {}", "1".repeat(40), "2".repeat(40));
+        kept.costs(&ours, true);
+        kept.costs(&ours.replace("60.0.0", "59.0.0"), true);
+        fs::remove_file(kept.dir().join(INSTALLATION_FILE)).expect("no pin");
+        let why = kept.refused(&kept.root);
+        assert!(why.contains("repeats part 1"), "{why}");
+    }
+
+    #[test]
+    fn a_verb_needs_the_loops_own_pin() {
+        let kept = Kept::new(ForgeKind::GitHub);
+        kept.start(&kept.root).expect("first");
+        let run = kept.run("one");
+        let at = run.display().to_string();
+        let show = ["show", "--run", &at];
+        let pairs = fs::read_to_string(run.join("run.tsv")).expect("run.tsv");
+        for text in ["", "epic\tx\n", "loop\t/nowhere\n"] {
+            fs::write(run.join("run.tsv"), text).expect("run.tsv");
+            let why = why(&show);
+            assert!(
+                why.contains("no intact record names the run's loop"),
+                "{why}"
+            );
+        }
+        fs::remove_file(run.join("run.tsv")).expect("run.tsv");
+        assert!(why(&show).contains("no intact record"));
+        fs::write(run.join("run.tsv"), &pairs).expect("run.tsv");
+        // A review's compiled findings are checked by the step directory.
+        let step = format!("{at}/steps/s1");
+        fs::create_dir_all(&step).expect("step");
+        let check = [
+            "check-worker",
+            "--kind",
+            "findings",
+            "--dir",
+            &step,
+            "--round",
+            "1",
+        ];
+        put(&kept.root, BRIEF, "changed");
+        assert!(why(&check).contains(BRIEF));
+        put(&kept.root, BRIEF, "Session {{session}}.\n");
+        // The run's copy must agree with the loop's.
+        let pin = run.join(INSTALLATION_FILE);
+        let text = fs::read_to_string(&pin).expect("pin");
+        fs::write(&pin, text.replace("version\t60.0.0", "version\t61.0.0")).expect("pin");
+        assert!(why(&show).contains("and the run records larch 61.0.0"));
+        // Once the loop has begun a later run, larch's record vouches for it.
+        fs::write(&pin, &text).expect("pin");
+        let loops = kept.dir().join(INSTALLATION_FILE);
+        fs::write(&loops, text.replace("version\t60.0.0", "version\t61.0.0")).expect("pin");
+        assert!(why(&show).contains("and the run records larch 60.0.0"));
+        fs::write(kept.dir().join("loop"), "20270101T000000Z-0000\n").expect("loop");
+        let opened = Run::open(&run).expect("run");
+        assert_eq!(opened.epic(), kept.epic);
+        put(&kept.root, BRIEF, "changed");
+        assert!(why(&show).contains("(changed: "));
+        fs::remove_file(&loops).expect("no pin");
+        assert!(why(&show).contains("the loop's own installation record is missing"));
+        let scratch = kept.world.scratch().display().to_string();
+        let start = [
+            "start-run",
+            "--scratch",
+            &scratch,
+            "--epic",
+            kept.epic,
+            "--session",
+            "1",
+            "--protocol",
+            "2",
+        ];
+        assert!(why(&start).contains("no intact record"));
+    }
+
+    #[test]
+    fn a_brief_is_filled_from_the_runs_own_installation() {
+        let kept = Kept::new(ForgeKind::GitHub);
+        kept.start(&kept.root).expect("first");
+        let run = kept.run("one").display().to_string();
+        let cache = kept.root.parent().and_then(Path::parent).expect("cache");
+        let new = install(cache, "61.0.0", "new build");
+        for (role, file) in [("owner", "owner.md"), ("review", "review.md")] {
+            let template = |root: &Path| {
+                let path = root.join("skills/implement-epic/references/v2").join(file);
+                path.display().to_string()
+            };
+            let brief = |template: &str| {
+                why(&[
+                    "brief",
+                    "--run",
+                    &run,
+                    "--step",
+                    "s1",
+                    "--role",
+                    role,
+                    "--template",
+                    template,
+                ])
+            };
+            for running in [&kept.root, &new] {
+                Kept::run_from(running);
+                let why = brief(&template(&new));
+                assert!(why.contains("is of the installation at"), "{why}");
+                assert!(why.contains(&kept.root.display().to_string()), "{why}");
+            }
+            let handed = brief(&template(&kept.root));
+            assert_eq!(handed, format!("handed over to {}", kept.root.display()));
+        }
+    }
+
+    #[test]
+    fn the_resume_command_keeps_what_the_run_still_owes() {
+        for kind in KINDS {
+            let kept = Kept::new(kind);
+            kept.start_with(&kept.root, None, Some("3")).expect("first");
+            let run = kept.run("one");
+            let limit = fs::read_to_string(kept.dir().join("limit")).expect("limit");
+            let pairs = fs::read_to_string(run.join("run.tsv")).expect("run.tsv");
+            let pairs = format!("{pairs}limit\t{}\nagent\tsession 1\n", limit.trim());
+            fs::write(run.join("run.tsv"), pairs).expect("run.tsv");
+            fs::write(run.join("counted"), "s1\n").expect("counted");
+            put(&kept.root, BRIEF, "changed");
+            // The session is not concluded.
+            let why = kept.refused(&kept.root);
+            let end = format!(
+                "implement-epic loop-end --loop \"{}\"",
+                kept.dir().display()
+            );
+            assert!(why.contains(&end), "{why}");
+            assert!(why.contains("session 1 is not concluded"), "{why}");
+            // It stopped, its continuation never on the epic: both are kept.
+            kept.hand_back(&run, "tripwire");
+            let why = kept.refused(&kept.root);
+            let file = run.join("continue.md");
+            let resume = format!(
+                "`/implement-epic {} {} --limit 2`",
+                kept.epic,
+                file.display()
+            );
+            assert!(why.contains(&resume), "{why}");
+            assert!(!why.contains("loop-end"), "{why}");
+            let given = kept
+                .start_with(&kept.root, Some(&file), Some("5"))
+                .expect_err("refused");
+            assert!(
+                given.contains(&resume.replace("--limit 2", "--limit 5")),
+                "{given}"
+            );
+        }
     }
 }

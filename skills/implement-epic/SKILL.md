@@ -51,6 +51,7 @@ Its lines are tab-separated, `<key><TAB><value…>`, `protocol<TAB>2` first. One
 - `spend`: the dollars, the average a finished step, the average a started step;
 - `limit` and `tripwire`, each when it isn't `none`;
 - `skill`, when it says `older than the run's` or `stale`;
+- `pinned`, on a new run: the larch version and directory the run keeps, and its note, when it has one;
 - each `panel<TAB><cli><TAB>unavailable<TAB><why>` line: that reviewer CLI is out, and the run goes on without it;
 - the `migration` line and each `migration warning:` line, when there are any: the first start of a new loop moved a run started under version 58 to protocol 2.
 
