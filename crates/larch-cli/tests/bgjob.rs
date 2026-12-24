@@ -129,7 +129,24 @@ impl Drop for Sandbox {
             let _ = child.kill();
             let _ = child.wait();
         }
+        // A test that failed while it held a budget has left its job running.
+        if let Some(barriers) = &self.barriers {
+            let _ = fs::write(barriers.join("before-worker-reap.release"), "");
+            let deadline = Instant::now() + DEADLINE;
+            while has_job_row(&self.root.path().join("registry")) && Instant::now() < deadline {
+                sleep(POLL);
+            }
+        }
     }
+}
+
+/// Whether a job is still in `registry`.
+fn has_job_row(registry: &Path) -> bool {
+    fs::read_dir(registry).is_ok_and(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .any(|entry| entry.path().extension().is_some_and(|end| end == "env"))
+    })
 }
 
 fn started_pgid(stdout: &str, step: &str) -> i32 {

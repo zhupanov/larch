@@ -15,6 +15,9 @@ const UP_WITHIN: Duration = Duration::from_secs(60);
 /// Here the runtime's clock stands still until the fake is up, and then moves
 /// past the limit at once. From there on it runs in real time.
 ///
+/// When the fake never comes up, the limit passes all the same, so that the
+/// call ends what it started before the test fails.
+///
 /// # Panics
 /// Panics when the fake is not up within a minute, or when the runtime cannot
 /// be built.
@@ -44,10 +47,13 @@ pub fn run_to_limit<F: Future>(
             }
         });
         let pass = async {
-            assert!(watch.await.expect("watch"), "the fake never came up");
+            let came_up = watch.await;
             tokio::time::advance(limit).await;
             tokio::time::resume();
+            came_up
         };
-        tokio::join!(call, pass).0
+        let (output, came_up) = tokio::join!(call, pass);
+        assert!(came_up.expect("watch"), "the fake never came up");
+        output
     })
 }
