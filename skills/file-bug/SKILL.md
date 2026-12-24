@@ -35,7 +35,7 @@ Investigate a user-described bug inline, compose a detailed issue body, then del
 - Rely on `/issue` to assign the filed bug to the GitHub user authenticated in `gh`.
 - Use only `Read`, `Grep`, `Glob`, and safe read-only `Bash` discovery for investigation.
 - Use `Write` only for files under `$BUG_TMPDIR`.
-- The `Write` hook is active only after Step 2 writes a fresh `bug-*` activation sentinel.
+- The `Write` hook is active only after Step 2 writes a fresh `file-bug-*` activation sentinel.
 - Do not use `Edit`, `NotebookEdit`, external agents, or repo-writing Bash commands.
 - If root cause is uncertain, say so in the issue body and list the evidence and next steps.
 - Include exactly one `Origin:` line under `## Root cause analysis`. Use `regression #N`, `new-code`, or `spec-gap`.

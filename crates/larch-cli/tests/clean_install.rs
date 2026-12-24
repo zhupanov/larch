@@ -3603,12 +3603,24 @@ fn the_installed_launcher_refuses_retired_operations_before_any_outside_program(
     let fixture = clean_install_fixture();
     let outside = fixture.root.join("outside-programs");
     fs::create_dir(&outside).expect("create outside-program directory");
+    // The production process runner clears the child environment, so each
+    // stand-in carries the event log's path instead of reading a variable.
+    let stand_in = format!(
+        "#!/bin/sh\nprintf 'outside %s\\n' \"${{0##*/}}\" >> {}\nexit 97\n",
+        shell_quote(path_text(&fixture.events))
+    );
     for program in ["aws", "codex", "curl", "cursor-agent", "gh", "git", "glab"] {
-        write_test_executable(
-            &outside.join(program),
-            "#!/bin/sh\nprintf 'outside %s\\n' \"${0##*/}\" >> \"$CLEAN_INSTALL_EVENTS\"\nexit 97\n",
-        );
+        write_test_executable(&outside.join(program), &stand_in);
     }
+    let started = Command::new(outside.join("git"))
+        .env_clear()
+        .status()
+        .expect("start a stand-in with a cleared environment");
+    assert_eq!(started.code(), Some(97));
+    assert_eq!(
+        fs::read_to_string(&fixture.events).expect("read stand-in event"),
+        "outside git\n"
+    );
     let path = env::join_paths(
         std::iter::once(outside).chain(env::split_paths(&env::var_os("PATH").expect("PATH"))),
     )
@@ -4402,6 +4414,181 @@ fn bootstrap_invoke_tracking_path_stops_when_external_coders_are_unavailable() {
     );
 }
 
+/// The installed `/implement` preflight refuses an issue whose required blocker
+/// is open before it reads the issue. The control passes admission and stops at
+/// that read, because the fixture's `gh` gives no credential. So preflight's
+/// own plan and receipt checks, which follow the read, have no installed case.
+#[cfg(unix)]
+#[test]
+fn installed_preflight_refuses_an_open_blocker_before_reading_the_issue() {
+    let tracking = tracking_bootstrap_fixture();
+    let preflight = tracking.fixture.root.join("installed-preflight");
+    let run = || {
+        installed_admission_command(&tracking)
+            .args(["implement", "preflight", "--issue", "8358", "--repo"])
+            .args(["character-ai/larch", "--preflight-tmpdir"])
+            .arg(&preflight)
+            .output()
+            .expect("run installed preflight")
+    };
+    let blocker = tracking.session.join(".bootstrap-test-open-blocker");
+    fs::write(&blocker, "").expect("mark the blocker open");
+
+    let refused = run();
+    assert_eq!(refused.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stdout),
+        concat!(
+            "**❌ /implement preflight: admission blocked: `ADMISSION_RESULT=has-blockers`**\n",
+            "BLOCKERS=9\n",
+        )
+    );
+    assert!(!preflight.join("issue.json").exists());
+
+    fs::remove_file(blocker).expect("close the blocker");
+    let admitted = run();
+    assert_eq!(
+        String::from_utf8_lossy(&admitted.stdout),
+        "**❌ /implement preflight: gh issue view failed for issue #8358.**\n"
+    );
+}
+
+/// The installed executable-plan check, which preflight shares, refuses an
+/// invalid ordinary plan before `/design` can publish it. The valid control
+/// reaches the plan write, which the fixture's `gh` then stops.
+#[cfg(unix)]
+#[test]
+fn installed_plan_check_refuses_an_invalid_plan_before_the_plan_write() {
+    let tracking = tracking_bootstrap_fixture();
+    for (path, reason, writes) in [
+        ("missing.md", "plan-contract:missing-updated-plan-path", false),
+        ("README.md", "", true),
+    ] {
+        let design = tracking.fixture.session.join(format!("design-{path}"));
+        fs::create_dir_all(design.join(".completed")).expect("create design session");
+        fs::write(design.join(".completed/step-5b"), "").expect("mark Step 5b complete");
+        fs::write(
+            design.join("plan.txt"),
+            format!(
+                concat!(
+                    "## Plan\n\n",
+                    "### Closed decisions and ownership\n\n- Correct one sentence.\n\n",
+                    "### Ordered implementation\n\n1. Correct it.\n\n",
+                    "## Files to modify/create\n\n### UPDATED: {}\n\n",
+                    "## Acceptance\n\n- The sentence is correct.\n\n",
+                    "## Breaking changes and migration\n\nNone.\n\n",
+                    "difficulty: TRIVIAL\ndiff_lines: 1\n",
+                ),
+                path
+            ),
+        )
+        .expect("write plan");
+
+        let output = installed_admission_command(&tracking)
+            .env("LARCH_ISSUE_MUTATION_DENY", "1")
+            .args(["design", "publish", "--design-tmpdir"])
+            .arg(&design)
+            .args(["--issue", "8358", "--repo", "character-ai/larch"])
+            .args(["--session-id", "", "--claude-pid", "4242"])
+            .output()
+            .expect("run installed plan publication");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!output.status.success(), "{path}: {stdout}");
+        assert!(
+            stdout.contains(&format!("PUBLISH_REFUSE_REASON={reason}\n")),
+            "{path}: {stdout}"
+        );
+        assert!(stdout.contains("PLAN_WRITE_OK=false\n"), "{path}: {stdout}");
+        assert_eq!(
+            design.join("design-plan-write.failure.log").is_file(),
+            writes,
+            "{path}: {stdout}"
+        );
+    }
+}
+
+/// A receipt that no longer matches its plan is refused by the installed
+/// receipt command's own check, and a refusing governance gate stops Step 0
+/// before the implementation lease. Each case has a current-receipt control.
+#[cfg(unix)]
+#[test]
+fn installed_admission_refuses_a_stale_receipt_before_the_lease() {
+    let tracking = tracking_bootstrap_fixture();
+    let base = git_output(&tracking.repository, &["rev-parse", "HEAD"]);
+    let receipts = tracking.fixture.root.join("receipt-preflight");
+    fs::create_dir_all(&receipts).expect("create receipt preflight");
+    fs::write(
+        receipts.join("issue.json"),
+        serde_json::json!({"number": 8358, "body": tracking_issue_body(&base)}).to_string(),
+    )
+    .expect("write receipt snapshot");
+    let stale = "preflight receipt plan does not match checked plan";
+    for (plan, refused) in [
+        ("## Plan\nNo shared owner changes.\n", false),
+        ("## Plan\nAnother change.\n", true),
+    ] {
+        fs::write(receipts.join("plan-from-issue.txt"), plan).expect("write checked plan");
+        let output = installed_admission_command(&tracking)
+            .args(["plan-receipt", "refresh", "--issue", "8358", "--repo"])
+            .args(["character-ai/larch", "--repo-root"])
+            .arg(&tracking.repository)
+            .arg("--preflight-tmpdir")
+            .arg(&receipts)
+            .args(["--base-ref", "origin/main", "--previous-base-sha", &base])
+            .args(["--base-sha", &base, "--run-id", "receipt-run-8358"])
+            .output()
+            .expect("run installed receipt refresh");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        // The current receipt passes this check and stops at the credential.
+        assert_eq!(stderr.contains("not authenticated"), !refused, "{stderr}");
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert_eq!(stderr.contains(stale), refused, "{stderr}");
+    }
+
+    let marker = tracking.session.join(".bootstrap-test-stale-receipt");
+    fs::write(&marker, "").expect("mark the receipt stale");
+    let output = invoke_tracking_bootstrap(&tracking, "stale-8358", "true", "true", None, false);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("IMPLEMENT_BAIL_REASON=tracking-init-failed\n"),
+        "{stdout}"
+    );
+    let diagnostic = fs::read_to_string(tracking.session.join("tracking-init-failed.stderr.log"))
+        .expect("read admission diagnostic");
+    assert!(
+        diagnostic.contains("implementation-lease-admission-refused"),
+        "{diagnostic}"
+    );
+
+    let current = tracking_bootstrap_fixture();
+    let output = invoke_tracking_bootstrap(&current, "current-8358", "true", "true", None, false);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("BOOTSTRAP_NEXT=step2\n"), "{stdout}");
+}
+
+/// Start the installed launcher in the tracking repository. The fixture's
+/// wrapper answers the child commands that need GitHub, and its `gh` refuses.
+#[cfg(unix)]
+fn installed_admission_command(tracking: &TrackingBootstrapFixture) -> Command {
+    let path = env::join_paths(
+        std::iter::once(tracking.fake_bin.clone())
+            .chain(env::split_paths(&env::var_os("PATH").expect("PATH"))),
+    )
+    .expect("join fixture PATH");
+    let mut command = Command::new(tracking.fixture.root.join("scripts/larch.sh"));
+    command
+        .current_dir(&tracking.repository)
+        .env("HOME", &tracking.fixture.home)
+        .env("TMPDIR", &tracking.fixture.session)
+        .env("CLAUDE_PLUGIN_ROOT", &tracking.fixture.root)
+        .env("LARCH_BINARY", &tracking.fixture.wrapper)
+        .env("CLEAN_INSTALL_EVENTS", &tracking.fixture.events)
+        .env("IMPLEMENT_TMPDIR", &tracking.session)
+        .env("LARCH_CLAUDE_PID", "4242")
+        .env("PATH", path);
+    command
+}
+
 #[cfg(unix)]
 struct TrackingBootstrapFixture {
     fixture: CleanInstallFixture,
@@ -5001,8 +5188,23 @@ if [ -n "$bootstrap_session" ]; then
         exit 0
       fi
       ;;
+    admission:gate)
+      if [ "$bootstrap_tracking" = true ]; then
+        if [ -f "$bootstrap_session/.bootstrap-test-open-blocker" ]; then
+          printf '%s\n' 'ADMISSION_RESULT=has-blockers' 'BLOCKERS=9'
+          exit 4
+        fi
+        printf '%s\n' 'ADMISSION_RESULT=pass' 'RESUME=false'
+        exit 0
+      fi
+      ;;
     issue:governance-gate)
       if [ "$bootstrap_tracking" = true ]; then
+        if [ -f "$bootstrap_session/.bootstrap-test-stale-receipt" ]; then
+          printf '%s\n' 'GOVERNANCE_OK=false'
+          printf '%s\n' 'GOVERNANCE_REASONS=stale-plan-body' >&2
+          exit 1
+        fi
         printf '%s\n' 'GOVERNANCE_OK=true'
         exit 0
       fi

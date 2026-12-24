@@ -540,7 +540,13 @@ mod tests {
         projection_errors, runtime_paths, sync, validate_root,
     };
     use larch_adapters::RepositoryRoot;
-    use std::{collections::BTreeSet, ffi::OsStr, fs, path::Path, process::Command};
+    use std::{
+        collections::BTreeSet,
+        ffi::OsStr,
+        fs,
+        path::{Path, PathBuf},
+        process::Command,
+    };
     use tempfile::TempDir;
 
     #[test]
@@ -729,9 +735,10 @@ mod tests {
 
     fn skill_names(root: &Path) -> BTreeSet<String> {
         entry_names(root, |path| {
-            path.join("SKILL.md")
+            let document = path.join("SKILL.md");
+            document
                 .is_file()
-                .then(|| path.file_name())
+                .then(|| path.file_name().zip(Some(document)))
                 .flatten()
         })
     }
@@ -739,19 +746,39 @@ mod tests {
     fn agent_names(root: &Path) -> BTreeSet<String> {
         entry_names(root, |path| {
             (path.extension()? == "md")
-                .then(|| path.file_stem())
+                .then(|| path.file_stem().zip(Some(path.to_path_buf())))
                 .flatten()
         })
     }
 
-    fn entry_names(root: &Path, name: fn(&Path) -> Option<&OsStr>) -> BTreeSet<String> {
+    /// Name each entry by its path, and require its frontmatter to declare that
+    /// name, so a retired name cannot return under another path. The shared
+    /// agent base is no agent of its own and declares none.
+    fn entry_names(root: &Path, entry: fn(&Path) -> Option<(&OsStr, PathBuf)>) -> BTreeSet<String> {
         fs::read_dir(root)
             .expect("read inventory directory")
-            .filter_map(|entry| {
-                let path = entry.expect("inventory entry").path();
-                name(&path).map(|name| name.to_string_lossy().into_owned())
+            .filter_map(|item| {
+                let path = item.expect("inventory entry").path();
+                let (name, document) = entry(&path)?;
+                let name = name.to_string_lossy().into_owned();
+                let text = fs::read_to_string(&document).expect("read inventory document");
+                let declared = declared_name(&text);
+                if name == "_implementer-base" {
+                    assert_eq!(declared, None, "{}", document.display());
+                } else {
+                    assert_eq!(declared, Some(name.as_str()), "{}", document.display());
+                }
+                Some(name)
             })
             .collect()
+    }
+
+    fn declared_name(document: &str) -> Option<&str> {
+        let (frontmatter, _body) = document.strip_prefix("---\n")?.split_once("\n---\n")?;
+        frontmatter
+            .lines()
+            .find_map(|line| line.strip_prefix("name:"))
+            .map(str::trim)
     }
 
     #[test]
