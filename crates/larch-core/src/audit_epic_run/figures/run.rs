@@ -15,7 +15,7 @@ use crate::{
     implement_epic::{
         blocks::key_started,
         cost::{
-            Amount, LOOP_AGENT,
+            Amount, LOOP_AGENT, SHARED_AGENT,
             driver::ROLE as LOOP_ROLE,
             may_count,
             once::{Seen, count_once},
@@ -404,7 +404,7 @@ impl Run {
 }
 
 /// The cost rows `rows` as [`Run::once`] gives them.
-fn counted_once(rows: &[Row]) -> Vec<Row> {
+pub(super) fn counted_once(rows: &[Row]) -> Vec<Row> {
     let amount = |row: &Row| Amount::parse(cell(row, "cost"), parse_dollars4);
     let seen: Vec<Seen<'_>> = rows
         .iter()
@@ -421,17 +421,27 @@ fn counted_once(rows: &[Row]) -> Vec<Row> {
             cost: amount(row).unwrap_or(Amount::Unknown),
         })
         .collect();
-    count_once(&seen, 0)
-        .into_iter()
+    let counted = count_once(&seen, 0);
+    let costing = |row: &Row, cost: Amount| {
+        let mut row = row.clone();
+        if amount(&row).unwrap_or(Amount::Unknown) != cost {
+            row.insert("cost".to_owned(), cost.show(dollars4));
+        }
+        row
+    };
+    let apart = counted.apart.iter().map(|(index, cost)| {
+        let mut row = costing(&rows[*index], *cost);
+        for (column, cell) in [("agent", SHARED_AGENT), ("item", "-"), ("role", "other")] {
+            row.insert(column.to_owned(), cell.to_owned());
+        }
+        row
+    });
+    counted
+        .rows
+        .iter()
         .zip(rows)
-        .filter_map(|(cost, row)| {
-            let cost = cost?;
-            let mut row = row.clone();
-            if amount(&row).unwrap_or(Amount::Unknown) != cost {
-                row.insert("cost".to_owned(), cost.show(dollars4));
-            }
-            Some(row)
-        })
+        .filter_map(|(cost, row)| cost.map(|cost| costing(row, cost)))
+        .chain(apart)
         .collect()
 }
 

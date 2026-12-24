@@ -405,22 +405,30 @@ fn counted_once(sessions: &[Charged]) -> Vec<Charged> {
             cost: row.cost,
         })
         .collect();
-    let mut costs = count_once(&seen, 0).into_iter();
+    let counted = count_once(&seen, 0);
+    let mut costs = counted.rows.into_iter().enumerate();
     sessions
         .iter()
-        .map(|session| Charged {
-            rows: session
-                .rows
-                .iter()
-                .zip(costs.by_ref())
-                .filter_map(|(row, cost)| {
-                    Some(CostRow {
-                        cost: cost?,
-                        ..row.clone()
-                    })
-                })
-                .collect(),
-            ..session.clone()
+        .map(|session| {
+            let mut rows = Vec::new();
+            for (row, (index, cost)) in session.rows.iter().zip(costs.by_ref()) {
+                rows.extend(cost.map(|cost| CostRow {
+                    cost,
+                    ..row.clone()
+                }));
+                // What two steps are charged is shared by them.
+                let apart = counted.apart.iter().filter(|(at, _)| *at == index);
+                rows.extend(apart.map(|(_, cost)| CostRow {
+                    item: "-".to_owned(),
+                    role: "other".to_owned(),
+                    cost: *cost,
+                    ..row.clone()
+                }));
+            }
+            Charged {
+                rows,
+                ..session.clone()
+            }
         })
         .collect()
 }

@@ -568,6 +568,28 @@ mod record_session_tests {
             root.description = "session 1".to_owned();
             let mut call = row("-", "s1", "check-opus", 4);
             call.cli_key = Some("cli:s1:check:2:opus:1:ok".to_owned());
+            // A comment of calls alone doesn't account for the session agent.
+            earlier_costs(&world, epic, std::slice::from_ref(&call));
+            for _ in 0..2 {
+                let printed = lines(record_session(&args));
+                assert_eq!(printed, [format!("recorded {KEY} ≥ 4.00 {epic}")]);
+                let costs = marked(&world, epic, "costs", KEY);
+                let costs = &costs[0].body;
+                let row = session_row(costs, KEY);
+                let cells: Vec<&str> = row.split('\t').skip(7).take(3).collect();
+                assert_eq!(cells, ["?", "≥ 4.0000", "≥ 4.0000"], "{costs}");
+                let gap = "\nmissing - the agent `session 1` has no files";
+                assert!(costs.contains(gap), "{costs}");
+            }
+            let read = marked(&world, epic, "costs", KEY);
+            world
+                .forge
+                .state()
+                .issues
+                .get_mut(epic)
+                .expect("epic")
+                .comments
+                .retain(|comment| read.iter().all(|one| one.id != comment.id));
             earlier_costs(&world, epic, &[root, row("a2", "s1", "own", 3), call]);
             // Again from its own comment: nothing it kept is lost.
             for _ in 0..2 {

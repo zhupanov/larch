@@ -273,14 +273,16 @@ async fn price_session(
     if let Err(why) = check_priced(&members.rows) {
         return Ok(Err(why));
     }
-    if members == Members::default() {
+    // Neither the calls nor the shared rows kept of the earlier comment
+    // account for the session's own agent.
+    if members.gaps.is_empty() && !members.rows.iter().any(|row| row.role == "session") {
         if earlier.is_none() {
             return Err(format!(
                 "no agent described `session {session}` in {}",
                 transcript.display()
             ));
         }
-        // Rows that name no agent still show that the session started.
+        // A comment that names no agent still shows that the session started.
         members
             .gaps
             .push(format!("the agent `session {session}` has no files"));

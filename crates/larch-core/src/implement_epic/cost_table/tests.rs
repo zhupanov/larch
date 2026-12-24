@@ -390,5 +390,16 @@ mod cost_table_tests {
             let table = two(first(), other.clone());
             assert_eq!(shown(&table, "s1"), dollars, "{other:?}");
         }
+        // Charged to two steps it is neither's, and counts once beside them.
+        let other = CostRow {
+            item: "s2".to_owned(),
+            ..own("B.2", "a", "msg_1", 30_000)
+        };
+        let mut table = two(first(), other);
+        table.steps.push(step("s2", None));
+        for step in ["s1", "s2"] {
+            assert_eq!(shown(&table, step), "?");
+        }
+        assert_eq!(shown(&table, "shared, in all"), "3.00");
     }
 }

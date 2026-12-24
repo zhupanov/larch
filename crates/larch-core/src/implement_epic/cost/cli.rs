@@ -305,6 +305,7 @@ fn price_row(row: &UsageRow, table: &PriceTable) -> Result<AgentRow, String> {
         cache_read: usage.cache_read,
         write_5m: usage.cache_write - usage.cache_write_1h,
         write_1h: usage.cache_write_1h,
+        split_unread: false,
     };
     let cost = table.lookup(&row.model, row.billing)?.cost(&request);
     Ok(AgentRow {

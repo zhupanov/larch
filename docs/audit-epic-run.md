@@ -460,7 +460,7 @@ They split the dollars of `agents.tsv`, as recorded. With no row there, each sec
 
 **A session's gaps.** A `missing -` line in a session's costs names spending that may be any step's. Every figure over that session's step costs, and every total over it, then shows `≥`, or `?` with nothing known.
 
-**What two sessions recorded is counted once.** A sum over sessions follows the rule in [Whether a cost is known](implement-epic.md#whether-a-cost-is-known), by the agent and its `first_id`. Each session's own rows still show what that session recorded.
+**What two sessions recorded is counted once.** A sum over sessions follows the rule in [Whether a cost is known](implement-epic.md#whether-a-cost-is-known), by the agent and its `first_id`. Each session's own rows still show what that session recorded. In the sum of the sessions' own totals, only what two of those totals both hold is taken off.
 
 **The loop driver is counted once.** Under protocol 2 each session holds the loop driver's requests of its own interval, so its rows add up. Version 58 priced the driver's whole transcript at every checkpoint. Of its loop driver rows with the same first request time, a sum over sessions counts only the one with the latest last request. Each session's own rows still show what that session recorded. A loop driver row with no dollars recorded shows `-` and counts in no sum of dollars.
 
@@ -629,7 +629,7 @@ What the steps of kind `skill`, which run another larch skill, cost and left beh
 
 A row for each target a report row names, in byte order within its step. *Reports* counts the rows over the sessions covered, and *Last report* is the latest one's `report`: `gathered`, `relayed` or `none`. *Fix made* is `yes` where any report says so, `no` where they say only that, and `-` where none says.
 
-A second table has a row for each step. *Agents*, *Starts* and *Dollars* are those of the agents the skill started (role `skill/sub`), without CLI calls. They are `0` for a step whose skill agent started none, and `-` for a step with no cost row of a skill. *Targets given* is the `targets` of the step's latest hand-back. No report says which agent worked its target, so no table splits an agent's dollars by target.
+A second table has a row for each step. *Agents*, *Starts* and *Dollars* are those of the agents the skill started (role `skill/sub`), without CLI calls. They are `0` for a step whose skill agent started none, with `?` dollars when a session covered lacks costs that may be any step's, and `-` for a step with no cost row of a skill. *Targets given* is the `targets` of the step's latest hand-back. No report says which agent worked its target, so no table splits an agent's dollars by target.
 
 #### Hand-offs
 

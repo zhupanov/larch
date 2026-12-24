@@ -178,6 +178,9 @@ pub struct Request {
     pub cache_read: u64,
     pub write_5m: u64,
     pub write_1h: u64,
+    /// Whether how its cache write splits is unread: the whole write is in
+    /// `write_5m`, and costs the cheaper of the two rates.
+    pub split_unread: bool,
 }
 
 impl Request {
@@ -211,11 +214,16 @@ impl Request {
             Some((threshold, factor)) if self.context() > threshold => price.write_1h * factor,
             _ => price.write_1h,
         };
+        let shorter = if self.split_unread {
+            price.write_5m.min(write_1h)
+        } else {
+            price.write_5m
+        };
         let part = |tokens: u64, rate: u64| u128::from(tokens) * u128::from(rate);
         Ok(part(self.input, price.input)
             + part(self.output, price.output)
             + part(self.cache_read, price.cache_read)
-            + part(self.write_5m, price.write_5m)
+            + part(self.write_5m, shorter)
             + part(self.write_1h, write_1h))
     }
 
@@ -451,6 +459,22 @@ fn unread_usage(usage: &Value) -> Option<&'static str> {
             .is_some_and(|split| !split.is_null() && !split.is_object())
             .then_some("cache_creation")
     })
+    .or_else(|| split_unread(usage).then_some("ephemeral_5m_input_tokens"))
+}
+
+/// Whether what `usage` wrote to the cache can't be split between its two
+/// lifetimes (protocol 2): the 5-minute count can't be read, or there is none
+/// and no 1-hour count either. A usage with no split at all is 5-minute.
+fn split_unread(usage: &Value) -> bool {
+    let written = usage.get("cache_creation_input_tokens");
+    let split = usage.get("cache_creation").unwrap_or(&Value::Null);
+    let one_hour = split
+        .get("ephemeral_1h_input_tokens")
+        .and_then(Value::as_u64);
+    let five_minute = split.get("ephemeral_5m_input_tokens");
+    written.and_then(Value::as_u64).is_some_and(|sum| sum > 0)
+        && !split.is_null()
+        && five_minute.map_or(one_hour, Value::as_u64).is_none()
 }
 
 /// The id of the request an `assistant` line belongs to: `message.id`, else
@@ -511,14 +535,9 @@ fn request(id: String, message: &Value, entry: &Value, usage: &Value, two: bool)
     let number = |value: &Value, key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0);
     let written = number(usage, "cache_creation_input_tokens");
     let creation = usage.get("cache_creation");
-    let unread = |key: &str| {
-        creation
-            .and_then(|creation| creation.get(key))
-            .is_some_and(|count| !count.is_null() && count.as_u64().is_none())
-    };
+    let split_unread = two && split_unread(usage);
     let (five_minute, one_hour) = match creation {
-        // How the write splits is unread: at least the 5-minute price.
-        Some(_) if two && unread("ephemeral_5m_input_tokens") => (written, 0),
+        Some(_) if split_unread => (written, 0),
         // Protocol 2: the 1-hour write is what the 5-minute write leaves.
         Some(creation) if two && creation.is_object() => {
             let five_minute = number(creation, "ephemeral_5m_input_tokens");
@@ -548,6 +567,7 @@ fn request(id: String, message: &Value, entry: &Value, usage: &Value, two: bool)
         cache_read: number(usage, "cache_read_input_tokens"),
         write_5m: five_minute,
         write_1h: one_hour,
+        split_unread,
     }
 }
 
@@ -1104,7 +1124,8 @@ fn no_files(id: &str) -> String {
     format!("agent {} has no files", agent_id(id))
 }
 
-/// The agent id of the row that holds the requests agents of two steps hold.
+/// The agent id of a row that holds what agents of two steps hold, or what an
+/// agent charged to two steps cost ([`once`]).
 pub const SHARED_AGENT: &str = "shared";
 
 /// Count a request two of the session's transcripts hold once, tokens and
@@ -1126,7 +1147,8 @@ fn count_once(rows: &mut Vec<AgentRow>) {
     };
     for index in 0..rows.len() {
         let mut doubt = false;
-        for (request, cost) in rows[index].events.clone() {
+        let mut counted = Vec::new();
+        for (request, cost) in std::mem::take(&mut rows[index].events) {
             let holders = &held[&event(&request)];
             let first = holders[0] == index;
             if holders
@@ -1140,11 +1162,13 @@ fn count_once(rows: &mut Vec<AgentRow>) {
                     shared.events.push((request.clone(), cost));
                 }
             } else if first {
+                counted.push((request, cost));
                 continue;
             }
             untally(&mut rows[index], &request, cost);
         }
         let row = &mut rows[index];
+        row.events = counted;
         if doubt {
             row.gaps
                 .push("another step's agent holds some of its requests".to_owned());
@@ -1196,22 +1220,21 @@ pub fn session_kept(
     known.sort_by(|a, b| agent_id(a).cmp(agent_id(b)));
     known.dedup_by(|a, b| agent_id(a) == agent_id(b));
     let mut members = session_members(&all, session, &known);
-    let counts = |row: &AgentRow, id: &str| row.events.iter().any(|(request, _)| request.id == id);
-    for mut old in earlier {
-        if let Some(row) = members.rows.iter_mut().find(|row| same(row, &old)) {
-            // Its requests may be counted with their one holder now.
-            if old.id != SHARED_AGENT {
+    let lost: Vec<bool> = earlier
+        .iter()
+        .map(|old| is_lost(old, &members.rows, &all))
+        .collect();
+    for (old, _) in earlier.iter().zip(&lost).filter(|(_, lost)| **lost) {
+        take_out(&mut members.rows, old, &earlier);
+    }
+    for (mut old, lost) in earlier.into_iter().zip(lost) {
+        let live = members.rows.iter_mut().find(|row| same(row, &old));
+        if let Some(row) = live {
+            // Shared requests may be counted with their one step now.
+            if lost || old.id != SHARED_AGENT {
                 keep_more(row, old);
             }
-            continue;
-        }
-        let elsewhere = if old.id == SHARED_AGENT {
-            members.rows.iter().any(|row| counts(row, &old.first_id))
-        } else {
-            // Its files are there and link it to another session.
-            all.iter().any(|row| same(row, &old))
-        };
-        if !elsewhere {
+        } else if lost {
             members.gaps.retain(|gap| *gap != no_files(&old.id));
             old.cost = old.cost.lacking();
             old.gaps
@@ -1223,6 +1246,88 @@ pub fn session_kept(
         members.rows.extend(earlier_calls);
     }
     members
+}
+
+/// Whether `rows`, the session's now, hold less than all of what `old` was
+/// recorded for. `all` are the transcripts' rows as read.
+fn is_lost(old: &AgentRow, rows: &[AgentRow], all: &[AgentRow]) -> bool {
+    let same = |row: &&AgentRow| agent_id(&row.id) == agent_id(&old.id);
+    if old.id != SHARED_AGENT {
+        // With no row now, its files may link it to another session.
+        return rows.iter().find(same).map_or_else(
+            || !all.iter().any(|row| same(&row)),
+            |row| {
+                let whole = row.cost.plus(row.taken.into());
+                whole.or_more(old.cost, TEN_THOUSANDTH / 2) != whole
+            },
+        );
+    }
+    // Two agents still hold each request, of two steps or by now of one; one
+    // holder alone doesn't show whose it is.
+    let mut held: BTreeMap<String, usize> = BTreeMap::new();
+    for row in all
+        .iter()
+        .filter(|row| rows.iter().any(|one| one.id == row.id))
+    {
+        for (request, _) in row.events.iter().filter(|(one, _)| may_hold(old, one)) {
+            *held.entry(event(request)).or_default() += 1;
+        }
+    }
+    held.values().filter(|holders| **holders > 1).count() < old.requests.max(1)
+}
+
+/// Whether `request` may be one `old` was recorded for: a record names its
+/// first and last request, and times the rest between them.
+fn may_hold(old: &AgentRow, request: &Request) -> bool {
+    let time = to_second(&request.time);
+    [&old.first_id, &old.last_id].contains(&&request.id)
+        || time == "-"
+        || (to_second(&old.first)..=to_second(&old.last)).contains(&time)
+}
+
+/// Take out of `rows` what `old` may have been recorded for, since its cost is
+/// kept as it was recorded and would count twice. Only a row that holds more
+/// than it had when `earlier` was recorded, or one of the two requests `old`
+/// names, can have taken any over.
+fn take_out(rows: &mut [AgentRow], old: &AgentRow, earlier: &[AgentRow]) {
+    let recorded = earlier.iter().map(|row| to_second(&row.last)).max();
+    let recorded = recorded.unwrap_or_default();
+    let same = |one: &AgentRow, other: &AgentRow| agent_id(&one.id) == agent_id(&other.id);
+    for row in rows.iter_mut().filter(|row| !same(row, old)) {
+        let had = earlier
+            .iter()
+            .find(|other| same(row, other))
+            .and_then(|other| other.cost.floor())
+            .unwrap_or(0);
+        let by_then: u128 = row
+            .events
+            .iter()
+            .filter(|(request, _)| to_second(&request.time) <= recorded)
+            .map(|(_, cost)| cost)
+            .sum();
+        let named = |request: &Request| [&old.first_id, &old.last_id].contains(&&request.id);
+        if by_then <= had + TEN_THOUSANDTH / 2
+            && !row.events.iter().any(|(request, _)| named(request))
+        {
+            continue;
+        }
+        let taken = row.taken;
+        let (out, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut row.events)
+            .into_iter()
+            .partition(|(request, _)| may_hold(old, request));
+        row.events = kept;
+        if out.is_empty() {
+            continue;
+        }
+        for (request, cost) in &out {
+            untally(row, request, *cost);
+        }
+        // Unlike what another row counts now, this isn't known to be its own.
+        row.taken = taken;
+        row.cost = row.cost.lacking();
+        row.gaps
+            .push("it may hold requests recorded with another agent".to_owned());
+    }
 }
 
 /// Keep what `old`, an earlier reading of `row`, has more of.
@@ -1638,7 +1743,7 @@ pub fn render_carried(rows: &[CarriedRow]) -> String {
         .map(|(index, row)| row.seen(index))
         .collect();
     let mut text = format!("{CARRIED_HEADER}\n");
-    for (row, cost) in rows.iter().zip(once::count_once(&seen, 0)) {
+    for (row, cost) in rows.iter().zip(once::count_once(&seen, 0).rows) {
         let Some(cost) = cost else { continue };
         let cells = [
             super::table::one_line(&row.key),
@@ -1725,7 +1830,10 @@ pub fn step_totals(rows: &[AgentRow], inputs: &StepInputs) -> BTreeMap<String, A
         .chain(rows.iter().map(seen_live))
         .collect();
     let mut totals: BTreeMap<String, Amount> = BTreeMap::new();
-    for (row, cost) in seen.iter().zip(once::count_once(&seen, TEN_THOUSANDTH / 2)) {
+    for (row, cost) in seen
+        .iter()
+        .zip(once::count_once(&seen, TEN_THOUSANDTH / 2).rows)
+    {
         if let Some(cost) = cost
             && inputs.counts(row.item, row.role)
         {

@@ -1543,7 +1543,7 @@ mod known_cost_tests {
 
     #[test]
     fn an_unread_cache_split_is_priced_at_the_least_it_can_cost() {
-        let split = |five: serde_json::Value| {
+        let split_as = |split: serde_json::Value, prices: &str| {
             let line = json!({
                 "type": "assistant",
                 "timestamp": "2026-01-01T00:01:00Z",
@@ -1552,20 +1552,32 @@ mod known_cost_tests {
                     "usage": {
                         "input_tokens": 0, "output_tokens": 0,
                         "cache_creation_input_tokens": 3_000_000,
-                        "cache_creation": {
-                            "ephemeral_5m_input_tokens": five,
-                            "ephemeral_1h_input_tokens": 0
-                        }
+                        "cache_creation": split
                     }
                 }
             });
-            let pricing = Pricing::Table(PriceTable::shipped().expect("prices"));
+            let pricing = Pricing::Table(PriceTable::parse(prices).expect("prices"));
             read_agents_in(
                 &[file("agent-a", "a own", None, &[line.to_string()])],
                 &pricing,
                 &[],
             )
         };
+        let counts = |five: serde_json::Value| json!({"ephemeral_5m_input_tokens": five, "ephemeral_1h_input_tokens": 0});
+        // Five-minute writes at the dearer rate: $8 to $5.
+        let reversed = "# read 2026-01-01\nmodel\tmode\tinput\toutput\tcache_read\tcache_write_5m\tcache_write_1h\tover\tfactor\nclaude-opus-5-5\tmetered\t5\t25\t0.5\t8\t5\t-\t-\n";
+        for unread in [json!("x"), json!(null)] {
+            for split in [
+                counts(unread.clone()),
+                json!({"ephemeral_1h_input_tokens": unread}),
+            ] {
+                let rows = split_as(split.clone(), reversed);
+                assert_eq!(rows[0].cost, Amount::AtLeast(15 * DOLLAR), "{split}");
+            }
+        }
+        let known = split_as(counts(json!(3_000_000)), reversed);
+        assert_eq!(known[0].cost, Amount::Known(24 * DOLLAR));
+        let split = |five| split_as(counts(five), super::super::prices::SHIPPED);
         let mut steps = earlier(Amount::ZERO);
         steps.carried.clear();
         let known = split(json!(3_000_000))[0].cost;
@@ -1657,6 +1669,82 @@ mod known_cost_tests {
         let none = session_kept(&[], 1, &[], &shared, false);
         assert_eq!(sum(&none), Amount::AtLeast(7 * DOLLAR));
         assert_eq!(none.gaps, ["the agent `session 1` has no files"]);
+    }
+
+    /// The transcripts of `files` but `lost`, after all of them were recorded.
+    fn without(files: &[AgentFile], lost: &str) -> Members {
+        let whole = recorded(&session_members(&read(files), 1, &[]).rows);
+        let left: Vec<AgentFile> = files
+            .iter()
+            .filter(|file| file.id != lost)
+            .cloned()
+            .collect();
+        let kept = session_kept(&read(&left), 1, &[], &whole, false);
+        // And again, from what that recorded.
+        let again = session_kept(&read(&left), 1, &[], &recorded(&kept.rows), false);
+        assert_eq!(sum(&again), sum(&kept));
+        kept
+    }
+
+    #[test]
+    fn a_disputed_request_stays_disputed_when_one_holder_is_lost() {
+        let both = [paid("msg_x", 3, 25)];
+        let mut files = family();
+        files.push(file("agent-f", "a fix", Some("s"), &both));
+        files.push(file(
+            "agent-b",
+            "b own",
+            Some("s"),
+            &[both[0].clone(), paid("msg_b", 4, 1)],
+        ));
+        let mut steps = earlier(Amount::ZERO);
+        steps.carried.clear();
+        steps.steps.push("b".to_owned());
+        for lost in ["agent-b", "agent-f"] {
+            let kept = without(&files, lost);
+            assert_eq!(sum(&kept), Amount::AtLeast(29 * DOLLAR), "{lost}");
+            let totals = step_totals(&kept.rows, &steps);
+            assert_eq!(totals["a"], Amount::AtLeast(2 * DOLLAR), "{lost}");
+            assert_eq!(totals["b"], Amount::AtLeast(DOLLAR), "{lost}");
+            let trip = step_tripwire(&kept.rows, &TripInputs::default(), &steps, 2_000, 3);
+            assert!(!trip.tripped, "{:?}", trip.lines);
+        }
+        // Once both are known to be of one step, it is that step's.
+        let whole = recorded(&session_members(&read(&files), 1, &[]).rows);
+        files[3] = file(
+            "agent-b",
+            "a fix 2",
+            Some("s"),
+            &[both[0].clone(), paid("msg_b", 4, 1)],
+        );
+        let settled = session_kept(&read(&files), 1, &[], &whole, false);
+        assert_eq!(sum(&settled), Amount::Known(29 * DOLLAR));
+    }
+
+    #[test]
+    fn a_request_kept_with_a_lost_agent_is_not_counted_with_another() {
+        let shared = paid("msg_x", 3, 12);
+        let middle = [paid("msg_1", 2, 1), shared.clone(), paid("msg_2", 5, 1)];
+        for (first, own) in [(vec![shared.clone()], 0), (middle.to_vec(), 2)] {
+            let mut files = family();
+            files.push(file("agent-f", "a fix", Some("s"), &first));
+            // It grew by $5 since, which stays its own.
+            files.push(file(
+                "agent-g",
+                "a fix 2",
+                Some("s"),
+                &[shared.clone(), paid("msg_g", 4, 5)],
+            ));
+            let whole = Amount::Known((3 + 12 + own + 5) * DOLLAR);
+            assert_eq!(sum(&session_members(&read(&files), 1, &[])), whole);
+            let kept = without(&files, "agent-f");
+            assert_eq!(sum(&kept), whole.lacking(), "{own}");
+            // Cut short, it is the same.
+            let recorded = recorded(&session_members(&read(&files), 1, &[]).rows);
+            files[2] = file("agent-f", "a fix", Some("s"), &[]);
+            let cut = session_kept(&read(&files), 1, &[], &recorded, false);
+            assert_eq!(sum(&cut), whole.lacking(), "{own}");
+        }
     }
 
     #[test]

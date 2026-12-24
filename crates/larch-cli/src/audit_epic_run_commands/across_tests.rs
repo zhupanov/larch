@@ -747,7 +747,11 @@ pub(super) mod audit_epic_run_across_tests {
             for (tail, short) in [("", false), (gap, true)] {
                 let mut comments = session(
                     first,
-                    costs(first, &["1 session 1.00", "s1 own 3.00", "s2 own 4.00"], ""),
+                    costs(
+                        first,
+                        &["1 session 1.00", "s1 own 3.00", "s2 skill 4.00"],
+                        "",
+                    ),
                     worked("s1"),
                 )
                 .to_vec();
@@ -776,6 +780,10 @@ pub(super) mod audit_epic_run_across_tests {
                     assert_eq!(kind("issue"), ["3.00", "1.00", "4.00"]);
                     assert_eq!(kind("skill"), ["4.00", "0.00", "4.00"]);
                     assert_eq!([step("s1"), step("s2")], ["4.00", "4.00"]);
+                }
+                if first == K1 {
+                    let started = cell("Targets", "s2", "Dollars");
+                    assert_eq!(started, if short { "?" } else { "0.00" });
                 }
                 if first == OLD1 {
                     let agents = cell("Sessions", second, "Agents");
@@ -818,6 +826,22 @@ pub(super) mod audit_epic_run_across_tests {
                 let shown = &cells.get(&key).unwrap_or_else(|| panic!("{key:?}"))[0];
                 assert_eq!(shown, sum, "{agent} {last}: {key:?}");
             }
+        }
+        // A session with no summary added nothing to take away again.
+        for lost in [K1, K2] {
+            let of = |key: &str| {
+                let text = costs(key, "a1", "msg_9", "3.0000");
+                let cut = text.find("\ntable session").filter(|_| key == lost);
+                session(
+                    key,
+                    text[..cut.unwrap_or(text.len())].to_owned(),
+                    worked("s1"),
+                )
+            };
+            let world = world(&body("", &["s1 issue done"]), &[of(K1), of(K2)].concat());
+            printed(&args(&world));
+            let key = ["Sessions", "all", "Agents"].map(str::to_owned);
+            assert_eq!(cells(&world)[&key][0], "≥ 3.00", "{lost}");
         }
     }
 }

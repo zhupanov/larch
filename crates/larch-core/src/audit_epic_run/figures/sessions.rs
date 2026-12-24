@@ -4,13 +4,14 @@ use super::helpers::{shown_amount, sum_amount};
 use super::{
     helpers::{UNKNOWN, code, fold, known, over, secs, sum_count},
     page::{Cell, Column, Page, TableRow},
-    run::{Row, Run, Writer, cell, is_driver},
+    run::{Row, Run, Writer, cell, counted_once, is_driver},
     sentences,
 };
 use crate::{
     audit_epic_run::read::{AGENTS_FILE, SESSIONS_FILE, evidence::block_id},
     implement_epic::cost::{Amount, LOOP_AGENT},
 };
+use std::collections::BTreeSet;
 
 /// Protocol 1's sessions, as *Recorded* names them.
 const PROTOCOL_1: &str = "protocol 1";
@@ -133,7 +134,8 @@ fn over_200k(sessions: &[Row]) -> Cell {
 }
 
 /// The sum of a column of dollars over `sessions`, less what two of them both
-/// recorded of the cost rows `of` picks (#9526).
+/// recorded of the cost rows `of` picks (#9526). A session with nothing
+/// reliable there added nothing, so its rows take nothing away.
 fn spent_once(
     run: &Run,
     sessions: &[Row],
@@ -142,8 +144,19 @@ fn spent_once(
 ) -> Option<Amount> {
     let of = |row: &&Row| cell(row, "agent") != LOOP_AGENT && of(row);
     let sum = sum_amount(sessions, column)?;
-    let every = sum_amount(run.rows(AGENTS_FILE).iter().filter(of), "cost").unwrap_or_default();
-    let once = sum_amount(run.once().iter().filter(of), "cost").unwrap_or_default();
+    let added: BTreeSet<&str> = sessions
+        .iter()
+        .filter(|row| sum_amount([*row], column).is_some_and(|sum| sum.floor().is_some()))
+        .map(|row| cell(row, "session"))
+        .collect();
+    let rows: Vec<Row> = run
+        .rows(AGENTS_FILE)
+        .iter()
+        .filter(|row| added.contains(cell(row, "session")))
+        .cloned()
+        .collect();
+    let every = sum_amount(rows.iter().filter(of), "cost").unwrap_or_default();
+    let once = sum_amount(counted_once(&rows).iter().filter(of), "cost").unwrap_or_default();
     if every == once {
         return Some(sum);
     }
