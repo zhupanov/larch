@@ -60,9 +60,6 @@ macro_rules! edit_fields {
     };
 }
 
-/// The associations of a comment's author that [`Comment::trusted`] counts.
-/// A member or collaborator may have read access only.
-const TRUSTED_ASSOCIATIONS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
 /// Pages read from a paginated list.
 const PAGES: usize = 10;
 /// The most files GitHub lists of one commit.
@@ -132,7 +129,7 @@ fn status_failure(status: u16, body: &Value, route: &str) -> Failure {
     failure(kind, format!("{route} returned {status}: {message}"))
 }
 
-/// An issue comment as read: its id, author, and the author's trust.
+/// An issue comment as read, with nothing read about its author's access.
 fn comment_view(comment: &Value) -> Comment {
     Comment {
         id: comment
@@ -149,7 +146,7 @@ fn comment_view(comment: &Value) -> Comment {
             .get("user")
             .and_then(account)
             .map_or_else(String::new, |author| author.id),
-        trusted: TRUSTED_ASSOCIATIONS.contains(&text(comment, "author_association").as_str()),
+        trusted: false,
         body: text(comment, "body"),
         created_at: text(comment, "created_at"),
         // An issue's comments route holds people's comments only; its
@@ -2490,11 +2487,7 @@ impl GitHubRunForge<'_> {
     }
 
     async fn unjudged_comments(&self, target: &str) -> Result<Vec<Comment>, Failure> {
-        let mut comments = self.comments(target).await?;
-        for comment in &mut comments {
-            comment.trusted = false;
-        }
-        Ok(comments)
+        self.comments(target).await
     }
 
     async fn post_comment(&self, target: &str, body: &str) -> Result<String, Failure> {

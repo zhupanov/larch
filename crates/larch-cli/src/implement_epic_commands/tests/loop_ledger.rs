@@ -1130,7 +1130,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         );
         Comment {
             id: format!("c{n}"),
-            author: "run".to_owned(),
+            author: if trusted { "run-bot" } else { "stranger" }.to_owned(),
             author_id: String::new(),
             trusted,
             body: blocks::compose_comments("costs", key, &content).remove(0),

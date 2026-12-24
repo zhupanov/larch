@@ -22,6 +22,7 @@ use super::{
 };
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::implement_epic::{
+    authority::session_comments,
     blocks, brief,
     forge::ForgeKind,
     installation::INSTALLATION_FILE,
@@ -405,12 +406,7 @@ pub fn start_loop(
 
 /// The comments of `epic`.
 fn comments(epic: &str) -> Result<Vec<larch_core::implement_epic::forge::Comment>, String> {
-    with_forge(epic, async |forge, _| {
-        forge
-            .comments(epic)
-            .await
-            .map_err(|error| error.to_string())
-    })
+    with_forge(epic, async |forge, _| session_comments(forge, epic).await)
 }
 
 /// A protocol-2 loop located: its directory, whether this start begins it,
