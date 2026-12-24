@@ -29,8 +29,8 @@ use larch_core::{
     compare_blocker_parity, declared_scope_paths, evaluate_governance_gate,
     evaluate_owner_admission, format_gate_refusal, hash_blocker_rows, hash_owner_rows,
     hash_plan_block, parse_implementation_lease, parse_named_block, parse_native_blocker_refs,
-    parse_owner_block, parse_receipt, python_json_dumps, redact_secrets_only, upsert_receipt,
-    validate_receipt_freshness, validate_run_id,
+    parse_owner_block, parse_receipt, python_json_dumps, redact_secrets_only,
+    render_implementation_lease, upsert_receipt, validate_receipt_freshness, validate_run_id,
 };
 
 use crate::{
@@ -690,14 +690,18 @@ fn resolve_refresh_repository(
         .ok_or_else(|| "repository slug required to refresh plan receipt".to_owned())
 }
 
-fn require_base(repository: &GixRepository, reference: &str, expected: &str) -> Result<(), String> {
+fn require_base(
+    repository: &GixRepository,
+    reference: &str,
+    expected: &str,
+) -> Result<(), &'static str> {
     let actual = repository
         .resolve_revision(&Revision::new(reference.as_bytes()))
-        .map_err(|_| "plan-receipt-refresh-base-moved".to_owned())?
+        .map_err(|_| "plan-receipt-refresh-base-moved")?
         .to_hex();
     (actual == expected)
         .then_some(())
-        .ok_or_else(|| "plan-receipt-refresh-base-moved".to_owned())
+        .ok_or("plan-receipt-refresh-base-moved")
 }
 
 fn render_scope_drift(
@@ -831,7 +835,9 @@ fn require_stored_lease(snapshot: &IssueMutationSnapshot, run_id: &str) -> Resul
     } else {
         explicit.to_owned()
     };
+    // The parser checks the line's shape; the renderer also checks its values.
     let stored = parse_implementation_lease(&snapshot.body)
+        .filter(|lease| render_implementation_lease(lease).is_ok())
         .ok_or_else(|| MISSING_STORED_LEASE.to_owned())?;
     (stored.run_id == run_id)
         .then_some(())
@@ -890,10 +896,8 @@ async fn persist_refreshed_receipt(
         snapshot
     } else {
         let authorization = authorization_request("", "", "", true);
-        // The remote reads above take time, so the base may have moved since.
-        require_base(git, &request.base_ref, &request.base_sha)?;
         owner
-            .apply(
+            .apply_if(
                 cancellation,
                 &authorization,
                 &named_block_mutation_request_for_run(
@@ -904,6 +908,8 @@ async fn persist_refreshed_receipt(
                     updated,
                     &request.run_id,
                 ),
+                // The remote reads take time, so the base may have moved since.
+                || require_base(git, &request.base_ref, &request.base_sha),
             )
             .await
             .map_err(|error| refresh_mutation_detail(error.reason()))?
@@ -1044,7 +1050,15 @@ mod tests {
         IssueServiceStub,
     };
     use serde_json::json;
-    use std::{ffi::OsString, fs, process::ExitCode, sync::Arc};
+    use std::{
+        ffi::OsString,
+        fs,
+        process::ExitCode,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
     use tempfile::TempDir;
 
     fn loopback_service(
@@ -1338,15 +1352,19 @@ mod tests {
 
     /// Answer each read from `live`; a write is answered `405` and stays in the log.
     ///
-    /// `on_blocker_read` runs before each native-blocker read is answered.
+    /// `on_read` runs before each read is answered.
     fn live_service(
         live: LiveIssues,
-        on_blocker_read: impl Fn() + Send + Sync + 'static,
+        on_read: impl Fn() + Send + Sync + 'static,
     ) -> (
         Arc<dyn Fn() -> larch_adapters::github::OctocrabGitHubService + Send + Sync>,
         IssueServiceStub,
     ) {
         let server = IssueServiceStub::start_with_handler(move |request| {
+            if request.method != "GET" {
+                return stub_response(405, &json!({}));
+            }
+            on_read();
             let path = request.path.split('?').next().unwrap_or_default();
             let issues = live.open.as_deref();
             let find = |number: u64| {
@@ -1357,9 +1375,7 @@ mod tests {
                     .cloned()
             };
             let answer = match path.strip_prefix("/repos/owner/repo/") {
-                _ if request.method != "GET" => return stub_response(405, &json!({})),
                 Some("issues/7/dependencies/blocked_by") => {
-                    on_blocker_read();
                     live.blocked_by.as_ref().map(|numbers| {
                         json!(
                             numbers
@@ -1561,12 +1577,16 @@ mod tests {
             "{}<!-- larch:implementation-lease v1 run_id=run-owner -->\n",
             fixture.old_body
         );
+        let bad_branch = leased.replace("branch=feature/other", "branch=a..b");
+        let bad_time = leased.replace("updated_at=2026-08-20", "updated_at=2026-13-20");
+        assert!(bad_branch != leased && bad_time != leased);
         let blocker = issue_response(9, "Blocker", "", "2026-08-20T00:00:00Z");
         let base_ref = fixture
             .repository
             .root()
             .join(".git/refs/remotes/origin/main");
-        let refresh = |body: &str, run_id: Option<&str>, blocked_by: &[u64], moves_base: bool| {
+        // The base moves while GitHub answers read number `moving_read`, if any.
+        let refresh = |body: &str, run_id: Option<&str>, blocked_by: &[u64], moving_read: usize| {
             let mut arguments = fixture.arguments();
             if let Some(run_id) = run_id {
                 arguments.extend(["--run-id".into(), run_id.into()]);
@@ -1578,8 +1598,9 @@ mod tests {
                 open: Some(vec![target, blocker.clone()]),
             };
             let (base_ref, moved) = (base_ref.clone(), format!("{}\n", fixture.previous_base));
+            let reads = AtomicUsize::new(0);
             let (github, server) = live_service(live, move || {
-                if moves_base {
+                if reads.fetch_add(1, Ordering::Relaxed) + 1 == moving_read {
                     fs::write(&base_ref, &moved).expect("move base ref");
                 }
             });
@@ -1594,8 +1615,11 @@ mod tests {
         };
 
         // The owning run reaches the write, so each refusal below is its own check.
-        let (_, methods) = refresh(&leased, Some("run-owner"), &[], false);
-        assert!(methods.iter().any(|method| method != "GET"), "{methods:?}");
+        let (_, methods) = refresh(&leased, Some("run-owner"), &[], 0);
+        let reads_before_write = methods
+            .iter()
+            .position(|method| method != "GET")
+            .expect("the owning run writes");
 
         // An ambient run id names a run other than the lease holder.
         let unleased = if resolve_named_block_run_id("").is_none() {
@@ -1612,6 +1636,8 @@ mod tests {
                 MISSING_STORED_LEASE,
             ),
             (&malformed, Some("run-owner"), &[], MISSING_STORED_LEASE),
+            (&bad_branch, Some("run-owner"), &[], MISSING_STORED_LEASE),
+            (&bad_time, Some("run-owner"), &[], MISSING_STORED_LEASE),
             (&leased, Some("run-other"), &[], "lease-run-mismatch"),
             (
                 &leased,
@@ -1620,20 +1646,21 @@ mod tests {
                 "plan-receipt-refresh-governance-input-mismatch",
             ),
         ] {
-            let (detail, methods) = refresh(body, run_id, blocked_by, false);
+            let (detail, methods) = refresh(body, run_id, blocked_by, 0);
             assert_eq!(detail, reason);
             assert!(methods.iter().all(|method| method == "GET"), "{reason}");
         }
 
-        // The base moves while the refresh reads its blockers, then stays moved.
-        let (detail, methods) = refresh(&leased, Some("run-owner"), &[], true);
-        assert_eq!(detail, "plan-receipt-refresh-base-moved");
-        assert!(
-            methods.len() > 1 && methods.iter().all(|method| method == "GET"),
-            "{methods:?}"
-        );
+        // A base that moves during any read, the last one before the write
+        // included, refuses. It then stays moved.
+        for moving_read in 1..=reads_before_write {
+            fs::write(&base_ref, format!("{}\n", fixture.base_sha)).expect("restore base ref");
+            let (detail, methods) = refresh(&leased, Some("run-owner"), &[], moving_read);
+            assert_eq!(detail, "plan-receipt-refresh-base-moved");
+            assert_eq!(methods, vec!["GET"; reads_before_write], "{moving_read}");
+        }
         assert_eq!(
-            refresh(&leased, Some("run-owner"), &[], false),
+            refresh(&leased, Some("run-owner"), &[], 0),
             ("plan-receipt-refresh-base-moved".to_owned(), vec![])
         );
     }
