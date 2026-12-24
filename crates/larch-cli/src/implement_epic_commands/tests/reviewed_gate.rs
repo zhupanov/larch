@@ -7,8 +7,11 @@
 mod reviewed_gate_tests {
     use super::super::{FakeWorkspace, World, block_on, check, lines, names, reviewed_at};
     use crate::implement_epic_commands::{
-        Outcome, ReviewedArgs, StepOnlyArgs, landing::land, reviewing::reviewed,
-        round_files::read_carried, steps,
+        Outcome, ReviewedArgs, StepArgs, StepOnlyArgs,
+        landing::{land, record_landing},
+        reviewing::reviewed,
+        round_files::read_carried,
+        steps,
     };
     use larch_core::implement_epic::{
         ci::Conclusion,
@@ -512,6 +515,59 @@ mod reviewed_gate_tests {
                 "{landed:?}"
             );
             assert_eq!(gate.state(), StepState::Agreed);
+        }
+    }
+
+    /// #9764 acceptance 1: a PR retargeted at its agreed head blocks `land`;
+    /// recorded, `step review` leads to a review, not to another landing.
+    #[test]
+    fn a_retargeted_pr_blocks_the_landing_and_returns_to_review_on_both_forges() {
+        for kind in KINDS {
+            let head = sha('a');
+            let gate = Gate::new(kind, StepState::Agreed, &head);
+            reviewed_at(&gate.dir(), &head);
+            // A step without a record is noted once, and lands as before.
+            for _ in 0..2 {
+                assert_eq!(gate.verb(&head, false).expect("reviewed").code, 0);
+            }
+            let log = fs::read_to_string(gate.dir().join("log.md")).expect("log");
+            assert_eq!(log.matches("have no inputs-<n>.md").count(), 1, "{log}");
+            gate.file(
+                "inputs-1.md",
+                &format!(
+                    "step: s1\nround: 1\nrole: review\nsource: -\npanel: codex,cursor\npaths: -\nbefore: -\npr: {}\topen\t{head}\tba5e000\t{}\tfeature\tmain\t-\t-\n",
+                    gate.pr, gate.project
+                ),
+            );
+            {
+                let mut state = gate.world.forge.state();
+                let change = state.changes.get_mut(&gate.pr).expect("pr");
+                change.base = "release".to_owned();
+                change.merge_base = Some("0ther".to_owned());
+                drop(state);
+            }
+            let landed = gate.land();
+            let why = format!("no review of {head}: {} retargeted", gate.pr);
+            assert_eq!(landed.last(), Some(&format!("blocked {why}")));
+            let run = &gate.world.run;
+            let recorded = block_on(record_landing(
+                gate.world.dyn_forge(),
+                run,
+                "s1",
+                &landed.join("\n"),
+            ))
+            .expect("recorded");
+            assert_eq!(recorded, [format!("blocked s1 {why}")]);
+            let next = || lines(steps::next(run));
+            assert!(next().iter().any(|line| line == "land s1"), "{:?}", next());
+            lines(steps::step(&StepArgs {
+                run: run.dir.clone(),
+                operation: "review".to_owned(),
+                step: "s1".to_owned(),
+                argument: None,
+            }));
+            assert_eq!(gate.state(), StepState::Review);
+            assert!(next().iter().all(|line| line != "land s1"), "{:?}", next());
         }
     }
 

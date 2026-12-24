@@ -10,12 +10,13 @@ use larch_core::implement_epic::{
     reviewed::readings,
     risk,
     rounds::after_of,
+    table::project_of,
 };
 use std::{fs, path::Path};
 
 /// Git's reflog words for a commit made in the clone itself, never a fetch,
 /// a checkout or a clone.
-const MADE_HERE: [&str; 4] = ["commit", "cherry-pick", "rebase", "merge"];
+const MADE_HERE: [&str; 6] = ["commit", "cherry-pick", "rebase", "merge", "revert", "am"];
 
 /// The round whose findings the check in round `round` checks: the one its
 /// `after-<m>.md` names, else the one of the findings file it was given.
@@ -108,7 +109,8 @@ async fn made_here(
 }
 
 /// Refuse a PR nothing but the call says is the step's: neither the table,
-/// an earlier round's record nor a clone of the step has it.
+/// an earlier round's record, the PR's own description on the forge nor a
+/// clone of the step has it.
 async fn associated(
     forge: &dyn RunForge,
     run: &Run,
@@ -117,25 +119,34 @@ async fn associated(
     files: &Files,
     changes: &[ChangeRequest],
 ) -> Result<(), String> {
-    let listed = run
-        .table()?
-        .get(step)
-        .map_or_else(Vec::new, |row| row.mr.clone());
+    let table = run.table()?;
+    let row = table.get(step).ok_or_else(|| format!("no step `{step}`"))?;
+    let issue = row.issue.as_deref();
     let read = inputs::newest(files, latest(files))?;
     for change in changes {
-        let known = listed.contains(&change.reference)
+        let known = row.mr.contains(&change.reference)
+            || issue.is_some_and(|issue| {
+                change.source_project.as_deref() == project_of(&change.reference)
+                    && inputs::of_issue(&change.reference, &change.description, issue)
+            })
             || read
                 .iter()
                 .flat_map(|inputs| &inputs.prs)
                 .any(|pr| pr.reference == change.reference);
         if !known && !made_here(forge, dir, change).await? {
             return Err(format!(
-                "{} is not shown to be step {step}'s: neither the state table, an earlier round nor a commit made in a clone of the step has it; hand back so that the session records the step's PRs",
+                "{} is not shown to be step {step}'s: neither the state table, an earlier round, its description nor a commit made in a clone of the step has it; say `part of <the step's issue>` in its description",
                 change.reference
             ));
         }
     }
     Ok(())
+}
+
+/// Whether a round that read the step's change has a record: one of an earlier
+/// larch has none, and its targets are unknown.
+pub(super) fn recorded(files: &Files) -> bool {
+    matches!(inputs::newest(files, latest(files)), Ok(Some(_)))
 }
 
 /// The largest round with a record.

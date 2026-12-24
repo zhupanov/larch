@@ -424,6 +424,32 @@ async fn merged_under<F: RunForge + ?Sized>(
     Ok(false)
 }
 
+/// Whether `description`, the PR `reference`'s, says that it is of the step's
+/// `issue`: `part of` or a closing word, then the issue.
+#[must_use]
+pub fn of_issue(reference: &str, description: &str, issue: &str) -> bool {
+    const WORDS: [&str; 4] = ["clos", "fix", "resolv", "implement"];
+    let project = project_of(reference);
+    let (Some(home), Some((_, number))) = (project_of(issue), issue.rsplit_once('#')) else {
+        return false;
+    };
+    let names = |word: &str| {
+        let word = word.trim_end_matches(['.', ',', ';', ')']);
+        word == issue
+            || (project == Some(home) && word.strip_prefix('#') == Some(number))
+            || (word.starts_with("https://")
+                && ["issues", "-/issues", "-/work_items"]
+                    .iter()
+                    .any(|kind| word.ends_with(&format!("/{home}/{kind}/{number}"))))
+    };
+    let words: Vec<&str> = description.split_whitespace().collect();
+    words.windows(2).enumerate().any(|(at, pair)| {
+        let lead = pair[0].trim_end_matches(':').to_ascii_lowercase();
+        let part = lead == "of" && at > 0 && words[at - 1].eq_ignore_ascii_case("part");
+        names(pair[1]) && (part || WORDS.iter().any(|word| lead.starts_with(word)))
+    })
+}
+
 fn digest(text: &str) -> String {
     let mut hex = crate::hex_lower(&Sha256::digest(text.as_bytes()));
     hex.truncate(12);

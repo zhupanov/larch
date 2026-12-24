@@ -105,3 +105,27 @@ fn a_check_starts_where_the_change_was_last_read() {
     had.insert("after-3.md".to_owned(), "after: 2\n".to_owned());
     assert_eq!(start(&had), Some(vec!["b1".to_owned()]));
 }
+
+#[test]
+fn a_description_shows_a_pr_of_the_steps_issue_only_by_naming_it_as_its_own() {
+    let of = |text: &str, issue: &str| of_issue("o/app#1", text, issue);
+    for text in [
+        "Closes #5.",
+        "part of #5",
+        "Fixes: o/app#5",
+        "Part of https://f.test/o/app/issues/5",
+    ] {
+        assert!(of(text, "o/app#5"), "{text}");
+    }
+    for text in [
+        "See #5",
+        "Closes #55",
+        "part of #6",
+        "out of #5",
+        "Closes o/lib#5",
+    ] {
+        assert!(!of(text, "o/app#5"), "{text}");
+    }
+    // Another project's issue is named in full.
+    assert!(!of("Closes #5", "o/lib#5") && of("Closes o/lib#5", "o/lib#5"));
+}

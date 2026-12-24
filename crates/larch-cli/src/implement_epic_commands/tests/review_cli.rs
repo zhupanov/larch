@@ -755,10 +755,10 @@ fi
                 change.source_project = Some("fork/app".to_owned());
             });
             setup.change(1, |change| change.merge_base = Some(old_low.clone()));
-            let mut again = setup.args(&clone, "review", "1");
-            again.attempt = Some("2".to_owned());
-            setup.call(&again).expect("review");
-            let dir = stage(&clone, "review-review-1-codex-2");
+            setup
+                .call(&setup.args(&clone, "review", "3"))
+                .expect("review");
+            let dir = stage(&clone, "review-review-3-codex-1");
             let up = read(&dir, "diff-2.patch");
             assert!(up.contains("low-fix.txt") && up.contains("up.txt"), "{up}");
         }
@@ -1002,8 +1002,8 @@ fi
                 ("review", "paths", "../x", "repository-relative"),
                 ("review", "thread", &thread, "--thread is a vote's"),
                 ("check", "thread", &thread, "--thread is a vote's"),
-                ("check", "before", "", "needs --before and --findings"),
-                ("check", "findings", "", "needs --before and --findings"),
+                ("check", "before", "", "a check needs --before: no file"),
+                ("check", "findings", "", "a check needs --findings"),
                 ("check", "before", "abc", "--before names 1 heads"),
                 ("review", "only", "1", "--only is a check's"),
                 ("check", "only", "3", "names finding 3"),
@@ -1149,11 +1149,12 @@ fi
                 .collect()
         }
 
-        /// The comments' bodies on `pr`.
+        /// The comments' bodies on `pr`, but the round's record's.
         fn bodies(&self, pr: &str) -> Vec<String> {
             self.world.forge.state().changes[pr]
                 .comments
                 .iter()
+                .filter(|comment| !of_record(comment))
                 .map(|comment| comment.body.clone())
                 .collect()
         }
@@ -1166,6 +1167,11 @@ fi
         fn heads_line(&self) -> String {
             format!("heads: {},{}", self.head("low"), self.head("up"))
         }
+    }
+
+    /// Whether a comment is of a round's record or an addition to it (#9764).
+    fn of_record(comment: &Comment) -> bool {
+        comment.body.starts_with("<!-- implement-epic:s1:inputs-")
     }
 
     /// A round file's comment on `pr` of `forge` by the run's account.
@@ -1721,13 +1727,14 @@ fi
             assert_eq!(read(&setup.dir(), "findings-1-cursor.md"), other);
 
             cursor.round = Some("2".to_owned());
-            setup
-                .world
-                .forge
-                .state()
-                .failing
-                .insert("post_comment".to_owned());
-            let outcome = setup.outcome(&cursor);
+            // The round's record and the reviewer's part go through first.
+            {
+                let mut state = setup.world.forge.state();
+                state.pass_first.insert("post_comment".to_owned(), 2);
+                state.fail_times.insert("post_comment".to_owned(), 99);
+            }
+            let mut outcome = setup.outcome(&cursor);
+            outcome.lines.retain(|line| !line.contains(" inputs-2-"));
             assert_eq!(
                 outcome.lines[2..4],
                 [
@@ -1746,7 +1753,7 @@ fi
                 outcome.lines
             );
             assert_eq!(last(&outcome), "wrote findings-2-cursor.md");
-            setup.world.forge.state().failing.remove("post_comment");
+            setup.world.forge.state().fail_times.clear();
             cursor.attempt = Some("2".to_owned());
             let outcome = setup.outcome(&cursor);
             assert_eq!(
@@ -1921,6 +1928,193 @@ fi
         }
     }
 
+    // A round's inputs (#9764).
+
+    impl Setup {
+        /// Commit `file` on `up`, push it and fetch it into `clone`: its head.
+        fn next_up(&self, clone: &Path, file: &str) -> String {
+            git(&self.source, &["checkout", "--quiet", "up"]);
+            commit(&self.source, &[file]);
+            git(&self.source, &["checkout", "--quiet", "main"]);
+            self.push(1, "up");
+            in_clone(clone, &["fetch", "--quiet", "origin"]);
+            self.head("up")
+        }
+
+        /// The error of a call refused before its CLI started.
+        fn refusal(&self, args: &ReviewCliArgs) -> String {
+            let _ = fs::remove_file(self.record.with_extension("started"));
+            let error = self.call(args).expect_err("refused");
+            assert!(!self.started(), "a CLI started: {error}");
+            error
+        }
+    }
+
+    /// Acceptance 4: a review read A, B was pushed, then its fix C. A check
+    /// given B starts no CLI; one from A, and the check after agreement on
+    /// A, stage all of A to C.
+    #[test]
+    fn a_check_starts_at_the_head_read_never_at_one_pushed_since() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let read_at = format!("{},{}", setup.head("low"), setup.head("up"));
+            setup
+                .call(&setup.args(&clone, "review", "1"))
+                .expect("review");
+            let list = format!("heads: {read_at}\n\n## 1. blocking: one\n");
+            setup.step_file("findings-1.md", &list);
+            let pushed = setup.next_up(&clone, "defect.txt");
+            setup.next_up(&clone, "repair.txt");
+            setup.step_file("after-3.md", "after: 1\n");
+            for (round, role) in [("2", "check"), ("3", "after")] {
+                let mut args = setup.args(&clone, "check", round);
+                args.findings = Some(setup.dir().join("findings-1.md"));
+                args.before = Some(format!("{},{pushed}", setup.head("low")));
+                let error = setup.refusal(&args);
+                assert!(error.contains("would go unread"), "{error}");
+                for before in [None, Some(read_at.clone())] {
+                    args.before = before;
+                    setup.call(&args).expect("check");
+                    let dir = stage(&clone, &format!("review-check-{round}-codex-1"));
+                    let fix = read(&dir, "fix-2.patch");
+                    assert!(
+                        fix.contains("defect.txt") && fix.contains("repair.txt"),
+                        "{fix}"
+                    );
+                }
+                let record = read(&setup.dir(), &format!("inputs-{round}.md"));
+                for line in [
+                    format!("role: {role}\nsource: 1\n"),
+                    format!("before: {read_at}\n"),
+                ] {
+                    assert!(record.contains(&line), "{record}");
+                }
+            }
+        }
+    }
+
+    /// Acceptance 3 and 5: a second call of the round that sees another head
+    /// starts no CLI, here and in a successor that fetched the round with
+    /// another reviewer's part of it; the record posted first counts.
+    #[test]
+    fn a_round_has_one_set_of_heads_and_a_successor_recovers_it() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let post = |role: &str, round: &str| {
+                let mut args = setup.args(&clone, role, round);
+                args.post = Some(pr.clone());
+                args
+            };
+            let read_at = setup.head("up");
+            setup.outcome(&post("review", "1"));
+            let record = read(&setup.dir(), "inputs-1.md");
+            assert!(record.contains(&format!("\t{read_at}\t{}\t", setup.head("low"))));
+            let digest = read(&setup.dir(), "inputs-1-codex.md");
+            // Another session's cursor part lands meanwhile, and a second
+            // record of the round after the first.
+            let part = digest.replace("codex", "cursor");
+            setup.own_comment(&pr, "inputs-1-cursor.md", &part);
+            let other = record.replace(&read_at, &setup.head("low"));
+            setup.own_comment(&pr, "inputs-1.md", &other);
+
+            let successor = setup.successor("run-b");
+            setup.fetch_into(&successor);
+            let theirs = successor.step_dir("s1").expect("dir");
+            assert_eq!(read(&theirs, "inputs-1.md"), record);
+            assert_eq!(read(&theirs, "inputs-1-codex.md"), digest);
+            assert_eq!(read(&theirs, "inputs-1-cursor.md"), part);
+            assert!(
+                listed(&theirs)
+                    .iter()
+                    .any(|name| name.starts_with("inputs-1-codex-codex-1-")),
+                "{:?}",
+                listed(&theirs)
+            );
+
+            setup.next_up(&clone, "late.txt");
+            setup.fake_cursor("result: none");
+            let mut cursor = post("review", "1");
+            cursor.cli = Some("cursor".to_owned());
+            for dir in [&setup.run.dir, &successor.dir] {
+                cursor.run = Some(dir.clone());
+                let run = Run { dir: dir.clone() };
+                let error = setup
+                    .outcome_in(&run, &cursor, std::future::pending())
+                    .expect_err("another head");
+                assert!(
+                    error.contains("round 1 was asked of") && error.contains("'s head "),
+                    "{error}"
+                );
+            }
+            // A round without a record reads by its answers.
+            setup.step_file("findings-4-cursor.md", &format!("heads: -,{read_at}\n"));
+            let error = setup.refusal(&setup.args(&clone, "review", "4"));
+            assert!(error.contains("a moved head takes a round of its own"));
+            setup.step_file("findings-4-cursor.md", &setup.heads_line());
+            setup
+                .call(&setup.args(&clone, "review", "4"))
+                .expect("an old round goes on");
+            assert!(!setup.dir().join("inputs-4.md").exists());
+        }
+    }
+
+    /// Acceptance 2: before the table lists the PRs, a PR is the step's by its
+    /// description or by a commit made in a clone of the step, never by the
+    /// call alone, and no other PR takes a merged one's place.
+    #[test]
+    fn a_pr_is_shown_to_be_the_steps_before_its_first_round() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let mut table = setup.run.table().expect("table");
+            table.get_mut("s1").expect("s1").mr.clear();
+            setup.run.save_table(&table).expect("table");
+            let review = |round: &str| setup.args(&clone, "review", round);
+            let error = setup.refusal(&review("1"));
+            assert!(
+                error.contains(&format!("{} is not shown to be step s1's", setup.prs[0])),
+                "{error}"
+            );
+            setup.change(0, |change| {
+                change.description = "Part of #5.".to_owned();
+                change.state = ChangeState::Merged;
+                change.merge_commit = Some(change.head.clone());
+            });
+            let error = setup.refusal(&review("1"));
+            assert!(error.contains(&setup.prs[1]), "{error}");
+            // The owner's clone, where PR 2's head is committed.
+            let own = setup.clone();
+            in_clone(&own, &["checkout", "--quiet", "-B", "up", "origin/up"]);
+            fs::write(own.join("mine.txt"), "mine\n").expect("file");
+            in_clone(&own, &["add", "mine.txt"]);
+            in_clone(
+                &own,
+                &[
+                    "-c",
+                    "user.name=Owner",
+                    "-c",
+                    "user.email=owner@test",
+                    "commit",
+                    "--quiet",
+                    "-m",
+                    "Mine",
+                ],
+            );
+            in_clone(&own, &["push", "--quiet", "origin", "up"]);
+            let head = in_clone(&own, &["rev-parse", "HEAD"]);
+            setup.change(1, |change| change.head = head);
+            in_clone(&clone, &["fetch", "--quiet", "origin"]);
+            setup.call(&review("1")).expect("review");
+            // An open PR in the merged one's slot.
+            setup.change(0, |change| change.state = ChangeState::Open);
+            let error = setup.refusal(&review("1"));
+            assert!(error.contains("round 1 was asked of"), "{error}");
+        }
+    }
+
     // Reviewer sessions in a step (#9181).
 
     /// Another Codex thread: a second run's session of the same reviewer.
@@ -1984,7 +2178,7 @@ fi
                 .count()
         }
 
-        /// Remove every comment of `pr`.
+        /// Remove every comment of `pr` but the round's record's.
         fn clear_comments(&self, pr: &str) {
             self.world
                 .forge
@@ -1993,7 +2187,7 @@ fi
                 .get_mut(pr)
                 .expect("pr")
                 .comments
-                .clear();
+                .retain(of_record);
         }
 
         /// Just before the next post on the forge, another run's comment
@@ -2505,6 +2699,15 @@ fi
                     state.failing.insert("post_comment".to_owned());
                 }
             };
+
+            // The round's record is posted already, by a call whose session and
+            // answer are gone.
+            setup.outcome(&args);
+            setup.clear_comments(&pr);
+            for name in ["findings-1-codex.md", ".findings-1-codex.md.writer"] {
+                fs::remove_file(dir.join(name)).expect("removed");
+            }
+            fs::remove_file(setup.record.with_extension("started")).expect("started");
 
             // A resumed call: no CLI called, exit 2.
             setup.step_file("session-codex.md", &format!("{THREAD}\n"));
