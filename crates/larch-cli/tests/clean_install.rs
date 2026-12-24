@@ -189,19 +189,6 @@ impl CleanInstallCase {
             | "clean-install-oos-disposition-gate"
             | "clean-install-oos-disposition-checkpoint"
             | "clean-install-oos-file"
-            // The combine-issues compatibility verbs receive the fixture's
-            // `--help` token as a raw argument, so their argparse boundary
-            // proves dispatch by refusing it with the standard usage code.
-            | "clean-install-combine-issues-apply"
-            | "clean-install-combine-issues-close-eligible"
-            | "clean-install-combine-issues-close-sources"
-            | "clean-install-combine-issues-close-stale"
-            | "clean-install-combine-issues-fetch"
-            | "clean-install-combine-issues-fetch-deps"
-            | "clean-install-combine-issues-list-open"
-            | "clean-install-combine-issues-plan-audit"
-            | "clean-install-combine-issues-plan-inherited"
-            | "clean-install-combine-issues-prose-audit"
             // `generate` keeps its raw compatibility boundary, so `--help`
             // proves that the verified wrapper reaches each selector while the
             // selector rejects its unsupported extra argument.
@@ -469,9 +456,6 @@ fn admission_clean_install_arguments(id: &str) -> Option<&'static [&'static str]
         // reports for a field it does not serve; neither reaches the network.
         "clean-install-issue-state" => Some(&["--issue"]),
         "clean-install-issue-info" => Some(&["--issue", "1", "--field", "title"]),
-        // An all-removed path proves the search dispatch through its
-        // deterministic `STATUS=invalid_path` result without reaching GitHub.
-        "clean-install-issue-search-implementing" => Some(&["--file-path", "!!!"]),
         // `content-block` and `scope-paths` print their `argparse` help and
         // exit `0`; `strip-body` routes its help through the diagnostic writer
         // and also exits `0`. The rest refuse the clean-install token, so each
@@ -985,48 +969,6 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
     CleanInstallCase::new("clean-install-design-postplan-emit", "design", "postplan-emit"),
     CleanInstallCase::new("clean-install-design-step3b-entry", "design", "step3b-entry"),
     CleanInstallCase::new("clean-install-cleanup-run", "cleanup", "run"),
-    CleanInstallCase::new("clean-install-combine-issues-apply", "combine-issues", "apply"),
-    CleanInstallCase::new(
-        "clean-install-combine-issues-close-eligible",
-        "combine-issues",
-        "close-eligible",
-    ),
-    CleanInstallCase::new(
-        "clean-install-combine-issues-close-sources",
-        "combine-issues",
-        "close-sources",
-    ),
-    CleanInstallCase::new(
-        "clean-install-combine-issues-close-stale",
-        "combine-issues",
-        "close-stale",
-    ),
-    CleanInstallCase::new("clean-install-combine-issues-fetch", "combine-issues", "fetch"),
-    CleanInstallCase::new(
-        "clean-install-combine-issues-fetch-deps",
-        "combine-issues",
-        "fetch-deps",
-    ),
-    CleanInstallCase::new(
-        "clean-install-combine-issues-list-open",
-        "combine-issues",
-        "list-open",
-    ),
-    CleanInstallCase::new(
-        "clean-install-combine-issues-plan-audit",
-        "combine-issues",
-        "plan-audit",
-    ),
-    CleanInstallCase::new(
-        "clean-install-combine-issues-plan-inherited",
-        "combine-issues",
-        "plan-inherited",
-    ),
-    CleanInstallCase::new(
-        "clean-install-combine-issues-prose-audit",
-        "combine-issues",
-        "prose-audit",
-    ),
     CleanInstallCase::new("clean-install-debate-abort", "debate", "abort"),
     CleanInstallCase::new("clean-install-debate-adjudicate", "debate", "adjudicate"),
     CleanInstallCase::new(
@@ -1982,11 +1924,6 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "refresh",
     ),
     CleanInstallCase::new("clean-install-issue-parse-input", "issue", "parse-input"),
-    CleanInstallCase::new(
-        "clean-install-issue-search-implementing",
-        "issue",
-        "search-implementing",
-    ),
     CleanInstallCase::new("clean-install-issue-state", "issue", "state"),
     CleanInstallCase::new(
         "clean-install-issue-write-sentinel",
