@@ -107,12 +107,13 @@ struct SessionPart {
     publication: Option<Publication>,
 }
 
-/// One block's parts by number, the first copy of each, and the faults of the
-/// other copies.
+/// One block's parts by number, the first copy of each, the faults of the
+/// other copies, and the comments that can't be read, by part number.
 #[derive(Default)]
 struct Slots {
     parts: BTreeMap<usize, SessionPart>,
     repeats: Vec<Fault>,
+    broken: Vec<(usize, Fault)>,
 }
 
 impl Slots {
@@ -121,8 +122,15 @@ impl Slots {
     /// left over from an older one. A part 1 older than publications is joined
     /// with every part, none of which may be a publication's.
     ///
-    /// Gives `None` when the current publication is empty: it retired the block.
-    fn join(self, key: &str, name: &str) -> Result<(Option<Joined>, Vec<Fault>), Fault> {
+    /// Gives `None` when the current publication is empty: it retired the
+    /// block. A comment that can't be read is a fault, but not one left over
+    /// from an older publication once the current one is complete.
+    fn join(self, key: &str, name: &str) -> (Option<Joined>, Vec<Fault>) {
+        let mut broken = self.broken;
+        let faults = |broken: Vec<(usize, Fault)>| broken.into_iter().map(|(_, fault)| fault);
+        if self.parts.is_empty() {
+            return (None, faults(broken).collect());
+        }
         let publication = self.parts.get(&1).and_then(|part| part.publication.clone());
         let last = self.parts.keys().max().copied().unwrap_or(1);
         let count = publication.as_ref().map_or(last, |found| found.parts);
@@ -140,15 +148,17 @@ impl Slots {
                 };
                 let mut fault = Fault::new(key, name, why, true);
                 fault.unfinished = replacing;
-                return Err(fault);
+                return (None, faults(broken).chain([fault]).collect());
             };
             joined.text.push_str(&part.content);
             joined.comments.push(part.comment.clone());
         }
-        Ok(match publication {
-            Some(_) => ((!joined.text.is_empty()).then_some(joined), Vec::new()),
-            None => (Some(joined), self.repeats),
-        })
+        if publication.is_some() {
+            broken.retain(|(part, _)| *part <= count);
+            let joined = (!joined.text.is_empty()).then_some(joined);
+            return (joined, faults(broken).collect());
+        }
+        (Some(joined), faults(broken).chain(self.repeats).collect())
     }
 }
 
@@ -157,7 +167,8 @@ impl Slots {
 /// Comments by untrusted authors are ignored and listed. A part that repeats
 /// keeps the first copy, as a checkpoint edits the first it finds. A block
 /// with no complete publication, or whose older parts do not run 1, 2, ...
-/// without a gap, is unreadable. An empty publication gives no block.
+/// without a gap, is unreadable. An empty publication gives no block, and a
+/// session with neither a block nor a fault is not there.
 #[must_use]
 pub fn gather(comments: &[Comment]) -> Gathered {
     let mut gathered = Gathered::default();
@@ -175,21 +186,27 @@ pub fn gather(comments: &[Comment]) -> Gathered {
             });
             continue;
         }
-        let marked_key = parse_marker(name, first).map(|(key, _)| key);
-        let session = marked_key
-            .as_deref()
-            .filter(|key| is_session_key(key))
-            .unwrap_or("-")
-            .to_owned();
+        let marked = parse_marker(name, first).filter(|(key, _)| is_session_key(key));
+        let session = marked
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), |(key, _)| key.clone());
+        // A fault of a part a writer numbered waits for the block's other parts.
+        let numbered = marked.filter(|(key, part)| first == comment_marker(name, key, *part));
+        let mut broken = |why: String| {
+            let fault = Fault::new(&session, name, why, true);
+            match &numbered {
+                Some((key, part)) => parts
+                    .entry((key.clone(), name.to_owned()))
+                    .or_default()
+                    .broken
+                    .push((*part, fault)),
+                None => gathered.faults.push(fault),
+            }
+        };
         let Some((key, part, content)) = parse_comment(name, &comment.body) else {
-            gathered.faults.push(Fault::new(
-                &session,
-                name,
-                format!(
-                    "comment {} has no closed fenced block after its marker",
-                    comment.id
-                ),
-                true,
+            broken(format!(
+                "comment {} has no closed fenced block after its marker",
+                comment.id
             ));
             continue;
         };
@@ -203,8 +220,7 @@ pub fn gather(comments: &[Comment]) -> Gathered {
             publication.as_ref().err().cloned()
         };
         if let Some(why) = odd {
-            let why = format!("comment {} {why}", comment.id);
-            gathered.faults.push(Fault::new(&session, name, why, true));
+            broken(format!("comment {} {why}", comment.id));
             continue;
         }
         gathered.accounts.insert(comment.author.clone());
@@ -231,15 +247,11 @@ pub fn gather(comments: &[Comment]) -> Gathered {
         );
     }
     for ((key, name), slot) in parts {
-        let blocks = gathered.sessions.entry(key.clone()).or_default();
-        match slot.join(&key, &name) {
-            Ok((joined, repeats)) => {
-                gathered.faults.extend(repeats);
-                if let Some(joined) = joined {
-                    blocks.insert(name, joined);
-                }
-            }
-            Err(fault) => gathered.faults.push(fault),
+        let (joined, faults) = slot.join(&key, &name);
+        gathered.faults.extend(faults);
+        if let Some(joined) = joined {
+            let blocks = gathered.sessions.entry(key).or_default();
+            blocks.insert(name, joined);
         }
     }
     for fault in &gathered.faults {

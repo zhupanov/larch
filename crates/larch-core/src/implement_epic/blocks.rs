@@ -139,13 +139,18 @@ pub struct DurableState {
 }
 
 fn fence_for(text: &str) -> String {
+    "`".repeat(longest_run(text).max(2) + 1)
+}
+
+/// The length of the longest backtick run in `text`.
+fn longest_run(text: &str) -> usize {
     let mut longest = 0;
     let mut run = 0;
     for character in text.chars() {
         run = if character == '`' { run + 1 } else { 0 };
         longest = longest.max(run);
     }
-    "`".repeat(longest.max(2) + 1)
+    longest
 }
 
 /// Render the `state` block's content under protocol 1.
@@ -733,17 +738,34 @@ pub fn comment_marker(name: &str, key: &str, part: usize) -> String {
 }
 
 /// Compose a session comment without publication lines, as larch wrote it
-/// before #9763, split into parts of at most 65,000 characters on line
-/// boundaries.
+/// before #9763, split on line boundaries.
+///
+/// A part has at most 65,000 characters. That counts the marker, both fences and, for
+/// [`compose_publication`], the publication line.
 #[must_use]
 pub fn compose_comments(name: &str, key: &str, content: &str) -> Vec<String> {
     let mut parts: Vec<String> = Vec::new();
     let mut current = String::new();
+    let mut longest = 0;
     let limit = limits::COMMENT_SPLIT - 200;
+    let frame = comment_marker(name, key, usize::MAX).len()
+        + "\ntext\n\n\n".len()
+        + publication_line(&"0".repeat(32), usize::MAX).len();
+    let fits = |length: usize, longest: usize| {
+        length <= limit && length + 2 * (longest.max(2) + 1) + frame <= limits::COMMENT_SPLIT
+    };
     for line in content.split_inclusive('\n') {
-        for piece in chunk(line, limit) {
-            if current.len() + piece.len() > limit && !current.is_empty() {
+        for piece in chunk(line, |piece| fits(piece.len(), longest_run(piece))) {
+            let run = if current.is_empty() || current.ends_with('\n') {
+                longest.max(longest_run(piece))
+            } else {
+                longest_run(&format!("{current}{piece}"))
+            };
+            if current.is_empty() || fits(current.len() + piece.len(), run) {
+                longest = run;
+            } else {
                 parts.push(std::mem::take(&mut current));
+                longest = longest_run(piece);
             }
             current.push_str(piece);
         }
@@ -797,13 +819,17 @@ impl Publication {
     }
 }
 
+fn publication_line(id: &str, parts: usize) -> String {
+    format!("{PUBLICATION_PREFIX}{id}:{parts} -->\n")
+}
+
 /// Compose a session comment as publication `id`: [`compose_comments`]' parts,
 /// each closed by `<!-- implement-epic:publication:<id>:<part count> -->`
 /// below its fence.
 #[must_use]
 pub fn compose_publication(name: &str, key: &str, id: &str, content: &str) -> Vec<String> {
     let mut parts = compose_comments(name, key, content);
-    let line = format!("{PUBLICATION_PREFIX}{id}:{} -->\n", parts.len());
+    let line = publication_line(id, parts.len());
     for part in &mut parts {
         part.push_str(&line);
     }
@@ -833,13 +859,18 @@ pub fn read_publication(name: &str, body: &str) -> Result<Option<Publication>, S
         .ok_or_else(|| format!("has a publication line no writer uses: `{}`", line.trim()))
 }
 
-fn chunk(line: &str, limit: usize) -> Vec<&str> {
+/// Cut `line` into pieces that fit.
+fn chunk(line: &str, fits: impl Fn(&str) -> bool) -> Vec<&str> {
     let mut pieces = Vec::new();
     let mut rest = line;
-    while rest.len() > limit {
-        let mut cut = limit;
-        while !rest.is_char_boundary(cut) {
-            cut -= 1;
+    while !fits(rest) {
+        let mut cut = rest.len().min(limits::COMMENT_SPLIT - 200);
+        while !rest.is_char_boundary(cut) || !fits(&rest[..cut]) {
+            cut = if rest.is_char_boundary(cut) {
+                cut / 2
+            } else {
+                cut - 1
+            };
         }
         pieces.push(&rest[..cut]);
         rest = &rest[cut..];

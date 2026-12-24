@@ -620,10 +620,14 @@ fn holds(body: &str, part: &str) -> bool {
     same(part) || larch_core::redact_issue_text_outbound(part).is_ok_and(|text| same(&text))
 }
 
+/// What a caller has for a session comment: text to publish, empty to retire
+/// it, `None` for no update, or why the text could not be read.
+type Update = Result<Option<String>, String>;
+
 /// A run file as an update of the comment it fills: `None` when the run has
 /// no such file, so there is nothing to publish, and empty when the file is
 /// blank, which retires what the comment held.
-pub(super) fn update_from(run: &Run, name: &str) -> Result<Option<String>, String> {
+pub(super) fn update_from(run: &Run, name: &str) -> Update {
     let path = run.dir.join(name);
     if std::fs::symlink_metadata(&path)
         .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
@@ -641,16 +645,26 @@ pub(super) fn update_from(run: &Run, name: &str) -> Result<Option<String>, Strin
 
 /// The timeline comment: the run's log and each step's, then under
 /// protocol 2 the `### skill steps` tables of what this session's skill
-/// steps handed back and gathered.
-fn timeline(run: &Run) -> Result<String, String> {
-    let mut text = step_logs(run);
-    if run.protocol()? == 2 {
-        let tables = skill_steps(run)?;
-        if !tables.is_empty() {
-            text.push_str(&tables.render());
-        }
+/// steps handed back and gathered. As an update it is `None` with no log
+/// there and no table, and an error when a log can't be read.
+///
+/// # Errors
+/// A malformed ledger, which stops the checkpoint.
+fn timeline(run: &Run) -> Result<Update, String> {
+    let tables = if run.protocol()? == 2 {
+        skill_steps(run)?
+    } else {
+        SkillSteps::default()
+    };
+    let logs = read_logs(run);
+    if let Some(fault) = logs.fault {
+        return Ok(Err(fault));
     }
-    Ok(text)
+    let mut text = logs.text;
+    if !tables.is_empty() {
+        text.push_str(&tables.render());
+    }
+    Ok(Ok((logs.any || !text.is_empty()).then_some(text)))
 }
 
 /// Each skill step's ledgers in this session's run directory, each row led
@@ -684,30 +698,60 @@ fn skill_steps(run: &Run) -> Result<SkillSteps, String> {
     Ok(tables)
 }
 
-pub(super) fn step_logs(run: &Run) -> String {
-    let mut text = String::new();
-    let mut add = |label: &str, path: std::path::PathBuf| {
-        if let Ok(log) = std::fs::read_to_string(path)
-            && !log.trim().is_empty()
-        {
-            let _ = write!(text, "### {label}\n{log}");
-            if !log.ends_with('\n') {
-                text.push('\n');
-            }
-        }
-    };
-    add("run", run.dir.join("log.md"));
-    if let Ok(entries) = std::fs::read_dir(run.dir.join("steps")) {
-        let mut names: Vec<String> = entries
-            .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        for name in names {
-            add(&name, run.dir.join("steps").join(&name).join("log.md"));
+/// The run's log and each step's.
+#[derive(Default)]
+struct Logs {
+    /// The logs with text, each under its heading.
+    text: String,
+    /// Whether any log was read, a blank one too.
+    any: bool,
+    /// The first log, or the steps directory, that is there but can't be read.
+    fault: Option<String>,
+}
+
+impl Logs {
+    /// Keep the first fault; a path that isn't there is none.
+    fn failed(&mut self, path: &std::path::Path, error: &std::io::Error) {
+        use std::io::ErrorKind::{NotADirectory, NotFound};
+        if !matches!(error.kind(), NotFound | NotADirectory) && self.fault.is_none() {
+            self.fault = Some(format!("{}: {error}", path.display()));
         }
     }
-    text
+
+    fn add(&mut self, label: &str, path: &std::path::Path) {
+        let log = match std::fs::read_to_string(path) {
+            Ok(log) => log,
+            Err(error) => return self.failed(path, &error),
+        };
+        self.any = true;
+        if !log.trim().is_empty() {
+            let _ = write!(self.text, "### {label}\n{log}");
+            if !log.ends_with('\n') {
+                self.text.push('\n');
+            }
+        }
+    }
+}
+
+fn read_logs(run: &Run) -> Logs {
+    let mut logs = Logs::default();
+    logs.add("run", &run.dir.join("log.md"));
+    let steps = run.dir.join("steps");
+    match super::all_file_names(&steps) {
+        Ok(mut names) => {
+            names.sort();
+            for name in names {
+                logs.add(&name, &steps.join(&name).join("log.md"));
+            }
+        }
+        Err(error) => logs.failed(&steps, &error),
+    }
+    logs
+}
+
+/// The text of the logs that can be read.
+pub(super) fn step_logs(run: &Run) -> String {
+    read_logs(run).text
 }
 
 /// What the costs comment's text gives: the text (`None` when the session
@@ -1333,9 +1377,6 @@ pub async fn checkpoint_with(
         costs(run, &settings, transcripts, late, note, pace.now_millis());
     // Read before the body is written, so a malformed ledger writes nothing.
     let timeline_text = timeline(run)?;
-    // Logs only grow: with none there, nothing was read to publish.
-    let timeline_text =
-        (!timeline_text.is_empty() || run.exists("log.md")).then_some(timeline_text);
     let (changes, notes, written) = if run.protocol()? == 2 {
         write_locked(forge, pace, run, &settings, epic_closed).await?
     } else {
@@ -1378,7 +1419,7 @@ pub async fn checkpoint_with(
             .to_owned(),
     );
     let comments = [
-        ("timeline", Ok(timeline_text)),
+        ("timeline", timeline_text),
         ("anomalies", update_from(run, "anomalies.md")),
         ("costs", Ok(costs_text)),
     ];
@@ -1422,7 +1463,7 @@ async fn post_comments(
     forge: &dyn RunForge,
     epic: &str,
     key: &str,
-    comments: [(&str, Result<Option<String>, String>); 3],
+    comments: [(&str, Update); 3],
     loop_row: Option<&LoopRow>,
 ) -> Vec<String> {
     let mut lines = Vec::new();

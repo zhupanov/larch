@@ -128,6 +128,8 @@ mod continuation_tests {
             "deadline",
             "stopped",
             "carried",
+            "CARRIED",
+            "Cli-Usage.tsv",
             "cli-usage.tsv",
             "lift-123",
             "binding",

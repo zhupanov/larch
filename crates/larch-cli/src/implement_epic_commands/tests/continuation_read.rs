@@ -247,6 +247,13 @@ mod continuation_read_tests {
                 assert_eq!(fs::read_to_string(own.join(rel)).expect("copy"), rel);
             }
         }
+        // On a volume that ignores letter case, this copy would be the list.
+        put(&r1.dir.join("steps/s3"), "CARRIED", "");
+        let run = run_dir(&root, "case", EPIC, StepState::Todo);
+        let own = run.dir.join("steps/s3");
+        read(&run, &whole).expect("read");
+        let list = fs::read_to_string(own.join("carried")).expect("list");
+        assert_eq!(list.lines().collect::<Vec<_>>(), files);
         // A list no writer finished is made again, and said.
         let run = run_dir(&root, "torn", EPIC, StepState::Todo);
         let own = run.dir.join("steps/s3");

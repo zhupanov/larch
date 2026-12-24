@@ -52,11 +52,14 @@ struct Source {
 /// clones and its bgjob process-control files.
 const NEVER_CARRIED_DIRS: [&str; 2] = [CLONES, "bgjob"];
 
-/// Whether a path in a step's directory goes through `NEVER_CARRIED_DIRS`.
+/// Whether a path in a step's directory goes through `NEVER_CARRIED_DIRS`, in
+/// any letter case.
 fn in_never_carried_dir(rel: &str) -> bool {
-    rel.split('/')
-        .next()
-        .is_some_and(|first| NEVER_CARRIED_DIRS.contains(&first))
+    rel.split('/').next().is_some_and(|first| {
+        NEVER_CARRIED_DIRS
+            .iter()
+            .any(|dir| dir.eq_ignore_ascii_case(first))
+    })
 }
 
 fn refused(path: &Path, why: &str) -> String {

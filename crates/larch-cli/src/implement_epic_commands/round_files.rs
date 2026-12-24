@@ -8,13 +8,14 @@
 //! in `steps`.
 
 use super::{
-    Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs, Run, Verb,
+    Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs, Run, Verb, all_file_names,
     binding::{is_gitlab, with_forge},
     bindings, checkpoint, file_names, locks, read_file, write_atomic,
 };
 use larch_adapters::atomic_write_in_with;
 use larch_core::implement_epic::{
     caps::REVIEW_CAP,
+    checks::Files,
     forge::{ForgeKind, RunForge},
     rounds,
     settings::round_lock_seconds_setting,
@@ -196,14 +197,45 @@ pub(super) fn write_carried(dir: &Path, names: &[String]) -> Result<(), String> 
     write_durable(dir, CARRIED, text.as_bytes(), None)
 }
 
+/// The step's trusted round and session files, by name: every one in its
+/// directory that the list of carried copies does not name. `list` reads that
+/// list, and again after the files: a continuation lists its copies before it
+/// writes them, so with the list unchanged no copy among them is unlisted.
+///
+/// # Errors
+/// Names a list that can't be read: any file may then be a copy.
+pub(super) fn trusted_files(
+    dir: &Path,
+    mut list: impl FnMut() -> Result<Vec<String>, String>,
+) -> Result<Files, String> {
+    let mut carried = list()?;
+    loop {
+        let files = file_names(dir)
+            .into_iter()
+            .filter(|name| is_counted(name) && !carried.contains(name))
+            .filter_map(|name| {
+                let text = fs::read_to_string(dir.join(&name)).ok()?;
+                Some((name, text))
+            })
+            .collect();
+        let now = list()?;
+        if now == carried {
+            return Ok(files);
+        }
+        carried = now;
+    }
+}
+
 /// [`read_carried`], a list that can't be read made again: it then names
-/// every file here the gate would count, for a fetch to verify. Gives the
-/// list and, when it was made again, why.
+/// every file here the gate would count, for a fetch to verify. A directory
+/// that can't be read whole leaves the list as it is. Gives the list and,
+/// when it was made again, why.
 pub(super) fn mend_carried(dir: &Path) -> Result<(Vec<String>, Option<String>), String> {
     match read_carried(dir) {
         Ok(names) => Ok((names, None)),
         Err(why) => {
-            let mut names = file_names(dir);
+            let mut names = all_file_names(dir)
+                .map_err(|error| format!("{why}; {}: {error}", dir.display()))?;
             names.retain(|name| is_counted(name));
             names.sort();
             write_carried(dir, &names).map_err(|error| format!("{why}; {error}"))?;
@@ -321,15 +353,16 @@ fn reserve(context: &Context) -> Result<u32, String> {
 }
 
 /// The review rounds that count toward the step's cap, from the step
-/// directory's files: a migrated step's version-58 rounds too (#9141).
-fn review_rounds(context: &Context) -> Vec<u32> {
-    let dir = &context.dir;
-    let names = file_names(dir);
-    rounds::cap_rounds(
+/// directory's trusted files, as `reviewed` counts them: a migrated step's
+/// version-58 rounds too (#9141).
+fn review_rounds(context: &Context) -> Result<Vec<u32>, String> {
+    let files = trusted_files(&context.dir, || read_carried(&context.dir))?;
+    let names: Vec<String> = files.keys().cloned().collect();
+    Ok(rounds::cap_rounds(
         &names,
-        |name| fs::read_to_string(dir.join(name)).ok(),
+        |name| files.get(name).cloned(),
         context.migrated,
-    )
+    ))
 }
 
 fn joined(numbers: &[u32]) -> String {
@@ -559,7 +592,7 @@ pub fn round_review(args: &RoundFetchArgs) -> Verb {
         &format!("round-review of {}", args.step),
         seconds,
     )?;
-    let ran = review_rounds(&context);
+    let ran = review_rounds(&context)?;
     if ran.len() >= REVIEW_CAP {
         drop(lock);
         lines.push(format!(
@@ -579,7 +612,7 @@ pub fn round_review(args: &RoundFetchArgs) -> Verb {
 pub fn round_count(args: &RoundFetchArgs) -> Verb {
     let (run, context) = protocol_two(&args.run, &args.step, &args.prs, "round-count")?;
     let mut lines = with_forge(&run.epic(), async |forge, _| fetch(forge, &context).await)?;
-    let ran = review_rounds(&context);
+    let ran = review_rounds(&context)?;
     lines.push(format!(
         "reviews {} of {REVIEW_CAP}: {}",
         ran.len(),

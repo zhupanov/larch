@@ -134,6 +134,91 @@ mod publications_tests {
         }
     }
 
+    /// An old later part no reader can read is passed over like any other once
+    /// the replacement is complete, and a session whose only comment is
+    /// retired is not there.
+    #[test]
+    fn a_complete_replacement_passes_over_a_broken_old_part() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (world, epic) = world(kind);
+            write(&world, epic, "costs", &two_parts("old")).expect("old");
+            let second = world.forge.state().issues[epic].comments[1].clone();
+            let (rest, _) = second.body.rsplit_once(":2 -->").expect("line");
+            let bad_line = format!("{rest}:x -->\n");
+            let marker = second.body.lines().next().expect("marker").to_owned();
+            for body in [format!("{marker}\n```text\nopen\n"), bad_line] {
+                assert_ne!(body, second.body);
+                block_on(world.dyn_forge().edit_comment(epic, &second.id, &body)).expect("break");
+                write(&world, epic, "costs", &two_parts("old")).expect("mended");
+                assert!(text(&read(&world, epic), "costs").is_some());
+                block_on(world.dyn_forge().edit_comment(epic, &second.id, &body)).expect("break");
+                let found = read(&world, epic);
+                assert_eq!(text(&found, "costs"), None);
+                assert!(found.faults.iter().any(|fault| fault.unreadable));
+                write(&world, epic, "costs", "new\n").expect("new");
+                let found = read(&world, epic);
+                assert_eq!(text(&found, "costs").as_deref(), Some("new\n"));
+                assert!(found.faults.is_empty(), "{:?}", found.faults);
+                write(&world, epic, "costs", "").expect("retired");
+                let found = read(&world, epic);
+                assert!(found.sessions.is_empty(), "{:?}", found.sessions);
+                assert!(found.faults.is_empty(), "{:?}", found.faults);
+            }
+        }
+    }
+
+    /// The timeline's comment survives a log that can't be read and a run with
+    /// no log, and a blank log, a step's alone too, retires it.
+    #[test]
+    fn a_checkpoint_retires_the_timeline_only_for_blank_logs_on_both_forges() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            for log in ["log.md", "steps/s1/log.md"] {
+                let (world, epic) = world(kind);
+                let key = world.run.session().1;
+                let _ = std::fs::remove_file(world.run.dir.join("log.md"));
+                let path = world.run.dir.join(log);
+                std::fs::create_dir_all(path.parent().expect("parent")).expect("step");
+                let _ = std::fs::remove_file(&path);
+                block_on(write_comments(
+                    world.dyn_forge(),
+                    epic,
+                    "timeline",
+                    &key,
+                    "old\n",
+                ))
+                .expect("old");
+                for (bytes, kept) in [
+                    (None, true),
+                    (Some(&b"\xff\n"[..]), true),
+                    (Some(b""), false),
+                ] {
+                    if let Some(bytes) = bytes {
+                        std::fs::write(&path, bytes).expect("log");
+                    }
+                    let outcome = block_on(checkpoint(
+                        world.dyn_forge(),
+                        &world.run,
+                        None,
+                        false,
+                        false,
+                    ))
+                    .expect("checkpoint");
+                    let refused = outcome
+                        .lines
+                        .iter()
+                        .any(|line| line.starts_with("comment timeline refused "));
+                    assert_eq!(refused, bytes.is_some() && kept, "{:?}", outcome.lines);
+                    let found = read(&world, epic);
+                    let there = found
+                        .sessions
+                        .get(&key)
+                        .is_some_and(|blocks| blocks.contains_key("timeline"));
+                    assert_eq!(there, kept, "{log} {bytes:?}");
+                }
+            }
+        }
+    }
+
     /// A blank `anomalies.md` retires its comment; no file, and a session
     /// that could not be priced, leave theirs as they are.
     #[test]

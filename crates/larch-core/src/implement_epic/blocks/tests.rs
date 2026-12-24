@@ -193,6 +193,20 @@ mod blocks_tests {
             parse_comment("timeline", &big[2]).map(|(_, part, _)| part),
             Some(3)
         );
+        // The fences and the publication line count too.
+        for text in [
+            format!("{}\n{}\n", "`".repeat(50), "z".repeat(64_748)),
+            "`".repeat(70_000),
+            format!("{}\n", "`".repeat(9_000)).repeat(9),
+        ] {
+            let parts = compose_publication("timeline", "20260101T000000Z", &"0".repeat(32), &text);
+            let mut joined = String::new();
+            for part in &parts {
+                assert!(part.len() <= limits::COMMENT_SPLIT, "{}", part.len());
+                joined += &parse_comment("timeline", part).expect("part").2;
+            }
+            assert_eq!(joined.replace('\n', ""), text.replace('\n', ""));
+        }
         let huge = compose_comments("anomalies", "k", &"y".repeat(70_000));
         assert_eq!(huge.len(), 2);
         assert_eq!(parse_comment("costs", &big[0]), None);

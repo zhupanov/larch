@@ -9,8 +9,7 @@
 //! are [`larch_core::implement_epic::reviewed`]'s.
 
 use super::{
-    Outcome, ReviewedArgs, Run, Verb, binding::with_forge, checkpoint, file_names, round_files,
-    steps,
+    Outcome, ReviewedArgs, Run, Verb, binding::with_forge, checkpoint, round_files, steps,
 };
 use larch_core::implement_epic::{
     checks::Files,
@@ -25,23 +24,6 @@ use std::{fs, path::Path};
 
 /// Exit status of a `blocked` gate.
 const BLOCKED: u8 = 4;
-
-/// The step's trusted round and session files, by name: every one in its
-/// directory that the list of carried copies does not name.
-///
-/// # Errors
-/// Names a list that can't be read: any file may then be a copy.
-fn trusted_files(dir: &Path) -> Result<Files, String> {
-    let carried = round_files::read_carried(dir)?;
-    Ok(file_names(dir)
-        .into_iter()
-        .filter(|name| round_files::is_counted(name) && !carried.contains(name))
-        .filter_map(|name| {
-            let text = fs::read_to_string(dir.join(&name)).ok()?;
-            Some((name, text))
-        })
-        .collect())
-}
 
 /// Judge `step` landing `heads` on `prs`. With `fetch`, a step whose files
 /// show no review, or that holds carried copies of round or session files,
@@ -61,7 +43,8 @@ pub(super) async fn gate(
 ) -> Result<Verdict, String> {
     let dir = run.step_dir(&step.name)?;
     if fetch && step.kind == StepKind::Issue {
-        let files = trusted_files(&dir).unwrap_or_default();
+        let files = round_files::trusted_files(&dir, || round_files::read_carried(&dir))
+            .unwrap_or_default();
         let names: Vec<String> = files.keys().cloned().collect();
         let ran = rounds::review_rounds(&names, |name| files.get(name).cloned());
         if ran.is_empty() || round_files::carries_counted(&dir) {
@@ -118,7 +101,7 @@ pub(super) fn local(
 /// that asks no review needs none of its files.
 fn inputs(step: &Step, dir: &Path) -> Result<(Files, Option<String>), String> {
     let files = if step.kind == StepKind::Issue {
-        trusted_files(dir)?
+        round_files::trusted_files(dir, || round_files::read_carried(dir))?
     } else {
         Files::default()
     };
