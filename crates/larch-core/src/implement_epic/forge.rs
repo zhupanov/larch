@@ -938,6 +938,8 @@ pub struct IssueClosure {
 /// A branch as read.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Branch {
+    /// The commit at its tip.
+    pub head: String,
     pub protected: bool,
     pub default: bool,
 }

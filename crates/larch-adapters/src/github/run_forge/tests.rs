@@ -2650,13 +2650,19 @@ mod github_run_forge_tests {
             ),
         ] {
             let (service, log) = scripted(vec![
-                ("GET", read, 200, json!({"protected": true})),
+                (
+                    "GET",
+                    read,
+                    200,
+                    json!({"protected": true, "commit": {"sha": "abc"}}),
+                ),
                 ("GET", "/repos/o/r", 200, json!({"default_branch": name})),
                 ("DELETE", deleted, 204, json!({})),
             ]);
             let forge = GitHubRunForge::new(&service, &cancellation);
             let branch = forge.branch("o/r", name).await.expect(name).expect(name);
             assert!(branch.protected && branch.default, "{name}");
+            assert_eq!(branch.head, "abc");
             forge.delete_branch("o/r", name).await.expect(name);
             let log = log.lock().expect("log").clone();
             assert!(log[0].starts_with(&format!("GET {read} ")), "{log:?}");

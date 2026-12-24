@@ -17,7 +17,7 @@ use larch_core::implement_epic::{
     caps::REVIEW_CAP,
     checks::Files,
     forge::{ForgeKind, RunForge},
-    rounds,
+    inputs, reviewed, rounds,
     settings::round_lock_seconds_setting,
     table::reference_parts,
     utc_now,
@@ -234,6 +234,19 @@ pub(super) fn write_carried(dir: &Path, names: &[String]) -> Result<(), String> 
     write_durable(dir, CARRIED, text.as_bytes(), None)
 }
 
+/// Write `file` in `dir` as `text`, the PR's comment of it that counts, over a
+/// carried copy or another version: it is verified from then on.
+pub(super) fn write_verified(dir: &Path, file: &str, text: &str) -> Result<(), String> {
+    let _lock = RoundLock::take(dir, &format!("settle {file}"), lock_seconds()?)?;
+    let (mut carried, _) = mend_carried(dir)?;
+    write_durable(dir, file, text.as_bytes(), None)?;
+    if carried.iter().any(|name| name == file) {
+        carried.retain(|name| name != file);
+        write_carried(dir, &carried)?;
+    }
+    Ok(())
+}
+
 /// The step's trusted round and session files, by name: every one in its
 /// directory that the list of carried copies does not name. `list` reads that
 /// list, and again after the files: a continuation lists its copies before it
@@ -331,7 +344,10 @@ async fn fetch(forge: &dyn RunForge, context: &Context) -> Result<Vec<String>, S
         let there = fs::symlink_metadata(&path).is_ok();
         let local = fs::read_to_string(&path).unwrap_or_default();
         let marker = rounds::is_vote(name) && rounds::is_marker_vote(&local);
-        if there && (!listed || marker && local != *content) {
+        // The first record posted is the round's: a call that wrote another
+        // here never started its reviewer.
+        let other_record = name.starts_with("inputs-") && local != *content;
+        if there && !other_record && (!listed || marker && local != *content) {
             results.push(format!("kept {name}"));
             continue;
         }
@@ -527,8 +543,34 @@ fn write_unless_late(dir: &Path, file: &str, content: &str, seconds: f64) -> Res
             return Ok(false);
         }
     }
+    check_heads(dir, file, content)?;
     write_atomic(&dir.join(file), content)?;
     Ok(true)
+}
+
+/// Whether `content` may stand as `file`: a findings file's one `heads:` line
+/// gives full commit ids, those of its round's record.
+///
+/// # Errors
+/// Names the file and what it read, or a record that cannot be read.
+fn check_heads(dir: &Path, file: &str, content: &str) -> Result<(), String> {
+    if let Some(round) = rounds::round_of_any(file)
+        && file.starts_with("findings-")
+    {
+        let heads = reviewed::heads_line(content)
+            .ok_or_else(|| format!("{file} has no one `heads:` line of full commit ids"))?;
+        let record = inputs::of_round(&trusted_files(dir, || read_carried(dir))?, round)?;
+        if let Some(had) = record.map(|record| record.heads())
+            && heads != had
+        {
+            return Err(format!(
+                "{file} read {}, not round {round}'s {}",
+                heads.join(","),
+                had.join(",")
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// `round`: fetch, then reserve the next round under the lock. Version
@@ -763,7 +805,12 @@ pub(super) fn adopt_text(
         match chosen {
             Err(why) => format!("unadopted {file} {why}"),
             Ok(None) => format!("unadopted {file} no comment of it counts on {pr}"),
-            Ok(Some(text)) if current.as_deref() == Some(text.as_str()) => format!("same {file}"),
+            Ok(Some(text)) if current.as_deref() == Some(text.as_str()) => {
+                match check_heads(dir, file, &text) {
+                    Ok(()) => format!("same {file}"),
+                    Err(why) => format!("unadopted {file} {why}"),
+                }
+            }
             Ok(Some(text)) => match write_unless_late(dir, file, &text, seconds) {
                 Ok(true) => format!("adopted {file}"),
                 Ok(false) => format!("unadopted {file} a later round was reserved since"),
@@ -802,7 +849,10 @@ pub fn round_adopt(args: &RoundAdoptArgs) -> Verb {
     } else {
         match chosen {
             None => "none",
-            Some(text) if text == local => "same",
+            Some(text) if text == local => {
+                check_heads(&context.dir, file, &text)?;
+                "same"
+            }
             Some(text) => {
                 if write_unless_late(&context.dir, file, &text, seconds)? {
                     "adopted"

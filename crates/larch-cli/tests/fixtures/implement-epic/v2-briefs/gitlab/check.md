@@ -28,7 +28,7 @@ Staged beside this brief:
 - `diff-<i>.patch`: each open PR's whole diff against its target;
 - `findings.md`: the findings you raised, or those of the reviewer you stand in for, each with its settled fix;
 - `answers.md`: the answer to each of them;
-- `fix-<i>.patch`: each open PR's fix commits alone;
+- `fix-<i>.patch`: each open PR's change since the head last read, the fix and anything pushed with it;
 - `highest`: the highest finding number of the step so far;
 - `heads`: each PR's head, one a line, `-` for a merged PR.
 

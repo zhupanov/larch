@@ -299,7 +299,8 @@ pub struct FakeState {
     pub trees: BTreeMap<String, String>,
     /// The comparison run on real repositories in place of `trees`.
     pub tree_judge: Option<TreeJudge>,
-    /// Merge bases by `project:left:right`, either order.
+    /// Merge bases by `project:left:right`, either order. One not listed, of
+    /// a change's target and its head, is that change's `merge_base`.
     pub merge_bases: BTreeMap<String, String>,
     /// Raw contents by `project:ref:path`; a missing one is no file.
     pub contents: BTreeMap<String, Vec<u8>>,
@@ -1703,6 +1704,15 @@ impl RunForge for FakeRunForge {
             .merge_bases
             .get(&format!("{project}:{left}:{right}"))
             .or_else(|| state.merge_bases.get(&format!("{project}:{right}:{left}")))
+            .or_else(|| {
+                // A change's target, by name or as merged, and its head.
+                let of = |change: &&FakeChange| {
+                    change.project == project
+                        && change.head == right
+                        && (change.base == left || change.base_commit.as_deref() == Some(left))
+                };
+                state.changes.values().find(of)?.merge_base.as_ref()
+            })
             .cloned()))
     }
 

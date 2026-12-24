@@ -124,6 +124,31 @@ pub fn panel(level: Level, added: &[Cli]) -> Vec<Cli> {
     panel
 }
 
+/// Leads the note of the panel a step was given.
+const PANEL_NOTE: &str = "its review panel: ";
+
+/// The note of the panel a step was given, `--add` included.
+#[must_use]
+pub fn panel_note(panel: &[Cli]) -> String {
+    let names: Vec<&str> = panel.iter().map(|cli| cli.as_str()).collect();
+    format!("{PANEL_NOTE}{}", names.join(" "))
+}
+
+/// The panel a step was given: its log's last [`panel_note`]; `None` when
+/// `panel` never ran for it.
+#[must_use]
+pub fn last_panel(log: &str) -> Option<Vec<Cli>> {
+    let (entries, _) = parse_timeline(&format!("### step\n{log}"));
+    entries
+        .iter()
+        .rev()
+        .filter(|entry| entry.phase == "note")
+        .find_map(|entry| {
+            let names = entry.text.strip_prefix(PANEL_NOTE)?;
+            names.split(' ').map(Cli::parse).collect()
+        })
+}
+
 /// `panel <reviewer> <reviewer>…`.
 #[must_use]
 pub fn panel_line(panel: &[Cli]) -> String {
