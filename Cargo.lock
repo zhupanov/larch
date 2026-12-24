@@ -3211,7 +3211,7 @@ dependencies = [
 
 [[package]]
 name = "larch-adapters"
-version = "59.0.0"
+version = "60.0.0"
 dependencies = [
  "automod",
  "aws-config",
@@ -3257,7 +3257,7 @@ dependencies = [
 
 [[package]]
 name = "larch-cli"
-version = "59.0.0"
+version = "60.0.0"
 dependencies = [
  "assert_cmd",
  "automod",
@@ -3291,7 +3291,7 @@ dependencies = [
 
 [[package]]
 name = "larch-core"
-version = "59.0.0"
+version = "60.0.0"
 dependencies = [
  "automod",
  "csv",
@@ -3314,11 +3314,11 @@ dependencies = [
 
 [[package]]
 name = "larch-harness-mark"
-version = "59.0.0"
+version = "60.0.0"
 
 [[package]]
 name = "larch-lint"
-version = "59.0.0"
+version = "60.0.0"
 dependencies = [
  "assert_cmd",
  "automod",
@@ -3342,7 +3342,7 @@ dependencies = [
 
 [[package]]
 name = "larch-test-support"
-version = "59.0.0"
+version = "60.0.0"
 dependencies = [
  "larch-adapters",
  "larch-core",
