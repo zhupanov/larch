@@ -190,12 +190,17 @@ pub fn check(text: &str, roots: &[String], steps: &[String]) -> Result<Vec<Named
 /// Whether `continuation-read` never carries a file of this name (rule 6):
 /// a dot file, a lock, the run's process-control files, a lift, binding or
 /// grant file, or a pid file.
+///
+/// Letter case makes no difference: on a volume
+/// that ignores it, a copy named `CARRIED` would replace `carried`.
 #[must_use]
 pub fn never_carried(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let name = name.as_str();
     name.starts_with('.')
         || std::path::Path::new(name)
             .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("lock") || ext.eq_ignore_ascii_case("pid"))
+            .is_some_and(|ext| ext == "lock" || ext == "pid")
         || matches!(
             name,
             "deadline" | "stopped" | "carried" | "cli-usage.tsv" | "pid"

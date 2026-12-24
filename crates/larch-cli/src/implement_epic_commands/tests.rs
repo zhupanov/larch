@@ -53,6 +53,7 @@ mod panel_briefs;
 mod post_merge_v2;
 mod prices;
 mod protocol;
+mod publications;
 mod real_paths;
 mod real_trees;
 mod record_once;

@@ -2010,6 +2010,16 @@ pub fn file_names(dir: &Path) -> Vec<String> {
     })
 }
 
+/// Every name in `dir`, or the error that kept one from being read.
+///
+/// # Errors
+/// A directory or an entry that can't be read.
+pub fn all_file_names(dir: &Path) -> std::io::Result<Vec<String>> {
+    fs::read_dir(dir)?
+        .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+        .collect()
+}
+
 /// The step `name` of `table`.
 ///
 /// # Errors

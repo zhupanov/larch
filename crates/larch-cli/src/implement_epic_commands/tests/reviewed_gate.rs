@@ -7,7 +7,8 @@
 mod reviewed_gate_tests {
     use super::super::{FakeWorkspace, World, block_on, check, lines, names, reviewed_at};
     use crate::implement_epic_commands::{
-        Outcome, ReviewedArgs, StepOnlyArgs, landing::land, reviewing::reviewed, steps,
+        Outcome, ReviewedArgs, StepOnlyArgs, landing::land, reviewing::reviewed,
+        round_files::read_carried, steps,
     };
     use larch_core::implement_epic::{
         ci::Conclusion,
@@ -283,8 +284,57 @@ mod reviewed_gate_tests {
             gate.comment("run-bot", "session-codex.md", "thread-0123456789\n");
             assert_eq!(lines(gate.record(&head)), ["next agreed"]);
             assert_eq!(gate.state(), StepState::Agreed);
-            let carried = fs::read_to_string(gate.dir().join("carried")).expect("carried");
-            assert_eq!(carried, "", "{carried}");
+            let carried = read_carried(&gate.dir()).expect("carried");
+            assert!(carried.names.is_empty(), "{carried:?}");
+        }
+    }
+
+    /// A `carried` list that can't be read blocks every round file until a
+    /// fetch verifies it: the gate then names the list and the way on.
+    #[test]
+    fn an_unreadable_carried_list_blocks_until_a_fetch_verifies_on_both_forges() {
+        for kind in KINDS {
+            for (list, why) in [
+                (&b"findings-1.m"[..], "cut short"),
+                (b"../findings-1.md\n", "no path"),
+                (b"\xff\n", "UTF-8"),
+                (b"/generation invalid\n", "no generation id"),
+                (
+                    b"/generation 0123456789ABCDEF0123456789ABCDEF\n",
+                    "no generation id",
+                ),
+            ] {
+                let head = sha('a');
+                let gate = Gate::new(kind, StepState::Review, &head);
+                reviewed_at(&gate.dir(), &head);
+                fs::write(gate.dir().join("carried"), list).expect("carried");
+                let refused = gate.verb(&head, false).expect_err("no fetch");
+                assert!(
+                    refused.contains(why) && refused.contains("round-fetch"),
+                    "{refused}"
+                );
+                // A fetch that finds nothing posted verifies nothing.
+                let refused = gate.record(&head).expect_err("nothing on the PR");
+                assert!(refused.contains("no review round ran"), "{refused}");
+                let review = format!("heads: {head}\n\n## 1. not blocking: a nit\n\ntext\n");
+                gate.comment("run-bot", "findings-1-codex.md", &review);
+                gate.comment("run-bot", "findings-1.md", &format!("heads: {head}\n"));
+                gate.comment("run-bot", "session-codex.md", "thread-0123456789\n");
+                assert_eq!(lines(gate.record(&head)), ["next agreed"]);
+            }
+        }
+    }
+
+    /// A round this run wrote counts beside a copy still pending: the list
+    /// names the copy before the file is there.
+    #[test]
+    fn a_local_round_counts_beside_a_pending_copy_on_both_forges() {
+        for kind in KINDS {
+            let head = sha('a');
+            let gate = Gate::new(kind, StepState::Review, &head);
+            reviewed_at(&gate.dir(), &head);
+            gate.file("carried", "findings-7.md\n");
+            assert_eq!(lines(gate.record(&head)), ["next agreed"]);
         }
     }
 
@@ -300,8 +350,8 @@ mod reviewed_gate_tests {
             gate.file("carried", "findings-1.md\nhandback.md\nlog.md\n");
             gate.comment("run-bot", "findings-1.md", &format!("heads: {head}\n"));
             assert_eq!(lines(gate.record(&head)), ["next agreed"]);
-            let carried = fs::read_to_string(gate.dir().join("carried")).expect("carried");
-            assert_eq!(carried, "handback.md\nlog.md\n");
+            let carried = read_carried(&gate.dir()).expect("carried");
+            assert_eq!(carried.names, ["handback.md", "log.md"]);
             let mut table = gate.world.run.table().expect("table");
             table.get_mut("s1").expect("s1").state = StepState::Review;
             gate.world.run.save_table(&table).expect("save");

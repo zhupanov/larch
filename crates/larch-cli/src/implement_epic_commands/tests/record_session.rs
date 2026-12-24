@@ -450,6 +450,32 @@ mod record_session_tests {
         }
     }
 
+    /// A costs comment whose replacement was cut short refuses a session
+    /// with no run directory, and is replaced and said with one.
+    #[test]
+    fn a_replacement_cut_short_is_recorded_again_from_the_run_on_both_forges() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let epic = names(kind).epic;
+            let (world, transcript) = world(kind, "claude-haiku-5-5");
+            let id = "0123456789abcdef0123456789abcdef";
+            let long = "x\n".repeat(40_000);
+            post(
+                &world,
+                epic,
+                &blocks::compose_publication("costs", KEY, id, &long)[0],
+            );
+            let mut given = args(epic, None, Some(KEY));
+            given.transcript = Some(transcript);
+            let refused = record_session(&given).expect_err("no run");
+            assert!(refused.contains("--run"), "{refused}");
+            given.run = Some(world.run.dir.clone());
+            let printed = lines(record_session(&given));
+            assert!(printed[0].starts_with(&format!("earlier unread {KEY}: ")));
+            assert_eq!(printed[1], format!("recorded {KEY} 1.00 {epic}"));
+            assert_eq!(marked(&world, epic, "costs", KEY).len(), 1);
+        }
+    }
+
     /// Acceptance 8, and the refusals: an unreadable `anomalies.md` fails
     /// before the forge is read (the epic here doesn't exist on it), as do
     /// a bad key and a bad note.

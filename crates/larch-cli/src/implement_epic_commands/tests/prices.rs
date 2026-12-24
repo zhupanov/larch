@@ -88,7 +88,14 @@ mod prices_tests {
             .comments
             .iter()
             .find(|comment| comment.body.contains("implement-epic:costs:"))
-            .map(|comment| comment.body.clone())
+            // The publication line's id is new for each write.
+            .and_then(|comment| {
+                comment
+                    .body
+                    .split("<!-- implement-epic:publication:")
+                    .next()
+            })
+            .map(str::to_owned)
     }
 
     fn the_agent_row(costs: &str) -> String {
