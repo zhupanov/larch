@@ -1517,6 +1517,7 @@ impl<'a> GitHubRunForge<'a> {
                 draft: value.get("draft").and_then(Value::as_bool).unwrap_or(false),
                 merge_commit: (state == ChangeState::Merged)
                     .then(|| text(&value, "merge_commit_sha")),
+                squash_commit: None,
                 url: text(&value, "html_url"),
                 global_id: None,
                 mergeable: larch_core::implement_epic::forge::with_stale_base(mergeable, behind),
@@ -1802,11 +1803,10 @@ impl<'a> GitHubRunForge<'a> {
                 Some(&body),
             )
             .await?;
-        let message = text(&value, "message");
         if matches!(status, 401 | 403) {
             return Err(status_failure(status, &value, "merge"));
         }
-        Ok(merge_result(status, &message, &text(&value, "sha")))
+        Ok(merge_result(status, &value))
     }
 
     async fn update(&self, reference: &str, head: &str) -> Result<UpdateResult, Failure> {
@@ -1883,30 +1883,39 @@ impl<'a> GitHubRunForge<'a> {
     }
 }
 
-/// Map a REST merge answer. A 405 for a review names what is owed: an open
-/// conversation is a thread, requested changes are changes, and a review or
-/// code owner is an approval.
+/// Map a REST merge answer. Only `merged: true` with a full commit id is a
+/// merge. A refusal's words name what it claims, a claim
+/// [`settle_merge`](larch_core::implement_epic::landing::settle_merge) checks:
+/// an open conversation is a thread, requested changes are changes, and a
+/// review or code owner is an approval. A base that moved under the request
+/// is matched first, since its message ends "Review and try the merge again."
 #[must_use]
-pub fn merge_result(status: u16, message: &str, sha: &str) -> MergeResult {
+pub fn merge_result(status: u16, value: &Value) -> MergeResult {
+    let message = text(value, "message");
     let lower = message.to_ascii_lowercase();
-    let kind = if lower.contains("conversation") {
-        Some(ReviewKind::Thread)
-    } else if lower.contains("changes requested") {
-        Some(ReviewKind::Changes)
-    } else if lower.contains("review") || lower.contains("code owner") {
-        Some(ReviewKind::Approval)
-    } else {
-        None
-    };
-    match (status, kind) {
-        (200, _) => MergeResult::Merged {
-            commit: sha.to_owned(),
-            squash_commit: None,
-        },
-        (409, _) => MergeResult::HeadMoved,
-        (405, _) if lower.contains("not allowed") => MergeResult::MethodNotAllowed,
-        (405, Some(kind)) => MergeResult::ReviewRequired(Review::new(kind, message)),
-        _ => MergeResult::Conflict(message.to_owned()),
+    let sha = text(value, "sha");
+    let merged = value.get("merged").and_then(Value::as_bool) == Some(true);
+    let answered = || format!("GitHub answered {status}: {message}");
+    let review = |kind| MergeResult::ReviewRequired(Review::new(kind, message.as_str()));
+    match status {
+        200 if merged && larch_core::implement_epic::timeline::is_full_sha(&sha) => {
+            MergeResult::Merged {
+                commit: sha,
+                squash_commit: None,
+            }
+        }
+        409 => MergeResult::HeadMoved,
+        405 if lower.contains("already in progress") => MergeResult::Unknown(answered()),
+        405 if lower.contains("base branch was modified") => MergeResult::Refused(answered()),
+        405 if lower.contains("not allowed") => MergeResult::MethodNotAllowed,
+        405 if lower.contains("conversation") => review(ReviewKind::Thread),
+        405 if lower.contains("changes requested") => review(ReviewKind::Changes),
+        405 if lower.contains("review") || lower.contains("code owner") => {
+            review(ReviewKind::Approval)
+        }
+        408 => MergeResult::Unknown(answered()),
+        400..=499 => MergeResult::Refused(answered()),
+        _ => MergeResult::Unknown(answered()),
     }
 }
 
@@ -2906,10 +2915,31 @@ impl GitHubRunForge<'_> {
             )
             .await
         {
-            Ok(_) => Ok(MergeResult::Queued),
-            Err(error) if error.kind == FailureKind::Denied => Err(error),
-            Err(error) => Ok(MergeResult::Conflict(error.detail)),
+            Ok(data)
+                if data
+                    .pointer("/enqueuePullRequest/mergeQueueEntry")
+                    .is_some_and(Value::is_object) =>
+            {
+                Ok(MergeResult::Queued)
+            }
+            Ok(_) => Ok(MergeResult::Unknown(
+                "GitHub's answer names no queue entry".to_owned(),
+            )),
+            Err(error) if error.kind == FailureKind::Rejected => {
+                Ok(MergeResult::Refused(error.detail))
+            }
+            Err(error) => Err(error),
         }
+    }
+
+    async fn queued(&self, change: &str) -> Result<bool, Failure> {
+        let (repository, number) = parts(change)?;
+        let query = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){mergeQueueEntry{state}}}}";
+        let variables = json!({"o": repository.owner(), "r": repository.name(), "n": number});
+        let data = self.graphql(query, variables).await?;
+        Ok(data
+            .pointer("/repository/pullRequest/mergeQueueEntry")
+            .is_some_and(Value::is_object))
     }
 
     async fn close_change(&self, change: &str) -> Result<(), Failure> {

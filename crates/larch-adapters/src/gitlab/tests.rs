@@ -1827,6 +1827,77 @@ mod gitlab_tests {
         harness.finish();
     }
 
+    /// Only an MR shown merged at the head asked for is a merge, at the
+    /// revision GitLab names or, after a fast-forward, its own head once the
+    /// target holds it.
+    #[test]
+    fn a_merge_is_what_the_returned_mr_shows() {
+        use crate::gitlab::GitLabRunForge;
+        use larch_core::implement_epic::forge::{MergeResult, RunForge};
+        let put = "/api/v4/projects/group%2Fsub%2Fproject/merge_requests/7/merge";
+        let branch = "/api/v4/projects/group%2Fsub%2Fproject/repository/branches/main";
+        let base = "/api/v4/projects/group%2Fsub%2Fproject/repository/merge_base?refs%5B%5D=tip&refs%5B%5D=old";
+        let open = merge_request_json("old", "mergeable", None);
+        let no_commit = open.replacen("\"opened\"", "\"merged\"", 1);
+        let with_commit = no_commit.replacen(
+            "\"merge_commit_sha\":null",
+            "\"merge_commit_sha\":\"3e6\"",
+            1,
+        );
+        let tip = r#"{"name":"main","commit":{"id":"tip"}}"#;
+        let harness = Harness::new(
+            vec![
+                Exchange::new("PUT", put, 200, &open),
+                Exchange::new("PUT", put, 200, &open),
+                Exchange::new("PUT", put, 200, "{}"),
+                Exchange::new("PUT", put, 200, &with_commit),
+                Exchange::new("PUT", put, 200, &no_commit),
+                Exchange::new("GET", branch, 200, tip),
+                Exchange::new("GET", base, 200, r#"{"id":"old"}"#),
+                Exchange::new("PUT", put, 200, &no_commit),
+                Exchange::new("GET", branch, 200, tip),
+                Exchange::new("GET", base, 200, r#"{"id":"other"}"#),
+                Exchange::new("PUT", put, 405, r#"{"message":"405 Method Not Allowed"}"#),
+            ],
+            &["fake-token"],
+        );
+        let forge = GitLabRunForge::new(
+            &harness.client,
+            larch_core::gitlab::GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let mr = "group/sub/project!7";
+        let merge = || {
+            harness.run(RunForge::merge(
+                &forge,
+                mr,
+                "old",
+                larch_core::implement_epic::settings::MergeMethod::Merge,
+                None,
+            ))
+        };
+        let at_commit = |commit: &str| {
+            Ok(MergeResult::Merged {
+                commit: commit.to_owned(),
+                squash_commit: None,
+            })
+        };
+        assert!(matches!(merge(), Ok(MergeResult::Unknown(_))));
+        assert!(matches!(
+            harness.run(RunForge::enqueue(&forge, mr, "old")),
+            Ok(MergeResult::Unknown(_))
+        ));
+        assert_eq!(
+            merge().expect_err("no MR in the answer").kind,
+            larch_core::implement_epic::forge::FailureKind::Other
+        );
+        assert_eq!(merge(), at_commit("3e6"));
+        assert_eq!(merge(), at_commit("old"));
+        assert!(matches!(merge(), Ok(MergeResult::Unknown(_))));
+        assert!(matches!(merge(), Ok(MergeResult::Refused(_))));
+        harness.finish();
+    }
+
     #[test]
     // One scripted conversation keeps the request order readable end to end.
     #[allow(clippy::too_many_lines)]

@@ -93,6 +93,7 @@ pub struct FakeChange {
     pub base_commit: Option<String>,
     pub draft: bool,
     pub merge_commit: Option<String>,
+    pub squash_commit: Option<String>,
     pub mergeable: Mergeability,
     /// `Behind` is a stale base, not a rebase the forge asks for.
     pub stale_base: bool,
@@ -266,6 +267,10 @@ pub struct FakeState {
     pub updates: BTreeMap<String, VecDeque<UpdateResult>>,
     /// Scripted merge results per change; empty means merged.
     pub merges: BTreeMap<String, VecDeque<MergeResult>>,
+    /// Changes whose next merge happens but whose answer is lost.
+    pub lost_merges: BTreeSet<String>,
+    /// Changes in the merge queue or set to auto-merge.
+    pub queued: BTreeSet<String>,
     /// Scripted GitLab rebase results per change; empty means `Rebased`.
     pub rebases: BTreeMap<String, VecDeque<RebaseResult>>,
     /// Scripted merge statuses per change, with whether GitLab is still
@@ -483,6 +488,7 @@ impl FakeRunForge {
                 base_commit: None,
                 draft: false,
                 merge_commit: None,
+                squash_commit: None,
                 mergeable: Mergeability::Clean,
                 stale_base: false,
                 queue: false,
@@ -882,6 +888,7 @@ impl FakeRunForge {
             base_commit: change.base_commit.clone(),
             draft: change.draft,
             merge_commit: change.merge_commit.clone(),
+            squash_commit: change.squash_commit.clone(),
             url: format!("https://forge.test/{reference}"),
             // GitLab names a closing MR by its global id; the fake's is the iid.
             global_id: reference
@@ -963,6 +970,10 @@ impl FakeRunForge {
             .get_mut(change)
             .ok_or_else(|| not_found(change))?;
         if let Some(result) = scripted {
+            // A forge that refuses for a review shows that review.
+            if let MergeResult::ReviewRequired(review) = &result {
+                item.mergeable = Mergeability::ReviewRequired(review.clone());
+            }
             return Ok(result);
         }
         if !allowed {
@@ -989,11 +1000,16 @@ impl FakeRunForge {
             .ok_or_else(|| not_found(change))?;
         item.state = ChangeState::Merged;
         item.merge_commit = Some(commit.clone());
+        item.squash_commit = squashed.then(|| commit.clone());
+        let lost = state.lost_merges.remove(change);
         let flag = squash.map_or_else(String::new, |on| format!(" squash={on}"));
         state
             .calls
             .push(format!("merge {change} {head} {}{flag}", method.as_str()));
         drop(state);
+        if lost {
+            return Err(Failure::new(FailureKind::Timeout, "the answer was lost"));
+        }
         Ok(MergeResult::Merged {
             squash_commit: squashed.then(|| commit.clone()),
             commit,
@@ -2019,6 +2035,14 @@ impl RunForge for FakeRunForge {
     fn enqueue<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, MergeResult> {
         self.log(format!("enqueue {change}"));
         boxed(self.do_merge(change, head, MergeMethod::Merge, None))
+    }
+
+    fn queued<'a>(&'a self, change: &'a str) -> RunFuture<'a, bool> {
+        boxed(Ok(self.state().queued.contains(change)))
+    }
+
+    fn read_pause(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(std::future::ready(()))
     }
 
     fn close_change<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()> {

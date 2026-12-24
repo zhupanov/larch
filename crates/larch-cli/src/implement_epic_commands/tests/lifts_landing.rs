@@ -866,6 +866,26 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
         assert!(log.contains(&format!(" merged: {} ", lifting.pr)), "{log}");
     }
 
+    /// A lifted merge whose answer is lost is found by reading the PR: one
+    /// merge, and the lift's own report line.
+    #[test]
+    fn a_lifted_merge_with_a_lost_answer_is_landed_once() {
+        for kind in KINDS {
+            let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
+            let pr = lifting.pr.clone();
+            lifting.world.forge.state().lost_merges.insert(pr.clone());
+            let lines = lifting.land();
+            assert_eq!(last(&lines), "merged s1", "{lines:?}");
+            assert!(lines.iter().any(|line| line.starts_with("approvals\t")));
+            let sent = format!("merge {pr} ");
+            let calls = lifting.calls();
+            assert_eq!(
+                calls.iter().filter(|call| call.starts_with(&sent)).count(),
+                1
+            );
+        }
+    }
+
     /// A skill step's PR, its head a PR state under protocol 2, is never
     /// lifted, even with the operator's answer.
     #[test]

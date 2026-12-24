@@ -290,6 +290,8 @@ pub struct ChangeRequest {
     pub base_commit: Option<String>,
     pub draft: bool,
     pub merge_commit: Option<String>,
+    /// The commit a GitLab squash made; `None` with no squash and on GitHub.
+    pub squash_commit: Option<String>,
     pub url: String,
     /// The forge's global id of the change, the form that names it as an
     /// issue's closer: GitLab's `gid://gitlab/MergeRequest/<id>`; `None` on
@@ -338,6 +340,15 @@ pub enum MergeResult {
         commit: String,
         squash_commit: Option<String>,
     },
+    /// Merged, but at this other head: the caller reports it.
+    MergedElsewhere(String),
+    /// The answer leaves open whether the forge took the request.
+    /// [`super::landing::settle_merge`] reads the change again; what is left
+    /// after it is never sent again at once.
+    Unknown(String),
+    /// Refused for certain, with no conflict or owed review shown: read the
+    /// change again and retry.
+    Refused(String),
     /// The method is not allowed: try the next one.
     MethodNotAllowed,
     /// The head moved before the merge.
@@ -1297,6 +1308,11 @@ pub trait RunForge: Send + Sync {
     /// lives in.
     fn source_clone<'a>(&'a self, change: &'a str) -> RunFuture<'a, SourceClone>;
     fn enqueue<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, MergeResult>;
+    /// Whether the change is in the merge queue (GitHub) or set to
+    /// auto-merge (GitLab).
+    fn queued<'a>(&'a self, change: &'a str) -> RunFuture<'a, bool>;
+    /// The pause between two tries of one read.
+    fn read_pause(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
     fn close_change<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()>;
     fn branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, Option<Branch>>;
     fn delete_branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, ()>;
@@ -1554,6 +1570,14 @@ macro_rules! impl_run_forge {
 
             fn rebase<'a>(&'a self, change: &'a str, head: &'a str, wait: $crate::implement_epic::forge::RebaseWait,) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::RebaseResult> {
                 Box::pin(self.rebase(change, head, wait))
+            }
+
+            fn queued<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, bool> {
+                Box::pin(self.queued(change))
+            }
+
+            fn read_pause(&self) -> ::std::pin::Pin<Box<dyn ::std::future::Future<Output = ()> + Send + '_>> {
+                Box::pin(::tokio::time::sleep(self.read_poll))
             }
 
             fn recheck_mergeability<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {

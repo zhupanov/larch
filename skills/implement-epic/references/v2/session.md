@@ -159,7 +159,7 @@ A `merge_after`, a check around the merge, an approval, a `blocked` landing and 
 - `landed <project> <commit>`: `post-merge` for each, as *One step's hand-back* says, and `clean` once.
 - `review-required`: it waits on its approval row.
 - `owner <step> why=conflict|red`: the red is counted once; a reformat became an issue step (`fallback`); a review owner (*Act on every `next` line*) with that `--why`.
-- `blocked no review of <head>`: as in *One step's hand-back*. `its review unread` or an unmet `merge_after`: later. A landing still running: wait. `tries 5`: land again later.
+- `blocked no review of <head>`: as in *One step's hand-back*. `its review unread` or an unmet `merge_after`: later. A landing still running: wait. `tries 5`: land again later. `merge outcome unknown <PR>`: land again later, up to 30 minutes on; it checks the PR and sends no second merge before then. `<PR> merged at <head>, not at <head>`: the merged head is not the agreed one; read the PR, record nothing as merged, and ask the operator.
 - `blocked <step> left-lifted <why>`: wind down `blocked` (*Ending early*), the line in its why.
 - A note asking for another round before landing: a review owner `--why other` (none while draining).
 

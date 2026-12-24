@@ -84,39 +84,68 @@ mod github_run_forge_tests {
         assert_eq!(squash_policy(false, true, true), SquashPolicy::Never);
         assert_eq!(squash_policy(true, false, false), SquashPolicy::Always);
         assert_eq!(squash_policy(true, true, false), SquashPolicy::DefaultOff);
+    }
+
+    /// Only a success that says `merged: true` with a full commit id is a
+    /// merge; a refusal keeps what it claims, and a moved base claims nothing.
+    #[test]
+    fn a_merge_answer_is_a_merge_a_refusal_or_unknown() {
+        let sha = "a".repeat(40);
         assert_eq!(
-            merge_result(200, "", "abc1234"),
+            merge_result(200, &json!({"merged": true, "sha": sha})),
             MergeResult::Merged {
-                commit: "abc1234".to_owned(),
+                commit: sha.clone(),
                 squash_commit: None
             }
         );
+        for unclear in [
+            Value::Null,
+            json!({"merged": false, "sha": sha}),
+            json!({"merged": true}),
+            json!({"merged": true, "sha": "abc1234"}),
+            json!({"sha": sha}),
+        ] {
+            assert!(matches!(
+                merge_result(200, &unclear),
+                MergeResult::Unknown(_)
+            ));
+        }
+        let refused = |status, message: &str| merge_result(status, &json!({"message": message}));
         for (message, kind) in [
             ("A conversation must be resolved", ReviewKind::Thread),
             ("Changes requested by a reviewer", ReviewKind::Changes),
             ("Waiting on code owner review", ReviewKind::Approval),
+            (
+                "At least 1 approving review is required",
+                ReviewKind::Approval,
+            ),
         ] {
             assert_eq!(
-                merge_result(405, message, ""),
+                refused(405, message),
                 MergeResult::ReviewRequired(Review::new(kind, message))
             );
         }
         assert_eq!(
-            merge_result(409, "Head branch was modified", ""),
+            refused(409, "Head branch was modified"),
             MergeResult::HeadMoved
         );
         assert_eq!(
-            merge_result(405, "Merge commits are not allowed", ""),
+            refused(405, "Merge commits are not allowed"),
             MergeResult::MethodNotAllowed
         );
-        assert!(matches!(
-            merge_result(405, "At least 1 approving review is required", ""),
-            MergeResult::ReviewRequired(_)
-        ));
-        assert!(matches!(
-            merge_result(405, "Pull Request is not mergeable", ""),
-            MergeResult::Conflict(_)
-        ));
+        for (status, message) in [
+            (
+                405,
+                "Base branch was modified. Review and try the merge again.",
+            ),
+            (405, "Pull Request is not mergeable"),
+            (422, "Validation Failed"),
+        ] {
+            assert!(matches!(refused(status, message), MergeResult::Refused(_)));
+        }
+        for (status, message) in [(405, "Merge already in progress"), (502, "Bad gateway")] {
+            assert!(matches!(refused(status, message), MergeResult::Unknown(_)));
+        }
     }
 
     #[test]
@@ -3023,7 +3052,7 @@ mod github_run_forge_tests {
                 "PUT",
                 "/repos/o/r/pulls/7/merge",
                 200,
-                json!({"sha": "m1", "merged": true, "message": "Pull Request successfully merged"}),
+                json!({"sha": "a".repeat(40), "merged": true, "message": "Pull Request successfully merged"}),
             ),
             ("POST", "/repos/o/r/issues/7/comments", 201, Value::Null),
             ("GET", "/repos/o/r/issues/7/comments", 200, Value::Null),
@@ -3127,7 +3156,7 @@ mod github_run_forge_tests {
             json!({"sha": APPROVAL_HEAD, "merge_method": "squash"})
         );
         assert!(writes[2].starts_with("POST /repos/o/r/issues/7/comments "));
-        assert!(writes[2].contains("merged it as `m1`"), "{}", writes[2]);
+        assert!(writes[2].contains(&"a".repeat(40)), "{}", writes[2]);
         assert!(state.path().join("github.com_99_7.lifts").exists());
         assert!(!state.path().join("github.com_99.lock").exists());
     }

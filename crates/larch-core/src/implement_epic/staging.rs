@@ -401,6 +401,7 @@ mod tests {
             base_commit: None,
             draft: false,
             merge_commit: None,
+            squash_commit: None,
             url: format!("https://forge.test/{reference}"),
             global_id: None,
             mergeable: Mergeability::Clean,
