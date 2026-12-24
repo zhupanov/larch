@@ -7,12 +7,13 @@
 //! `inputs-<n>-<reviewer>-<cli>-<attempt>-<digest>.md`. A line of another key
 //! is a later larch's and is passed over.
 
+use super::calls::Call;
 use super::checks::{self, Files, Share};
 use super::forge::{ChangeRequest, ChangeState, Failure, RunForge};
 use super::identity::same_change;
 use super::panel_pins::Cli;
 use super::reviewed::{answers, heads_of, reviewer_file};
-use super::rounds::after_of;
+use super::rounds::{after_of, is_check};
 use super::table::project_of;
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
@@ -20,6 +21,9 @@ use std::fmt::Write as _;
 
 /// The role of a round only votes ran in: it read no change whole.
 pub const PANEL: &str = "panel";
+
+/// The role of a round whose reviewers read the change.
+pub const REVIEW: &str = "review";
 
 /// One PR of a round, `-` for a value it has not.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -344,12 +348,22 @@ pub fn of_round(files: &Files, round: u32) -> Result<Option<Inputs>, String> {
         .transpose()
 }
 
+/// Whether round `round` checked fixes and reviewed nothing, by its mark, its
+/// record's role or a reviewer's file.
+fn checked(files: &Files, round: u32) -> bool {
+    files.contains_key(&format!("after-{round}.md"))
+        || matches!(of_round(files, round), Ok(Some(record)) if record.role != REVIEW)
+        || files.iter().any(|(name, text)| {
+            reviewer_file(name).is_some_and(|(of, _)| of == round) && is_check(text)
+        })
+}
+
 /// The step's first review before round `round`: its round, and the reviewers
-/// that answered it.
+/// that answered it. A check, as of a failed job's fix, is none.
 fn first_review(files: &Files, round: u32) -> Option<(u32, Vec<&str>)> {
     let ran = || {
         let ran = files.keys().filter_map(|name| reviewer_file(name));
-        ran.filter(|(ran, _)| *ran < round)
+        ran.filter(|(ran, _)| *ran < round && !checked(files, *ran))
     };
     let first = ran().map(|(round, _)| round).min()?;
     let of_first = ran().filter(|(round, _)| *round == first);
@@ -365,6 +379,54 @@ pub fn first_panel(step: &str, files: &Files, round: u32) -> Option<Vec<String>>
         .map(|inputs| inputs.panel)
 }
 
+/// The reviewers that may check in round `round`: those of its record's panel
+/// and plan, and those that answered the first review. Empty when nothing tells.
+#[must_use]
+pub fn parties(files: &Files, round: u32) -> Vec<String> {
+    let mut parties: Vec<String> = first_review(files, round)
+        .into_iter()
+        .flat_map(|(_, first)| first)
+        .map(str::to_owned)
+        .collect();
+    if let Ok(Some(record)) = of_round(files, round) {
+        parties.extend(record.panel);
+        parties.extend(record.plan.into_iter().map(|share| share.reviewer));
+    }
+    parties
+}
+
+/// Put each of `others` that `reviewers` lacks at the place [`Cli::ALL`] gives
+/// it among them.
+fn placed(reviewers: &mut Vec<String>, others: &[&str]) {
+    let place = |name: &str| Cli::ALL.iter().position(|cli| cli.as_str() == name);
+    for reviewer in others {
+        if !reviewers.iter().any(|had| had == reviewer) {
+            let after = |had: &String| place(had) > place(reviewer);
+            let at = reviewers.iter().position(after);
+            reviewers.insert(at.unwrap_or(reviewers.len()), (*reviewer).to_owned());
+        }
+    }
+}
+
+/// The [`parties`] of check round `round` in the order they substitute for one
+/// another, each with whether it answered the step's first review.
+#[must_use]
+pub fn substitutes(files: &Files, round: u32) -> Vec<(String, bool)> {
+    let record = of_round(files, round).ok().flatten();
+    let mut order = record.map_or_default(|record| record.panel);
+    let parties = parties(files, round);
+    let others: Vec<&str> = parties.iter().map(String::as_str).collect();
+    placed(&mut order, &others);
+    let first = first_review(files, round).map_or_else(Vec::new, |(_, first)| first);
+    order
+        .into_iter()
+        .map(|name| {
+            let answered = first.contains(&name.as_str());
+            (name, answered)
+        })
+        .collect()
+}
+
 /// Each checker's share of round `source`'s findings in check round `round`.
 ///
 /// By the rule of `checks plan`, among the reviewers that answered the step's
@@ -378,16 +440,9 @@ pub fn plan(
     (round, source): (u32, u32),
     panel: &[String],
 ) -> Result<Vec<Share>, String> {
-    let place = |name: &str| Cli::ALL.iter().position(|cli| cli.as_str() == name);
     let mut reviewers = panel.to_vec();
     if let Some((_, first)) = first_review(files, round) {
-        for reviewer in &first {
-            if !reviewers.iter().any(|had| had == reviewer) {
-                let after = |had: &String| place(had) > place(reviewer);
-                let at = reviewers.iter().position(after);
-                reviewers.insert(at.unwrap_or(reviewers.len()), (*reviewer).to_owned());
-            }
-        }
+        placed(&mut reviewers, &first);
         reviewers.retain(|reviewer| first.contains(&reviewer.as_str()));
     }
     if reviewers.is_empty() {
@@ -695,11 +750,11 @@ pub fn ended_call(
     inputs: &str,
     (round, reviewer): (u32, &str),
     (by, attempt): (&str, u8),
-    start: &str,
+    (start, end): (&str, &str),
     result: &str,
 ) -> (String, String) {
     let text = format!(
-        "inputs: {}\nreviewer: {reviewer}\nby: {by}\nattempt: {attempt}\nstart: {start}\nresult: {result}\n",
+        "inputs: {}\nreviewer: {reviewer}\nby: {by}\nattempt: {attempt}\nstart: {start}\nend: {end}\nresult: {result}\n",
         digest(inputs)
     );
     let name = format!(
@@ -735,6 +790,50 @@ fn addition_in_form(words: &[&str], text: &str) -> bool {
             }
             _ => false,
         }
+}
+
+/// Each ended call of round `round`.
+pub fn ended(files: &Files, round: u32) -> impl Iterator<Item = Call<'_>> {
+    files.iter().filter_map(move |(name, text)| {
+        let (of, words) = named(name)?;
+        if of != round || words.len() != 4 || !addition_in_form(&words, text) {
+            return None;
+        }
+        let start = value(text, "start")?;
+        Some(Call {
+            reviewer: value(text, "reviewer")?,
+            by: value(text, "by")?,
+            attempt: value(text, "attempt")?,
+            start,
+            // A file of an earlier larch names no end.
+            end: value(text, "end").unwrap_or(start),
+            status: value(text, "result")?,
+        })
+    })
+}
+
+/// Each reviewer's part of round `round`: the reviewer, and the numbers of the
+/// findings it was given as the file lists them, `-` for a review's.
+pub fn parts(files: &Files, round: u32) -> impl Iterator<Item = (&str, &str)> {
+    files.iter().filter_map(move |(name, text)| {
+        let (of, words) = named(name)?;
+        let whole = of == round && words.len() == 1 && addition_in_form(&words, text);
+        whole.then_some((value(text, "reviewer")?, value(text, "findings")?))
+    })
+}
+
+/// Take from `files` each addition to another record than its round's, or in
+/// no addition's form: it counts for nothing. A line for each.
+pub fn drop_strays(step: &str, files: &mut Files) -> Vec<String> {
+    let stray = |(name, text): (&String, &String)| {
+        let why = fault(step, name, text, files).filter(|_| name.matches('-').count() > 1)?;
+        Some((name.clone(), format!("skipped {name}: {why}")))
+    };
+    let strays: Vec<(String, String)> = files.iter().filter_map(stray).collect();
+    for (name, _) in &strays {
+        files.remove(name);
+    }
+    strays.into_iter().map(|(_, line)| line).collect()
 }
 
 /// `step`'s records among its trusted files, by their names; a record quoted
