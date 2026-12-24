@@ -92,8 +92,9 @@ pub fn governance_gate(arguments: &[OsString]) -> ExitCode {
     };
     let verdict = evaluate_live_gate(&request);
     if request.envelope {
-        emit_preflight_envelope(&verdict);
-        return if verdict.ok() || permits_semantic_revalidation(&verdict) {
+        let (admitted, envelope) = preflight_answer(&verdict);
+        print!("{envelope}");
+        return if admitted {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
@@ -461,9 +462,13 @@ fn permits_semantic_revalidation(verdict: &GovernanceGateVerdict) -> bool {
         && verdict.freshness.reasons == [REASON_STALE_PLAN_BASE_SCOPE]
 }
 
-fn emit_preflight_envelope(verdict: &GovernanceGateVerdict) {
-    println!("GOVERNANCE_OK={}", verdict.ok());
-    println!(
+/// Decide whether preflight may go on, and render the envelope that tells it.
+fn preflight_answer(verdict: &GovernanceGateVerdict) -> (bool, String) {
+    let admitted = verdict.ok() || permits_semantic_revalidation(verdict);
+    let mut envelope = String::new();
+    let _ = writeln!(envelope, "GOVERNANCE_OK={}", verdict.ok());
+    let _ = writeln!(
+        envelope,
         "PERMITS_SEMANTIC_REVALIDATION={}",
         permits_semantic_revalidation(verdict)
     );
@@ -474,9 +479,17 @@ fn emit_preflight_envelope(verdict: &GovernanceGateVerdict) {
         .filter(|reason| reason.as_str() == REASON_STALE_PLAN_BASE_SCOPE)
         .cloned()
         .collect::<Vec<_>>();
-    println!("SEMANTIC_REASONS={}", semantic.join(","));
-    println!("BLOCKING_REASONS={}", verdict.blocking_reasons().join(","));
-    println!("REPORT_ONLY_COUNT={}", verdict.owners.report_only.len());
+    let _ = writeln!(envelope, "SEMANTIC_REASONS={}", semantic.join(","));
+    let _ = writeln!(
+        envelope,
+        "BLOCKING_REASONS={}",
+        verdict.blocking_reasons().join(",")
+    );
+    let _ = writeln!(
+        envelope,
+        "REPORT_ONLY_COUNT={}",
+        verdict.owners.report_only.len()
+    );
     for (index, (token, command)) in verdict
         .owners
         .report_only
@@ -484,15 +497,25 @@ fn emit_preflight_envelope(verdict: &GovernanceGateVerdict) {
         .zip(&verdict.owners.cleanup_commands)
         .enumerate()
     {
-        println!("REPORT_ONLY_{index}={}", envelope_line(token));
-        println!("CLEANUP_{index}={}", envelope_line(command));
+        let _ = writeln!(envelope, "REPORT_ONLY_{index}={}", envelope_line(token));
+        let _ = writeln!(envelope, "CLEANUP_{index}={}", envelope_line(command));
     }
-    if !verdict.ok() && !permits_semantic_revalidation(verdict) {
-        println!(
+    if !admitted {
+        let _ = writeln!(
+            envelope,
             "REFUSAL_TEXT={}",
             envelope_line(&format_gate_refusal("/implement preflight", verdict))
         );
     }
+    (admitted, envelope)
+}
+
+/// Answer preflight's gate call in this process, as the command would.
+#[cfg(test)]
+pub fn preflight_gate_answer(arguments: &[OsString]) -> (bool, String) {
+    let request = parse_gate_arguments(arguments).expect("preflight's gate arguments");
+    assert!(request.envelope, "preflight reads the envelope");
+    preflight_answer(&evaluate_live_gate(&request))
 }
 
 /// Refresh a preflight-bound receipt after semantic scope revalidation.
