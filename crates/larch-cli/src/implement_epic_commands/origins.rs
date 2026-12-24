@@ -19,7 +19,8 @@ use super::{
 use larch_core::implement_epic::{
     brief::{Role, description},
     cost::owner_step,
-    operator_answers::{ANSWERED, answer_for, parse_answered},
+    evidence::Evidence,
+    operator_answers::Answered,
     origins::{
         INPUTS, Input, REPORTS, Reported, Row, WORDS, answering, failed_clone, operator_inputs,
         parse_inputs, parse_reported, parse_words, put_word, render_inputs, render_reported,
@@ -300,15 +301,12 @@ pub fn read_inbox(run: &Run, done: &[String], pace: &Pace) -> Result<Vec<String>
         write_atomic(&dir.join(WORDS), &render_words(&words))?;
         write_atomic(&dir.join(REPORTS), &render_reported(&reports))?;
     }
-    let answered = parse_answered(&read_ledger(&dir.join(ANSWERED))?)?;
+    let answered = Evidence::<Answered>::read(&dir)?;
     let mut lines: Vec<String> = questions(Some(&run.dir))
         .iter()
         .filter_map(|row| {
-            let index = answer_for(&answered, &row.reference, &row.why)?;
-            Some(format!(
-                "answer\t{}\t{}",
-                row.reference, answered[index].answer
-            ))
+            let answer = answered.to(&row.reference, &row.why)?;
+            Some(format!("answer\t{}\t{}", row.reference, answer.answer))
         })
         .collect();
     lines.extend(

@@ -15,13 +15,14 @@ use super::{
     write_atomic,
 };
 use larch_core::implement_epic::{
+    evidence::{Evidence, Record, Rewrite},
     grants::{
-        GRANTS, Grant, end_grants, grant_entry, grant_refusal, hold_ended, hold_entry, hold_head,
-        loop_ended, loop_ended_cell, next_grant, parse_grants, render_grants, split_projects,
+        Grant, grant_entry, grant_refusal, hold_ended, hold_entry, hold_head, loop_ended,
+        loop_ended_cell, split_projects,
     },
     ledger::cell_text,
     operator_answers::{ASKED, parse_asked},
-    origins::{Input, WORDS, Word, cut_hold, parse_words, put_hold, said, said_grant, take_grant},
+    origins::{Input, WORDS, Word, cut_hold, parse_words, put_hold, said, take_grant},
     table::project_of,
     utc_now,
 };
@@ -39,13 +40,26 @@ fn read(dir: &Path, name: &str) -> String {
     fs::read_to_string(dir.join(name)).unwrap_or_default()
 }
 
-/// A loop file that writes build on (`grants.tsv`, `granted.tsv`,
-/// `answers.md`): empty when missing.
+/// A loop file that writes build on, as `answers.md`: empty when missing.
+/// The ledgers that authorize a lift are read as [`Evidence`] alone.
 ///
 /// # Errors
 /// Names the file when it is there but can't be read.
 pub(super) fn read_ledger(path: &Path) -> Result<String, String> {
     read_optional(path).map(Option::unwrap_or_default)
+}
+
+/// Write a ledger's next text.
+pub(super) fn rewrite(next: &Rewrite) -> Result<(), String> {
+    write_atomic(next.path(), next.text())
+}
+
+/// Put the ledger `read` gave back as it was, after a later write failed.
+pub(super) fn put_back<R: Record>(read: &Evidence<R>) {
+    let _ = match read.original() {
+        Some(text) => write_atomic(read.path(), text),
+        None => fs::remove_file(read.path()).map_err(|error| error.to_string()),
+    };
 }
 
 /// Whether the loop directory `dir` is protocol 2's, with its ledger.
@@ -83,13 +97,11 @@ fn under_way(dir: &Path) -> Result<String, String> {
 
 /// Append `entry` to the loop's `answers.md`; when it can't be read or
 /// written, put `grants.tsv` back to `before`.
-fn add_answer(dir: &Path, entry: &str, before: &str) -> Result<(), String> {
+fn add_answer(dir: &Path, entry: &str, before: &Evidence<Grant>) -> Result<(), String> {
     let path = dir.join("answers.md");
     read_ledger(&path)
         .and_then(|answers| write_atomic(&path, &format!("{answers}{entry}")))
-        .inspect_err(|_| {
-            let _ = write_atomic(&dir.join(GRANTS), before);
-        })
+        .inspect_err(|_| put_back(before))
 }
 
 pub fn grant(args: &LoopGrantArgs) -> Verb {
@@ -106,8 +118,8 @@ pub fn grant(args: &LoopGrantArgs) -> Verb {
 /// `words`, and between sessions add it to `answers.md`.
 ///
 /// # Errors
-/// Refuses protocol 1, no loop under way, a malformed or unnamed project,
-/// empty words, words none of `inputs`, the host's operator inputs, holds,
+/// Refuses protocol 1, no loop under way, a malformed project, words other
+/// than `lift approvals for` exactly these projects (#9523), words none of `inputs`, the host's operator inputs, holds,
 /// a turn that gave a grant already (#9734), an unreadable `grants.tsv`, or a lock that can't be taken;
 /// each writes nothing.
 pub fn give_from(
@@ -127,22 +139,15 @@ pub fn give_from(
     if let Some(why) = grant_refusal(projects, words, gitlab) {
         return Err(refused(why));
     }
-    let turn = said_grant(inputs, words).map_err(refused)?;
-    let before = read_ledger(&dir.join(GRANTS)).map_err(refused)?;
-    let mut rows = parse_grants(&before).map_err(refused)?;
-    let id = next_grant(&rows);
+    let input = said(inputs, words).map_err(refused)?;
+    let grants = Evidence::<Grant>::read(dir).map_err(|why| refused(why.into()))?;
+    let id = grants.next_id();
     // First, naming the grant: with no such grant it was cut short.
     let mut taken = read_inputs(dir).map_err(refused)?;
-    let known = |grant: &str| rows.iter().any(|row| row.grant == grant);
-    take_grant(&mut taken, &turn, &id, known).map_err(refused)?;
+    take_grant(&mut taken, input, &id, |grant| grants.records(grant)).map_err(refused)?;
     write_inputs(dir, &taken).map_err(refused)?;
-    let input = turn
-        .iter()
-        .map(|input| input.id.as_str())
-        .collect::<Vec<_>>()
-        .join("+");
     let list = split_projects(projects).join(",");
-    rows.push(Grant {
+    rewrite(&grants.with(Grant {
         grant: id.clone(),
         loop_id,
         projects: list.clone(),
@@ -150,12 +155,11 @@ pub fn give_from(
         ended: "-".to_owned(),
         words: cell_text(words),
         by: "-".to_owned(),
-    });
-    write_atomic(&dir.join(GRANTS), &render_grants(&rows))?;
+    }))?;
     if !mid_session(dir)? {
-        add_answer(dir, &grant_entry(&id, &list, words), &before)?;
-    } else if let Err(why) = add_word(dir, &format!("grant {id}"), &input, words) {
-        let _ = write_atomic(&dir.join(GRANTS), &before);
+        add_answer(dir, &grant_entry(&id, &list, words), &grants)?;
+    } else if let Err(why) = add_word(dir, &format!("grant {id}"), &input.id, words) {
+        put_back(&grants);
         return Err(refused(why));
     }
     Ok(vec![format!("granted {id} {list}")])
@@ -239,17 +243,12 @@ pub fn end_all_from(
             refused(why)
         }
     };
-    let mut rows = read_ledger(&dir.join(GRANTS))
-        .and_then(|text| parse_grants(&text))
-        .map_err(unread)?;
+    let grants = Evidence::<Grant>::read(dir).map_err(|why| unread(why.into()))?;
     let sent = read_ledger(&dir.join(WORDS))
         .and_then(|text| parse_words(&text))
         .map_err(unread)?;
     let kept = retried && hold_kept(dir, &sent, &input.id).map_err(unread)?;
-    let listed = begun.unwrap_or_else(|| {
-        let open = rows.iter().filter(|grant| grant.open());
-        open.map(|grant| grant.grant.clone()).collect()
-    });
+    let listed = begun.unwrap_or_else(|| grants.open_ids());
     let path = dir.join("answers.md");
     let answers = if !kept && !listed.is_empty() && !mid_session(dir).map_err(unread)? {
         Some(read_ledger(&path).map_err(unread)?)
@@ -261,15 +260,14 @@ pub fn end_all_from(
         write_inputs(dir, &taken).map_err(refused)?;
     }
     let by = cell_text(&format!("loop-hold {}", input.id));
-    let ends = end_grants(
-        &mut rows,
+    let ending = grants.ending(
         |grant| listed.contains(&grant.grant),
         &hold_ended(&utc_now(), words),
         &by,
     );
-    if !ends.is_empty() {
-        write_atomic(&dir.join(GRANTS), &render_grants(&rows)).map_err(|why| {
-            let open = ends.join(", ");
+    if let Some(next) = &ending.rewrite {
+        rewrite(next).map_err(|why| {
+            let open = ending.ended.join(", ");
             cut(why, &format!("still open: {open}; the words are not kept"))
         })?;
     }
@@ -294,15 +292,11 @@ pub fn end_all_from(
         let state = format!("{state}; the words are kept, but the hold is not marked done");
         cut(why, &state)
     })?;
-    let ended: Vec<String> = rows
-        .iter()
-        .filter(|grant| grant.by == by)
-        .map(|grant| format!("ended {}", grant.grant))
-        .collect();
-    if ended.is_empty() {
+    if ending.by.is_empty() {
         return Ok(vec!["ended none".to_owned()]);
     }
-    Ok(ended)
+    let ended = ending.by.iter().map(|grant| format!("ended {grant}"));
+    Ok(ended.collect())
 }
 
 /// [`give_from`] with the operator's `words` typed in this host.
@@ -330,58 +324,23 @@ pub(super) fn end_for_hold(
     words: &str,
     by: &str,
 ) -> Result<Vec<String>, String> {
-    let mut rows = parse_grants(&read_ledger(&dir.join(GRANTS))?)?;
     let project = project_of(pr).unwrap_or(pr);
-    let ended = end_grants(
-        &mut rows,
+    let ending = Evidence::<Grant>::read(dir)?.ending(
         |grant| grant.lists(project),
         &hold_ended(&utc_now(), words),
         by,
     );
-    if !ended.is_empty() {
-        write_atomic(&dir.join(GRANTS), &render_grants(&rows))?;
-    }
-    let by = cell_text(by);
-    Ok(rows
-        .into_iter()
-        .filter(|grant| grant.by == by)
-        .map(|grant| grant.grant)
-        .collect())
-}
-
-/// The loop's grants, read before `loop-end` writes anything (#9203):
-/// `None` when `grants.tsv` is not there.
-///
-/// # Errors
-/// Names `grants.tsv` when it is there but can't be read, or is malformed.
-pub(super) fn read_grants(dir: &Path) -> Result<Option<Vec<Grant>>, String> {
-    read_optional(&dir.join(GRANTS))?
-        .map(|text| parse_grants(&text))
-        .transpose()
+    ending.rewrite.as_ref().map_or(Ok(()), rewrite)?;
+    Ok(ending.by)
 }
 
 /// The loop's end with no next session (#9203): under the ledger lock the
-/// caller holds, end every open grant of `grants`, the rows `read_grants`
-/// gave, with `<time> loop ended: <verdict>`. It reads nothing.
+/// caller holds, end every open grant of `grants`, read before `loop-end`
+/// wrote anything, with `<time> loop ended: <verdict>`. It reads nothing.
 ///
 /// # Errors
 /// Fails on a write that fails.
-pub(super) fn end_at_loop_end(
-    dir: &Path,
-    grants: Option<Vec<Grant>>,
-    verdict: &str,
-) -> Result<(), String> {
-    let Some(mut rows) = grants else {
-        return Ok(());
-    };
-    let ended = end_grants(
-        &mut rows,
-        |_| true,
-        &loop_ended_cell(&utc_now(), verdict),
-        "loop-end",
-    );
-    if ended.is_empty() {
-        return Ok(());
-    }
-    write_atomic(&dir.join(GRANTS), &render_grants(&rows))
+pub(super) fn end_at_loop_end(grants: &Evidence<Grant>, verdict: &str) -> Result<(), String> {
+    let ending = grants.ending(|_| true, &loop_ended_cell(&utc_now(), verdict), "loop-end");
+    ending.rewrite.as_ref().map_or(Ok(()), rewrite)
 }

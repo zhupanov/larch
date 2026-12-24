@@ -23,7 +23,9 @@ use larch_core::implement_epic::{
         parse_dollars4,
         prices::{PriceTable, row_model},
     },
+    evidence::Evidence,
     forge::Comment,
+    grants::Grant,
     ledger::{
         BROKEN, LedgerRow, broke_before, ledger_running, loop_key, loop_name, next_start,
         parse_last_start, parse_ledger, render_ledger, session_id, state_name, v58_running,
@@ -33,9 +35,7 @@ use larch_core::implement_epic::{
         SessionHandback, SessionVerdict, no_run_line, parse_session_for, raise_line,
         tab_question_line, tripped_line,
     },
-    operator_answers::{
-        ANSWERED, ASKED, answerable, asked_rows, carried_entries, parse_answered, render_asked,
-    },
+    operator_answers::{ASKED, Answered, answerable, asked_rows, render_asked},
     panel_pins::{Cli, ReviewerProbe},
     records::{gather, parse_costs, to_cents},
     settings::{ENV_PREFIX, dollars, parse_dollars, parse_protocol},
@@ -852,9 +852,9 @@ fn keep_questions(
     if let (Some(run), false) = (&run, asked.is_empty()) {
         let kept = asked_rows(&asked, &run.display().to_string());
         let answers = super::granting::read_ledger(&dir.join("answers.md"))?;
-        let answered = parse_answered(&read(dir, ANSWERED))?;
+        let answered = Evidence::<Answered>::read(dir)?;
         write_atomic(&dir.join(ASKED), &render_asked(&kept))?;
-        let carried = carried_entries(&answered, &kept, &answers);
+        let carried = answered.carried(&kept, &answers);
         if !carried.is_empty() {
             write_atomic(&dir.join("answers.md"), &format!("{answers}{carried}"))?;
         }
@@ -922,7 +922,7 @@ pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
 /// # Errors
 /// Fails on a ledger lock that can't be taken, a malformed or empty
 /// ledger, a `grants.tsv` that is there but can't be read or is malformed,
-/// an `answers.md` that can't be read, a malformed `answered.tsv`, an epic
+/// an `answers.md` or `answered.tsv` the same, an epic
 /// description that can't be read, or a file error. The lock, ledger and
 /// `grants.tsv` refusals come before any write; the other read refusals
 /// come after the last end's `asked.tsv` is removed and before any other
@@ -944,7 +944,7 @@ pub fn conclude(
     let id = rows[at].id.clone();
     let previous_broken = broke_before(&rows, at);
     let limited = loop_limit(dir);
-    let grants = super::granting::read_grants(dir)?;
+    let grants = Evidence::<Grant>::read(dir)?;
     remove_asked(dir)?;
     let keep = |own: Option<&Path>| keep_questions(dir, own, &epic, n, &id);
     let resume = format!("resume\t/implement-epic {epic}");
@@ -1026,7 +1026,7 @@ pub fn conclude(
     };
     // The loop's end with no next session ends its standing grants (#9203).
     if !goes_on(&lines) {
-        super::granting::end_at_loop_end(dir, grants, &verdict)?;
+        super::granting::end_at_loop_end(&grants, &verdict)?;
     }
     let row = &mut rows[at];
     row.verdict = verdict;

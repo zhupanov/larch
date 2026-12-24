@@ -216,7 +216,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                     projects: self.lib().to_owned(),
                     given: "20261217T000000Z".to_owned(),
                     ended: ended.to_owned(),
-                    words: WORDS.to_owned(),
+                    words: format!("lift approvals for {}", self.lib()),
                     by: if ended == "-" { "-" } else { "loop-hold" }.to_owned(),
                 }]),
             )
@@ -266,7 +266,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                         projects: lib.clone(),
                         given: "20261217T000000Z".to_owned(),
                         ended: format!("20261217T010000Z hold: {WORDS}"),
-                        words: WORDS.to_owned(),
+                        words: format!("lift approvals for {lib}"),
                         by: "loop-hold".to_owned(),
                     }]),
                 )

@@ -190,69 +190,34 @@ pub fn said<'a>(inputs: &'a [Input], words: &str) -> Result<&'a Input, String> {
         .ok_or_else(|| UNSAID.to_owned())
 }
 
-/// Whether `asked` quotes `words` whole, in double quotes.
-fn quotes(asked: &str, words: &str) -> bool {
-    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let (asked, words) = (flat(asked), flat(words));
-    !words.is_empty()
-        && (asked.contains(&format!("\"{words}\"")) || asked.contains(&format!("“{words}”")))
-}
-
-/// The inputs that give a grant's `words`: the one [`said`] finds, or for
-/// `<message> / <answer>` the message and the newest later answer to an
-/// `AskUserQuestion` question that quotes it whole.
-///
-/// # Errors
-/// Says that the operator did not say them here.
-pub fn said_grant<'a>(inputs: &'a [Input], words: &str) -> Result<Vec<&'a Input>, String> {
-    said(inputs, words).map(|input| vec![input]).or_else(|why| {
-        words
-            .match_indices(" / ")
-            .find_map(|(at, slash)| {
-                let (first, second) = (&words[..at], &words[at + slash.len()..]);
-                inputs.iter().enumerate().rev().find_map(|(place, answer)| {
-                    let asked = answer.asked.as_ref()?;
-                    (same_words(&answer.text, second) && quotes(asked, first))
-                        .then(|| said(&inputs[..place], first).ok())
-                        .flatten()
-                        .map(|message| vec![message, answer])
-                })
-            })
-            .ok_or(why)
-    })
-}
-
-/// Take the inputs `turn`, [`said_grant`]'s, for the grant `grant`.
+/// Take `input`, [`said`]'s, for the grant `grant`.
 ///
 /// Rows of a grant `known` does not hold are of a recording cut short, and
 /// go.
 ///
 /// # Errors
-/// Says that one of the turn's inputs gave a grant already, alone or with
-/// another answer.
+/// Says that it gave a grant already.
 pub fn take_grant(
     rows: &mut Vec<Row>,
-    turn: &[&Input],
+    input: &Input,
     grant: &str,
     known: impl Fn(&str) -> bool,
 ) -> Result<(), String> {
     rows.retain(|row| row[1].strip_prefix(GRANT_TAKEN).is_none_or(&known));
     if let Some(row) = rows
         .iter()
-        .find(|row| row[1].starts_with(GRANT_TAKEN) && turn.iter().any(|input| input.id == row[0]))
+        .find(|row| row[1].starts_with(GRANT_TAKEN) && row[0] == input.id)
     {
         return Err(format!(
             "the operator's message of these words gave {} already, so this is a copy of it: ask the operator",
             row[1]
         ));
     }
-    rows.extend(turn.iter().map(|input| {
-        vec![
-            input.id.clone(),
-            format!("{GRANT_TAKEN}{grant}"),
-            "-".to_owned(),
-        ]
-    }));
+    rows.push(vec![
+        input.id.clone(),
+        format!("{GRANT_TAKEN}{grant}"),
+        "-".to_owned(),
+    ]);
     Ok(())
 }
 
@@ -538,74 +503,29 @@ mod tests {
         assert!(said(&inputs, " ").is_err());
     }
 
-    /// Two turns give a grant only as a message and the later answer to a
-    /// question that quotes it, and a turn gives one grant and one hold.
+    /// A turn gives one grant and one hold.
     #[test]
     fn a_turn_gives_one_grant() {
-        let input = |id: &str, asked: Option<&str>, text: &str| Input {
+        let input = |id: &str| Input {
             id: id.to_owned(),
-            asked: asked.map(str::to_owned),
-            text: text.to_owned(),
+            asked: None,
+            text: "lift approvals for o/a".to_owned(),
         };
-        let quoting = "For which project is \"lift them  all\"?";
-        let inputs = [
-            input("0", Some(quoting), "o/early"),
-            input("1", None, "lift them all"),
-            input(
-                "2",
-                Some("Which project should s3 lift them all in?"),
-                "o/b",
-            ),
-            input("3", None, "o/c"),
-            input("4", Some(quoting), "o/a"),
-            input("5", Some(quoting), "o/d"),
-        ];
-        let ids = |words: &str| {
-            said_grant(&inputs, words).map(|turn| {
-                turn.iter()
-                    .map(|input| input.id.clone())
-                    .collect::<Vec<_>>()
-            })
-        };
-        assert_eq!(ids("lift them all"), Ok(vec!["1".to_owned()]));
-        assert_eq!(
-            ids("lift them all / o/a"),
-            Ok(vec!["1".to_owned(), "4".to_owned()])
-        );
-        for words in [
-            "lift them all / o/early",
-            "lift them all / o/b",
-            "lift them all / o/c",
-            "o/a / lift them all",
-            " / o/a",
-        ] {
-            assert!(ids(words).is_err(), "{words}");
-        }
-
-        let turn = |words: &str| said_grant(&inputs, words).expect("said");
+        let inputs = [input("0"), input("1")];
         let mut rows = Vec::new();
-        let both = turn("lift them all / o/a");
-        take_grant(&mut rows, &both, "g1", |_| false).expect("g1");
+        take_grant(&mut rows, &inputs[1], "g1", |_| false).expect("g1");
         // Cut short: no grant holds it, so it may be given again.
-        take_grant(&mut rows, &both, "g1", |_| false).expect("g1 again");
-        assert_eq!(rows.len(), 2);
-        // One message, clarified twice, gives one grant.
-        for words in [
-            "lift them all / o/a",
-            "lift them all / o/d",
-            "lift them all",
-            "o/a",
-        ] {
-            take_grant(&mut rows, &turn(words), "g2", |grant| grant == "g1").expect_err(words);
-        }
+        take_grant(&mut rows, &inputs[1], "g1", |_| false).expect("g1 again");
+        assert_eq!(rows.len(), 1);
+        take_grant(&mut rows, &inputs[1], "g2", |grant| grant == "g1").expect_err("a copy");
         assert_eq!(cut_hold(&rows, &inputs[1]), Ok(None));
         for grants in [vec![], vec!["g1".to_owned(), "g2".to_owned()]] {
             put_hold(&mut rows, &inputs[1], Some(&grants));
-            assert_eq!(rows.len(), 3);
+            assert_eq!(rows.len(), 2);
             assert_eq!(cut_hold(&rows, &inputs[1]), Ok(Some(grants)));
         }
         put_hold(&mut rows, &inputs[1], None);
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 2);
         cut_hold(&rows, &inputs[1]).expect_err("a copy");
         assert_eq!(parse_inputs(&render_inputs(&rows)), Ok(rows));
     }

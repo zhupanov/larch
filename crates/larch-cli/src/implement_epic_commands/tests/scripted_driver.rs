@@ -506,7 +506,13 @@ mod scripted_driver_tests {
                     let run = session(&looped, 1, &looped.start());
                     let (dir, pace) = (looped.dir(), Pace::fake(0));
                     let project = names(kind).app;
-                    give(&dir, project, &format!("lift {project}"), &pace).expect("g1");
+                    give(
+                        &dir,
+                        project,
+                        &format!("lift approvals for {project}"),
+                        &pace,
+                    )
+                    .expect("g1");
                     let turn = [Input {
                         id: "h".to_owned(),
                         asked: None,

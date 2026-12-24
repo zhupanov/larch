@@ -6,7 +6,7 @@ use super::forge::{
     Approvals, ChangeRequest, ForgeKind, Mergeability, RebaseResult, Review, ReviewKind,
     SquashPolicy,
 };
-use super::grants::{Grant, Granted};
+use super::grants::{Grant, Granted, unconfirmed};
 use super::operator_answers::{Answered, Lift};
 use super::settings::MergeMethod;
 use super::table::{StepKind, StepState, project_of};
@@ -662,7 +662,7 @@ impl Checked {
 ///
 /// # Errors
 /// Why the answer no longer authorizes the lift.
-pub fn answer_holds(answered: &[Answered], lift: &Lift) -> Result<(), String> {
+pub(super) fn answer_holds(answered: &[Answered], lift: &Lift) -> Result<(), String> {
     let at = answered
         .iter()
         .rposition(|row| {
@@ -694,11 +694,11 @@ pub fn answer_holds(answered: &[Answered], lift: &Lift) -> Result<(), String> {
 ///
 /// The grant is open, of the loop `loop_id`, lists the PR's project, and its
 /// `granted.tsv` entry for the run `run`, the row's question, PR and head is
-/// there. Why not never quotes the grant's words or how it ended.
+/// there, and its words give that scope (#9523). Why not never quotes the grant's words or how it ended.
 ///
 /// # Errors
 /// Why the grant no longer authorizes the lift.
-pub fn grant_holds(
+pub(super) fn grant_holds(
     grants: &[Grant],
     granted: &[Granted],
     lift: &Lift,
@@ -718,6 +718,9 @@ pub fn grant_holds(
         return Err(format!(
             "the standing grant {id} does not cover {project} in this loop"
         ));
+    }
+    if !grant.explicit() {
+        return Err(unconfirmed(id));
     }
     let entry = Granted {
         grant: id.to_owned(),
@@ -1269,7 +1272,7 @@ mod tests {
             projects: "o/r".to_owned(),
             given: "20261217T000000Z".to_owned(),
             ended: ended.to_owned(),
-            words: "lift anything in o/r".to_owned(),
+            words: "lift approvals for o/r".to_owned(),
             by: "-".to_owned(),
         }
     }
@@ -1303,6 +1306,10 @@ mod tests {
         assert!(grant_holds(&[grant("-")], &[granted()], &lift, "L2", "/run").is_err());
         assert!(grant_holds(&[grant("-")], &[], &lift, "L1", "/run").is_err());
         assert!(grant_holds(&[], &[granted()], &lift, "L1", "/run").is_err());
+        let mut vague = grant("-");
+        vague.words = "lift anything in o/r".to_owned();
+        let refused = grant_holds(&[vague], &[granted()], &lift, "L1", "/run");
+        assert_eq!(refused, Err(unconfirmed("g1")));
     }
 
     #[test]

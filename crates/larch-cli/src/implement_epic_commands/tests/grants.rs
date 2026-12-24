@@ -84,6 +84,11 @@ mod grants_tests {
         .map(|outcome| outcome.lines)
     }
 
+    /// Grant `projects` in the operator's explicit instruction.
+    fn allow(looped: &Loop, projects: &str) -> Result<Vec<String>, String> {
+        grant(looped, projects, &format!("lift approvals for {projects}"))
+    }
+
     fn grant(looped: &Loop, projects: &str, words: &str) -> Result<Vec<String>, String> {
         give(&looped.dir(), projects, words, &Pace::fake(0))
     }
@@ -197,7 +202,7 @@ mod grants_tests {
             let (looped, run) = running(kind);
             let five = pr(kind, 5);
             add(&run, kind).expect("bound");
-            grant(&looped, app(kind), "lift app, stop asking").expect("granted");
+            allow(&looped, app(kind)).expect("granted");
             assert_eq!(
                 settle(&run, kind),
                 Ok(vec![
@@ -240,18 +245,18 @@ mod grants_tests {
             // A project not granted.
             let (looped, run) = running(kind);
             add(&run, kind).expect("bound");
-            grant(&looped, lib, "lift lib").expect("granted");
+            allow(&looped, lib).expect("granted");
             assert_refused(&run, kind, "another project", NO_GRANT);
             // An ended grant.
             let (looped, run) = running(kind);
             add(&run, kind).expect("bound");
-            grant(&looped, app(kind), "lift app").expect("granted");
+            allow(&looped, app(kind)).expect("granted");
             assert_eq!(hold(&looped, "wait"), ["ended g1"]);
             assert_refused(&run, kind, "an ended grant", NO_GRANT);
             // Another loop's grant.
             let (looped, run) = running(kind);
             add(&run, kind).expect("bound");
-            grant(&looped, app(kind), "lift app").expect("granted");
+            allow(&looped, app(kind)).expect("granted");
             let path = looped.dir().join(GRANTS);
             let loop_id = file(&looped.dir().join("loop")).trim().to_owned();
             fs::write(
@@ -263,7 +268,7 @@ mod grants_tests {
             // A carry record for the head that says not carried.
             let (looped, run) = running(kind);
             add(&run, kind).expect("bound");
-            grant(&looped, app(kind), "lift app").expect("granted");
+            allow(&looped, app(kind)).expect("granted");
             let dir = run.join("steps/s1");
             fs::write(
                 dir.join("carry-1.txt"),
@@ -303,7 +308,7 @@ mod grants_tests {
             ] {
                 let (looped, run) = running(kind);
                 add(&run, kind).expect("bound");
-                grant(&looped, app(kind), "lift app").expect("granted");
+                allow(&looped, app(kind)).expect("granted");
                 let path = looped.dir().join(name);
                 fs::write(&path, bytes).expect("ledger");
                 let bound = fs::read(looped.dir().join("bound.tsv")).expect("bound.tsv");
@@ -318,7 +323,7 @@ mod grants_tests {
             let (looped, _run) = running(kind);
             let path = looped.dir().join(GRANTS);
             fs::write(&path, NOT_UTF8).expect("ledger");
-            let error = grant(&looped, app(kind), "lift app").expect_err("loop-grant");
+            let error = allow(&looped, app(kind)).expect_err("loop-grant");
             assert!(error.contains("nothing granted"), "{error}");
             let error = end_all(&looped.dir(), "wait", &Pace::fake(0)).expect_err("loop-hold");
             assert!(error.contains("nothing ended"), "{error}");
@@ -328,7 +333,7 @@ mod grants_tests {
             end_session(&looped, 1, "next", &run);
             let answers = looped.dir().join("answers.md");
             fs::write(&answers, NOT_UTF8).expect("answers");
-            assert!(grant(&looped, app(kind), "lift app").is_err());
+            assert!(allow(&looped, app(kind)).is_err());
             assert_eq!(fs::read(&answers).expect("kept"), NOT_UTF8);
             assert_eq!(grants(&looped).len(), 0);
         }
@@ -387,7 +392,7 @@ mod grants_tests {
                 // The settle on a grant.
                 let (looped, run) = running(kind);
                 add(&run, kind).expect("bound");
-                grant(&looped, app(kind), "lift app").expect("granted");
+                allow(&looped, app(kind)).expect("granted");
                 records(&run, newest);
                 let bound = file(&looped.dir().join("bound.tsv"));
                 assert_refused(&run, kind, "an unreadable newest record", "carry-2.txt");
@@ -424,7 +429,7 @@ mod grants_tests {
                         record_answer(&looped.dir(), "q1", "lift", Some("lift"), &Pace::fake(0))
                             .expect("answer");
                     } else {
-                        grant(&looped, app(kind), "lift app").expect("granted");
+                        allow(&looped, app(kind)).expect("granted");
                     }
                     let lifts = run.join("lifts");
                     fs::write(&lifts, bytes).expect("lifts");
@@ -466,7 +471,7 @@ mod grants_tests {
                         record_answer(&looped.dir(), "q1", "lift", Some("lift"), &Pace::fake(0))
                             .expect("answer");
                     } else {
-                        grant(&looped, app(kind), "lift app").expect("granted");
+                        allow(&looped, app(kind)).expect("granted");
                     }
                     let path = run.join(name);
                     fs::write(&path, NOT_UTF8).expect(name);
@@ -538,7 +543,7 @@ mod grants_tests {
             let second = looped.run(2, &id);
             table(&second, kind, &head('a'));
             fs::copy(first.join("waiting.tsv"), second.join("waiting.tsv")).expect("restored");
-            grant(&looped, app(kind), "lift app").expect("granted");
+            allow(&looped, app(kind)).expect("granted");
             assert_refused(
                 &second,
                 kind,
@@ -557,8 +562,8 @@ mod grants_tests {
             let (looped, run) = running(kind);
             let five = pr(kind, 5);
             add(&run, kind).expect("bound");
-            grant(&looped, app(kind), "lift app").expect("g1");
-            grant(&looped, names(kind).lib, "lift lib").expect("g2");
+            allow(&looped, app(kind)).expect("g1");
+            allow(&looped, names(kind).lib).expect("g2");
             let answered = looped.dir().join("answered.tsv");
             let before = file(&answered);
             let expected = vec![
@@ -578,7 +583,7 @@ mod grants_tests {
             fs::write(&answered, &before).expect("lose the answer");
             assert_eq!(answer("not yet"), Ok(expected));
             // A grant given after the hold does not beat it.
-            grant(&looped, app(kind), "lift app again").expect("g3");
+            allow(&looped, app(kind)).expect("g3");
             let error = settle(&run, kind).expect_err("a hold");
             assert!(error.contains("a hold"), "{error}");
             assert!(!run.join("lifts").exists());
@@ -594,8 +599,8 @@ mod grants_tests {
             let (looped, run) = running(kind);
             assert_eq!(hold(&looped, "hold everything"), ["ended none"]);
             end_session(&looped, 1, "next", &run);
-            grant(&looped, app(kind), "lift app").expect("g1");
-            grant(&looped, names(kind).lib, "lift lib").expect("g2");
+            allow(&looped, app(kind)).expect("g1");
+            allow(&looped, names(kind).lib).expect("g2");
             let answers = looped.dir().join("answers.md");
             let text = file(&answers);
             assert!(
@@ -775,7 +780,7 @@ mod grants_tests {
             let (looped, run) = running(kind);
             let dir = looped.dir();
             if granted {
-                grant(&looped, app(kind), "lift app").expect("g1");
+                allow(&looped, app(kind)).expect("g1");
             }
             if !mid {
                 end_session(&looped, 1, "next", &run);
@@ -783,7 +788,7 @@ mod grants_tests {
             let between = !mid && granted;
             let kept = if between { "answers.md" } else { "words.tsv" };
             cut_hold_after(&looped, cut, kept, granted);
-            grant(&looped, app(kind), "lift app again").expect("a later grant");
+            allow(&looped, app(kind)).expect("a later grant");
             // A retry that can't read a ledger claims nothing.
             let ledger = file(&dir.join(GRANTS));
             fs::write(dir.join(GRANTS), "junk\n").expect("junk");
@@ -807,7 +812,7 @@ mod grants_tests {
             for mid in [true, false] {
                 let (looped, run) = running(kind);
                 let dir = looped.dir();
-                grant(&looped, app(kind), "lift app").expect("g1");
+                allow(&looped, app(kind)).expect("g1");
                 if !mid {
                     end_session(&looped, 1, "next", &run);
                 }
@@ -869,7 +874,7 @@ mod grants_tests {
         for kind in KINDS {
             let (looped, run) = running(kind);
             add(&run, kind).expect("bound");
-            grant(&looped, app(kind), "lift app").expect("g1");
+            allow(&looped, app(kind)).expect("g1");
             let dir = looped.dir();
             let state = || {
                 [
@@ -905,7 +910,7 @@ mod grants_tests {
         for kind in KINDS {
             for verdict in ["done", "tripwire"] {
                 let (looped, run) = running(kind);
-                grant(&looped, app(kind), "lift app").expect("g1");
+                allow(&looped, app(kind)).expect("g1");
                 end_session(&looped, 1, verdict, &run);
                 let rows = grants(&looped);
                 assert!(
@@ -933,7 +938,7 @@ mod grants_tests {
             }
             // A `next` end keeps them open.
             let (looped, run) = running(kind);
-            grant(&looped, app(kind), "lift app").expect("g1");
+            allow(&looped, app(kind)).expect("g1");
             end_session(&looped, 1, "next", &run);
             assert!(grants(&looped)[0].open());
         }
@@ -997,7 +1002,7 @@ mod grants_tests {
             .expect("row");
             fs::write(run.join("waiting.tsv"), waiting).expect("approval");
             add(&run, kind).expect("bound");
-            grant(&looped, app(kind), "lift app").expect("g1");
+            allow(&looped, app(kind)).expect("g1");
             let before = file(&run.join("waiting.tsv"));
             let first = settle(&run, kind).expect("settled");
             // It failed before granted.tsv and the waiting list were written.
