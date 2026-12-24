@@ -191,10 +191,10 @@ pub fn end_all_from(
         return Ok(vec!["ended none".to_owned()]);
     }
     write_atomic(&dir.join(GRANTS), &render_grants(&rows))?;
-    if !mid_session(dir)? {
-        add_answer(dir, &hold_entry(words), &before)?;
-    } else {
+    if mid_session(dir)? {
         add_word(dir, "hold", &input, words)?;
+    } else {
+        add_answer(dir, &hold_entry(words), &before)?;
     }
     Ok(ended.iter().map(|grant| format!("ended {grant}")).collect())
 }

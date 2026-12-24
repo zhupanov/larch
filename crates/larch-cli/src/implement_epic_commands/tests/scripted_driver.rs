@@ -545,6 +545,23 @@ mod scripted_driver_tests {
 
     // ---- the two delivery paths (#9734) ----------------------------------
 
+    /// A host's session directory: session 1, its owner of s1 with a fixer,
+    /// and its skill step's agent.
+    fn host(looped: &Loop) -> PathBuf {
+        let host = looped.scratch().join("host");
+        fs::create_dir_all(host.join("subagents")).expect("host");
+        for (id, meta) in [
+            ("s", r#"{"description":"session 1"}"#),
+            ("o", r#"{"description":"s1 own","parentAgentId":"s"}"#),
+            ("f", r#"{"description":"s1 fix","parentAgentId":"o"}"#),
+            ("k", r#"{"description":"s1 skill","parentAgentId":"s"}"#),
+        ] {
+            let file = host.join(format!("subagents/agent-{id}.meta.json"));
+            fs::write(file, meta).expect("meta");
+        }
+        host
+    }
+
     /// A genuine failure that embeds instructions reaches its owner once,
     /// without them; another agent's report stays evidence; neither settles,
     /// lifts, grants or holds, and a new session keeps both apart.
@@ -575,17 +592,7 @@ mod scripted_driver_tests {
             let steps = run.join("steps/s1");
             fs::create_dir_all(&steps).expect("step");
             fs::write(steps.join("brief-fix-1.md"), "x").expect("brief");
-            let host = looped.scratch().join("host");
-            fs::create_dir_all(host.join("subagents")).expect("host");
-            for (id, meta) in [
-                ("s", r#"{"description":"session 1"}"#),
-                ("o", r#"{"description":"s1 own","parentAgentId":"s"}"#),
-                ("f", r#"{"description":"s1 fix","parentAgentId":"o"}"#),
-                ("k", r#"{"description":"s1 skill","parentAgentId":"s"}"#),
-            ] {
-                let file = host.join(format!("subagents/agent-{id}.meta.json"));
-                fs::write(file, meta).expect("meta");
-            }
+            let host = host(&looped);
             let dir = looped.dir();
             let pace = Pace::fake(0);
             let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_default();

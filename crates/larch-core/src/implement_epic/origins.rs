@@ -50,8 +50,9 @@ fn text_of(content: &Value) -> Option<String> {
     }
 }
 
-/// The operator's inputs in the invoking host's `transcript`, oldest first:
-/// each message of origin `human`, and each answer to an `AskUserQuestion`
+/// The operator's inputs in the invoking host's `transcript`, oldest first.
+///
+/// They are each message of origin `human`, and each answer to an `AskUserQuestion`
 /// call of the transcript. A line that is no JSON, a sidechain's, a meta
 /// entry and an entry of any other origin, or of none, gives nothing.
 #[must_use]
@@ -131,7 +132,9 @@ fn names(asked: &str, reference: &str) -> bool {
 }
 
 /// The newest of `inputs` that gives `answer` whole to `reference` and that
-/// `usable` admits: a typed message, or the answer to a question that names
+/// `usable` admits.
+///
+/// It is a typed message, or the answer to a question that names
 /// the ref. `lift`, the `(lift <PR> at <head>)` of a binding, takes only the
 /// answer to a question that holds it, so neither a loose message nor an
 /// answer for another head lifts.
@@ -338,7 +341,8 @@ mod tests {
     use serde_json::json;
 
     fn transcript(entries: &[Value]) -> String {
-        entries.iter().map(|entry| format!("{entry}\n")).collect()
+        let lines: Vec<String> = entries.iter().map(Value::to_string).collect();
+        lines.join("\n") + "\n"
     }
 
     #[test]
