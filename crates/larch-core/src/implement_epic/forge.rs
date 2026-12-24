@@ -186,16 +186,32 @@ pub struct Issue {
     pub status: Option<ChildStatus>,
     pub labels: Vec<String>,
     pub url: String,
-    /// The author has write access to the issue's repository.
-    pub author_trusted: bool,
-    /// The last editor has write access, where the forge says who edited.
-    pub editor_trusted: bool,
     /// The author as the forge names it; `None` for a deleted account.
     pub author: Option<Account>,
     /// How a closed issue was closed, or `Completed` for an open one with a
     /// Done status; `None` for any other open issue, and for a closed one
     /// whose close the forge does not describe.
     pub resolution: Option<Resolution>,
+}
+
+/// Who last edited an issue's body.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LastEditor {
+    /// The forge says the body was never edited.
+    Never,
+    Account(Account),
+    /// It was edited, and the forge names no account.
+    Unnamed,
+}
+
+/// An issue's body with who stands behind it, all from one answer, so the
+/// editor is the editor of exactly this text.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IssueText {
+    pub body: String,
+    /// `None` for a deleted account.
+    pub author: Option<Account>,
+    pub editor: LastEditor,
 }
 
 /// A comment as read.
@@ -206,7 +222,10 @@ pub struct Comment {
     /// The author's stable id ([`Account::id`]), since a login can change
     /// hands; empty where the forge names no account.
     pub author_id: String,
-    /// The author has write access to the repository.
+    /// The binding's own reading of the author: the author's association on
+    /// GitHub, Developer access on a GitLab project. An association is no
+    /// proof of write access, so nothing a comment authorizes may rest on it:
+    /// [`RunForge::access_level`] tells.
     pub trusted: bool,
     pub body: String,
     /// When it was written, as the forge gives it; empty where it gives none
@@ -1155,6 +1174,10 @@ pub trait RunForge: Send + Sync {
     ) -> RunFuture<'a, Option<String>>;
     /// Comments of an epic, issue, or change, oldest first.
     fn comments<'a>(&'a self, target: &'a str) -> RunFuture<'a, Vec<Comment>>;
+    /// The comments of an issue or a change, with no read about their
+    /// authors: [`Comment::trusted`] is always false. For a caller that reads
+    /// [`RunForge::access_level`] of the authors it needs.
+    fn unjudged_comments<'a>(&'a self, target: &'a str) -> RunFuture<'a, Vec<Comment>>;
     fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> RunFuture<'a, String>;
     fn edit_comment<'a>(&'a self, target: &'a str, id: &'a str, body: &'a str)
     -> RunFuture<'a, ()>;
@@ -1358,6 +1381,9 @@ pub trait RunForge: Send + Sync {
     /// of an epic, oldest edit first, the author not added. An edit by an account the forge does not
     /// name, or a page that cannot be read, is an error.
     fn issue_editors<'a>(&'a self, issue: &'a str) -> RunFuture<'a, Vec<Account>>;
+    /// An issue's body, its author and its last editor. An answer that does
+    /// not say whether the body was edited is an error.
+    fn issue_text<'a>(&'a self, issue: &'a str) -> RunFuture<'a, IssueText>;
     /// A page of the items of a filing destination (a repository on GitHub, a
     /// group on GitLab) whose title starts with `title_prefix`, open or
     /// closed, newest first: of the next `rows` items after `after`, a page's
@@ -1478,6 +1504,10 @@ macro_rules! impl_run_forge {
 
             fn comments<'a>(&'a self, target: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::Comment>> {
                 Box::pin(self.comments(target))
+            }
+
+            fn unjudged_comments<'a>(&'a self, target: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::Comment>> {
+                Box::pin(self.unjudged_comments(target))
             }
 
             fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, String> {
@@ -1656,6 +1686,10 @@ macro_rules! impl_run_forge {
 
             fn issue_editors<'a>(&'a self, issue: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::Account>> {
                 Box::pin(self.issue_editors(issue))
+            }
+
+            fn issue_text<'a>(&'a self, issue: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::IssueText> {
+                Box::pin(self.issue_text(issue))
             }
 
             fn list_audit_items<'a>(&'a self, destination: &'a str, title_prefix: &'a str, after: Option<&'a str>, rows: usize) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::AuditPage> {

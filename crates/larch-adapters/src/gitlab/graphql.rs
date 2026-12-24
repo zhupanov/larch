@@ -36,8 +36,9 @@ const WORK_ITEM_QUERY: &str = concat!(
     work_item_fields!()
 );
 const WORK_ITEM_EDITOR_QUERY: &str = "query($path: ID!, $iid: String!) { \
-     namespace(fullPath: $path) { workItem(iid: $iid) { author { id } \
-     widgets { type ... on WorkItemWidgetDescription { description lastEditedBy { id } } } } } }";
+     namespace(fullPath: $path) { workItem(iid: $iid) { author { id username } \
+     widgets { type ... on WorkItemWidgetDescription { description lastEditedAt \
+     lastEditedBy { id username } } } } } }";
 const GROUP_EPICS_QUERY: &str = concat!(
     "query($path: ID!, $after: String) { group(fullPath: $path) { \
      workItems(types: [EPIC], first: 100, after: $after) { \
@@ -549,6 +550,33 @@ impl GitLabClient {
         iid: u64,
         cancellation: &dyn ProcessCancellation,
     ) -> Result<(String, u64), GitLabError> {
+        let (description, author, widget) =
+            self.work_item_text(namespace, iid, cancellation).await?;
+        let editor = widget
+            .get("lastEditedBy")
+            .filter(|editor| !editor.is_null())
+            .unwrap_or(&author)
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|gid| gid.strip_prefix("gid://gitlab/User/"))
+            .and_then(|id| id.parse().ok())
+            .ok_or_else(|| malformed("GitLab returned no usable description editor"))?;
+        Ok((description, editor))
+    }
+
+    /// Return a work item's description, its author as GitLab names them, and
+    /// the description widget, which holds `lastEditedAt` and `lastEditedBy`.
+    /// One query answers all three.
+    ///
+    /// # Errors
+    /// Returns not-found-or-no-access when GitLab answers with no item, and a
+    /// malformed-response error when it gives no description.
+    pub async fn work_item_text(
+        &self,
+        namespace: &GitLabNamespacePath,
+        iid: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<(String, Value, Value), GitLabError> {
         let data = self
             .graphql(
                 WORK_ITEM_EDITOR_QUERY,
@@ -561,31 +589,22 @@ impl GitLabClient {
             .pointer("/namespace/workItem")
             .filter(|item| !item.is_null())
             .ok_or_else(|| not_found("GitLab returned no such work item"))?;
-        let widgets = item.get("widgets").and_then(Value::as_array);
-        let widget = |pointer: &str| {
-            widgets
-                .into_iter()
-                .flatten()
-                .find_map(|widget| widget.pointer(pointer))
-                .filter(|value| !value.is_null())
-        };
-        let description = widgets
+        let widget = item
+            .get("widgets")
+            .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .find(|widget| widget.get("type").and_then(Value::as_str) == Some("DESCRIPTION"))
-            .and_then(|widget| match widget.get("description") {
-                Some(Value::Null) => Some(String::new()),
-                Some(Value::String(text)) => Some(text.clone()),
-                _ => None,
-            })
-            .ok_or_else(|| malformed("GitLab returned no description"))?;
-        let editor = widget("/lastEditedBy/id")
-            .or_else(|| item.pointer("/author/id"))
-            .and_then(Value::as_str)
-            .and_then(|gid| gid.strip_prefix("gid://gitlab/User/"))
-            .and_then(|id| id.parse().ok())
-            .ok_or_else(|| malformed("GitLab returned no usable description editor"))?;
-        Ok((description, editor))
+            .find(|widget| widget.get("type").and_then(Value::as_str) == Some("DESCRIPTION"));
+        let description = match widget.and_then(|widget| widget.get("description")) {
+            Some(Value::Null) => String::new(),
+            Some(Value::String(text)) => text.clone(),
+            _ => return Err(malformed("GitLab returned no description")),
+        };
+        Ok((
+            description,
+            item.get("author").cloned().unwrap_or(Value::Null),
+            widget.cloned().unwrap_or(Value::Null),
+        ))
     }
 
     /// List a group's epics, every page. Epics need Premium or Ultimate.
