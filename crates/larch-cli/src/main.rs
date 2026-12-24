@@ -620,9 +620,6 @@ enum RunLogCommand {
     /// Verify and atomically materialize one archived run-log tree.
     #[command(name = "materialize", disable_help_flag = true)]
     Materialize(RawCompatibilityArguments),
-    /// Plan, apply, and independently verify the one-time run-log layout migration.
-    #[command(name = "migrate-layout", disable_help_flag = true)]
-    MigrateLayout(RawCompatibilityArguments),
     /// Clean redundant artifacts from completed historical implement run logs.
     #[command(name = "cleanup-implement-logs", disable_help_flag = true)]
     CleanupImplementLogs(RawCompatibilityArguments),
@@ -4005,9 +4002,6 @@ fn run(
         Domain::RunLog(RunLogCommand::Materialize(arguments)) => {
             Ok(run_log_commands::materialize(&arguments.arguments))
         }
-        Domain::RunLog(RunLogCommand::MigrateLayout(arguments)) => Ok(
-            run_log_migration_commands::migrate_layout(&arguments.arguments),
-        ),
         Domain::RunLog(RunLogCommand::CleanupImplementLogs(arguments)) => Ok(
             run_log_cleanup_commands::cleanup_implement_logs(&arguments.arguments),
         ),

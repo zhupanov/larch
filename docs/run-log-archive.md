@@ -233,15 +233,15 @@ provider diagnostic. The current aggregate audit record is
 [Run-log corpus re-audit: 2026-08-09](run-log-corpus-audit-2026-08-09.md).
 
 Normal synchronization accepts only manifest-bearing archives. It does not read
-a legacy migration descriptor, inventory, or basename-keyed cache. The
-Rust-owned layout migration command retains the descriptor parser as an
-explicit operator API for the coordinated historical migration only; it does
-not discover repository configuration or participate in normal sync.
+a legacy migration descriptor, inventory, or basename-keyed cache. Only the
+operator-only `run-log cleanup-old-prefixes` command still parses the
+descriptor and inventory, to check the migrated legacy archives; it does not
+discover repository configuration or participate in normal sync.
 
-Cut over while runs are frozen: land and release this runtime, drain v1 pending
-publications, complete and verify the object migration, commit the new config,
-prewarm a clean v2 cache, then resume. Roll back by restoring the prior plugin
-release and old remote prefixes. The old local cache and state remain untouched.
+The cutover to this layout completed on 2026-07-24; see the
+[operational record](run-log-layout-migration-2026-07-24.md). The old remote
+prefixes were deleted on 2026-12-01, so the old layout is no longer a rollback
+path. Old local caches and state were left untouched.
 
 The command returns the unpacked storage-origin-specific repository corpus. The shared
 `run_log_corpus.synchronized_run_log_root` API performs the same one-time sync

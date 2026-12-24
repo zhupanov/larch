@@ -5178,15 +5178,6 @@ clean_install_test = "clean-install-run-log-materialize"
 
 [[commands]]
 domain = "run-log"
-verb = "migrate-layout"
-machine_stdout = true
-owner = "rust"
-planning_issue = 7683
-migration_issue = 8081
-clean_install_test = "clean-install-run-log-migrate-layout"
-
-[[commands]]
-domain = "run-log"
 verb = "prepare-terminal-snapshot"
 machine_stdout = false
 owner = "rust"
