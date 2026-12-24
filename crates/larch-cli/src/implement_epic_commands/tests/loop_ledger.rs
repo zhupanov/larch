@@ -27,6 +27,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         panel_pins::{Cli, ReviewerProbe},
         settings::{protocol_1_loop_removed, protocol_1_removed},
     };
+    use sha2::{Digest, Sha256};
     use std::{
         fmt::Write as _,
         fs,
@@ -1013,7 +1014,18 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 .join("skills/implement-epic/references/v2/session.md");
             let template = fs::read_to_string(&brief).expect("template");
             fs::write(&brief, "Session {{session}} {{nope}}.\n").expect("template");
+            // The loop keeps the brief it started with (#9735): pin this one.
+            let pins = [looped.dir(), run].map(|dir| dir.join("installation.tsv"));
+            let sha = |text: &str| larch_core::hex_lower(&Sha256::digest(text));
+            let kept = fs::read_to_string(&pins[0]).expect("pin");
+            let broken = sha("Session {{session}} {{nope}}.\n");
+            for pin in &pins {
+                fs::write(pin, kept.replace(&sha(&template), &broken)).expect("pin");
+            }
             assert_eq!(start(), Err("no value for `{{nope}}`".to_owned()));
+            for pin in &pins {
+                fs::write(pin, &kept).expect("pin");
+            }
             assert_eq!(listing(&looped.dir()), before);
             assert_eq!(listing(&bindings), bound);
             fs::write(&brief, template).expect("template");

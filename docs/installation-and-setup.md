@@ -400,6 +400,22 @@ CLAUDE_PLUGIN_ROOT=<new-cache-root> CLAUDE_PLUGIN_DATA=<absolute-dir> <new-cache
 ```
 
 Restart `claude` after a successful install or marketplace repair.
+
+An `/implement-epic` run under way keeps the installation it started with. After
+an upgrade it goes on with the old version's cache directory while that is still
+there, unchanged. Otherwise it stops before doing anything and names the
+installation it needs. To go on:
+
+1. If the message asks for `approvals restore`, run that command first. It works
+   with any installed larch.
+2. Put the required installation back unchanged at the path the message names:
+   that release's plugin files and its `bin/larch`.
+3. Resume from it with `claude --plugin-dir <that path>` and
+   `/implement-epic <epic>`.
+
+A run started by a larch that kept no installation record resumes the same way,
+with the release it was started by. See
+[The installation a run keeps](implement-epic.md#the-installation-a-run-keeps).
 The first upgrade from the old sparse GitHub marketplace registration replaces
 that registration with the runtime-only remote source.
 

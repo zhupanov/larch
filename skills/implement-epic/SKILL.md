@@ -42,7 +42,7 @@ Every later pass runs `loop-start` with the epic alone:
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic loop-start --scratch "$SCRATCH" --epic "$EPIC" # lint-consecutive-bash: ok the first pass and each later pass run apart
 ```
 
-Its lines are tab-separated, `<key><TAB><value…>`, `protocol<TAB>2` first. Bind `LOOP` from the `loop` line. Report to the operator, in a few lines:
+Its lines are tab-separated, `<key><TAB><value…>`, `protocol<TAB>2` first. One line `installation<TAB><root><TAB><file>` instead means that the run keeps another installation of larch and no session started: read `<file>` whole with `cat` and follow it in place of this text, from its Step 1 with the same arguments, `<root>` for each `${CLAUDE_PLUGIN_ROOT}`, and `CLAUDE_PLUGIN_ROOT="<root>"` before each helper. Bind `LOOP` from the `loop` line. Report to the operator, in a few lines:
 
 - `session` and its `id`;
 - `continuation`;

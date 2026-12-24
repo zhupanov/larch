@@ -389,8 +389,8 @@ mod skill_version_tests {
                 "58.1.0\n"
             );
             plugin_json(&root, "58.2.0");
-            let printed = start(&world, &root, checkout.root(), Some(2));
-            assert_eq!(skill_line(&printed), "skill\t58.2.0");
+            let why = try_start(&world, &root, checkout.root(), Some(2)).expect_err("replaced");
+            assert!(why.contains("found larch 58.2.0"), "{why}");
             assert_eq!(
                 fs::read_to_string(looped.join("skill")).expect("skill"),
                 "58.1.0\n",

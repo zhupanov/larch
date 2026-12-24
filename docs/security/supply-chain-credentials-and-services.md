@@ -517,6 +517,22 @@ adapter. Its GitHub operation matrix fails on ownership or migration-state
 drift, including chief-issue placeholders, inventory gaps, and generic-token
 fallback.
 
+### The installation of a running epic
+
+An `/implement-epic` run pins the SHA-256 of its executable and of its installed
+instruction files, and each of its verbs checks them before it acts
+([contract](../implement-epic.md#the-installation-a-run-keeps)). The pin is a
+local file larch writes in the loop and run directories. It detects a changed or
+replaced installation; it does not protect against a process that can rewrite
+both the installation and the pin. A path is executed from a pin only when it is
+a plain directory beside the running installation, its `bin/larch` is a plain
+file, and every digest matches. A path from an issue, a comment, a continuation
+or an agent is never executed or downloaded. A run with no pin gets one only when
+trusted costs comments name the running release's version and commits; this
+trusts the installed files as found, since no earlier record holds their digests.
+Restoring approvals, holding a grant and stopping jobs stay available under
+every installation.
+
 ### Upgrade and rollback boundaries
 
 `/upgrade-larch` never writes install stamps or recursively deletes, prunes, or

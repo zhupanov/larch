@@ -350,6 +350,7 @@ fn write_run_tsv(
         ("started", utc_now()),
     ];
     pairs.extend(limit.map(|limit| ("limit", limit.render())));
+    super::installation::keep_in_run(loop_dir, &run.dir)?;
     run.write(RUN_TSV, &render_pairs(&pairs))
 }
 
