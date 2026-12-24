@@ -609,7 +609,7 @@ mod grants_tests {
             assert_eq!(hold(&looped, "stop lifting"), ["ended g1", "ended g2"]);
             let text = file(&answers);
             assert!(
-                text.ends_with("#### hold\n\nWords: stop lifting\n\n"),
+                text.ends_with("#### hold\n\nInput: typed stop lifting\n\nWords: stop lifting\n\n"),
                 "{text}"
             );
             assert!(
@@ -702,11 +702,107 @@ mod grants_tests {
         }
     }
 
-    /// A hold cut short after its grants end reaches no inbox with a grant
-    /// open (#9734). A retry gives the words once, and ends no grant given
-    /// since.
+    /// `loop-hold` of `hold it all`.
+    fn hold_all(dir: &Path) -> Result<Vec<String>, String> {
+        end_all(dir, "hold it all", &Pace::fake(0))
+    }
+
+    /// The error of [`hold_all`] when its write of `name` fails: a directory
+    /// is where the write stages its text. It holds `says`.
+    fn hold_failing(dir: &Path, name: &str, says: &str) {
+        let staged = dir.join(format!("{name}.tmp"));
+        fs::create_dir(&staged).expect("in the way");
+        let error = hold_all(dir).expect_err(name);
+        fs::remove_dir(&staged).expect("out of the way");
+        assert!(error.contains(says), "{name}: {says}: {error}");
+    }
+
+    /// How often the words of [`hold_all`] are kept, and which grants are
+    /// open.
+    fn held(looped: &Loop) -> (usize, Vec<bool>) {
+        let dir = looped.dir();
+        let words = file(&dir.join("words.tsv"));
+        let answers = file(&dir.join("answers.md"));
+        (
+            words.matches("\thold it all\n").count() + answers.matches("#### hold\n").count(),
+            grants(looped).iter().map(Grant::open).collect(),
+        )
+    }
+
+    /// Cut [`hold_all`] after its write `cut`, checking that each message
+    /// says only what is so. `kept` is the file its words go to.
+    fn cut_hold_after(looped: &Loop, cut: &str, kept: &str, granted: bool) {
+        let dir = looped.dir();
+        let ended = if granted {
+            "; ended: g1"
+        } else {
+            "; no grant was open"
+        };
+        // The first write: nothing is recorded.
+        hold_failing(&dir, "inputs.tsv", "; nothing ended");
+        assert_eq!(held(looped), (0, vec![true; usize::from(granted)]));
+        if cut == "row" {
+            let says = "; still open: g1; the words are not kept: run it again";
+            hold_failing(&dir, GRANTS, says);
+            assert_eq!(held(looped), (0, vec![true]));
+            return;
+        }
+        let says = format!("{ended}; the words are not kept: run it again");
+        hold_failing(&dir, kept, &says);
+        assert_eq!(held(looped), (0, vec![false; usize::from(granted)]));
+        if cut == "words" {
+            let says = format!("{ended}; the words are kept, but");
+            hold_failing(&dir, "inputs.tsv", &says);
+            assert_eq!(held(looped).0, 1);
+        }
+    }
+
+    /// A hold cut short at any write, with a grant open and with none, ends
+    /// no grant given since when it is tried again, and keeps its words once
+    /// (#9734).
     #[test]
-    fn a_hold_cut_short_ends_its_grants_first() {
+    fn a_hold_cut_short_goes_on_from_its_row() {
+        // With no grant to end, a cut after the row is one after the grants.
+        let cases = [
+            ("row", true),
+            ("grants", true),
+            ("words", true),
+            ("grants", false),
+            ("words", false),
+        ];
+        let all = KINDS.map(|kind| [true, false].map(|mid| cases.map(|case| (kind, mid, case))));
+        for (kind, mid, (cut, granted)) in all.into_iter().flatten().flatten() {
+            let (looped, run) = running(kind);
+            let dir = looped.dir();
+            if granted {
+                grant(&looped, app(kind), "lift app").expect("g1");
+            }
+            if !mid {
+                end_session(&looped, 1, "next", &run);
+            }
+            let between = !mid && granted;
+            let kept = if between { "answers.md" } else { "words.tsv" };
+            cut_hold_after(&looped, cut, kept, granted);
+            grant(&looped, app(kind), "lift app again").expect("a later grant");
+            // A retry that can't read a ledger claims nothing.
+            let ledger = file(&dir.join(GRANTS));
+            fs::write(dir.join(GRANTS), "junk\n").expect("junk");
+            let error = hold_all(&dir).expect_err("junk");
+            assert!(error.contains("; this retry changed nothing: "), "{error}");
+            fs::write(dir.join(GRANTS), ledger).expect("the ledger back");
+            let expected = if granted { "ended g1" } else { "ended none" };
+            assert_eq!(hold_all(&dir), Ok(vec![expected.to_owned()]), "{cut}");
+            let mut left = vec![false; usize::from(granted)];
+            left.push(true);
+            assert_eq!(held(&looped), (1, left), "{cut}");
+            hold_all(&dir).expect_err("a copy");
+        }
+    }
+
+    /// The words of a hold cut before its row is done are kept once, though
+    /// a session starts or ends before the retry (#9734).
+    #[test]
+    fn a_hold_retried_over_a_change_of_session_is_kept_once() {
         for kind in KINDS {
             for mid in [true, false] {
                 let (looped, run) = running(kind);
@@ -715,36 +811,25 @@ mod grants_tests {
                 if !mid {
                     end_session(&looped, 1, "next", &run);
                 }
-                let hold = || end_all(&dir, "hold it all", &Pace::fake(0));
-                let open = || -> Vec<bool> { grants(&looped).iter().map(Grant::open).collect() };
-                let kept = if mid { "words.tsv" } else { "answers.md" };
-                let before = file(&dir.join(kept));
-                // A directory where a write stages its text fails the write.
-                let failing = |name: &str| {
-                    let staged = dir.join(format!("{name}.tmp"));
-                    fs::create_dir(&staged).expect("in the way");
-                    let error = hold().expect_err(name);
-                    fs::remove_dir(&staged).expect("out of the way");
-                    error
-                };
-                let error = failing(GRANTS);
-                assert!(error.contains("nothing ended"), "{error}");
-                assert_eq!(
-                    (open(), file(&dir.join(kept))),
-                    (vec![true], before.clone())
-                );
-                let error = failing(kept);
-                assert!(error.contains("run it again"), "{error}");
-                assert_eq!((open(), file(&dir.join(kept))), (vec![false], before));
-                grant(&looped, app(kind), "lift app again").expect("g2");
-                // The words are kept and the input is not taken, then both.
-                let error = failing("inputs.tsv");
-                assert!(error.contains("run it again"), "{error}");
-                assert_eq!(hold(), Ok(vec!["ended g1".to_owned()]));
-                assert_eq!(open(), [false, true]);
+                hold_failing(&dir, GRANTS, "; still open: g1");
+                let row = file(&dir.join("inputs.tsv"));
+                hold_all(&dir).expect("loop-hold");
+                // As it is when cut before the last write.
+                fs::write(dir.join("inputs.tsv"), row).expect("not done");
+                if mid {
+                    end_session(&looped, 1, "next", &run);
+                } else {
+                    looped.start();
+                    assert!(file(&dir.join("answers-2.md")).contains("#### hold\n"));
+                }
+                assert_eq!(hold_all(&dir), Ok(vec!["ended g1".to_owned()]));
+                assert!(!file(&dir.join("answers.md")).contains("#### hold"));
                 let words = file(&dir.join("words.tsv"));
-                assert_eq!(words.matches("\thold it all\n").count(), 1, "{words}");
-                assert!(hold().is_err());
+                assert_eq!(
+                    words.matches("\thold it all\n").count(),
+                    usize::from(mid),
+                    "{words}"
+                );
             }
         }
     }

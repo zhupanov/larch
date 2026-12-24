@@ -28,6 +28,9 @@ const REPORTS_HEADER: &str = "report\tagent\tfrom\tbrief\trun\tdone";
 /// with. Each holds a space, so neither is a question's ref.
 const HOLD_TAKEN: &str = "hold all";
 const GRANT_TAKEN: &str = "grant ";
+/// What the `run` cell of a hold not done yet starts with, before the ids
+/// of the grants it is to end, or `none`.
+const CUT_SHORT: &str = "cut short: ";
 
 /// One input of the operator's in the invoking host.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -253,26 +256,43 @@ pub fn take_grant(
     Ok(())
 }
 
-/// Take `input` for a hold.
+/// The grants the hold of `input` was to end, when it was cut short; `None`
+/// when `input` gave no hold.
 ///
 /// # Errors
-/// Says that it gave a hold already.
-pub fn take_hold(rows: &mut Vec<Row>, input: &Input) -> Result<(), String> {
-    if rows
+/// Says that it gave a whole hold already.
+pub fn cut_hold(rows: &[Row], input: &Input) -> Result<Option<Vec<String>>, String> {
+    let Some(row) = rows
         .iter()
-        .any(|row| row[0] == input.id && row[1] == HOLD_TAKEN)
-    {
-        return Err(
+        .find(|row| row[0] == input.id && row[1] == HOLD_TAKEN)
+    else {
+        return Ok(None);
+    };
+    row[2]
+        .strip_prefix(CUT_SHORT)
+        .map(|grants| {
+            let grants = grants.split(',').filter(|grant| *grant != "none");
+            Some(grants.map(str::to_owned).collect())
+        })
+        .ok_or_else(|| {
             "the operator's message of these words gave a hold already, so this is a copy of it: ask the operator"
-                .to_owned(),
-        );
-    }
-    rows.push(vec![
-        input.id.clone(),
-        HOLD_TAKEN.to_owned(),
-        "-".to_owned(),
-    ]);
-    Ok(())
+                .to_owned()
+        })
+}
+
+/// Put the hold of `input` in `rows`: cut short with the ids of the grants
+/// it is to end, or done with `None`.
+pub fn put_hold(rows: &mut Vec<Row>, input: &Input, cut: Option<&[String]>) {
+    let state = cut.map_or_else(
+        || "-".to_owned(),
+        |grants| {
+            let grants = grants.join(",");
+            let grants = if grants.is_empty() { "none" } else { &grants };
+            format!("{CUT_SHORT}{grants}")
+        },
+    );
+    rows.retain(|row| row[0] != input.id || row[1] != HOLD_TAKEN);
+    rows.push(vec![input.id.clone(), HOLD_TAKEN.to_owned(), state]);
 }
 
 /// A row of a ledger here: its cells in the header's order.
@@ -578,8 +598,15 @@ mod tests {
         ] {
             take_grant(&mut rows, &turn(words), "g2", |grant| grant == "g1").expect_err(words);
         }
-        take_hold(&mut rows, &inputs[1]).expect("a hold");
-        take_hold(&mut rows, &inputs[1]).expect_err("a copy");
+        assert_eq!(cut_hold(&rows, &inputs[1]), Ok(None));
+        for grants in [vec![], vec!["g1".to_owned(), "g2".to_owned()]] {
+            put_hold(&mut rows, &inputs[1], Some(&grants));
+            assert_eq!(rows.len(), 3);
+            assert_eq!(cut_hold(&rows, &inputs[1]), Ok(Some(grants)));
+        }
+        put_hold(&mut rows, &inputs[1], None);
+        assert_eq!(rows.len(), 3);
+        cut_hold(&rows, &inputs[1]).expect_err("a copy");
         assert_eq!(parse_inputs(&render_inputs(&rows)), Ok(rows));
     }
 

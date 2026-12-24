@@ -16,12 +16,12 @@ use super::{
 };
 use larch_core::implement_epic::{
     grants::{
-        GRANTS, Grant, end_grants, grant_entry, grant_refusal, hold_ended, hold_entry, loop_ended,
-        loop_ended_cell, next_grant, parse_grants, render_grants, split_projects,
+        GRANTS, Grant, end_grants, grant_entry, grant_refusal, hold_ended, hold_entry, hold_head,
+        loop_ended, loop_ended_cell, next_grant, parse_grants, render_grants, split_projects,
     },
     ledger::cell_text,
     operator_answers::{ASKED, parse_asked},
-    origins::{Input, WORDS, parse_words, said, said_grant, take_grant, take_hold},
+    origins::{Input, WORDS, Word, cut_hold, parse_words, put_hold, said, said_grant, take_grant},
     table::project_of,
     utc_now,
 };
@@ -170,20 +170,50 @@ pub fn hold(args: &LoopHoldArgs) -> Verb {
     )?))
 }
 
+/// Whether the words of the hold of `input` are kept already: in `sent`, the
+/// rows of `words.tsv`, or in an answers file, one a start moved included.
+///
+/// # Errors
+/// Names an answers file that can't be read.
+fn hold_kept(dir: &Path, sent: &[Word], input: &str) -> Result<bool, String> {
+    if sent
+        .iter()
+        .any(|word| word.kind == "hold" && word.input == input)
+    {
+        return Ok(true);
+    }
+    let head = hold_head(input);
+    let files = fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    for file in files {
+        let path = file.map_err(|error| error.to_string())?.path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if name.starts_with("answers")
+            && name.ends_with(".md")
+            && read_ledger(&path)?.contains(&head)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// `loop-hold`: end every open grant of the loop with `<time> hold:
 /// <words>`. The words are kept for the session: in `answers.md` between
-/// sessions when it ended one, else in `words.tsv`.
+/// sessions when a grant was open, else in `words.tsv`.
 ///
-/// The grants end first, their `by` naming the hold's input, so no session
-/// reads a hold whose grants are open. A retry of a hold cut short after
-/// that ends no grant given since: it adds the words to `words.tsv`.
+/// The input's row in `inputs.tsv` comes first, cut short, with the grants
+/// open then. They end next, so no session reads a hold whose grants are
+/// open; then the words are kept, and last the row is done. A retry of a
+/// hold cut short goes on from that row: it ends only the row's grants
+/// still open, none given since, and keeps the words once.
 ///
 /// # Errors
 /// Refuses protocol 1, words none of `inputs`, the host's operator inputs,
 /// holds, a turn that gave a hold already (#9734), an unreadable
-/// `grants.tsv`, `words.tsv` or `answers.md`, or a lock that can't be
-/// taken; each writes nothing. A later write that fails says that the
-/// grants are ended and to run it again.
+/// `grants.tsv`, `words.tsv` or `answers.md`, a first write that fails, or a
+/// lock that can't be taken; each writes nothing. A later fault says `cut
+/// short`, with which grants are ended, whether the words are kept, and to
+/// run it again.
 pub fn end_all_from(
     dir: &Path,
     words: &str,
@@ -197,39 +227,72 @@ pub fn end_all_from(
     let _lock = hold_ledger(pace, dir).map_err(refused)?;
     let input = said(inputs, words).map_err(refused)?;
     let mut taken = read_inputs(dir).map_err(refused)?;
-    take_hold(&mut taken, input).map_err(refused)?;
+    let begun = cut_hold(&taken, input).map_err(refused)?;
+    let retried = begun.is_some();
+    let cut = |why: String, state: &str| {
+        format!("loop-hold cut short: {why}; {state}: run it again with the same words")
+    };
+    let unread = |why: String| {
+        if retried {
+            cut(why, "this retry changed nothing")
+        } else {
+            refused(why)
+        }
+    };
     let mut rows = read_ledger(&dir.join(GRANTS))
         .and_then(|text| parse_grants(&text))
-        .map_err(refused)?;
+        .map_err(unread)?;
     let sent = read_ledger(&dir.join(WORDS))
         .and_then(|text| parse_words(&text))
-        .map_err(refused)?;
-    let by = cell_text(&format!("loop-hold {}", input.id));
-    let begun = rows.iter().any(|grant| grant.by == by)
-        || sent
-            .iter()
-            .any(|word| word.kind == "hold" && word.input == input.id);
-    let ends = !begun && rows.iter().any(Grant::open);
+        .map_err(unread)?;
+    let kept = retried && hold_kept(dir, &sent, &input.id).map_err(unread)?;
+    let listed = begun.unwrap_or_else(|| {
+        let open = rows.iter().filter(|grant| grant.open());
+        open.map(|grant| grant.grant.clone()).collect()
+    });
     let path = dir.join("answers.md");
-    let answers = if ends && !mid_session(dir).map_err(refused)? {
-        Some(read_ledger(&path).map_err(refused)?)
+    let answers = if !kept && !listed.is_empty() && !mid_session(dir).map_err(unread)? {
+        Some(read_ledger(&path).map_err(unread)?)
     } else {
         None
     };
-    if ends {
-        end_grants(&mut rows, |_| true, &hold_ended(&utc_now(), words), &by);
-        write_atomic(&dir.join(GRANTS), &render_grants(&rows)).map_err(refused)?;
+    if !retried {
+        put_hold(&mut taken, input, Some(&listed));
+        write_inputs(dir, &taken).map_err(refused)?;
     }
-    let kept = answers.map_or_else(
-        || add_word(dir, "hold", &input.id, words).map(|_| ()),
-        |answers| write_atomic(&path, &format!("{answers}{}", hold_entry(words))),
+    let by = cell_text(&format!("loop-hold {}", input.id));
+    let ends = end_grants(
+        &mut rows,
+        |grant| listed.contains(&grant.grant),
+        &hold_ended(&utc_now(), words),
+        &by,
     );
-    // Last: a hold cut short before this may be given again.
-    kept.and_then(|()| write_inputs(dir, &taken))
-    .map_err(|why| {
-        format!(
-            "loop-hold cut short: {why}; the grants it found open are ended, but its record is not whole: run it again with the same words"
-        )
+    if !ends.is_empty() {
+        write_atomic(&dir.join(GRANTS), &render_grants(&rows)).map_err(|why| {
+            let open = ends.join(", ");
+            cut(why, &format!("still open: {open}; the words are not kept"))
+        })?;
+    }
+    let state = if listed.is_empty() {
+        "no grant was open".to_owned()
+    } else {
+        format!("ended: {}", listed.join(", "))
+    };
+    if !kept {
+        answers
+            .map_or_else(
+                || add_word(dir, "hold", &input.id, words).map(|_| ()),
+                |answers| {
+                    let entry = hold_entry(&input.id, words);
+                    write_atomic(&path, &format!("{answers}{entry}"))
+                },
+            )
+            .map_err(|why| cut(why, &format!("{state}; the words are not kept")))?;
+    }
+    put_hold(&mut taken, input, None);
+    write_inputs(dir, &taken).map_err(|why| {
+        let state = format!("{state}; the words are kept, but the hold is not marked done");
+        cut(why, &state)
     })?;
     let ended: Vec<String> = rows
         .iter()

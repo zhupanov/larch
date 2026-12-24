@@ -461,6 +461,115 @@ mod scripted_driver_tests {
         }
     }
 
+    /// The driver's `loop-hold`: a hold cut short is run once more at once.
+    /// Whether the session is cued, and the messages relayed.
+    fn drive_hold(mut run: impl FnMut() -> Result<Vec<String>, String>) -> (bool, Vec<String>) {
+        let mut failed = Vec::new();
+        for _ in 0..2 {
+            match run() {
+                Ok(_) => return (true, Vec::new()),
+                Err(why) => {
+                    let cut = why.starts_with("loop-hold cut short: ");
+                    failed.push(why);
+                    if !cut {
+                        break;
+                    }
+                }
+            }
+        }
+        (false, failed)
+    }
+
+    /// A hold cut short at each write (#9734): a retry that succeeds cues
+    /// the session, whose inbox has the hold once; one that fails too is
+    /// relayed, with only the state both messages confirm.
+    #[test]
+    fn a_hold_cut_short_is_tried_again_once() {
+        assert!(driver_text().contains("`loop-hold cut short` is no such refusal"));
+        let rule = bullet("It prints `ended <g>` lines");
+        for says in [
+            "run the same command once more at once",
+            "the cue included",
+            "relay both messages as they stand and send no cue",
+            "never that nothing was recorded",
+        ] {
+            assert!(rule.contains(says), "{says}: {rule}");
+        }
+        for kind in KINDS {
+            for (name, state) in [
+                ("grants.tsv", "; still open: g1; the words are not kept: "),
+                ("words.tsv", "; ended: g1; the words are not kept: "),
+                ("inputs.tsv", "; ended: g1; the words are kept, but "),
+            ] {
+                for recovers in [true, false] {
+                    let looped = Loop::new(kind);
+                    let run = session(&looped, 1, &looped.start());
+                    let (dir, pace) = (looped.dir(), Pace::fake(0));
+                    let project = names(kind).app;
+                    give(&dir, project, &format!("lift {project}"), &pace).expect("g1");
+                    let turn = [Input {
+                        id: "h".to_owned(),
+                        asked: None,
+                        text: "hold it all".to_owned(),
+                    }];
+                    let hold = || end_all_from(&dir, "hold it all", &turn, &pace);
+                    // A directory where a write stages its text fails it.
+                    let block = |name: &str| {
+                        fs::create_dir(dir.join(format!("{name}.tmp"))).expect("in the way");
+                    };
+                    let clear = |name: &str| {
+                        fs::remove_dir(dir.join(format!("{name}.tmp"))).expect("out of the way");
+                    };
+                    if name == "inputs.tsv" {
+                        // The row is there, so only its last write fails.
+                        block("grants.tsv");
+                        hold().expect_err("grants.tsv");
+                        clear("grants.tsv");
+                    }
+                    block(name);
+                    let mut calls = 0;
+                    let (cued, relayed) = drive_hold(|| {
+                        calls += 1;
+                        if calls == 2 && recovers {
+                            clear(name);
+                        }
+                        hold()
+                    });
+                    assert_eq!((calls, cued), (2, recovers), "{name}");
+                    let opened = Run::open(&run).expect("run");
+                    let waits = read_inbox(&opened, &[], &pace).expect("inbox");
+                    let found = waits
+                        .iter()
+                        .filter(|line| line.ends_with("\thold\thold it all"))
+                        .count();
+                    if recovers {
+                        assert_eq!(found, 1, "{waits:?}");
+                    } else {
+                        assert_eq!(relayed.len(), 2);
+                        for why in &relayed {
+                            assert!(why.contains(state), "{name}: {why}");
+                        }
+                        assert_eq!(found, usize::from(name == "inputs.tsv"), "{waits:?}");
+                    }
+                }
+            }
+            // The first write's failure is an ordinary refusal.
+            let looped = Loop::new(kind);
+            looped.start();
+            let dir = looped.dir();
+            fs::create_dir(dir.join("inputs.tsv.tmp")).expect("in the way");
+            let turn = [Input {
+                id: "h".to_owned(),
+                asked: None,
+                text: "hold".to_owned(),
+            }];
+            let (cued, relayed) = drive_hold(|| end_all_from(&dir, "hold", &turn, &Pace::fake(0)));
+            assert!(!cued);
+            assert_eq!(relayed.len(), 1);
+            assert!(relayed[0].ends_with("; nothing ended"), "{relayed:?}");
+        }
+    }
+
     // ---- acceptance 5 ----------------------------------------------------
 
     /// A tripwire end is relayed with its `tripped` and `raise` lines; a

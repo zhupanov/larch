@@ -329,10 +329,16 @@ pub fn grant_entry(grant: &str, projects: &str, words: &str) -> String {
     format!("#### grant {grant}\n\nProjects: {projects}\n\nWords: {words}\n\n")
 }
 
-/// The `answers.md` entry of a hold given between sessions.
+/// The `answers.md` entry of the hold of `input` given between sessions.
 #[must_use]
-pub fn hold_entry(words: &str) -> String {
-    format!("#### hold\n\nWords: {words}\n\n")
+pub fn hold_entry(input: &str, words: &str) -> String {
+    format!("{}Words: {words}\n\n", hold_head(input))
+}
+
+/// The start of the hold of `input`'s entry, which no other entry has.
+#[must_use]
+pub fn hold_head(input: &str) -> String {
+    format!("#### hold\n\nInput: {input}\n\n")
 }
 
 /// The answer a lift taken on `grant` logs: `by the operator's standing
