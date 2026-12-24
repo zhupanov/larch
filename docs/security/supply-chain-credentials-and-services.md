@@ -326,8 +326,9 @@ and an exclusive system lock allows one at a time.
 Then every step above runs in full: tests, release compile, and executable
 checks. Only Cargo's compiled output in `target/` carries over. The worktree is
 removed after that one use. Otherwise `build-assets` uses a new temporary
-worktree. A request to stop ends the running tests or compile, with the processes
-below them, and removes the worktree.
+worktree. A request to stop ends the running Cargo call with the processes below
+it, and then tries to remove the worktree. If that fails, the next early build
+removes an abandoned early build.
 
 A finished archive stays in the same private directory until the workflow has
 signed it, so a failed upload does not cost a new build. A rerun uses it only for

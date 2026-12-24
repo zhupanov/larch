@@ -970,6 +970,11 @@ fn registered_run(
     }
 }
 
+/// Reads take time too, so `elapsed` can be longer than the time spent waiting.
+fn completion_time_left(waited: Duration, elapsed: Duration) -> Duration {
+    ASSET_RUN_COMPLETION_TIMEOUT.saturating_sub(waited.max(elapsed))
+}
+
 /// Wait for one run to succeed. A failed read is retried until the deadline,
 /// which counts the time that reads take.
 fn completed_run(
@@ -993,7 +998,7 @@ fn completed_run(
                 ))
             };
         }
-        let left = ASSET_RUN_COMPLETION_TIMEOUT.saturating_sub(waited.max(start.elapsed()));
+        let left = completion_time_left(waited, start.elapsed());
         if left.is_zero() {
             return Err(observed
                 .err()
@@ -2234,6 +2239,12 @@ mod tests {
             Err(ASSET_RUN_NOT_COMPLETED.to_owned())
         );
         assert_eq!(stuck.clock.now().elapsed(), ASSET_RUN_COMPLETION_TIMEOUT);
+
+        // Slow reads count against the limit.
+        let second = Duration::from_secs(1);
+        let almost = ASSET_RUN_COMPLETION_TIMEOUT.saturating_sub(second);
+        assert_eq!(completion_time_left(second, almost), second);
+        assert_eq!(completion_time_left(almost, second), second);
     }
 
     #[test]

@@ -87,13 +87,19 @@ pub fn compile(
     }
     let mut tests = test_arguments();
     tests.push("--no-run");
-    cargo("test compile", worktree, &tests, &environment, cancellation)?;
+    cargo(
+        "early build: test compile",
+        worktree,
+        &tests,
+        &environment,
+        cancellation,
+    )?;
     environment.extend(remap_environment(&roots));
     if let Some(identity) = identity {
         environment.extend(commit_environment(identity));
     }
     cargo(
-        "release compile",
+        "early build: release compile",
         worktree,
         &build_arguments(),
         &environment,
@@ -144,38 +150,50 @@ pub fn build(
         cancellation,
     )?;
 
+    timed("executable checks and packaging", || {
+        check_and_package(worktree, identity, &environment, &roots)
+    })
+}
+
+/// Check the compiled release executable, sign it for this Mac, and package it.
+fn check_and_package(
+    worktree: &Path,
+    identity: &BuildIdentity<'_>,
+    environment: &[(OsString, OsString)],
+    roots: &[(String, &'static str)],
+) -> Result<BuiltArchive, String> {
     let binary = worktree.join("target").join(TARGET).join("release/larch");
     let path = binary
         .to_str()
         .ok_or_else(|| "release worktree path is not UTF-8".to_owned())?;
-    let architectures = capture(worktree, "lipo", &["-archs", path], &environment)?;
+    let architectures = capture(worktree, "lipo", &["-archs", path], environment)?;
     if architectures.trim() != "arm64" {
         return Err(format!(
             "release executable architecture is {}, not arm64",
             architectures.trim()
         ));
     }
-    let load_commands = capture(worktree, "otool", &["-l", path], &environment)?;
+    let load_commands = capture(worktree, "otool", &["-l", path], environment)?;
     if minimum_macos(&load_commands) != Some(DEPLOYMENT_TARGET) {
         return Err(format!(
             "release executable does not target macOS {DEPLOYMENT_TARGET}"
         ));
     }
     let bytes = fs::read(&binary).map_err(|error| error.to_string())?;
-    if let Some(root) = embedded_root(&bytes, &roots) {
+    if let Some(root) = embedded_root(&bytes, roots) {
         return Err(format!("release executable embeds the local path {root}"));
     }
     run(
         worktree,
         "codesign",
         &["--force", "--sign", "-", "--timestamp=none", path],
-        &environment,
+        environment,
     )?;
     run(
         worktree,
         "codesign",
         &["--verify", "--verbose=2", path],
-        &environment,
+        environment,
     )?;
     package(worktree, &binary, identity)
 }

@@ -15,8 +15,20 @@ const VENDORS: [VendorProgram; 3] = [
     VendorProgram::Codex,
     VendorProgram::Cursor,
 ];
-/// Long enough for a fixture to start and write on a busy machine.
-const TIMEOUT_AND_CANCELLATION_DELAY: Duration = Duration::from_secs(15);
+const TIMEOUT_AND_CANCELLATION_DELAY: Duration = Duration::from_secs(5);
+
+/// Run each fake once with the long default limit. macOS checks a new executable
+/// file when it first starts, and that can take longer than a short limit.
+fn warm(harness: &VendorProcessHarness, vendors: &[VendorProgram]) {
+    for vendor in vendors {
+        let request = harness
+            .request(&VendorScript::new(*vendor))
+            .expect("warm request");
+        runtime()
+            .block_on(TokioProcessRunner::default().run(request, &NeverCancelled))
+            .expect("warm run");
+    }
+}
 
 struct DelayedCancellation(Duration);
 
@@ -103,6 +115,7 @@ fn every_vendor_replays_success_and_nonzero_exit() {
 #[test]
 fn every_vendor_replays_timeout_and_cancellation_with_partial_output() {
     let harness = VendorProcessHarness::new(&binaries()).expect("vendor harness");
+    warm(&harness, &VENDORS);
     // Each case waits for the whole delay, so all of them wait together.
     std::thread::scope(|scope| {
         for vendor in VENDORS {
@@ -155,6 +168,7 @@ fn timed_out_vendor_leaves_no_live_separate_group_descendant() {
     };
 
     let harness = VendorProcessHarness::new(&binaries()).expect("vendor harness");
+    warm(&harness, &[VendorProgram::Codex]);
     let script = VendorScript::new(VendorProgram::Codex)
         .with_never_exit(true)
         .with_descendant_depth(2);
@@ -175,7 +189,7 @@ fn timed_out_vendor_leaves_no_live_separate_group_descendant() {
         "unexpected timeout result: {error:?}"
     );
 
-    let pids: Vec<i32> = std::fs::read_to_string(harness.pid_file(0))
+    let pids: Vec<i32> = std::fs::read_to_string(harness.pid_file(1))
         .expect("PID ledger")
         .lines()
         .map(|line| line.parse().expect("numeric PID"))
@@ -386,7 +400,7 @@ fn diagnostic_contracts_include_failure_text_truncation_and_redaction() {
     let request = harness
         .request_with(
             &policy,
-            VendorRunOptions::default().with_timeout(TIMEOUT_AND_CANCELLATION_DELAY),
+            VendorRunOptions::default().with_timeout(Duration::from_secs(2)),
         )
         .expect("policy request");
     let error = runtime

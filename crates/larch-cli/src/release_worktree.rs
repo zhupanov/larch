@@ -24,6 +24,8 @@ use larch_core::{
     IndexFlags, RepositoryRead as _, Revision, StatusOptions, cleanup_cache_sessions_root,
 };
 
+use crate::release_build::timed;
+
 /// How long one try at the lock lasts. A child started between fork and exec
 /// shares a released lock for a moment.
 const LOCK_WAIT: Duration = Duration::from_secs(1);
@@ -247,25 +249,30 @@ impl<'a> EarlyBuild<'a> {
         mut wait: impl FnMut(Duration) -> Result<(), String>,
     ) -> Result<Option<Self>, String> {
         let mut waited = Duration::ZERO;
-        let lock = loop {
-            match lock(root) {
-                Ok(Some(lock)) => break lock,
-                Ok(None) if waited < CLAIM_WAIT => {
-                    if waited.is_zero() {
-                        eprintln!("release build: waiting for the early build to finish");
+        let lock = timed("early build: wait", || {
+            loop {
+                match lock(root) {
+                    Ok(Some(lock)) => return Ok(Some(lock)),
+                    Ok(None) if waited < CLAIM_WAIT => {
+                        if waited.is_zero() {
+                            eprintln!("release build: waiting for the early build to finish");
+                        }
+                        wait(CLAIM_POLL)?;
+                        waited += CLAIM_POLL + LOCK_WAIT;
                     }
-                    wait(CLAIM_POLL)?;
-                    waited += CLAIM_POLL + LOCK_WAIT;
-                }
-                Ok(None) => {
-                    eprintln!("release build: the early build is still running, not waiting");
-                    return Ok(None);
-                }
-                Err(error) => {
-                    eprintln!("release build: cannot use the early build: {error}");
-                    return Ok(None);
+                    Ok(None) => {
+                        eprintln!("release build: the early build is still running, not waiting");
+                        return Ok(None);
+                    }
+                    Err(error) => {
+                        eprintln!("release build: cannot use the early build: {error}");
+                        return Ok(None);
+                    }
                 }
             }
+        })?;
+        let Some(lock) = lock else {
+            return Ok(None);
         };
         let usable = take_ready(root).and_then(|(directory, early)| {
             let worktree = directory.join(WORKTREE);
