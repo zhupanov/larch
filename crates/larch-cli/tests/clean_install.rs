@@ -1967,11 +1967,6 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
     ),
     CleanInstallCase::new("clean-install-issue-resolve-repo", "issue", "resolve-repo"),
     CleanInstallCase::new(
-        "clean-install-issue-migration-audit",
-        "issue",
-        "migration-audit",
-    ),
-    CleanInstallCase::new(
         "clean-install-issue-governance-gate",
         "issue",
         "governance-gate",
@@ -2862,12 +2857,6 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "checks",
         "repair-loop",
     ),
-    CleanInstallCase::new(
-        "clean-install-gh-agnix-ensure-label",
-        "gh",
-        "agnix-ensure-label",
-    ),
-    CleanInstallCase::new("clean-install-gh-agnix-issue", "gh", "agnix-issue"),
     CleanInstallCase::new("clean-install-gh-remote-repo", "gh", "remote-repo"),
     CleanInstallCase::new("clean-install-gh-resolve-repo", "gh", "resolve-repo"),
     CleanInstallCase::new("clean-install-gh-run-logs", "gh", "run-logs"),

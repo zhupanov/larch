@@ -83,11 +83,9 @@ present, the section uses this shape:
 ```
 
 The record neither authorizes nor refuses a merge, so a stale, missing, or
-malformed record blocks nothing. The read-only migration audit reports explicit
-records as historical evidence without creating or refreshing them.
-Historical leaves are never mutated to add a plan, approval, or deviation. The
-audit reports their available plan and Rust-budget evidence separately from
-current gate findings.
+malformed record blocks nothing. No command reads or refreshes these records.
+They stay as historical evidence, and historical leaves are never mutated to
+add a plan, approval, or deviation.
 
 ## Disambiguation: issue-body `larch:plan:*` vs tracking-issue `<!-- larch:plan v1 … -->`
 
@@ -206,11 +204,10 @@ Independent pieces remain independent. A child issue still requires its own
 
 A command-migration leaf uses its canonical `larch:owners` block to carry one
 `COMMAND<TAB><domain><TAB><verb>` row. Its plan names the same selector as
-`<domain> <verb>`. `larch_core::build_command_audit_issue` reads the owner row
-through the shared issue-wire parser, extracts exact registry selector mentions
-from the `larch:plan` block, and emits typed evidence for the Rust
-command-registry audit. The audit requires the selector's
+`<domain> <verb>`. `scripts/larch.sh lint command-registry audit` compares such
+evidence, given as JSON input, with the registry. It requires the selector's
 `migration_issue` to equal the issue number in both directions after rollout.
+See [the command registry](rust-command-registry.md#issue-audit) for the input.
 
 ## Design Pause Block Format
 
@@ -368,9 +365,32 @@ Native blocker fields are exactly `Native blocker:` / `Native blockers:`
 
 Receipt tokens: `stale-plan-body`, `stale-plan-base-scope`,
 `stale-blocker-snapshot`, `stale-owner-snapshot`, and
-`plan-base-scope-unavailable`. A valid plan with no receipt is advisory: a
+`plan-base-scope-unavailable`, which means the live scope evidence cannot be
+read. A valid plan with no receipt is advisory: a
 deleted stamp does not by itself block implementation. A malformed or
-ambiguous receipt remains `stale-plan-body` and blocks.
+ambiguous receipt remains `stale-plan-body` and blocks, as does a receipt whose
+plan is missing or malformed. A body with neither plan nor receipt has no
+receipt defect: the plan contract reports its `missing-plan-block`.
+
+Owner admission reads the issue's `larch:owners` block. These tokens block:
+
+- `missing-owner-block`
+- `owner-block-invalid defect=TOKEN`
+- `reuse-source-unavailable owner=KEY issue=#N`
+- `reuse-owner-snapshot-invalid owner=KEY issue=#N`
+- `reuse-missing-native-blocker owner=KEY issue=#N`
+- `active-owner-conflict owner=KEY issue=#N`
+- `owner-scan-unavailable` (the open-issue scan could not be read)
+
+`stale-implementation-lease issue=#N age_hours=H` is report-only. Its row
+carries the `tracking-issue rename` command an operator can run to release the
+lease. Admission never runs that command.
+
+`scripts/larch.sh issue governance-gate` evaluates the blocker, receipt, and
+owner checks without writing to the issue. It exits `0` when they pass, `1` when
+they refuse, and `2` for invalid arguments. With `--preflight-envelope`, a sole
+`stale-plan-base-scope` also exits `0` and sets
+`PERMITS_SEMANTIC_REVALIDATION=true`.
 
 At `/implement` Preflight only, a sole `stale-plan-base-scope` finding routes
 to the bounded semantic-materiality probe. If the cited paths and symbols
@@ -383,7 +403,9 @@ writes a bounded, JSON-quoted, path-only scope-drift record; Step 0 validates
 and appends that record once to the run `Warnings` ledger. Any other receipt
 defect, a moving base, or unavailable base-scope evidence remains a hard stop.
 This assessment is independent of receipt metadata, so a stale receipt cannot
-approve its own refresh.
+approve its own refresh. The record's heading names the site of the refresh:
+`--stage` defaults to `preflight`, and `ship governance-refresh` passes
+`--stage ship`.
 
 The same verifier runs at `/implement` Preflight (before lifecycle adoption),
 Step 2 dispatch (before coder launch), after ship rebase, and before PR
@@ -408,10 +430,11 @@ mixed reason set, or an unreadable gate remains a hard stop.
 
 After Step 0 the issue carries a managed `[IMPLEMENTING]` title, so
 `plan-receipt refresh` mutates the receipt only under the implementation run
-lease: pass `--run-id` (the `LARCH_RUN_ID` from `session-env.sh`) or export
-`LARCH_RUN_ID`; otherwise the refresh refuses with `missing-lease` guidance,
-and a run id that differs from the body's `larch:implementation-lease` is
-refused as `lease-run-mismatch`.
+lease. An explicit `--run-id` (the `LARCH_RUN_ID` from `session-env.sh`) wins;
+without one, the first nonempty environment key of `RUN_ID`, `LARCH_RUN_ID`,
+and `SESSION_ID`, in that order, names the run. With none of them the refresh
+refuses with `missing-lease` guidance, and a run id that differs from the
+body's `larch:implementation-lease` is refused as `lease-run-mismatch`.
 The effect adapter is
 `crates/larch-cli/src/migration_governance_commands.rs`; effect-free policy is
 `larch_core::migration_governance`.

@@ -121,7 +121,6 @@ mod kill_background;
 mod launcher_support;
 mod learn_from_bugs_commands;
 mod merge_commands;
-mod migration_audit_commands;
 mod migration_governance_commands;
 mod oos_commands;
 mod oos_file_commands;
@@ -1417,9 +1416,6 @@ enum IssueCommand {
     /// Emit one issue field as the single `VALUE` row.
     #[command(disable_help_flag = true)]
     Info(RawCompatibilityArguments),
-    /// Read one immutable migration-governance audit snapshot.
-    #[command(name = "migration-audit", disable_help_flag = true)]
-    MigrationAudit(RawCompatibilityArguments),
     /// Evaluate blocker, receipt, and owner admission policy.
     #[command(name = "governance-gate", disable_help_flag = true)]
     GovernanceGate(RawCompatibilityArguments),
@@ -2750,10 +2746,6 @@ struct PluginRuntimeArguments {
 
 #[derive(Subcommand)]
 enum GhCommand {
-    /// Read one agnix issue through the typed GitHub service.
-    AgnixIssue(AgnixIssueArguments),
-    /// Ensure the agnix fork's skip-changelog label exists through the typed service.
-    AgnixEnsureLabel(AgnixEnsureLabelArguments),
     /// Parse a remote name or URL into OWNER/REPO.
     RemoteRepo(TrailingArguments),
     /// Resolve the ambient GitHub repository slug for the cwd.
@@ -2762,23 +2754,6 @@ enum GhCommand {
     RunLogs(RunLogsArguments),
     /// Print the retained workflow-path placeholder.
     WorkflowPath,
-}
-
-#[derive(Args)]
-struct AgnixIssueArguments {
-    /// Positive upstream issue number.
-    #[arg(long)]
-    issue: u64,
-    /// GitHub repository in OWNER/REPO form.
-    #[arg(long = "repo", value_parser = parse_repository)]
-    repository: larch_core::GitHubRepositoryRef,
-}
-
-#[derive(Args)]
-struct AgnixEnsureLabelArguments {
-    /// GitHub repository in OWNER/REPO form.
-    #[arg(long = "repo", value_parser = parse_repository)]
-    repository: larch_core::GitHubRepositoryRef,
 }
 
 #[derive(Subcommand)]
@@ -3503,9 +3478,6 @@ fn run(
                 issue_input_commands::fetch_issue_details(&arguments.arguments)
             }
             IssueCommand::Info(arguments) => issue_commands::info(&arguments.arguments),
-            IssueCommand::MigrationAudit(arguments) => {
-                migration_audit_commands::run(&arguments.arguments)
-            }
             IssueCommand::GovernanceGate(arguments) => {
                 migration_governance_commands::governance_gate(&arguments.arguments)
             }
@@ -4015,12 +3987,6 @@ fn run(
         Domain::Gh(GhCommand::RemoteRepo(arguments)) => Ok(run_remote_repo(&arguments)),
         Domain::Gh(GhCommand::ResolveRepo(arguments)) => Ok(run_resolve_repo(&arguments)),
         Domain::Gh(GhCommand::RunLogs(arguments)) => Ok(run_logs(&arguments)),
-        Domain::Gh(GhCommand::AgnixIssue(arguments)) => Ok(
-            github_repository_resolution::agnix_issue(&arguments.repository, arguments.issue),
-        ),
-        Domain::Gh(GhCommand::AgnixEnsureLabel(arguments)) => Ok(
-            github_repository_resolution::agnix_ensure_label(&arguments.repository),
-        ),
         Domain::Push(PushSubcommand::Branch(arguments)) => {
             Ok(push_network::branch(&arguments.args))
         }
