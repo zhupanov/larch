@@ -12,17 +12,23 @@ use super::{
     steps::settle_files,
     watching::{find_transcripts, first_context_line, fixers_ended},
 };
-use larch_core::implement_epic::{
-    answers, brief, caps,
-    handback::fixer,
-    settings::Settings,
-    table::one_line,
-    timeline::{self, Tier},
-    utc_now,
+use larch_adapters::GixRepository;
+use larch_core::{
+    Head, RepositoryError, RepositoryRead as _, Revision, StatusOptions,
+    implement_epic::{
+        answers, brief, caps,
+        forge::{ChangeRequest, ChangeState},
+        handback::fixer,
+        settings::Settings,
+        table::one_line,
+        timeline::{self, Tier},
+        utc_now,
+    },
 };
 use std::{
     collections::BTreeMap,
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -31,10 +37,10 @@ use std::{
 const FIXERS_A_ROUND: u32 = 2;
 
 /// Protocol 2's checks before a fixer's brief for round `number`, and the
-/// file to write it to: `brief-fix-<n>.md`, then `brief-fix-<n>-2.md` for the
-/// one fixer that may replace a failed one. A `template` naming
-/// `{{attempt}}` gets the brief's attempt, 1 or 2, in `values`: the fixer
-/// names it in its `clone failed` report (#9444).
+/// file to write it to, with the brief's attempt, 1 or 2: `brief-fix-<n>.md`,
+/// then `brief-fix-<n>-2.md` for the one fixer that may replace a failed
+/// one. A `template` naming `{{attempt}}` gets the attempt in `values`: the
+/// fixer names it in its `clone failed` report (#9444).
 ///
 /// # Errors
 /// Refuses no `--number`, an owner whose newest context reading since its
@@ -45,7 +51,7 @@ pub(super) fn fixer_brief(
     number: Option<u32>,
     template: &str,
     values: &mut BTreeMap<String, String>,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, u32), String> {
     let number = number.ok_or("a protocol-2 fixer's brief needs --number <round>")?;
     let log = fs::read_to_string(dir.join("log.md")).unwrap_or_default();
     match brief::reading_since_owner(&log) {
@@ -98,7 +104,143 @@ pub(super) fn fixer_brief(
     if template.contains("{{attempt}}") {
         values.insert("attempt".to_owned(), (taken + 1).to_string());
     }
-    Ok(dir.join(brief_name(number, taken + 1, &first)))
+    Ok((dir.join(brief_name(number, taken + 1, &first)), taken + 1))
+}
+
+/// The owner's clone `given`, its real path, when the round's fixer
+/// `attempt` may work in it in place of a new one: the owner waits meanwhile,
+/// and the clone has what it built. `changes` are the brief's PRs.
+///
+/// # Errors
+/// Says why the fixer gets a new directory instead: a second fixer, since a
+/// failed one may have left half an edit; no clone `clone` made for the step;
+/// a reviewer's; a change or an operation of git's left open; and a branch
+/// that is not at its PR's head on the forge.
+fn handed_over(
+    (dir, step): (&Path, &str),
+    given: &Path,
+    attempt: u32,
+    changes: &[ChangeRequest],
+) -> Result<PathBuf, String> {
+    if attempt > 1 {
+        return Err("the round's second fixer starts afresh".to_owned());
+    }
+    let at = given.display();
+    let name = given
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    let clones = dir.join(CLONES);
+    let place = clones.join(name);
+    let git = place.join(".git");
+    let is_dir =
+        |path: &Path| fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir());
+    let clone = fs::canonicalize(&place).ok();
+    // A step named `fix` has clones named as a fixer's are.
+    if numbered(name, step).is_none()
+        || is_fixer_clone(&place)
+        || ![&clones, &place, &git].into_iter().all(|path| is_dir(path))
+        || fs::canonicalize(given).ok() != clone
+    {
+        return Err(format!("{at} is no clone of the step's owner"));
+    }
+    let clone = clone.ok_or_else(|| format!("{at} cannot be resolved"))?;
+    let unread = |error: std::io::Error| format!("{at} cannot be read: {error}");
+    let scratch = git.join("scratch");
+    match fs::symlink_metadata(&scratch) {
+        Ok(_) if !is_dir(&scratch) => return Err(format!("{at}: its scratch is no directory")),
+        Ok(_) => {
+            for entry in fs::read_dir(&scratch).map_err(unread)? {
+                let name = entry.map_err(unread)?.file_name();
+                if name.to_string_lossy().starts_with("review-") {
+                    return Err(format!("{at} is a reviewer's"));
+                }
+            }
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(unread(error)),
+    }
+    for open in [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+    ] {
+        match fs::symlink_metadata(git.join(open)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(unread(error)),
+            Ok(_) => return Err(format!("{at} has {open}")),
+        }
+    }
+    let unread = |error: RepositoryError| format!("{at} cannot be read: {error}");
+    let repository = GixRepository::open(&clone).map_err(unread)?;
+    let status = repository
+        .local_status(&StatusOptions {
+            pathspecs: Vec::new(),
+            include_untracked: false,
+            include_ignored: false,
+        })
+        .map_err(unread)?;
+    if status.is_dirty() {
+        return Err(format!("{at} has uncommitted changes"));
+    }
+    let mut branches = Vec::new();
+    for change in changes {
+        if change.state == ChangeState::Merged {
+            continue;
+        }
+        let (pr, branch) = (&change.reference, format!("refs/heads/{}", change.branch));
+        if change.source_project.is_none() || branches.contains(&branch) {
+            return Err(format!("{pr}'s branch is not told apart"));
+        }
+        let head = repository
+            .resolve_revision(&Revision::new(branch.as_str()))
+            .map(|id| id.to_hex());
+        if head.as_deref().ok() != Some(change.head.as_str()) {
+            return Err(format!("{at} is not at {pr}'s head {}", change.head));
+        }
+        branches.push(branch);
+    }
+    match repository.head().map_err(unread)? {
+        Head::Symbolic { name, .. }
+            if branches
+                .iter()
+                .any(|branch| branch.as_bytes() == name.as_bytes()) =>
+        {
+            Ok(clone)
+        }
+        _ => Err(format!("{at} is on no open PR's branch")),
+    }
+}
+
+/// Put the clone a worker's brief names into `values`: a round's first
+/// fixer's is the one its owner hands over with `--set clone`, when
+/// [`handed_over`] finds nothing against it; any other's is a new empty
+/// directory. Returns the line saying why a given one was not used.
+///
+/// # Errors
+/// Names a directory that could not be made.
+pub(super) fn place_clone(
+    (dir, step): (&Path, &str),
+    role: brief::Role,
+    attempt: Option<u32>,
+    changes: &[ChangeRequest],
+    values: &mut BTreeMap<String, String>,
+) -> Result<Option<String>, String> {
+    let handed = attempt
+        .zip(values.get("clone"))
+        .map(|(attempt, given)| handed_over((dir, step), Path::new(given), attempt, changes));
+    let (clone, why) = match handed {
+        Some(Ok(clone)) => (clone, None),
+        Some(Err(why)) => (
+            cleaning::new_clone_dir(dir, role.word())?,
+            Some(format!("clone fresh: {}", one_line(&why))),
+        ),
+        None => (cleaning::new_clone_dir(dir, role.word())?, None),
+    };
+    values.insert("clone".to_owned(), clone.display().to_string());
+    Ok(why)
 }
 
 /// The `k`th fixer brief of round `number`.
@@ -110,12 +252,20 @@ fn brief_name(number: u32, k: u32, first: &str) -> String {
     }
 }
 
-/// Whether a clone directory is one `brief` made for a fixer, `fix-<k>`.
+/// The `<n>` of a clone directory's name `<word>-<n>`.
+fn numbered<'a>(name: &'a str, word: &str) -> Option<&'a str> {
+    name.strip_prefix(word)?
+        .strip_prefix('-')
+        .filter(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// Whether a clone directory is named as one `brief` made for a fixer,
+/// `fix-<k>`; the owner's of a step named `fix` is too.
 pub(super) fn is_fixer_clone(clone: &Path) -> bool {
     clone
         .file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with("fix-"))
+        .is_some_and(|name| numbered(name, "fix").is_some())
 }
 
 /// The clones of the step directory's fixers whose hand-back was taken in:
@@ -123,7 +273,7 @@ pub(super) fn is_fixer_clone(clone: &Path) -> bool {
 /// has its answers and whose `fixer-<n>.md` was written after that brief. A
 /// brief carried from an earlier session names that session's clone.
 pub(super) fn ended_clones(dir: &Path) -> Vec<PathBuf> {
-    let place = format!("{}/{CLONES}/fix-", dir.display());
+    let place = format!("{}/{CLONES}/", dir.display());
     let mut clones = Vec::new();
     for name in file_names(dir) {
         let Some(round) = fixer::file_round(&name) else {
@@ -141,8 +291,16 @@ pub(super) fn ended_clones(dir: &Path) -> Vec<PathBuf> {
             }
             let brief = fs::read_to_string(&path).unwrap_or_default();
             for after in brief.split(&place).skip(1) {
-                let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
-                clones.push(dir.join(CLONES).join(format!("fix-{digits}")));
+                // Whole, so an owner's clone `fix-1-2`, of a step `fix-1`, is
+                // not read as the fixer's `fix-1`.
+                let name = after
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || "._-".contains(c)))
+                    .next()
+                    .unwrap_or("")
+                    .trim_end_matches('.');
+                if numbered(name, "fix").is_some() {
+                    clones.push(dir.join(CLONES).join(name));
+                }
             }
         }
     }

@@ -8,14 +8,10 @@
 use super::{
     panel::Call,
     play::{Counts, Owner},
-    served::{commit, git, open_pr, push},
+    served::{commit, open_pr, push},
 };
 use serde_json::json;
-use std::{
-    fmt::Write as _,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fmt::Write as _, fs, path::Path};
 
 /// The review's reviewers, in the panel's order.
 const PANEL: [&str; 3] = ["codex", "cursor", "opus"];
@@ -257,9 +253,9 @@ fn context_at(owner: &Owner, tokens: u64) {
 
 /// The panel's last fix of `round`, past the owner's fixer limit: the
 /// decisions posted, the fixer's brief and Agent call, a wait on its file,
-/// its work (played here: its own clone, the fix pushed, its answers), and
+/// its work (played here: its owner's clone, the fix pushed, its answers), and
 /// `fixer-check`. The fixer's head.
-fn fixer(owner: &Owner, round: &str, branch: &str) -> String {
+fn fixer(owner: &Owner, round: &str, own: &Path) -> String {
     let harness = owner.session.harness;
     context_at(owner, 150_000);
     let read = owner.verb("context", &[]);
@@ -267,6 +263,7 @@ fn fixer(owner: &Owner, round: &str, branch: &str) -> String {
     write(owner, &format!("decisions-{round}.md"), "");
     owner.post(&format!("decisions-{round}.md"));
     let prs = format!("prs={}", owner.pr);
+    let handed = format!("clone={}", own.display());
     let printed = owner.verb(
         "brief",
         &[
@@ -278,14 +275,17 @@ fn fixer(owner: &Owner, round: &str, branch: &str) -> String {
             &super::harness::reference("v2/fix.md"),
             "--set",
             &prs,
+            "--set",
+            &handed,
         ],
     );
     let description = printed[1]
         .strip_prefix("description ")
         .expect("description");
     assert_eq!(description, format!("{} fix {round}", owner.step));
-    harness.agent(description, "opus");
+    assert_eq!(printed.len(), 4, "no `clone fresh:` line: {printed:?}");
     owner.log("start", description);
+    harness.agent(description, "opus");
     let file = at(owner, &format!("fixer-{round}.md"));
     let waited = owner.verb("await-file", &["--file", &file]);
     assert_eq!(
@@ -294,16 +294,14 @@ fn fixer(owner: &Owner, round: &str, branch: &str) -> String {
         "{waited:?}"
     );
 
-    // The fixer: its own clone at the PR's branch, the fix, its answers.
-    let cloned = owner.verb("clone", &["--prs", owner.pr]);
-    let clone = PathBuf::from(cloned[0].split('\t').nth(1).expect("clone"));
-    git(&clone, &["checkout", "--quiet", branch]);
+    // The fixer: in its owner's clone at the PR's branch, the fix, its
+    // answers.
     commit(
-        &clone,
+        own,
         &format!("{}.txt", owner.step),
         "counted from 1, header first\n",
     );
-    let head = push(harness, &clone, owner.pr);
+    let head = push(harness, own, owner.pr);
     let candidate = at(owner, &format!("candidate-answers-{round}.md"));
     write(
         owner,
@@ -344,7 +342,6 @@ pub fn every_round(owner: &Owner, issue: &str) -> (String, Counts) {
         "X\n",
         &format!("Closes #{number}.\n\n## What is left\n\nnone\n"),
     );
-    let branch = git(&clone, &["rev-parse", "--abbrev-ref", "HEAD"]);
     owner.green(&first);
     owner.log("risk", "hard the parser's count");
     assert_eq!(owner.verb("panel", &[]), ["panel codex cursor opus"]);
@@ -354,7 +351,7 @@ pub fn every_round(owner: &Owner, issue: &str) -> (String, Counts) {
 
     // Its last fix, by a fixer; no check is left, and the owner finds it
     // still short and decides it alone.
-    let last = fixer(owner, "4", &branch);
+    let last = fixer(owner, "4", &clone);
     let why = "the header counts on purpose and no check is left";
     let decided = harness.ok(&[
         "decide",

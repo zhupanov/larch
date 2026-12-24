@@ -757,6 +757,10 @@ pub struct CloneRequest {
     /// A throwaway local clone that borrows the source's objects and checks
     /// nothing out (`--shared --no-checkout`).
     pub shared: bool,
+    /// A clone beside the new one whose objects save fetching them, copied
+    /// in so the new clone needs it no more (`--reference-if-able <path>
+    /// --dissociate`).
+    pub reference: Option<GitPath>,
 }
 impl CloneRequest {
     fn argv(&self) -> Result<Vec<OsString>, GitCliInputError> {
@@ -766,6 +770,13 @@ impl CloneRequest {
         }
         if self.shared {
             a.extend(["--shared".into(), "--no-checkout".into()]);
+        }
+        if let Some(reference) = &self.reference {
+            a.extend([
+                "--reference-if-able".into(),
+                reference.as_os_str().into(),
+                "--dissociate".into(),
+            ]);
         }
         a.push(self.url.as_os_str().into());
         if let Some(directory) = &self.directory {

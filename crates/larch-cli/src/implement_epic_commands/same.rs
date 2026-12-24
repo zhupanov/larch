@@ -184,6 +184,7 @@ impl SameGit for LocalGit {
             directory: Some(GitPath::new("replay").map_err(text)?),
             mirror: false,
             shared: true,
+            reference: None,
         };
         self.git
             .runtime

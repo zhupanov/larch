@@ -262,11 +262,19 @@ mod cleanup_tests {
     fn clean_frees_the_clones_the_clone_verb_claims_for_the_step_alone() {
         let (world, _) = world(ForgeKind::GitHub, StepState::Merged);
         let steps = world.run.dir.join("steps");
-        let (claimed, name) = claim(&steps.join("s1/clones"), "s1").expect("claim");
+        let (claimed, name) = claim(
+            &cleaning::clones_dir(&steps.join("s1")).expect("clones"),
+            "s1",
+        )
+        .expect("claim");
         assert_eq!(name, "s1-1");
         fs::create_dir_all(claimed.join("target/debug")).expect("target");
         fs::write(claimed.join("target/debug/larch"), vec![0_u8; 4096]).expect("binary");
-        let (decoy, _) = claim(&steps.join("s10/clones"), "s10").expect("claim");
+        let (decoy, _) = claim(
+            &cleaning::clones_dir(&steps.join("s10")).expect("clones"),
+            "s10",
+        )
+        .expect("claim");
         let cleaned = lines(cleaning::clean(&args(&world)));
         assert!(
             cleaned.contains(&format!("removed {} 4096", claimed.display())),
@@ -403,24 +411,25 @@ mod cleanup_tests {
                 assert!(given_up.contains(&kept(path, "its owner")), "{given_up:?}");
                 assert!(path.join("target/debug/larch").is_file());
             }
-            // Handed back, but a fixer of it may still run: its log says so,
-            // or cannot be read.
-            put_aged(&dir, "handback.md", "kept\n", 10);
+            // Handed back for good, but a fixer of it may still run, in its
+            // own clone or its owner's: its log says so, or cannot be read.
+            put_aged(&dir, "handback.md", &handback("escalate"), 10);
             for log in [&b"- 2026-01-02T00:00:00Z start: s1 fix 2\n"[..], b"\xff\n"] {
                 fs::write(dir.join("log.md"), log).expect("log");
                 let open = checkpoint_cleaning(&world);
                 assert!(open.contains(&kept(&fix, "a fixer")), "{open:?}");
+                assert!(open.contains(&kept(&clone, "a fixer")), "{open:?}");
                 assert!(fix.join("target/debug/larch").is_file());
+                assert!(clone.join("target/debug/larch").is_file());
             }
-            // The owner's own went at the first of the two.
-            assert_only_build_output_gone(&clone);
             fs::write(dir.join("log.md"), "").expect("log");
             assert_eq!(
                 checkpoint_cleaning(&world),
                 [
                     kept(&old, "its owner"),
                     removed(&fix),
-                    "freed s1 4096".to_owned(),
+                    removed(&clone),
+                    "freed s1 8192".to_owned(),
                 ]
             );
             assert_only_build_output_gone(&clone);
@@ -438,9 +447,90 @@ mod cleanup_tests {
         }
     }
 
-    /// Briefing a successor frees its predecessor's clones, in an earlier
-    /// session's run too, with no hand-back of the predecessor's; never the
-    /// successor's own.
+    /// An owner's hand-back in form.
+    fn handback(verdict: &str) -> String {
+        let (escalate, next, left) = if verdict == "more" {
+            ("none", "first review", "the review")
+        } else {
+            ("stuck no way on", "-", "none")
+        };
+        format!(
+            "step: s1\nverdict: {verdict}\nmr: -\nhead: -\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: -\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 0\nblocking: -\nother: -\ncapped: 0\ndecided_alone: 0\nescalate: {escalate}\nfound: none\nnext: {next}\nleft: {left}\n"
+        )
+    }
+
+    /// An owner that hands back `more` leaves its successor what it built:
+    /// kept between the two and while the successor works, and freed once an
+    /// owner hands back for good.
+    #[test]
+    fn a_checkpoint_keeps_the_build_output_a_successor_goes_on_with() {
+        let (world, _) = world(ForgeKind::GitHub, StepState::Doing);
+        let dir = world.run.step_dir("s1").expect("dir");
+        let clone = repo_in(&dir, "s1");
+        put_aged(&dir, "brief-own.md", "brief\n", 90);
+        world.run.write("running", "").expect("running");
+        // One out of form ends no step either.
+        for text in [handback("more"), "back\n".to_owned()] {
+            fs::write(dir.join("handback.md"), text).expect("handback");
+            assert_eq!(
+                checkpoint_cleaning(&world),
+                [kept(&clone, "a successor"), "freed s1 0".to_owned()]
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(dir.join("brief-own-2.md"), "brief\n").expect("brief");
+        world.run.write("running", "s1\n").expect("running");
+        assert_eq!(checkpoint_cleaning(&world), [""; 0]);
+        assert!(clone.join("target/debug/larch").is_file());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(dir.join("handback.md"), handback("escalate")).expect("handback");
+        world.run.write("running", "").expect("running");
+        assert_eq!(
+            checkpoint_cleaning(&world),
+            [removed(&clone), "freed s1 4096".to_owned()]
+        );
+        assert_only_build_output_gone(&clone);
+    }
+
+    /// A step whose name starts as a fixer's clone does keeps its owner's
+    /// build output for the successor too.
+    #[test]
+    fn a_step_named_like_a_fixer_keeps_its_owners_build_output() {
+        for name in ["fix", "fix-1", "fix-parser"] {
+            let (world, _) = world(ForgeKind::GitHub, StepState::Doing);
+            let mut table = world.run.table().expect("table");
+            let mut step = table.get("s1").expect("s1").clone();
+            step.name = name.to_owned();
+            table = StateTable::new(vec![step]);
+            world.run.save_table(&table).expect("table");
+            let dir = world.run.step_dir(name).expect("dir");
+            let clone = repo_in(&dir, name);
+            put_aged(&dir, "brief-own.md", "brief\n", 90);
+            // Its clone was handed to round 1's fixer, whose work was taken in.
+            put_aged(
+                &dir,
+                "brief-fix-1.md",
+                &format!("in the clone at {}. When\n", clone.display()),
+                80,
+            );
+            if name != "fix" {
+                put_aged(&dir, "fixer-1.md", "round\n", 70);
+                put_aged(&dir, "answers-1.md", "kept\n", 70);
+            }
+            let text = handback("more").replace("step: s1", &format!("step: {name}"));
+            fs::write(dir.join("handback.md"), text).expect("handback");
+            world.run.write("running", "").expect("running");
+            assert_eq!(
+                checkpoint_cleaning(&world),
+                [kept(&clone, "a successor"), format!("freed {name} 0")],
+                "{name}"
+            );
+        }
+    }
+
+    /// Briefing a successor frees its predecessor's fixers' clones, and in an
+    /// earlier session's run its own, with no hand-back of the predecessor's;
+    /// in this run the predecessor's own waits for the successor.
     #[test]
     fn a_checkpoint_frees_a_replaced_owners_build_output() {
         let (world, _) = world(ForgeKind::GitHub, StepState::Doing);
@@ -480,12 +570,11 @@ mod cleanup_tests {
             checkpoint_cleaning(&world),
             [
                 kept(&fix, "a fixer"),
-                removed(&first),
                 removed(&old),
-                "freed s1 8192".to_owned(),
+                "freed s1 4096".to_owned(),
             ]
         );
-        assert_only_build_output_gone(&first);
+        assert!(first.join("target/debug/larch").is_file());
         assert_only_build_output_gone(&old);
         fs::write(dir.join("log.md"), "").expect("log");
         assert_eq!(
@@ -595,6 +684,7 @@ mod cleanup_tests {
         let dir = world.run.step_dir("s1").expect("dir");
         let clone = repo_in(&dir, "s1");
         put_aged(&dir, "brief-own.md", "brief\n", 30);
+        fs::write(dir.join("handback.md"), handback("escalate")).expect("handback");
         // The process works beside `target`, not in it.
         let mut child = std::process::Command::new("sleep") // lint-subprocess-via-runner: ok test-only stand-in for a process working in a clone
             .arg("60")
@@ -655,7 +745,7 @@ mod cleanup_tests {
         std::os::unix::fs::symlink(outside.join("target"), linked.join("target")).expect("link");
         std::os::unix::fs::symlink(&outside, dir.join("clones/s1-9")).expect("link");
         put_aged(&dir, "brief-own.md", "brief\n", 30);
-        fs::write(dir.join("handback.md"), "back\n").expect("handback");
+        fs::write(dir.join("handback.md"), handback("escalate")).expect("handback");
         assert_eq!(checkpoint_cleaning(&world), [""; 0]);
         assert!(unmarked.join("target/app.jar").is_file());
         assert!(tracked.join("target/list.txt").is_file());
