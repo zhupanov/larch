@@ -9,7 +9,10 @@
 
 use super::settings::limits;
 use regex::Regex;
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
 
 /// A completed check's conclusion.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -581,6 +584,30 @@ pub const fn gating_state(state: CheckState, required: bool) -> CheckState {
             CheckState::Done(Conclusion::Neutral)
         }
         state => state,
+    }
+}
+
+/// Whether `created` GitLab jobs, given by id, are there and nothing else can
+/// move. Each waits for an earlier stage, so it moves only after the rest.
+#[must_use]
+pub fn only_created_move(checks: &[Check], created: &BTreeSet<String>) -> bool {
+    !created.is_empty()
+        && checks.iter().all(|check| {
+            created.contains(&check.job)
+                || matches!(
+                    check.state,
+                    CheckState::Done(_) | CheckState::WaitingApproval
+                )
+        })
+}
+
+/// Take each `created` job for one that waits on what holds the pipeline: a
+/// person's button, or a failure its bridge has yet to take.
+pub fn hold_created(checks: &mut [Check], created: &BTreeSet<String>) {
+    for check in checks {
+        if created.contains(&check.job) {
+            check.state = CheckState::WaitingApproval;
+        }
     }
 }
 

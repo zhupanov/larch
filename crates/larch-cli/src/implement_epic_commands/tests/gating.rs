@@ -15,7 +15,7 @@ mod gating_tests {
         settings::limits,
         table::{StateTable, Step, StepKind, StepState},
     };
-    use larch_test_support::{FakePipeline, FakeStart};
+    use larch_test_support::{CallHook, FakePipeline, FakeStart};
 
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
     const MERGE: &str = "feedfacefeedfacefeedfacefeedfacefeedface";
@@ -991,6 +991,26 @@ mod gating_tests {
             for verdict in unread {
                 assert!(verdict.starts_with("full failed CI read: "), "{verdict}");
             }
+        }
+    }
+
+    #[test]
+    fn a_change_read_with_no_head_is_asked_again_never_called_moved() {
+        // The head is gone from the wait's second read on.
+        let headless = |world: &World, pr: &str| {
+            let (forge, pr) = (world.forge.clone(), pr.to_owned());
+            let hook = CallHook(Box::new(move || {
+                let mut state = forge.state();
+                state.changes.get_mut(&pr).expect("change").head = String::new();
+            }));
+            let mut state = world.forge.state();
+            state.before.insert("gating_ci".to_owned(), hook);
+        };
+        for verdict in reformatted(ForgeKind::GitLab, |world, pr, _| headless(world, pr)) {
+            assert!(
+                verdict.starts_with("full CI timeout: ") && verdict.ends_with("read with no head"),
+                "{verdict}"
+            );
         }
     }
 

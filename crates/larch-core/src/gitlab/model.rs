@@ -692,7 +692,9 @@ pub struct GitLabDownstreamPipeline {
     /// Empty when GitLab gives no SHA.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub sha: String,
-    pub status: GitLabCiStatus,
+    /// `None` when GitLab gives no status.
+    #[serde(default)]
+    pub status: Option<GitLabCiStatus>,
     #[serde(default)]
     pub web_url: Option<String>,
 }

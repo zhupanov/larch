@@ -42,7 +42,8 @@ struct Waiter<'a> {
     unanswered: bool,
     /// Polls in a row that read the open change as conflicting.
     conflicts: u32,
-    /// The last gate's notes on its downstream pipelines.
+    /// What the last poll could not read or left out: a head the forge didn't
+    /// give, or the gate's notes on its downstream pipelines.
     last_notes: Vec<String>,
 }
 
@@ -58,6 +59,16 @@ impl<'a> Waiter<'a> {
     fn say(&mut self, line: String) {
         eprintln!("{line}");
         self.notes.push(line);
+    }
+
+    /// Keep what this poll could not read or left out, each said once.
+    fn note(&mut self, notes: Vec<String>) {
+        for note in &notes {
+            if !self.notes.contains(note) {
+                self.say(note.clone());
+            }
+        }
+        self.last_notes = notes;
     }
 
     async fn read<T>(
@@ -76,6 +87,14 @@ impl<'a> Waiter<'a> {
         let change = self.read(pr, move || forge.read_change(pr)).await?;
         if change.state == ChangeState::Closed {
             return Err(CiStop::new(CiStopKind::Closed, format!("{pr} is closed")));
+        }
+        self.last_notes.clear();
+        // With no head given, nothing shows whether it moved.
+        if change.state == ChangeState::Open && change.head.is_empty() && ci::full_sha(head).is_ok()
+        {
+            self.conflicts = 0;
+            self.note(vec![format!("{pr} was read with no head")]);
+            return Ok(None);
         }
         // A short head is refused whatever the state: a prefix of a merged
         // change's head would otherwise wait to the limit.
@@ -117,12 +136,7 @@ impl<'a> Waiter<'a> {
                 project,
                 notes,
             } => {
-                for note in &notes {
-                    if !self.notes.contains(note) {
-                        self.say(note.clone());
-                    }
-                }
-                self.last_notes = notes;
+                self.note(notes);
                 let url = url.unwrap_or_else(|| change.url.clone());
                 let runs_in = project.unwrap_or_else(|| self.project.clone());
                 self.decide(&change, settings, &checks, &url, seconds, &runs_in)
@@ -305,6 +319,15 @@ impl<'a> Waiter<'a> {
     }
 
     fn timed_out(&self) -> String {
+        let mut text = self.unfinished();
+        for note in &self.last_notes {
+            text.push_str("; ");
+            text.push_str(note);
+        }
+        text
+    }
+
+    fn unfinished(&self) -> String {
         if let Some((id, url)) = &self.started {
             return format!(
                 "CI on {} did not finish within {} s; this wait started pipeline {id} {url}: look at it",
@@ -317,16 +340,11 @@ impl<'a> Waiter<'a> {
         {
             return format!("starting CI on {} failed: {error}", self.pr);
         }
-        let mut text = format!(
+        format!(
             "CI on {} did not finish within {} s",
             self.head,
             limits::CI_LIMIT_SECONDS
-        );
-        for note in &self.last_notes {
-            text.push_str("; ");
-            text.push_str(note);
-        }
-        text
+        )
     }
 }
 
