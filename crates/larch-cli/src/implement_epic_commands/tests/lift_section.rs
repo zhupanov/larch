@@ -59,12 +59,13 @@ mod lift_section_tests {
                 against: (protocol == 2).then(|| "s1".to_owned()),
                 ..FoundArgs::default()
             }));
-            let state = world.forge.state();
-            let filed: Vec<&str> = state
+            let filed: Vec<String> = world
+                .forge
+                .state()
                 .issues
                 .iter()
                 .filter(|(reference, _)| !before.contains(reference))
-                .map(|(_, issue)| issue.body.as_str())
+                .map(|(_, issue)| issue.body.clone())
                 .collect();
             assert_eq!(filed, ["Found.\n"], "{kind:?} under protocol {protocol}");
         }
