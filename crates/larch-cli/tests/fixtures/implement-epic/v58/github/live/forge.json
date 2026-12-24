@@ -75,7 +75,6 @@
   },
   "issues": {
     "a/app#1": {
-      "author_trusted": true,
       "body": null,
       "closer": null,
       "comments": [
@@ -105,7 +104,6 @@
       "title": "[EPIC] Ship it"
     },
     "a/app#101": {
-      "author_trusted": true,
       "body": "Both readings of finding 2.",
       "closer": null,
       "comments": [],
@@ -116,7 +114,6 @@
       "title": "Decide finding 2"
     },
     "a/app#3": {
-      "author_trusted": true,
       "body": "Left",
       "closer": null,
       "comments": [],
@@ -127,7 +124,6 @@
       "title": "[IMPLEMENTING] Leaf a/app#3"
     },
     "a/app#5": {
-      "author_trusted": true,
       "body": "Join",
       "closer": null,
       "comments": [],
@@ -138,7 +134,6 @@
       "title": "[IMPLEMENTING] Leaf a/app#5"
     },
     "a/app#6": {
-      "author_trusted": true,
       "body": "Format app\n```reformat\nmake fmt\n```\n",
       "closer": null,
       "comments": [],
@@ -149,7 +144,6 @@
       "title": "[IMPLEMENTING] Leaf a/app#6"
     },
     "a/app#9": {
-      "author_trusted": true,
       "body": "Sign the release",
       "closer": null,
       "comments": [],
@@ -160,7 +154,6 @@
       "title": "Leaf a/app#9"
     },
     "a/lib#102": {
-      "author_trusted": true,
       "body": "Both readings of finding 2.",
       "closer": null,
       "comments": [],
@@ -173,7 +166,6 @@
       "title": "Base leaks"
     },
     "a/lib#2": {
-      "author_trusted": true,
       "body": "Base",
       "closer": null,
       "comments": [],
@@ -184,7 +176,6 @@
       "title": "[DONE] Leaf a/lib#2"
     },
     "a/lib#4": {
-      "author_trusted": true,
       "body": "Right",
       "closer": null,
       "comments": [],

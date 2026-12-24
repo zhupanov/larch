@@ -15,7 +15,6 @@
   },
   "issues": {
     "g&1": {
-      "author_trusted": true,
       "body": null,
       "closer": null,
       "comments": [
@@ -45,7 +44,6 @@
       "title": "Ship it"
     },
     "g/lib#2": {
-      "author_trusted": true,
       "body": "Base",
       "closer": null,
       "comments": [],

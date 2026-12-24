@@ -15,7 +15,6 @@
   },
   "issues": {
     "a/app#1": {
-      "author_trusted": true,
       "body": null,
       "closer": null,
       "comments": [
@@ -45,7 +44,6 @@
       "title": "[EPIC] Ship it"
     },
     "a/lib#2": {
-      "author_trusted": true,
       "body": "Base",
       "closer": null,
       "comments": [],

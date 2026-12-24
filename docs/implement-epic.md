@@ -893,14 +893,25 @@ This is the largest cost lever after "never resume".
 
 ### Reformat and chore blocks
 
-A reformat step's issue holds one fenced `reformat` block of plain-word commands whose first word is an allowed formatter or runner (`make` with no variables, `npx`/`uvx`/`uv run`/`npm exec` of a known formatter, `npm run`, `pre-commit run`, `cargo fmt`, or a known formatter). A chore issue carries `<!-- implement-epic:chore -->` and one fenced `chore` block of `close-pr`, `delete-branch`, and `close-issue` lines. Both blocks are trusted only when the issue's author and last editor have write access; otherwise the step becomes a question row.
+A reformat step's issue holds one fenced `reformat` block of plain-word commands whose first word is an allowed formatter or runner (`make` with no variables, `npx`/`uvx`/`uv run`/`npm exec` of a known formatter, `npm run`, `pre-commit run`, `cargo fmt`, or a known formatter). A chore issue carries `<!-- implement-epic:chore -->` and one fenced `chore` block of `close-pr`, `delete-branch`, and `close-issue` lines. Both blocks run only under the authority rule below.
+
+#### Who may ask
+
+A scripted block runs with the operator's rights, so the accounts behind it must hold the same authority.
+
+- **Accounts.** The issue's author and its last editor. When the forge says the body was never edited, the author alone. The body and both accounts come from one answer of the forge, so the editor is the editor of the text that runs.
+- **Access.** Effective write, maintain or admin access on GitHub, as the repository's permission answer for the account gives it; Developer or above on GitLab, inherited membership included. A GitHub association (organization member, collaborator), a marker in the issue, or a quoted operator answer grants nothing.
+- **Projects.** The issue's own project and every project the block acts on: each project a chore's lines name, also for an action already done, and the PR's project for a reformat's check. Each account is checked once per project in one command, before any command runs or any chore action.
+- **Done comments.** A chore's done comment counts only when its author has the same access to the issue's project.
+- **What fails.** An account below write access, an account the forge does not name (a deleted one), and an edit history or an access that can't be read. Each holds the step with a question row and the line `held <q> untrusted block`; nothing ran. A done comment by an account known to be below write access is not counted; one whose author the forge does not name, or whose author's access can't be read, holds the step, since the action may be done or not.
+- **The way on.** The question names the account, the project and the access that is missing or could not be read. Have an account with write access to every named project file the block in a new issue, last edited by such an account, and replace the step with one on that issue; or have the access granted or made readable and let the step run again; or abandon the step. Answering yes does not authorize the block. Once the question is settled the command reads the issue and the access again, and holds the step again if nothing changed.
 
 ### Reformat steps
 
 Formatter-only diffs are often the largest of a run, and no agent reads or reviews them. A step that needs both a reformat and a business change is two steps, the reformat first.
 
 - The issue holds a fenced `reformat` block, one command per line, run in order from the repo root. A command is a list of words (`[A-Za-z0-9._/=:@+,-]`), never a shell line. Its first word must be on an allow-list of formatters or formatter runners: `make` with no variables set, `npx`/`uvx`/`uv run`/`npm exec` of a known formatter, or `npm run` of a repo script. An exit other than 0 fails the command, except a runner's code for "files changed" (pre-commit's 1).
-- **Trust**: the block is read only from an issue the epic's plan names, whose author (and last editor, where the forge says) has write access to that repo. Otherwise the step becomes a question row.
+- **Trust**: the block is read only from an issue the epic's plan names, and runs only for the accounts [Who may ask](#who-may-ask) allows, in `do` and again in `check`.
 - **do** (background): fresh clone, then a branch `<issue>-reformat`, run the formatters, commit the tracked changes, push, open a draft PR that closes the issue with its labels, then wait for CI. An existing open PR from the branch is taken as it is.
 - **check**: re-run the same formatters on the merge base of the PR's head and its target, not the target's tip. The resulting tree must equal the head's tree exactly. Output is counts and paths only; nothing prints a diff.
 - Output of do and check, one line each:
@@ -933,8 +944,8 @@ The session agent runs it itself, with no agent and no review.
   - the PR is not open, on another branch, or not in the draft state the line says;
   - the branch is missing, protected or the default, or has an open PR that the block doesn't close;
   - the issue is closed, or is the step's own issue.
-- Each action done leaves a marked comment `<!-- implement-epic:chore:done -->` on the step's issue. A rerun skips actions already done. Only markers by an account with write access count.
-- The block is trusted as a reformat block is ([Reformat steps](#reformat-steps)).
+- Each action done leaves a marked comment `<!-- implement-epic:chore:done -->` on the step's issue. A rerun skips actions already done. Only markers by an account with write access to that issue's project count.
+- The targets may be in other projects. The issue's author and last editor need write access to each of them, and to the issue's project ([Who may ask](#who-may-ask)), before any action runs.
 - Output: one `refused|already|done <n> <action>` line per action, then `chore <step> <done> <already>`. When anything is refused, the operation fails and does nothing.
 - After the actions, close the step once its Done-when holds. A refusal, or a Done-when that doesn't hold, becomes a question row holding the step.
 
@@ -2185,7 +2196,7 @@ Whole runs under protocol 2 are unit tests in `crates/larch-cli/src/implement_ep
 ### Decisions on the open questions
 
 - **Infrastructure failures on GitHub Actions** (question 3): a failed job is infrastructure only when its messages say the runner received a shutdown signal, lost communication with the server, hit a hosted-runner error, or was not acquired; or it failed in `Set up job`; or it failed in a checkout step before any other step of its own ran; or it failed in a `Build <owner>/<action>@<ref>` step, where GitHub builds a container action's image (as when Docker Hub refuses the image pull), before any step of its own ran (reason `action-image`). The same steps failing after a step of its own ran are real failures. A gate job that says only that such a job failed takes its cause (reason `needs-failed`, see [Wait for CI on one commit](#wait-for-ci-on-one-commit)). A `timed_out` job is a real failure. A head with workflow files but no run is `none` under the same rule as any other: after 60 s with no check run and no status, when the base requires no status check.
-- **Commands from issue text** (question 4): reformat and chore blocks stay behind the write-access guard above.
+- **Commands from issue text** (question 4): reformat and chore blocks stay behind the write-access guard of [Who may ask](#who-may-ask).
 - **A companion audit skill** (question 5): built as [`/audit-epic-run`](skills.md#audit-epic-run) (#9213), which replaced a first, report-only audit (#9128). It reads every session's `timeline`, `anomalies`, and `costs` comments under the same trust rule, computes the figures of each session and across them, and proposes changes that a panel votes on.
 
 ## 9. Epics run by larch 58

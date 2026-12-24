@@ -4,10 +4,12 @@
 //! `chore` block. Every guard runs before any action, and any refusal means
 //! nothing is done. Each action done leaves a marked comment on the step's
 //! issue, so a rerun skips it; only markers by accounts with write access
-//! count. The block is trusted as a reformat block is.
+//! count. The accounts behind the block need write access to the issue's
+//! project and to every project it names ([`super::authority`]).
 
+use super::forge::Comment;
 use super::reformat::fenced_blocks;
-use super::table::{is_issue_ref, reference_parts};
+use super::table::{is_issue_ref, project_of, reference_parts};
 
 /// The line that marks an issue as a chore.
 pub const CHORE_MARKER: &str = "<!-- implement-epic:chore -->";
@@ -217,35 +219,49 @@ pub fn closing_prs(actions: &[Action]) -> Vec<String> {
         .collect()
 }
 
+/// The projects the actions act on, each once, in the block's order.
+#[must_use]
+pub fn target_projects(actions: &[Action]) -> Vec<String> {
+    let mut projects: Vec<String> = Vec::new();
+    for action in actions {
+        let project = match action {
+            Action::ClosePr { pr, .. } => project_of(pr),
+            Action::DeleteBranch { repo, .. } => Some(repo.as_str()),
+            Action::CloseIssue { issue, .. } => project_of(issue),
+        };
+        if let Some(project) = project
+            && !projects.iter().any(|known| known == project)
+        {
+            projects.push(project.to_owned());
+        }
+    }
+    projects
+}
+
 /// The done-marker comment for action `number`.
 #[must_use]
 pub fn done_comment(number: usize, action: &Action) -> String {
     format!("{DONE_MARKER}\n{number} {}\n", action.line())
 }
 
-/// The action numbers trusted done markers record.
+/// The comments in a done marker's form that record one of the actions, each
+/// with the action's number. Whether its author may record it is the
+/// caller's to check.
 #[must_use]
-pub fn done_numbers(comments: &[(bool, String)], actions: &[Action]) -> Vec<usize> {
-    let mut done = Vec::new();
-    for (trusted, body) in comments {
-        let mut lines = body.lines();
-        if !*trusted || lines.next().map(str::trim) != Some(DONE_MARKER) {
-            continue;
-        }
-        let Some((number, line)) = lines.next().and_then(|line| line.split_once(' ')) else {
-            continue;
-        };
-        let Ok(number) = number.parse::<usize>() else {
-            continue;
-        };
-        let matches = actions
-            .get(number.wrapping_sub(1))
-            .is_some_and(|action| action.line() == line.trim());
-        if matches && !done.contains(&number) {
-            done.push(number);
-        }
-    }
-    done
+pub fn done_markers<'a>(comments: &'a [Comment], actions: &[Action]) -> Vec<(usize, &'a Comment)> {
+    comments
+        .iter()
+        .filter_map(|comment| {
+            let mut lines = comment.body.lines();
+            if lines.next().map(str::trim) != Some(DONE_MARKER) {
+                return None;
+            }
+            let (number, line) = lines.next()?.split_once(' ')?;
+            let number = number.parse::<usize>().ok()?;
+            let action = actions.get(number.wrapping_sub(1))?;
+            (action.line() == line.trim()).then_some((number, comment))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -403,17 +419,41 @@ mod tests {
     }
 
     #[test]
-    fn only_trusted_matching_markers_count() {
+    fn only_matching_markers_record_an_action() {
         let actions = parse_block(BODY).expect("actions");
-        let comments = vec![
-            (true, done_comment(1, &actions[0])),
-            (false, done_comment(2, &actions[1])),
-            (true, done_comment(3, &actions[1])),
-            (true, done_comment(1, &actions[0])),
-            (true, "other".to_owned()),
-            (true, format!("{DONE_MARKER}\nx y\n")),
-            (true, format!("{DONE_MARKER}\n")),
-        ];
-        assert_eq!(done_numbers(&comments, &actions), [1]);
+        let comments: Vec<Comment> = [
+            done_comment(1, &actions[0]),
+            done_comment(3, &actions[1]),
+            "other".to_owned(),
+            format!("{DONE_MARKER}\nx y\n"),
+            format!("{DONE_MARKER}\n"),
+            done_comment(2, &actions[1]),
+        ]
+        .into_iter()
+        .zip(1..)
+        .map(|(body, id): (String, u32)| Comment {
+            id: id.to_string(),
+            author: "ann".to_owned(),
+            author_id: "1".to_owned(),
+            trusted: false,
+            body,
+            created_at: String::new(),
+            system: false,
+        })
+        .collect();
+        let found: Vec<(usize, &str)> = done_markers(&comments, &actions)
+            .into_iter()
+            .map(|(number, comment)| (number, comment.id.as_str()))
+            .collect();
+        assert_eq!(found, [(1, "1"), (2, "6")]);
+    }
+
+    #[test]
+    fn target_projects_are_named_once() {
+        let body = format!(
+            "{CHORE_MARKER}\n```chore\nclose-pr g/a!5 b draft\ndelete-branch g/a b\nclose-issue g/s/c#9\n```\n"
+        );
+        let actions = parse_block(&body).expect("actions");
+        assert_eq!(target_projects(&actions), ["g/a", "g/s/c"]);
     }
 }
