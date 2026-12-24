@@ -153,7 +153,7 @@ fn number(row: &CostRow, column: &str) -> Option<u64> {
 }
 
 impl Figures {
-    fn state(&self) -> Dollars {
+    const fn state(&self) -> Dollars {
         if self.dollars[0].is_known() {
             Dollars::Known
         } else {
@@ -357,6 +357,27 @@ fn shown<'a>(inputs: &'a Inputs, charged: &BTreeSet<&str>) -> Vec<&'a StepInput>
         .collect()
 }
 
+/// What each session's costs lack (#9526).
+fn lacking_clauses(inputs: &Inputs) -> Vec<String> {
+    let mut clauses = Vec::new();
+    for session in &inputs.sessions {
+        if !session.missing.is_empty() {
+            clauses.push(format!(
+                "session {} lacks {}",
+                session.key,
+                session.missing.join(", ")
+            ));
+        }
+        for row in session.rows.iter().filter(|row| !row.cost.is_known()) {
+            clauses.push(format!(
+                "session {} lacks some of the cost of {}",
+                session.key, row.description
+            ));
+        }
+    }
+    clauses
+}
+
 /// Render the table: its first line, then the table in a code fence.
 #[must_use]
 pub fn render(inputs: &Inputs) -> Vec<String> {
@@ -429,21 +450,7 @@ pub fn render(inputs: &Inputs) -> Vec<String> {
             ));
         }
     }
-    for session in &inputs.sessions {
-        if !session.missing.is_empty() {
-            clauses.push(format!(
-                "session {} lacks {}",
-                session.key,
-                session.missing.join(", ")
-            ));
-        }
-        for row in session.rows.iter().filter(|row| !row.cost.is_known()) {
-            clauses.push(format!(
-                "session {} lacks some of the cost of {}",
-                session.key, row.description
-            ));
-        }
-    }
+    clauses.extend(lacking_clauses(inputs));
     work_rows(inputs, &mut table);
     let (loop_spend, loop_clauses) = loop_spend(inputs);
     clauses.extend(loop_clauses);

@@ -330,8 +330,10 @@ fn price_row(row: &UsageRow, table: &PriceTable) -> Result<AgentRow, String> {
 }
 
 /// A `cli:` row of an earlier costs comment as the agents row it was
-/// written from, so a costs comment rewritten without the run's usage files
-/// keeps it, cost and all; an agent's row that names its agent likewise
+/// written from.
+///
+/// So a costs comment rewritten without the run's usage files keeps it, cost
+/// and all; an agent's row that names its agent likewise
 /// (#9526). `None` for any other row.
 #[must_use]
 pub fn recorded_row(row: &CostRow) -> Option<AgentRow> {

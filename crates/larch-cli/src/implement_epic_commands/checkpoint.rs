@@ -802,9 +802,8 @@ fn costs(
         }
     };
     let rows = &found.rows;
-    let mut lines = Vec::new();
-    if late {
-        lines = missing_lines(rows, &found.gaps);
+    let mut lines = if late {
+        missing_lines(rows, &found.gaps)
     } else {
         let loop_cost = loop_row.as_ref().and_then(LoopRow::row).map(|row| row.cost);
         let trip = super::watching::judge(run, settings, &found, loop_cost);
@@ -814,8 +813,8 @@ fn costs(
                 let _ = super::watching::keep_verdict(run, &trip.lines);
             }
         }
-        lines.extend(trip.lines);
-    }
+        trip.lines
+    };
     let description = format!("session {session}");
     let context = measure(rows, &description, settings.driver_context)
         .unwrap_or_else(|| "go-on 0 0".to_owned());

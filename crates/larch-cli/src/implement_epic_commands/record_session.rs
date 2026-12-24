@@ -281,6 +281,12 @@ async fn price_session(
     Ok(Ok(members))
 }
 
+/// What `rows` cost to the cent; not `whole`, at least that.
+fn spent_shown(rows: &[AgentRow], whole: bool) -> String {
+    let spent: Amount = rows.iter().map(|row| row.cost).sum();
+    show_cents(if whole { spent } else { spent.lacking() })
+}
+
 /// Keep what the session's last costs comment knows of an agent whose files
 /// no longer give it: at least that was spent (#9526).
 fn keep_recorded(rows: &mut Vec<AgentRow>, earlier: &Costs) {
@@ -369,21 +375,15 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         let (earlier, unread) = earlier_costs(&comments, &key, run.is_some())?;
         // With no run directory the panel's CLI calls can't be read again:
         // keep the `cli:` rows the session's last checkpoint recorded.
-        if run.is_none() {
-            let recorded = earlier.iter().flat_map(|(costs, _)| &costs.rows);
-            let calls = recorded.filter_map(recorded_row);
-            rows.extend(calls.filter(|row| row.cli_key.is_some()));
-        }
         if let Some((costs, _)) = &earlier {
+            if run.is_none() {
+                let calls = costs.rows.iter().filter_map(recorded_row);
+                rows.extend(calls.filter(|row| row.cli_key.is_some()));
+            }
             keep_recorded(&mut rows, costs);
         }
         let gaps: Vec<String> = gaps.iter().cloned().chain(unsure).collect();
-        let spent: Amount = rows.iter().map(|row| row.cost).sum();
-        let spent = show_cents(if gaps.is_empty() {
-            spent
-        } else {
-            spent.lacking()
-        });
+        let spent = spent_shown(&rows, gaps.is_empty());
         let driver = match recorded_late(
             run.as_ref(),
             &epic,

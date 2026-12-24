@@ -755,13 +755,11 @@ fn agent_file(dir: &Path, stem: String) -> AgentFile {
 /// The agents an earlier checkpoint of the session `key` found, by its
 /// binding; a binding that can't be read is a gap.
 pub fn recorded_agents(key: &str, epic: &str, gaps: &mut Vec<String>) -> Vec<String> {
-    match read_binding(key, epic) {
-        Ok(binding) => binding.map_or_default(|binding| binding.agents),
-        Err(_) => {
-            gaps.push("the session's record of its agents is unread".to_owned());
-            Vec::new()
-        }
-    }
+    let Ok(binding) = read_binding(key, epic) else {
+        gaps.push("the session's record of its agents is unread".to_owned());
+        return Vec::new();
+    };
+    binding.map_or_default(|binding| binding.agents)
 }
 
 /// A session's priced agents, the loop driver, and the session directory read.

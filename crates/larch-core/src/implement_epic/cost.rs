@@ -328,7 +328,7 @@ fn read_assistant(
         {
             transcript
                 .fault
-                .get_or_insert(format!("request {id} has {key} `{value}`"));
+                .get_or_insert_with(|| format!("request {id} has {key} `{value}`"));
         }
     }
     transcript.requests.push(request);
@@ -930,12 +930,9 @@ pub fn session_members(rows: &[AgentRow], session: u32, recorded: &[String]) -> 
     for row in rows.iter().filter(|row| !members.contains(&row.id)) {
         let earlier = !begun.is_empty() && !row.last.is_empty() && row.last.as_str() < begun;
         let orphan = row.role != "session"
-            && match &row.parent {
-                Some(parent) => {
-                    parent != LOOP_AGENT && !rows.iter().any(|other| other.id == *parent)
-                }
-                None => short,
-            };
+            && row.parent.as_ref().map_or(short, |parent| {
+                parent != LOOP_AGENT && !rows.iter().any(|other| other.id == *parent)
+            });
         if !earlier && (row.unattributed || orphan) {
             gaps.push(format!("agent {} may be the session's", agent_id(&row.id)));
         }

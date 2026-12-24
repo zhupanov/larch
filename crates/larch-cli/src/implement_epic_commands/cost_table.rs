@@ -73,10 +73,13 @@ enum Scope {
     Since { first: String, counted: Vec<String> },
 }
 
+/// What [`priced_now`] gives.
+type PricedNow = (Vec<CostRow>, Option<String>, bool, Vec<String>);
+
 /// The run's own session priced now from its transcripts, as a checkpoint
 /// prices it: its rows, the prices' date, whether its loop row prices
 /// the whole transcript (protocol 1), and what may be missing. `None` when it can't be.
-fn priced_now(run: &Run) -> Option<(Vec<CostRow>, Option<String>, bool, Vec<String>)> {
+fn priced_now(run: &Run) -> Option<PricedNow> {
     let settings = Run::settings().ok()?;
     let pricing = pricing(run, &settings).ok()?;
     let found = session_costs(run, None, &pricing).ok()?;
