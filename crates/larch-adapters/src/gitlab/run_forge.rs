@@ -20,12 +20,12 @@ use larch_core::{
     forge::{EpicChildRef, EpicRef},
     gitlab::{
         GitLabAccessLevel, GitLabBridge, GitLabCiStatus, GitLabCommit, GitLabCompare,
-        GitLabDetailedMergeStatus, GitLabDiff, GitLabError, GitLabErrorKind, GitLabFailureClass,
-        GitLabFailureReason, GitLabJob, GitLabLifecycle, GitLabLifecycleConfig, GitLabMergeMethod,
-        GitLabMergeRequest, GitLabNamespacePath, GitLabPipeline, GitLabProjectPath,
-        GitLabReference, GitLabSquashOption, GitLabState, GitLabStateEvent, GitLabStateEventInput,
-        GitLabWorkItem, GitLabWorkItemState, GitLabWorkItemUpdate, branch_pipeline,
-        classify_failure_reason, default_branch_candidates,
+        GitLabDetailedMergeStatus, GitLabDiff, GitLabDownstreamPipeline, GitLabError,
+        GitLabErrorKind, GitLabFailureClass, GitLabFailureReason, GitLabJob, GitLabLifecycle,
+        GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest, GitLabNamespacePath,
+        GitLabPipeline, GitLabProjectPath, GitLabReference, GitLabSquashOption, GitLabState,
+        GitLabStateEvent, GitLabStateEventInput, GitLabWorkItem, GitLabWorkItemState,
+        GitLabWorkItemUpdate, branch_pipeline, classify_failure_reason, default_branch_candidates,
     },
     implement_epic::{
         approvals::{
@@ -34,9 +34,10 @@ use larch_core::{
         },
         blocks::parts::comment_number,
         ci::{
-            ChangedFile, Check, CheckState, Conclusion, HeadPipeline, gitlab_checkout_error,
-            gitlab_default_reason, gitlab_default_retryable, gitlab_fetch_failed, head_pipeline,
-            landed_change, listed_retries, merge_commit_of,
+            ChangedFile, Check, CheckState, Conclusion, HeadPipeline, gating_state,
+            gitlab_checkout_error, gitlab_default_reason, gitlab_default_retryable,
+            gitlab_fetch_failed, head_pipeline, hold_created, landed_change, listed_retries,
+            merge_commit_of, only_created_move, reconcile, unexplained,
         },
         forge::{
             AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch,
@@ -61,7 +62,11 @@ use larch_core::{
     redact_issue_text_outbound,
 };
 use serde_json::Value;
-use std::{collections::BTreeMap, sync::OnceLock, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::OnceLock,
+    time::Duration,
+};
 
 /// The operator invoked `/implement-epic`, which approves the epic's plan.
 const AUTHORIZATION: LiveMutationRequest<'static> = LiveMutationRequest {
@@ -670,6 +675,109 @@ pub fn bridge_check(bridge: &GitLabBridge, origin: &str, project: &str) -> Check
     }
 }
 
+/// A pipeline's own state as a check, for a verdict its visible checks do
+/// not explain ([`reconcile`]). It is no job: a failed one has no `infra`,
+/// so it is never retried.
+#[must_use]
+pub fn pipeline_check(pipeline: &GitLabPipeline, url: &str) -> Check {
+    Check {
+        job: pipeline.id.to_string(),
+        workflow: String::new(),
+        name: format!("pipeline-{}", pipeline.id),
+        state: ci_state(&pipeline.status, false),
+        required: true,
+        started: None,
+        completed: None,
+        url: url.to_owned(),
+        infra: None,
+        cause: None,
+    }
+}
+
+const fn moving(state: CheckState) -> bool {
+    matches!(state, CheckState::Pending | CheckState::Running)
+}
+
+/// A downstream pipeline in a note: its page, else its id and project.
+fn downstream_name(child: &GitLabDownstreamPipeline) -> String {
+    child.web_url.clone().unwrap_or_else(|| {
+        let project = child
+            .project_id
+            .map_or_else(|| "unnamed".to_owned(), |id| id.to_string());
+        format!("{} of project {project}", child.id)
+    })
+}
+
+/// The note on a bridge that succeeded without its downstream pipeline
+/// having done so: nothing waits for that pipeline, so it changes no verdict.
+fn independent_note(bridge: &GitLabBridge) -> Option<String> {
+    let child = match &bridge.downstream_pipeline {
+        Some(child)
+            if matches!(
+                child.status,
+                Some(GitLabCiStatus::Success | GitLabCiStatus::Skipped)
+            ) =>
+        {
+            return None;
+        }
+        Some(child) => format!(
+            "its downstream pipeline {} {}",
+            downstream_name(child),
+            child.status.as_ref().map_or_else(
+                || "has no status GitLab gives".to_owned(),
+                |status| format!("is {}", status.as_wire())
+            )
+        ),
+        None => "GitLab names no downstream pipeline".to_owned(),
+    };
+    Some(format!(
+        "bridge {} ({}) already succeeded and {child}: the verdict leaves that pipeline out",
+        bridge.name, bridge.id
+    ))
+}
+
+/// The note on a running bridge whose downstream pipeline has no status GitLab
+/// gives: what the bridge waits for cannot be told.
+fn statusless_note(bridge: &GitLabBridge) -> Option<String> {
+    let child = bridge.downstream_pipeline.as_ref()?;
+    let running = ci_state(&bridge.status, bridge.allow_failure) == CheckState::Running;
+    (running && child.status.is_none()).then(|| {
+        format!(
+            "what bridge {} ({}) waits for could not be read, so it counts as running: \
+             GitLab gives no status for pipeline {}",
+            bridge.name,
+            bridge.id,
+            downstream_name(child)
+        )
+    })
+}
+
+/// An end without success, and its page when GitLab names it.
+type FailedEnd = (Conclusion, Option<String>);
+
+/// Where the pipelines a running bridge waits for stand.
+enum Below {
+    /// Work that can move, or a result a bridge has yet to take.
+    Runs,
+    /// Nothing but a person's button holds them, beside this required failure
+    /// when there is one.
+    Held(Option<FailedEnd>),
+    /// One ended without success.
+    Failed(FailedEnd),
+}
+
+/// A merge request's head pipeline judged against a head.
+enum HeadRead {
+    /// The merge request was read with no head.
+    NoHead,
+    /// The merge request, at that head, has none.
+    Absent,
+    /// It is another commit's, or whose it is cannot be told.
+    Unresolved,
+    /// It is the head's, and runs in this project.
+    Known(GitLabProjectPath, Box<GitLabPipeline>),
+}
+
 impl<'a> GitLabRunForge<'a> {
     #[must_use]
     pub const fn new(
@@ -979,7 +1087,7 @@ impl<'a> GitLabRunForge<'a> {
         let Some(pipeline) = pipelines.iter().max_by_key(|pipeline| pipeline.id) else {
             return Ok(Vec::new());
         };
-        self.job_checks(project, pipeline.id).await
+        Ok(self.job_checks(project, pipeline.id).await?.0)
     }
 
     /// The default branch's own pipeline of `sha` (protocol 2's
@@ -1076,12 +1184,13 @@ impl<'a> GitLabRunForge<'a> {
         Ok((checks, retries))
     }
 
-    /// A pipeline's jobs as checks, failures infrastructure-classified.
+    /// A pipeline's jobs as checks, failures infrastructure-classified; and
+    /// the ids of the `created` ones, which wait for an earlier stage.
     async fn job_checks(
         &self,
         project: &GitLabProjectPath,
         pipeline: u64,
-    ) -> Result<Vec<Check>, Failure> {
+    ) -> Result<(Vec<Check>, BTreeSet<String>), Failure> {
         let jobs = self
             .client
             .pipeline_jobs(project, pipeline, false, self.cancellation)
@@ -1104,7 +1213,12 @@ impl<'a> GitLabRunForge<'a> {
                 project.as_str(),
             ));
         }
-        Ok(checks)
+        let created = jobs
+            .iter()
+            .filter(|job| job.status == GitLabCiStatus::Created)
+            .map(|job| job.id.to_string())
+            .collect();
+        Ok((checks, created))
     }
 
     /// The project a pipeline runs in: its own, when GitLab names another.
@@ -1138,25 +1252,24 @@ impl<'a> GitLabRunForge<'a> {
         })
     }
 
-    /// The merge request's head pipeline judged against `head` (protocol 2).
-    async fn gate(&self, change: &str, head: &str) -> Result<Gate, Failure> {
-        let (home, iid) = issue_parts(change)?;
-        let request = self
-            .client
-            .merge_request(&home, iid, self.cancellation)
-            .await
-            .map_err(|error| failure(&error))?;
-        let Some(mut pipeline) = request.head_pipeline.clone() else {
-            return Ok(Gate::Absent);
-        };
-        if !request
-            .sha
-            .as_deref()
-            .is_some_and(|sha| sha.eq_ignore_ascii_case(head))
-        {
-            return Ok(Gate::NotYet);
+    /// Whose `request`'s head pipeline is, judged against `head`: the one
+    /// rule of the gate and of approval eligibility.
+    async fn head_read(
+        &self,
+        home: &GitLabProjectPath,
+        request: &GitLabMergeRequest,
+        head: &str,
+    ) -> Result<HeadRead, Failure> {
+        // The head comes first: only at `head` does no pipeline mean no CI.
+        match request.sha.as_deref() {
+            None | Some("") => return Ok(HeadRead::NoHead),
+            Some(sha) if !sha.eq_ignore_ascii_case(head) => return Ok(HeadRead::Unresolved),
+            Some(_) => {}
         }
-        let runs_in = self.pipeline_project(&home, &request, &pipeline).await?;
+        let Some(mut pipeline) = request.head_pipeline.clone() else {
+            return Ok(HeadRead::Absent);
+        };
+        let runs_in = self.pipeline_project(home, request, &pipeline).await?;
         if pipeline.sha.is_empty() {
             // The read only tells whose the pipeline is: the next poll asks again.
             match self
@@ -1165,11 +1278,11 @@ impl<'a> GitLabRunForge<'a> {
                 .await
             {
                 Ok(read) if !read.sha.is_empty() => pipeline = read,
-                _ => return Ok(Gate::NotYet),
+                _ => return Ok(HeadRead::Unresolved),
             }
         }
         let git_ref = pipeline.git_ref.as_deref().unwrap_or("");
-        let ours = match head_pipeline(&iid.to_string(), head, &pipeline.sha, git_ref) {
+        let ours = match head_pipeline(&request.iid.to_string(), head, &pipeline.sha, git_ref) {
             HeadPipeline::Head => true,
             HeadPipeline::MergedResults => {
                 match self
@@ -1186,15 +1299,272 @@ impl<'a> GitLabRunForge<'a> {
             }
             HeadPipeline::Other => false,
         };
-        if !ours {
-            return Ok(Gate::NotYet);
-        }
-        let checks = self.job_checks(&runs_in, pipeline.id).await?;
+        Ok(if ours {
+            HeadRead::Known(runs_in, Box::new(pipeline))
+        } else {
+            HeadRead::Unresolved
+        })
+    }
+
+    /// The merge request's head pipeline judged against `head` (protocol 2).
+    async fn gate(&self, change: &str, head: &str) -> Result<Gate, Failure> {
+        let (home, iid) = issue_parts(change)?;
+        let request = self
+            .client
+            .merge_request(&home, iid, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let (runs_in, pipeline) = match self.head_read(&home, &request, head).await? {
+            HeadRead::NoHead => return Ok(Gate::NoHead),
+            HeadRead::Absent => return Ok(Gate::Absent),
+            HeadRead::Unresolved => return Ok(Gate::NotYet),
+            HeadRead::Known(runs_in, pipeline) => (runs_in, pipeline),
+        };
+        let project_id = pipeline.project_id.unwrap_or(request.project_id);
+        let (checks, notes) = self.gating_checks(&runs_in, project_id, &pipeline).await?;
         Ok(Gate::Ours {
             checks,
             url: Some(self.pipeline_url(&runs_in, &pipeline)),
             seconds: pipeline.duration,
             project: Some(runs_in.to_string()),
+            notes,
+        })
+    }
+
+    /// The gating pipeline's jobs and bridges, with what a bridge still
+    /// running waits for and the pipeline's own state; and the notes on
+    /// downstream pipelines left out or not followed.
+    ///
+    /// GitLab does not say whether a bridge mirrors its downstream pipeline.
+    /// Its own status does: one that does not succeeds once that pipeline is
+    /// made, one that does runs until that pipeline ends, then takes its
+    /// result. So a pipeline that ended without success below a running bridge
+    /// is that bridge's end already.
+    async fn gating_checks(
+        &self,
+        runs_in: &GitLabProjectPath,
+        project_id: u64,
+        pipeline: &GitLabPipeline,
+    ) -> Result<(Vec<Check>, Vec<String>), Failure> {
+        let (mut checks, mut created) = self.job_checks(runs_in, pipeline.id).await?;
+        let bridges = self
+            .client
+            .pipeline_bridges(runs_in, pipeline.id, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let origin = self.origin();
+        let mut notes = Vec::new();
+        let mut followed = Vec::new();
+        for bridge in &bridges {
+            let mut check = bridge_check(bridge, &origin, runs_in.as_str());
+            if bridge.status == GitLabCiStatus::Created {
+                created.insert(check.job.clone());
+            }
+            notes.extend(statusless_note(bridge));
+            match (check.state, &bridge.downstream_pipeline) {
+                (CheckState::Done(Conclusion::Success), _) => {
+                    notes.extend(independent_note(bridge));
+                }
+                (CheckState::Running, Some(child)) => followed.push((checks.len(), child)),
+                (_, Some(child)) => {
+                    if let Some(url) = &child.web_url {
+                        check.url.clone_from(url);
+                    }
+                }
+                _ => {}
+            }
+            checks.push(check);
+        }
+        for check in &mut checks {
+            check.state = gating_state(check.state, check.required);
+        }
+        // What a running bridge waits for matters only once nothing else can
+        // move: a `created` job waits for an earlier stage.
+        let runs_elsewhere = checks.iter().enumerate().any(|(at, check)| {
+            moving(check.state)
+                && !created.contains(&check.job)
+                && followed.iter().all(|(bridge, _)| *bridge != at)
+        });
+        let mut ended = false;
+        if !runs_elsewhere {
+            let mut seen = BTreeSet::from([(project_id, pipeline.id)]);
+            for (at, child) in followed {
+                let below = self
+                    .downstream((runs_in, project_id), child, &mut seen, &mut notes)
+                    .await;
+                let check = &mut checks[at];
+                match (below, check.required) {
+                    // One allowed to fail still waits for the button.
+                    (Ok(Below::Held(None)), _) | (Ok(Below::Held(_)), false) => {
+                        check.state = CheckState::WaitingApproval;
+                    }
+                    // The bridge may fail: its end holds nothing back.
+                    (Ok(Below::Failed(_)), false) => {
+                        check.state = CheckState::Done(Conclusion::Neutral);
+                    }
+                    (Ok(Below::Held(Some((end, url))) | Below::Failed((end, url))), true) => {
+                        ended = true;
+                        check.state = CheckState::Done(end);
+                        if let Some(url) = url {
+                            check.url = url;
+                        }
+                    }
+                    (Ok(Below::Runs), _) => {}
+                    (Err(why), _) => notes.push(format!(
+                        "what bridge {} waits for could not be read, so it counts as running: {why}",
+                        check.label()
+                    )),
+                }
+            }
+        }
+        let mut own = pipeline_check(pipeline, &self.pipeline_url(runs_in, pipeline));
+        if only_created_move(&checks, &created) {
+            let mut held = ended
+                || checks
+                    .iter()
+                    .any(|check| check.state == CheckState::WaitingApproval);
+            if !held && own.state == CheckState::WaitingApproval {
+                own.state = self.own_state(runs_in, pipeline.id).await?;
+                held = own.state == CheckState::WaitingApproval;
+            }
+            if held {
+                hold_created(&mut checks, &created);
+            }
+        }
+        if unexplained(&checks, own.state) {
+            own.state = self.own_state(runs_in, pipeline.id).await?;
+        }
+        reconcile(&mut checks, own);
+        Ok((checks, notes))
+    }
+
+    /// The pipeline's own state read by its id: the merge request's copy is
+    /// older than the lists read after it.
+    async fn own_state(
+        &self,
+        project: &GitLabProjectPath,
+        pipeline: u64,
+    ) -> Result<CheckState, Failure> {
+        let read = self
+            .client
+            .pipeline(project, pipeline, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        Ok(ci_state(&read.status, false))
+    }
+
+    /// Where the pipeline `first`, which a running bridge waits for, stands
+    /// with every pipeline below it that a running bridge waits for. A failure
+    /// below a bridge allowed to fail counts for nothing, nor does a `created`
+    /// job, which waits for an earlier stage. A required job or bridge that
+    /// failed counts once only a button holds its pipeline, whose own state
+    /// tells of it otherwise. `seen` keeps the pipelines read, by project and
+    /// id; `notes` takes the note of each bridge read that succeeded, or whose
+    /// pipeline has no status: such a pipeline counts as running.
+    ///
+    /// # Errors
+    /// Why the observation is incomplete: a pipeline met twice, one with no
+    /// project, or a failed read.
+    async fn downstream(
+        &self,
+        (root, root_id): (&GitLabProjectPath, u64),
+        first: &GitLabDownstreamPipeline,
+        seen: &mut BTreeSet<(u64, u64)>,
+        notes: &mut Vec<String>,
+    ) -> Result<Below, String> {
+        let mut held = false;
+        let mut failed = None;
+        let mut listed = None;
+        let mut next = vec![(first.clone(), true)];
+        while let Some((child, required)) = next.pop() {
+            // Noted where its bridge was listed.
+            let Some(status) = &child.status else {
+                return Ok(Below::Runs);
+            };
+            let name = downstream_name(&child);
+            let Some(project_id) = child.project_id else {
+                return Err(format!("GitLab names no project for pipeline {name}"));
+            };
+            if !seen.insert((project_id, child.id)) {
+                return Err(format!("pipeline {name} is met twice"));
+            }
+            match ci_state(status, false) {
+                // GitLab says `manual` over a failure too: its lists tell.
+                CheckState::WaitingApproval => held = true,
+                // The bridge takes this result at a later read.
+                CheckState::Done(end) if end.passed() => return Ok(Below::Runs),
+                CheckState::Done(end) => {
+                    if required && failed.is_none() {
+                        failed = Some((end, child.web_url));
+                    }
+                    continue;
+                }
+                CheckState::Pending | CheckState::Running => {}
+            }
+            let unread = |error: &GitLabError| format!("pipeline {name}: {}", failure(error));
+            let project = if project_id == root_id {
+                root.clone()
+            } else {
+                let found = self
+                    .client
+                    .project_by_id(project_id, self.cancellation)
+                    .await
+                    .map_err(|error| unread(&error))?;
+                project(&found.path_with_namespace).map_err(|error| error.to_string())?
+            };
+            let jobs = self
+                .client
+                .pipeline_jobs(&project, child.id, false, self.cancellation)
+                .await
+                .map_err(|error| unread(&error))?;
+            let bridges = self
+                .client
+                .pipeline_bridges(&project, child.id, self.cancellation)
+                .await
+                .map_err(|error| unread(&error))?;
+            notes.extend(
+                bridges
+                    .iter()
+                    .filter(|bridge| bridge.status == GitLabCiStatus::Success)
+                    .filter_map(independent_note),
+            );
+            notes.extend(bridges.iter().filter_map(statusless_note));
+            let jobs = jobs
+                .into_iter()
+                .map(|job| (job.status, job.allow_failure, None));
+            let bridges = bridges.into_iter().map(|bridge| {
+                (
+                    bridge.status,
+                    bridge.allow_failure,
+                    bridge.downstream_pipeline,
+                )
+            });
+            for (status, allow_failure, below) in jobs.chain(bridges) {
+                if status == GitLabCiStatus::Created {
+                    continue;
+                }
+                match (
+                    gating_state(ci_state(&status, allow_failure), !allow_failure),
+                    below,
+                ) {
+                    (CheckState::Running, Some(below)) => {
+                        next.push((below, required && !allow_failure));
+                    }
+                    (CheckState::Pending | CheckState::Running, _) => return Ok(Below::Runs),
+                    (CheckState::WaitingApproval, _) => held = true,
+                    (CheckState::Done(end), below) => {
+                        if required && !allow_failure && !end.passed() && listed.is_none() {
+                            let url = below.and_then(|below| below.web_url);
+                            listed = Some((end, url.or_else(|| child.web_url.clone())));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(if held {
+            Below::Held(failed.or(listed))
+        } else {
+            failed.map_or(Below::Runs, Below::Failed)
         })
     }
 
@@ -1488,25 +1858,6 @@ pub fn approval_state_rules(state: &Value) -> Option<Vec<MrRule>> {
         .collect()
 }
 
-/// The required pipeline's status at `head` when it has not succeeded:
-/// `None` when no pipeline is required or it succeeded; `missing` when the
-/// MR has none at `head`.
-#[must_use]
-pub fn required_pipeline(
-    required: bool,
-    request: &GitLabMergeRequest,
-    head: &str,
-) -> Option<String> {
-    if !required {
-        return None;
-    }
-    match &request.head_pipeline {
-        Some(pipeline) if pipeline.sha == head => (pipeline.status != GitLabCiStatus::Success)
-            .then(|| pipeline.status.as_wire().to_owned()),
-        _ => Some("missing".to_owned()),
-    }
-}
-
 /// Map a merge request to the run's view.
 #[must_use]
 pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeRequest {
@@ -1752,6 +2103,23 @@ impl GitLabRunForge<'_> {
         Ok((request, merge, owed))
     }
 
+    /// The required pipeline's status at `head` when it has not succeeded:
+    /// `None` when it succeeded, `missing` when the MR has none, and
+    /// `unresolved` when whose it is cannot be told.
+    async fn required_pipeline(
+        &self,
+        home: &GitLabProjectPath,
+        request: &GitLabMergeRequest,
+        head: &str,
+    ) -> Result<Option<String>, Failure> {
+        Ok(match self.head_read(home, request, head).await? {
+            HeadRead::Absent => Some("missing".to_owned()),
+            HeadRead::NoHead | HeadRead::Unresolved => Some("unresolved".to_owned()),
+            HeadRead::Known(_, pipeline) => (pipeline.status != GitLabCiStatus::Success)
+                .then(|| pipeline.status.as_wire().to_owned()),
+        })
+    }
+
     /// What the MR `change` at `head`, or a branch alone, owes before it
     /// may merge, read from the MR's own target branch.
     async fn requirement(&self, target: ApprovalTarget<'_>) -> Result<Requirement, Failure> {
@@ -1810,6 +2178,22 @@ impl GitLabRunForge<'_> {
         let state = tried(self.read_poll, || self.value(&state_at)).await;
         let reviewers = tried(self.read_poll, || self.rows(&reviewers_at)).await;
         let raw = tried(self.read_poll, || self.value(&mr)).await;
+        let requires_pipeline = settings.as_ref().map(|settings| {
+            settings
+                .get("only_allow_merge_if_pipeline_succeeds")
+                .and_then(Value::as_bool)
+                == Some(true)
+        });
+        let pipeline = match requires_pipeline {
+            None => None,
+            Some(false) => Some(None),
+            Some(true) => {
+                tried(self.read_poll, || {
+                    self.required_pipeline(&path, &request, head)
+                })
+                .await
+            }
+        };
         let status = &request.detailed_merge_status;
         let mut lab = GitLabChange {
             pr: PrState {
@@ -1833,13 +2217,7 @@ impl GitLabRunForge<'_> {
                 .and_then(|raw| raw.get("blocking_discussions_resolved"))
                 .and_then(Value::as_bool)
                 .map(|resolved| !resolved),
-            pipeline: settings.map(|settings| {
-                let required = settings
-                    .get("only_allow_merge_if_pipeline_succeeds")
-                    .and_then(Value::as_bool)
-                    == Some(true);
-                required_pipeline(required, &request, head)
-            }),
+            pipeline,
             approval_owed: owed,
         };
         if let Some(state) = &live {
@@ -2882,5 +3260,7 @@ mod lift;
 
 pub use lift::LiftWallClock;
 
+#[cfg(test)]
+mod pipeline_gate;
 #[cfg(test)]
 mod tests;

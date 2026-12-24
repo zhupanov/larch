@@ -1285,6 +1285,11 @@ pub(super) mod gitlab_run_forge_tests {
         rules_fail: bool,
         /// The MR's GraphQL mergeability checks; `Null` fails the read.
         checks: Value,
+        /// The head pipeline a project that requires one has; `None` when it
+        /// requires none.
+        pipeline: Option<Value>,
+        /// The parents of the merged-results commit `merge1`; `Null` for none.
+        parents: Value,
     }
 
     fn approval_case(base: &'static str, rules: Value) -> ApprovalCase {
@@ -1296,6 +1301,8 @@ pub(super) mod gitlab_run_forge_tests {
             status: ("not_approved", "not_approved"),
             rules_fail: false,
             checks: checks_with("SUCCESS", "INACTIVE"),
+            pipeline: None,
+            parents: Value::Null,
         }
     }
 
@@ -1343,7 +1350,8 @@ pub(super) mod gitlab_run_forge_tests {
                 200,
                 &json!({"id": 42, "path_with_namespace": "g/p",
                 "merge_method": "merge", "merge_trains_enabled": case.trains,
-                "approvals_before_merge": 0, "only_allow_merge_if_pipeline_succeeds": false}),
+                "approvals_before_merge": 0,
+                "only_allow_merge_if_pipeline_succeeds": case.pipeline.is_some()}),
             ),
             "/merge_requests/12" => answer(
                 200,
@@ -1351,8 +1359,11 @@ pub(super) mod gitlab_run_forge_tests {
                 "project_id": 42, "title": "T", "state": "opened", "draft": false,
                 "source_branch": "b", "target_branch": case.base, "sha": APPROVAL_HEAD,
                 "detailed_merge_status": status, "web_url": "u",
-                "blocking_discussions_resolved": true, "head_pipeline": null}),
+                "blocking_discussions_resolved": true, "head_pipeline": case.pipeline}),
             ),
+            "/repository/commits/merge1" => {
+                answer(200, &json!({"id": "merge1", "parent_ids": case.parents}))
+            }
             "/merge_requests/12/approvals" => answer(
                 200,
                 &json!({
@@ -1482,6 +1493,46 @@ pub(super) mod gitlab_run_forge_tests {
             "protected_branches": []}]);
         let (line, _) = gitlab_requirement(approval_case("feat", every_branch)).await;
         assert_eq!(line, "lift rule r (1)");
+    }
+
+    #[tokio::test]
+    async fn a_required_pipeline_is_the_heads_by_the_gates_rule() {
+        use serde_json::json;
+        let merged = |iid: u64, status: &str| {
+            json!({"id": 50, "sha": "merge1", "status": status, "project_id": 42,
+                "ref": format!("refs/merge-requests/{iid}/merge")})
+        };
+        let own = json!([APPROVAL_HEAD, "tip"]);
+        let ours = json!(["tip", APPROVAL_HEAD]);
+        let at_head = json!({"id": 51, "sha": APPROVAL_HEAD, "ref": "b", "status": "running"});
+        for (pipeline, parents, expected) in [
+            (merged(12, "success"), &ours, "lift rule r (1)"),
+            (merged(12, "failed"), &ours, "kept required pipeline failed"),
+            (
+                merged(12, "success"),
+                &own,
+                "kept required pipeline unresolved",
+            ),
+            (
+                merged(12, "success"),
+                &Value::Null,
+                "kept required pipeline unresolved",
+            ),
+            (
+                merged(13, "success"),
+                &ours,
+                "kept required pipeline unresolved",
+            ),
+            (at_head, &Value::Null, "kept required pipeline running"),
+            (Value::Null, &Value::Null, "kept required pipeline missing"),
+        ] {
+            let rule = json!([{"name": "r", "rule_type": "regular", "approvals_required": 1}]);
+            let mut case = approval_case("main", rule);
+            case.pipeline = Some(pipeline.clone());
+            case.parents = parents.clone();
+            let (line, _) = gitlab_requirement(case).await;
+            assert_eq!(line, expected, "{pipeline} {parents}");
+        }
     }
 
     #[tokio::test]

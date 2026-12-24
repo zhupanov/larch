@@ -4,7 +4,7 @@
 use super::{
     Outcome, ReformatRecordArgs, Run, StepOnlyArgs, Verb,
     binding::{Pace, with_forge},
-    landing::ci_wait,
+    landing::ci_wait_for,
     steps::{add_question, step_op},
 };
 use crate::child_process::bounded_request_in;
@@ -699,6 +699,32 @@ impl Drop for ScriptClaim {
     }
 }
 
+/// Wait for the CI of a reformat step's PR as the run's protocol does,
+/// starting none: the `pipeline` line, and why the step falls back, `None`
+/// on a green end.
+async fn reformat_ci(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    run: &Run,
+    pr: &str,
+    head: &str,
+) -> Result<(String, Option<String>), String> {
+    let protocol = run.protocol()?;
+    Ok(
+        match ci_wait_for(forge, pace, protocol, pr, head, false).await {
+            Ok(result) => {
+                let first = result.lines.first().cloned().unwrap_or_default();
+                let short = match result.verdict {
+                    CiVerdict::Green | CiVerdict::None => None,
+                    verdict => Some(format!("{} CI", verdict.as_str())),
+                };
+                (format!("pipeline {first}"), short)
+            }
+            Err(ended) => (format!("pipeline - {ended}"), Some(ended.reason())),
+        },
+    )
+}
+
 /// Make a reformat step's PR (section 3, Reformat steps, `do`).
 ///
 /// # Errors
@@ -782,22 +808,15 @@ pub async fn reformat_make(
         0,
         format!("mr {} {branch} {}", change.reference, change.head),
     );
-    let verdict = match ci_wait(forge, pace, &change.reference, &change.head).await {
-        Ok(result) => {
-            lines.push(format!(
-                "pipeline {}",
-                result.lines.first().cloned().unwrap_or_default()
-            ));
-            match result.verdict {
-                CiVerdict::Green | CiVerdict::None => Verdict::Agreed {
-                    pr: change.reference.clone(),
-                    head: change.head.clone(),
-                },
-                verdict => Verdict::Full(format!("{} CI", verdict.as_str())),
-            }
-        }
-        Err(why) => Verdict::Full(format!("moved head: {why}")),
-    };
+    let (pipeline, short) = reformat_ci(forge, pace, run, &change.reference, &change.head).await?;
+    lines.push(pipeline);
+    let verdict = short.map_or_else(
+        || Verdict::Agreed {
+            pr: change.reference.clone(),
+            head: change.head.clone(),
+        },
+        Verdict::Full,
+    );
     lines.push(verdict.line());
     Ok(lines)
 }
@@ -853,20 +872,8 @@ pub async fn reformat_recheck(
         format!("mr {pr} {} {}", change.branch, change.head),
         format!("counts {} {lines_changed}", diff.len()),
     ];
-    let ci = ci_wait(forge, pace, &pr, &change.head).await;
-    let green = match &ci {
-        Ok(result) => {
-            lines.push(format!(
-                "pipeline {}",
-                result.lines.first().cloned().unwrap_or_default()
-            ));
-            matches!(result.verdict, CiVerdict::Green | CiVerdict::None)
-        }
-        Err(why) => {
-            lines.push(format!("pipeline - {why}"));
-            false
-        }
-    };
+    let (pipeline, short) = reformat_ci(forge, pace, run, &pr, &change.head).await?;
+    lines.push(pipeline);
     let paths = match workspace
         .recheck(&settings.clone_url, &merge_base, &change.head, &commands)
         .await
@@ -887,13 +894,13 @@ pub async fn reformat_recheck(
             head: change.head,
             paths,
         }
-    } else if green {
+    } else if let Some(why) = short {
+        Verdict::Full(why)
+    } else {
         Verdict::Match {
             pr,
             head: change.head,
         }
-    } else {
-        Verdict::Full("red or manual CI".to_owned())
     };
     lines.push(verdict.line());
     Ok(lines)

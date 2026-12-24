@@ -121,6 +121,69 @@ pub struct CiResult {
     pub lines: Vec<String>,
 }
 
+/// What ended a CI wait without a verdict.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CiStopKind {
+    /// The PR's head is no longer the one waited on.
+    MovedHead,
+    Closed,
+    /// A forge read failed.
+    Read,
+    /// The wait's limit passed.
+    TimedOut,
+    /// The input or a forge write was refused, or a write failed.
+    Refused,
+}
+
+/// A CI wait that ended without a verdict; read as text, it is `why`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CiStop {
+    pub kind: CiStopKind,
+    pub why: String,
+}
+
+impl CiStop {
+    pub(super) const fn new(kind: CiStopKind, why: String) -> Self {
+        Self { kind, why }
+    }
+
+    fn read(error: &larch_core::implement_epic::forge::Failure) -> Self {
+        Self::new(CiStopKind::Read, error.to_string())
+    }
+
+    /// The reason a scripted step falls back for.
+    pub(super) fn reason(&self) -> String {
+        let kind = match self.kind {
+            CiStopKind::MovedHead => "moved head",
+            CiStopKind::Closed => "closed PR",
+            CiStopKind::Read => "failed CI read",
+            CiStopKind::TimedOut => "CI timeout",
+            CiStopKind::Refused => "failed CI wait",
+        };
+        format!("{kind}: {}", self.why)
+    }
+}
+
+impl std::ops::Deref for CiStop {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.why
+    }
+}
+
+impl std::fmt::Display for CiStop {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.why)
+    }
+}
+
+impl From<CiStop> for String {
+    fn from(stop: CiStop) -> Self {
+        stop.why
+    }
+}
+
 pub(super) fn fetch_related(path: &str) -> bool {
     path == ".gitmodules"
         || path == ".lfsconfig"
@@ -140,14 +203,14 @@ pub async fn ci_wait(
     pace: &Pace,
     pr: &str,
     head: &str,
-) -> Result<CiResult, String> {
+) -> Result<CiResult, CiStop> {
     let project = project_of(pr)
-        .ok_or_else(|| format!("`{pr}` is no PR"))?
+        .ok_or_else(|| CiStop::new(CiStopKind::Refused, format!("`{pr}` is no PR")))?
         .to_owned();
     let settings = forge
         .settings(&project)
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| CiStop::read(&error))?;
     let start = pace.now();
     let mut retries: BTreeMap<String, u32> = BTreeMap::new();
     let mut rerun = Vec::new();
@@ -155,17 +218,20 @@ pub async fn ci_wait(
         let change = forge
             .read_change(pr)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| CiStop::read(&error))?;
         if change.state == ChangeState::Closed {
-            return Err(format!("{pr} is closed"));
+            return Err(CiStop::new(CiStopKind::Closed, format!("{pr} is closed")));
         }
         if change.state == ChangeState::Open && change.head != head {
-            return Err(format!("{pr}'s head is no longer {head}"));
+            return Err(CiStop::new(
+                CiStopKind::MovedHead,
+                format!("{pr}'s head is no longer {head}"),
+            ));
         }
         let checks = forge
             .checks(&project, head)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| CiStop::read(&error))?;
         let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
         match ci::decide(&checks, &retries, elapsed, settings.requires_checks) {
             Decision::Final(verdict) => {
@@ -196,16 +262,21 @@ pub async fn ci_wait(
                         Err(error) if error.kind == FailureKind::StillRunning => {
                             eprintln!("{}", ci::rerun_held_line(&job, &error));
                         }
-                        Err(error) => return Err(error.to_string()),
+                        Err(error) => {
+                            return Err(CiStop::new(CiStopKind::Refused, error.to_string()));
+                        }
                     }
                 }
             }
             Decision::Wait => {}
         }
         if elapsed >= limits::CI_LIMIT_SECONDS {
-            return Err(format!(
-                "CI on {head} did not finish within {} s",
-                limits::CI_LIMIT_SECONDS
+            return Err(CiStop::new(
+                CiStopKind::TimedOut,
+                format!(
+                    "CI on {head} did not finish within {} s",
+                    limits::CI_LIMIT_SECONDS
+                ),
             ));
         }
         pace.sleep(limits::CI_POLL_SECONDS).await;
@@ -261,7 +332,7 @@ pub async fn ci_wait_for(
     pr: &str,
     head: &str,
     start: bool,
-) -> Result<CiResult, String> {
+) -> Result<CiResult, CiStop> {
     if protocol == 2 {
         gated_wait(forge, pace, pr, head, start, &mut Vec::new()).await
     } else {

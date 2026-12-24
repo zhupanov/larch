@@ -535,7 +535,8 @@ pub enum Kept {
     UnresolvedThreads,
     /// GitHub's unresolved conversations.
     UnresolvedConversations,
-    /// GitLab's required pipeline, not succeeded: its status.
+    /// GitLab's required pipeline, not succeeded: its status, `missing` with
+    /// none, or `unresolved` when whose it is cannot be told.
     RequiredPipeline(String),
     /// A GitHub required check at the head: its name and state.
     RequiredCheck {
@@ -965,10 +966,16 @@ pub enum Gate {
         /// The project the checks run in, where a retry of one is sent; `None`
         /// for the change's own project.
         project: Option<String>,
+        /// What the verdict leaves out or could not read, one line each: a
+        /// downstream pipeline no bridge waits for, or one a running bridge
+        /// waits for that could not be followed.
+        notes: Vec<String>,
     },
     /// A gating pipeline is there, but it is another commit's, or whose it is
     /// cannot yet be told.
     NotYet,
+    /// The change was read with no head, so nothing tells whose its CI is.
+    NoHead,
     /// No gating pipeline at all on the change.
     Absent,
 }
@@ -1229,7 +1236,8 @@ pub trait RunForge: Send + Sync {
         job: &'a str,
     ) -> RunFuture<'a, Option<String>>;
     /// The CI that gates `head` of `change` (protocol 2): on GitLab the
-    /// merge request's head pipeline, merged-results ones included; on
+    /// merge request's head pipeline, merged-results ones included, with its
+    /// bridges and its own state; on
     /// GitHub the check runs and statuses on `head`.
     fn gating_ci<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, Gate>;
     /// Whether `project` has a CI configuration at `sha` (GitLab: its

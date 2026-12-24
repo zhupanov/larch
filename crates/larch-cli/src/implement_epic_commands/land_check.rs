@@ -296,7 +296,7 @@ impl<'a> Checker<'a> {
             .await
             .map_err(|error| error.to_string())?;
         let status = match gate {
-            Gate::NotYet => Some("pending"),
+            Gate::NotYet | Gate::NoHead => Some("pending"),
             // The landing would start the CI a configured head lacks.
             Gate::Absent => {
                 let project = project_of(pr).unwrap_or_default();
@@ -308,7 +308,10 @@ impl<'a> Checker<'a> {
                 configured.then_some("missing")
             }
             Gate::Ours { checks, .. } if checks.is_empty() => None,
-            Gate::Ours { checks, .. } => {
+            Gate::Ours { checks, notes, .. } => {
+                for note in &notes {
+                    eprintln!("{note}");
+                }
                 match ci::decide(&checks, &BTreeMap::new(), 0, self.repo.requires_checks) {
                     Decision::Final(CiVerdict::Green | CiVerdict::None) => return Ok(None),
                     Decision::Final(CiVerdict::Manual) => Some("manual"),

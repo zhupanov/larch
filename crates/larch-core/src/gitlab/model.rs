@@ -686,9 +686,17 @@ pub struct GitLabBridge {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct GitLabDownstreamPipeline {
     pub id: u64,
-    pub project_id: u64,
+    /// The project it runs in, which its id alone does not tell.
+    #[serde(default)]
+    pub project_id: Option<u64>,
+    /// Empty when GitLab gives no SHA.
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub sha: String,
-    pub status: GitLabCiStatus,
+    /// `None` when GitLab gives no status.
+    #[serde(default)]
+    pub status: Option<GitLabCiStatus>,
+    #[serde(default)]
+    pub web_url: Option<String>,
 }
 
 /// A commit named by a branch.
