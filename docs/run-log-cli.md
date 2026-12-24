@@ -2,8 +2,8 @@
 
 `scripts/larch.sh run-log ...` owns Rust run-log initialization, entry writes,
 mutable flushes, transcript capture, durable manifest updates, archive creation,
-materialization, publication, synchronization, storage preflight, and the five
-shared lifecycle verbs, old-prefix cleanup, and retroactive repair sweeps.
+materialization, publication, synchronization, storage preflight, the five
+shared lifecycle verbs, and retroactive repair sweeps.
 The language-neutral URI, provider, archive, cache, sync, and error rules live
 in [Run-log storage contracts](run-log-archive.md).
 
@@ -34,7 +34,6 @@ make a log public-safe. See the canonical
 
 ## Rust-owned one-time maintenance verbs
 
-- `run-log cleanup-old-prefixes plan|apply|verify`
 - `run-log retro-v3-sweep [--root <repo-root>] [--dry-run]`
 - `run-log retro-fix-cursor [--root <repo-root>] [--run-id <id>] [--dry-run]`
 - `run-log cleanup-implement-logs [--execute] [--run-dir <run-dir>]`
@@ -241,64 +240,12 @@ its command has been removed. The
 the final mapping, plan and report digests, corpus totals and verification
 results.
 
-## Old run-log prefix cleanup
+## Old run-log prefix cleanup (historical)
 
-`run-log cleanup-old-prefixes` is the Rust-owned, operator-only command for
-issue #7957 (originally `character-ai/larch#7967`). It deletes the retired
-source objects under:
-
-```text
-s3://zhupanov/larch/run-logs/
-s3://zhupanov/agent-lint/run-logs/
-```
-
-It never writes, copies, or deletes a target object, migration report, legacy
-inventory, residual archive, or any key outside those two prefixes. Every
-phase accepts only the fixed old and tool-first roots of the `larch` and
-`agent-lint` client repositories.
-
-The frozen #7966 plan file is unavailable, so the self-hashed #7966 final
-report is the authority. The cleanup plan records the report's pinned plan
-digest and marks the plan file as `unavailable-pinned-by-final-report`.
-
-- `plan` is read-only. It requires the report key and digest, the pinned plan
-  digest, a JSON export (`url`, `state`, `closedAt`) of the closed migration
-  issue, the migration completion time, the legacy inventory descriptor, the
-  active release and config digests, and the operator. It refuses to run until
-  30 full days after completion. Each old prefix must hold exactly the report's
-  source keys, and each source must match its proven digest. Each report target
-  must match its size and digest and pass the normal materializer. Valid
-  target-only keys, such as post-cutover runs, are recorded and retained. The
-  output is a canonical, self-hashed plan.
-- `apply` requires `--plan-sha256`, `--approved-at`,
-  `--authorize-old-prefix-deletion`, and `--confirm-rollback-not-required`.
-  Both flags must be spelled in full. It rechecks both complete inventories
-  before the first delete. Then, in plan order, it checks each source and
-  target, deletes the one exact key with an ETag `If-Match` condition, confirms
-  the source is absent and the target unchanged, and appends one synced line
-  to the NDJSON `--audit` file. Any mismatch stops all deletes and appends a
-  failure line with the last attempted key, a fixed error token, and fresh
-  prefix counts. A rerun with the same plan and audit file resumes. An absent
-  source without a completed audit row stops for operator review.
-- `verify` requires `--authorize-report-publication`. Both old prefixes must
-  list empty, and every planned and retained target must be unchanged. It
-  downloads, hashes, and materializes every planned target. The legacy
-  inventory, residual archive, and migration reports must match their planned
-  size and ETag. It also requires a completed audit row for every planned
-  source and `--sync-evidence` that proves a full cold sync and a
-  zero-download, zero-repair warm sync. It writes a self-hashed report and
-  publishes it create-only under `migration-reports/` with an
-  `-old-prefix-cleanup-v1.json` suffix.
-
-Success lines are `CLEANUP_PLAN_OK=true`, `CLEANUP_APPLY_OK=true`, and
-`CLEANUP_VERIFY_OK=true`. Argument errors exit 2. Gate failures exit 1 with a
-single-line `run-log cleanup-old-prefixes failed:` message. Keep the plan,
-audit file, and work directory outside the repository until verification
-succeeds.
-
-The live cleanup completed on 2026-12-01. Both old prefixes are empty, and the
-command has no remaining live work. See the
-[2026-12-01 operational record](run-log-old-prefix-cleanup-2026-12-01.md).
+The one-time deletion of the old run-log prefixes completed on 2026-12-01, and
+its command has been removed. No run-log command deletes a remote object. The
+[2026-12-01 operational record](run-log-old-prefix-cleanup-2026-12-01.md) keeps
+the result, report digest, timeline and verification evidence.
 
 `exists` exits 0 only after argument, log-root, slug, and batch validation
 succeed. It sets `UNCHANGED=true` when the batch file exists.
