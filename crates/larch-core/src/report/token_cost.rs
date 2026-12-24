@@ -13,10 +13,7 @@
 //! numbers as a pricing change rather than a code detail.
 //!
 //! Every live Rust pricing path reads this table, including the phase-detail
-//! cost line in `larch_adapters`. The one deliberate exception is the frozen
-//! Cursor correction sweep in `larch-cli`'s run-log migration commands, which
-//! keeps its own historical constants because it must reproduce numbers that
-//! were already published.
+//! cost line in `larch_adapters`.
 //!
 //! # Loud substitution
 //!
