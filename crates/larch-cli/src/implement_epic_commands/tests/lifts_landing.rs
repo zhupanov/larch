@@ -37,7 +37,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
 
     /// How the step's PR is authorized.
     #[derive(Clone, Copy, PartialEq, Eq)]
-    enum By {
+    pub(in crate::implement_epic_commands::tests) enum By {
         Nothing,
         Section,
         Answer,
@@ -47,10 +47,10 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     /// A protocol-2 run whose step `s1` is agreed on one green PR `7` at
     /// `head`, reviewed there, owing only an approval on `main`, with the
     /// run's loop in `loop`.
-    struct Lifting {
-        world: World,
+    pub(in crate::implement_epic_commands::tests) struct Lifting {
+        pub(in crate::implement_epic_commands::tests) world: World,
         kind: ForgeKind,
-        pr: String,
+        pub(in crate::implement_epic_commands::tests) pr: String,
         issue: String,
         head: String,
     }
@@ -61,7 +61,13 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
         }
 
         /// The step agreed at `head`; an operator's lift given at `lifted`.
-        fn at(kind: ForgeKind, step_kind: StepKind, by: By, head: &str, lifted: &str) -> Self {
+        pub(in crate::implement_epic_commands::tests) fn at(
+            kind: ForgeKind,
+            step_kind: StepKind,
+            by: By,
+            head: &str,
+            lifted: &str,
+        ) -> Self {
             let n = names(kind);
             let world = World::new(kind, n.epic);
             world.run.write("protocol", "2\n").expect("protocol");
@@ -323,7 +329,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
             landing.join().expect("landing").expect("land")
         }
 
-        fn land(&self) -> Vec<String> {
+        pub(in crate::implement_epic_commands::tests) fn land(&self) -> Vec<String> {
             set_test_locks(Some(self.world.scratch().join("locks")));
             let lines = block_on(land(
                 self.world.dyn_forge(),
@@ -341,7 +347,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
             self.world.forge.state().calls.clone()
         }
 
-        fn lifted(&self) -> bool {
+        pub(in crate::implement_epic_commands::tests) fn lifted(&self) -> bool {
             self.calls().contains(&format!("lift {}", self.pr))
         }
 

@@ -35,7 +35,7 @@ use larch_core::{
             SourceClone, SquashPolicy, StartResult, UpdateResult, base64_content, cached_account,
             is_github_login,
         },
-        identity::{ObjectSource, TreeJudge, no_judge},
+        identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
         lift::{self, LiftPlace},
         ops::ChildStatus,
@@ -2563,14 +2563,6 @@ impl GitHubRunForge<'_> {
                 (text(file, "filename"), change)
             })
             .collect())
-    }
-
-    async fn first_same(
-        &self,
-        source: &ObjectSource,
-        pairs: &[(String, String)],
-    ) -> Result<Option<usize>, Failure> {
-        (self.trees)(source, pairs).map_err(|why| failure(FailureKind::Other, why))
     }
 
     async fn merge_base(

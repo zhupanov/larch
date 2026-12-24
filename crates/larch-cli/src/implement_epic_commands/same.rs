@@ -99,13 +99,25 @@ impl LocalGit {
     }
 }
 
-impl LocalGit {
-    fn id(&self, name: &str) -> Result<larch_core::ObjectId, String> {
-        self.repository
-            .resolve_revision(&Revision::new(name))
-            .map_err(|error| format!("cannot read {name}: {error}"))
-    }
+/// The object `name` names in `repository`.
+pub(super) fn id(repository: &GixRepository, name: &str) -> Result<larch_core::ObjectId, String> {
+    repository
+        .resolve_revision(&Revision::new(name))
+        .map_err(|error| format!("cannot read {name}: {error}"))
+}
 
+/// Whether `ancestor` is `descendant` or in its history in `repository`.
+pub(super) fn is_ancestor(
+    repository: &GixRepository,
+    ancestor: &str,
+    descendant: &str,
+) -> Result<bool, String> {
+    repository
+        .is_ancestor(&id(repository, ancestor)?, &id(repository, descendant)?)
+        .map_err(|error| format!("cannot relate {ancestor} and {descendant}: {error}"))
+}
+
+impl LocalGit {
     /// A replay's conflict handed to `rows` (#9195): the conflicted `.md`
     /// paths, with nothing logged. When `rows` leaves nothing unmerged, the
     /// replay commits with `git commit --no-edit` and its tree is the
@@ -142,7 +154,7 @@ impl SameGit for LocalGit {
     fn merge_base(&self, left: &str, right: &str) -> Result<String, String> {
         let bases = self
             .repository
-            .merge_bases(&self.id(left)?, &self.id(right)?)
+            .merge_bases(&id(&self.repository, left)?, &id(&self.repository, right)?)
             .map_err(|error| format!("no merge base of {left} and {right}: {error}"))?;
         match bases.as_slice() {
             [base] => Ok(base.to_hex()),
@@ -155,9 +167,7 @@ impl SameGit for LocalGit {
     }
 
     fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, String> {
-        self.repository
-            .is_ancestor(&self.id(ancestor)?, &self.id(descendant)?)
-            .map_err(|error| format!("cannot relate {ancestor} and {descendant}: {error}"))
+        is_ancestor(&self.repository, ancestor, descendant)
     }
 
     fn replay(&self, before: &str, base: &str) -> Result<Option<String>, String> {

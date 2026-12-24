@@ -40,6 +40,17 @@ pub fn no_judge(_: &ObjectSource, _: &[(String, String)]) -> Result<Option<usize
     Err("this forge has no tree comparison".to_owned())
 }
 
+/// `judge`'s answer as a forge's: a comparison that could not be made is a
+/// failure.
+pub fn judged(
+    judge: TreeJudge,
+    source: &ObjectSource,
+    pairs: &[(String, String)],
+) -> std::future::Ready<Result<Option<usize>, Failure>> {
+    let answer = judge(source, pairs);
+    std::future::ready(answer.map_err(|why| Failure::new(FailureKind::Other, why)))
+}
+
 /// The PR's head ref on its target project.
 ///
 /// # Errors
@@ -195,8 +206,8 @@ pub async fn stack_change<F: RunForge + ?Sized>(
         .iter()
         .map(|item| (item.reviewed.clone(), head.to_owned()))
         .collect();
-    Ok(match first_same(forge, pr, &pairs).await? {
-        Some(index) => StackResult::Stacked(taken[index].change.clone()),
-        None => StackResult::Differs,
-    })
+    let index = first_same(forge, pr, &pairs).await?;
+    Ok(index.map_or(StackResult::Differs, |index| {
+        StackResult::Stacked(taken[index].change.clone())
+    }))
 }

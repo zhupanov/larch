@@ -12,8 +12,13 @@
 //! range-diff.
 
 use super::{
-    Outcome, Run, Verb, binding::with_forge, clone, locks, merge_target::change_and_url, rows,
-    same::LocalGit, steps::settle_files,
+    Outcome, Run, Verb,
+    binding::with_forge,
+    clone, locks,
+    merge_target::change_and_url,
+    rows,
+    same::{LocalGit, id, is_ancestor},
+    steps::settle_files,
 };
 use clap::Args;
 use larch_adapters::{
@@ -173,9 +178,7 @@ struct BareGit<'a> {
 
 impl BareGit<'_> {
     fn id(&self, name: &str) -> Result<larch_core::ObjectId, String> {
-        self.repository
-            .resolve_revision(&Revision::new(name))
-            .map_err(|error| format!("cannot read {name}: {error}"))
+        id(&self.repository, name)
     }
 
     fn commit(&self, name: &str) -> Result<larch_core::Commit, String> {
@@ -235,9 +238,7 @@ impl CarryGit for BareGit<'_> {
     }
 
     fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, String> {
-        self.repository
-            .is_ancestor(&self.id(ancestor)?, &self.id(descendant)?)
-            .map_err(text)
+        is_ancestor(&self.repository, ancestor, descendant)
     }
 
     fn own_commits(&self, base: &str, head: &str) -> Result<Vec<String>, String> {

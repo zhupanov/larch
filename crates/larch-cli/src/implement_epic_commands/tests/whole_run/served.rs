@@ -179,10 +179,17 @@ pub fn commit(clone: &Path, file: &str, text: &str) {
     );
 }
 
-/// Push `clone`'s branch, give `pr` its new head, the forge the commits
+/// Push `clone`'s branch and the PR's head ref a forge keeps, give `pr` its
+/// new head, the forge the commits
 /// pushed (`register`), and make the pipeline there green. The head.
 pub fn push(harness: &Harness, clone: &Path, pr: &str) -> String {
-    git(clone, &["push", "--quiet", "origin", "HEAD"]);
+    let number = &pr[project_of(pr).len() + 1..];
+    let served = if pr.contains('!') {
+        format!("HEAD:refs/merge-requests/{number}/head")
+    } else {
+        format!("HEAD:refs/pull/{number}/head")
+    };
+    git(clone, &["push", "--quiet", "origin", "HEAD", &served]);
     let head = git(clone, &["rev-parse", "HEAD"]);
     register(harness, clone, project_of(pr), &head);
     let mut state = harness.world.forge.state();
@@ -198,9 +205,8 @@ pub fn push(harness: &Harness, clone: &Path, pr: &str) -> String {
 }
 
 /// What the forge answers about the commits `head` adds to `project`'s
-/// default branch, read from `clone` with git: each one's parents, its
-/// comparison against `main` and against its first parent, and the
-/// history `main...head`.
+/// default branch, read from `clone` with git: each one's parents, and
+/// the history `main...head`.
 fn register(harness: &Harness, clone: &Path, project: &str, head: &str) {
     git(clone, &["fetch", "--quiet", "origin", "main"]);
     // Each commit oldest first, then its parents.

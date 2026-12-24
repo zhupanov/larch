@@ -1,0 +1,458 @@
+//! One comparison on complete trees (#9761), run on real repositories by
+//! everything protocol 2 decides with it, on both fake forges: `checks same`,
+//! the review gate, `land --check`, the landing, recording a landed head, and
+//! the reuse of an operator's lift.
+#[cfg(test)]
+mod real_trees_tests {
+    use super::super::{
+        block_on,
+        lift_carry::lift_carry_tests::git,
+        lifts_landing::lifts_landing_tests::{By, Lifting},
+        names, reviewed_at,
+    };
+    use crate::implement_epic_commands::{
+        LandArgs, ReviewedArgs,
+        checks::{self, ChecksArgs},
+        landing::{land_verb, record_landing},
+        lift_carry::Bare,
+        locks::set_test_locks,
+        reviewing::reviewed,
+        same::first_same,
+    };
+    use clap::Parser;
+    use larch_core::implement_epic::{
+        forge::{ChangeState, ForgeKind},
+        identity::{ObjectSource, Target},
+        table::StepKind,
+    };
+    use std::{fs, path::PathBuf};
+
+    const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+
+    #[derive(Parser)]
+    struct ChecksCli {
+        #[command(flatten)]
+        args: ChecksArgs,
+    }
+
+    /// What every caller must make of a new head.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Want {
+        Same,
+        Changed,
+        /// The comparison could not be made.
+        Unread,
+    }
+
+    /// The PR's work repository and the bare one its target is served from.
+    struct Repo {
+        dir: tempfile::TempDir,
+        work: PathBuf,
+        served: PathBuf,
+    }
+
+    impl Repo {
+        /// `main` with `f` and `g`, checked out on the PR's branch `topic`.
+        fn new(f: &str) -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (work, served) = (dir.path().join("work"), dir.path().join("served.git"));
+            fs::create_dir(&work).expect("work");
+            git(&work, &["init", "-q", "-b", "main"]);
+            git(dir.path(), &["init", "-q", "--bare", "served.git"]);
+            git(
+                &served,
+                &["config", "uploadpack.allowAnySHA1InWant", "true"],
+            );
+            let repo = Self { dir, work, served };
+            repo.commit(&[("f", f.as_bytes()), ("g", b"g\n")]);
+            repo.git(&["checkout", "-q", "-b", "topic"]);
+            repo
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            git(&self.work, args)
+        }
+
+        fn commit(&self, files: &[(&str, &[u8])]) -> String {
+            for (name, text) in files {
+                fs::write(self.work.join(name), text).expect("write");
+            }
+            self.git(&["add", "-A"]);
+            self.git(&["commit", "-q", "-m", "work"]);
+            self.git(&["rev-parse", "HEAD"])
+        }
+
+        /// `files` committed on `main`; back on `topic`.
+        fn advance(&self, files: &[(&str, &[u8])]) {
+            self.git(&["checkout", "-q", "main"]);
+            self.commit(files);
+            self.git(&["checkout", "-q", "topic"]);
+        }
+
+        /// `main` merged into `topic`, or `topic` rebased on it.
+        fn update(&self, how: &str) -> String {
+            match how {
+                "merge" => self.git(&["merge", "-q", "--no-ff", "--no-edit", "main"]),
+                _ => self.git(&["rebase", "-q", "main"]),
+            };
+            assert_eq!(self.git(&["status", "--porcelain"]), "", "{how} was clean");
+            self.git(&["rev-parse", "HEAD"])
+        }
+
+        /// `files` committed on `base` as another head of `topic`.
+        fn instead(&self, base: &str, files: &[(&str, &[u8])]) -> String {
+            self.git(&["checkout", "-q", "-B", "topic", base]);
+            self.commit(files)
+        }
+
+        /// Push `main`, the PR's `head`, and its `reviewed` head, which the
+        /// forge keeps when no branch names it now.
+        fn source(&self, kind: ForgeKind, reviewed: &str, head: &str) -> ObjectSource {
+            let served = self.served.display().to_string();
+            let head_ref = match kind {
+                ForgeKind::GitHub => "refs/pull/7/head",
+                ForgeKind::GitLab => "refs/merge-requests/7/head",
+            };
+            self.git(&["push", "-q", "-f", &served, "main:refs/heads/main"]);
+            self.git(&["push", "-q", "-f", &served, &format!("{head}:{head_ref}")]);
+            let kept = format!("{reviewed}:refs/keep/{reviewed}");
+            self.git(&["push", "-q", &served, &kept]);
+            ObjectSource {
+                url: served,
+                head_ref: head_ref.to_owned(),
+                target: Target::Branch("main".to_owned()),
+            }
+        }
+
+        /// `checks same` in the owner's clone.
+        fn checks_same(&self, reviewed: &str, head: &str) -> Want {
+            let clone = self.work.display().to_string();
+            let mut args = vec!["checks", "same", "--clone", &clone, "--target", "main"];
+            args.extend(["--before", reviewed, "--head", head]);
+            let cli = ChecksCli::try_parse_from(args).expect("parses");
+            match checks::checks(&cli.args) {
+                Err(_) => Want::Unread,
+                Ok(outcome) if outcome.lines[0].starts_with("same ") => Want::Same,
+                Ok(_) => Want::Changed,
+            }
+        }
+    }
+
+    /// A step reviewed at `reviewed` whose one PR stands at `head`, its
+    /// approval lifted by the issue's section.
+    fn moved(repo: &Repo, kind: ForgeKind, reviewed: &str, head: &str) -> Lifting {
+        let step = lifting(repo, kind, By::Section, reviewed, head);
+        let mut table = step.world.run.table().expect("table");
+        table.get_mut("s1").expect("s1").head = vec![reviewed.to_owned()];
+        step.world.run.save_table(&table).expect("table");
+        reviewed_at(&step.world.run.step_dir("s1").expect("dir"), reviewed);
+        step
+    }
+
+    fn lifting(repo: &Repo, kind: ForgeKind, by: By, lifted: &str, head: &str) -> Lifting {
+        let step = Lifting::at(kind, StepKind::Issue, by, head, lifted);
+        let source = repo.source(kind, lifted, head);
+        let mut state = step.world.forge.state();
+        let settings = state.settings.get_mut(names(kind).lib);
+        settings.expect("project").clone_url = source.url;
+        state.tree_judge = Some(first_same);
+        drop(state);
+        step
+    }
+
+    fn gate(step: &Lifting, prs: &[&str], heads: &[&str]) -> Want {
+        let owned = |items: &[&str]| items.iter().map(|&item| item.to_owned()).collect();
+        let outcome = reviewed(&ReviewedArgs {
+            run: step.world.run.dir.clone(),
+            step: "s1".to_owned(),
+            prs: owned(prs),
+            heads: owned(heads),
+            merged: Vec::new(),
+            fetch: false,
+        });
+        match outcome {
+            Err(_) => Want::Unread,
+            Ok(outcome) if outcome.code == 0 => Want::Same,
+            Ok(_) => Want::Changed,
+        }
+    }
+
+    fn last(lines: &[String]) -> String {
+        lines.last().cloned().unwrap_or_default()
+    }
+
+    fn land_check(step: &Lifting, prs: &[&str], heads: &[&str]) -> String {
+        let owned = |items: &[&str]| items.iter().map(|&item| item.to_owned()).collect();
+        set_test_locks(Some(step.world.run.dir.join("locks")));
+        let outcome = land_verb(&LandArgs {
+            run: step.world.run.dir.clone(),
+            step: "s1".to_owned(),
+            prs: owned(prs),
+            heads: owned(heads),
+            check: true,
+        })
+        .expect("check");
+        set_test_locks(None);
+        last(&outcome.lines)
+    }
+
+    /// The answer of `checks same` and of the comparison each forge is bound
+    /// to, which the other callers share.
+    fn compared(repo: &Repo, reviewed: &str, head: &str, want: Want) {
+        assert_eq!(repo.checks_same(reviewed, head), want, "checks same");
+        for kind in KINDS {
+            let source = repo.source(kind, reviewed, head);
+            let judged = first_same(&source, &[(reviewed.to_owned(), head.to_owned())]);
+            let found = (want == Want::Same).then_some(0);
+            assert_eq!(judged, Ok(found), "{kind:?}");
+        }
+    }
+
+    /// Every caller's answer about `head`, for a change reviewed, and an
+    /// approval lifted, at `reviewed`.
+    fn everywhere(repo: &Repo, reviewed: &str, head: &str, want: Want) {
+        assert_eq!(repo.checks_same(reviewed, head), want, "checks same");
+        for kind in KINDS {
+            let step = moved(repo, kind, reviewed, head);
+            let pr = step.pr.as_str();
+            let findings = step.world.run.dir.join("steps/s1/findings-1.md");
+            let before = fs::read_to_string(&findings).expect("round file");
+            assert_eq!(gate(&step, &[pr], &[head]), want, "{kind:?}: the gate");
+            let after = fs::read_to_string(&findings).expect("round file");
+            assert_eq!(after, before, "a run's own round files serve as they are");
+
+            let line = land_check(&step, &[pr], &[reviewed]);
+            let expected = match want {
+                Want::Same => "approval ",
+                Want::Changed => "blocked head-moved ",
+                Want::Unread => "blocked the heads can't be compared: ",
+            };
+            assert!(line.starts_with(expected), "{kind:?}: land --check: {line}");
+
+            let output = format!("head {pr} {head} -\nblocked tries 5\n");
+            let recorded = record_landing(step.world.dyn_forge(), &step.world.run, "s1", &output);
+            let recorded = block_on(recorded);
+            assert_eq!(recorded.is_err(), want == Want::Unread, "{recorded:?}");
+            let table = step.world.run.table().expect("table");
+            let kept = if want == Want::Same { head } else { reviewed };
+            assert_eq!(
+                table.get("s1").expect("s1").head,
+                [kept],
+                "{kind:?}: record"
+            );
+
+            let step = moved(repo, kind, reviewed, head);
+            let line = last(&step.land());
+            let expected = match want {
+                Want::Same => "merged s1".to_owned(),
+                Want::Changed => format!("conflict {pr} {head} doesn't make the reviewed change"),
+                Want::Unread => format!("blocked {pr} {head}: its change can't be read: "),
+            };
+            assert!(line.starts_with(&expected), "{kind:?}: land: {line}");
+
+            // Only an equal tree reuses the lift with no `lift-carry`.
+            let step = lifting(repo, kind, By::Answer, reviewed, head);
+            let line = last(&step.land());
+            let record = step.world.run.dir.join("steps/s1/carry-1.txt");
+            if want == Want::Same {
+                assert_eq!(line, "merged s1", "{kind:?}: lift");
+                assert!(step.lifted() && !record.exists(), "{kind:?}: lift");
+            } else {
+                let refused = format!("review-required {pr} lift not carried: ");
+                assert!(line.starts_with(&refused), "{kind:?}: lift: {line}");
+                assert!(!step.lifted(), "{kind:?}: lift");
+            }
+        }
+    }
+
+    /// Two settings blocks alike but for the names far from the limit.
+    fn blocks(test: u8, production: u8) -> String {
+        let block =
+            |name: &str, limit: u8| format!("[{name}]\n#\n#\n#\n#\nlimit = {limit}\n#\n#\n#\n#\n");
+        block("test", test) + &block("production", production)
+    }
+
+    #[test]
+    fn an_edit_moved_between_identical_contexts_is_another_change_everywhere() {
+        let repo = Repo::new(&blocks(1, 1));
+        let base = repo.git(&["rev-parse", "main"]);
+        let reviewed = repo.commit(&[("f", blocks(9, 1).as_bytes())]);
+        let head = repo.instead(&base, &[("f", blocks(1, 9).as_bytes())]);
+        everywhere(&repo, &reviewed, &head, Want::Changed);
+        // The same tree on the same base, committed again, is the change.
+        let tree = format!("{reviewed}^{{tree}}");
+        let again = repo.git(&["commit-tree", "-p", &base, "-m", "again", &tree]);
+        everywhere(&repo, &reviewed, &again, Want::Same);
+    }
+
+    #[test]
+    fn reordered_additions_reuse_no_answer() {
+        let repo = Repo::new("start\nend\n");
+        let base = repo.git(&["rev-parse", "main"]);
+        let reviewed = repo.commit(&[("f", b"start\ncheck()\ndelete()\nend\n")]);
+        let head = repo.instead(&base, &[("f", b"start\ndelete()\ncheck()\nend\n")]);
+        everywhere(&repo, &reviewed, &head, Want::Changed);
+    }
+
+    #[test]
+    fn a_clean_update_or_rebase_is_the_same_change_and_a_kept_mode_and_binary_too() {
+        for how in ["merge", "rebase"] {
+            let repo = Repo::new(&blocks(1, 1));
+            repo.commit(&[("b.bin", b"\0\x01pr")]);
+            repo.git(&["update-index", "--chmod=+x", "f"]);
+            repo.git(&["commit", "-q", "-m", "mode"]);
+            repo.git(&["checkout", "-q", "--", "f"]);
+            let reviewed = repo.git(&["rev-parse", "HEAD"]);
+            repo.advance(&[("g", b"g grew\n")]);
+            let head = repo.update(how);
+            everywhere(&repo, &reviewed, &head, Want::Same);
+        }
+    }
+
+    #[test]
+    fn a_changed_mode_binary_or_git_link_after_an_update_is_another_change() {
+        let link = format!("160000,{},sub", "1".repeat(40));
+        for change in [
+            &["update-index", "--chmod=+x", "f"][..],
+            &["add", "b.bin"],
+            &["update-index", "--add", "--cacheinfo", &link],
+        ] {
+            let repo = Repo::new(&blocks(1, 1));
+            let reviewed = repo.commit(&[("b.bin", b"\0\x01pr")]);
+            repo.advance(&[("g", b"g grew\n")]);
+            repo.update("merge");
+            fs::write(repo.work.join("b.bin"), b"\0\x02pr").expect("write");
+            repo.git(change);
+            repo.git(&["commit", "-q", "-m", "more"]);
+            let head = repo.git(&["rev-parse", "HEAD"]);
+            compared(&repo, &reviewed, &head, Want::Changed);
+        }
+    }
+
+    #[test]
+    fn a_resolved_conflict_is_another_change() {
+        let repo = Repo::new(&blocks(1, 1));
+        let reviewed = repo.commit(&[("f", blocks(9, 1).as_bytes())]);
+        repo.advance(&[("f", blocks(5, 1).as_bytes())]);
+        repo.git(&["merge", "-q", "--no-ff", "main"]);
+        let head = repo.commit(&[("f", blocks(9, 1).as_bytes())]);
+        everywhere(&repo, &reviewed, &head, Want::Changed);
+    }
+
+    #[test]
+    fn a_change_of_300_files_or_more_is_compared_whole() {
+        for count in [300, 301] {
+            let repo = Repo::new("f\n");
+            let names: Vec<String> = (1..=count).map(|n| format!("n{n:03}")).collect();
+            let files: Vec<(&str, &[u8])> = names
+                .iter()
+                .map(|name| (name.as_str(), &b"x\n"[..]))
+                .collect();
+            let reviewed = repo.commit(&files);
+            repo.advance(&[("g", b"g grew\n")]);
+            let head = repo.update("merge");
+            compared(&repo, &reviewed, &head, Want::Same);
+            if count == 301 {
+                let head = repo.commit(&[("n301", b"y\n")]);
+                compared(&repo, &reviewed, &head, Want::Changed);
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_object_or_an_ambiguous_base_is_no_answer() {
+        let repo = Repo::new("f\n");
+        let head = repo.commit(&[("f", b"pr\n")]);
+        everywhere(&repo, &"1".repeat(40), &head, Want::Unread);
+
+        // `main` and `topic` each took the other's commit in.
+        repo.advance(&[("g", b"g grew\n")]);
+        let main = repo.git(&["rev-parse", "main"]);
+        repo.git(&["checkout", "-q", "main"]);
+        repo.git(&["merge", "-q", "--no-ff", "--no-edit", "topic"]);
+        repo.git(&["checkout", "-q", "topic"]);
+        repo.git(&["merge", "-q", "--no-ff", "--no-edit", &main]);
+        let reviewed = repo.git(&["rev-parse", "HEAD"]);
+        let head = repo.commit(&[("f", b"more\n")]);
+        let bases = repo.git(&["merge-base", "--all", "main", "topic"]);
+        assert_eq!(bases.lines().count(), 2, "{bases}");
+        everywhere(&repo, &reviewed, &head, Want::Unread);
+    }
+
+    /// The upper PR `8` merged into the lower one's branch `feature`, which
+    /// then took `main` in.
+    #[test]
+    fn a_stacks_lower_head_holding_the_upper_change_is_taken() {
+        for kind in KINDS {
+            for (last_file, want) in [(None, Want::Same), (Some(b"other\n"), Want::Changed)] {
+                let repo = Repo::new("f\n");
+                let lower = repo.commit(&[("lower", b"lower\n")]);
+                let upper = repo.commit(&[("upper", b"upper\n")]);
+                repo.git(&["reset", "-q", "--soft", &lower]);
+                repo.git(&["commit", "-q", "-m", "squash"]);
+                repo.advance(&[("g", b"g grew\n")]);
+                let updated = repo.update("merge");
+                let head = last_file.map_or(updated, |text| repo.commit(&[("upper", text)]));
+                let served = repo.served.display().to_string();
+                repo.git(&["push", "-q", &served, &format!("{upper}:refs/keep/upper")]);
+
+                let step = moved(&repo, kind, &lower, &head);
+                let forge = &step.world.forge;
+                let project = names(kind).lib;
+                let top = format!("{project}{}8", names(kind).change);
+                forge.add_change(&top, "upper", &upper);
+                let mut state = forge.state();
+                let change = state.changes.get_mut(&top).expect("upper");
+                "feature".clone_into(&mut change.base);
+                change.state = ChangeState::Merged;
+                change.merge_commit = Some("9".repeat(40));
+                state
+                    .merge_bases
+                    .insert(format!("{project}:{lower}:{upper}"), lower.clone());
+                drop(state);
+                let mut table = step.world.run.table().expect("table");
+                let row = table.get_mut("s1").expect("s1");
+                row.mr.insert(0, top.clone());
+                row.head.insert(0, upper.clone());
+                step.world.run.save_table(&table).expect("table");
+                let heads = format!("{upper},{lower}");
+                reviewed_at(&step.world.run.step_dir("s1").expect("dir"), &heads);
+
+                let prs = [top.as_str(), step.pr.as_str()];
+                let judged = gate(&step, &prs, &[&upper, &head]);
+                assert_eq!(judged, want, "{kind:?}: the gate");
+                let line = land_check(&step, &prs, &[&upper, &lower]);
+                let taken = line.starts_with("approval ");
+                assert_eq!(taken, want == Want::Same, "{kind:?}: {line}");
+                let line = last(&step.land());
+                assert_eq!(line == "merged s1", want == Want::Same, "{kind:?}: {line}");
+            }
+        }
+    }
+
+    /// A merged PR is compared from its recorded base, whatever `main` holds
+    /// now, and the temporary clone goes with its reader.
+    #[test]
+    fn a_merged_prs_recorded_base_serves_and_the_clone_is_removed() {
+        for kind in KINDS {
+            let repo = Repo::new("f\n");
+            let reviewed = repo.commit(&[("f", b"pr\n")]);
+            repo.advance(&[("g", b"g grew\n")]);
+            let base = repo.git(&["rev-parse", "main"]);
+            let head = repo.update("merge");
+            repo.advance(&[("f", b"pr\n")]);
+            repo.git(&["checkout", "-q", "main"]);
+            repo.git(&["merge", "-q", "--no-ff", "--no-edit", "topic"]);
+            let mut source = repo.source(kind, &reviewed, &head);
+            source.target = Target::Commit(base);
+            let pairs = [(reviewed, head)];
+            assert_eq!(first_same(&source, &pairs), Ok(Some(0)), "{kind:?}");
+
+            let objects = Bare::fetch(&source).expect("bare clone");
+            let dir = objects.dir().to_owned();
+            assert!(dir.is_dir() && !dir.starts_with(repo.dir.path()));
+            drop(objects);
+            assert!(!dir.parent().expect("scratch").exists(), "removed");
+        }
+    }
+}

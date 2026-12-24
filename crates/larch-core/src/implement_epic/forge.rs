@@ -1399,7 +1399,8 @@ pub trait RunForge: Send + Sync {
 }
 
 /// Implement [`RunForge`] by boxing a forge adapter's inherent async methods
-/// of the same names; `$kind` is the forge's [`ForgeKind`].
+/// of the same names; `$kind` is the forge's [`ForgeKind`], and its `trees`
+/// field the comparison [`RunForge::first_same`] runs.
 #[macro_export]
 macro_rules! impl_run_forge {
     ($forge:ty, $kind:expr) => {
@@ -1489,7 +1490,7 @@ macro_rules! impl_run_forge {
             }
 
             fn first_same<'a>(&'a self, source: &'a $crate::implement_epic::identity::ObjectSource, pairs: &'a [(String, String)]) -> $crate::implement_epic::forge::RunFuture<'a, Option<usize>> {
-                Box::pin(self.first_same(source, pairs))
+                Box::pin($crate::implement_epic::identity::judged(self.trees, source, pairs))
             }
 
             fn merge_base<'a>(&'a self, project: &'a str, left: &'a str, right: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {

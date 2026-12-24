@@ -46,7 +46,7 @@ use larch_core::{
             RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, Review, ReviewKind,
             SourceClone, SquashPolicy, StartResult, UpdateResult, base64_content, cached_account,
         },
-        identity::{ObjectSource, TreeJudge, no_judge},
+        identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
         lift::{
             binding::{self, LiftRun},
@@ -2134,14 +2134,6 @@ impl GitLabRunForge<'_> {
             .flatten()
             .map(|diff| (diff.new_path.clone(), parse_patch(&diff.diff)))
             .collect())
-    }
-
-    async fn first_same(
-        &self,
-        source: &ObjectSource,
-        pairs: &[(String, String)],
-    ) -> Result<Option<usize>, Failure> {
-        (self.trees)(source, pairs).map_err(|why| Failure::new(FailureKind::Other, why))
     }
 
     async fn merge_base(

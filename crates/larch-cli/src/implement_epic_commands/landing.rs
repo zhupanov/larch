@@ -1069,8 +1069,9 @@ impl Lander<'_> {
         })
     }
 
-    /// Judge a head that moved on its complete tree (rule 11): taken when it makes the reviewed change, or, in a stack, the reviewed change
-    /// of an upper PR merged into it. `Some` ends the landing.
+    /// Judge a head that moved on its complete tree (rule 11): taken when it
+    /// makes the reviewed change, or, in a stack, the reviewed change of an
+    /// upper PR merged into it. `Some` ends the landing.
     async fn judge(&self, attempt: &Attempt, head: &str) -> Option<Landing> {
         let step: Vec<StepPr> = self
             .step

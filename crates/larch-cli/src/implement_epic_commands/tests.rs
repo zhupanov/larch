@@ -55,6 +55,7 @@ mod post_merge_v2;
 mod prices;
 mod protocol;
 mod real_paths;
+mod real_trees;
 mod record_once;
 mod record_session;
 mod reply_left;

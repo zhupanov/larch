@@ -1238,8 +1238,8 @@ with a fixed `git diff --no-index` command. That child runs with no user or
 system Git configuration: `HOME` and `XDG_CONFIG_HOME` point at an empty
 directory, `GIT_CONFIG_NOSYSTEM=1`, and `GIT_CONFIG_GLOBAL=/dev/null`.
 
-`/implement-epic checks same` uses the same config-isolated runner. Its diffs
-run in the owner's clone with no user or system Git configuration. Its replay
+`/implement-epic checks same` uses the same config-isolated runner. It reads
+commits, trees and merge bases from the owner's clone in process. Its replay
 makes a throwaway `git clone --shared --no-checkout` of that clone in the system
 temporary directory and sets only local configuration there:
 `core.hooksPath=/dev/null` so no hook runs, rerere and commit signing off, and a

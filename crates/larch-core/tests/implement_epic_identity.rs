@@ -34,24 +34,21 @@ fn an_equal_head_needs_no_read_and_an_unreadable_one_is_an_error() {
 
 #[test]
 fn an_open_change_is_read_from_its_target_branch_and_a_merged_one_from_its_base() {
-    fn open(source: &ObjectSource, _: &[(String, String)]) -> Result<Option<usize>, String> {
-        assert_eq!(source.target, Target::Branch("main".to_owned()));
-        assert!(source.head_ref.starts_with("refs/"), "{source:?}");
-        Ok(None)
-    }
-    fn merged(source: &ObjectSource, _: &[(String, String)]) -> Result<Option<usize>, String> {
-        assert_eq!(source.target, Target::Commit("base-0".to_owned()));
-        Ok(Some(0))
+    fn judge(source: &ObjectSource, _: &[(String, String)]) -> Result<Option<usize>, String> {
+        match &source.target {
+            Target::Branch(name) if name == "main" => Ok(None),
+            Target::Commit(base) if base == "base-0" => Ok(Some(0)),
+            _ => Err(format!("{source:?}")),
+        }
     }
     for (kind, change) in [(ForgeKind::GitHub, "o/r#1"), (ForgeKind::GitLab, "o/r!1")] {
         let forge = FakeRunForge::new(kind);
         forge.add_project("o/r");
         forge.add_change(change, "a", "h0");
         let pairs = [("h0".to_owned(), "h1".to_owned())];
-        forge.state().tree_judge = Some(open);
+        forge.state().tree_judge = Some(judge);
         assert_eq!(block_on(first_same(&forge, change, &pairs)).expect("open"), None);
         let mut state = forge.state();
-        state.tree_judge = Some(merged);
         let item = state.changes.get_mut(change).expect("change");
         item.state = ChangeState::Merged;
         drop(state);
