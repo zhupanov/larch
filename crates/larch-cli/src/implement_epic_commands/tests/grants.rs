@@ -11,13 +11,15 @@ mod grants_tests {
     use crate::implement_epic_commands::{
         Outcome, Run, WaitingAddArgs, WaitingSettleArgs,
         binding::Pace,
-        granting::{end_all, give},
-        looping::{end_loop, loop_dir, record_answer},
+        granting::{end_all, end_all_from, give, give_from},
+        looping::{end_loop, loop_dir, record_answer, record_answer_from},
+        origins::read_inbox,
         steps::{waiting_add, waiting_settle},
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
-        grants::{GRANTED_HEADER, GRANTS, parse_grants},
+        grants::{GRANTED_HEADER, GRANTS, Grant, parse_grants},
+        origins::Input,
         table::{StateTable, Step, StepKind, StepState},
     };
     use std::{
@@ -77,6 +79,7 @@ mod grants_tests {
             reference: "q1".to_owned(),
             answer: None,
             lift: Some(pr(kind, 5)),
+            withdrawn: None,
         })
         .map(|outcome| outcome.lines)
     }
@@ -575,7 +578,7 @@ mod grants_tests {
             fs::write(&answered, &before).expect("lose the answer");
             assert_eq!(answer("not yet"), Ok(expected));
             // A grant given after the hold does not beat it.
-            grant(&looped, app(kind), "lift app").expect("g3");
+            grant(&looped, app(kind), "lift app again").expect("g3");
             let error = settle(&run, kind).expect_err("a hold");
             assert!(error.contains("a hold"), "{error}");
             assert!(!run.join("lifts").exists());
@@ -606,12 +609,292 @@ mod grants_tests {
             assert_eq!(hold(&looped, "stop lifting"), ["ended g1", "ended g2"]);
             let text = file(&answers);
             assert!(
-                text.ends_with("#### hold\n\nWords: stop lifting\n\n"),
+                text.ends_with("#### hold\n\nInput: typed stop lifting\n\nWords: stop lifting\n\n"),
                 "{text}"
             );
-            assert!(grants(&looped).iter().all(|grant| grant.by == "loop-hold"));
+            assert!(
+                grants(&looped)
+                    .iter()
+                    .all(|grant| grant.by == "loop-hold typed stop lifting")
+            );
             assert_eq!(hold(&looped, "again"), ["ended none"]);
             assert_eq!(file(&answers), text);
+        }
+    }
+
+    fn typed(id: &str, words: &str) -> Input {
+        Input {
+            id: id.to_owned(),
+            asked: None,
+            text: words.to_owned(),
+        }
+    }
+
+    /// One turn gives one grant and one hold (#9734): a copy of a used turn,
+    /// in a later session too, changes nothing, and a turn whose recording
+    /// was cut short may be given again.
+    #[test]
+    fn a_used_turn_gives_no_second_grant_or_hold() {
+        for kind in KINDS {
+            let (looped, run) = running(kind);
+            let dir = looped.dir();
+            let pace = Pace::fake(0);
+            let words = format!("lift any approval {} owes", app(kind));
+            let mut inputs = vec![typed("a", &words), typed("b", "hold it all")];
+            let give = |inputs: &[Input]| give_from(&dir, app(kind), &words, inputs, &pace);
+            let hold = |inputs: &[Input]| end_all_from(&dir, "hold it all", inputs, &pace);
+            let state = || {
+                ["grants.tsv", "words.tsv", "inputs.tsv", "answers.md"]
+                    .map(|name| file(&dir.join(name)))
+            };
+            give(&inputs).expect("g1");
+            // The grant's row lost, its recording was cut short.
+            fs::remove_file(dir.join(GRANTS)).expect("lose the grant");
+            assert_eq!(give(&inputs), Ok(vec![format!("granted g1 {}", app(kind))]));
+            assert_eq!(hold(&inputs), Ok(vec!["ended g1".to_owned()]));
+            let before = state();
+            let error = give(&inputs).expect_err("a copied grant");
+            assert!(error.contains("gave grant g1 already"), "{error}");
+            assert_eq!(state(), before);
+            end_session(&looped, 1, "next", &run);
+            give(&inputs).expect_err("a copied grant, a session later");
+            // The operator says it again: a new turn, and a new grant.
+            inputs.push(typed("c", &words));
+            give(&inputs).expect("g2");
+            let granted = state();
+            let error = hold(&inputs).expect_err("a copied hold");
+            assert!(error.contains("gave a hold already"), "{error}");
+            assert_eq!(state(), granted);
+            assert!(grants(&looped)[1].open());
+        }
+    }
+
+    /// One message that two questions quote gives one grant (#9734): after a
+    /// hold, the other answer does not reopen it.
+    #[test]
+    fn a_message_clarified_twice_gives_one_grant() {
+        for kind in KINDS {
+            let (looped, _run) = running(kind);
+            let dir = looped.dir();
+            let pace = Pace::fake(0);
+            let quoting = "For which project is \"lift them all\"?";
+            let answer = |id: &str, project: &str| Input {
+                id: id.to_owned(),
+                asked: Some(quoting.to_owned()),
+                text: project.to_owned(),
+            };
+            let inputs = [
+                typed("m", "lift them all"),
+                answer("a", app(kind)),
+                answer("b", names(kind).lib),
+                typed("h", "hold it all"),
+            ];
+            let give = |project: &str| {
+                let words = format!("lift them all / {project}");
+                give_from(&dir, project, &words, &inputs, &pace)
+            };
+            give(app(kind)).expect("g1");
+            end_all_from(&dir, "hold it all", &inputs, &pace).expect("hold");
+            let before = file(&dir.join(GRANTS));
+            let error = give(names(kind).lib).expect_err("a copied message");
+            assert!(error.contains("gave grant g1 already"), "{error}");
+            assert_eq!(file(&dir.join(GRANTS)), before);
+        }
+    }
+
+    /// `loop-hold` of `hold it all`.
+    fn hold_all(dir: &Path) -> Result<Vec<String>, String> {
+        end_all(dir, "hold it all", &Pace::fake(0))
+    }
+
+    /// The error of [`hold_all`] when its write of `name` fails: a directory
+    /// is where the write stages its text. It holds `says`.
+    fn hold_failing(dir: &Path, name: &str, says: &str) {
+        let staged = dir.join(format!("{name}.tmp"));
+        fs::create_dir(&staged).expect("in the way");
+        let error = hold_all(dir).expect_err(name);
+        fs::remove_dir(&staged).expect("out of the way");
+        assert!(error.contains(says), "{name}: {says}: {error}");
+    }
+
+    /// How often the words of [`hold_all`] are kept, and which grants are
+    /// open.
+    fn held(looped: &Loop) -> (usize, Vec<bool>) {
+        let dir = looped.dir();
+        let words = file(&dir.join("words.tsv"));
+        let answers = file(&dir.join("answers.md"));
+        (
+            words.matches("\thold it all\n").count() + answers.matches("#### hold\n").count(),
+            grants(looped).iter().map(Grant::open).collect(),
+        )
+    }
+
+    /// Cut [`hold_all`] after its write `cut`, checking that each message
+    /// says only what is so. `kept` is the file its words go to.
+    fn cut_hold_after(looped: &Loop, cut: &str, kept: &str, granted: bool) {
+        let dir = looped.dir();
+        let ended = if granted {
+            "; ended: g1"
+        } else {
+            "; no grant was open"
+        };
+        // The first write: nothing is recorded.
+        hold_failing(&dir, "inputs.tsv", "; nothing ended");
+        assert_eq!(held(looped), (0, vec![true; usize::from(granted)]));
+        if cut == "row" {
+            let says = "; still open: g1; the words are not kept: run it again";
+            hold_failing(&dir, GRANTS, says);
+            assert_eq!(held(looped), (0, vec![true]));
+            return;
+        }
+        let says = format!("{ended}; the words are not kept: run it again");
+        hold_failing(&dir, kept, &says);
+        assert_eq!(held(looped), (0, vec![false; usize::from(granted)]));
+        if cut == "words" {
+            let says = format!("{ended}; the words are kept, but");
+            hold_failing(&dir, "inputs.tsv", &says);
+            assert_eq!(held(looped).0, 1);
+        }
+    }
+
+    /// A hold cut short at any write, with a grant open and with none, ends
+    /// no grant given since when it is tried again, and keeps its words once
+    /// (#9734).
+    #[test]
+    fn a_hold_cut_short_goes_on_from_its_row() {
+        // With no grant to end, a cut after the row is one after the grants.
+        let cases = [
+            ("row", true),
+            ("grants", true),
+            ("words", true),
+            ("grants", false),
+            ("words", false),
+        ];
+        let all = KINDS.map(|kind| [true, false].map(|mid| cases.map(|case| (kind, mid, case))));
+        for (kind, mid, (cut, granted)) in all.into_iter().flatten().flatten() {
+            let (looped, run) = running(kind);
+            let dir = looped.dir();
+            if granted {
+                grant(&looped, app(kind), "lift app").expect("g1");
+            }
+            if !mid {
+                end_session(&looped, 1, "next", &run);
+            }
+            let between = !mid && granted;
+            let kept = if between { "answers.md" } else { "words.tsv" };
+            cut_hold_after(&looped, cut, kept, granted);
+            grant(&looped, app(kind), "lift app again").expect("a later grant");
+            // A retry that can't read a ledger claims nothing.
+            let ledger = file(&dir.join(GRANTS));
+            fs::write(dir.join(GRANTS), "junk\n").expect("junk");
+            let error = hold_all(&dir).expect_err("junk");
+            assert!(error.contains("; this retry changed nothing: "), "{error}");
+            fs::write(dir.join(GRANTS), ledger).expect("the ledger back");
+            let expected = if granted { "ended g1" } else { "ended none" };
+            assert_eq!(hold_all(&dir), Ok(vec![expected.to_owned()]), "{cut}");
+            let mut left = vec![false; usize::from(granted)];
+            left.push(true);
+            assert_eq!(held(&looped), (1, left), "{cut}");
+            hold_all(&dir).expect_err("a copy");
+        }
+    }
+
+    /// The words of a hold cut before its row is done are kept once, though
+    /// a session starts or ends before the retry (#9734).
+    #[test]
+    fn a_hold_retried_over_a_change_of_session_is_kept_once() {
+        for kind in KINDS {
+            for mid in [true, false] {
+                let (looped, run) = running(kind);
+                let dir = looped.dir();
+                grant(&looped, app(kind), "lift app").expect("g1");
+                if !mid {
+                    end_session(&looped, 1, "next", &run);
+                }
+                hold_failing(&dir, GRANTS, "; still open: g1");
+                let row = file(&dir.join("inputs.tsv"));
+                hold_all(&dir).expect("loop-hold");
+                // As it is when cut before the last write.
+                fs::write(dir.join("inputs.tsv"), row).expect("not done");
+                if mid {
+                    end_session(&looped, 1, "next", &run);
+                } else {
+                    looped.start();
+                    assert!(file(&dir.join("answers-2.md")).contains("#### hold\n"));
+                }
+                assert_eq!(hold_all(&dir), Ok(vec!["ended g1".to_owned()]));
+                assert!(!file(&dir.join("answers.md")).contains("#### hold"));
+                let words = file(&dir.join("words.tsv"));
+                assert_eq!(
+                    words.matches("\thold it all\n").count(),
+                    usize::from(mid),
+                    "{words}"
+                );
+            }
+        }
+    }
+
+    /// A hold with no open grant is kept for the session, mid-session and
+    /// between sessions, once though its recording is tried again (#9734).
+    #[test]
+    fn a_hold_with_no_open_grant_reaches_the_inbox() {
+        for kind in KINDS {
+            let (looped, run) = running(kind);
+            let dir = looped.dir();
+            let inbox = |run: &Path| {
+                read_inbox(&Run::open(run).expect("run"), &[], &Pace::fake(0)).expect("inbox")
+            };
+            for _ in 0..2 {
+                assert_eq!(hold(&looped, "hold everything"), ["ended none"]);
+                fs::remove_file(dir.join("inputs.tsv")).expect("cut short");
+            }
+            assert_eq!(inbox(&run), ["word\tw1\thold\thold everything"]);
+            end_session(&looped, 1, "next", &run);
+            assert_eq!(hold(&looped, "still hold"), ["ended none"]);
+            let id = value(&looped.start(), "id").to_owned();
+            assert_eq!(
+                inbox(&looped.run(2, &id)),
+                [
+                    "word\tw1\thold\thold everything",
+                    "word\tw2\thold\tstill hold"
+                ]
+            );
+        }
+    }
+
+    /// A `hold` given for another head answers nothing and ends no grant
+    /// (#9734).
+    #[test]
+    fn a_hold_for_another_head_changes_nothing() {
+        for kind in KINDS {
+            let (looped, run) = running(kind);
+            add(&run, kind).expect("bound");
+            grant(&looped, app(kind), "lift app").expect("g1");
+            let dir = looped.dir();
+            let state = || {
+                [
+                    run.join("waiting.tsv"),
+                    dir.join("answered.tsv"),
+                    dir.join("bound.tsv"),
+                    dir.join(GRANTS),
+                    dir.join("inputs.tsv"),
+                ]
+                .map(|path| file(&path))
+            };
+            let before = state();
+            let answer = |at: &str| {
+                let inputs = [Input {
+                    id: at.to_owned(),
+                    asked: Some(format!("q1: Lift it? (lift {} at {at})", pr(kind, 5))),
+                    text: "hold".to_owned(),
+                }];
+                record_answer_from(&dir, "q1", "hold", Some("hold"), &inputs, &Pace::fake(0))
+            };
+            let error = answer(&head('b')).expect_err("another head");
+            assert!(error.contains("nothing recorded"), "{error}");
+            assert_eq!(state(), before);
+            answer(&head('a')).expect("this head");
+            assert!(!grants(&looped)[0].open());
         }
     }
 

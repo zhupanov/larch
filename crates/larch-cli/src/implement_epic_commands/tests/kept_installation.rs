@@ -349,7 +349,24 @@ mod kept_installation_tests {
             fs::remove_dir_all(&kept.root).expect("uninstall");
             let why = dispatch(end()).expect_err("gone");
             assert!(why.contains("no longer installed"), "{why}");
+            // What reaches a session by the loop is held to the pin too.
+            let looped = kept.dir().display().to_string();
+            for verb in [
+                &["loop-word", "--words", "Go."][..],
+                &["loop-report", "--agent", "a", "--report", "Over."],
+            ] {
+                let why = self::why(&[verb, &["--loop", &looped]].concat());
+                assert!(why.contains("no longer installed"), "{why}");
+            }
             // Withdrawing an authority works with any larch.
+            let typed = serde_json::json!({
+                "type": "user",
+                "uuid": "u1",
+                "origin": {"kind": "human"},
+                "message": {"content": "Hold."},
+            });
+            let transcript = kept.world.claude_session("driver");
+            fs::write(transcript, format!("{typed}\n")).expect("transcript");
             let hold = ImplementEpicCommand::LoopHold(LoopHoldArgs {
                 dir: kept.dir(),
                 words: "Hold.".to_owned(),

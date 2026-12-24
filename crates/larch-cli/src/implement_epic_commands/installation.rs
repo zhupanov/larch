@@ -799,6 +799,8 @@ fn place(command: &ImplementEpicCommand) -> Result<Option<Place>, String> {
         C::LoopEnd(args) => return of_loop(&args.dir),
         C::LoopAnswer(args) => return of_loop(&args.dir),
         C::LoopGrant(args) => return of_loop(&args.dir),
+        C::LoopWord(args) => return of_loop(&args.dir),
+        C::LoopReport(args) => return of_loop(&args.dir),
         C::Record(args) => Some(args.run.as_path()),
         C::Checkpoint(args) => Some(args.run.as_path()),
         other => named_run(other),

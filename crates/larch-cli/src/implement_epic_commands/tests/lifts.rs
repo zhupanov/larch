@@ -88,6 +88,7 @@ mod lifts_tests {
             reference: reference.to_owned(),
             answer: None,
             lift: lift.map(str::to_owned),
+            withdrawn: None,
         })
         .map(|outcome| outcome.lines)
     }
@@ -468,6 +469,7 @@ mod lifts_tests {
                 reference: "q1".to_owned(),
                 answer: Some("go".to_owned()),
                 lift: None,
+                withdrawn: None,
             })),
             ["settled q1"]
         );

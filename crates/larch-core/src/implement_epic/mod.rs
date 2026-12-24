@@ -94,6 +94,7 @@ pub mod looping;
 pub mod migrate;
 pub mod operator_answers;
 pub mod ops;
+pub mod origins;
 pub mod panel_answer;
 pub mod panel_pins;
 pub mod panel_sessions;

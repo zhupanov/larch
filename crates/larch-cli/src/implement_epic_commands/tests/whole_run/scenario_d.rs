@@ -101,6 +101,8 @@ fn answer_lift(acts: &Acts, session: &Session) -> String {
     let harness = session.harness;
     let (reference, pr) = question(acts, "d2");
     let loop_dir = harness.loop_dir().display().to_string();
+    let shown = session.verb("waiting-show", &[]).join("\n");
+    harness.operator_answers(&format!("{reference}: {shown}"), "lift");
     let plain = [
         "loop-answer",
         "--loop",
@@ -142,6 +144,7 @@ fn grant(acts: &Acts, session: &Session, project: &str) {
     let harness = session.harness;
     let loop_dir = harness.loop_dir().display().to_string();
     let words = format!("lift any approval {project} owes");
+    harness.operator_types(&words);
     let granted = harness.ok(&[
         "loop-grant",
         "--loop",
@@ -173,6 +176,7 @@ fn land_with_hold(acts: &mut Acts, session: &Session) -> String {
     for line in lines {
         if line == "land d4" {
             let loop_dir = harness.loop_dir().display().to_string();
+            harness.operator_types("hold every lift");
             let ended = harness.ok(&[
                 "loop-hold",
                 "--loop",

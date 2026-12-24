@@ -1788,6 +1788,21 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "loop-grant",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-loop-word",
+        "implement-epic",
+        "loop-word",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-loop-report",
+        "implement-epic",
+        "loop-report",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-inbox",
+        "implement-epic",
+        "inbox",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-loop-hold",
         "implement-epic",
         "loop-hold",

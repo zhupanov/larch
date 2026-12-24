@@ -91,6 +91,11 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             v2_loop_dir(&self.scratch(), HOST, self.epic)
         }
 
+        /// The plugin root the loop starts from.
+        pub(in crate::implement_epic_commands::tests) fn root(&self) -> &Path {
+            self.root.path()
+        }
+
         fn old_dir(&self) -> PathBuf {
             loop_dir(&self.scratch(), self.epic)
         }
@@ -1717,13 +1722,14 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
 
     fn settle(run: &Path, reference: &str, given: Option<&str>) -> Result<Vec<String>, String> {
         let run = Run::open(run)?;
-        settle_two(&run, reference, given, &Pace::fake(0)).map(|outcome| outcome.lines)
+        settle_two(&run, reference, given, None, &Pace::fake(0)).map(|outcome| outcome.lines)
     }
 
     /// Acceptance 8 and 9: a settle logs the operator's recorded words and
     /// marks them used, even in the next session's run the question was
     /// restored into; a reused ref asking another question, or one never
-    /// answered, logs no words; `--answer` is refused.
+    /// answered, settles only as withdrawn and logs no words (#9734);
+    /// `--answer` is refused.
     #[test]
     fn a_settle_logs_the_recorded_words() {
         for kind in KINDS {
@@ -1751,10 +1757,15 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 settle(&run, "q3", Some("paraphrase")),
                 Err("--answer: a question's answer is the operator's recorded words".to_owned())
             );
-            for reference in ["q3", "q4", "q5"] {
+            assert_eq!(settle(&run, "q3", None), Ok(vec!["settled\tq3".to_owned()]));
+            for reference in ["q4", "q5"] {
+                let refused = settle(&run, reference, None).expect_err("unanswered");
+                assert!(refused.contains("is not recorded"), "{refused}");
+                let opened = Run::open(&run).expect("run");
+                let withdrawn = settle_two(&opened, reference, None, Some("moot"), &Pace::fake(0));
                 assert_eq!(
-                    settle(&run, reference, None),
-                    Ok(vec![format!("settled\t{reference}")])
+                    withdrawn.expect("withdrawn").lines,
+                    [format!("settled\t{reference}")]
                 );
             }
             let timeline = file(&run, "log.md");
@@ -1799,6 +1810,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             reference: "q1".to_owned(),
             answer: Some("go".to_owned()),
             lift: None,
+            withdrawn: None,
         }));
         assert_eq!(settled, ["settled q1"]);
         assert!(file(&run, "log.md").ends_with(" answer: q1: go\n"));

@@ -35,6 +35,7 @@ mod looping;
 mod merge_target;
 mod migrating;
 mod operator_answers;
+mod origins;
 mod panel_briefs;
 mod record_session;
 mod recording;
@@ -336,6 +337,18 @@ pub enum ImplementEpicCommand {
     /// Prints `ended <g>` for each, or `ended none`.
     #[command(name = "loop-hold")]
     LoopHold(LoopHoldArgs),
+    /// Protocol 2: record a message of the operator's for the session
+    /// (#9734), refused unless this host's transcript holds it as the
+    /// operator's. Prints `word <w>`.
+    #[command(name = "loop-word")]
+    LoopWord(LoopWordArgs),
+    /// Protocol 2: record an agent's report as evidence (#9734), with the
+    /// origin the host gives for the agent. Prints `report <r> <from>`.
+    #[command(name = "loop-report")]
+    LoopReport(LoopReportArgs),
+    /// Protocol 2: print the operator's words and the agents' reports that
+    /// wait for this run's session, apart (#9734).
+    Inbox(InboxArgs),
     /// Move a protocol-1 epic to protocol 2, or answer one held head (#9141).
     Migrate(MigrateArgs),
     /// Merge conflicts that are only Markdown table rows, in a clone where a
@@ -1332,6 +1345,10 @@ pub struct WaitingSettleArgs {
     /// recorded `lift`, writing the run's lift of it (#9202).
     #[arg(long)]
     lift: Option<String>,
+    /// Protocol 2: settle a question or person row that has no recorded
+    /// answer, because it is no longer asked; the why is logged (#9734).
+    #[arg(long, conflicts_with = "lift")]
+    withdrawn: Option<String>,
 }
 
 #[derive(Args)]
@@ -1382,7 +1399,7 @@ pub struct LoopAnswerArgs {
     /// The question's `q<n>`, or under protocol 2 a person row's step.
     #[arg(long)]
     reference: String,
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     answer: String,
     /// `lift` or `hold`: required for a question bound to a PR's head
     /// (protocol 2), refused for any other.
@@ -1398,7 +1415,7 @@ pub struct LoopGrantArgs {
     #[arg(long)]
     projects: String,
     /// The operator's words, verbatim; they must name every project.
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     words: String,
 }
 
@@ -1407,8 +1424,39 @@ pub struct LoopHoldArgs {
     #[arg(long = "loop")]
     dir: PathBuf,
     /// The operator's words, verbatim.
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     words: String,
+}
+
+#[derive(Args)]
+pub struct LoopWordArgs {
+    #[arg(long = "loop")]
+    dir: PathBuf,
+    /// The operator's whole message, verbatim.
+    #[arg(long, allow_hyphen_values = true)]
+    words: String,
+}
+
+#[derive(Args)]
+pub struct LoopReportArgs {
+    #[arg(long = "loop")]
+    dir: PathBuf,
+    /// The reporting agent's id, from its notice.
+    #[arg(long)]
+    agent: String,
+    /// The report, verbatim.
+    #[arg(long, allow_hyphen_values = true)]
+    report: String,
+}
+
+#[derive(Args)]
+pub struct InboxArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The `w<n>` and `r<n>` rows acted on, comma-separated: marked, and
+    /// not printed again.
+    #[arg(long, value_delimiter = ',')]
+    done: Vec<String>,
 }
 
 /// A verb's result: its output lines and exit code.
@@ -1539,6 +1587,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::Reopen(ReopenArgs { run, .. })
         | C::WaitingAdd(WaitingAddArgs { run, .. })
         | C::WaitingSettle(WaitingSettleArgs { run, .. })
+        | C::Inbox(InboxArgs { run, .. })
         | C::Continuation(FileArgs { run, .. })
         | C::Finish(FileArgs { run, .. })
         | C::ContinuationRead(ContinuationReadArgs { run, .. })
@@ -1573,6 +1622,8 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::LoopAnswer(_)
         | C::LoopGrant(_)
         | C::LoopHold(_)
+        | C::LoopWord(_)
+        | C::LoopReport(_)
         | C::Migrate(_)
         | C::Rule(_)
         | C::LiftSection(_)
@@ -1650,6 +1701,9 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::LoopAnswer(args) => looping::answer(&args),
         C::LoopGrant(args) => granting::grant(&args),
         C::LoopHold(args) => granting::hold(&args),
+        C::LoopWord(args) => origins::word(&args),
+        C::LoopReport(args) => origins::report(&args),
+        C::Inbox(args) => origins::inbox(&args),
         C::Migrate(args) => migrating::migrate(&args),
         C::Rows(args) => rows::rows(&args),
         C::MergeTarget(args) => merge_target::merge_target_verb(&args),

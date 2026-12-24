@@ -157,13 +157,17 @@ pub fn live_loaded(harness: &Harness, kind: ForgeKind) {
 }
 
 /// The scripted operator's word on each person step, by message to the
-/// session under way (person rows take no `loop-answer`): the session
+/// session under way, recorded with `loop-answer`: the session
 /// writes it into the step's note, settles its row and closes the step.
 fn operator_words(session: &Session) {
     for (step, word) in [
         ("p1", "the release is signed"),
         ("p101", "keep finding 2 as the owner had it"),
     ] {
+        let harness = session.harness;
+        harness
+            .loop_answer_at(&harness.loop_dir(), step, word)
+            .expect("loop-answer");
         session.verb(
             "set",
             &[step, &format!("note=\"{word}\" (2026-12-18, step {step})")],
