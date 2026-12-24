@@ -20,7 +20,7 @@ mod dry_run_tests {
     use larch_core::implement_epic::{
         blocks,
         ci::Conclusion,
-        forge::{Closer, ForgeKind, MergeResult},
+        forge::{AccessTier, Closer, ForgeKind, MergeResult},
         landing::{Change, FileChange},
         table::StepState,
     };
@@ -47,6 +47,7 @@ mod dry_run_tests {
             let forge = &world.forge;
             for project in [n.app, n.lib] {
                 forge.add_project(project);
+                forge.set_tier(project, "run-bot", AccessTier::Write);
             }
             let epic_title = if kind == ForgeKind::GitHub {
                 "[EPIC] Ship it"

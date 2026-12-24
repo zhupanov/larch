@@ -43,9 +43,10 @@ use larch_core::{
             AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch,
             BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
             CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
-            IssueClosure, Kept, LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline,
-            RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, Review, ReviewKind,
-            SourceClone, SquashPolicy, StartResult, UpdateResult, base64_content, cached_account,
+            IssueClosure, IssueText, Kept, LastEditor, LiftReport, LiftRequest, MergeResult,
+            Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Requirement,
+            Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult,
+            base64_content, cached_account,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
@@ -845,18 +846,6 @@ impl<'a> GitLabRunForge<'a> {
         } else {
             None
         };
-        let author_trusted = match &item.author {
-            Some(author) => self.trusted(&project, author.id).await,
-            None => false,
-        };
-        let editor_trusted = match self
-            .client
-            .work_item_editor(&namespace(&project)?, iid, self.cancellation)
-            .await
-        {
-            Ok((_, editor)) => self.trusted(&project, editor).await,
-            Err(_) => false,
-        };
         // An open issue To do or In progress came to nothing yet; any other
         // is read for how it ended. A failed read describes nothing.
         let resolution = if open && status.is_some() {
@@ -876,8 +865,6 @@ impl<'a> GitLabRunForge<'a> {
             status,
             labels: item.labels,
             url: item.web_url,
-            author_trusted,
-            editor_trusted,
             author: item.author.as_ref().map(account),
             resolution,
         })
@@ -3152,6 +3139,30 @@ impl GitLabRunForge<'_> {
                 format!("the history of {epic} misses its last edit"),
             ))
         }
+    }
+
+    async fn issue_text(&self, issue: &str) -> Result<IssueText, Failure> {
+        let (project, iid) = issue_parts(issue)?;
+        let (body, author, description) = self
+            .client
+            .work_item_text(&namespace(&project)?, iid, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let editor = match (
+            description.get("lastEditedAt"),
+            description.get("lastEditedBy"),
+        ) {
+            (Some(Value::Null), Some(Value::Null)) => LastEditor::Never,
+            (Some(_), Some(user)) => {
+                raw_account(user).map_or(LastEditor::Unnamed, LastEditor::Account)
+            }
+            _ => return Err(other("GitLab does not say whether the issue was edited")),
+        };
+        Ok(IssueText {
+            body,
+            author: raw_account(&author),
+            editor,
+        })
     }
 
     async fn issue_editors(&self, issue: &str) -> Result<Vec<Account>, Failure> {

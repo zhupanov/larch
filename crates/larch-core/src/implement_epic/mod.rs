@@ -65,6 +65,7 @@
 
 pub mod answers;
 pub mod approvals;
+pub mod authority;
 pub mod bindings;
 pub mod blocks;
 pub mod brief;

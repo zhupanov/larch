@@ -67,6 +67,7 @@ mod round_files;
 mod rows;
 mod same;
 mod scheduler_v2;
+mod scripted_access;
 mod scripted_driver;
 mod scripted_owner;
 mod scripted_session;
