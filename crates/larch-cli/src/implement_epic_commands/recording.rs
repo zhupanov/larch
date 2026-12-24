@@ -393,27 +393,18 @@ impl Walk<'_> {
         let Some(row) = table.get(step).filter(|row| row.state == StepState::Review) else {
             return Ok(None);
         };
-        let merged = reviewing::merged_of(row.mr.len(), &self.handback.owner.merged);
         let unread = |why: String| Stop::Failed(format!("its review unread: {why}"));
         let carried = carries(self.run, row);
         let local = if carried {
             None
         } else {
-            reviewing::local(self.run, row, &row.mr, &row.head, &merged).map_err(unread)?
+            reviewing::local(self.run, row, &row.mr, &row.head).map_err(unread)?
         };
         let verdict = match local {
             Some(verdict) => verdict,
-            None => reviewing::gate(
-                forge_of(forge)?,
-                self.run,
-                row,
-                &row.mr,
-                &row.head,
-                &merged,
-                carried,
-            )
-            .await
-            .map_err(unread)?,
+            None => reviewing::gate(forge_of(forge)?, self.run, row, &row.mr, &row.head, carried)
+                .await
+                .map_err(unread)?,
         };
         Ok(match verdict {
             Gate::Reviewed(_) => None,
@@ -536,10 +527,9 @@ impl Walk<'_> {
 fn gate_reads_forge(run: &Run, table: &StateTable, handback: &OwnerHandbackV2) -> bool {
     let owner = &handback.owner;
     table.get(&owner.step).is_none_or(|row| {
-        let merged = reviewing::merged_of(owner.mr.len(), &owner.merged);
         carries(run, row)
             || !matches!(
-                reviewing::local(run, row, &owner.mr, &owner.head, &merged),
+                reviewing::local(run, row, &owner.mr, &owner.head),
                 Ok(Some(_))
             )
     })

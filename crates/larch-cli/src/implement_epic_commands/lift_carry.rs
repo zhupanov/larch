@@ -89,8 +89,13 @@ impl Bare {
             .block_on(git.cli(scratch.path())?.init(init, &git.cancellation))
             .map_err(|error| clone::failed("make a bare clone", &error))?;
         let dir = scratch.path().join("carry.git");
+        // Git runs a hook of the user's `core.hooksPath` in any repository
+        // that sets none of its own.
+        git.set_config(&dir, "core.hooksPath", "/dev/null")
+            .map_err(|error| format!("the bare clone's {error}"))?;
         // The fetch reads the forge as `clone` does, with the user's
-        // configuration, so its credentials reach a private project.
+        // configuration for its transport and credentials alone, so it
+        // reaches a private project.
         let remote = clone::Git::new(&dir);
         let add = RemoteMutationRequest::Add {
             name: GitRemote::new("origin").map_err(text)?,
@@ -149,7 +154,7 @@ impl Bare {
     }
 
     fn repository(&self) -> Result<GixRepository, String> {
-        GixRepository::open(&self.dir).map_err(text)
+        GixRepository::open_ignoring_environment(&self.dir).map_err(text)
     }
 
     /// A commit the clone holds, as a full id; else one more fetch of it

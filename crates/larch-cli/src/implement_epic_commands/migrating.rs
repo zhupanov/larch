@@ -608,19 +608,7 @@ async fn panel_evidence(
     step: &Step,
 ) -> Result<bool, String> {
     let run = work.run(epic, table)?;
-    let mut merged = Vec::with_capacity(step.mr.len());
-    for pr in &step.mr {
-        let change = forge
-            .read_change(pr)
-            .await
-            .map_err(|error| format!("cannot read {pr}: {error}"))?;
-        merged.push(
-            (change.state == ChangeState::Merged)
-                .then_some(change.merge_commit)
-                .flatten(),
-        );
-    }
-    let verdict = gate(forge, &run, step, &step.mr, &step.head, &merged, true).await?;
+    let verdict = gate(forge, &run, step, &step.mr, &step.head, true).await?;
     Ok(matches!(
         verdict,
         larch_core::implement_epic::reviewed::Verdict::Reviewed(_)

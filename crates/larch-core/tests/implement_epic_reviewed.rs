@@ -123,7 +123,6 @@ impl World {
         heads: &[&str],
     ) -> Result<Verdict, larch_core::implement_epic::forge::Failure> {
         let heads: Vec<String> = heads.iter().map(|head| (*head).to_owned()).collect();
-        let merged = vec![None; self.prs.len()];
         let step = Step {
             name: "s1",
             kind: self.kind,
@@ -131,7 +130,6 @@ impl World {
             usage: self.usage.as_deref(),
             prs: &self.prs,
             heads: &heads,
-            merged: &merged,
             migrated: false,
         };
         block_on(judge(&self.forge, &step))

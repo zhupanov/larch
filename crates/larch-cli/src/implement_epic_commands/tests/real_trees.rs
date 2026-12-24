@@ -25,7 +25,7 @@ mod real_trees_tests {
         identity::{ObjectSource, Target},
         table::StepKind,
     };
-    use std::{fs, path::PathBuf};
+    use std::{env, fs, os::unix::fs::PermissionsExt as _, path::PathBuf, process::Command};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
 
@@ -161,13 +161,18 @@ mod real_trees_tests {
     }
 
     fn gate(step: &Lifting, prs: &[&str], heads: &[&str]) -> Want {
+        gate_merged(step, prs, heads, &[])
+    }
+
+    /// The gate with the merge commits a hand-back claims.
+    fn gate_merged(step: &Lifting, prs: &[&str], heads: &[&str], merged: &[&str]) -> Want {
         let owned = |items: &[&str]| items.iter().map(|&item| item.to_owned()).collect();
         let outcome = reviewed(&ReviewedArgs {
             run: step.world.run.dir.clone(),
             step: "s1".to_owned(),
             prs: owned(prs),
             heads: owned(heads),
-            merged: Vec::new(),
+            merged: owned(merged),
             fetch: false,
         });
         match outcome {
@@ -379,8 +384,82 @@ mod real_trees_tests {
         everywhere(&repo, &reviewed, &head, Want::Unread);
     }
 
+    /// A round file may name anything as a head: a ref of the temporary
+    /// clone's own would make the candidate its own reviewed head.
+    #[test]
+    fn a_reviewed_head_that_is_no_full_commit_id_is_no_answer() {
+        let repo = Repo::new("f\n");
+        let reviewed = repo.commit(&[("f", b"pr\n")]);
+        let head = repo.commit(&[("f", b"more\n")]);
+        for kind in KINDS {
+            let source = repo.source(kind, &reviewed, &head);
+            for name in ["refs/larch/head", "main", &reviewed[..12]] {
+                let judged = first_same(&source, &[(name.to_owned(), head.clone())]);
+                let why = format!("`{name}` is no full commit id");
+                assert_eq!(judged, Err(why), "{kind:?}");
+            }
+            let step = moved(&repo, kind, &reviewed, &head);
+            let dir = step.world.run.step_dir("s1").expect("dir");
+            reviewed_at(&dir, "refs/larch/head");
+            let judged = gate(&step, &[step.pr.as_str()], &[&head]);
+            assert_eq!(judged, Want::Unread, "{kind:?}");
+        }
+    }
+
+    const TABLE: &str = "| key | value |\n| --- | --- |\n| a | 1 |\n";
+
+    #[test]
+    fn a_conflict_of_table_rows_alone_is_the_same_change() {
+        let repo = Repo::new("f\n");
+        repo.advance(&[("t.md", TABLE.as_bytes())]);
+        repo.update("rebase");
+        let ours = format!("{TABLE}| b | 2 |\n");
+        let reviewed = repo.commit(&[("t.md", ours.as_bytes())]);
+        repo.advance(&[("t.md", format!("{TABLE}| c | 3 |\n").as_bytes())]);
+        repo.git(&["merge", "-q", "--no-ff", "main"]);
+        let head = repo.commit(&[("t.md", format!("{ours}| c | 3 |\n").as_bytes())]);
+        compared(&repo, &reviewed, &head, Want::Same);
+    }
+
+    /// Two tests here, run again in a process whose user has a hook that
+    /// refuses every ref update and whose environment names another worktree,
+    /// index and object directory: they pass only if no temporary repository
+    /// turns to any of them.
+    #[test]
+    fn the_users_hooks_and_the_callers_environment_reach_no_temporary_repository() {
+        let other = tempfile::tempdir().expect("home");
+        let home = other.path();
+        git(home, &["init", "-q", "other"]);
+        git(&home.join("other"), &["read-tree", "--empty"]);
+        let hook = home.join("hooks/reference-transaction");
+        fs::create_dir(home.join("hooks")).expect("hooks");
+        fs::write(&hook, "#!/bin/sh\n: >\"$HOME/ran\"\nexit 1\n").expect("hook");
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("mode");
+        let config = format!("[core]\n\thooksPath = {}\n", home.join("hooks").display());
+        fs::write(home.join(".gitconfig"), config).expect("config");
+        let (_, module) = module_path!().split_once("::").expect("a crate's module");
+        let mut command = Command::new(env::current_exe().expect("test executable")); // lint-subprocess-via-runner: ok test-only child
+        let output = command
+            .args([
+                format!("{module}::a_merged_prs_recorded_base_serves_and_the_clone_is_removed"),
+                format!("{module}::a_conflict_of_table_rows_alone_is_the_same_change"),
+                "--exact".to_owned(),
+            ])
+            .env("HOME", home)
+            .env("GIT_WORK_TREE", home.join("other"))
+            .env("GIT_INDEX_FILE", home.join("other/.git/index"))
+            .env("GIT_OBJECT_DIRECTORY", home.join("other/.git/objects"))
+            .output()
+            .expect("the tests above");
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains(" 2 passed"), "{text}");
+        assert!(!home.join("ran").exists(), "a hook ran");
+    }
+
     /// The upper PR `8` merged into the lower one's branch `feature`, which
-    /// then took `main` in.
+    /// then took `main` in. An open upper PR admits nothing, whatever merge
+    /// commit is claimed for it.
     #[test]
     fn a_stacks_lower_head_holding_the_upper_change_is_taken() {
         for kind in KINDS {
@@ -404,8 +483,6 @@ mod real_trees_tests {
                 let mut state = forge.state();
                 let change = state.changes.get_mut(&top).expect("upper");
                 "feature".clone_into(&mut change.base);
-                change.state = ChangeState::Merged;
-                change.merge_commit = Some("9".repeat(40));
                 state
                     .merge_bases
                     .insert(format!("{project}:{lower}:{upper}"), lower.clone());
@@ -419,13 +496,43 @@ mod real_trees_tests {
                 reviewed_at(&step.world.run.step_dir("s1").expect("dir"), &heads);
 
                 let prs = [top.as_str(), step.pr.as_str()];
+                let claimed = "9".repeat(40);
+                let judged = gate_merged(&step, &prs, &[&upper, &head], &[&claimed, "-"]);
+                assert_eq!(judged, Want::Changed, "{kind:?}: an open upper PR");
+                let mut state = forge.state();
+                let change = state.changes.get_mut(&top).expect("upper");
+                change.state = ChangeState::Merged;
+                change.merge_commit = Some(claimed);
+                drop(state);
+
                 let judged = gate(&step, &prs, &[&upper, &head]);
                 assert_eq!(judged, want, "{kind:?}: the gate");
                 let line = land_check(&step, &prs, &[&upper, &lower]);
                 let taken = line.starts_with("approval ");
                 assert_eq!(taken, want == Want::Same, "{kind:?}: {line}");
-                let line = last(&step.land());
+                let lines = step.land();
+                let line = last(&lines);
                 assert_eq!(line == "merged s1", want == Want::Same, "{kind:?}: {line}");
+
+                // The landing's own output is recorded as it judged it, a
+                // merged PR from the base commit the forge kept.
+                let main = repo.git(&["rev-parse", "main"]);
+                let mut state = forge.state();
+                state.changes.get_mut(&step.pr).expect("lower").base_commit = Some(main);
+                drop(state);
+                let run = &step.world.run;
+                let output = match want {
+                    Want::Same => lines.join("\n"),
+                    _ => format!("head {} {head} -\nblocked tries 5\n", step.pr),
+                };
+                let line = format!("head {} {head} ", step.pr);
+                assert!(output.contains(&line), "{output}");
+                block_on(record_landing(step.world.dyn_forge(), run, "s1", &output))
+                    .expect("record");
+                let kept = if want == Want::Same { &head } else { &lower };
+                let table = run.table().expect("table");
+                let heads = &table.get("s1").expect("s1").head;
+                assert_eq!(heads, &[upper, kept.clone()], "{kind:?}: record");
             }
         }
     }

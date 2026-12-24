@@ -78,8 +78,6 @@ git_op!(VersionRequest, Version);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExactDiffRequest {
-    /// Emit `/implement-epic`'s fixed `--no-index` rebuild arguments; run it
-    /// with [`super::GitCliPolicy::with_isolated_config`].
     pub cached: bool,
     /// Emit `--binary` so binary hunks survive a byte-exact patch capture.
     pub binary: bool,

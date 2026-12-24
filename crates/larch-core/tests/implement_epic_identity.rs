@@ -85,12 +85,10 @@ fn stack(forge: &FakeRunForge, upper: &str, upper_project: &str) -> Vec<StepPr> 
         StepPr {
             change: "o/r#1".to_owned(),
             reviewed: "ra".to_owned(),
-            merge_commit: None,
         },
         StepPr {
             change: upper.to_owned(),
             reviewed: "rb".to_owned(),
-            merge_commit: None,
         },
     ]
 }
@@ -116,6 +114,23 @@ fn an_upper_pr_in_a_fork_with_the_same_number_is_read_in_the_fork() {
     let forge = FakeRunForge::new(ForgeKind::GitHub);
     let step = stack(&forge, "f/r#1", "f/r");
     assert_eq!(stacked(&forge, &step), StackResult::Stacked("f/r#1".into()));
+}
+
+#[test]
+fn a_merge_base_the_forge_cannot_give_is_no_answer_and_a_pr_unreviewed_joins_nothing() {
+    let forge = FakeRunForge::new(ForgeKind::GitHub);
+    let mut step = stack(&forge, "o/r#2", "o/r");
+    // B's reviewed commit is known not to hold A's.
+    let key = "o/r:ra:rb".to_owned();
+    forge.state().merge_bases.insert(key.clone(), "old".into());
+    assert_eq!(stacked(&forge, &step), StackResult::Differs);
+    // The forge can't show one of them.
+    forge.state().merge_bases.remove(&key);
+    let why = block_on(stack_change(&forge, &step, "o/r#1", "ra", "ha")).expect_err("unread");
+    assert!(why.to_string().contains("the merge base of ra and rb can't be read"), "{why}");
+    // `-`: merged before any review read it.
+    "-".clone_into(&mut step[1].reviewed);
+    assert_eq!(stacked(&forge, &step), StackResult::Differs);
 }
 
 #[test]
@@ -157,7 +172,6 @@ fn an_upper_head_that_lacks_a_middle_prs_reviewed_fix_differs() {
     step.push(StepPr {
         change: "o/r#3".to_owned(),
         reviewed: "rc".to_owned(),
-        merge_commit: None,
     });
     assert_eq!(stacked(&forge, &step), StackResult::Differs);
     forge

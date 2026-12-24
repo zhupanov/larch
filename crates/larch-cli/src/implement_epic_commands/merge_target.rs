@@ -261,7 +261,7 @@ impl Owner {
             return Err(failed(&format!("merge {target}"), &error));
         }
         let markdown = rows::markdown(&conflicted);
-        if !markdown.is_empty() && rows::merge_rows(clone, &markdown, Some(logged))?.1 == 0 {
+        if !markdown.is_empty() && rows::merge_rows(clone, &markdown, Some(logged))?.code == 0 {
             self.commit()?;
             return Ok((conflicted, Merged::Clean("rows")));
         }

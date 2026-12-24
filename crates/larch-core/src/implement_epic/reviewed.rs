@@ -40,8 +40,6 @@ pub struct Step<'a> {
     /// The heads to land, one per PR: a full SHA, or `-` for a merged PR,
     /// whose head the forge gives.
     pub heads: &'a [String],
-    /// Each PR's merge commit, when it has one.
-    pub merged: &'a [Option<String>],
     /// The step was migrated from protocol 1 (#9141): its version-58 rounds
     /// count toward its cap of review rounds, never as a review that ran.
     pub migrated: bool,
@@ -644,11 +642,9 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
         let step_prs: Vec<StepPr> = prs
             .iter()
             .zip(&targets)
-            .zip(self.step.merged)
-            .map(|((pr, (target, _, _)), merged)| StepPr {
+            .map(|(pr, (target, _, _))| StepPr {
                 change: pr.clone(),
                 reviewed: target.clone(),
-                merge_commit: merged.clone(),
             })
             .collect();
         let mut moved = false;

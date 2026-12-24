@@ -123,8 +123,18 @@ pub struct StepPr {
     pub change: String,
     /// The head the panel reviewed.
     pub reviewed: String,
-    /// The merge commit, while the run has one on record.
-    pub merge_commit: Option<String>,
+}
+
+/// A step's PRs, each with its reviewed head at the same place in `heads`.
+#[must_use]
+pub fn step_prs(prs: &[String], heads: &[String]) -> Vec<StepPr> {
+    prs.iter()
+        .zip(heads)
+        .map(|(change, reviewed)| StepPr {
+            change: change.clone(),
+            reviewed: reviewed.clone(),
+        })
+        .collect()
 }
 
 /// What [`stack_change`] found.
@@ -141,14 +151,15 @@ pub enum StackResult {
 /// reviewed head of an upper PR of the step that stacked on it, merged in.
 ///
 /// The chain starts at this PR's source `(project, branch, reviewed head)`.
-/// A merged PR of the step whose target `(project, branch)` is the source of
-/// a PR in the chain joins it when its reviewed head contains that PR's
-/// reviewed head. Each joined PR's reviewed head is compared with `head`;
+/// A PR of the step the forge reads as merged, whose target
+/// `(project, branch)` is the source of a PR in the chain, joins it when its
+/// reviewed head contains that PR's reviewed head. Each joined PR's reviewed head is compared with `head`;
 /// the first that matches gives `Stacked`. The other PRs' states are read
-/// fresh on every call.
+/// fresh on every call. A PR with no reviewed head (`-`) joins no chain.
 ///
 /// # Errors
-/// A forge failure, or a comparison that could not be made.
+/// A forge failure, a merge base the forge can't give, or a comparison that
+/// could not be made.
 pub async fn stack_change<F: RunForge + ?Sized>(
     forge: &F,
     step: &[StepPr],
@@ -162,9 +173,12 @@ pub async fn stack_change<F: RunForge + ?Sized>(
     let this = forge.read_change(pr).await?;
     let mut chain = vec![(this.source_project, this.branch, reviewed.to_owned())];
     let mut merged = Vec::new();
-    for item in step.iter().filter(|item| item.change != pr) {
+    for item in step
+        .iter()
+        .filter(|item| item.change != pr && item.reviewed != "-")
+    {
         let view = forge.read_change(&item.change).await?;
-        if item.merge_commit.is_some() || view.state == ChangeState::Merged {
+        if view.state == ChangeState::Merged {
             merged.push((item, view));
         }
     }
@@ -188,7 +202,15 @@ pub async fn stack_change<F: RunForge + ?Sized>(
                 continue;
             };
             let base = forge.merge_base(project, &lower, &item.reviewed).await?;
-            if base.as_deref() == Some(lower.as_str()) {
+            // Both forges give none for a commit they can't show too.
+            let base = base.ok_or_else(|| {
+                let why = format!(
+                    "the merge base of {lower} and {} can't be read from {project}",
+                    item.reviewed
+                );
+                Failure::new(FailureKind::Other, why)
+            })?;
+            if base == lower {
                 chain.push((
                     view.source_project.clone(),
                     view.branch.clone(),

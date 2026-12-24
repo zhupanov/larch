@@ -1233,15 +1233,29 @@ repository overrides, inherits only its reviewed environment allowlist, sets
 `GIT_TERMINAL_PROMPT=0`, bounds captured output, and terminates and reaps the Git
 process group on timeout or cancellation.
 
-`/implement-epic` rebuilds a collapsed file's patch from two temporary files
-with a fixed `git diff --no-index` command. That child runs with no user or
-system Git configuration: `HOME` and `XDG_CONFIG_HOME` point at an empty
+`/implement-epic` compares two differing heads of a PR in a bare clone it makes
+in a private system temporary directory and removes on return. The clone's own
+configuration sets `core.hooksPath=/dev/null` before anything is fetched, so no
+hook of the user's configuration runs. The fetches of the PR's head, its target
+and, by full id, any other commit run Git with the operator's configuration.
+Only it holds what they need for transport and credentials: credential helpers,
+`insteadOf` rewrites, proxies, CA files and SSH. Larch holds no Git credential
+of its own to pass. The heads compared, and a merged PR's base, are full commit
+ids, so a rewritten URL can withhold one of those commits but not replace it. An
+open PR's target branch is as trustworthy as the fetch a landing's merge-in
+makes.
+
+Commits, trees and merge bases are read from that clone in process, ignoring any
+`GIT_*` variable of the caller that names a worktree, an index or objects.
+The Git commands that make the clone, and those of the replay below, run with no
+user or system Git configuration: `HOME` and `XDG_CONFIG_HOME` point at an empty
 directory, `GIT_CONFIG_NOSYSTEM=1`, and `GIT_CONFIG_GLOBAL=/dev/null`.
 
-`/implement-epic checks same` uses the same config-isolated runner. It reads
-commits, trees and merge bases from the owner's clone in process. Its replay
-makes a throwaway `git clone --shared --no-checkout` of that clone in the system
-temporary directory and sets only local configuration there:
+`/implement-epic checks same` makes the same comparison with the same
+config-isolated runner, and fetches nothing. It reads commits, trees and merge
+bases from the owner's clone in process, ignoring the same variables. The replay
+of either makes a throwaway `git clone --shared --no-checkout` of the clone it
+reads in the system temporary directory and sets only local configuration there:
 `core.hooksPath=/dev/null` so no hook runs, rerere and commit signing off, and a
 fixed identity for the merge commit. The replay then checks out and merges in
 that clone, which is removed afterwards. The owner's clone is only read, never

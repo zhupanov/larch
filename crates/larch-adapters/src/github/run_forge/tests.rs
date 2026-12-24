@@ -768,36 +768,16 @@ mod github_run_forge_tests {
         );
     }
     /// A service that answers the comparison, tree, and blob reads of
-    /// `compare`, `merge_base`, `blob_id`, and `raw_file`.
+    /// `merge_base` and `raw_file`.
     fn trees() -> OctocrabGitHubService {
         use http_body_util::Full;
         let client = octocrab::OctocrabBuilder::new_empty()
             .with_service(tower::service_fn(move |request: http::Request<octocrab::OctoBody>| {
                 let path = request.uri().path().to_owned();
-                let many: Vec<Value> = (0..300)
-                    .map(|index| json!({"filename": format!("f{index}"), "status": "added", "sha": "s"}))
-                    .collect();
                 let (status, body) = match path.as_str() {
-                    "/repos/o/r/compare/main...h1" => (200, json!({
-                        "merge_base_commit": {"sha": "mb"},
-                        "files": [
-                            {"filename": "dir/run.sh", "status": "modified", "sha": "new-blob",
-                             "patch": "@@ -1 +1 @@\n-a\n+b\n"},
-                            {"filename": "gone.bin", "status": "removed", "sha": "x"}
-                        ]
-                    })),
-                    "/repos/o/r/compare/main...many" => (200, json!({
-                        "merge_base_commit": {"sha": "mb"}, "files": many
-                    })),
-                    "/repos/o/r/compare/main...cut" => (200, json!({
-                        "merge_base_commit": {"sha": "cut-base"},
-                        "files": [{"filename": "x", "status": "modified", "sha": "s", "patch": "@@\n+a\n"}]
-                    })),
-                    "/repos/o/r/compare/main...bare" => (200, json!({"merge_base_commit": {"sha": "mb"}})),
                     "/repos/o/r/compare/ra...rb" => (200, json!({"merge_base_commit": {"sha": "ra"}})),
                     "/repos/o/r/git/trees/mb" => (200, json!({"truncated": false, "tree": [
-                        {"path": "dir", "type": "tree", "sha": "t1"},
-                        {"path": "gone.bin", "type": "blob", "mode": "100644", "sha": "old-blob"}
+                        {"path": "dir", "type": "tree", "sha": "t1"}
                     ]})),
                     "/repos/o/r/git/trees/h1" => (200, json!({"truncated": false, "tree": [
                         {"path": "dir", "type": "tree", "sha": "t2"}
@@ -838,7 +818,7 @@ mod github_run_forge_tests {
         let service = trees();
         let forge = GitHubRunForge::new(&service, &cancellation);
         assert!(
-            forge.raw_file("o/r", "run.sh", "cut").await.is_err(),
+            forge.raw_file("o/r", "run.sh", "cut-base").await.is_err(),
             "a truncated tree is an error"
         );
         assert_eq!(

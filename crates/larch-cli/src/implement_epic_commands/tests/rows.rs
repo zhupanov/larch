@@ -5,6 +5,7 @@ mod rows_tests {
     use super::super::super::{
         Outcome, RowsArgs,
         rows::{policy, rows},
+        same::LocalGit,
     };
     use std::{fs, path::Path, process::Command};
 
@@ -86,6 +87,40 @@ mod rows_tests {
                 .count(),
             3
         );
+    }
+
+    /// A replay takes a conflict the rules leave as no tree, and a path that
+    /// could not be tried as an error.
+    #[test]
+    fn a_replay_tells_a_failed_merge_from_a_conflict_left() {
+        let replay = |dir: &Path| {
+            let git = LocalGit::open(dir).expect("clone");
+            git.rows_replay(dir)
+        };
+        let conflict = |ours: &str, theirs: &str| {
+            let sides = [ours, theirs].map(|row| format!("{TABLE}{row}\n"));
+            merging(
+                &[("t.md", TABLE)],
+                &[("t.md", &sides[0])],
+                &[("t.md", &sides[1])],
+            )
+        };
+        let left = conflict("ours", "theirs");
+        assert_eq!(replay(left.path()), Ok(None));
+
+        let gone = conflict("| c | 3 |", "| d | 4 |");
+        let id = git(gone.path(), &["rev-parse", ":1:t.md"]);
+        let (fan, rest) = id.trim().split_at(2);
+        fs::remove_file(gone.path().join(".git/objects").join(fan).join(rest)).expect("object");
+        let why = replay(gone.path()).expect_err("a missing stage");
+        assert!(why.contains("t.md: stage 1 "), "{why}");
+        let outcome = run(gone.path(), &["t.md"]);
+        assert_eq!(outcome.code, 3, "`rows` still leaves it: {outcome:?}");
+
+        let locked = conflict("| c | 3 |", "| d | 4 |");
+        fs::write(locked.path().join(".git/index.lock"), "").expect("lock");
+        let why = replay(locked.path()).expect_err("a failed git add");
+        assert!(why.contains("t.md: git add failed: "), "{why}");
     }
 
     #[test]
