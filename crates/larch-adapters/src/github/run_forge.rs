@@ -2753,6 +2753,7 @@ impl GitHubRunForge<'_> {
             url: None,
             seconds,
             project: None,
+            notes: Vec::new(),
         })
     }
 

@@ -106,6 +106,7 @@ mod owner_lift_tests {
                 git_ref: "refs/merge-requests/7/head".to_owned(),
                 created: None,
                 seconds: None,
+                notes: Vec::new(),
             },
         );
         world

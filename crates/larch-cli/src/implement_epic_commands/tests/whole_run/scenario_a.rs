@@ -34,7 +34,7 @@ pub const PLAN: [(&str, &str, &str, u32, &str, &str, &str); 9] = [
 ];
 
 /// The head the fake forge gives a PR a command opens.
-const CREATED_HEAD: &str = "c0ffee1";
+const CREATED_HEAD: &str = "c0ffee1c0ffee1c0ffee1c0ffee1c0ffee1c0ffe";
 
 /// Session `n`'s own transcript at `tokens` of context, where `context
 /// --driver` reads it: a sub-agent of the loop driver's transcript.
@@ -400,6 +400,7 @@ impl<'a> Acts<'a> {
         let (project, number) = issue.rsplit_once(['#', '!']).expect("issue");
         let next = self.harness.world.forge.state().next_number + 1;
         let pr = format!("{project}{}{next}", names(self.kind).change);
+        self.harness.world.forge.state().created_head = Some(CREATED_HEAD.to_owned());
         green(self.harness, &pr, CREATED_HEAD);
         let record = |verb: &str| {
             let printed = session.verb(verb, &["--step", step]);

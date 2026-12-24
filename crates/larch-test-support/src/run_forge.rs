@@ -152,6 +152,8 @@ pub struct FakePipeline {
     pub created: Option<i64>,
     /// Its `duration`.
     pub seconds: Option<u64>,
+    /// The gate's notes on its downstream pipelines.
+    pub notes: Vec<String>,
 }
 
 /// One scripted answer to a GitLab pipeline start.
@@ -373,6 +375,9 @@ pub struct FakeState {
     /// Every mutation, in order.
     pub calls: Vec<String>,
     pub next_number: u64,
+    /// The head a created change gets on a branch not in `branches`, in place
+    /// of the short `c0ffee1` that version 58's fixtures hold.
+    pub created_head: Option<String>,
     /// Edits applied one per body write, before its compare.
     pub body_edits: VecDeque<BodyEdit>,
     /// Lost answers, one per body write that reaches its compare.
@@ -1110,6 +1115,7 @@ impl FakeRunForge {
             url: None,
             seconds,
             project: None,
+            notes: Vec::new(),
         })
     }
 
@@ -1120,6 +1126,12 @@ impl FakeRunForge {
             let item = state.changes.get(change).ok_or_else(|| not_found(change))?;
             (item.head.clone(), state.head_pipelines.get(change).cloned())
         };
+        if item_head.is_empty() {
+            return Ok(Gate::NoHead);
+        }
+        if !item_head.eq_ignore_ascii_case(head) {
+            return Ok(Gate::NotYet);
+        }
         let Some(id) = id else {
             return Ok(Gate::Absent);
         };
@@ -1138,18 +1150,17 @@ impl FakeRunForge {
             },
         };
         let iid = change.rsplit_once('!').map_or("", |(_, iid)| iid);
-        let ours = item_head.eq_ignore_ascii_case(head)
-            && match ci::head_pipeline(iid, &item_head, &sha, &pipeline.git_ref) {
-                HeadPipeline::Head => true,
-                HeadPipeline::MergedResults => {
-                    let key = format!("{}@{sha}", pipeline.project);
-                    match self.state().parents.get(&key) {
-                        Some(parents) => ci::merge_commit_of(parents, &item_head),
-                        None => return Ok(Gate::NotYet),
-                    }
+        let ours = match ci::head_pipeline(iid, &item_head, &sha, &pipeline.git_ref) {
+            HeadPipeline::Head => true,
+            HeadPipeline::MergedResults => {
+                let key = format!("{}@{sha}", pipeline.project);
+                match self.state().parents.get(&key) {
+                    Some(parents) => ci::merge_commit_of(parents, &item_head),
+                    None => return Ok(Gate::NotYet),
                 }
-                HeadPipeline::Other => false,
-            };
+            }
+            HeadPipeline::Other => false,
+        };
         if !ours {
             return Ok(Gate::NotYet);
         }
@@ -1160,6 +1171,7 @@ impl FakeRunForge {
             url: Some(Self::pipeline_url(&pipeline.project, &id)),
             seconds: pipeline.seconds,
             project: Some(pipeline.project),
+            notes: pipeline.notes,
         })
     }
 
@@ -1206,6 +1218,7 @@ impl FakeRunForge {
                 git_ref: format!("refs/merge-requests/{iid}/head"),
                 created,
                 seconds: None,
+                notes: Vec::new(),
             },
         );
         if created.is_some() {
@@ -1627,6 +1640,7 @@ impl RunForge for FakeRunForge {
                     .branches
                     .get(&format!("{project}:{branch}"))
                     .map(|_| "b0b0b0b".to_owned())
+                    .or_else(|| state.created_head.clone())
             }
             .unwrap_or_else(|| "c0ffee1".to_owned());
             self.add_change(&reference, branch, &head);

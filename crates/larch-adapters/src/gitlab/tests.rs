@@ -3556,6 +3556,12 @@ mod gitlab_tests {
                     200,
                     job,
                 ),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/pipelines/50/bridges?per_page=100"),
+                    200,
+                    "[]",
+                ),
                 Exchange::new("GET", &request, 200, &merge_request_at(HEAD, merged)),
                 Exchange::new(
                     "GET",
@@ -3576,6 +3582,15 @@ mod gitlab_tests {
                 ),
                 Exchange::new("GET", &format!("{P}/pipelines/60"), 502, "bad gateway"),
                 Exchange::new("GET", &request, 200, &merge_request_at(HEAD, "null")),
+                Exchange::new(
+                    "GET",
+                    &request,
+                    200,
+                    &merge_request_at(HEAD, "null")
+                        .replace(&format!("\"sha\":\"{HEAD}\""), "\"sha\":null"),
+                ),
+                Exchange::new("GET", &request, 200, &merge_request_at("", merged)),
+                Exchange::new("GET", &request, 200, &merge_request_at("moved", "null")),
                 Exchange::new(
                     "POST",
                     &starts,
@@ -3616,6 +3631,7 @@ mod gitlab_tests {
             url,
             seconds,
             project,
+            notes,
         } = harness
             .run(forge.gating_ci(change, HEAD))
             .expect("merged results")
@@ -3623,6 +3639,7 @@ mod gitlab_tests {
             panic!("a merge commit whose second parent is the head is the head's");
         };
         assert_eq!(checks.len(), 1);
+        assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(project.as_deref(), Some("group/sub/project"));
         assert_eq!(
             url.as_deref(),
@@ -3650,6 +3667,14 @@ mod gitlab_tests {
             harness.run(forge.gating_ci(change, HEAD)).expect("absent"),
             Gate::Absent
         );
+        for (why, gate) in [
+            ("neither head nor pipeline", Gate::NoHead),
+            ("a pipeline and no head", Gate::NoHead),
+            ("another head and no pipeline", Gate::NotYet),
+        ] {
+            let read = harness.run(forge.gating_ci(change, HEAD)).expect(why);
+            assert_eq!(read, gate, "{why}");
+        }
         assert_eq!(
             harness.run(forge.start_ci(change)).expect("started"),
             StartResult::Started {
