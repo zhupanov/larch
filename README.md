@@ -94,7 +94,7 @@ larch ships **public skills** with the plugin (`skills/`); **private** skills li
     <tr><td colspan="2">Verify and root-cause an eligible non-security issue against an immutable main snapshot before <code>/design</code>. Duplicate and dependency triage inspects open rows from at most the 100 newest issue records. A verified verdict may update or close the issue; <code>--report-only</code> and inconclusive results never mutate GitHub.</td></tr>
     <tr><td colspan="2"><hr></td></tr>
     <tr>
-      <td><a href="docs/skills.md#cleanup"><code>/cleanup</code></a></td>
+      <td><a href="docs/skills.md#clean-larch"><code>/clean-larch</code></a></td>
       <td><code>[--run-id &lt;ID&gt;]</code></td>
     </tr>
     <tr><td colspan="2">Remove stale larch session temp directories from <code>~/.cache/larch/sessions/</code>, <code>/tmp</code>, and the OS temp root <code>$TMPDIR</code> resolves to (a per-user path distinct from <code>/tmp</code> on macOS) by a bounded five-level nested-activity scan (<code>LARCH_CLEANUP_RETENTION_DAYS</code>, default 7): a directory is deleted only when the scan finds no file newer than the cutoff, so a directory with fresh deep activity is retained even when its top-level mtime is stale. Live session directories named by current environment or session pointers are retained regardless of age. Reaps dangling <code>current-design-env-*.sh</code> symlinks. Always runnable regardless of concurrent Claude sessions.</td></tr>
@@ -208,7 +208,7 @@ larch ships **public skills** with the plugin (`skills/`); **private** skills li
     <tr><td colspan="2">Apply accepted review findings as code fixes via Codex/Cursor/Claude-subagent dispatch. Internal sub-skill invoked by <code>/review</code> in diff mode and by <code>/implement</code> Step 5; not a standalone user entry point.</td></tr>
     <tr><td colspan="2"><hr></td></tr>
     <tr>
-      <td><a href="docs/skills.md#set-up-forked-open-source-repo"><code>/set-up-forked-open-source-repo</code></a></td>
+      <td><a href="docs/skills.md#set-up-fork"><code>/set-up-fork</code></a></td>
       <td><code>--upstream &lt;owner/repo&gt; --fork &lt;owner/repo&gt; [--mirror-confirmed] [--init-submodules]</code></td>
     </tr>
     <tr><td colspan="2">Configure the current checkout for upstream/fork OSS contribution: verify the fork, optionally sync it from upstream, rewire remotes, disable upstream pushes, and set <code>main</code> tracking.</td></tr>

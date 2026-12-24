@@ -7362,7 +7362,7 @@ kind = "skill"
 rust = ["block-issue add-blocked-by"]
 
 [[callers]]
-path = "skills/cleanup/SKILL.md"
+path = "skills/clean-larch/SKILL.md"
 kind = "skill"
 rust = ["cleanup run"]
 
@@ -8002,7 +8002,7 @@ kind = "skill"
 rust = ["review emit-tally"]
 
 [[callers]]
-path = "skills/set-up-forked-open-source-repo/SKILL.md"
+path = "skills/set-up-fork/SKILL.md"
 kind = "skill"
 rust = ["forked-repo setup"]
 

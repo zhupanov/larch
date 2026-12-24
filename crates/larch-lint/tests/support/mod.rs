@@ -172,6 +172,18 @@ fn seed_tracked_tree(repository: &TempRepo) {
     );
     seed_skill_run_lifecycle_fixture(repository);
     repository.write(
+        "crates/larch-lint/data/reserved-skill-names.toml",
+        ["claude-code", "codex", "cursor"]
+            .iter()
+            .fold("schema_version = 1\n".to_owned(), |inventory, host| {
+                inventory
+                    + &format!(
+                        "[[hosts]]\nid = \"{host}\"\nscope = \"fixture\"\nchecked = 2026-01-01\nsources = [\"fixture\"]\nmatching = \"exact\"\ncommands = [\"fixture\"]\nbundled = []\naliases = {{}}\n"
+                    )
+            })
+            .as_bytes(),
+    );
+    repository.write(
         "README.md",
         b"<table>\n<tr><td><a href=\"docs/skills.md#design\"><code>/design</code></a></td></tr>\n<tr><td><a href=\"docs/skills.md#review\"><code>/review</code></a></td></tr>\n</table>\n",
     );
@@ -241,7 +253,7 @@ fn seed_skill_run_lifecycle_fixture(repository: &TempRepo) {
         repository.write(
             path,
             format!(
-                "# larch-run-lifecycle: shared-v1 skill={skill}\nallowed-tools: Bash\n**MANDATORY: Follow the complete shared lifecycle contract in `${{CLAUDE_PLUGIN_ROOT}}/skills/shared/run-lifecycle.md` with declared skill `{skill}`.**\ncode-quality / risk-integration / correctness / architecture / security\n"
+                "---\nname: {skill}\n---\n# larch-run-lifecycle: shared-v1 skill={skill}\nallowed-tools: Bash\n**MANDATORY: Follow the complete shared lifecycle contract in `${{CLAUDE_PLUGIN_ROOT}}/skills/shared/run-lifecycle.md` with declared skill `{skill}`.**\ncode-quality / risk-integration / correctness / architecture / security\n"
             )
             .as_bytes(),
         );

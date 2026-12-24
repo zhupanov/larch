@@ -1,14 +1,14 @@
 ---
 
-# larch-run-lifecycle: shared-v1 skill=cleanup
-name: cleanup
+# larch-run-lifecycle: shared-v1 skill=clean-larch
+name: clean-larch
 description: "Use when cleaning up stale larch session temp directories by age and reaping dangling /design session-env symlinks."
 allowed-tools: Bash
 ---
 
-**MANDATORY: Follow the complete shared lifecycle contract in `${CLAUDE_PLUGIN_ROOT}/skills/shared/run-lifecycle.md` with declared skill `cleanup`.**
+**MANDATORY: Follow the complete shared lifecycle contract in `${CLAUDE_PLUGIN_ROOT}/skills/shared/run-lifecycle.md` with declared skill `clean-larch`.**
 
-# cleanup
+# clean-larch
 
 **MANDATORY: READ ENTIRE FILE before composing user-facing prose: `${CLAUDE_PLUGIN_ROOT}/skills/shared/readability-style.md`.**
 
