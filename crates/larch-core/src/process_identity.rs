@@ -13,6 +13,10 @@ use std::{
     time::Duration,
 };
 
+mod job_groups;
+mod stop_evidence;
+pub use job_groups::{JobGroups, JobStopRequest, ProcessRow, STOP_TIME_LIMIT};
+
 /// Field count for `ps -o lstart=` (weekday month day time year).
 pub const PS_LSTART_FIELD_COUNT: usize = 5;
 /// Maximum command text retained in kill logs.
@@ -27,6 +31,9 @@ pub const DESIGN_STEP3_MISSING_PID_GRACE: Duration = Duration::from_secs(5);
 pub const PROCESS_IDENTITY_PS_TIMEOUT: Duration = Duration::from_secs(5);
 /// Delay between SIGTERM and SIGKILL escalation.
 pub const TERMINATE_ESCALATION_SLEEP: Duration = Duration::from_secs(2);
+/// What the probes of that SIGKILL may take after the delay, past the caller's
+/// time too.
+const TERMINATE_KILL_ALLOWANCE: Duration = Duration::from_secs(1);
 /// Maximum time spent proving a signaled process group is gone.
 pub const TERMINATE_CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
 /// Delay between process-group absence probes after signaling.
@@ -323,12 +330,27 @@ pub trait ProcessIdentityHost {
     fn monotonic_now(&self) -> Duration;
     /// Wall-clock seconds for kill-log timestamps.
     fn wall_time_secs(&self) -> f64;
+    /// Bound every later probe by `until`, a time of [`Self::monotonic_now`],
+    /// besides its own timeout, or lift the bound: the bound before. A probe
+    /// cut short has failed, so it is never proof of an absence.
+    ///
+    /// The default is for hosts whose probes take no time.
+    fn bound_probes(&self, _until: Option<Duration>) -> Option<Duration> {
+        None
+    }
     /// Current process id.
     fn current_pid(&self) -> i32;
     /// Parent process id.
     fn parent_pid(&self) -> i32;
     /// Parent of `pid`, when available.
     fn parent_of(&self, pid: i32) -> Option<i32>;
+    /// Every live process with its parent, group and session, or `None` when
+    /// the table cannot be read. An exited, unreaped process has no row.
+    ///
+    /// The default fails closed: a host that cannot answer proves no absence.
+    fn process_table(&self) -> Option<Vec<ProcessRow>> {
+        None
+    }
     /// Full process table as `(pid, command)` rows.
     fn list_processes(&self) -> Vec<(i32, String)>;
     /// Resolve a path the same way as Python `Path.resolve(strict=False)`.
@@ -806,16 +828,51 @@ struct SignalRequest<'a> {
     signal: TerminateSignal,
     caller: &'a str,
     reason: &'a str,
+    /// Nothing is sent when the time to a KILL would not end before it.
+    until: Option<Duration>,
+}
+
+/// The validation right before a signal, and whether the signal was delivered.
+struct Signaled {
+    validation: ValidationResult,
+    delivered: bool,
+}
+
+impl Signaled {
+    const fn not_sent(validation: ValidationResult) -> Self {
+        Self {
+            validation,
+            delivered: false,
+        }
+    }
+}
+
+/// Whether the time from a TERM sent now to its KILL ends before `until`.
+fn escalation_fits(host: &dyn ProcessIdentityHost, until: Option<Duration>) -> bool {
+    until.is_none_or(|until| {
+        host.monotonic_now()
+            .saturating_add(TERMINATE_ESCALATION_SLEEP)
+            < until
+    })
+}
+
+/// `validation` refused, for want of time.
+fn out_of_time(validation: ValidationResult) -> ValidationResult {
+    ValidationResult {
+        ok: false,
+        reason: STOP_TIME_LIMIT.to_owned(),
+        current: validation.current,
+    }
 }
 
 fn signal_group_and_descendants(
     host: &dyn ProcessIdentityHost,
     request: &SignalRequest<'_>,
     policy: ProcessIdentityValidationPolicy,
-) -> ValidationResult {
+) -> Signaled {
     let initial = validate_process_identity_with_policy(host, request.recorded, policy);
     if !initial.ok {
-        return initial;
+        return Signaled::not_sent(initial);
     }
     let snapshot = KillTargetSnapshot {
         pid: request.recorded.pid,
@@ -843,13 +900,19 @@ fn signal_group_and_descendants(
     // `killpg` APIs permit.
     let validation = validate_process_identity_with_policy(host, request.recorded, policy);
     if !validation.ok {
-        return validation;
+        return Signaled::not_sent(validation);
     }
-    host.signal_group(request.recorded.pgid, request.signal);
+    if !escalation_fits(host, request.until) {
+        return Signaled::not_sent(out_of_time(validation));
+    }
+    let delivered = host.signal_group(request.recorded.pgid, request.signal);
     // Group signaling reaches descendants that remain in the owned group.
     // Do not separately signal a stale descendant PID: its identity was not
     // persisted and it could now name an unrelated process.
-    validation
+    Signaled {
+        validation,
+        delivered,
+    }
 }
 
 /// Capture live non-leader group members before a graceful group signal.
@@ -871,17 +934,18 @@ fn capture_group_escalation_anchors(
         .collect()
 }
 
-/// Revalidate a pre-TERM group member before escalating a now-leaderless
-/// group. A member with the same stable birth identity proves that the PGID
-/// still belongs to the group we just signalled, so the KILL cannot target a
-/// recycled numeric group.
-fn signal_group_from_escalation_anchor(
+/// Revalidate a recorded group member before signaling a group that may have
+/// lost its leader. A member with the same stable birth identity proves that
+/// the PGID still belongs to the recorded group, so the signal cannot target
+/// a recycled numeric group.
+fn signal_group_from_anchor(
     host: &dyn ProcessIdentityHost,
     anchors: &[RecordedProcessIdentity],
+    signal: TerminateSignal,
     log_path: Option<&Path>,
     caller: &str,
     reason: &str,
-) -> Option<ValidationResult> {
+) -> Option<Signaled> {
     for anchor in anchors {
         let initial = validate_process_identity_with_policy(
             host,
@@ -900,14 +964,7 @@ fn signal_group_from_escalation_anchor(
                 |current| current.command_signature.clone(),
             ),
         };
-        log_signal(
-            host,
-            log_path,
-            TerminateSignal::Kill,
-            &snapshot,
-            caller,
-            reason,
-        );
+        log_signal(host, log_path, signal, &snapshot, caller, reason);
         // The log is intentionally before the external effect. A second
         // validation closes the same logging-to-signal window as the normal
         // leader path and keeps PID-reuse protection intact.
@@ -919,8 +976,11 @@ fn signal_group_from_escalation_anchor(
         if !validation.ok {
             continue;
         }
-        host.signal_group(anchor.pgid, TerminateSignal::Kill);
-        return Some(validation);
+        let delivered = host.signal_group(anchor.pgid, signal);
+        return Some(Signaled {
+            validation,
+            delivered,
+        });
     }
     None
 }
@@ -966,76 +1026,21 @@ pub fn terminate_validated_process_group_with_policy(
             log_path,
             caller,
             reason,
-            escalation: Escalation::Sleep(TERMINATE_ESCALATION_SLEEP),
+            until: None,
         },
     )
-}
-
-/// Terminate a process group after validation under `policy`, sending KILL
-/// to what is left of it `grace` after the TERM.
-///
-/// Unlike [`terminate_validated_process_group_with_policy`], it stops
-/// waiting as soon as the group has no member, so a job that ends on its
-/// TERM costs no grace.
-#[must_use]
-pub fn terminate_validated_process_group_with_grace(
-    host: &dyn ProcessIdentityHost,
-    recorded: &RecordedProcessIdentity,
-    policy: ProcessIdentityValidationPolicy,
-    log_path: Option<&Path>,
-    caller: &str,
-    reason: &str,
-    grace: Duration,
-) -> ValidationResult {
-    terminate_group(
-        host,
-        recorded,
-        policy,
-        &TerminateRequest {
-            log_path,
-            caller,
-            reason,
-            escalation: Escalation::Poll(grace),
-        },
-    )
-}
-
-/// How long a termination waits between its TERM and its KILL.
-#[derive(Clone, Copy)]
-enum Escalation {
-    /// Always this long.
-    Sleep(Duration),
-    /// Up to this long, ending as soon as the group has no member.
-    Poll(Duration),
 }
 
 struct TerminateRequest<'a> {
     log_path: Option<&'a Path>,
     caller: &'a str,
     reason: &'a str,
-    escalation: Escalation,
-}
-
-/// Wait between a TERM and the KILL escalation.
-fn escalation_wait(
-    host: &dyn ProcessIdentityHost,
-    recorded: &RecordedProcessIdentity,
-    escalation: Escalation,
-) {
-    match escalation {
-        Escalation::Sleep(delay) => host.sleep(delay),
-        Escalation::Poll(grace) => {
-            let deadline = host.monotonic_now().saturating_add(grace);
-            while host.monotonic_now() < deadline {
-                if collect_process_group_members_checked(host, recorded.pgid)
-                    .is_some_and(|members| members.is_empty())
-                {
-                    return;
-                }
-                host.sleep(TERMINATE_CONFIRM_POLL);
-            }
-        }
-    }
+    /// No TERM is sent when the time to the KILL would not end before it. Once
+    /// the TERM is sent the escalation is finished all the same, since what it
+    /// captured to prove the group is lost with it: the KILL's probes then have
+    /// [`TERMINATE_KILL_ALLOWANCE`] after that time, even when it ends past
+    /// `until`.
+    until: Option<Duration>,
 }
 
 fn terminate_group(
@@ -1048,7 +1053,7 @@ fn terminate_group(
         log_path,
         caller,
         reason,
-        escalation,
+        until,
     } = *request;
     let validation = validate_process_identity_with_policy(host, recorded, policy);
     if !validation.ok && validation.reason != "missing-pid" {
@@ -1066,8 +1071,13 @@ fn terminate_group(
     // the numeric PGID still names this exact group instead of stranding it.
     let escalation_anchors = capture_group_escalation_anchors(host, recorded);
     let descendants = collect_descendants(host, recorded.pid);
+    if !escalation_fits(host, until) {
+        return out_of_time(validation);
+    }
     let current = validation.current.unwrap_or_else(|| recorded.clone());
-    let validation = signal_group_and_descendants(
+    // A signal that was not delivered goes on like one that was: only the
+    // confirmation tells whether the group is gone.
+    let Signaled { validation, .. } = signal_group_and_descendants(
         host,
         &SignalRequest {
             log_path,
@@ -1077,6 +1087,7 @@ fn terminate_group(
             signal: TerminateSignal::Term,
             caller,
             reason,
+            until,
         },
         policy,
     );
@@ -1086,9 +1097,10 @@ fn terminate_group(
         // the just-validated leader, so use the same two-validation anchor
         // path rather than leaving a live descendant group unowned.
         if validation.reason == "missing-pid"
-            && let Some(validation) = signal_group_from_escalation_anchor(
+            && let Some(Signaled { validation, .. }) = signal_group_from_anchor(
                 host,
                 &escalation_anchors,
+                TerminateSignal::Kill,
                 log_path,
                 caller,
                 reason,
@@ -1098,13 +1110,62 @@ fn terminate_group(
         }
         return validation;
     }
-    escalation_wait(host, recorded, escalation);
+    let command = validation
+        .current
+        .as_ref()
+        .unwrap_or(&current)
+        .command_signature
+        .clone();
+    host.sleep(TERMINATE_ESCALATION_SLEEP);
+    let Some(until) = until else {
+        return kill_group(
+            host,
+            recorded,
+            policy,
+            request,
+            &escalation_anchors,
+            &command,
+        );
+    };
+    let allowance = host
+        .monotonic_now()
+        .saturating_add(TERMINATE_KILL_ALLOWANCE);
+    let earlier = host.bound_probes(Some(until.max(allowance)));
+    let validation = kill_group(
+        host,
+        recorded,
+        policy,
+        request,
+        &escalation_anchors,
+        &command,
+    );
+    host.bound_probes(earlier);
+    validation
+}
+
+/// KILL what the TERM of [`terminate_group`] left, bound to the leader or,
+/// once that is gone, to one of the members captured before the TERM.
+fn kill_group(
+    host: &dyn ProcessIdentityHost,
+    recorded: &RecordedProcessIdentity,
+    policy: ProcessIdentityValidationPolicy,
+    request: &TerminateRequest<'_>,
+    escalation_anchors: &[RecordedProcessIdentity],
+    command: &str,
+) -> ValidationResult {
+    let TerminateRequest {
+        log_path,
+        caller,
+        reason,
+        ..
+    } = *request;
     let leader = validate_process_identity_with_policy(host, recorded, policy);
     if !leader.ok {
         if leader.reason == "missing-pid"
-            && let Some(validation) = signal_group_from_escalation_anchor(
+            && let Some(Signaled { validation, .. }) = signal_group_from_anchor(
                 host,
-                &escalation_anchors,
+                escalation_anchors,
+                TerminateSignal::Kill,
                 log_path,
                 caller,
                 reason,
@@ -1118,25 +1179,21 @@ fn terminate_group(
         return leader;
     }
     let kill_descendants = collect_descendants(host, recorded.pid);
-    let command = validation
-        .current
-        .as_ref()
-        .unwrap_or(&current)
-        .command_signature
-        .clone();
     signal_group_and_descendants(
         host,
         &SignalRequest {
             log_path,
             recorded,
             descendants: &kill_descendants,
-            command: &command,
+            command,
             signal: TerminateSignal::Kill,
             caller,
             reason,
+            until: None,
         },
         policy,
     )
+    .validation
 }
 
 /// Terminate a process group and prove that no member remains.
@@ -1153,8 +1210,37 @@ pub fn terminate_validated_process_group_and_confirm(
     caller: &str,
     reason: &str,
 ) -> TerminationResult {
-    let initial = terminate_validated_process_group_with_policy(
-        host, recorded, policy, log_path, caller, reason,
+    terminate_validated_process_group_and_confirm_by(
+        host, recorded, policy, log_path, caller, reason, None,
+    )
+}
+
+/// [`terminate_validated_process_group_and_confirm`] for a caller whose time
+/// ends at `until` on the host's monotonic clock.
+///
+/// With too little left for the time to the KILL, nothing is signaled:
+/// [`STOP_TIME_LIMIT`]. A TERM that was sent is always followed up, by a KILL
+/// whose probes may end up to a second past `until`.
+#[must_use]
+pub fn terminate_validated_process_group_and_confirm_by(
+    host: &dyn ProcessIdentityHost,
+    recorded: &RecordedProcessIdentity,
+    policy: ProcessIdentityValidationPolicy,
+    log_path: Option<&Path>,
+    caller: &str,
+    reason: &str,
+    until: Option<Duration>,
+) -> TerminationResult {
+    let initial = terminate_group(
+        host,
+        recorded,
+        policy,
+        &TerminateRequest {
+            log_path,
+            caller,
+            reason,
+            until,
+        },
     );
     if !initial.ok && initial.reason != "missing-pid" {
         return TerminationResult {
@@ -1164,7 +1250,7 @@ pub fn terminate_validated_process_group_and_confirm(
         };
     }
 
-    confirm_process_group_absent(host, recorded, policy)
+    confirm_process_group_absent_by(host, recorded, policy, until)
 }
 
 /// Prove that a persisted process group has no remaining member.
@@ -1177,9 +1263,27 @@ pub fn confirm_process_group_absent(
     recorded: &RecordedProcessIdentity,
     policy: ProcessIdentityValidationPolicy,
 ) -> TerminationResult {
-    let deadline = host
+    confirm_process_group_absent_by(host, recorded, policy, None)
+}
+
+/// When a confirmation that starts now ends: after the usual time, or at
+/// `until` when that is sooner.
+fn confirmation_deadline(host: &dyn ProcessIdentityHost, until: Option<Duration>) -> Duration {
+    let usual = host
         .monotonic_now()
         .saturating_add(TERMINATE_CONFIRM_TIMEOUT);
+    until.map_or(usual, |until| until.min(usual))
+}
+
+/// [`confirm_process_group_absent`], ending at `until` at the latest.
+#[must_use]
+pub fn confirm_process_group_absent_by(
+    host: &dyn ProcessIdentityHost,
+    recorded: &RecordedProcessIdentity,
+    policy: ProcessIdentityValidationPolicy,
+    until: Option<Duration>,
+) -> TerminationResult {
+    let deadline = confirmation_deadline(host, until);
     let mut last = validate_process_identity_with_policy(host, recorded, policy);
     loop {
         if last.ok {

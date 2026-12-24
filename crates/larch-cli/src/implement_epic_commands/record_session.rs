@@ -14,6 +14,7 @@ use super::{
     },
 };
 use larch_core::implement_epic::{
+    authority::session_comments,
     bindings::transcript_id,
     blocks::{self, parts},
     cost::{
@@ -353,10 +354,7 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         .and_then(transcript_id)
         .map(str::to_owned);
     with_forge(&epic, async |forge, pace| {
-        let comments = forge
-            .comments(&epic)
-            .await
-            .map_err(|error| error.to_string())?;
+        let comments = session_comments(forge, &epic).await?;
         let (earlier, unread) = earlier_costs(&comments, &key, run.is_some())?;
         let kept = earlier.as_ref().map(|(costs, _)| costs);
         let mut members = match price_session(

@@ -108,6 +108,7 @@ pub(super) mod left_jobs_tests {
             start_epoch: epoch_now(),
             heartbeat_epoch: epoch_now(),
             budget_s: 300,
+            teardown_grace_ms: None,
             stdout_log,
             stderr_log,
             result_env: result_env_path(&tmpdir, job).expect("result path"),

@@ -1,19 +1,21 @@
 //! Shared durable background-job recovery for abandoned registry rows.
 
 use larch_core::{
-    BgjobError, ParseOptions, ProcessIdentityHost, RecoveryClaim, RegistryEntry,
-    child_identity_policy, claim_recovery, clear_completion_residue, completion_result_is_visible,
-    confirm_process_group_absent, ensure_under, epoch_now, finish_completion_transaction,
-    merge_rows, ordered_rows, parse_single_kv_row, phase_barrier, prepare_completion_transaction,
+    BgjobError, JobStopRequest, ParseOptions, ProcessIdentityHost, RecoveryClaim, RegistryEntry,
+    STOP_TIME_LIMIT, child_identity_policy, claim_recovery, clear_completion_residue,
+    completion_result_is_visible, confirm_process_group_absent_by, ensure_under, entry_stop_grace,
+    epoch_now, finish_completion_transaction, job_groups, merge_rows, ordered_rows,
+    parse_single_kv_row, phase_barrier, prepare_completion_transaction,
     read_completion_transaction, read_confined_regular_tail, read_confined_result_env, read_entry,
     read_merge_result_env, recovery_claim_entry_path, release_recovery_claim, render_rows,
-    result_rows, startup_env_path, terminate_validated_process_group_and_confirm, unlink_entry,
+    result_rows, startup_env_path, terminate_validated_process_group_and_confirm_by, unlink_entry,
     worker_status_path,
 };
 use std::{
     fs::{self, File, OpenOptions},
     io::Write as _,
     path::Path,
+    time::Duration,
 };
 
 #[cfg(unix)]
@@ -36,15 +38,58 @@ pub enum BgjobRecoveryOutcome {
     Failed(String),
 }
 
+/// Who recovers a row, why, and until when the caller can wait.
+#[derive(Clone, Copy)]
+pub struct RecoveryRequest<'a> {
+    pub caller: &'a str,
+    pub context: &'a str,
+    /// When the caller's time ends, on the host's monotonic clock. Every probe
+    /// ends by then and nothing is signaled past it, but for the KILL that
+    /// follows an ordinary job's TERM: its probes have about a second more. The
+    /// row then stays for a later attempt, which for an epic job goes on with
+    /// the same grace.
+    pub until: Option<Duration>,
+}
+
 /// Claim and recover a row, rereading it after the claim before any teardown.
+///
+/// It fails with [`STOP_TIME_LIMIT`] when the caller's time ran out first.
 #[must_use]
 pub fn recover_abandoned_entry(
     host: &dyn ProcessIdentityHost,
     registry: &Path,
     observed: &RegistryEntry,
-    caller: &str,
-    context: &str,
+    request: RecoveryRequest<'_>,
 ) -> BgjobRecoveryOutcome {
+    let Some(until) = request.until else {
+        return recover_entry(host, registry, observed, request);
+    };
+    let out_of_time = || BgjobRecoveryOutcome::Failed(STOP_TIME_LIMIT.to_owned());
+    if host.monotonic_now() >= until {
+        return out_of_time();
+    }
+    let earlier = host.bound_probes(Some(until));
+    let outcome = recover_entry(host, registry, observed, request);
+    host.bound_probes(earlier);
+    match outcome {
+        // A probe, the claim's own among them, failed as the time was over.
+        BgjobRecoveryOutcome::Failed(reason) | BgjobRecoveryOutcome::Unverified(reason)
+            if (reason.contains("-probe-") || reason.starts_with("recovery-claim-"))
+                && host.monotonic_now() >= until =>
+        {
+            out_of_time()
+        }
+        outcome => outcome,
+    }
+}
+
+fn recover_entry(
+    host: &dyn ProcessIdentityHost,
+    registry: &Path,
+    observed: &RegistryEntry,
+    request: RecoveryRequest<'_>,
+) -> BgjobRecoveryOutcome {
+    let context = request.context;
     let claim = match claim_recovery(host, registry) {
         Ok(RecoveryClaim::Acquired(claim)) => claim,
         Ok(RecoveryClaim::Busy) => return BgjobRecoveryOutcome::Busy,
@@ -69,33 +114,39 @@ pub fn recover_abandoned_entry(
     }
     if read_completed_result(&entry.tmpdir, &entry.result_env, &entry.step).is_some() {
         // A result is terminal only after group absence is independently proven.
-        let confirmation =
-            confirm_process_group_absent(host, &entry.child, child_identity_policy(&entry));
-        if confirmation.terminated {
+        let absence = entry_stop_grace(&entry).and_then(|grace| {
+            let confirmation = if grace.is_some() {
+                job_groups(&entry, registry).confirm_absent(host, request.until)
+            } else {
+                confirm_process_group_absent_by(
+                    host,
+                    &entry.child,
+                    child_identity_policy(&entry),
+                    request.until,
+                )
+            };
+            if confirmation.terminated {
+                Ok(())
+            } else {
+                Err(confirmation.reason)
+            }
+        });
+        let Err(reason) = absence else {
             if let Err(reason) = remove_startup_marker(&entry) {
                 release_recovery_claim(&claim);
                 return failed(&entry, context, reason);
             }
             return unlink_claimed_entry(&claim, &entry, context, true);
-        }
+        };
         // Retain result and row until a later claimant can prove absence.
         release_recovery_claim(&claim);
-        return failed(&entry, context, confirmation.reason);
+        return failed(&entry, context, reason);
     }
     match read_completion_transaction(&entry.tmpdir, &entry.step) {
         Ok(Some(transaction)) => {
-            let kill_log = entry.log_dir.join(format!("{}.kill.log.jsonl", entry.step));
-            let termination = terminate_validated_process_group_and_confirm(
-                host,
-                &entry.child,
-                child_identity_policy(&entry),
-                Some(&kill_log),
-                caller,
-                context,
-            );
-            if !termination.terminated {
+            if let Err(reason) = end_job(host, registry, &entry, request) {
                 release_recovery_claim(&claim);
-                return failed(&entry, context, termination.reason);
+                return failed(&entry, context, reason);
             }
             if let Err(error) = finish_completion_transaction(&transaction) {
                 release_recovery_claim(&claim);
@@ -129,7 +180,7 @@ pub fn recover_abandoned_entry(
             );
         }
     }
-    match recover_completed_worker(host, &claim, &entry, caller, context) {
+    match recover_completed_worker(host, &claim, &entry, request) {
         Ok(Some(outcome)) => return outcome,
         Ok(None) => {}
         Err(reason) => {
@@ -137,7 +188,62 @@ pub fn recover_abandoned_entry(
             return failed(&entry, context, reason);
         }
     }
-    recover_without_completion_transaction(host, &claim, &entry, caller, context)
+    recover_without_completion_transaction(host, &claim, &entry, request)
+}
+
+/// Stop the job of `entry` and prove it gone: for an epic job every process
+/// group of it, within its grace, and for every other its worker's group.
+///
+/// # Errors
+///
+/// Why the end is not proven, [`STOP_TIME_LIMIT`] when the caller's time ran
+/// out first.
+fn end_job(
+    host: &dyn ProcessIdentityHost,
+    registry: &Path,
+    entry: &RegistryEntry,
+    request: RecoveryRequest<'_>,
+) -> Result<(), String> {
+    let kill_log = entry.log_dir.join(format!("{}.kill.log.jsonl", entry.step));
+    let RecoveryRequest {
+        caller,
+        context,
+        until,
+    } = request;
+    let termination = if let Some(grace) = entry_stop_grace(entry)? {
+        let mut job = job_groups(entry, registry);
+        let stop = job.stop(
+            host,
+            &JobStopRequest {
+                log_path: Some(&kill_log),
+                caller,
+                reason: context,
+                grace,
+                until,
+            },
+            &mut || {},
+        );
+        if stop.as_ref().is_err_and(|reason| reason == STOP_TIME_LIMIT) {
+            return stop;
+        }
+        // A worker that could not be signaled is not absent here either.
+        job.confirm_absent(host, until)
+    } else {
+        terminate_validated_process_group_and_confirm_by(
+            host,
+            &entry.child,
+            child_identity_policy(entry),
+            Some(&kill_log),
+            caller,
+            context,
+            until,
+        )
+    };
+    if termination.terminated {
+        Ok(())
+    } else {
+        Err(termination.reason)
+    }
 }
 
 /// Rebuild a terminal transaction when the worker finished but its daemon
@@ -152,8 +258,7 @@ fn recover_completed_worker(
     host: &dyn ProcessIdentityHost,
     claim: &larch_core::RecoveryLease,
     entry: &RegistryEntry,
-    caller: &str,
-    context: &str,
+    request: RecoveryRequest<'_>,
 ) -> Result<Option<BgjobRecoveryOutcome>, String> {
     if !entry.recovery_inputs_recorded {
         return Ok(None);
@@ -161,18 +266,7 @@ fn recover_completed_worker(
     let Some(worker_rc) = read_worker_completion(entry)? else {
         return Ok(None);
     };
-    let kill_log = entry.log_dir.join(format!("{}.kill.log.jsonl", entry.step));
-    let termination = terminate_validated_process_group_and_confirm(
-        host,
-        &entry.child,
-        child_identity_policy(entry),
-        Some(&kill_log),
-        caller,
-        context,
-    );
-    if !termination.terminated {
-        return Err(termination.reason);
-    }
+    end_job(host, recovery_claim_entry_path(claim), entry, request)?;
     let merged = recovered_merge_rows(entry)?;
     let elapsed_s = epoch_now().saturating_sub(entry.start_epoch).max(0);
     let rows = result_rows(&entry.step, &worker_rc, elapsed_s, &merged)
@@ -193,7 +287,12 @@ fn recover_completed_worker(
         let _ = remove_result_residue(&path);
     }
     remove_startup_marker(entry)?;
-    Ok(Some(unlink_claimed_entry(claim, entry, context, true)))
+    Ok(Some(unlink_claimed_entry(
+        claim,
+        entry,
+        request.context,
+        true,
+    )))
 }
 
 fn read_worker_completion(entry: &RegistryEntry) -> Result<Option<String>, String> {
@@ -315,9 +414,9 @@ fn recover_without_completion_transaction(
     host: &dyn ProcessIdentityHost,
     claim: &larch_core::RecoveryLease,
     entry: &RegistryEntry,
-    caller: &str,
-    context: &str,
+    request: RecoveryRequest<'_>,
 ) -> BgjobRecoveryOutcome {
+    let context = request.context;
     // Preserve the legacy pre-teardown cleanup for a readable partial result,
     // but do not let an I/O obstacle at an otherwise uncommitted output path
     // prevent teardown of an unowned child group. The full residue sweep runs
@@ -328,18 +427,9 @@ fn recover_without_completion_transaction(
         release_recovery_claim(claim);
         return failed(entry, context, format!("partial-result-remove-{reason}"));
     }
-    let kill_log = entry.log_dir.join(format!("{}.kill.log.jsonl", entry.step));
-    let termination = terminate_validated_process_group_and_confirm(
-        host,
-        &entry.child,
-        child_identity_policy(entry),
-        Some(&kill_log),
-        caller,
-        context,
-    );
-    if !termination.terminated {
+    if let Err(reason) = end_job(host, recovery_claim_entry_path(claim), entry, request) {
         release_recovery_claim(claim);
-        return failed(entry, context, termination.reason);
+        return failed(entry, context, reason);
     }
     if let Err(error) = clear_completion_residue(&entry.tmpdir, &entry.step) {
         release_recovery_claim(claim);
@@ -520,8 +610,8 @@ fn one_line(error: &impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        BgjobRecoveryOutcome, TERMINAL_STDOUT_RECOVERY_BYTES, recover_abandoned_entry,
-        terminal_stdout_rows,
+        BgjobRecoveryOutcome, RecoveryRequest, TERMINAL_STDOUT_RECOVERY_BYTES,
+        recover_abandoned_entry, terminal_stdout_rows,
     };
     use larch_core::{TerminateSignal, write_entry_at};
     use larch_test_support::{
@@ -543,7 +633,16 @@ mod tests {
         let mut processes = vec![(FAKE_CHILD_PID, Live)];
         processes.extend(daemon.map(|state| (FAKE_DAEMON_PID, state)));
         let host = FakeProcessHost::new(&processes);
-        let outcome = recover_abandoned_entry(&host, &row, &entry, "test", "test");
+        let outcome = recover_abandoned_entry(
+            &host,
+            &row,
+            &entry,
+            RecoveryRequest {
+                caller: "test",
+                context: "test",
+                until: None,
+            },
+        );
         (outcome, row.exists(), host.signals())
     }
 

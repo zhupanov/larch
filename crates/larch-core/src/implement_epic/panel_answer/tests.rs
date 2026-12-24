@@ -44,6 +44,31 @@ mod panel_answer_tests {
         assert_eq!(none, Ok(format!("heads: {A},{B}\nresult: none\n")));
     }
 
+    /// The gate reads no answer with two `heads:` lines above its findings; one
+    /// under a finding is that finding's text.
+    #[test]
+    fn a_second_heads_line_above_the_findings_is_a_fault() {
+        let two = Err("two `heads:` lines before the first finding".to_owned());
+        let first = format!("heads: {A},{B}");
+        let finding = "## 1. blocking: x (new)";
+        let counts = "blocking: 1   not blocking: 0";
+        let none = "blocking: 0   not blocking: 0";
+        let ground = || {
+            Grammar::Check(CheckGround {
+                findings: "",
+                highest: 0,
+                checked_by: Some("codex"),
+            })
+        };
+        for second in [first.as_str(), "heads: abc"] {
+            assert_eq!(review(&[&first, second, finding, counts]), two);
+            assert_eq!(review(&[&first, "result: none", second, none]), two);
+            let check = [&first, "settled: none", second, "later: none", none];
+            assert_eq!(file_text(&answer(&check), &heads(), &ground()), two);
+            assert!(review(&[&first, finding, second, counts]).is_ok());
+        }
+    }
+
     #[test]
     fn the_last_block_between_markers_counts() {
         let text = format!(

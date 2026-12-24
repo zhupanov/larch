@@ -25,10 +25,10 @@ use larch_core::implement_epic::{
     forge::{
         AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch, BranchCommit,
         ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, CommitRead, DefaultCi,
-        EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, Kept, LiftReport,
-        LiftRequest, MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings,
-        Requirement, Resolution, RunForge, RunFuture, SourceClone, SquashPolicy, StartResult,
-        UpdateResult,
+        EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, IssueText, Kept,
+        LastEditor, LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline, RebaseResult,
+        RebaseWait, RepoSettings, Requirement, Resolution, RunForge, RunFuture, SourceClone,
+        SquashPolicy, StartResult, UpdateResult,
     },
     forge::{ApprovalLift, ApprovalSetting, AutoMerge, Review, ReviewKind},
     identity::{ObjectSource, TreeJudge},
@@ -58,7 +58,6 @@ pub struct FakeIssue {
     /// The GitLab status widget value, or the GitHub title prefix's meaning.
     pub status: Option<ChildStatus>,
     pub labels: Vec<String>,
-    pub author_trusted: bool,
     pub comments: Vec<Comment>,
     pub closer: Option<Closer>,
     /// The epic this issue is a child of.
@@ -299,7 +298,8 @@ pub struct FakeState {
     pub trees: BTreeMap<String, String>,
     /// The comparison run on real repositories in place of `trees`.
     pub tree_judge: Option<TreeJudge>,
-    /// Merge bases by `project:left:right`, either order.
+    /// Merge bases by `project:left:right`, either order. One not listed, of
+    /// a change's target and its head, is that change's `merge_base`.
     pub merge_bases: BTreeMap<String, String>,
     /// Raw contents by `project:ref:path`; a missing one is no file.
     pub contents: BTreeMap<String, Vec<u8>>,
@@ -366,7 +366,8 @@ pub struct FakeState {
     /// The id of the account that holds a login, for one that changed hands:
     /// the access of another id under that login is refused.
     pub login_holders: BTreeMap<String, String>,
-    /// Access tiers by project or filing destination, then login; an account not listed is `None`.
+    /// Access tiers by project or filing destination, then login; an account not listed is `None`,
+    /// the run's account `Write`.
     pub tiers: BTreeMap<String, BTreeMap<String, AccessTier>>,
     /// Projects' numeric ids, which a lift's lock and counts are keyed by;
     /// a project not listed has one made from its path.
@@ -458,7 +459,25 @@ impl FakeRunForge {
         }
     }
 
-    /// Add an open issue (or epic) with a trusted author.
+    /// `comment` as this forge's binding reads it: GitHub's says nothing of
+    /// its author's access.
+    fn as_bound(&self, comment: &Comment) -> Comment {
+        Comment {
+            trusted: comment.trusted && self.kind == ForgeKind::GitLab,
+            ..comment.clone()
+        }
+    }
+
+    /// Give the account `login` the access `tier` on `project`.
+    pub fn set_tier(&self, project: &str, login: &str, tier: AccessTier) {
+        self.state()
+            .tiers
+            .entry(project.to_owned())
+            .or_default()
+            .insert(login.to_owned(), tier);
+    }
+
+    /// Add an open issue (or epic) by the run's account.
     pub fn add_issue(&self, reference: &str, title: &str, body: &str) {
         self.state().issues.insert(
             reference.to_owned(),
@@ -467,7 +486,6 @@ impl FakeRunForge {
                 body: body.to_owned(),
                 open: true,
                 status: Some(ChildStatus::ToDo),
-                author_trusted: true,
                 author: Some(run_account()),
                 ..FakeIssue::default()
             },
@@ -872,8 +890,6 @@ impl FakeRunForge {
             status: if issue.open { issue.status } else { None },
             labels: issue.labels.clone(),
             url: format!("https://forge.test/{reference}"),
-            author_trusted: issue.author_trusted,
-            editor_trusted: issue.author_trusted,
             author: issue.author.clone(),
             resolution: issue.resolution.or(match (issue.open, issue.status) {
                 (false, Some(ChildStatus::NotPlanned)) => Some(Resolution::NotPlanned),
@@ -1407,6 +1423,9 @@ impl RunForge for FakeRunForge {
     }
 
     fn read_issue<'a>(&'a self, issue: &'a str) -> RunFuture<'a, Issue> {
+        if let Err(failure) = self.check("read_issue") {
+            return boxed(Err(failure));
+        }
         let state = self.state();
         boxed(
             state
@@ -1506,11 +1525,21 @@ impl RunForge for FakeRunForge {
                     comments
                         .iter()
                         .filter(|comment| !comment.system)
-                        .cloned()
+                        .map(|comment| self.as_bound(comment))
                         .collect()
                 })
                 .ok_or_else(|| not_found(target)),
         )
+    }
+
+    fn unjudged_comments<'a>(&'a self, target: &'a str) -> RunFuture<'a, Vec<Comment>> {
+        Box::pin(async move {
+            let mut comments = self.comments(target).await?;
+            for comment in &mut comments {
+                comment.trusted = false;
+            }
+            Ok(comments)
+        })
     }
 
     fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> RunFuture<'a, String> {
@@ -1567,7 +1596,12 @@ impl RunForge for FakeRunForge {
     fn read_comment<'a>(&'a self, target: &'a str, id: &'a str) -> RunFuture<'a, Option<Comment>> {
         boxed(self.check("read_comment").and_then(|()| {
             Self::comments_of(&mut self.state(), target)
-                .map(|comments| comments.iter().find(|comment| comment.id == id).cloned())
+                .map(|comments| {
+                    comments
+                        .iter()
+                        .find(|comment| comment.id == id)
+                        .map(|comment| self.as_bound(comment))
+                })
                 .ok_or_else(|| not_found(target))
         }))
     }
@@ -1703,6 +1737,15 @@ impl RunForge for FakeRunForge {
             .merge_bases
             .get(&format!("{project}:{left}:{right}"))
             .or_else(|| state.merge_bases.get(&format!("{project}:{right}:{left}")))
+            .or_else(|| {
+                // A change's target, by name or as merged, and its head.
+                let of = |change: &&FakeChange| {
+                    change.project == project
+                        && change.head == right
+                        && (change.base == left || change.base_commit.as_deref() == Some(left))
+                };
+                state.changes.values().find(of)?.merge_base.as_ref()
+            })
             .cloned()))
     }
 
@@ -2163,12 +2206,19 @@ impl RunForge for FakeRunForge {
             {
                 return Err(Failure::new(FailureKind::Other, "another account's login"));
             }
+            // The run's account posts the run's own records, so it writes
+            // unless a test says otherwise.
+            let unset = if account.login == run_account().login {
+                AccessTier::Write
+            } else {
+                AccessTier::None
+            };
             Ok(state
                 .tiers
                 .get(project)
                 .and_then(|tiers| tiers.get(&account.login))
                 .copied()
-                .unwrap_or(AccessTier::None))
+                .unwrap_or(unset))
         }))
     }
 
@@ -2193,6 +2243,26 @@ impl RunForge for FakeRunForge {
             }
             drop(state);
             Ok(editors)
+        }))
+    }
+
+    fn issue_text<'a>(&'a self, issue: &'a str) -> RunFuture<'a, IssueText> {
+        boxed(self.check("issue_text").and_then(|()| {
+            let item = self
+                .state()
+                .issues
+                .get(issue)
+                .cloned()
+                .ok_or_else(|| not_found(issue))?;
+            Ok(IssueText {
+                body: item.body,
+                author: item.author,
+                editor: match item.edits.last().cloned() {
+                    None => LastEditor::Never,
+                    Some(None) => LastEditor::Unnamed,
+                    Some(Some(editor)) => LastEditor::Account(editor),
+                },
+            })
         }))
     }
 

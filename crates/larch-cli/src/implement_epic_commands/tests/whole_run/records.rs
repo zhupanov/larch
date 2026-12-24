@@ -8,6 +8,7 @@
 use super::harness::Harness;
 use crate::implement_epic_commands::binding::with_forge;
 use larch_core::implement_epic::{
+    authority::session_comments,
     blocks::{self, parts},
     brief::OWNER_REASONS,
     cost::{
@@ -64,10 +65,7 @@ pub fn read_back(harness: &Harness) {
             .await
             .map_err(|error| error.to_string())?;
         let body = parts::unfold(forge, &epic, &view.body).await?;
-        let comments = forge
-            .comments(&epic)
-            .await
-            .map_err(|error| error.to_string())?;
+        let comments = session_comments(forge, &epic).await?;
         Ok((body, comments))
     })
     .expect("the epic read back");

@@ -11,7 +11,7 @@ mod gating_tests {
     };
     use larch_core::implement_epic::{
         ci::{CheckState, CiVerdict, Conclusion},
-        forge::{ChangeState, Failure, FailureKind, ForgeKind, Mergeability},
+        forge::{AccessTier, ChangeState, Failure, FailureKind, ForgeKind, Mergeability},
         settings::limits,
         table::{StateTable, Step, StepKind, StepState},
     };
@@ -916,6 +916,7 @@ mod gating_tests {
         world
             .forge
             .add_issue(&issue, "Format", "```reformat\nmake fmt\n```\n");
+        world.forge.set_tier(&project, "run-bot", AccessTier::Write);
         world.forge.add_change(&pr, "2-reformat", HEAD);
         let mut step = Step::new("s1", StepKind::Reformat, Some(&issue));
         step.state = StepState::Doing;

@@ -700,7 +700,37 @@ wrapper can exit while its descendants remain owned. During TERM-to-KILL
 escalation, larch captures and revalidates a live non-leader group member before
 using it as a one-call escalation anchor. If neither the leader nor such a
 validated anchor remains, larch retains the record instead of signaling a bare,
-possibly recycled numeric group.
+possibly recycled numeric group. A caller with a time limit gets no TERM unless
+the two seconds to the KILL end within it. Once the TERM is sent, the
+escalation is finished while its anchors are known, up to a second past that
+limit.
+
+An `implement-epic land` or `review-cli` job that larch's own entry point runs,
+and every job an explicit `implement-epic` sweep stops, is accounted for by all
+its process groups (#9775). The supervisor's `setsid` gives the job a session no other process can
+join. While a process with a recorded birth identity is still in that session,
+its groups are the job's, even after the wrapper that started one has exited. A
+descendant that left the session is found through its live parent. Before each
+signal to a group, larch revalidates the recorded birth identity of one of its
+members. A group in the session with no recorded process left to prove it is
+reported as unverified and never signaled. An unreadable process table proves
+nothing, and one cut short by the output limit counts as unreadable. In each
+case the teardown fails as below. A descendant that left the session and whose
+parent exited before any look is not found.
+
+An identity captured during a stop is kept only when a second process table,
+read after the capture, still proves that process to be the job's, so a PID
+reused in between authorizes nothing. One known by its parent alone must still
+have that parent. A group that is still there without such a proof stays known
+and unverified, even when only another member of it is left. Before the first
+TERM the stop appends these identities to an owner-only file beside the
+registry row, `.<row>.stop.jsonl`, bound to the job by its daemon's PID, start
+time and birth identity. While any of them could not be stored, nothing is
+signaled. The file also holds each TERM twice: the intent before the signal and
+the time after its delivery. Only the second counts as a TERM to a later stop. A later
+stop loads the file and revalidates each identity before it signals. A file
+that is there but unreadable, or a symlink, proves nothing. The file goes with
+the row.
 
 A recorded process is proven gone only when no process has its PID, or when the
 PID now has another kernel birth identity. For a record without a birth
@@ -1391,11 +1421,27 @@ Under protocol 2, `/implement-epic` reads and prices only Claude Code transcript
 
 Under protocol 2, a checkpoint whose epic body would pass the forge's limit moves the state tables, and then the finished plan rows, into part comments on the epic (#9143). The body lists each part's comment id and the SHA-256 of its payload. Trust comes from that hash, not from the comment's author: the body is written under the shared description contract, so a reader accepts a listed comment only when its payload matches the listed hash, whoever wrote it. A listed comment that is missing, is no part of that name and number, or doesn't match fails every reader; it is never read as an empty table. A part is posted and read back before any body lists it, and a comment a confirmed body lists is never edited, and is deleted only after a body that no longer lists it is confirmed, so a failure at any point leaves the last checkpoint readable.
 
-Deleting a comment is a new forge write. The checkpoint deletes only comments on the epic itself that begin with a part first line, pass the per-session comments' trust rule (an author with write access on GitHub, the run's own account on GitLab), and are not listed by the body it has just confirmed. No other comment is ever deleted, and an untrusted part comment is left in place. See [Size and overflow parts](../implement-epic.md#size-and-overflow-parts).
+Deleting a comment is a new forge write. The checkpoint deletes only comments on the epic itself that begin with a part first line, pass the per-session comments' trust rule (an author with write access on GitHub, the run's own account on GitLab), and are not listed by the body it has just confirmed. No other comment is ever deleted, and an untrusted part comment is left in place. Write access is GitHub's permission answer for the author on the epic's repository, as for a scripted block, never the comment's `author_association` (#9819). When it can't be read, nothing is deleted. The per-session comments count by the same answer. A failed read never counts the comment, and it refuses the command that reads them, except in two cases: a checkpoint that is writing a session comment leaves that comment as it is, prints the refusal and goes on, and `start-run`'s carry prints it and marks the carried costs partial. See [Size and overflow parts](../implement-epic.md#size-and-overflow-parts).
+
+## Implement-epic scripted blocks
+
+A `reformat` or `chore` block of an issue runs commands and forge writes with the operator's rights (#9778). So the issue's author and its last editor each need effective write access to the issue's project and to every project the block acts on: a chore's targets, which may be in other projects, and the project a reformat runs in. On GitHub that is a write, maintain or admin role in the repository's permission answer for the account, whose id must match, because a login can change hands. On GitLab it is Developer or above. An organization membership, a collaborator association, an issue marker and an operator's quoted answer prove nothing. The body, the author and the last editor come from one forge answer, and the text of that answer is what runs.
+
+The check runs before any command or chore action, each account and project once, and again from fresh reads at every retry. It fails closed: an account the forge does not name, an edit it does not tell of, and an access that can't be read each hold the step. The question names the account, the project and the missing or unreadable access, and asks for a block from an author and editor with write access, a replaced step, or an abandoned one. There is no override: a "yes" settles the question, and the next run checks again. A chore's done comment is evidence only when its author has write access to the issue's project now; one whose author the forge does not name, or whose author's access can't be read, holds the chore. See [Who may ask](../implement-epic.md#who-may-ask).
 
 ## Implement-epic round files
 
 Under protocol 2 (#9178), a step's review files on its PRs (findings, triage, discussions, votes, answers, decisions, marks, and reviewers' sessions) feed the gate before a landing and an approval lift. So only comments by the run's own account count: the login the forge's current-user call names for the run's token, read once per command. A marked comment by anyone else, write access or not, is skipped and named. When that call fails, the command fails and writes nothing. File names are checked against the safe round-file form before any file is written into the step directory, and fetched text is written only there, its fence dropped, never run. Of one name the first comment in its file's form counts, so a late twin cannot replace an answer a round already used. A vote of a counted round reads only comments posted before the round's first counting comment. Posted files are fenced in a backtick run longer than any inside them, so no line runs as a slash command or quick action. See [Round files on a PR](../implement-epic.md#round-files-on-a-pr).
+
+A round's inputs (#9764), `inputs-<n>.md` and its additions, say what a round's paid calls were asked to read, and they are evidence at the landing under the same rules:
+
+- **Whose they are.** Only comments by the run's own account count. The first record of the step's round is the round's, and an addition counts only when its digest is that record's. The file's name alone decides which of the two it is, whatever its text holds. Anything else is skipped and named.
+- **Carried copies.** A copy that no fetch has verified binds no call, is never posted, and gives way to the comment that counts.
+- **Before a call.** `review-cli` posts the record and the call's part on the step's first PR and reads them back, or no CLI starts. A different PR, order, head, diff base, source, target, merge commit or set of findings is refused, and so is an open PR whose target's tip the forge does not show. A retry of an answered call is held to the record's PRs before it posts anything, and what it posts goes to the first PR the record names.
+- **Whose PR.** A PR is the step's by the state table, an earlier `inputs-<n>.md` record of the step (never one quoted in another file), a head committed in a clone of the step, or a branch of its own project named for the step's issue and a description naming it. Neither the caller's word nor a description alone is enough.
+- **At the landing.** The gate reads the record again and blocks on another step's or other PRs' record, on answers whose heads are missing or disagree, on a merged slot that holds another merge or whose merge commit is not named, and on a PR whose merge base with its target, as the forge has it now, is not proven read. A merged lower PR proves nothing by the name of its branch: a branch still targeted must hold the head that merged, since anyone who can push may have reset it. A forge read that fails proves nothing.
+
+See [A round's inputs](../implement-epic.md#a-rounds-inputs).
 
 ## Approvals-lift sections
 
@@ -1425,6 +1471,8 @@ A comparison that could not be made (a missing object, an ambiguous merge base, 
 
 Under protocol 2 (#9202), the operator's lift of one PR's approval is recorded only in the run's own local files: the loop directory's `answered.tsv` and `bound.tsv`, written under its ledger lock, and the run's `lifts`. A lift is written only by `waiting-settle --lift`, and only from an answer `loop-answer --grant lift` recorded whose words are exactly `lift` (any other words record `hold`), for the PR and full head the question was bound to, while the step is still agreed at that head. The epic's description and comments, which anyone with access may edit, never hold a lift, and an approval row, a waiting row read back from the epic, a hand-written file, or an agent's word grants nothing. An answer and its binding are marked used when the settle takes them, so one answer grants once. A lift covers its head and a later head making the same change; after a conflict round, `lift-carry` carries it only when the PR's own commits are unchanged and the round only merged the target in, cleanly outside its conflicted paths, with a clean check. `lift-carry` fetches into a throwaway bare clone and runs `range-diff` and `merge-tree` with no system or user Git configuration. See [The operator's lift of one PR](../implement-epic.md#the-operators-lift-of-one-pr).
 
+A lift question that a normal approval or a merge made obsolete (#9773) is retired by `waiting-check`, never answered. It takes a forge read made then, with the PR merged, or open at the bound head with no approval owed, that head read again after the approval; a failed read, another head or a mere right to lift retires nothing. Under the ledger lock and then the run's `state.lock` the binding is marked used and the timeline notes that no lift was taken. No `lifts`, `granted.tsv` or `answered.tsv` row is written, so a late answer to it is refused and authorizes nothing.
+
 The operator's standing grant (#9203) is recorded the same way: `loop-grant` writes it to the loop directory's `grants.tsv` under the ledger lock, only while the loop is under way and only for the operator's instruction `lift approvals for <projects>` with exactly the supplied projects, in their forge's path form (#9523). An exclusion, a condition, a project's last part or any other wording records nothing, so the loop driver's reading cannot widen a grant. An earlier grant in other words stays on record and lifts nothing until the operator gives the instruction. `waiting-settle --lift` takes a grant only with no operator answer recorded, for an open grant of the run's own loop naming the PR's project, a question bound at the head the step is agreed at now, and no `not carried` record or binding; it records the grant's id in `lifts` and `granted.tsv`. A `hold` answer ends the grants naming its project, `loop-hold` ends them all, and the loop's end ends the rest; a new loop's id covers no old grant. Every decision here takes the ledgers as `implement_epic::evidence::Evidence`, which only its reader makes: a whole, well-formed ledger, or a file that is certainly absent. A malformed row or a failed read authorizes nothing, and the lint `approval-ledger-read` refuses another production read. The operator's words stay in the run's files and the epic, never on a PR. See [The operator's standing grant](../implement-epic.md#the-operators-standing-grant).
 
 A landing lifts an owed approval (#9204) only for an `issue` or `reformat` step, and only on the run's own `lifts` row, whose used `lift` answer has no later `hold`, or whose grant is still open with its `granted.tsv` entry. It reads the authorization before the project's landing lock, again after `land --check` under the lock, and the binding asks once more just before its first note, so a hold or an ended grant stops a lift that has not started. The lift covers one privileged call at one head; a moved head is honoured only when it makes the same change on complete trees or `lift-carry` carries the lift to it. See [Lifts in a landing](../implement-epic.md#lifts-in-a-landing).
@@ -1439,10 +1487,10 @@ A landing lifts an owed approval (#9204) only for an `issue` or `reformat` step,
 
 `audit-epic-run read` and `rounds` (#9216) are read-only on the forge too. Both take the epic from `run.tsv` and are refused, before any read, when the checkout's forge or host is not the recorded one, so a GitLab checkout of another host can't answer for the epic. Whose text counts:
 
-- **Session comments** count on GitHub only when the author's association is owner, member or collaborator and GitHub's permission answer for the epic's repository is write or above. The association alone is not enough: a member or a collaborator may have read access alone. On GitLab only the run account's epic notes count.
+- **Session comments** count on GitHub only when GitHub's permission answer for the author on the epic's repository is write or above. The author's association is not used: a member or a collaborator may have read access alone. On GitLab only the run account's epic notes count.
 - **Overflow parts** of the `plan` and `state` blocks are trusted by hash, whoever wrote them. A part is read only by the comment id the epic's description lists, and its first line and the SHA-256 of its text must match the listing. The description itself has no such check: whoever the forge lets edit it can change what it lists.
 - **Round files of a protocol-2 step** count only from the accounts that wrote a trusted, valid session comment (`accounts.tsv`). A marker on a comment that can't be read, or whose session key or part number no writer gives, adds no account.
-- **Round files of a protocol-1 step** count from an account with write access to the PR's repository, by the same two GitHub checks, or from a Developer or above on GitLab.
+- **Round files of a protocol-1 step** count from an account with write access to the PR's repository, by the same GitHub check, or from a Developer or above on GitLab.
 
 Each rule fails closed. The permission is read only for the authors of the comments that count by it: the epic's session comments, and the requested step's round files on a protocol-1 step's PR. An author with no login, or one GitHub doesn't know (404), is ignored. Any other failed permission read, a rejected request or an answer about another account id included, refuses the command, so an audit never silently lacks a writer's records. A part that is missing or doesn't match makes its block unreadable, never empty. Every ignored session comment is listed in `ignored.tsv`, and every skipped round comment is printed with its reason.
 

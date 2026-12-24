@@ -21,6 +21,7 @@ use super::{
     },
 };
 use larch_core::implement_epic::{
+    authority::{check_writers, session_comments},
     bindings::transcript_id,
     blocks::{
         self, DurableState,
@@ -34,7 +35,7 @@ use larch_core::implement_epic::{
         session_spent, show_cents, show4, thin, transcript_line,
     },
     draft,
-    forge::{ChangeState, Closer, FailureKind, ForgeKind, Mergeability, RunForge},
+    forge::{ChangeState, Closer, Comment, FailureKind, ForgeKind, Mergeability, RunForge},
     is_token,
     landing::lock_pid,
     ledger,
@@ -207,13 +208,10 @@ pub(super) async fn carry_costs(
     if let Err(why) = run.write(CARRIED_PARTIAL_FILE, "carrying\n") {
         return vec![format!("carried unread {}", one_line_of(&why))];
     }
-    let comments = match forge.comments(epic).await {
+    let comments = match session_comments(forge, epic).await {
         Ok(comments) => comments,
-        Err(error) => {
-            let lines = vec![format!(
-                "carried unread {}",
-                one_line_of(&error.to_string())
-            )];
+        Err(why) => {
+            let lines = vec![format!("carried unread {}", one_line_of(&why))];
             return mark_partial(run, lines);
         }
     };
@@ -577,10 +575,7 @@ pub(super) async fn write_comments(
     key: &str,
     content: &str,
 ) -> Result<(), String> {
-    let existing = forge
-        .comments(epic)
-        .await
-        .map_err(|error| error.to_string())?;
+    let existing = session_comments(forge, epic).await?;
     let found = |part: usize| {
         let marker = blocks::comment_marker(name, key, part);
         existing.iter().find(|comment| {
@@ -1073,10 +1068,8 @@ async fn guard(
 ) -> Result<(), String> {
     let writer =
         blocks::read_block(body, "state").and_then(|content| blocks::read_writer(&content));
-    let keys: Vec<String> = forge
-        .comments(epic)
-        .await
-        .map_err(|error| error.to_string())?
+    let keys: Vec<String> = session_comments(forge, epic)
+        .await?
         .iter()
         .filter(|comment| comment.trusted)
         .filter_map(|comment| {
@@ -1223,21 +1216,25 @@ pub(super) async fn clean_parts(forge: &dyn RunForge, epic: &str, body: &str) ->
         Ok(listed) => listed.into_iter().map(|listing| listing.id).collect(),
         Err(why) => return vec![format!("parts left: {why}")],
     };
-    let comments = match forge.comments(epic).await {
+    let mut comments = match forge.comments(epic).await {
         Ok(comments) => comments,
         Err(why) => return vec![format!("parts left: {why}")],
     };
+    let number = |comment: &Comment| {
+        parts::comment_number(&comment.id).unwrap_or_else(|| comment.id.clone())
+    };
+    let unlisted =
+        |comment: &Comment| parts::is_part(&comment.body) && !listed.contains(&number(comment));
+    if let Err(why) = check_writers(forge, epic, &mut comments, unlisted).await {
+        return vec![format!("parts left: {why}")];
+    }
     let mut lines = Vec::new();
     for comment in comments
         .iter()
-        .filter(|comment| comment.trusted && parts::is_part(&comment.body))
+        .filter(|comment| comment.trusted && unlisted(comment))
     {
-        let number = parts::comment_number(&comment.id).unwrap_or_else(|| comment.id.clone());
-        if listed.contains(&number) {
-            continue;
-        }
         if let Err(why) = forge.delete_comment(epic, &comment.id).await {
-            lines.push(format!("part {number} left: {why}"));
+            lines.push(format!("part {} left: {why}", number(comment)));
         }
     }
     lines
@@ -1852,14 +1849,17 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
         row.state
     );
     // Read before the comment, so a list that can't be read writes nothing.
-    let mut rows = run.waiting()?;
-    let mut parked = parked(run)?;
+    question_reads(run)?;
+    parked(run)?;
     post_comment_once(forge, &issue, &text).await?;
     let wanted = shared_status(&table, &issue);
     forge
         .set_status(&issue, wanted)
         .await
         .map_err(|error| error.to_string())?;
+    let _lock = super::recording::StateLock::take(run, step)?;
+    let mut rows = run.waiting()?;
+    let mut parked = parked(run)?;
     let asked = rows
         .iter()
         .find(|row| {
@@ -1897,14 +1897,17 @@ pub fn reopen(args: &ReopenArgs) -> Verb {
 }
 
 fn question(run: &Run, step: &str, why: &str) -> Result<(), String> {
-    if run.waiting()?.iter().any(|row| row.why == why) {
-        return Ok(());
-    }
     let holds = if step == "-" {
         Vec::new()
     } else {
         vec![step.to_owned()]
     };
+    if run.protocol()? == 2 {
+        return super::waitlist::ask_once(run, &holds, why).map(drop);
+    }
+    if run.waiting()?.iter().any(|row| row.why == why) {
+        return Ok(());
+    }
     add_question(run, &holds, why).map(drop)
 }
 

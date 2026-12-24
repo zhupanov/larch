@@ -147,7 +147,7 @@ mod epic_locks_tests {
             .comments
             .push(Comment {
                 id: format!("c-{key}"),
-                author: "someone".to_owned(),
+                author: if trusted { "run-bot" } else { "stranger" }.to_owned(),
                 author_id: String::new(),
                 trusted,
                 body: format!(

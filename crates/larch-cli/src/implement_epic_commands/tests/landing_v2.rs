@@ -160,7 +160,10 @@ mod landing_v2_tests {
             let text = self.log();
             let (entries, bad) = parse_timeline(&format!("### s1\n{text}"));
             assert!(bad.is_empty(), "{bad:?}\n{text}");
-            for entry in entries.iter().filter(|entry| entry.phase == "note") {
+            // These steps' rounds have no record, which the gate notes in words.
+            for entry in entries.iter().filter(|entry| {
+                entry.phase == "note" && !entry.text.starts_with("its rounds have no inputs-")
+            }) {
                 assert!(
                     matches!(entry.form(), Ok(Some(Text::Landing(_)))),
                     "{entry:?}"

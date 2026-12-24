@@ -385,7 +385,8 @@ mod real_trees_tests {
     }
 
     /// A round file may name anything as a head: a ref of the temporary
-    /// clone's own would make the candidate its own reviewed head.
+    /// clone's own would make the candidate its own reviewed head. The gate
+    /// blocks on the file before it compares anything.
     #[test]
     fn a_reviewed_head_that_is_no_full_commit_id_is_no_answer() {
         let repo = Repo::new("f\n");
@@ -402,7 +403,7 @@ mod real_trees_tests {
             let dir = step.world.run.step_dir("s1").expect("dir");
             reviewed_at(&dir, "refs/larch/head");
             let judged = gate(&step, &[step.pr.as_str()], &[&head]);
-            assert_eq!(judged, Want::Unread, "{kind:?}");
+            assert_eq!(judged, Want::Changed, "{kind:?}");
         }
     }
 

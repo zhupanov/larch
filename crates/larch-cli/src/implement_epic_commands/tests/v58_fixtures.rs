@@ -29,7 +29,7 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
     use clap::{FromArgMatches as _, Parser};
     use larch_core::implement_epic::{
         ci::Conclusion,
-        forge::{ChangeState, Closer, Comment, ForgeKind, Mergeability},
+        forge::{AccessTier, ChangeState, Closer, Comment, ForgeKind, Mergeability},
         landing::{Change, FileChange},
         ops::ChildStatus,
         table::STATE_COLUMNS,
@@ -225,8 +225,10 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
     fn setup(kind: ForgeKind) -> World {
         let n = names(kind);
         let world = World::new(kind, n.epic);
-        world.forge.add_project(n.app);
-        world.forge.add_project(n.lib);
+        for project in [n.app, n.lib] {
+            world.forge.add_project(project);
+            world.forge.set_tier(project, "run-bot", AccessTier::Write);
+        }
         let title = if kind == ForgeKind::GitHub {
             "[EPIC] Ship it"
         } else {
@@ -444,7 +446,8 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
             .map(|comment| Comment {
                 id: text(&comment["id"]),
                 author: text(&comment["author"]),
-                author_id: String::new(),
+                // The frozen files hold no id; the run's account wrote them all.
+                author_id: run_account().id,
                 trusted: comment["trusted"].as_bool().expect("trusted"),
                 body: text(&comment["body"]),
                 created_at: String::new(),
@@ -500,7 +503,6 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
                         "open": issue.open,
                         "status": status_name(issue.status),
                         "labels": issue.labels,
-                        "author_trusted": issue.author_trusted,
                         "parent": issue.parent,
                         "closer": closer,
                         "comments": comments_json(&issue.comments),
@@ -588,7 +590,6 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
                         .iter()
                         .map(text)
                         .collect(),
-                    author_trusted: issue["author_trusted"].as_bool().expect("trusted"),
                     comments: comments_from(&issue["comments"]),
                     closer,
                     parent: optional(&issue["parent"]),

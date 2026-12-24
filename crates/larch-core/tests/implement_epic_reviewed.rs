@@ -6,6 +6,7 @@ use larch_core::implement_epic::{
     checks::Files,
     cost::cli::USAGE_HEADER,
     forge::{ChangeState, ForgeKind},
+    inputs::{Inputs, PrInput},
     reviewed::{Step, Verdict, judge},
     table::StepKind,
 };
@@ -400,6 +401,8 @@ fn a_capped_two_pr_step_holds_the_fixed_pr_to_its_fix_and_the_other_to_its_read_
                 world.prs = vec![lower, upper];
                 if order {
                     world.prs.reverse();
+                    // Round 3's one reading, its PRs in this order.
+                    world.files.remove("findings-3-codex.md");
                     world.file(
                         "findings-3.md",
                         &format!(
@@ -672,5 +675,276 @@ fn other_kinds_ask_no_review_and_a_reformat_step_passes_on_its_recheck() {
             world.kind = step_kind;
             assert_eq!(reviewed(&world.judge(&[&sha('a')])), how);
         }
+    }
+}
+
+/// Round 1's record: PR 1 (`a` on `main`), then PR 2 (`b` on `a`) and PR 3
+/// (`c` on `a`) for as many heads, each open at its head from its base,
+/// which the forge gives too, or `-` as merged at `c`s.
+fn asked(world: &mut World, prs: &[(&str, &str)]) {
+    let of = |(index, (head, base)): (usize, &(&str, &str))| PrInput {
+        reference: world.prs[index].clone(),
+        merged: *head == "-",
+        head: (*head).to_owned(),
+        base: (*base).to_owned(),
+        source_project: world.project.to_owned(),
+        source_branch: ["a", "b", "c"][index].to_owned(),
+        target: ["main", "a", "a"][index].to_owned(),
+        target_revision: "-".to_owned(),
+        merge_commit: if *head == "-" { sha('c') } else { "-".to_owned() },
+    };
+    let inputs = Inputs {
+        step: "s1".to_owned(),
+        round: 1,
+        role: "review".to_owned(),
+        prs: prs.iter().enumerate().map(of).collect(),
+        ..Inputs::default()
+    };
+    world.file("inputs-1.md", &inputs.text());
+    for (reference, (_, base)) in world.prs.iter().zip(prs) {
+        let mut state = world.forge.state();
+        state.changes.get_mut(reference).expect("change").merge_base = Some((*base).to_owned());
+    }
+}
+
+/// PR `number`'s target is now `base`, its diff from `merge_base`.
+fn retarget(world: &World, number: u32, base: &str, merge_base: &str) {
+    let pr = world.pr(number);
+    let mut state = world.forge.state();
+    let change = state.changes.get_mut(&pr).expect("change");
+    base.clone_into(&mut change.base);
+    change.merge_base = Some(merge_base.to_owned());
+    drop(state);
+}
+
+fn merged(world: &World, number: u32, commit: &str) {
+    let pr = world.pr(number);
+    let mut state = world.forge.state();
+    let change = state.changes.get_mut(&pr).expect("change");
+    change.state = ChangeState::Merged;
+    change.merge_commit = Some(commit.to_owned());
+    drop(state);
+}
+
+/// #9764 acceptance 1: the same head blocks when its diff starts elsewhere, on
+/// another target or on the same one reset, whatever base the forge reported
+/// earlier; it passes from where the round's did, or from past it.
+#[test]
+fn a_retarget_at_the_same_head_passes_only_from_the_same_diff_base() {
+    for kind in KINDS {
+        let mut world = World::new(kind);
+        world.review(&sha('a'), "");
+        asked(&mut world, &[(&sha('a'), "b0")]);
+        assert_eq!(reviewed(&world.judge(&[&sha('a')])), READ);
+        retarget(&world, 1, "release", "b0");
+        assert_eq!(reviewed(&world.judge(&[&sha('a')])), READ);
+        retarget(&world, 1, "release", "c0");
+        assert_eq!(
+            world.judge(&[&sha('a')]).line("s1"),
+            format!("blocked\tno review of {}: {} retargeted", sha('a'), world.pr(1))
+        );
+        for base in ["release", "main"] {
+            retarget(&world, 1, base, "c0");
+            assert!(blocked(&world.judge(&[&sha('a')])).ends_with(" retargeted"), "{base}");
+            // GitLab's diff refs still name the old base.
+            retarget(&world, 1, base, "b0");
+            world.merge_base(base, &sha('a'), "c0");
+            assert!(blocked(&world.judge(&[&sha('a')])).ends_with(" retargeted"), "{base}");
+            // The target took in commits already read.
+            world.merge_base(base, &sha('a'), "d0");
+            world.merge_base("b0", "d0", "b0");
+            assert_eq!(reviewed(&world.judge(&[&sha('a')])), READ);
+        }
+    }
+}
+
+/// #9764 acceptance 1: the upper PR of a stack is retargeted onto the branch
+/// its lower PR merged into. It passes only while the lower PR, as read, held
+/// what the upper one was read from, and merged the change read, rebased or not.
+#[test]
+fn an_upper_pr_retargeted_as_its_lower_merged_passes() {
+    for kind in KINDS {
+        let mut world = World::new(kind);
+        world.prs.push(world.pr(2));
+        world.forge.add_change(&world.pr(2), "b", &sha('b'));
+        world.review(&format!("{},{}", sha('a'), sha('b')), "");
+        asked(&mut world, &[(&sha('a'), "b0"), (&sha('b'), "e0")]);
+        world.merge_base("e0", &sha('a'), "e0");
+        retarget(&world, 2, "main", "b0");
+        let blocked_at = format!("{} retargeted", world.pr(2));
+        let judge = |world: &World| world.judge(&["-", &sha('b')]);
+        merged(&world, 1, &sha('c'));
+        assert_eq!(reviewed(&judge(&world)), READ);
+        retarget(&world, 2, "release", "b0");
+        assert_eq!(blocked(&judge(&world)), blocked_at);
+        retarget(&world, 2, "main", "b0");
+        // Rebased by the landing: another head of the same change.
+        {
+            let mut state = world.forge.state();
+            let lower = state.changes.get_mut(&world.pr(1)).expect("lower");
+            lower.head = sha('f');
+            lower.base_commit = Some("m0".to_owned());
+            drop(state);
+        }
+        world.change(&sha('a'), "one");
+        world.change(&sha('f'), "one");
+        assert!(reviewed(&judge(&world)).starts_with("its heads make the change"));
+        // A head that holds the one read, its change reverted since.
+        world.merge_base(&sha('a'), &sha('f'), &sha('a'));
+        world.merge_base("e0", &sha('f'), "e0");
+        world.change(&sha('f'), "reverted");
+        assert_eq!(blocked(&judge(&world)), blocked_at);
+        // The lower PR read did not hold what the upper was read from.
+        world.change(&sha('f'), "one");
+        world.merge_base("e0", &sha('a'), "b0");
+        assert_eq!(blocked(&judge(&world)), blocked_at);
+    }
+}
+
+/// #9764: the landing rebased the lower PR of a stack and ended before its
+/// merge, so the upper one's unchanged target no longer holds the lower head it
+/// was read on. It passes on that head's reading; the lower PR is held to its
+/// own, open or merged since. Once it merged, its branch must hold what merged.
+#[test]
+fn an_upper_pr_passes_on_its_rebased_lower_one() {
+    for kind in KINDS {
+        let mut world = World::new(kind);
+        world.prs.push(world.pr(2));
+        world.forge.add_change(&world.pr(2), "b", &sha('b'));
+        world.review(&format!("{},{}", sha('a'), sha('b')), "");
+        asked(&mut world, &[(&sha('a'), "b0"), (&sha('b'), &sha('a'))]);
+        retarget(&world, 2, "a", "b0");
+        world.forge.state().changes.get_mut(&world.pr(1)).expect("lower").head = sha('f');
+        world.change(&sha('a'), "one");
+        world.change(&sha('f'), "one");
+        let judge = |world: &World| world.judge(&[&sha('f'), &sha('b')]);
+        assert!(reviewed(&judge(&world)).starts_with("its heads make the change"));
+        world.change(&sha('f'), "another");
+        assert!(blocked(&judge(&world)).contains(&format!("read {} at", world.pr(1))));
+        // Merged since, the upper one not retargeted yet.
+        merged(&world, 1, &sha('c'));
+        world.forge.state().changes.get_mut(&world.pr(1)).expect("lower").base_commit =
+            Some("b0".to_owned());
+        let blocked_at = format!("{} retargeted", world.pr(2));
+        assert_eq!(blocked(&judge(&world)), blocked_at);
+        // Its branch, still in place, holds the head that merged.
+        world.merge_base("a", &sha('f'), &sha('f'));
+        assert_eq!(blocked(&judge(&world)), blocked_at);
+        world.change(&sha('f'), "one");
+        assert!(reviewed(&judge(&world)).starts_with("its heads make the change"));
+        // Reset since, or made again with no history in common.
+        world.merge_base("a", &sha('f'), "b0");
+        assert_eq!(blocked(&judge(&world)), blocked_at);
+        world.forge.state().merge_bases.clear();
+        assert_eq!(blocked(&judge(&world)), blocked_at);
+        // The upper one merged too: the base of its merge counts, whatever its
+        // target's branch holds now.
+        merged(&world, 2, &sha('d'));
+        world.forge.state().changes.get_mut(&world.pr(2)).expect("upper").base_commit =
+            Some("m1".to_owned());
+        assert_eq!(blocked(&judge(&world)), blocked_at);
+        world.merge_base("a", &sha('f'), &sha('f'));
+        assert_eq!(blocked(&judge(&world)), blocked_at);
+        world.merge_base("a", &sha('f'), "b0");
+        world.merge_base("m1", &sha('f'), &sha('f'));
+        assert!(reviewed(&judge(&world)).starts_with("its heads make the change"));
+        world.forge.state().changes.get_mut(&world.pr(2)).expect("upper").state = ChangeState::Open;
+        // A lower PR that as read did not hold what the upper one was read from.
+        world.forge.state().changes.get_mut(&world.pr(1)).expect("lower").state = ChangeState::Open;
+        asked(&mut world, &[(&sha('a'), "b0"), (&sha('b'), "e0")]);
+        retarget(&world, 2, "a", "b0");
+        assert_eq!(blocked(&judge(&world)), blocked_at);
+    }
+}
+
+/// #9764: the lower PR of a stack merged the change of another PR merged into
+/// it, not its own as read: the upper one's reading does not hold.
+#[test]
+fn a_lower_pr_that_merged_another_change_carries_no_retarget() {
+    for kind in KINDS {
+        let mut world = World::new(kind);
+        for (number, branch) in [(2, "b"), (3, "c")] {
+            world.prs.push(world.pr(number));
+            world.forge.add_change(&world.pr(number), branch, &sha(['b', 'e'][number as usize - 2]));
+        }
+        world.review(&format!("{},{},{}", sha('a'), sha('b'), sha('e')), "");
+        let (low, up, side) = (sha('a'), sha('b'), sha('e'));
+        asked(&mut world, &[(&low, "b0"), (&up, &low), (&side, &low)]);
+        retarget(&world, 2, "main", "b0");
+        retarget(&world, 3, "a", &low);
+        world.merge_base(&low, &side, &low);
+        for number in [1, 3] {
+            merged(&world, number, &sha('c'));
+            let mut state = world.forge.state();
+            let change = state.changes.get_mut(&world.pr(number)).expect("merged");
+            change.base_commit = Some("b0".to_owned());
+            drop(state);
+        }
+        world.forge.state().changes.get_mut(&world.pr(1)).expect("lower").head = sha('f');
+        world.change(&low, "one");
+        world.change(&side, "one and two");
+        world.change(&sha('f'), "one and two");
+        let judge = |world: &World| world.judge(&["-", &sha('b'), "-"]);
+        assert_eq!(blocked(&judge(&world)), format!("{} retargeted", world.pr(2)));
+        world.change(&sha('f'), "one");
+        assert!(reviewed(&judge(&world)).starts_with("its heads make the change"));
+    }
+}
+
+/// #9764 acceptance 2: a slot read as merged takes only the PR the forge
+/// says merged, as the commit read, with a record and without one.
+#[test]
+fn a_merged_slot_holds_only_the_merged_pr_read() {
+    for kind in KINDS {
+        let mut world = World::new(kind);
+        world.prs.push(world.pr(2));
+        world.forge.add_change(&world.pr(2), "b", &sha('b'));
+        retarget(&world, 2, "a", &sha('a'));
+        world.review(&format!("-,{}", sha('b')), "");
+        let open = format!("{} is not merged", world.pr(1));
+        assert_eq!(blocked(&world.judge(&["-", &sha('b')])), open);
+        assert_eq!(blocked(&world.judge(&[&sha('a'), &sha('b')])), open);
+        asked(&mut world, &[("-", "-"), (&sha('b'), &sha('a'))]);
+        assert_eq!(blocked(&world.judge(&["-", &sha('b')])), open);
+        merged(&world, 1, &sha('d'));
+        assert!(blocked(&world.judge(&["-", &sha('b')])).contains("was read as merged at"));
+        merged(&world, 1, &sha('c'));
+        assert_eq!(reviewed(&world.judge(&["-", &sha('b')])), READ);
+        // A merge no commit is named of, at the reading or since, shows nothing.
+        world.forge.state().changes.get_mut(&world.pr(1)).expect("lower").merge_commit = None;
+        assert!(blocked(&world.judge(&["-", &sha('b')])).ends_with("the forge has no merge commit"));
+        let record = world.files["inputs-1.md"].clone();
+        world.file("inputs-1.md", &record.replace(&sha('c'), "-"));
+        for commit in [None, Some("-".to_owned()), Some(sha('c'))] {
+            world.forge.state().changes.get_mut(&world.pr(1)).expect("lower").merge_commit = commit;
+            assert!(blocked(&world.judge(&["-", &sha('b')])).contains("was read as merged at -"));
+        }
+        world.prs.reverse();
+        assert!(blocked(&world.judge(&["-", &sha('b')])).starts_with("round 1 read "));
+    }
+}
+
+/// #9764 acceptance 3: two reviewers that read different heads agree on none.
+#[test]
+fn readings_of_different_heads_block() {
+    for kind in KINDS {
+        let mut world = World::new(kind);
+        world.review(&sha('a'), "");
+        world.file("findings-1-cursor.md", &format!("heads: {}\n", sha('b')));
+        for head in [sha('a'), sha('b')] {
+            let verdict = world.judge(&[&head]);
+            assert!(blocked(&verdict).contains("readings disagree"), "{verdict:?}");
+        }
+        // One good answer, one whose heads are not the PRs'.
+        for heads in [format!("heads: {},{}\n", sha('b'), sha('c')), "result: none\n".to_owned()] {
+            world.file("findings-1-cursor.md", &heads);
+            let verdict = world.judge(&[&sha('a')]);
+            assert!(blocked(&verdict).starts_with("findings-1-cursor.md has no"), "{verdict:?}");
+        }
+        world.files.remove("findings-1-cursor.md");
+        asked(&mut world, &[(&sha('a'), "b0")]);
+        let record = world.files["inputs-1.md"].replace("step: s1", "step: s2");
+        world.file("inputs-1.md", &record);
+        assert_eq!(blocked(&world.judge(&[&sha('a')])), "inputs-1.md is step s2's");
     }
 }

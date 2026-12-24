@@ -11,7 +11,7 @@ use super::{
     bindings::{bindings_dir, state_dir, write_binding},
     locks::{EpicLocks, hold_blocking, unlock, write_line},
     looping::{loop_dir, take_answers},
-    operator_answers::hold_ledger,
+    operator_answers::{hold_ledger, pending},
     read_file,
     steps::check_continuation_file,
     write_atomic,
@@ -33,9 +33,9 @@ use larch_core::implement_epic::{
     limit::RunLimit,
     looping::{
         SessionHandback, SessionVerdict, no_run_line, parse_session_for, raise_line,
-        tab_question_line, tripped_line,
+        recorded_entry, tab_question_line, tripped_line,
     },
-    operator_answers::{ASKED, Answered, answerable, asked_rows, render_asked},
+    operator_answers::{ASKED, Answered, answerable, asked_rows, in_answers_md, render_asked},
     panel_pins::{Cli, ReviewerProbe},
     records::{gather, parse_costs, to_cents},
     settings::{ENV_PREFIX, dollars, parse_dollars, parse_protocol},
@@ -881,7 +881,8 @@ fn read_handback(dir: &Path, n: u32, limited: bool) -> Result<SessionHandback, S
 
 /// Keep session `n`'s question rows for the operator's answers (#9159):
 /// write them to `asked.tsv` and carry each open answer recorded
-/// mid-session into `answers.md`. The rows kept.
+/// mid-session, and each a settle cut short must finish with, into
+/// `answers.md`. The rows kept.
 fn keep_questions(
     dir: &Path,
     own: Option<&Path>,
@@ -895,8 +896,20 @@ fn keep_questions(
         let kept = asked_rows(&asked, &run.display().to_string());
         let answers = super::granting::read_ledger(&dir.join("answers.md"))?;
         let answered = Evidence::<Answered>::read(dir)?;
+        // A settle cut short used its answer, and the operator can give no
+        // other: the next start names those words too.
+        let mut used = Vec::new();
+        for asked in &kept {
+            let answer = pending(dir, &answered, &asked.reference, &asked.question)?;
+            used.extend(answer.map(|answer| (asked, answer)));
+        }
         write_atomic(&dir.join(ASKED), &render_asked(&kept))?;
-        let carried = answered.carried(&kept, &answers);
+        let mut carried = answered.carried(&kept, &answers);
+        for (asked, answer) in used {
+            if !in_answers_md(&format!("{answers}{carried}"), &asked.reference) {
+                carried.push_str(&recorded_entry(&asked.reference, &asked.question, &answer));
+            }
+        }
         if !carried.is_empty() {
             write_atomic(&dir.join("answers.md"), &format!("{answers}{carried}"))?;
         }

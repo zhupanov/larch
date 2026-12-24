@@ -29,6 +29,53 @@ pub fn question_number(reference: &str) -> Option<u32> {
     reference.strip_prefix('q')?.parse().ok()
 }
 
+/// What a person step's note begins the steps it holds with.
+const NOTE_HOLDS: &str = "holds: ";
+
+/// The steps a person step's `note` records that it holds (#9773): its part
+/// `holds: <steps or ->`, the note's parts split at `; `. `None` when the
+/// note records nothing.
+#[must_use]
+pub fn person_holds(note: &str) -> Option<Vec<&str>> {
+    let steps = note
+        .split("; ")
+        .find_map(|part| part.strip_prefix(NOTE_HOLDS))?;
+    Some(
+        steps
+            .split(',')
+            .map(str::trim)
+            .filter(|step| !step.is_empty() && *step != "-")
+            .collect(),
+    )
+}
+
+/// `note` recording that its person step holds `holds`, or `holds: -` for
+/// none, in place of what it recorded before; its other parts stay.
+#[must_use]
+pub fn note_holding(note: &str, holds: &[String]) -> String {
+    let mut parts: Vec<String> = note
+        .split("; ")
+        .filter(|part| !part.is_empty() && !part.starts_with(NOTE_HOLDS))
+        .map(str::to_owned)
+        .collect();
+    let steps = if holds.is_empty() {
+        "-".to_owned()
+    } else {
+        holds.join(",")
+    };
+    parts.push(format!("{NOTE_HOLDS}{steps}"));
+    parts.join("; ")
+}
+
+/// Whether `log`, a step's timeline, says the step was held for `person`.
+#[must_use]
+pub fn logged_held_for(log: &str, person: &str) -> bool {
+    let held = format!("escalate: held for {person}: ");
+    log.lines()
+        .filter_map(logged)
+        .any(|text| text.starts_with(&held))
+}
+
 /// What adding a row did.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Added {
@@ -219,7 +266,8 @@ pub enum Change {
     /// A question added again after an add that wrote its row: only its
     /// `ask` line may still be missing.
     Retried,
-    /// An approval row gained holds and a new why, or became an author row.
+    /// An approval row gained holds and a new why, or became an author row;
+    /// or a person row gained holds, keeping its why, which an answer names.
     Changed,
     /// The listed row stays as it was.
     Kept,
@@ -249,7 +297,7 @@ pub struct AddedTwo {
     /// The row as listed afterwards.
     pub row: WaitingRow,
     /// The lines to log; a retry's `ask` is logged only where the log lacks
-    /// it (see [`logged_since_answer`]).
+    /// it (see [`logged_asking`]).
     pub logs: Vec<LogLine>,
 }
 
@@ -260,8 +308,9 @@ pub struct AddedTwo {
 /// otherwise a question takes the next `q<n>`. An approval row added again
 /// gains the new holds after its own and the new why, keeping `since`; an
 /// author add for a PR listed as `approval` turns that row into the author
-/// row the same way. Any other listed ref is kept. `has` says whether the
-/// run has a step.
+/// row the same way. A person row gains the new holds and keeps its why; its
+/// lines are given again, for the caller to log where they are missing. Any
+/// other listed ref is kept. `has` says whether the run has a step.
 ///
 /// # Errors
 /// Refuses an empty ref for a non-question.
@@ -303,6 +352,27 @@ pub fn add_two(
         }
         request.reference.to_owned()
     };
+    if let Some(row) = rows
+        .iter_mut()
+        .find(|row| row.reference == reference && row.kind == kind && kind == WaitingKind::Person)
+    {
+        let before = row.holds.len();
+        for step in request.holds {
+            if !row.holds.contains(step) {
+                row.holds.push(step.clone());
+            }
+        }
+        return Ok(AddedTwo {
+            reference,
+            change: if row.holds.len() > before {
+                Change::Changed
+            } else {
+                Change::Kept
+            },
+            row: row.clone(),
+            logs: add_logs_two(row, request.now, has),
+        });
+    }
     if let Some(row) = rows.iter_mut().find(|row| row.reference == reference) {
         let gains = row.kind == WaitingKind::Approval
             && matches!(kind, WaitingKind::Approval | WaitingKind::Author);
@@ -384,23 +454,37 @@ fn logged(line: &str) -> Option<&str> {
         .map(|(_, rest)| rest)
 }
 
-/// Whether `log` already has `line`'s `<phase>: <text>` after its last
-/// `answer:` line for `reference`, as a retried question's `ask` checks.
+/// Whether `log` has `line`'s `<phase>: <text>` at any time.
 #[must_use]
-pub fn logged_since_answer(log: &str, reference: &str, line: &str) -> bool {
-    let Some(wanted) = logged(line) else {
-        return false;
+pub fn has_logged(log: &str, line: &str) -> bool {
+    logged(line).is_some_and(|wanted| log.lines().filter_map(logged).any(|text| text == wanted))
+}
+
+/// Whether `log` has `line`'s `<phase>: <text>` at `since` or later.
+#[must_use]
+pub fn logged_since(log: &str, since: &str, line: &str) -> bool {
+    let entry = |line: &'_ str| -> Option<(String, String)> {
+        let (time, text) = line.strip_prefix("- ")?.split_once(' ')?;
+        Some((time.to_owned(), text.to_owned()))
     };
+    entry(line).is_some_and(|(_, wanted)| {
+        log.lines()
+            .filter_map(entry)
+            .any(|(time, text)| time.as_str() >= since && text == wanted)
+    })
+}
+
+/// Whether a retried add of the row listed as `reference` since `since` owes
+/// `log` no `line`: the log has it since then, or has the `answer` of a
+/// settle under way, which no `ask` may follow.
+#[must_use]
+pub fn logged_asking(log: &str, since: &str, reference: &str, line: &str) -> bool {
     let answer = format!("answer: {reference} holds ");
-    let mut found = false;
-    for text in log.lines().filter_map(logged) {
-        if text.starts_with(&answer) {
-            found = false;
-        } else if text == wanted {
-            found = true;
-        }
-    }
-    found
+    logged_since(log, since, line)
+        || log
+            .lines()
+            .filter_map(|line| line.strip_prefix("- ")?.split_once(' '))
+            .any(|(time, text)| time >= since && text.starts_with(&answer))
 }
 
 /// Protocol 2's one-line summary of the list: `waitlist <rows> <refs>`,
@@ -610,7 +694,8 @@ mod tests {
         assert_eq!(first.logs[0].line, "- t ask: q4 holds s2: which way?");
 
         // The add failed after its row: the retry under the recorded ref
-        // logs the ask again unless the log has it since the last answer.
+        // logs the ask again unless the log has it since the row was added,
+        // or a settle under way logged its answer.
         let recorded = vec!["q4".to_owned()];
         let retry = add_two(
             &mut rows,
@@ -620,11 +705,15 @@ mod tests {
         .expect("retry");
         assert_eq!((retry.change, rows.len()), (Change::Retried, 1));
         assert_eq!(retry.logs[0].line, "- t ask: q4 holds s2: which way?");
-        let log = "- a ask: q4 holds s2: which way?\n";
-        assert!(logged_since_answer(log, "q4", &retry.logs[0].line));
-        let answered = format!("{log}- b answer: q4 holds s2: yes\n");
-        assert!(!logged_since_answer(&answered, "q4", &retry.logs[0].line));
-        assert!(!logged_since_answer("", "q4", &retry.logs[0].line));
+        let ask = "- b ask: q4 holds s2: which way?\n";
+        let answer = "- c answer: q4 holds s2: yes\n";
+        let owed = |log: &str, since| !logged_asking(log, since, "q4", &retry.logs[0].line);
+        assert!(!owed(ask, "b"));
+        assert!(!owed(&format!("{ask}{answer}"), "b"));
+        assert!(!owed(answer, "b"));
+        assert!(owed("", "b"));
+        assert!(owed("- c answer: q40 holds s2: yes\n", "b"));
+        assert!(owed(&format!("{ask}{answer}"), "d"), "an earlier asking");
 
         // Another why, an unrecorded add, or other holds keep the row.
         for (why, recorded, held) in [

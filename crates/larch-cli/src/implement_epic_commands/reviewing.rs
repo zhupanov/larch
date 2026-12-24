@@ -9,13 +9,15 @@
 //! are [`larch_core::implement_epic::reviewed`]'s.
 
 use super::{
-    Outcome, ReviewedArgs, Run, Verb, binding::with_forge, checkpoint, round_files, steps,
+    Outcome, ReviewedArgs, Run, Verb, binding::with_forge, checkpoint, round_files, round_inputs,
+    steps,
 };
 use larch_core::implement_epic::{
     checks::Files,
     ci::full_sha,
     cost::cli::USAGE_FILE,
     forge::RunForge,
+    inputs::fault,
     reviewed::{self, Verdict},
     rounds,
     table::{Step, StepKind},
@@ -24,6 +26,10 @@ use std::{fs, path::Path};
 
 /// Exit status of a `blocked` gate.
 const BLOCKED: u8 = 4;
+
+/// The note of a step whose rounds an earlier larch ran.
+const NO_RECORD: &str =
+    "its rounds have no inputs-<n>.md: a target changed since the review is not seen";
 
 /// Judge `step` landing `heads` on `prs`. With `fetch`, a step whose files
 /// show no review, or that holds carried copies of round or session files,
@@ -57,8 +63,21 @@ pub(super) async fn gate(
             }
         }
     }
-    let (files, usage) = inputs(step, &dir)?;
-    reviewed::judge(
+    let (mut files, usage) = inputs(step, &dir)?;
+    // An addition to another record than its round's counts for nothing.
+    for (name, text) in files.clone() {
+        if let Some(why) = fault(&step.name, &name, &text, &files)
+            && name.matches('-').count() > 1
+        {
+            files.remove(&name);
+            let line = format!("skipped {name}: {why}");
+            eprintln!("{line}");
+            if fetch && let Err(why) = steps::note_once(run, &step.name, &line) {
+                eprintln!("{why}");
+            }
+        }
+    }
+    let verdict = reviewed::judge(
         forge,
         &judged(
             step,
@@ -70,7 +89,17 @@ pub(super) async fn gate(
         ),
     )
     .await
-    .map_err(|failure| failure.to_string())
+    .map_err(|failure| failure.to_string())?;
+    // A gate with no fetch, `land --check`'s among them, writes nothing.
+    if fetch
+        && matches!(verdict, Verdict::Reviewed(_))
+        && step.kind == StepKind::Issue
+        && !round_inputs::recorded(&files, prs)
+        && let Err(why) = steps::note_once(run, &step.name, NO_RECORD)
+    {
+        eprintln!("{why}");
+    }
+    Ok(verdict)
 }
 
 /// The gate when the step's files alone decide it, with no forge read:

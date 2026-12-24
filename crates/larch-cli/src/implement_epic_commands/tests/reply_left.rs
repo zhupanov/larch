@@ -279,6 +279,45 @@ mod reply_left_tests {
         }
     }
 
+    /// #9775: an unanswered stop gives no successor, since the job may still
+    /// run; the anomaly says so.
+    fn unanswered(kind: ForgeKind) {
+        let world = world(kind, Vec::new());
+        let end = |lines: &[&str]| {
+            replying::jobs_stopped(
+                &world.run,
+                "s3",
+                &dir(&world, "s3"),
+                "s3 own",
+                "no form",
+                lines.iter().map(|line| (*line).to_owned()).collect(),
+            )
+            .expect("the end of the stop")
+        };
+        assert_eq!(
+            end(&["stopped s3 ci-wait", "unanswered s3 cli-1 4242"]),
+            [
+                "stopped s3 ci-wait",
+                "unanswered s3 cli-1 4242",
+                "no-successor s3: a job may still run; repeat stop-jobs --step s3 until it prints no unanswered line",
+            ]
+        );
+        assert!(!dir(&world, "s3").join("deadline").exists());
+        let anomalies = world.run.read("anomalies.md");
+        assert!(anomalies.contains("started no successor"), "{anomalies}");
+        assert_eq!(
+            end(&["stopped s3 cli-1"]),
+            ["stopped s3 cli-1", "successor s3 why=stale"]
+        );
+    }
+
+    #[test]
+    fn an_unanswered_stop_holds_the_successor_on_both_forges() {
+        for kind in KINDS {
+            unanswered(kind);
+        }
+    }
+
     /// Acceptance 3: a fixer started and not ended keeps the owner's path.
     fn fixers(kind: ForgeKind) {
         let world = world(kind, Vec::new());

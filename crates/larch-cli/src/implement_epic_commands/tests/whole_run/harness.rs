@@ -33,7 +33,7 @@ use larch_core::gitlab::{GitLabHost, GitLabProjectPath};
 use larch_core::implement_epic::{
     blocks::{self, DurableState},
     cost::cli::USAGE_FILE,
-    forge::ForgeKind,
+    forge::{AccessTier, ForgeKind},
     is_token,
     panel_pins::report_lines,
     settings::Settings,
@@ -140,6 +140,11 @@ impl Harness {
     pub fn new(kind: ForgeKind) -> Self {
         let epic = names(kind).epic;
         let world = World::new(kind, epic);
+        // The run's account wrote every issue, so a reformat block needs it
+        // to have write access.
+        for project in [names(kind).app, names(kind).lib] {
+            world.forge.set_tier(project, "run-bot", AccessTier::Write);
+        }
         world.forge.add_issue(epic, "[EPIC] Ship it", "Plan.\n");
         let panel = FakePanel::new(&world.scratch().join("panel"));
         set_test_var("PATH", &panel.path());

@@ -10,6 +10,7 @@ use super::{
     watching::{pricing, session_costs},
 };
 use larch_core::implement_epic::{
+    authority::session_comments,
     cost::{Pricing, render_agents, render_rows},
     cost_table::{Charged, Inputs, StepInput, none_line, render},
     forge::RunForge,
@@ -111,10 +112,7 @@ struct Recorded {
 /// # Errors
 /// Names a costs comment that can't be read.
 async fn recorded(forge: &dyn RunForge, epic: &str) -> RunResult<BTreeMap<String, Recorded>> {
-    let comments = forge
-        .comments(epic)
-        .await
-        .map_err(|error| error.to_string())?;
+    let comments = session_comments(forge, epic).await?;
     let gathered = gather(&comments);
     if let Some(fault) = gathered
         .faults
