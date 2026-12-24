@@ -136,7 +136,7 @@ The agent tool-contract checks (rules A012 and A013) are owned by the pinned `ag
 
 #### Reserved skill names
 
-A tool runs its own command when a skill has the same name, so `larch lint rule reserved-skill-names` refuses such a name. It compares whole names: `/status-report` is fine although `/status` is taken. A skill that can also be typed as `/larch:<name>` is checked by its bare name. Each skill must declare its name on an unindented `name:` line of its frontmatter; other YAML forms are refused, because they could hide a name from the rule.
+A tool runs its own command when a skill has the same name, so `larch lint rule reserved-skill-names` refuses such a name. It compares whole names: `/status-report` is fine although `/status` is taken. A skill that can also be typed as `/larch:<name>` is checked by its bare name. Each skill must declare its name on an unindented `name:` line of its frontmatter, and every other unindented line there must be a plain `key:` line or a comment; other YAML forms are refused, because they could hide a name from the rule.
 
 `crates/larch-lint/data/reserved-skill-names.toml` has one `[[hosts]]` row per tool. A row records the version it applies to (`scope`), the date it was read (`checked`), where it was read (`sources`), and how the tool compares names (`matching`). A missing field, a malformed name, or a name listed twice stops the rule with exit code 2.
 

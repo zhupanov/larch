@@ -103,6 +103,9 @@ fn rejects_frontmatter_that_hides_the_declared_name() {
         "  name: clear\n  description: fixture",
         "{name: clear, description: fixture}",
         "{\n  name: clear,\n  description: fixture\n}",
+        "{\"name\": \"clear\", \"description\": \"fixture\", \"metadata\": {\n\"name\": \"harmless\"\n}}",
+        "  {name: clear, metadata: {\nname: harmless\n  }}",
+        "\"na\\x6de\": clear\nmetadata: {\nname: harmless\n  }",
         "? name\n: clear",
         "description: fixture",
     ] {

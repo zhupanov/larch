@@ -229,9 +229,10 @@ fn invalid(message: impl std::fmt::Display) -> LintError {
 
 /// Collect the directory name and the declared name of every entry file.
 ///
-/// A skill must declare its name on a plain unindented line. Every other YAML
-/// form, such as an indented or a flow-style mapping, is a finding, so it can't
-/// hide a name from this rule.
+/// A skill must declare its name on a plain unindented line, in frontmatter
+/// whose other unindented lines are plain keys too. Every other YAML form, such
+/// as an indented or a flow-style mapping, is a finding, so it can't hide a name
+/// from this rule.
 fn public_names(
     repository: &Repository,
     findings: &mut Vec<Finding>,
@@ -245,7 +246,8 @@ fn public_names(
             findings.push(Finding::new(
                 path.as_str(),
                 1,
-                "frontmatter must declare the skill on an unindented `name: <name>` line",
+                "frontmatter must declare the skill on an unindented `name: <name>` line, \
+                 and its other unindented lines must be plain `key:` lines or comments",
             ));
         }
         if declared.iter().all(|(_, name)| name != directory) {
@@ -273,6 +275,9 @@ fn public_names(
 }
 
 /// Return each distinct frontmatter `name` without its quotes or slash.
+///
+/// Return none when the frontmatter isn't a block mapping of plain unindented
+/// keys. Only in that form is every top-level key at the start of a line.
 fn declared_names(source: &str) -> Vec<(u32, String)> {
     let mut lines = (1_u32..).zip(source.lines());
     if lines
@@ -282,11 +287,26 @@ fn declared_names(source: &str) -> Vec<(u32, String)> {
         return Vec::new();
     }
     let mut names: Vec<(u32, String)> = Vec::new();
+    let mut in_mapping = false;
     for (number, line) in lines.take_while(|(_, line)| line.trim_end() != "---") {
-        let Some((key, value)) = line.split_once(':') else {
+        if line.trim().is_empty() || line.starts_with('#') {
             continue;
+        }
+        if line.starts_with(char::is_whitespace) {
+            if in_mapping {
+                continue;
+            }
+            return Vec::new();
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            return Vec::new();
         };
-        if line.starts_with(char::is_whitespace) || unquote(key) != "name" {
+        let key = unquote(key);
+        if !is_plain_key(key) {
+            return Vec::new();
+        }
+        in_mapping = true;
+        if key != "name" {
             continue;
         }
         let value = value.split(" #").next().unwrap_or_default();
@@ -297,6 +317,13 @@ fn declared_names(source: &str) -> Vec<(u32, String)> {
         }
     }
     names
+}
+
+fn is_plain_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 fn unquote(value: &str) -> &str {
