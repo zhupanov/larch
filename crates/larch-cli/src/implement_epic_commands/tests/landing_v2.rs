@@ -542,12 +542,12 @@ mod landing_v2_tests {
     }
 
     /// Run `act` as the read of a change after `reads` more starts.
-    fn after_reads(forge: Arc<FakeRunForge>, reads: u32, act: Box<dyn FnOnce() + Send>) {
+    fn after_reads(forge: &Arc<FakeRunForge>, reads: u32, act: Box<dyn FnOnce() + Send>) {
         let hook: Box<dyn FnOnce() + Send> = if reads == 0 {
             act
         } else {
             let next = forge.clone();
-            Box::new(move || after_reads(next, reads - 1, act))
+            Box::new(move || after_reads(&next, reads - 1, act))
         };
         forge
             .state()
@@ -580,7 +580,7 @@ mod landing_v2_tests {
         forge.state().before.insert(
             "update_branch".to_owned(),
             CallHook(Box::new(move || {
-                after_reads(reads, 2, Box::new(catch_up));
+                after_reads(&reads, 2, Box::new(catch_up));
             })),
         );
         landing
