@@ -923,8 +923,8 @@ impl GitHubResponseLimits {
 
 /// Scope for the overall deadline of one paginated issue-list operation.
 ///
-/// The exhaustive-history exception keeps each page read bounded while its
-/// caller owns a separately bounded aggregate deadline.
+/// The exhaustive-history exception gives each page read its own deadline. The
+/// policy's page limit bounds how many pages one operation may read.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GitHubIssueListTimeoutScope {
     /// One overall deadline covers the complete paginated issue list.

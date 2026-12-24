@@ -21,15 +21,16 @@ use larch_adapters::{
 };
 use larch_core::{
     BlockerSnapshotRow, FreshnessVerdict, GitHubIssue, GitHubIssueState, GitHubRepositoryRef,
-    GitHubService, GovernanceGateVerdict, GovernanceIssueSnapshot, IssueMutationSnapshot,
-    OrderedJson, OwnerAdmissionRequest, OwnerAdmissionVerdict, PLAN_MARKER, ParityVerdict,
-    PlanReceipt, REASON_BLOCKER_READ_UNAVAILABLE, REASON_PLAN_BASE_SCOPE_UNAVAILABLE,
-    REASON_STALE_PLAN_BASE_SCOPE, ReceiptFreshnessRequest, ReceiptRefreshStage, RepositoryName,
-    RepositoryRead, Revision, ScopeFile, ScopeSnapshot, compare_blocker_parity,
-    declared_scope_paths, evaluate_governance_gate, evaluate_owner_admission, format_gate_refusal,
-    hash_blocker_rows, hash_owner_rows, hash_plan_block, parse_named_block,
-    parse_native_blocker_refs, parse_owner_block, parse_receipt, python_json_dumps,
-    redact_secrets_only, upsert_receipt, validate_receipt_freshness, validate_run_id,
+    GitHubService, GovernanceGateVerdict, GovernanceIssueSnapshot, IMPLEMENTING_PREFIX,
+    IssueMutationSnapshot, OrderedJson, OwnerAdmissionRequest, OwnerAdmissionVerdict, PLAN_MARKER,
+    ParityVerdict, PlanReceipt, REASON_BLOCKER_READ_UNAVAILABLE,
+    REASON_PLAN_BASE_SCOPE_UNAVAILABLE, REASON_STALE_PLAN_BASE_SCOPE, ReceiptFreshnessRequest,
+    ReceiptRefreshStage, RepositoryName, RepositoryRead, Revision, ScopeFile, ScopeSnapshot,
+    compare_blocker_parity, declared_scope_paths, evaluate_governance_gate,
+    evaluate_owner_admission, format_gate_refusal, hash_blocker_rows, hash_owner_rows,
+    hash_plan_block, parse_implementation_lease, parse_named_block, parse_native_blocker_refs,
+    parse_owner_block, parse_receipt, python_json_dumps, redact_secrets_only, upsert_receipt,
+    validate_receipt_freshness, validate_run_id,
 };
 
 use crate::{
@@ -39,7 +40,7 @@ use crate::{
     github_repository_resolution::{repository_ref, repository_repo},
     github_service::{ServiceFailure, list_exhaustive_issues_for_state, with_github_service},
     issue_mutation_support::{authorization_request, flat_error},
-    issue_wire_commands::named_block_mutation_request_for_run,
+    issue_wire_commands::{named_block_mutation_request_for_run, resolve_named_block_run_id},
 };
 
 const GATE_PROGRAM: &str = "larch issue governance-gate";
@@ -50,6 +51,9 @@ const REFRESH_USAGE: &str = "usage: larch plan-receipt refresh [-h] --issue ISSU
 const REFRESH_HELP: &str = "usage: larch plan-receipt refresh [-h] --issue ISSUE [--repo REPO] --repo-root\n                                  REPO_ROOT --preflight-tmpdir\n                                  PREFLIGHT_TMPDIR --base-ref BASE_REF\n                                  --previous-base-sha PREVIOUS_BASE_SHA\n                                  --base-sha BASE_SHA [--run-id RUN_ID]\n                                  [--stage STAGE]\n\noptions:\n  -h, --help            show this help message and exit\n  --issue ISSUE\n  --repo REPO\n  --repo-root REPO_ROOT\n  --preflight-tmpdir PREFLIGHT_TMPDIR\n  --base-ref BASE_REF\n  --previous-base-sha PREVIOUS_BASE_SHA\n  --base-sha BASE_SHA\n  --run-id RUN_ID       implementation run lease; required after Step 0 when\n                        no RUN_ID/LARCH_RUN_ID/SESSION_ID env key names it\n  --stage STAGE         scope-drift record stage: preflight (default) or ship";
 /// Operator guidance appended to the lease refusal a managed-prefix title raises.
 const MISSING_LEASE_GUIDANCE: &str = "missing-lease: a managed-prefix title ([IMPLEMENTING] after Step 0) accepts the receipt refresh only under the implementation run lease; pass --run-id <LARCH_RUN_ID from session-env.sh> or export LARCH_RUN_ID";
+/// Refusal for an implementing issue whose body does not prove who owns it.
+const MISSING_STORED_LEASE: &str =
+    "missing-lease: the [IMPLEMENTING] issue body carries no valid implementation lease";
 const MAX_SCOPE_FILES: usize = 20_000;
 const MAX_SCOPE_DIFF_ROWS: usize = 128;
 
@@ -620,6 +624,7 @@ fn refresh_receipt(request: &RefreshArguments) -> Result<PlanReceipt, String> {
         persist_refreshed_receipt(
             service,
             cancellation,
+            &repository,
             &repository_ref,
             request,
             &expected_plan_sha,
@@ -815,9 +820,28 @@ fn render_scope_diff_rows(rows: &[String]) -> Result<String, String> {
     Ok(indented)
 }
 
+/// Require an implementing issue's stored lease to name the refreshing run.
+fn require_stored_lease(snapshot: &IssueMutationSnapshot, run_id: &str) -> Result<(), String> {
+    if !snapshot.title.starts_with(IMPLEMENTING_PREFIX) {
+        return Ok(());
+    }
+    let explicit = run_id.trim();
+    let run_id = if explicit.is_empty() {
+        resolve_named_block_run_id("").ok_or_else(|| MISSING_LEASE_GUIDANCE.to_owned())?
+    } else {
+        explicit.to_owned()
+    };
+    let stored = parse_implementation_lease(&snapshot.body)
+        .ok_or_else(|| MISSING_STORED_LEASE.to_owned())?;
+    (stored.run_id == run_id)
+        .then_some(())
+        .ok_or_else(|| "lease-run-mismatch".to_owned())
+}
+
 async fn persist_refreshed_receipt(
     service: &OctocrabGitHubService,
     cancellation: &Cancellation,
+    git: &GixRepository,
     repository: &GitHubRepositoryRef,
     request: &RefreshArguments,
     expected_plan_sha: &str,
@@ -828,6 +852,7 @@ async fn persist_refreshed_receipt(
         .read_snapshot(repository, request.issue, cancellation)
         .await
         .map_err(|error| error.reason().to_owned())?;
+    require_stored_lease(&snapshot, &request.run_id)?;
     if parse_receipt(&snapshot.body).as_ref() != Some(prior) {
         return Err("plan-receipt-refresh-source-receipt-mismatch".to_owned());
     }
@@ -865,6 +890,8 @@ async fn persist_refreshed_receipt(
         snapshot
     } else {
         let authorization = authorization_request("", "", "", true);
+        // The remote reads above take time, so the base may have moved since.
+        require_base(git, &request.base_ref, &request.base_sha)?;
         owner
             .apply(
                 cancellation,
@@ -999,9 +1026,9 @@ const fn state_upper(state: GitHubIssueState) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        MISSING_LEASE_GUIDANCE, evaluate_live_gate, governance_gate, parse_gate_arguments,
-        parse_refresh_arguments, plan_receipt_refresh, receipt_refresh_stage, refresh_receipt,
-        render_scope_drift,
+        MISSING_LEASE_GUIDANCE, MISSING_STORED_LEASE, evaluate_live_gate, governance_gate,
+        parse_gate_arguments, parse_refresh_arguments, plan_receipt_refresh, receipt_refresh_stage,
+        refresh_receipt, render_scope_drift,
     };
     use crate::{
         github_service::with_test_github_service, issue_wire_commands::resolve_named_block_run_id,
@@ -1310,8 +1337,11 @@ mod tests {
     }
 
     /// Answer each read from `live`; a write is answered `405` and stays in the log.
+    ///
+    /// `on_blocker_read` runs before each native-blocker read is answered.
     fn live_service(
         live: LiveIssues,
+        on_blocker_read: impl Fn() + Send + Sync + 'static,
     ) -> (
         Arc<dyn Fn() -> larch_adapters::github::OctocrabGitHubService + Send + Sync>,
         IssueServiceStub,
@@ -1329,6 +1359,7 @@ mod tests {
             let answer = match path.strip_prefix("/repos/owner/repo/") {
                 _ if request.method != "GET" => return stub_response(405, &json!({})),
                 Some("issues/7/dependencies/blocked_by") => {
+                    on_blocker_read();
                     live.blocked_by.as_ref().map(|numbers| {
                         json!(
                             numbers
@@ -1402,7 +1433,7 @@ mod tests {
             sha(repository, "HEAD").into(),
         ];
         let request = parse_gate_arguments(&arguments).expect("gate arguments");
-        let (github, server) = live_service(live.clone());
+        let (github, server) = live_service(live.clone(), || ());
         let (code, verdict) = with_test_github_service(github, || {
             (governance_gate(&arguments), evaluate_live_gate(&request))
         });
@@ -1526,17 +1557,31 @@ mod tests {
             &lease("run-owner", "2026-08-20T00:00:00Z"),
         )
         .expect("lease");
-        let target = issue_response(7, &managed, &leased, "2026-08-20T00:00:00Z");
+        let malformed = format!(
+            "{}<!-- larch:implementation-lease v1 run_id=run-owner -->\n",
+            fixture.old_body
+        );
         let blocker = issue_response(9, "Blocker", "", "2026-08-20T00:00:00Z");
-        let refresh = |run_id: Option<&str>, blocked_by: &[u64]| {
+        let base_ref = fixture
+            .repository
+            .root()
+            .join(".git/refs/remotes/origin/main");
+        let refresh = |body: &str, run_id: Option<&str>, blocked_by: &[u64], moves_base: bool| {
             let mut arguments = fixture.arguments();
             if let Some(run_id) = run_id {
                 arguments.extend(["--run-id".into(), run_id.into()]);
             }
             let request = parse_refresh_arguments(&arguments).expect("refresh arguments");
-            let (github, server) = live_service(LiveIssues {
+            let target = issue_response(7, &managed, body, "2026-08-20T00:00:00Z");
+            let live = LiveIssues {
                 blocked_by: Some(blocked_by.to_vec()),
-                open: Some(vec![target.clone(), blocker.clone()]),
+                open: Some(vec![target, blocker.clone()]),
+            };
+            let (base_ref, moved) = (base_ref.clone(), format!("{}\n", fixture.previous_base));
+            let (github, server) = live_service(live, move || {
+                if moves_base {
+                    fs::write(&base_ref, &moved).expect("move base ref");
+                }
             });
             let result = with_test_github_service(github, || refresh_receipt(&request));
             let methods = server
@@ -1549,7 +1594,7 @@ mod tests {
         };
 
         // The owning run reaches the write, so each refusal below is its own check.
-        let (_, methods) = refresh(Some("run-owner"), &[]);
+        let (_, methods) = refresh(&leased, Some("run-owner"), &[], false);
         assert!(methods.iter().any(|method| method != "GET"), "{methods:?}");
 
         // An ambient run id names a run other than the lease holder.
@@ -1558,33 +1603,37 @@ mod tests {
         } else {
             "lease-run-mismatch"
         };
-        for (run_id, blocked_by, reason) in [
-            (None, &[][..], unleased),
-            (Some("run-other"), &[], "lease-run-mismatch"),
+        for (body, run_id, blocked_by, reason) in [
+            (&leased, None, &[][..], unleased),
             (
+                &fixture.old_body,
+                Some("run-owner"),
+                &[],
+                MISSING_STORED_LEASE,
+            ),
+            (&malformed, Some("run-owner"), &[], MISSING_STORED_LEASE),
+            (&leased, Some("run-other"), &[], "lease-run-mismatch"),
+            (
+                &leased,
                 Some("run-owner"),
                 &[9],
                 "plan-receipt-refresh-governance-input-mismatch",
             ),
         ] {
-            let (detail, methods) = refresh(run_id, blocked_by);
+            let (detail, methods) = refresh(body, run_id, blocked_by, false);
             assert_eq!(detail, reason);
             assert!(methods.iter().all(|method| method == "GET"), "{reason}");
         }
 
+        // The base moves while the refresh reads its blockers, then stays moved.
+        let (detail, methods) = refresh(&leased, Some("run-owner"), &[], true);
+        assert_eq!(detail, "plan-receipt-refresh-base-moved");
         assert!(
-            fixture
-                .repository
-                .git([
-                    "update-ref",
-                    "refs/remotes/origin/main",
-                    &fixture.previous_base,
-                ])
-                .expect("move base ref")
-                .success()
+            methods.len() > 1 && methods.iter().all(|method| method == "GET"),
+            "{methods:?}"
         );
         assert_eq!(
-            refresh(Some("run-owner"), &[]),
+            refresh(&leased, Some("run-owner"), &[], false),
             ("plan-receipt-refresh-base-moved".to_owned(), vec![])
         );
     }

@@ -436,8 +436,11 @@ After Step 0 the issue carries a managed `[IMPLEMENTING]` title, so
 lease. An explicit `--run-id` (the `LARCH_RUN_ID` from `session-env.sh`) wins;
 without one, the first nonempty environment key of `RUN_ID`, `LARCH_RUN_ID`,
 and `SESSION_ID`, in that order, names the run. With none of them the refresh
-refuses with `missing-lease` guidance, and a run id that differs from the
-body's `larch:implementation-lease` is refused as `lease-run-mismatch`.
+refuses with `missing-lease` guidance. An `[IMPLEMENTING]` body with no valid
+`larch:implementation-lease` is also refused as `missing-lease`, and a run id
+that differs from that lease is refused as `lease-run-mismatch`. The refresh
+rechecks the base target after its GitHub reads, immediately before it applies
+the receipt.
 The effect adapter is
 `crates/larch-cli/src/migration_governance_commands.rs`; effect-free policy is
 `larch_core::migration_governance`.
