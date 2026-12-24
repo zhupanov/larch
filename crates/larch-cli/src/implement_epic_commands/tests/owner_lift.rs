@@ -171,7 +171,7 @@ mod owner_lift_tests {
             }
             By::Grant => {
                 let lib = names(kind).lib;
-                let words = format!("lift anything of {lib}");
+                let words = format!("lift approvals for {lib}");
                 assert_eq!(
                     give(&looped.dir(), lib, &words, &Pace::fake(0)),
                     Ok(vec![format!("granted g1 {lib}")]),

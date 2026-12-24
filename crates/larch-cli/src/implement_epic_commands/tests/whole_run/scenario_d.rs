@@ -143,7 +143,7 @@ fn answer_lift(acts: &Acts, session: &Session) -> String {
 fn grant(acts: &Acts, session: &Session, project: &str) {
     let harness = session.harness;
     let loop_dir = harness.loop_dir().display().to_string();
-    let words = format!("lift any approval {project} owes");
+    let words = format!("lift approvals for {project}");
     harness.operator_types(&words);
     let granted = harness.ok(&[
         "loop-grant",

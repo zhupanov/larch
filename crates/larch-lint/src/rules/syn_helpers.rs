@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use proc_macro2::{TokenStream, TokenTree};
 use syn::{
-    Attribute, Expr, ImplItem, Item, LitStr, Macro, Meta, Pat, Token, UseTree,
+    Attribute, Expr, Ident, ImplItem, Item, LitStr, Macro, Meta, Pat, Token, UseTree,
     punctuated::Punctuated, visit,
 };
 
@@ -142,22 +142,40 @@ pub(super) enum TestCode {
 /// included. Attributes are documentation and configuration, so they are not
 /// read.
 pub(super) fn string_literals(file: &syn::File, test_code: TestCode) -> Vec<(usize, String)> {
+    scanned(file, test_code).literals
+}
+
+/// Return every identifier of a file with its line, on the terms of
+/// [`string_literals`]: each segment of an import or a path, and macro
+/// arguments.
+pub(super) fn identifiers(file: &syn::File, test_code: TestCode) -> Vec<(usize, String)> {
+    scanned(file, test_code).identifiers
+}
+
+fn scanned(file: &syn::File, test_code: TestCode) -> StringLiteralVisitor {
     let mut visitor = StringLiteralVisitor {
         test_code,
         literals: Vec::new(),
+        identifiers: Vec::new(),
     };
     visit::Visit::visit_file(&mut visitor, file);
-    visitor.literals
+    visitor
 }
 
 struct StringLiteralVisitor {
     test_code: TestCode,
     literals: Vec<(usize, String)>,
+    identifiers: Vec<(usize, String)>,
 }
 
 impl StringLiteralVisitor {
     fn skips(&self, attributes: &[Attribute]) -> bool {
         self.test_code == TestCode::Skip && has_cfg_test(attributes)
+    }
+
+    fn push_ident(&mut self, ident: &Ident) {
+        self.identifiers
+            .push((ident.span().start().line, ident.to_string()));
     }
 
     fn scan_tokens(&mut self, tokens: TokenStream) {
@@ -170,7 +188,8 @@ impl StringLiteralVisitor {
                             .push((literal.span().start().line, parsed.value()));
                     }
                 }
-                TokenTree::Ident(_) | TokenTree::Punct(_) => {}
+                TokenTree::Ident(ident) => self.push_ident(&ident),
+                TokenTree::Punct(_) => {}
             }
         }
     }
@@ -187,6 +206,7 @@ impl<'ast> visit::Visit<'ast> for StringLiteralVisitor {
             Item::Macro(item) => &item.attrs,
             Item::Mod(item) => &item.attrs,
             Item::Static(item) => &item.attrs,
+            Item::Use(item) => &item.attrs,
             _ => &[],
         };
         if !self.skips(attributes) {
@@ -203,6 +223,10 @@ impl<'ast> visit::Visit<'ast> for StringLiteralVisitor {
         if !self.skips(attributes) {
             visit::visit_impl_item(self, item);
         }
+    }
+
+    fn visit_ident(&mut self, ident: &'ast Ident) {
+        self.push_ident(ident);
     }
 
     fn visit_lit_str(&mut self, literal: &'ast LitStr) {

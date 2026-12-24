@@ -12,17 +12,16 @@
 
 use super::{
     Run,
-    granting::read_ledger,
     ledger::{RUN_TSV, read_pairs},
     lift_carry,
     lifting::{loop_dir, newest_carry},
 };
 use larch_core::implement_epic::{
+    evidence::{Checked, Evidence, granted_holds},
     forge::{Authorization, LiftKind, RunForge},
-    grants::{GRANTED, GRANTS, parse_granted, parse_grants},
-    landing::{answer_holds, grant_holds, same_change},
+    landing::same_change,
     lift::{Honoured, lift_section_honoured},
-    operator_answers::{ANSWERED, LIFTS, Lift, parse_answered, parse_lifts},
+    operator_answers::Lift,
     table::{Step, project_of},
 };
 use std::path::Path;
@@ -83,22 +82,17 @@ async fn operator(
     head: &str,
 ) -> Result<Authorization, Refused> {
     let no = Refused::No;
-    let lifts = read_ledger(&run.path(LIFTS))
-        .and_then(|text| parse_lifts(&text))
-        .map_err(no)?;
-    let lift = lifts
-        .into_iter()
-        .find(|lift| lift.pr == pr)
-        .ok_or_else(|| Refused::No(format!("the operator lifted no approval of {pr}")))?;
+    let lifts = Evidence::<Lift>::read(&run.dir).map_err(|why| no(why.into()))?;
+    let lift = lifts.of(pr).map_err(no)?;
     if lift.head != head && !same(forge, pr, &lift.head, head).await {
         carried(forge, run, step, pr, &lift.head, head).await?;
     }
     let dir = loop_dir(run).ok_or_else(|| Refused::No("the run has no loop".to_owned()))?;
     valid(run, &dir, &lift).map_err(no)?;
-    let (kind, reference) = match &lift.grant {
-        Some(grant) => (LiftKind::Grant, grant.clone()),
-        None => (LiftKind::Answer, lift.question.clone()),
-    };
+    let (kind, reference) = lift.grant.as_ref().map_or_else(
+        || (LiftKind::Answer, lift.question.clone()),
+        |grant| (LiftKind::Grant, grant.clone()),
+    );
     Ok(Authorization {
         kind,
         reference,
@@ -107,21 +101,19 @@ async fn operator(
 }
 
 /// Whether the record behind `lift` still holds: the used answer with no
-/// hold after it, or the open grant and its `granted.tsv` entry.
-fn valid(run: &Run, dir: &Path, lift: &Lift) -> Result<(), String> {
+/// hold after it, which needs neither grant ledger, or the open grant in the
+/// operator's explicit words and its `granted.tsv` entry.
+fn valid(run: &Run, dir: &Path, lift: &Checked<Lift>) -> Result<(), String> {
     if lift.grant.is_none() {
-        let answered = parse_answered(&read_ledger(&dir.join(ANSWERED))?)?;
-        return answer_holds(&answered, lift);
+        return Evidence::read(dir)?.holds(lift);
     }
-    let grants = parse_grants(&read_ledger(&dir.join(GRANTS))?)?;
-    let granted = parse_granted(&read_ledger(&dir.join(GRANTED))?)?;
     let loop_id = read_pairs(&run.dir.join(RUN_TSV))
         .get("loop_id")
         .cloned()
         .unwrap_or_default();
-    grant_holds(
-        &grants,
-        &granted,
+    granted_holds(
+        &Evidence::read(dir)?,
+        &Evidence::read(dir)?,
         lift,
         &loop_id,
         &run.dir.display().to_string(),

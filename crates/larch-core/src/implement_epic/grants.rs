@@ -2,12 +2,15 @@
 //! every lift question about an agreed step's PR in the projects it names,
 //! for the loop under way, until a hold or the loop's end.
 //!
+//! Their words are the instruction `lift approvals for <projects>` and no
+//! others (#9523).
+//!
 //! The loop directory's `grants.tsv` holds each grant, and `granted.tsv`
 //! each lift a settle took on one. Every function here is pure; the CLI
 //! owns the files and the ledger lock.
 
 use super::ledger::{BROKEN, LedgerRow, broke_before, cell_text};
-use super::operator_answers::{cells, render};
+use super::operator_answers::{all_given, at_head, parsed, render};
 
 /// Every grant of the loop directory.
 pub const GRANTS: &str = "grants.tsv";
@@ -41,35 +44,48 @@ impl Grant {
         self.ended == "-"
     }
 
-    /// The grant's projects.
-    #[must_use]
-    pub fn project_list(&self) -> Vec<&str> {
-        split_projects(&self.projects)
-    }
-
     /// Whether the grant lists `project`, case ignored.
     #[must_use]
     pub fn lists(&self, project: &str) -> bool {
-        self.project_list()
+        split_projects(&self.projects)
             .iter()
             .any(|listed| listed.eq_ignore_ascii_case(project))
     }
 
     /// Whether the grant settles a lift question of the loop `loop_id`
-    /// about a PR of `project`: open, of that loop, and listing it.
-    #[must_use]
-    pub fn covers(&self, loop_id: &str, project: &str) -> bool {
+    /// about a PR of `project`: open, of that loop, and listing it. Whether
+    /// its words give that scope is [`Grant::explicit`]'s.
+    pub(super) fn covers(&self, loop_id: &str, project: &str) -> bool {
         self.open() && self.loop_id == loop_id && self.lists(project)
+    }
+
+    /// Whether the grant's recorded words are the instruction for exactly
+    /// its projects. An earlier grant (before #9523) in other words stays on
+    /// record and lifts nothing more until the operator gives a new one.
+    pub(super) fn explicit(&self) -> bool {
+        instructed(&self.words).is_some_and(|named| named.join(",") == self.projects)
     }
 }
 
-/// The projects of `text`, comma-separated, each trimmed; empty ones dropped.
+/// The projects of `text`, comma-separated, each trimmed.
 #[must_use]
 pub fn split_projects(text: &str) -> Vec<&str> {
-    text.split(',')
-        .map(str::trim)
-        .filter(|project| !project.is_empty())
-        .collect()
+    text.split(',').map(str::trim).collect()
+}
+
+/// The list the instruction `lift approvals for <projects>` names, or `None`
+/// for any other words: the fixed words in any case, white space ignored.
+/// An exclusion or a qualification stays in the list, where it is no path.
+fn instructed(words: &str) -> Option<Vec<&str>> {
+    let mut rest = words.trim();
+    for fixed in ["lift", "approvals", "for"] {
+        let (word, after) = rest.split_once(char::is_whitespace)?;
+        if !word.eq_ignore_ascii_case(fixed) {
+            return None;
+        }
+        rest = after.trim_start();
+    }
+    Some(split_projects(rest))
 }
 
 /// Render `grants.tsv`.
@@ -94,30 +110,30 @@ pub fn render_grants(rows: &[Grant]) -> String {
 /// Read `grants.tsv`; empty text holds no row.
 ///
 /// # Errors
-/// Refuses another header, a row of another width, or a malformed id.
+/// Refuses another header, a row of another width, a malformed id, an empty
+/// cell, or a project that is no path. Words other than the instruction are
+/// read: an earlier grant may hold them (#9523).
 pub fn parse_grants(text: &str) -> Result<Vec<Grant>, String> {
-    cells(text, GRANTS, GRANTS_HEADER)?
-        .into_iter()
-        .map(|cells| match &cells[..] {
-            [grant, loop_id, projects, given, ended, words, by]
-                if grant_number(grant).is_some() =>
-            {
-                Ok(Grant {
-                    grant: grant.clone(),
-                    loop_id: loop_id.clone(),
-                    projects: projects.clone(),
-                    given: given.clone(),
-                    ended: ended.clone(),
-                    words: words.clone(),
-                    by: by.clone(),
-                })
-            }
-            _ => Err(format!(
-                "{GRANTS}: `{}` is not a grant row",
-                cells.join("\t")
-            )),
-        })
-        .collect()
+    parsed(text, GRANTS, GRANTS_HEADER, |cells| match cells {
+        [grant, loop_id, projects, given, ended, words, by]
+            if grant_number(grant).is_some()
+                && all_given(&[loop_id, given, ended, words, by])
+                && split_projects(projects)
+                    .iter()
+                    .all(|project| valid_project(project, true)) =>
+        {
+            Some(Grant {
+                grant: grant.clone(),
+                loop_id: loop_id.clone(),
+                projects: projects.clone(),
+                given: given.clone(),
+                ended: ended.clone(),
+                words: words.clone(),
+                by: by.clone(),
+            })
+        }
+        _ => None,
+    })
 }
 
 /// One row of `granted.tsv`: the lift a settle of `reference`, asked in
@@ -144,24 +160,25 @@ pub fn render_granted(rows: &[Granted]) -> String {
 /// Read `granted.tsv`; empty text holds no row.
 ///
 /// # Errors
-/// Refuses another header or a row of another width.
+/// Refuses another header, a row of another width, a malformed id, an empty
+/// cell, or a row of no PR at a full head.
 pub fn parse_granted(text: &str) -> Result<Vec<Granted>, String> {
-    cells(text, GRANTED, GRANTED_HEADER)?
-        .into_iter()
-        .map(|cells| match &cells[..] {
-            [grant, run, reference, pr, head] if grant_number(grant).is_some() => Ok(Granted {
+    parsed(text, GRANTED, GRANTED_HEADER, |cells| match cells {
+        [grant, run, reference, pr, head]
+            if grant_number(grant).is_some()
+                && all_given(&[run, reference])
+                && at_head(pr, head) =>
+        {
+            Some(Granted {
                 grant: grant.clone(),
                 run: run.clone(),
                 reference: reference.clone(),
                 pr: pr.clone(),
                 head: head.clone(),
-            }),
-            _ => Err(format!(
-                "{GRANTED}: `{}` is not a granted row",
-                cells.join("\t")
-            )),
-        })
-        .collect()
+            })
+        }
+        _ => None,
+    })
 }
 
 /// `<k>` of a grant id `g<k>`.
@@ -176,7 +193,7 @@ pub fn grant_number(grant: &str) -> Option<u32> {
 
 /// The next grant id: one more than any in `rows`.
 #[must_use]
-pub fn next_grant(rows: &[Grant]) -> String {
+pub(super) fn next_grant(rows: &[Grant]) -> String {
     let last = rows
         .iter()
         .filter_map(|row| grant_number(&row.grant))
@@ -198,46 +215,6 @@ pub fn valid_project(project: &str, gitlab: bool) -> bool {
     count_ok && segments.iter().all(|segment| super::is_token(segment))
 }
 
-/// Whether the operator's `words` name `project`, one of the grant's
-/// `projects`: case ignored, as a whole token, either its full path or its
-/// last part when no other project of the grant has that last part.
-#[must_use]
-pub fn names(words: &str, project: &str, projects: &[&str]) -> bool {
-    let text = words.to_ascii_lowercase();
-    let full = project.to_ascii_lowercase();
-    if has_token(&text, &full) {
-        return true;
-    }
-    let last = last_part(&full);
-    let sharing = projects
-        .iter()
-        .filter(|other| last_part(&other.to_ascii_lowercase()) == last)
-        .count();
-    sharing == 1 && has_token(&text, last)
-}
-
-fn last_part(project: &str) -> &str {
-    project.rsplit('/').next().unwrap_or(project)
-}
-
-/// Whether `token` occurs in `text` bounded on both sides by the start, the
-/// end, a space, or punctuation other than `/`, `-`, `_` and `.`.
-fn has_token(text: &str, token: &str) -> bool {
-    if token.is_empty() {
-        return false;
-    }
-    text.char_indices().any(|(at, _)| {
-        text[at..].starts_with(token)
-            && text[..at].chars().next_back().is_none_or(bounds)
-            && text[at + token.len()..].chars().next().is_none_or(bounds)
-    })
-}
-
-fn bounds(character: char) -> bool {
-    character.is_whitespace()
-        || (!character.is_alphanumeric() && !matches!(character, '/' | '-' | '_' | '.'))
-}
-
 /// Why `loop-grant` refuses the `projects` and `words` it was given on a
 /// forge that is GitLab when `gitlab`; `None` when the grant may be given.
 #[must_use]
@@ -246,9 +223,6 @@ pub fn grant_refusal(projects: &str, words: &str, gitlab: bool) -> Option<String
         return Some("a grant needs the operator's words".to_owned());
     }
     let list = split_projects(projects);
-    if list.is_empty() {
-        return Some("a grant needs at least one project".to_owned());
-    }
     let form = if gitlab {
         "group[/subgroup...]/project"
     } else {
@@ -265,9 +239,9 @@ pub fn grant_refusal(projects: &str, words: &str, gitlab: bool) -> Option<String
             return Some(format!("`{project}` is named twice"));
         }
     }
-    list.iter()
-        .find(|project| !names(words, project, &list))
-        .map(|project| format!("the operator's words don't name {project}"))
+    (instructed(words).as_ref() != Some(&list)).then(|| {
+        "the operator's words are not `lift approvals for <projects>` with exactly these projects: ask the operator to type that instruction, with each full project path, comma-separated, and no other words".to_owned()
+    })
 }
 
 /// Whether the loop of the ledger `rows` has ended.
@@ -290,7 +264,7 @@ pub fn loop_ended(rows: &[LedgerRow], asked: bool) -> bool {
 
 /// End every open grant of `rows` that `pick` chooses, with `ended` and
 /// `by`; the ids it ended, in order.
-pub fn end_grants(
+pub(super) fn end_grants(
     rows: &mut [Grant],
     pick: impl Fn(&Grant) -> bool,
     ended: &str,
@@ -341,6 +315,14 @@ pub fn hold_head(input: &str) -> String {
     format!("#### hold\n\nInput: {input}\n\n")
 }
 
+/// Why the earlier grant `id`, in other words than the instruction, lifts
+/// nothing more. It quotes none of them.
+pub(super) fn unconfirmed(id: &str) -> String {
+    format!(
+        "the standing grant {id} was given in words other than `lift approvals for <projects>`, so the operator must give it again in those"
+    )
+}
+
 /// The answer a lift taken on `grant` logs: `by the operator's standing
 /// grant <g>: <words>`.
 #[must_use]
@@ -367,27 +349,6 @@ mod tests {
         }
     }
 
-    /// Acceptance 1 and 2: the naming rule.
-    #[test]
-    fn words_name_a_project_by_its_path_or_unique_last_part() {
-        let one = ["acme/widgets"];
-        assert!(names("just lift acme/widgets", "acme/widgets", &one));
-        assert!(names("Lift WIDGETS, please", "acme/widgets", &one));
-        assert!(names("(widgets)", "acme/widgets", &one));
-        assert!(!names("lift widgets-api", "acme/widgets", &one));
-        assert!(!names("lift widgets_x and widgets.", "acme/widgets", &one));
-        assert!(!names("lift mywidgets", "acme/widgets", &one));
-        assert!(!names("lift other/widgets", "acme/widgets", &one));
-        let two = ["acme/api", "other/api"];
-        assert!(!names("lift api", "acme/api", &two));
-        assert!(!names("lift api", "other/api", &two));
-        assert!(names("lift acme/api", "acme/api", &two));
-        assert!(!names("lift acme/api", "other/api", &two));
-        let deep = ["grp/sub/widgets"];
-        assert!(names("lift widgets", "grp/sub/widgets", &deep));
-        assert!(!names("lift sub", "grp/sub/widgets", &deep));
-    }
-
     #[test]
     fn projects_take_their_forges_path_form() {
         assert!(valid_project("acme/widgets", false));
@@ -406,19 +367,56 @@ mod tests {
         }
     }
 
+    /// #9523: the instruction with exactly the supplied projects, or nothing.
     #[test]
-    fn a_grant_is_refused_unless_its_words_name_each_project() {
-        assert_eq!(
-            grant_refusal("acme/widgets", "lift acme/widgets", false),
-            None
-        );
-        assert!(grant_refusal("acme/widgets", "  ", false).is_some());
-        assert!(grant_refusal("acme/widgets", "lift widgets-api", false).is_some());
-        assert!(grant_refusal("acme", "lift acme", false).is_some());
-        assert!(grant_refusal("acme/api,other/api", "lift api", false).is_some());
-        assert!(grant_refusal("acme/w,acme/w", "lift acme/w", false).is_some());
-        assert!(grant_refusal("g/s/w", "lift w", false).is_some());
-        assert_eq!(grant_refusal("g/s/w", "lift w", true), None);
+    fn a_grant_takes_only_the_instruction_for_exactly_its_projects() {
+        for (projects, words, gitlab) in [
+            ("acme/a", "lift approvals for acme/a", false),
+            (
+                "acme/a,acme/b",
+                " LIFT  Approvals\nfor acme/a , acme/b ",
+                false,
+            ),
+            ("g/s/w", "lift approvals for g/s/w", true),
+        ] {
+            assert_eq!(grant_refusal(projects, words, gitlab), None, "{words}");
+        }
+        for (projects, words, gitlab) in [
+            ("acme/a", "  ", false),
+            ("acme/a", "lift approvals for", false),
+            ("acme/a", "lift acme/a", false),
+            ("acme/a", "please lift approvals for acme/a", false),
+            ("acme/a", "lift approvals for a", false),
+            ("a", "lift approvals for a", false),
+            ("acme/a", "lift approvals for ACME/a", false),
+            ("acme/a", "lift approvals for acme/a please", false),
+            (
+                "acme/a",
+                "lift approvals for acme/a, never for acme/b",
+                false,
+            ),
+            (
+                "acme/a,acme/b",
+                "lift approvals for acme/a, never for acme/b",
+                false,
+            ),
+            (
+                "acme/a, never for acme/b",
+                "lift approvals for acme/a, never for acme/b",
+                false,
+            ),
+            ("acme/a,acme/b", "lift approvals for acme/a", false),
+            ("acme/a", "lift approvals for acme/a,acme/b", false),
+            ("acme/a,", "lift approvals for acme/a,", false),
+            ("acme/a,acme/a", "lift approvals for acme/a,acme/a", false),
+            ("", "lift approvals for ", false),
+            ("g/s/w", "lift approvals for g/s/w", false),
+        ] {
+            assert!(
+                grant_refusal(projects, words, gitlab).is_some(),
+                "{projects}: {words}"
+            );
+        }
     }
 
     #[test]

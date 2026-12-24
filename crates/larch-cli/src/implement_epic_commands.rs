@@ -321,8 +321,9 @@ pub enum ImplementEpicCommand {
     #[command(name = "loop-answer")]
     LoopAnswer(LoopAnswerArgs),
     /// Protocol 2: record the operator's standing grant (#9203): every lift
-    /// question about an agreed step's PR in the projects their words name
-    /// settles as a lift, for the loop under way. Prints `granted <g>
+    /// question about an agreed step's PR in the projects of their instruction
+    /// `lift approvals for <projects>` settles as a lift, for the loop under
+    /// way. Prints `granted <g>
     /// <projects>`.
     #[command(name = "loop-grant")]
     LoopGrant(LoopGrantArgs),

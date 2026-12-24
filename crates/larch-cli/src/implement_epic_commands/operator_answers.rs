@@ -6,7 +6,7 @@
 
 use super::{
     binding::Pace,
-    granting::read_ledger,
+    granting::{put_back, read_ledger, rewrite},
     ledger::{self, questions, session_run},
     locks::{try_lock, unlock},
     origins::take_input,
@@ -14,12 +14,11 @@ use super::{
 };
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::implement_epic::{
+    evidence::Evidence,
     grants::answer_by,
     looping::recorded_entry,
     operator_answers::{
-        ANSWERED, ASKED, Answered, BOUND, LEDGER_LOCK, answer_for, answered_already, binding_of,
-        grant_of, in_answers_md, lift_suffix, parse_answered, parse_asked, parse_bound,
-        render_answered,
+        ASKED, Answered, Bound, LEDGER_LOCK, grant_of, in_answers_md, lift_suffix, parse_asked,
     },
     origins::Input,
 };
@@ -162,24 +161,23 @@ pub fn record(
     }
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing recorded"))?;
     let found = find_question(dir, reference)?;
-    let before = read_ledger(&dir.join(ANSWERED))?;
-    let mut rows = parse_answered(&before)?;
+    let answered = Evidence::<Answered>::read(dir)?;
     let answers = read_ledger(&dir.join("answers.md"))?;
-    if answered_already(&rows, &found.run, reference)
+    if answered.already(&found.run, reference)
         || (!found.running && in_answers_md(&answers, reference))
     {
         return Err(format!("{reference} is answered already"));
     }
-    let bindings = parse_bound(&read_ledger(&dir.join(BOUND))?)?;
+    let bindings = Evidence::<Bound>::read(dir)?;
     let mut row = Answered::new(&found.run, reference, answer, &found.question);
     let mut lines = vec![format!("answered\t{reference}")];
     let mut ended = Vec::new();
-    let binding = binding_of(&bindings, reference, &found.question);
+    let binding = bindings.to(reference, &found.question);
     if binding.is_some() == grant.is_some() {
-        let bound = binding.map(|bound| lift_suffix(&bound.pr, &bound.head));
-        let recorded = rows
-            .iter()
-            .any(|row| row.run == found.run && row.reference == reference);
+        let bound = binding
+            .as_ref()
+            .map(|bound| lift_suffix(&bound.pr, &bound.head));
+        let recorded = answered.count(&found.run, reference) > 0;
         take_input(
             dir,
             inputs,
@@ -189,7 +187,7 @@ pub fn record(
         )
         .map_err(|why| format!("{why}: nothing recorded"))?;
     }
-    match (binding, grant) {
+    match (&binding, grant) {
         (Some(bound), Some(grant)) => {
             grant_of(grant == "lift", answer).clone_into(&mut row.grant);
             row.pr.clone_from(&bound.pr);
@@ -198,14 +196,8 @@ pub fn record(
             if row.grant == "hold" {
                 // A hold first ends the standing grants naming the PR's
                 // project (#9203); `n` makes a retry find the same ones.
-                let asked = bindings
-                    .iter()
-                    .filter(|it| it.run == found.run && it.reference == reference)
-                    .count();
-                let given = rows
-                    .iter()
-                    .filter(|it| it.run == found.run && it.reference == reference)
-                    .count();
+                let asked = bindings.count(&found.run, reference);
+                let given = answered.count(&found.run, reference);
                 let by = answer_by(reference, &found.run, &bound.pr, asked + given);
                 ended = super::granting::end_for_hold(dir, &bound.pr, answer, &by)?;
             }
@@ -223,12 +215,11 @@ pub fn record(
         }
         (None, None) => {}
     }
-    rows.push(row);
-    write_atomic(&dir.join(ANSWERED), &render_answered(&rows))?;
+    rewrite(&answered.with(row))?;
     if !found.running {
         let entry = recorded_entry(reference, &found.question, answer);
         if let Err(why) = write_atomic(&dir.join("answers.md"), &format!("{answers}{entry}")) {
-            let _ = write_atomic(&dir.join(ANSWERED), &before);
+            put_back(&answered);
             return Err(why);
         }
     }
@@ -258,12 +249,11 @@ pub fn settle_question<T>(
         return settle(None);
     };
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing settled"))?;
-    let mut rows = parse_answered(&read_ledger(&dir.join(ANSWERED))?)?;
-    let Some(index) = answer_for(&rows, reference, question) else {
+    let answered = Evidence::<Answered>::read(dir)?;
+    let Some(answer) = answered.to(reference, question) else {
         return settle(None);
     };
-    let settled = settle(Some(&rows[index].answer))?;
-    now.clone_into(&mut rows[index].used);
-    write_atomic(&dir.join(ANSWERED), &render_answered(&rows))?;
+    let settled = settle(Some(&answer.answer))?;
+    rewrite(&answered.using(&answer, now))?;
     Ok(settled)
 }
