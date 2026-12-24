@@ -1287,7 +1287,7 @@ async fn answer<F: Future<Output = ()>>(
             inputs,
             (request.round, request.reviewer().as_str()),
             (request.cli.as_str(), request.attempt),
-            &called.start,
+            (&called.start, &called.end),
             status,
         );
         if let Err(why) = round_files::write_durable(&target.dir, &file, text.as_bytes(), None) {

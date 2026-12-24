@@ -1609,7 +1609,7 @@ pub fn pr_line(pr: &str, branch: &str, target: &str, head: Option<&str>) -> Stri
 }
 
 /// What a review's or a check's brief says under a `reformat:` note.
-pub const REFORMAT_PANEL: &str = "**Reformat**: the step's note starts `reformat:`, so the PR is a formatter's output plus the paths the note names. The staged diffs and fix patches hold those paths alone (staged with `--paths`), the rest only as counts in `diff-<i>.stat`. Judge those paths. No one reads the formatter's part.";
+pub const REFORMAT_PANEL: &str = "**Reformat**: the step's note starts `reformat:`, so the PR is a formatter's output plus the paths the note names. Where `diff-<i>.stat` is staged, the diffs and fix patches hold those paths alone (staged with `--paths`), the rest only as counts in it: judge those paths, and no one reads the rest. With no such file they are whole, since nothing shows that the rest is the formatter's at this head: judge the whole change.";
 
 /// What the fixer's brief says under a `reformat:` note.
 pub const REFORMAT_FIX: &str = "**Reformat**: the step's note starts `reformat:`, so the PR is a formatter's output plus the paths the note names. Beyond the formatters, read and change only those paths. A conflict in any other path takes the default branch's side (`git checkout --theirs -- <path>`); then run the formatters the issue's `reformat` block names, as they are, and commit their output unread, apart from your own change. Never run `git diff` or `git show` on the rest, and never read it.";
