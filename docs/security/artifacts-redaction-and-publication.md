@@ -521,9 +521,9 @@ repair state under the same lock. See
 [Run-log archive format](../run-log-archive.md).
 
 Normal synchronization rejects manifest-less archives and never loads a legacy
-migration descriptor or inventory. The retained legacy parser is available
-only to an explicit operator migration API. It does not discover normal
-repository configuration or change the sync trust boundary.
+migration descriptor or inventory. Only the operator-only `run-log
+cleanup-old-prefixes` command uses the retained legacy parser. It does not
+discover normal repository configuration or change the sync trust boundary.
 
 Corpus-derived evidence in a public run-log audit may record only
 `INVENTORY_SHA256`, aggregate sync counters, and fixed outcome tokens. It must

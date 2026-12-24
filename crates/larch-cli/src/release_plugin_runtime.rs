@@ -38,6 +38,8 @@ const DIRECT_FILES: &[&str] = &[
     "docs/run-log-batches.md",
     "docs/run-log-cli.md",
     "docs/run-log-corpus-audit-2026-08-09.md",
+    "docs/run-log-layout-migration-2026-07-24.md",
+    "docs/run-log-old-prefix-cleanup-2026-12-01.md",
     "docs/run-logs-required-files.tsv",
     "docs/run-logs.md",
     "docs/rust-async-runtime.md",
@@ -564,6 +566,8 @@ mod tests {
         assert!(paths.contains("docs/dev-hook-audit.md"));
         assert!(paths.contains("docs/progress-reporting.md"));
         assert!(paths.contains("docs/run-log-corpus-audit-2026-08-09.md"));
+        assert!(paths.contains("docs/run-log-layout-migration-2026-07-24.md"));
+        assert!(paths.contains("docs/run-log-old-prefix-cleanup-2026-12-01.md"));
         assert!(paths.contains("docs/rust-async-runtime.md"));
         assert!(paths.contains("docs/rust-ci-selection-observation.md"));
         assert!(paths.contains("docs/rust-testing.md"));

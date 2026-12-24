@@ -3,8 +3,7 @@
 `scripts/larch.sh run-log ...` owns Rust run-log initialization, entry writes,
 mutable flushes, transcript capture, durable manifest updates, archive creation,
 materialization, publication, synchronization, storage preflight, and the five
-shared lifecycle verbs, historical layout migration, and retroactive repair
-sweeps.
+shared lifecycle verbs, old-prefix cleanup, and retroactive repair sweeps.
 The language-neutral URI, provider, archive, cache, sync, and error rules live
 in [Run-log storage contracts](run-log-archive.md).
 

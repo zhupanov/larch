@@ -284,12 +284,10 @@ This repository's `tools-config.toml` contains only:
 storage_base_uri = "s3://zhupanov"
 ```
 
-The historical manifest-less archive migration is an explicit operator
-operation, not a normal sync fallback. Drain pending v1 publications before
-cutover. Land and release the new runtime while runs are frozen, complete and
-verify the object migration, commit the new config, prewarm a cold v2 cache,
-then resume. Roll back by restoring the prior plugin release and old remote
-prefixes; old basename-keyed local cache and state remain untouched.
+The one-time migration to the current storage layout completed on 2026-07-24 and
+needs no operator action. The
+[operational record](run-log-layout-migration-2026-07-24.md) is history. Normal
+sync has no fallback for manifest-less archives.
 
 ### Where epics live
 
