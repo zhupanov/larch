@@ -33,8 +33,9 @@ clean_install_test = "clean-install-agent-model-args"
   `crates/larch-cli/tests/clean_install.rs`. Every Rust-owned command with a
   production caller, development skills included, requires one unique matching
   case. So does every Rust-owned agent, state, background-job, release,
-  upgrade, and plugin command, called or not, except `bootstrap self-check`,
-  which the launcher runs before every case.
+  upgrade, plugin, issue, tracking, review, reporting, and analysis command,
+  called or not, except `bootstrap self-check`, which the launcher runs before
+  every case. `INSTALLED_CASE_DOMAINS` lists the exact domains.
 
 The registry also contains one `[[callers]]` row per production path:
 
@@ -58,7 +59,8 @@ Use one workflow for a command or caller change:
    `bin/larch`, Cargo, or a target-directory binary.
 2. Add or update the affected `[[commands]]` row. New live commands use
    `owner = "rust"`, a concrete planning issue, and an exact implementation
-   leaf. Add a clean-install case when the command has a production caller.
+   leaf. Add a clean-install case when the command has a production caller or
+   its domain is in `INSTALLED_CASE_DOMAINS`.
 3. Refresh the caller projection through the verified entrypoint:
 
    ```bash
@@ -119,8 +121,12 @@ binary version and target through `scripts/larch.sh`, and reaches the named
 selector. The missing-coverage diagnostic is
 `clean-install-coverage-missing <domain> <verb>`.
 
-No rule pins the command set of any domain. To retire a command, remove its implementation, row, callers, and clean-install case. The
-other protections of those domains belong to these rules:
+No rule pins the command set of any domain, with one exception: `git-ownership`
+pins the `git` and `push` commands migrated under #7675. To retire a command,
+remove its implementation, row, callers, and clean-install case. Retiring one of
+those `git` or `push` commands also changes `GIT_UMBRELLA_COMMANDS` in
+`crates/larch-lint/src/rules/git_ownership.rs`. The other protections of those
+domains belong to these rules:
 
 | Protection | Owner |
 |---|---|
@@ -135,7 +141,9 @@ other protections of those domains belong to these rules:
 
 The registry's `planning_issue` and `migration_issue` fields stay required, and
 the issue audit below still checks them independently. No rule compares them
-with a fixed list of assignments.
+with a fixed list of assignments, with one exception: `git-ownership` pins the
+`git` and `push` commands migrated under #7675, by the migration issues in
+`GIT_UMBRELLA_ISSUES`, so retiring one also changes `GIT_UMBRELLA_COMMANDS`.
 
 ## Issue audit
 

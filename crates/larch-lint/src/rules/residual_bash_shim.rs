@@ -6,7 +6,7 @@ use regex::Regex;
 
 use crate::{
     Finding, LintError, PathSelector, RepoPath, Repository, Rule, RuleMetadata, RuleOutput,
-    syntax::{leaf_bash_commands, shell_command_words},
+    syntax::{all_shell_command_words, leaf_bash_commands, shell_command_words},
 };
 
 use super::{production_cargo_run::is_fixture_surface, residual_bash_manifest};
@@ -23,6 +23,13 @@ const MESSAGE: &str = "production shell script must be listed in scripts/residua
 
 static ENV_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*=").expect("environment assignment expression is valid")
+});
+
+/// `set` with shell options only. Every other form, such as `set --`, `set -`,
+/// or a bare word, replaces or clears the arguments the wrapper forwards.
+static SET_OPTIONS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^set(?: [-+][eux]+| [-+][eux]*o (?:errexit|nounset|pipefail|xtrace))+$")
+        .expect("shell option expression is valid")
 });
 
 pub static METADATA: RuleMetadata = RuleMetadata::new(
@@ -85,7 +92,10 @@ fn check_refresh_wrapper(
     let source = repository.read_utf8(&wrapper)?;
     let delegates = is_larch_shim(repository, &wrapper, &source)? && {
         let syntax = repository.bash_syntax(&wrapper)?;
-        leaf_bash_commands(&syntax).into_iter().any(|command| {
+        // A `set` whose arguments run commands is not a leaf command.
+        all_shell_command_words(&source)?.iter().all(|words| {
+            words.first().is_none_or(|word| word != "set") || SET_OPTIONS.is_match(&words.join(" "))
+        }) && leaf_bash_commands(&syntax).into_iter().any(|command| {
             let words = shell_command_words(command, &source);
             bootstrap_index(&words).is_some_and(|index| {
                 words[index + 1..] == ["execution-issues", "refresh", "$@"]

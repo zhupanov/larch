@@ -126,6 +126,21 @@ const LATER_DOMAIN_ISSUES: [u64; 12] = [
 /// Domains whose Git operations all have a typed Rust owner: analysis and
 /// developer tooling. A residual row there is an unresolved operation.
 const RESOLVED_DOMAIN_ISSUES: [u64; 2] = [7684, 7685];
+/// Skills that analyze runs, issues, bugs, or costs. They belong to the analysis
+/// domain, #7684, wherever the skill directory is.
+const ANALYSIS_SKILLS: [&str; 11] = [
+    "analyze-bugs",
+    "analyze-issues",
+    "audit-epic",
+    "audit-runs",
+    "difficulty-calibration",
+    "fluff-analysis",
+    "learn-from-bugs",
+    "rejected-analysis",
+    "report-tokens",
+    "validate-merged",
+    "voter-calibration",
+];
 
 static SHELL_GIT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)(?:^[[:space:]]*|[;&|({][[:space:]]*)git[[:space:]]+(?:(?:-C|-c)[[:space:]]+[^[:space:]]+[[:space:]]+)*(?P<op>--version|[a-z][a-z-]*)")
@@ -1141,7 +1156,9 @@ fn is_rust_production(path: &str) -> bool {
 }
 
 fn later_domain_issue(path: &str) -> u64 {
-    if path.contains("/release/")
+    if ANALYSIS_SKILLS.iter().any(|skill| path.contains(skill)) {
+        7684
+    } else if path.contains("/release/")
         || path.starts_with(".claude/skills/release/")
         || path.contains("upgrade-larch")
         || path.contains("check-stale-plugin")
@@ -1164,9 +1181,7 @@ fn later_domain_issue(path: &str) -> u64 {
         7682
     } else if path.contains("/report/") || path.contains("/rendering/") {
         7683
-    } else if path.contains("/research/") || path.starts_with("skills/research")
-        || path.contains("analyze-bugs") || path.contains("learn-from-bugs")
-    {
+    } else if path.contains("/research/") || path.starts_with("skills/research") {
         7684
     } else if path.contains("/lint/")
         || path.contains("rebalance-tests")
@@ -1176,8 +1191,6 @@ fn later_domain_issue(path: &str) -> u64 {
         || path == "Makefile"
     {
         7685
-    } else if path.contains("fluff-analysis") || path.contains("audit-runs") {
-        7684
     } else {
         7686
     }

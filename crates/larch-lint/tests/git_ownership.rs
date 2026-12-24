@@ -523,3 +523,40 @@ fn requires_the_matrix_and_a_typed_owner_for_analysis_and_tooling_operations() {
             "docs/git-operation-inventory.md: required file is missing",
         ));
 }
+
+#[test]
+fn every_analysis_skill_needs_a_typed_owner() {
+    for skill in [
+        ".claude/skills/analyze-bugs",
+        ".claude/skills/analyze-issues",
+        ".claude/skills/audit-runs",
+        ".claude/skills/validate-merged",
+        "skills/audit-epic",
+        "skills/audit-epic-run",
+        "skills/difficulty-calibration",
+        "skills/fluff-analysis",
+        "skills/learn-from-bugs",
+        "skills/rejected-analysis",
+        "skills/report-tokens",
+        "skills/research",
+        "skills/voter-calibration",
+    ] {
+        let path = format!("{skill}/SKILL.md");
+        let repository = TempRepo::new();
+        prepare_repository(&repository);
+        repository.write(&path, b"```bash\ngit status\n```\n");
+        repository.write(
+            "docs/git-operation-inventory.md",
+            inventory(&format!("{path}\tlater-domain\t#7684\tstatus\n")).as_bytes(),
+        );
+        repository.commit_all();
+
+        TempRepo::command_from(repository.path())
+            .args(["rule", "git-ownership"])
+            .assert()
+            .code(1)
+            .stdout(format!(
+                "docs/git-operation-inventory.md:1: Git operation has no current typed owner: {path}\n"
+            ));
+    }
+}

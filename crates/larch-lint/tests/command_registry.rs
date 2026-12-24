@@ -463,3 +463,41 @@ fn a_row_cannot_hand_its_command_to_another_commands_case() {
             "conflicting handoff: fixture walk names installed case clean-install-fixture-run, which runs fixture run",
         ));
 }
+
+#[test]
+fn only_compiled_installed_cases_count_as_coverage() {
+    let walk = r#"CleanInstallCase::new("clean-install-fixture-walk", "fixture", "walk")"#;
+    let run = r#"CleanInstallCase::new("clean-install-fixture-run", "fixture", "run")"#;
+    let unknown = "references unknown clean_install_test \"clean-install-fixture-run\"";
+    let refused = "clean-install fixture row 2 is not a plain CleanInstallCase::new(id, domain, verb)";
+    for (second, expected) in [
+        (format!("{run},"), None),
+        (format!("// {run},"), Some(unknown)),
+        (format!("/* {run}, */"), Some(unknown)),
+        (format!("#[cfg(any())] {run},"), Some(refused)),
+    ] {
+        let repository = TempRepo::new();
+        let other = command_row("rust", Some("clean-install-fixture-walk"))
+            .replace("schema_version = 3\n\n", "")
+            .replace("\"run\"", "\"walk\"");
+        prepare(
+            &repository,
+            &(command_row("rust", Some("clean-install-fixture-run")) + "\n" + &other),
+        );
+        repository.write(
+            "crates/larch-cli/tests/clean_install.rs",
+            format!(
+                "const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[\n    {walk},\n    {second}\n];\n"
+            )
+            .as_bytes(),
+        );
+        repository.commit_all();
+        let assertion = TempRepo::command_from(repository.path())
+            .args(["rule", "command-registry"])
+            .assert();
+        match expected {
+            None => assertion.success().stdout(""),
+            Some(message) => assertion.code(2).stderr(predicate::str::contains(message)),
+        };
+    }
+}

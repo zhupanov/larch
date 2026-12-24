@@ -179,6 +179,10 @@ fn analyzer_skills_must_run_their_rust_command_while_they_exist() {
         (Some(RUN.to_owned()), String::new()),
         (Some("echo done".to_owned()), MISSING.to_owned()),
         (Some(format!("echo {RUN}")), MISSING.to_owned()),
+        (
+            Some("scripts/larch.sh --help scripts/larch.sh fluff-analysis analyze".to_owned()),
+            MISSING.to_owned(),
+        ),
         (Some(format!("{OLD}\n{RUN}")), OBSOLETE.to_owned()),
         (Some(OLD.to_owned()), format!("{MISSING}{OBSOLETE}")),
     ] {

@@ -127,8 +127,17 @@ fn refresh_wrapper_must_exist_and_only_delegate() {
         format!("#!/usr/bin/env bash\nexec env LARCH_MODE=x \"$PLUGIN_ROOT/scripts/larch.sh\" {tail}\n")
     };
     let exact = shim("execution-issues refresh \"$@\"");
+    let with_set = |set: &str| Some(exact.replace("exec env", &format!("{set}\nexec env")));
     let cases = [
         (Some(exact.clone()), None),
+        (with_set("set -euo pipefail"), None),
+        (with_set("set -e -o pipefail +x"), None),
+        (with_set("set --"), Some(REFUSED)),
+        (with_set("set -"), Some(REFUSED)),
+        (with_set("set -- \"$(pwd)\""), Some(REFUSED)),
+        (with_set("set -e --"), Some(REFUSED)),
+        (with_set("set other"), Some(REFUSED)),
+        (with_set("set -euo pipefail other"), Some(REFUSED)),
         (None, Some("missing execution-issues refresh delegation wrapper")),
         (Some(shim("execution-issues refresh")), Some(REFUSED)),
         (Some(shim("execution-issues refresh $@")), Some(REFUSED)),

@@ -112,12 +112,6 @@ static SHELL_FUNCTION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(?:function\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{")
         .expect("shell function expression is valid")
 });
-static CLEAN_INSTALL_CASE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"CleanInstallCase::new\(\s*\"(?P<id>[a-z0-9-]+)\"\s*,\s*\"(?P<domain>[a-z0-9-]+)\"\s*,\s*\"(?P<verb>[a-z0-9-]+)\"\s*,?\s*\)"#,
-    )
-    .expect("clean-install case expression is valid")
-});
 
 pub static METADATA: RuleMetadata = RuleMetadata::new(
     NAME,
@@ -355,27 +349,27 @@ fn parse_ledger(content: &str) -> Result<Ledger, LintError> {
     Ok(ledger)
 }
 
+/// Read the cases the compiled matrix runs. A commented-out case is no element
+/// of the array, and an element of any other shape is an error.
 fn read_clean_install_cases(
     repository: &Repository,
 ) -> Result<BTreeMap<String, CommandKey>, LintError> {
     let source = required_utf8(repository, CLEAN_INSTALL_CASES_PATH)?;
-    let table_start = source.find("const CLEAN_INSTALL_CASES:").ok_or_else(|| {
+    let file = syn::parse_file(&source).map_err(|error| {
         LintError::new(format!(
-            "{CLEAN_INSTALL_CASES_PATH}: missing CLEAN_INSTALL_CASES table"
+            "{CLEAN_INSTALL_CASES_PATH}: invalid Rust syntax: {error}"
         ))
     })?;
-    let table_tail = &source[table_start..];
-    let table_end = table_tail.find("];").ok_or_else(|| {
-        LintError::new(format!(
-            "{CLEAN_INSTALL_CASES_PATH}: unterminated CLEAN_INSTALL_CASES table"
-        ))
-    })?;
-    let table = &table_tail[..table_end + 2];
     let mut by_id = BTreeMap::new();
     let mut by_selector = BTreeMap::new();
-    for captures in CLEAN_INSTALL_CASE.captures_iter(table) {
-        let id = captures["id"].to_owned();
-        let key = CommandKey::new(&captures["domain"], &captures["verb"]);
+    for (index, element) in clean_install_elements(&file)?.iter().enumerate() {
+        let [id, domain, verb] = clean_install_case(element).ok_or_else(|| {
+            LintError::new(format!(
+                "{CLEAN_INSTALL_CASES_PATH}: clean-install fixture row {} is not a plain CleanInstallCase::new(id, domain, verb)",
+                index + 1
+            ))
+        })?;
+        let key = CommandKey::new(&domain, &verb);
         if by_id.insert(id.clone(), key.clone()).is_some() {
             return Err(LintError::new(format!(
                 "{CLEAN_INSTALL_CASES_PATH}: duplicate clean-install fixture id {id}"
@@ -388,19 +382,65 @@ fn read_clean_install_cases(
             )));
         }
     }
-    let syntactic_rows = table.matches("CleanInstallCase::new(").count();
-    if syntactic_rows != by_id.len() {
-        return Err(LintError::new(format!(
-            "{CLEAN_INSTALL_CASES_PATH}: parsed {} of {syntactic_rows} clean-install fixture rows",
-            by_id.len()
-        )));
-    }
     if by_id.is_empty() {
         return Err(LintError::new(format!(
             "{CLEAN_INSTALL_CASES_PATH}: clean-install fixture table is empty"
         )));
     }
     Ok(by_id)
+}
+
+/// Return the array elements of the one `CLEAN_INSTALL_CASES` constant.
+fn clean_install_elements(
+    file: &syn::File,
+) -> Result<&syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>, LintError> {
+    let mut tables = file.items.iter().filter_map(|item| match item {
+        syn::Item::Const(item) if item.ident == "CLEAN_INSTALL_CASES" => Some(item),
+        _ => None,
+    });
+    let (Some(table), None) = (tables.next(), tables.next()) else {
+        return Err(LintError::new(format!(
+            "{CLEAN_INSTALL_CASES_PATH}: expected exactly one CLEAN_INSTALL_CASES table"
+        )));
+    };
+    if let syn::Expr::Reference(reference) = &*table.expr
+        && let syn::Expr::Array(array) = &*reference.expr
+    {
+        return Ok(&array.elems);
+    }
+    Err(LintError::new(format!(
+        "{CLEAN_INSTALL_CASES_PATH}: CLEAN_INSTALL_CASES is not an array literal"
+    )))
+}
+
+/// Return the id, domain, and verb of one case. An attribute, such as `cfg`,
+/// can remove the case from the build, so a case with one is refused.
+fn clean_install_case(element: &syn::Expr) -> Option<[String; 3]> {
+    let syn::Expr::Call(call) = element else {
+        return None;
+    };
+    let syn::Expr::Path(function) = &*call.func else {
+        return None;
+    };
+    let mut segments = function.path.segments.iter();
+    let named = segments.next()?.ident == "CleanInstallCase"
+        && segments.next()?.ident == "new"
+        && segments.next().is_none();
+    if !named || !call.attrs.is_empty() || !function.attrs.is_empty() {
+        return None;
+    }
+    let tokens = call
+        .args
+        .iter()
+        .map(|argument| match argument {
+            syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(value),
+                ..
+            }) => Some(value.value()).filter(|token| valid_token(token)),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    tokens.try_into().ok()
 }
 
 /// Read the `implement-epic` verbs from the clap command tree. A repository

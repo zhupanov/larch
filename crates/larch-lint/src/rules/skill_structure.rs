@@ -16,7 +16,7 @@ use serde::Deserialize;
 use super::larch_runtime_entrypoint::{LAUNCHER_PATH, runs_program};
 use crate::{
     Finding, LintError, RepoPath, Repository, Rule, RuleMetadata, RuleOutput,
-    syntax::markdown_shell_commands,
+    syntax::{executable_index, markdown_shell_commands},
 };
 
 const NAME: &str = "skill-structure";
@@ -138,11 +138,12 @@ fn check_analyzer_skill(
     }
     let source = repository.read_utf8(&path)?;
     let commands = markdown_shell_commands(&source)?;
+    let selector = [skill.to_owned(), "analyze".to_owned()];
     let runs_analyzer = commands.iter().any(|command| {
+        let words = command.words();
         runs_program(command, LAUNCHER_PATH)
-            && command.words().windows(3).any(|words| {
-                words[0].ends_with(LAUNCHER_PATH) && words[1] == skill && words[2] == "analyze"
-            })
+            && executable_index(words)
+                .is_some_and(|index| words[index + 1..].starts_with(&selector))
     });
     if !runs_analyzer {
         findings.push(Finding::new(
