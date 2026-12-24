@@ -582,7 +582,6 @@ pub(super) mod audit_epic_run_figures_cost_tests {
         let row_of = |cost| values_of(&world, &[&row(cost), &row("0.0050"), &row("0.0050")]);
         assert_eq!(row_of("0.0049"), ["0.01", "0.00"]);
         assert_eq!(row_of("0.0051"), ["0.02", "0.01"]);
-        assert_eq!(row_of("≥ 0.0050"), ["≥ 0.01", "?"]);
     }
 
     /// The dollars of role `own` over the crafted `rows`, and those an agent.
