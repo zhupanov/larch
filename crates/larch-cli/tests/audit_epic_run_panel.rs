@@ -568,27 +568,45 @@ fn a_lost_sessions_retry_starts_a_new_one() {
     }
 }
 
+/// A review by a Codex that ignores TERM, as its child does, cut off after
+/// `seconds`. `None` when the limit came before Codex had recorded both
+/// processes, so that there is no kill of them to look at.
+fn cut_off(forge: &str, seconds: u32) -> Option<World> {
+    let world = World::on(forge);
+    // The parent is recorded last: with it there, both are.
+    world.call(
+        "codex",
+        "trap '' TERM\nsh -c 'trap \"\" TERM; sleep 600' &\necho $! > \"$HOME/child\"\necho $$ > \"$HOME/parent\"\nsleep 600",
+    );
+    let limit = seconds.to_string();
+    let started = Instant::now();
+    let ended = world.run(&CODEX, &[("LARCH_AUDIT_EPIC_RUN_REVIEW_SECONDS", &limit)]);
+    // Well before the sleeps end on their own.
+    assert!(started.elapsed() < Duration::from_secs(300));
+    world.failed(
+        &ended,
+        "codex",
+        &format!("timed out after {seconds}s (LARCH_AUDIT_EPIC_RUN_REVIEW_SECONDS)"),
+        1,
+    );
+    assert!(!world.has("run/panel/session-codex"));
+    let recorded = fs::read_to_string(world.path("home/parent")).unwrap_or_default();
+    (!recorded.trim().is_empty()).then_some(world)
+}
+
 #[test]
 fn a_timeout_kills_the_cli_and_its_child_and_names_the_setting() {
     for forge in ["github", "gitlab"] {
-        let world = World::on(forge);
-        world.call(
-            "codex",
-            "trap '' TERM\nsh -c 'trap \"\" TERM; sleep 60' &\necho $! > \"$HOME/child\"\necho $$ > \"$HOME/parent\"\nsleep 60",
-        );
-        let started = Instant::now();
-        let ended = world.run(&CODEX, &[("LARCH_AUDIT_EPIC_RUN_REVIEW_SECONDS", "3")]);
-        assert!(started.elapsed() < Duration::from_secs(40));
-        world.failed(
-            &ended,
-            "codex",
-            "timed out after 3s (LARCH_AUDIT_EPIC_RUN_REVIEW_SECONDS)",
-            1,
-        );
+        // On a loaded machine the limit can come before the fake is up
+        // (#9833): that call proves no kill, so another is made, with twice
+        // the time.
+        let world = [3, 6, 12, 24, 48, 96]
+            .into_iter()
+            .find_map(|seconds| cut_off(forge, seconds))
+            .expect("the fake never recorded its processes");
         for name in ["home/parent", "home/child"] {
             assert!(!lives(&world.path(name)), "{name} lives");
         }
-        assert!(!world.has("run/panel/session-codex"));
     }
 }
 

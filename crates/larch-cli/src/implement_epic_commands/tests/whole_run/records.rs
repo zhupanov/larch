@@ -8,12 +8,15 @@
 use super::harness::Harness;
 use crate::implement_epic_commands::binding::with_forge;
 use larch_core::implement_epic::{
+    authority::session_comments,
     blocks::{self, parts},
     brief::OWNER_REASONS,
     cost::{
+        Amount,
         cli::{parse_usage, price_usage},
-        dollars4,
+        parse_dollars4,
         prices::{Billing, PriceTable},
+        show4,
     },
     records::{Costs, gather, parse_costs},
     rounds::{MarkedComment, restore},
@@ -62,10 +65,7 @@ pub fn read_back(harness: &Harness) {
             .await
             .map_err(|error| error.to_string())?;
         let body = parts::unfold(forge, &epic, &view.body).await?;
-        let comments = forge
-            .comments(&epic)
-            .await
-            .map_err(|error| error.to_string())?;
+        let comments = session_comments(forge, &epic).await?;
         Ok((body, comments))
     })
     .expect("the epic read back");
@@ -163,7 +163,9 @@ fn costs(harness: &Harness, sessions: &[Session]) {
         );
         for cell in ["total", "driver", "agents"] {
             assert!(
-                own.get(cell).is_some_and(|value| value.contains('.')),
+                // `?` in the scenarios that write no agent files (#9526).
+                own.get(cell)
+                    .is_some_and(|value| Amount::parse(value, parse_dollars4).is_some()),
                 "session {} row's {cell}: {own:?}",
                 session.key
             );
@@ -181,7 +183,7 @@ fn costs(harness: &Harness, sessions: &[Session]) {
         let priced = price_usage(&usage, &table).expect("priced");
         for (row, agent) in usage.iter().zip(priced) {
             let key = row.key();
-            let cost = dollars4(agent.cost);
+            let cost = show4(agent.cost);
             let costs = written.get(&key).cloned().unwrap_or_default();
             assert!(
                 costs.contains(&cost),

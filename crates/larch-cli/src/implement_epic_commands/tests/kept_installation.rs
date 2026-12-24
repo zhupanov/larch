@@ -216,7 +216,7 @@ mod kept_installation_tests {
             let issue = state.issues.get_mut(self.epic).expect("epic");
             let comment = Comment {
                 id: "1".to_owned(),
-                author: "maintainer".to_owned(),
+                author: if trusted { "run-bot" } else { "stranger" }.to_owned(),
                 author_id: "7".to_owned(),
                 trusted,
                 body,

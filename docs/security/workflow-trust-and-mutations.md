@@ -700,7 +700,37 @@ wrapper can exit while its descendants remain owned. During TERM-to-KILL
 escalation, larch captures and revalidates a live non-leader group member before
 using it as a one-call escalation anchor. If neither the leader nor such a
 validated anchor remains, larch retains the record instead of signaling a bare,
-possibly recycled numeric group.
+possibly recycled numeric group. A caller with a time limit gets no TERM unless
+the two seconds to the KILL end within it. Once the TERM is sent, the
+escalation is finished while its anchors are known, up to a second past that
+limit.
+
+An `implement-epic land` or `review-cli` job that larch's own entry point runs,
+and every job an explicit `implement-epic` sweep stops, is accounted for by all
+its process groups (#9775). The supervisor's `setsid` gives the job a session no other process can
+join. While a process with a recorded birth identity is still in that session,
+its groups are the job's, even after the wrapper that started one has exited. A
+descendant that left the session is found through its live parent. Before each
+signal to a group, larch revalidates the recorded birth identity of one of its
+members. A group in the session with no recorded process left to prove it is
+reported as unverified and never signaled. An unreadable process table proves
+nothing, and one cut short by the output limit counts as unreadable. In each
+case the teardown fails as below. A descendant that left the session and whose
+parent exited before any look is not found.
+
+An identity captured during a stop is kept only when a second process table,
+read after the capture, still proves that process to be the job's, so a PID
+reused in between authorizes nothing. One known by its parent alone must still
+have that parent. A group that is still there without such a proof stays known
+and unverified, even when only another member of it is left. Before the first
+TERM the stop appends these identities to an owner-only file beside the
+registry row, `.<row>.stop.jsonl`, bound to the job by its daemon's PID, start
+time and birth identity. While any of them could not be stored, nothing is
+signaled. The file also holds each TERM twice: the intent before the signal and
+the time after its delivery. Only the second counts as a TERM to a later stop. A later
+stop loads the file and revalidates each identity before it signals. A file
+that is there but unreadable, or a symlink, proves nothing. The file goes with
+the row.
 
 A recorded process is proven gone only when no process has its PID, or when the
 PID now has another kernel birth identity. For a record without a birth
@@ -1391,7 +1421,7 @@ Under protocol 2, `/implement-epic` reads and prices only Claude Code transcript
 
 Under protocol 2, a checkpoint whose epic body would pass the forge's limit moves the state tables, and then the finished plan rows, into part comments on the epic (#9143). The body lists each part's comment id and the SHA-256 of its payload. Trust comes from that hash, not from the comment's author: the body is written under the shared description contract, so a reader accepts a listed comment only when its payload matches the listed hash, whoever wrote it. A listed comment that is missing, is no part of that name and number, or doesn't match fails every reader; it is never read as an empty table. A part is posted and read back before any body lists it, and a comment a confirmed body lists is never edited, and is deleted only after a body that no longer lists it is confirmed, so a failure at any point leaves the last checkpoint readable.
 
-Deleting a comment is a new forge write. The checkpoint deletes only comments on the epic itself that begin with a part first line, pass the per-session comments' trust rule (an author with write access on GitHub, the run's own account on GitLab), and are not listed by the body it has just confirmed. No other comment is ever deleted, and an untrusted part comment is left in place. See [Size and overflow parts](../implement-epic.md#size-and-overflow-parts).
+Deleting a comment is a new forge write. The checkpoint deletes only comments on the epic itself that begin with a part first line, pass the per-session comments' trust rule (an author with write access on GitHub, the run's own account on GitLab), and are not listed by the body it has just confirmed. No other comment is ever deleted, and an untrusted part comment is left in place. Write access is GitHub's permission answer for the author on the epic's repository, as for a scripted block, never the comment's `author_association` (#9819). When it can't be read, nothing is deleted. The per-session comments count by the same answer. A failed read never counts the comment, and it refuses the command that reads them, except in two cases: a checkpoint that is writing a session comment leaves that comment as it is, prints the refusal and goes on, and `start-run`'s carry prints it and marks the carried costs partial. See [Size and overflow parts](../implement-epic.md#size-and-overflow-parts).
 
 ## Implement-epic scripted blocks
 
@@ -1457,10 +1487,10 @@ A landing lifts an owed approval (#9204) only for an `issue` or `reformat` step,
 
 `audit-epic-run read` and `rounds` (#9216) are read-only on the forge too. Both take the epic from `run.tsv` and are refused, before any read, when the checkout's forge or host is not the recorded one, so a GitLab checkout of another host can't answer for the epic. Whose text counts:
 
-- **Session comments** count on GitHub only when the author's association is owner, member or collaborator and GitHub's permission answer for the epic's repository is write or above. The association alone is not enough: a member or a collaborator may have read access alone. On GitLab only the run account's epic notes count.
+- **Session comments** count on GitHub only when GitHub's permission answer for the author on the epic's repository is write or above. The author's association is not used: a member or a collaborator may have read access alone. On GitLab only the run account's epic notes count.
 - **Overflow parts** of the `plan` and `state` blocks are trusted by hash, whoever wrote them. A part is read only by the comment id the epic's description lists, and its first line and the SHA-256 of its text must match the listing. The description itself has no such check: whoever the forge lets edit it can change what it lists.
 - **Round files of a protocol-2 step** count only from the accounts that wrote a trusted, valid session comment (`accounts.tsv`). A marker on a comment that can't be read, or whose session key or part number no writer gives, adds no account.
-- **Round files of a protocol-1 step** count from an account with write access to the PR's repository, by the same two GitHub checks, or from a Developer or above on GitLab.
+- **Round files of a protocol-1 step** count from an account with write access to the PR's repository, by the same GitHub check, or from a Developer or above on GitLab.
 
 Each rule fails closed. The permission is read only for the authors of the comments that count by it: the epic's session comments, and the requested step's round files on a protocol-1 step's PR. An author with no login, or one GitHub doesn't know (404), is ignored. Any other failed permission read, a rejected request or an answer about another account id included, refuses the command, so an audit never silently lacks a writer's records. A part that is missing or doesn't match makes its block unreadable, never empty. Every ignored session comment is listed in `ignored.tsv`, and every skipped round comment is printed with its reason.
 

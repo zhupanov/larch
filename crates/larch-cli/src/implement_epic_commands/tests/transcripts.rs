@@ -318,6 +318,136 @@ mod transcript_tests {
         );
     }
 
+    /// A request of 250,000 input tokens, $1, appended to an agent's transcript.
+    fn spend(dir: &Path, id: &str) {
+        let path = dir.join("subagents").join(format!("agent-{id}.jsonl"));
+        let line = serde_json::json!({
+            "type": "assistant",
+            "timestamp": "2026-01-01T00:01:00Z",
+            "message": {
+                "id": format!("msg_{id}"), "model": "claude-opus-5-5", "content": [],
+                "usage": {"input_tokens": 250_000, "output_tokens": 0}
+            }
+        });
+        let earlier = fs::read_to_string(&path).expect("transcript");
+        fs::write(&path, format!("{earlier}{line}\n")).expect("transcript");
+    }
+
+    /// The session agent's own dollars in a costs comment: its last
+    /// checkpoint's, and its session row's `driver` cell.
+    fn own_dollars(costs: &str) -> [String; 2] {
+        let cell = |table: &str, column: &str| {
+            let (_, rest) = costs.split_once(&format!("table {table}\n")).expect(table);
+            let mut lines = rest.lines().take_while(|line| !line.is_empty());
+            let at = lines
+                .next()
+                .and_then(|header| header.split('\t').position(|name| name == column))
+                .expect(column);
+            let row = lines
+                .filter(|line| line.starts_with(&format!("{KEY}.1\t")))
+                .last()
+                .expect("the session's row");
+            row.split('\t').nth(at).expect(column).to_owned()
+        };
+        [cell("checkpoints", "dollars"), cell("session", "driver")]
+    }
+
+    /// #9526: what one agent's files lose is named, the rest stays priced,
+    /// what an earlier checkpoint charged stays, and the audit reads what
+    /// the checkpoint wrote.
+    #[test]
+    fn a_checkpoint_shows_what_the_transcripts_lack() {
+        type Damage = fn(&Path);
+        fn no_root(dir: &Path) {
+            for end in ["jsonl", "meta.json"] {
+                fs::remove_file(dir.join(format!("agent-s1.{end}"))).expect("root");
+            }
+        }
+        let damages: [(&str, Damage, &str, [&str; 3]); 5] = [
+            (
+                "nothing",
+                |_| {},
+                "spend 2.00",
+                ["1.00", "1.0000", "1.0000"],
+            ),
+            (
+                "the root's files",
+                no_root,
+                "spend ≥ 2.00",
+                ["≥ 1.00", "≥ 1.0000", "≥ 1.0000"],
+            ),
+            (
+                "the root's files and the run's priced rows",
+                no_root,
+                "spend ≥ 1.00",
+                ["?", "?", "?"],
+            ),
+            (
+                "the owner's transcript",
+                |dir| fs::write(dir.join("agent-a0.jsonl"), "{\"type\":\n").expect("transcript"),
+                "spend ≥ 2.00",
+                ["1.00", "1.0000", "1.0000"],
+            ),
+            (
+                "the owner's metadata",
+                |dir| fs::write(dir.join("agent-a0.meta.json"), "{").expect("metadata"),
+                "spend ≥ 2.00",
+                ["1.00", "1.0000", "1.0000"],
+            ),
+        ];
+        for (what, damage, spend_line, [own, dollars, driver]) in damages {
+            let n = names(ForgeKind::GitHub);
+            let world = world(ForgeKind::GitHub);
+            let transcript = world.claude_session(ID);
+            let dir = transcript.with_extension("");
+            started_agent(&dir, "s1", "session 1", None, Some("t1"));
+            started_agent(&dir, "a0", "s1 own", Some("t1"), None);
+            // Another session's agent whose model has no price stops nothing.
+            started_agent(&dir, "x9", "session 9", None, None);
+            for id in ["s1", "a0", "x9"] {
+                spend(&dir, id);
+            }
+            let other = dir.join("subagents/agent-x9.jsonl");
+            let text = fs::read_to_string(&other).expect("transcript");
+            fs::write(&other, text.replace("claude-opus-5-5", "claude-unknown-9")).expect("model");
+            world.run.write("protocol", "2\n").expect("protocol");
+            world
+                .run
+                .write("transcript", &format!("{}\n", transcript.display()))
+                .expect("transcript");
+            write_binding(&binding(&world, n.epic, &transcript)).expect("binding");
+            run_checkpoint(&world);
+            damage(&dir.join("subagents"));
+            if what.ends_with("priced rows") {
+                fs::remove_file(world.run.dir.join("priced-rows.tsv")).expect("priced rows");
+            }
+            let printed = run_checkpoint(&world);
+            assert!(
+                printed.iter().any(|line| line == spend_line),
+                "{what}: {printed:?}"
+            );
+            assert!(
+                printed.contains(&format!("session {own}")),
+                "{what}: {printed:?}"
+            );
+            let whole = what == "nothing";
+            let costs = costs_comment(&world, n.epic);
+            assert_eq!(own_dollars(&costs), [dollars, driver], "{what}: {costs}");
+            for text in [printed.join("\n"), costs.clone()] {
+                assert_eq!(text.contains("\nmissing "), !whole, "{what}: {text}");
+                assert_eq!(text.contains(" can't tell: "), !whole, "{what}: {text}");
+            }
+            assert!(!world.run.exists("tripped"), "{what}");
+            let audit =
+                audited(&world.forge, n.epic, &world.scratch().join("audit")).expect("audit");
+            assert_eq!(
+                audit.faults("costs"),
+                Vec::<String>::new(),
+                "{what}: {costs}"
+            );
+        }
+    }
+
     fn checkpoints(kind: ForgeKind) -> String {
         let n = names(kind);
         let world = world(kind);

@@ -476,7 +476,7 @@ pub(super) mod audit_epic_run_figures_cost_tests {
             );
             assert_eq!(
                 values(world, "By role", "all / loop", columns),
-                ["3", "0.80", "0.40"]
+                ["3", "≥ 0.80", "≥ 0.27"]
             );
         });
     }
@@ -564,5 +564,59 @@ pub(super) mod audit_epic_run_figures_cost_tests {
             costs.matches("No cost row in the sessions covered").count(),
             7
         );
+    }
+
+    /// #9526: $0.0149 over three agents is under half a cent each: rounded
+    /// once, it is no cent.
+    #[test]
+    fn an_average_is_rounded_once() {
+        let world = world(ForgeKind::GitHub, PAID_CALLS);
+        let row = |cost| {
+            [
+                ("session", PAID),
+                ("role", "own"),
+                ("item", "s1"),
+                ("cost", cost),
+            ]
+        };
+        let row_of = |cost| values_of(&world, &[&row(cost), &row("0.0050"), &row("0.0050")]);
+        assert_eq!(row_of("0.0049"), ["0.01", "0.00"]);
+        assert_eq!(row_of("0.0051"), ["0.02", "0.01"]);
+    }
+
+    /// The dollars of role `own` over the crafted `rows`, and those an agent.
+    fn values_of(world: &World, rows: &[&[(&str, &str)]]) -> [String; 2] {
+        craft(world, rows);
+        printed(&args(world));
+        let row = format!("{PAID} / own");
+        values(world, "By role", &row, ["Dollars", "Dollars an agent"])
+    }
+
+    /// #9526: a call of unknown cost is a paid call, apart from a free one.
+    #[test]
+    fn a_call_of_unknown_cost_is_among_the_paid() {
+        let world = world(ForgeKind::GitHub, PAID_CALLS);
+        let call = |agent, cost| {
+            [
+                ("session", PAID),
+                ("agent", agent),
+                ("role", "check-codex"),
+                ("item", "s1"),
+                ("cost", cost),
+            ]
+        };
+        let known = call("cli:s1:check:1:codex:1:ok", "4.0000");
+        let unknown = call("cli:s1:check:2:codex:1:ok", "?");
+        let free = call("cli:s1:check:3:codex:1:ok", "0.0000");
+        let table = "The dearest paid CLI calls";
+        for (calls, count, dollars) in [
+            (vec![known.as_slice(), &unknown, &free], "2", "≥ 4.00"),
+            (vec![unknown.as_slice(), &free], "1", "?"),
+        ] {
+            craft(&world, &calls);
+            printed(&args(&world));
+            let figures = ["Paid CLI calls", "Paid CLI calls, dollars"];
+            assert_eq!(values(&world, table, "summary", figures), [count, dollars]);
+        }
     }
 }

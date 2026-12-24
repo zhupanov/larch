@@ -446,7 +446,8 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
             .map(|comment| Comment {
                 id: text(&comment["id"]),
                 author: text(&comment["author"]),
-                author_id: String::new(),
+                // The frozen files hold no id; the run's account wrote them all.
+                author_id: run_account().id,
                 trusted: comment["trusted"].as_bool().expect("trusted"),
                 body: text(&comment["body"]),
                 created_at: String::new(),

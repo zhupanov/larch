@@ -18,9 +18,10 @@ use super::blocks::{
     COMMENT_NAMES, Publication, comment_marker, parse_comment, parse_marker, read_publication,
 };
 use super::cost::{
-    AGENTS_HEADER, AGENTS_TABLE, CHECKPOINTS_TABLE, DRAINS_TABLE, ROWS_HEADER, SESSION_TABLE,
-    TripLine, cli::KEY_PREFIX, parse_context_line, parse_dollars4, parse_prices_read_line,
-    parse_recorded_late_line, parse_transcript_line, parse_trip_line,
+    AGENTS_HEADER, AGENTS_TABLE, Amount, CHECKPOINTS_TABLE, DRAINS_TABLE, ROWS_HEADER,
+    SESSION_TABLE, TripLine, cli::KEY_PREFIX, parse_context_line, parse_dollars4,
+    parse_missing_line, parse_prices_read_line, parse_recorded_late_line, parse_transcript_line,
+    parse_trip_line,
 };
 use super::forge::Comment;
 use super::table::one_line;
@@ -330,7 +331,7 @@ pub struct CostRow {
     pub first: String,
     pub last: String,
     /// Ten-thousandths of a dollar: a version-58 row's cents as written, times 100.
-    pub cost: u64,
+    pub cost: Amount,
     pub description: String,
     /// Every column of the agents table by name, as written; a column the
     /// row's form lacks reads `-` (unknown).
@@ -357,7 +358,7 @@ pub struct DriverLine {
     pub last: String,
     pub requests: u64,
     pub tokens: u64,
-    pub cents: u64,
+    pub cents: Amount,
     pub finished: u64,
 }
 
@@ -372,6 +373,8 @@ pub struct Costs {
     /// The tripwire verdict; absent in blocks written before the line existed
     /// or by a late checkpoint.
     pub tripwire: Option<TripLine>,
+    /// What the figures lack: the item it belongs to, `-` for any, and what.
+    pub missing: Vec<(String, String)>,
     /// The loop driver's transcript id; written under protocol 2 only.
     pub transcript: Option<String>,
     /// The date of the prices the checkpoint used (protocol 2).
@@ -391,6 +394,12 @@ pub struct Costs {
 }
 
 impl Costs {
+    /// Whether they lack what may be any step's (#9526).
+    #[must_use]
+    pub fn is_short(&self) -> bool {
+        self.missing.iter().any(|(item, _)| item == "-")
+    }
+
     /// The session's own row of `table session`, keyed `<key>.<n>`.
     #[must_use]
     pub fn session_row(&self, key: &str) -> Option<&BTreeMap<String, String>> {
@@ -485,9 +494,11 @@ fn parse_row(header: &[&str], line: &str, old: bool) -> Option<CostRow> {
     }
     let cell = |name: &str| columns.get(name).cloned().unwrap_or_default();
     let cost = if old {
-        super::settings::parse_dollars(&cell("cost"))?.checked_mul(100)?
+        Amount::parse(&cell("cost"), |cost| {
+            super::settings::parse_dollars(cost)?.checked_mul(100)
+        })?
     } else {
-        parse_dollars4(&cell("cost"))?
+        Amount::parse(&cell("cost"), parse_dollars4)?
     };
     Some(CostRow {
         key: cell("key"),
@@ -503,12 +514,18 @@ fn parse_row(header: &[&str], line: &str, old: bool) -> Option<CostRow> {
 }
 
 fn parse_driver(line: &str) -> Option<DriverLine> {
-    match line.split(' ').collect::<Vec<_>>().as_slice() {
+    let words = super::cost::figure_words(line);
+    match words
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
         ["driver", last, requests, tokens, dollars, finished] => Some(DriverLine {
             last: (*last).to_owned(),
             requests: requests.parse().ok()?,
             tokens: tokens.parse().ok()?,
-            cents: super::settings::parse_dollars(dollars)?,
+            cents: Amount::parse(dollars, super::settings::parse_dollars)?,
             finished: finished.parse().ok()?,
         }),
         _ => None,
@@ -648,6 +665,8 @@ pub(crate) fn tagged_line(line: &str, costs: &mut Costs, bad: &mut Vec<String>) 
         costs.context = Some(context);
     } else if let Some(trip) = parse_trip_line(line) {
         costs.tripwire = Some(trip);
+    } else if let Some(missing) = parse_missing_line(line) {
+        costs.missing.push(missing);
     } else if let Some(id) = parse_transcript_line(line) {
         costs.transcript = Some(id.to_owned());
     } else if let Some(date) = parse_prices_read_line(line) {

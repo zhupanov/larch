@@ -647,6 +647,10 @@ pub fn audit_edit_write(arguments: &[OsString]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// The seconds the session start gives the reap: the hook has 10 in all, and
+/// a row the reap leaves is the next session's.
+const SESSIONSTART_REAP_MAX_S: &str = "3";
+
 fn launch_cleanup_sessionstart(plugin_root: &Path, temporary_root: &Path) {
     let entrypoint = plugin_root.join("scripts/larch.sh");
     if !entrypoint.is_file() {
@@ -654,7 +658,7 @@ fn launch_cleanup_sessionstart(plugin_root: &Path, temporary_root: &Path) {
     }
     let mut reap = Command::new(&entrypoint); // lint-subprocess-via-runner: ok the hook re-enters the verified bootstrap for an existing first-party command
     let _ = reap
-        .args(["bgjob", "reap"])
+        .args(["bgjob", "reap", "--max-s", SESSIONSTART_REAP_MAX_S])
         .env("CLAUDE_PLUGIN_ROOT", plugin_root)
         .env("LARCH_BOOTSTRAP_NO_INSTALL", "1")
         .stdin(Stdio::null())
@@ -2566,7 +2570,7 @@ mod tests {
         loop {
             let lines = fs::read_to_string(&calls).unwrap_or_default();
             if lines.lines().count() >= 2 || std::time::Instant::now() >= deadline {
-                assert_eq!(lines, "bgjob reap\t1\ncleanup run\t1\n");
+                assert_eq!(lines, "bgjob reap --max-s 3\t1\ncleanup run\t1\n");
                 break;
             }
             thread::sleep(Duration::from_millis(10));

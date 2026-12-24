@@ -1184,12 +1184,306 @@ fn a_target_leader_can_exit_while_a_term_resistant_descendant_remains_owned() {
         entry.child.command_signature.contains("bgjob start"),
         "the durable group leader must be the persistent worker: {entry:?}"
     );
+    assert_eq!(entry.teardown_grace_ms, None, "only epic jobs record one");
 
     let settled = wait_until_settled(&sandbox, "leaderless-target", &tmpdir);
     assert!(settled.contains("BGJOB_STATUS=DONE"), "{settled:?}");
     assert!(settled.contains("BGJOB_RC=timeout"), "{settled:?}");
     assert_group_gone(pgid, "leaderless target descendant");
     assert!(!row.exists(), "leaderless target retained the registry row");
+}
+
+/// A script's child in a process group of its own that ignores TERM, as a
+/// reviewer's CLI may: it writes its PID to `$2` once it does.
+const NESTED: &str = r#"perl -e 'setpgrp(0, 0); $SIG{TERM} = "IGNORE"; open(F, ">", $ARGV[0]); print F "$$\n"; close(F); sleep 120' "$2" & "#;
+
+/// Start `script` as an epic landing with a stop grace of `grace_s`, and
+/// `$2` a file it may write: its registry row and that file. A stand-in for
+/// larch's entry point runs it, since only that makes a job an epic's.
+fn start_landing(
+    sandbox: &Sandbox,
+    step: &str,
+    grace_s: &str,
+    budget_s: &str,
+    owner_pid: i32,
+    script: &str,
+) -> (PathBuf, PathBuf) {
+    let tmpdir = sandbox.session(step);
+    let file = tmpdir.join("written");
+    let entry_point = tmpdir.join("larch.sh");
+    fs::write(&entry_point, format!("#!/bin/sh\nshift\n{script}\n")).expect("entry point");
+    fs::set_permissions(&entry_point, fs::Permissions::from_mode(0o755)).expect("executable");
+    sandbox
+        .larch()
+        .env("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", grace_s)
+        .args(["bgjob", "start", "--step", step, "--tmpdir"])
+        .arg(&tmpdir)
+        .args(["--budget-s", budget_s, "--owner-pid"])
+        .arg(owner_pid.to_string())
+        .arg("--")
+        .arg(&entry_point)
+        .args(["implement-epic", "land"])
+        .arg(&file)
+        .assert()
+        .success();
+    (registry_row(sandbox, step), file)
+}
+
+fn written_pid(path: &Path) -> i32 {
+    let deadline = Instant::now() + DEADLINE;
+    while Instant::now() < deadline {
+        if let Ok(text) = fs::read_to_string(path)
+            && let Some(pid) = text.strip_suffix('\n').and_then(|pid| pid.parse().ok())
+        {
+            return pid;
+        }
+        sleep(POLL);
+    }
+    panic!("no PID in {}", path.display());
+}
+
+/// Wait for the result of `step`, which must not be there while the group
+/// `nested` has a member.
+fn assert_no_result_before_the_end_of(tmpdir: &Path, step: &str, nested: i32) {
+    let result = result_env_path(tmpdir, step).expect("result path");
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let reported = result.is_file();
+        let live = group_is_live(nested);
+        assert!(!(reported && live), "{step} ended with {nested} alive");
+        if reported {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{step} never ended");
+        sleep(POLL);
+    }
+}
+
+#[test]
+fn an_epic_jobs_timeout_waits_for_a_separately_grouped_child() {
+    let sandbox = Sandbox::new();
+    let step = "epic-timeout";
+    let owner = std::process::id().try_into().expect("pid");
+    // The wrapper ends at the TERM and leaves the child behind.
+    let script = format!("{NESTED} wait");
+    let (row, file) = start_landing(&sandbox, step, "3", "2", owner, &script);
+    let entry = read_entry(&row).expect("registry entry");
+    assert_eq!(entry.teardown_grace_ms, Some(3000));
+    let nested = written_pid(&file);
+    assert_ne!(nested, entry.child.pgid);
+    assert_eq!(
+        SystemProcessIdentityHost::new().get_pgid(nested),
+        Some(nested)
+    );
+
+    let tmpdir = sandbox.session(step);
+    assert_no_result_before_the_end_of(&tmpdir, step, nested);
+    let settled = wait_until_settled(&sandbox, step, &tmpdir);
+    assert!(settled.contains("BGJOB_RC=timeout"), "{settled:?}");
+    assert_group_gone(entry.child.pgid, "epic timeout");
+    assert!(!row.exists(), "a proven end retained the registry row");
+}
+
+#[test]
+fn an_orphaned_epic_job_ends_a_child_whose_wrapper_was_killed_first() {
+    let mut sandbox = Sandbox::new();
+    let step = "epic-orphan";
+    let owner = sandbox.sleeper();
+    // A second command keeps the job running once the wrapper is gone.
+    let script = format!("{NESTED} sleep 120 & wait");
+    let (row, file) = start_landing(&sandbox, step, "1", "60", owner, &script);
+    let nested = written_pid(&file);
+    let wrapper = SystemProcessIdentityHost::new()
+        .parent_of(nested)
+        .expect("wrapper");
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(wrapper),
+        nix::sys::signal::Signal::SIGKILL,
+    )
+    .expect("kill the wrapper");
+    let owner = &mut sandbox.children[0];
+    owner.kill().expect("kill owner");
+    owner.wait().expect("reap owner");
+
+    let tmpdir = sandbox.session(step);
+    assert_no_result_before_the_end_of(&tmpdir, step, nested);
+    let settled = wait_until_settled(&sandbox, step, &tmpdir);
+    assert!(settled.contains("BGJOB_RC=orphaned"), "{settled:?}");
+    assert!(!row.exists(), "a proven end retained the registry row");
+}
+
+fn kill_daemon(entry: &RegistryEntry) {
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(entry.daemon.pid),
+        nix::sys::signal::Signal::SIGKILL,
+    )
+    .expect("kill daemon");
+    let deadline = Instant::now() + DEADLINE;
+    while pid_is_live(entry.daemon.pid) && Instant::now() < deadline {
+        sleep(POLL);
+    }
+    assert!(!pid_is_live(entry.daemon.pid), "daemon did not exit");
+}
+
+/// Wait in chunks of a second until the job is reported dead. Each chunk that
+/// says `WAIT` ends near its limit and leaves the recovery to the next, and
+/// none reports the end while the group `nested` has a member.
+fn assert_recovered_in_chunks(sandbox: &Sandbox, step: &str, nested: i32) {
+    let tmpdir = sandbox.session(step);
+    let deadline = Instant::now() + DEADLINE;
+    let mut retries = 0;
+    loop {
+        let started = Instant::now();
+        let out = wait_once(sandbox, step, &tmpdir, "1");
+        let took = started.elapsed();
+        if out.contains("BGJOB_STATUS=DEAD") {
+            assert!(out.contains("daemon-dead-recovered"), "{out}");
+            assert!(!group_is_live(nested), "{step} ended with {nested} alive");
+            break;
+        }
+        assert!(out.contains("BGJOB_RECOVERY=retryable"), "{out}");
+        assert!(out.contains("stop-time-limit"), "{out}");
+        // Well below the grace, which one chunk would else have waited out.
+        assert!(took < Duration::from_secs(5), "a chunk took {took:?}");
+        assert!(group_is_live(nested), "a recovery took too long to end");
+        retries += 1;
+        assert!(Instant::now() < deadline, "{step} never ended");
+    }
+    assert!(retries > 0, "the grace ended within one chunk");
+}
+
+#[test]
+fn a_dead_daemons_epic_job_is_recovered_only_once_its_nested_child_is_gone() {
+    let sandbox = Sandbox::new();
+    let step = "epic-dead-daemon";
+    let owner = std::process::id().try_into().expect("pid");
+    // The first chunk's TERM ends the wrapper and the worker, so a later one
+    // knows the child by what the first stored alone.
+    let script = format!("{NESTED} wait");
+    let (row, file) = start_landing(&sandbox, step, "6", "60", owner, &script);
+    let entry = read_entry(&row).expect("registry entry");
+    let nested = written_pid(&file);
+    kill_daemon(&entry);
+    assert_recovered_in_chunks(&sandbox, step, nested);
+    // The kill can land in a heartbeat, whose temporary file then stays.
+    let cut_short = format!(".tmp.{}.", entry.daemon.pid);
+    let left: Vec<_> = fs::read_dir(sandbox.registry())
+        .expect("registry")
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name())
+        .filter(|name| !name.to_string_lossy().ends_with(".lock"))
+        .filter(|name| !name.to_string_lossy().contains(&cut_short))
+        .collect();
+    assert!(left.is_empty(), "the end left {left:?}");
+}
+
+/// A row of a larch that recorded no grace is still an epic job's, by the
+/// command line of its worker.
+#[test]
+fn an_older_epic_row_is_recovered_only_once_its_nested_child_is_gone() {
+    let sandbox = Sandbox::new();
+    let step = "epic-older-row";
+    let owner = std::process::id().try_into().expect("pid");
+    let script = format!("{NESTED} wait");
+    let (row, file) = start_landing(&sandbox, step, "60", "60", owner, &script);
+    let mut entry = read_entry(&row).expect("registry entry");
+    let nested = written_pid(&file);
+    kill_daemon(&entry);
+    entry.teardown_grace_ms = None;
+    write_entry_at(&entry, Some(&sandbox.registry())).expect("older row");
+    let text = fs::read_to_string(&row).expect("row");
+    assert!(!text.contains("TEARDOWN_GRACE_MS"), "{text}");
+
+    // A result that an older daemon published does not hide the child.
+    let tmpdir = sandbox.session(step);
+    let result = result_env_path(&tmpdir, step).expect("result path");
+    let published = format!("BGJOB_RC=timeout\nBGJOB_ELAPSED_S=1\nSTEP={step}\n");
+    nix::sys::signal::killpg(
+        nix::unistd::Pid::from_raw(entry.child.pgid),
+        nix::sys::signal::Signal::SIGKILL,
+    )
+    .expect("kill the worker");
+    assert_group_gone(entry.child.pgid, "older worker");
+    fs::write(&result, &published).expect("older result");
+    let out = wait_once(&sandbox, step, &tmpdir, "3");
+    assert!(out.contains("BGJOB_STATUS=WAIT"), "{out}");
+    assert!(out.contains("BGJOB_RECOVERY=retryable"), "{out}");
+    assert!(row.exists() && group_is_live(nested));
+    for _ in 0..2 {
+        sandbox
+            .larch()
+            .args(["bgjob", "reap"])
+            .assert()
+            .code(2)
+            .stdout(predicates::str::contains(format!(
+                "process-group-unverified:{nested}"
+            )));
+        assert!(row.exists() && group_is_live(nested));
+        // And the same with no result.
+        let _ = fs::remove_file(&result);
+    }
+    let diagnostics = fs::read_to_string(&entry.stderr_log).expect("stderr log");
+    for branch in ["reap-completed-result", "reap-daemon-dead"] {
+        assert!(diagnostics.contains(branch), "{diagnostics}");
+    }
+    nix::sys::signal::killpg(
+        nix::unistd::Pid::from_raw(nested),
+        nix::sys::signal::Signal::SIGKILL,
+    )
+    .expect("kill the child");
+    assert_group_gone(nested, "older child");
+    fs::write(&result, &published).expect("older result");
+    let out = wait_once(&sandbox, step, &tmpdir, "30");
+    assert!(out.contains("BGJOB_STATUS=DONE"), "{out}");
+    assert!(!row.exists(), "a proven end retained the registry row");
+}
+
+/// The session start's reap is held a few seconds at most, and a later one
+/// goes on with the grace the first began.
+#[test]
+fn a_limited_reap_leaves_a_slow_epic_job_to_a_later_one() {
+    let sandbox = Sandbox::new();
+    let step = "epic-limited-reap";
+    let owner = std::process::id().try_into().expect("pid");
+    let script = format!("{NESTED} wait");
+    let (row, file) = start_landing(&sandbox, step, "6", "60", owner, &script);
+    let entry = read_entry(&row).expect("registry entry");
+    let nested = written_pid(&file);
+    kill_daemon(&entry);
+    let started = Instant::now();
+    sandbox
+        .larch()
+        .args(["bgjob", "reap", "--max-s", "1"])
+        .assert()
+        .code(2)
+        .stdout(predicates::str::contains("BGJOB_DIAG=stop-time-limit"));
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(5), "the reap took {took:?}");
+    assert!(row.exists() && group_is_live(nested));
+    sandbox
+        .larch()
+        .args(["bgjob", "reap"])
+        .assert()
+        .success()
+        .stdout("BGJOB_REAPED=1\n");
+    assert!(!row.exists() && !group_is_live(nested));
+}
+
+/// The restore outlasts the two seconds other jobs get, and the job ends with
+/// it: `wait_until_settled` gives up long before the full grace.
+#[test]
+fn an_epic_landing_restores_within_its_grace_and_ends_at_once() {
+    let sandbox = Sandbox::new();
+    let step = "epic-restore";
+    let owner = std::process::id().try_into().expect("pid");
+    let script = "trap 'sleep 3; echo restored >\"$2\"; exit 0' TERM; while :; do sleep 0.2; done";
+    let (_, file) = start_landing(&sandbox, step, "60", "1", owner, script);
+    let settled = wait_until_settled(&sandbox, step, &sandbox.session(step));
+    assert!(settled.contains("BGJOB_RC=timeout"), "{settled:?}");
+    assert_eq!(
+        fs::read_to_string(file).expect("the restore was cut short"),
+        "restored\n"
+    );
 }
 
 #[test]
@@ -1725,6 +2019,7 @@ fn dead_missing_pid_wait_returns_dead_without_a_process_panic() {
         start_epoch: epoch_now(),
         heartbeat_epoch: epoch_now(),
         budget_s: 60,
+        teardown_grace_ms: None,
         stdout_log: log_dir.join("missing-pid-dead.stdout.log"),
         stderr_log: log_dir.join("missing-pid-dead.stderr.log"),
         result_env: tmpdir.join("bgjob/missing-pid-dead.result.env"),
@@ -2287,6 +2582,7 @@ fn reap_retains_an_expired_row_when_its_child_birth_identity_is_stale() {
         start_epoch: epoch_now() - 10,
         heartbeat_epoch: epoch_now() - 10,
         budget_s: 1,
+        teardown_grace_ms: None,
         stdout_log: log_dir.join("reap-recycled.stdout.log"),
         stderr_log: log_dir.join("reap-recycled.stderr.log"),
         result_env: log_dir.join("reap-recycled.result.env"),

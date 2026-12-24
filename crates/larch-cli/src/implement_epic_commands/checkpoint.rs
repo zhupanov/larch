@@ -21,19 +21,21 @@ use super::{
     },
 };
 use larch_core::implement_epic::{
+    authority::{check_writers, session_comments},
     bindings::transcript_id,
     blocks::{
         self, DurableState,
         parts::{self, FoldPlan, Listing},
     },
     cost::{
-        CARRIED_FILE, CARRIED_PARTIAL_FILE, CarriedRow, CheckpointLine, Pricing, Skills,
-        StepFigures, agent_id, check_note, context_line, dollars4, driver::DRIVER_TSV, may_count,
-        measure, prices_read_line, render_agents, render_carried, render_checkpoints,
-        render_drains, render_rows, render_session, thin, transcript_line,
+        Amount, CARRIED_FILE, CARRIED_PARTIAL_FILE, CarriedRow, CheckpointLine, Pricing,
+        SHARED_AGENT, Skills, StepFigures, agent_id, check_note, context_line, driver::DRIVER_TSV,
+        loop_missing_line, may_count, measure, missing_lines, prices_read_line, render_agents,
+        render_carried, render_checkpoints, render_drains, render_rows, render_session,
+        session_spent, show_cents, show4, thin, transcript_line,
     },
     draft,
-    forge::{ChangeState, Closer, FailureKind, ForgeKind, Mergeability, RunForge},
+    forge::{ChangeState, Closer, Comment, FailureKind, ForgeKind, Mergeability, RunForge},
     is_token,
     landing::lock_pid,
     ledger,
@@ -206,13 +208,10 @@ pub(super) async fn carry_costs(
     if let Err(why) = run.write(CARRIED_PARTIAL_FILE, "carrying\n") {
         return vec![format!("carried unread {}", one_line_of(&why))];
     }
-    let comments = match forge.comments(epic).await {
+    let comments = match session_comments(forge, epic).await {
         Ok(comments) => comments,
-        Err(error) => {
-            let lines = vec![format!(
-                "carried unread {}",
-                one_line_of(&error.to_string())
-            )];
+        Err(why) => {
+            let lines = vec![format!("carried unread {}", one_line_of(&why))];
             return mark_partial(run, lines);
         }
     };
@@ -269,6 +268,10 @@ pub(super) async fn carry_costs(
             }
         };
         sessions += 1;
+        // A gap of one row is in its amount; one of no item may be any step's.
+        for (_, what) in costs.missing.iter().filter(|(item, _)| item == "-") {
+            lines.push(format!("carried unread session {session}: {what}"));
+        }
         rows.extend(
             costs
                 .rows
@@ -276,13 +279,15 @@ pub(super) async fn carry_costs(
                 .filter(|row| may_count(&row.item, &row.role))
                 .map(|row| CarriedRow {
                     agent: row.column("agent").to_owned(),
+                    first_id: row.column("first_id").to_owned(),
+                    last_id: row.column("last_id").to_owned(),
                     key: row.key,
                     item: row.item,
                     role: row.role,
                     first: row.first,
                     last: row.last,
                     // Ten-thousandths of a dollar as picodollars.
-                    cost: u128::from(row.cost) * 100_000_000,
+                    cost: row.cost.map(|cost| cost * 100_000_000),
                 }),
         );
     }
@@ -570,10 +575,7 @@ pub(super) async fn write_comments(
     key: &str,
     content: &str,
 ) -> Result<(), String> {
-    let existing = forge
-        .comments(epic)
-        .await
-        .map_err(|error| error.to_string())?;
+    let existing = session_comments(forge, epic).await?;
     let found = |part: usize| {
         let marker = blocks::comment_marker(name, key, part);
         existing.iter().find(|comment| {
@@ -773,13 +775,13 @@ fn costs(
     let (session, key) = run.session();
     let two = run.protocol() == Ok(2);
     let mut exit = 0;
-    let (rows, driver, dir, pricing, loop_row) = match price_all(run, settings, transcripts, now) {
+    let (found, pricing, loop_row) = match price_all(run, settings, transcripts, now) {
         Ok((found, pricing, loop_row)) => {
             if two {
                 // Each work's next call or agent waits for this (#9184).
                 super::work::mark_priced(run, &found.rows);
             }
-            (found.rows, found.driver, found.dir, pricing, loop_row)
+            (found, pricing, loop_row)
         }
         Err(why) => {
             if two {
@@ -796,36 +798,39 @@ fn costs(
             );
         }
     };
-    let mut lines = Vec::new();
-    if !late {
-        let loop_cost = loop_row.as_ref().and_then(LoopRow::row).map(|row| row.cost);
-        let trip = super::watching::judge(run, settings, &rows, loop_cost);
+    let rows = &found.rows;
+    let priced_loop = loop_row.as_ref().and_then(LoopRow::row);
+    let mut lines = if late {
+        let of_loop = priced_loop.and_then(|row| loop_missing_line(&row.gaps));
+        let of_agents = missing_lines(rows, &found.gaps);
+        of_agents.into_iter().chain(of_loop).collect()
+    } else {
+        let trip = super::watching::judge(run, settings, &found, priced_loop);
         if trip.tripped {
             exit = EXIT_TRIPWIRE;
             if two {
                 let _ = super::watching::keep_verdict(run, &trip.lines);
             }
         }
-        lines.extend(trip.lines);
-    }
+        trip.lines
+    };
     let description = format!("session {session}");
-    let context = measure(&rows, &description, settings.driver_context)
+    let context = measure(rows, &description, settings.driver_context)
         .unwrap_or_else(|| "go-on 0 0".to_owned());
     let mut words = context.split(' ');
-    let verdict = words.next().unwrap_or("go-on");
+    let over = words.next() == Some("hand-back");
     let tokens = words.next().unwrap_or("0");
     let requests = words.next().unwrap_or("0");
-    let over = verdict == "hand-back";
     record_drain(run, two, tokens, over);
     lines.insert(
         0,
         format!("driver {tokens} {}", if over { "over" } else { "ok" }),
     );
-    let spent: u128 = rows
-        .iter()
-        .filter(|row| row.description == description)
-        .map(|row| row.cost)
-        .sum();
+    let spent = session_spent(
+        rows,
+        |row| row.description == description,
+        found.gaps.is_empty(),
+    );
     let last = rows
         .iter()
         .filter(|row| row.description == description)
@@ -835,7 +840,6 @@ fn costs(
     let finished = larch_core::implement_epic::table::parse_list(&run.read("finished")).len();
     if let Some(loop_row) = loop_row {
         let point = checkpoint_point(&last, requests, tokens, spent, finished);
-        let found = SessionCosts { rows, driver, dir };
         let (text, binding) =
             protocol_two_text(run, &found, &loop_row, &pricing, point, over, &lines, note);
         lines.extend(binding);
@@ -843,9 +847,7 @@ fn costs(
     }
     let driver_line = format!(
         "driver {last} {requests} {tokens} {} {finished}",
-        larch_core::implement_epic::settings::dollars(larch_core::implement_epic::cost::cents(
-            spent
-        ))
+        show_cents(spent)
     );
     let mut history: Vec<String> = run
         .read("driver-lines")
@@ -871,7 +873,7 @@ fn costs(
     let mut tagged = history;
     tagged.push(context_line(tokens, over));
     tagged.extend(lines.iter().skip(1).cloned());
-    let costs_text = render_rows_text(&key, session, &rows, driver.as_ref(), tagged);
+    let costs_text = render_rows_text(&key, session, rows, found.driver.as_ref(), tagged);
     (Some(costs_text), lines, exit, None)
 }
 
@@ -890,6 +892,7 @@ fn price_all(
     } else {
         None
     };
+    super::watching::keep_rows(run, &found.rows)?;
     Ok((found, pricing, loop_row))
 }
 
@@ -899,7 +902,7 @@ fn checkpoint_point(
     last: &str,
     requests: &str,
     tokens: &str,
-    spent: u128,
+    spent: Amount,
     finished: usize,
 ) -> CheckpointLine {
     CheckpointLine {
@@ -907,7 +910,7 @@ fn checkpoint_point(
             .map_or_else(utc_now, larch_core::implement_epic::utc_seconds),
         requests: requests.parse().unwrap_or(0),
         context: tokens.parse().unwrap_or(0),
-        dollars: dollars4(spent),
+        dollars: show4(spent),
         finished,
     }
 }
@@ -975,6 +978,7 @@ fn protocol_two_text(
             },
             &StepFigures::from_trip(lines),
             note.unwrap_or("-"),
+            found.gaps.is_empty(),
         ),
         render_checkpoints(&named, &points),
     ];
@@ -1035,7 +1039,8 @@ fn protocol_two_costs(
     let agents = rows
         .iter()
         .filter(|row| row.cli_key.is_none())
-        .map(|row| agent_id(&row.id));
+        .map(|row| agent_id(&row.id))
+        .filter(|id| *id != SHARED_AGENT);
     record_agents(key, &run.epic(), agents)
         .err()
         .map(|why| format!("binding refused {why}"))
@@ -1063,10 +1068,8 @@ async fn guard(
 ) -> Result<(), String> {
     let writer =
         blocks::read_block(body, "state").and_then(|content| blocks::read_writer(&content));
-    let keys: Vec<String> = forge
-        .comments(epic)
-        .await
-        .map_err(|error| error.to_string())?
+    let keys: Vec<String> = session_comments(forge, epic)
+        .await?
         .iter()
         .filter(|comment| comment.trusted)
         .filter_map(|comment| {
@@ -1213,21 +1216,25 @@ pub(super) async fn clean_parts(forge: &dyn RunForge, epic: &str, body: &str) ->
         Ok(listed) => listed.into_iter().map(|listing| listing.id).collect(),
         Err(why) => return vec![format!("parts left: {why}")],
     };
-    let comments = match forge.comments(epic).await {
+    let mut comments = match forge.comments(epic).await {
         Ok(comments) => comments,
         Err(why) => return vec![format!("parts left: {why}")],
     };
+    let number = |comment: &Comment| {
+        parts::comment_number(&comment.id).unwrap_or_else(|| comment.id.clone())
+    };
+    let unlisted =
+        |comment: &Comment| parts::is_part(&comment.body) && !listed.contains(&number(comment));
+    if let Err(why) = check_writers(forge, epic, &mut comments, unlisted).await {
+        return vec![format!("parts left: {why}")];
+    }
     let mut lines = Vec::new();
     for comment in comments
         .iter()
-        .filter(|comment| comment.trusted && parts::is_part(&comment.body))
+        .filter(|comment| comment.trusted && unlisted(comment))
     {
-        let number = parts::comment_number(&comment.id).unwrap_or_else(|| comment.id.clone());
-        if listed.contains(&number) {
-            continue;
-        }
         if let Err(why) = forge.delete_comment(epic, &comment.id).await {
-            lines.push(format!("part {number} left: {why}"));
+            lines.push(format!("part {} left: {why}", number(comment)));
         }
     }
     lines

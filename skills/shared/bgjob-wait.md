@@ -24,6 +24,23 @@ before it may orphan the child. Advancing the wall clock without advancing the
 monotonic clock never spends the runtime budget. A foreground waiter must still
 repeat the documented wait command to refresh its lease after resume.
 
+## Teardown limits
+
+On budget expiry or a lost owner the daemon sends TERM, then KILL to what is
+left. Most jobs have two seconds between the two. An `implement-epic land` or
+`implement-epic review-cli` job has 60 seconds, once for the whole job and
+every process group it started, and ends as soon as they are all gone. Until
+then `bgjob wait` prints `WAIT`. When the daemon itself is dead, the wait does
+that stop within its own `--max-wait-s`; the next wait goes on with what is
+left of the same 60 seconds. A wait that finds the daemon dead beside a result
+of such a job prints `DONE` only once its processes are confirmed gone.
+
+`BGJOB_RC=timeout` and `BGJOB_RC=orphaned` mean the processes were confirmed
+gone, not that their cleanup succeeded. If that cannot be confirmed, there is
+no result: the registry row and the kill log stay, and `bgjob wait` prints
+`WAIT` with `BGJOB_RECOVERY=retryable`. Never start a replacement for a job in
+that state.
+
 ## Wrapper launch example
 
 ```bash

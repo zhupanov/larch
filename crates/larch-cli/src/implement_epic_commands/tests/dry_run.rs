@@ -659,7 +659,9 @@ mod dry_run_tests {
             audit.file("faults.tsv")
         );
         let figures = audit.figures();
-        assert!(figures.contains("| `20260101T000000Z` | ok |"), "{figures}");
+        // Steps begun with no session agent's files: the tripwire can't tell.
+        let shown = "| `20260101T000000Z` | can't tell: ";
+        assert!(figures.contains(shown), "{figures}");
     }
 
     #[test]

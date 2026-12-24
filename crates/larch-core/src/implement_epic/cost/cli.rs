@@ -305,6 +305,7 @@ fn price_row(row: &UsageRow, table: &PriceTable) -> Result<AgentRow, String> {
         cache_read: usage.cache_read,
         write_5m: usage.cache_write - usage.cache_write_1h,
         write_1h: usage.cache_write_1h,
+        split_unread: false,
     };
     let cost = table.lookup(&row.model, row.billing)?.cost(&request);
     Ok(AgentRow {
@@ -323,30 +324,47 @@ fn price_row(row: &UsageRow, table: &PriceTable) -> Result<AgentRow, String> {
         starts: 1,
         first: row.start.clone(),
         last: row.end.clone(),
-        cost,
+        cost: cost.into(),
         models: BTreeSet::from([row.model.clone()]),
         ..AgentRow::default()
     })
 }
 
 /// A `cli:` row of an earlier costs comment as the agents row it was
-/// written from, so a costs comment rewritten without the run's usage files
-/// keeps it, cost and all; `None` for any other row.
+/// written from.
+///
+/// So a costs comment rewritten without the run's usage files keeps it, cost
+/// and all; an agent's row that names its agent likewise
+/// (#9526). `None` for any other row.
 #[must_use]
 pub fn recorded_row(row: &CostRow) -> Option<AgentRow> {
     fn number<T: std::str::FromStr + Default>(row: &CostRow, name: &str) -> T {
         row.column(name).parse().unwrap_or_default()
     }
-    if !row.key.starts_with(KEY_PREFIX) {
+    let call = row.key.starts_with(KEY_PREFIX);
+    let agent = row.column("agent");
+    if !call && (agent == "-" || row.role == super::driver::ROLE) {
         return None;
     }
+    let id = |name: &str| super::driver::decode_id(row.column(name)).unwrap_or_default();
     let models = match row.column("model") {
         "-" => BTreeSet::new(),
         models => models.split(',').map(str::to_owned).collect(),
     };
     Some(AgentRow {
-        id: "-".to_owned(),
-        cli_key: Some(row.key.clone()),
+        id: agent.to_owned(),
+        cli_key: call.then(|| row.key.clone()),
+        bands: ["to_150k", "to_200k", "to_250k", "past_250k"].map(|band| number(row, band)),
+        opening: row.column("opening").parse().ok(),
+        first_id: id("first_id"),
+        last_id: id("last_id"),
+        held: row
+            .column("held_ids")
+            .split_once(',')
+            .and_then(|(first, last)| {
+                let decode = super::driver::decode_id;
+                Some([decode(first)?, decode(last)?])
+            }),
         description: row.description.clone(),
         item: row.item.clone(),
         role: row.role.clone(),
@@ -364,7 +382,7 @@ pub fn recorded_row(row: &CostRow) -> Option<AgentRow> {
         notices: number(row, "notices"),
         first: row.first.clone(),
         last: row.last.clone(),
-        cost: u128::from(row.cost) * TEN_THOUSANDTH,
+        cost: row.cost.map(|cost| cost * TEN_THOUSANDTH),
         models,
         ..AgentRow::default()
     })

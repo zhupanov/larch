@@ -8,20 +8,24 @@ use super::{
     bindings::read_binding,
     checkpoint::{update_from, write_comments},
     loop_driver::{LoopRow, recorded_late},
-    watching::{agent_files, check_transcript, cli_costs, price_table, session_dir_of, step_names},
+    watching::{
+        agent_files, check_transcript, cli_costs, price_table, recorded_agents, session_dir_of,
+        step_names,
+    },
 };
 use larch_core::implement_epic::{
+    authority::session_comments,
     bindings::transcript_id,
     blocks::{self, parts},
     cost::{
-        AgentFile, AgentRow, CheckpointLine, Pricing, Skills, StepFigures, cents, check_note,
-        cli::recorded_row, parse_context_line, parse_drain, parse_trip_line, price_agents_in,
-        prices_read_line, recorded_late_line, render_agents, render_checkpoints, render_drains,
-        render_session, session_rows, transcript_line,
+        AgentFile, Amount, CheckpointLine, Members, Pricing, Skills, StepFigures, check_note,
+        check_priced, loop_missing_line, missing_lines, parse_context_line, parse_drain,
+        parse_trip_line, prices_read_line, read_agents_in, recorded_late_line, render_agents,
+        render_checkpoints, render_drains, render_session, session_kept, show_cents,
+        transcript_line,
     },
     forge::{Comment, RunForge},
     records::{Costs, gather, is_session_key, parse_costs},
-    settings::dollars,
     utc_now,
     version::parse_skill_line,
 };
@@ -110,7 +114,7 @@ fn earlier_costs(
 
 /// What the session's priced transcripts give.
 struct Priced {
-    rows: Vec<AgentRow>,
+    members: Members,
     driver: LoopRow,
     read_date: String,
     transcript_id: Option<String>,
@@ -168,11 +172,11 @@ fn compose(
             })
     };
     let mut parts = vec![
-        render_agents(key, session, &priced.rows, priced.driver.row()),
+        render_agents(key, session, &priced.members.rows, priced.driver.row()),
         render_session(
             key,
             session,
-            &priced.rows,
+            &priced.members.rows,
             priced.driver.driver(),
             &format!("session {session}"),
             Skills {
@@ -181,6 +185,7 @@ fn compose(
             },
             &figures,
             note,
+            priced.members.gaps.is_empty(),
         ),
         render_checkpoints(&named, &points),
     ];
@@ -200,6 +205,13 @@ fn compose(
         .map(str::to_owned)
         .into_iter()
         .chain(kept)
+        .chain(missing_lines(&priced.members.rows, &priced.members.gaps))
+        .chain(
+            priced
+                .driver
+                .row()
+                .and_then(|row| loop_missing_line(&row.gaps)),
+        )
         .chain([prices_read_line(&priced.read_date)])
         .chain(priced.transcript_id.as_deref().map(transcript_line))
         .chain([recorded_late_line(&utc_now())]);
@@ -235,40 +247,67 @@ async fn epic_step_names(forge: &dyn RunForge, epic: &str) -> Result<Vec<String>
 /// stays the step's: the run's state table names the steps, else the
 /// state table the run kept in the epic (#9184).
 ///
+/// `earlier`, the session's last costs comment, shows that the session
+/// started and keeps what it recorded, and with no run directory the panel's
+/// `cli:` rows, which can't be read again (#9526).
+///
 /// # Errors
 /// Fails on a state table that cannot be read, and when no agent is
-/// described `session <session>` in `transcript`'s session.
+/// described `session <session>` in `transcript`'s session and no costs
+/// comment is there.
 async fn price_session(
     forge: &dyn RunForge,
     run: Option<&Run>,
     epic: &str,
     files: &[AgentFile],
     pricing: &Pricing,
-    session: u32,
+    (session, recorded, earlier): (u32, &[String], Option<&Costs>),
     transcript: &Path,
-) -> Result<Result<Vec<AgentRow>, String>, String> {
+) -> Result<Result<Members, String>, String> {
     let steps = match run {
         Some(run) => step_names(run)?,
         None => epic_step_names(forge, epic).await?,
     };
-    let all = match price_agents_in(files, pricing, &steps) {
-        Ok(rows) => rows,
-        Err(why) => return Ok(Err(why)),
-    };
-    let mut rows = session_rows(&all, session);
-    if rows.is_empty() {
-        return Err(format!(
-            "no agent described `session {session}` in {}",
-            transcript.display()
-        ));
+    let all = read_agents_in(files, pricing, &steps);
+    let rows = earlier.map_or(&[][..], |costs| &costs.rows);
+    let mut members = session_kept(&all, session, recorded, rows, run.is_none());
+    if let Err(why) = check_priced(&members.rows) {
+        return Ok(Err(why));
+    }
+    // Neither the calls nor the shared rows kept of the earlier comment
+    // account for the session's own agent.
+    if members.gaps.is_empty() && !members.rows.iter().any(|row| row.role == "session") {
+        if earlier.is_none() {
+            return Err(format!(
+                "no agent described `session {session}` in {}",
+                transcript.display()
+            ));
+        }
+        // A comment that names no agent still shows that the session started.
+        members
+            .gaps
+            .push(format!("the agent `session {session}` has no files"));
     }
     if let Some(run) = run.filter(|run| run.protocol() == Ok(2)) {
         match cli_costs(run, pricing) {
-            Ok(cli) => rows.extend(cli),
+            Ok((cli, unread)) => {
+                members.rows.extend(cli);
+                members.gaps.extend(unread);
+            }
             Err(why) => return Ok(Err(why)),
         }
     }
-    Ok(Ok(rows))
+    Ok(Ok(members))
+}
+
+/// What the session's agents cost to the cent; with a gap, at least that.
+fn spent_shown(members: &Members) -> String {
+    let spent: Amount = members.rows.iter().map(|row| row.cost).sum();
+    show_cents(if members.gaps.is_empty() {
+        spent
+    } else {
+        spent.lacking()
+    })
 }
 
 pub fn record_session(args: &RecordSessionArgs) -> Verb {
@@ -307,39 +346,32 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
     let table = price_table(&Run::settings()?)?;
     let read_date = table.read_date().to_owned();
     let pricing = Pricing::Table(table);
-    let files = agent_files(&session_dir_of(&transcript));
+    let (files, mut gaps) = agent_files(&session_dir_of(&transcript));
+    let recorded = recorded_agents(&key, &epic, &mut gaps);
     let transcript_id = transcript
         .file_name()
         .and_then(|name| name.to_str())
         .and_then(transcript_id)
         .map(str::to_owned);
     with_forge(&epic, async |forge, pace| {
-        let mut rows = match price_session(
+        let comments = session_comments(forge, &epic).await?;
+        let (earlier, unread) = earlier_costs(&comments, &key, run.is_some())?;
+        let kept = earlier.as_ref().map(|(costs, _)| costs);
+        let mut members = match price_session(
             forge,
             run.as_ref(),
             &epic,
             &files,
             &pricing,
-            args.session,
+            (args.session, &recorded, kept),
             &transcript,
         )
         .await?
         {
-            Ok(rows) => rows,
+            Ok(members) => members,
             Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
         };
-        let comments = forge
-            .comments(&epic)
-            .await
-            .map_err(|error| error.to_string())?;
-        let (earlier, unread) = earlier_costs(&comments, &key, run.is_some())?;
-        // With no run directory the panel's CLI calls can't be read again:
-        // keep the `cli:` rows the session's last checkpoint recorded.
-        if run.is_none() {
-            let recorded = earlier.iter().flat_map(|(costs, _)| &costs.rows);
-            rows.extend(recorded.filter_map(recorded_row));
-        }
-        let spent = dollars(cents(rows.iter().map(|row| row.cost).sum()));
+        members.gaps.extend(gaps.iter().cloned());
         let driver = match recorded_late(
             run.as_ref(),
             &epic,
@@ -353,7 +385,7 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
             Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
         };
         let priced = Priced {
-            rows,
+            members,
             driver,
             read_date,
             transcript_id,
@@ -372,7 +404,7 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         if let Some(anomalies) = &anomalies {
             write_comments(forge, &epic, "anomalies", &key, anomalies).await?;
         }
-        let recorded = format!("recorded {key} {spent} {epic}");
+        let recorded = format!("recorded {key} {} {epic}", spent_shown(&priced.members));
         Ok(Outcome::ok(unread.into_iter().chain([recorded]).collect()))
     })
 }

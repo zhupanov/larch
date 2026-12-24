@@ -366,7 +366,8 @@ pub struct FakeState {
     /// The id of the account that holds a login, for one that changed hands:
     /// the access of another id under that login is refused.
     pub login_holders: BTreeMap<String, String>,
-    /// Access tiers by project or filing destination, then login; an account not listed is `None`.
+    /// Access tiers by project or filing destination, then login; an account not listed is `None`,
+    /// the run's account `Write`.
     pub tiers: BTreeMap<String, BTreeMap<String, AccessTier>>,
     /// Projects' numeric ids, which a lift's lock and counts are keyed by;
     /// a project not listed has one made from its path.
@@ -455,6 +456,15 @@ impl FakeRunForge {
         match self.kind {
             ForgeKind::GitHub => '#',
             ForgeKind::GitLab => '!',
+        }
+    }
+
+    /// `comment` as this forge's binding reads it: GitHub's says nothing of
+    /// its author's access.
+    fn as_bound(&self, comment: &Comment) -> Comment {
+        Comment {
+            trusted: comment.trusted && self.kind == ForgeKind::GitLab,
+            ..comment.clone()
         }
     }
 
@@ -1515,7 +1525,7 @@ impl RunForge for FakeRunForge {
                     comments
                         .iter()
                         .filter(|comment| !comment.system)
-                        .cloned()
+                        .map(|comment| self.as_bound(comment))
                         .collect()
                 })
                 .ok_or_else(|| not_found(target)),
@@ -1586,7 +1596,12 @@ impl RunForge for FakeRunForge {
     fn read_comment<'a>(&'a self, target: &'a str, id: &'a str) -> RunFuture<'a, Option<Comment>> {
         boxed(self.check("read_comment").and_then(|()| {
             Self::comments_of(&mut self.state(), target)
-                .map(|comments| comments.iter().find(|comment| comment.id == id).cloned())
+                .map(|comments| {
+                    comments
+                        .iter()
+                        .find(|comment| comment.id == id)
+                        .map(|comment| self.as_bound(comment))
+                })
                 .ok_or_else(|| not_found(target))
         }))
     }
@@ -2191,12 +2206,19 @@ impl RunForge for FakeRunForge {
             {
                 return Err(Failure::new(FailureKind::Other, "another account's login"));
             }
+            // The run's account posts the run's own records, so it writes
+            // unless a test says otherwise.
+            let unset = if account.login == run_account().login {
+                AccessTier::Write
+            } else {
+                AccessTier::None
+            };
             Ok(state
                 .tiers
                 .get(project)
                 .and_then(|tiers| tiers.get(&account.login))
                 .copied()
-                .unwrap_or(AccessTier::None))
+                .unwrap_or(unset))
         }))
     }
 

@@ -1,6 +1,7 @@
 //! A run directory `read` filled: its tables, each row by column name.
 
 use super::{CELLS_FILE, helpers::UNKNOWN};
+use crate::audit_epic_run::read::costs::dollars4;
 pub use crate::audit_epic_run::read::costs::{Row, cell};
 use crate::{
     audit_epic_run::{
@@ -13,7 +14,13 @@ use crate::{
     },
     implement_epic::{
         blocks::key_started,
-        cost::{LOOP_AGENT, driver::ROLE as LOOP_ROLE, may_count},
+        cost::{
+            Amount, LOOP_AGENT, SHARED_AGENT,
+            driver::ROLE as LOOP_ROLE,
+            may_count,
+            once::{Seen, count_once},
+            parse_dollars4,
+        },
         limit::{StateLimit, read_state_line},
         parse_utc, read_optional,
         records::{CostPart, Costs, cost_parts, is_session_key, named_rows, tagged_line},
@@ -65,6 +72,8 @@ pub struct Run {
     tables: BTreeMap<String, Vec<Row>>,
     /// The tables of [`Self::whole`], as they were before [`Self::select`].
     uncut: BTreeMap<String, Vec<Row>>,
+    /// The cost rows, what two sessions both recorded in the newer alone.
+    once: Vec<Row>,
     /// The tagged lines of each costs comment, by session.
     costs: BTreeMap<String, Costs>,
     /// The joined text of each anomalies comment, by session.
@@ -151,12 +160,14 @@ impl Run {
             }
         }
         let state = read_optional(&dir.join(STATE_TEXT))?;
+        let once = counted_once(&tables[AGENTS_FILE]);
         Ok(Self {
             facts,
             epic_sessions,
             selected: false,
             tables,
             uncut: BTreeMap::new(),
+            once,
             costs,
             anomalies,
             has_state: state.is_some(),
@@ -212,6 +223,19 @@ impl Run {
             .collect();
         starts.sort_unstable();
         starts
+    }
+
+    /// The cost rows a sum over sessions adds: what two sessions both recorded
+    /// counts once, at what is known of it (#9526).
+    #[must_use]
+    pub fn once(&self) -> &[Row] {
+        &self.once
+    }
+
+    /// Whether the costs of `session` lack what may be any step's (#9526).
+    #[must_use]
+    pub fn is_short(&self, session: &str) -> bool {
+        self.costs_lines(session).is_some_and(Costs::is_short)
     }
 
     /// Who wrote the costs comment of `session`; `None` without one.
@@ -373,9 +397,52 @@ impl Run {
                 _ => !row.contains_key("session") || of_session(row),
             });
         }
+        self.once = counted_once(self.rows(AGENTS_FILE));
         self.selected = true;
         Ok(self)
     }
+}
+
+/// The cost rows `rows` as [`Run::once`] gives them.
+pub(super) fn counted_once(rows: &[Row]) -> Vec<Row> {
+    let amount = |row: &Row| Amount::parse(cell(row, "cost"), parse_dollars4);
+    let seen: Vec<Seen<'_>> = rows
+        .iter()
+        .map(|row| Seen {
+            session: cell(row, "session").to_owned(),
+            key: cell(row, "agent"),
+            agent: cell(row, "agent"),
+            item: cell(row, "item"),
+            role: cell(row, "role"),
+            first: cell(row, "first"),
+            last: cell(row, "last"),
+            first_id: cell(row, "first_id").to_owned(),
+            last_id: cell(row, "last_id").to_owned(),
+            cost: amount(row).unwrap_or(Amount::Unknown),
+        })
+        .collect();
+    let counted = count_once(&seen, 0);
+    let costing = |row: &Row, cost: Amount| {
+        let mut row = row.clone();
+        if amount(&row).unwrap_or(Amount::Unknown) != cost {
+            row.insert("cost".to_owned(), cost.show(dollars4));
+        }
+        row
+    };
+    let apart = counted.apart.iter().map(|(index, cost)| {
+        let mut row = costing(&rows[*index], *cost);
+        for (column, cell) in [("agent", SHARED_AGENT), ("item", "-"), ("role", "other")] {
+            row.insert(column.to_owned(), cell.to_owned());
+        }
+        row
+    });
+    counted
+        .rows
+        .iter()
+        .zip(rows)
+        .filter_map(|(cost, row)| cost.map(|cost| costing(row, cost)))
+        .chain(apart)
+        .collect()
 }
 
 /// The tables of `dir` to load: those `read` has a header for, and any other
@@ -497,6 +564,7 @@ mod tests {
             },
             epic_sessions: vec!["a".to_owned(), "b".to_owned()],
             selected: false,
+            once: Vec::new(),
             tables: tables
                 .into_iter()
                 .map(|(name, rows)| (name.to_owned(), rows))

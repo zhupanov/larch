@@ -3,14 +3,17 @@
 //!
 //! [`transcripts`] writes the section's tables that need the transcripts.
 
+use super::cost::{amount_in, each_of};
+use super::helpers::{known_dollars4, shown_amount, sum_amount};
 use super::{
     cost::{is_call, question},
-    helpers::{UNKNOWN, count, dollars, float, hms, known, money, secs, sum_dollars, sum_dollars4},
+    helpers::{UNKNOWN, count, float, hms, known, money, secs},
     page::{Cell, Column, Page, TableRow},
     questions::{Asking, Questions},
     run::{Row, Run, STATE_FILE, cell, is_driver},
     sentences, transcripts,
 };
+use crate::implement_epic::cost::Amount;
 use crate::{
     audit_epic_run::read::{AGENTS_FILE, SESSIONS_FILE, evidence::block_id},
     implement_epic::{
@@ -191,7 +194,8 @@ impl<'a> Driver<'a> {
             for line in lines.iter().filter(|line| cell(line, "session") == session) {
                 let till = secs(cell(line, "time"));
                 let requests_then = count(line, "requests");
-                let spent_then = sum_dollars4([line], "dollars");
+                // A difference of two bounds is no bound.
+                let spent_then = known_dollars4(line, "dollars");
                 intervals.push(Interval {
                     session,
                     from,
@@ -905,19 +909,19 @@ impl<'a> Driver<'a> {
                         cell(agent, "session") == session && cell(agent, "role") == "own"
                     })
                     .collect();
-                let driver = dollars(row, "driver");
-                let own = sum_dollars(owners.iter().copied(), "cost");
+                let driver = sum_amount([row], "driver");
+                let own = amount_in(self.run, &[session.to_owned()], &owners);
                 let both = driver
                     .zip(own)
                     .zip(count(row, "steps_finished").filter(|finished| *finished > 0))
-                    .map(|((driver, own), finished)| (driver + own) / float(finished));
+                    .map(|((driver, own), finished)| each_of(Some(driver.plus(own)), finished));
                 TableRow {
                     cells: vec![
                         Cell::code(session),
-                        Cell::text(known(driver, money)),
-                        Cell::text(known(own, money)),
+                        Cell::text(shown_amount(driver)),
+                        Cell::text(shown_amount(own)),
                         Cell::text(cell(row, "steps_finished")),
-                        Cell::text(known(both, money)),
+                        Cell::text(known(both, |both| both)),
                     ],
                     evidence: self.shown_by(session),
                 }
@@ -980,15 +984,15 @@ fn work_cells(rows: &[&Row]) -> [Cell; 3] {
         .collect();
     let rounds = Some(rounds.len()).filter(|rounds| *rounds > 0);
     // A question nobody worked on cost nothing.
-    let spent = if rows.is_empty() {
-        Some(0.0)
+    let paid = if rows.is_empty() {
+        Some(Amount::ZERO)
     } else {
-        sum_dollars(rows.iter().copied(), "cost")
+        sum_amount(rows.iter().copied(), "cost")
     };
     [
         Cell::text(agents.to_string()),
         Cell::text(known(rounds, |rounds| rounds.to_string())),
-        Cell::text(known(spent, money)),
+        Cell::text(shown_amount(paid)),
     ]
 }
 
