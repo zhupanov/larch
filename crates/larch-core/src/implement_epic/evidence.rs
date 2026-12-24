@@ -66,18 +66,25 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// A row of one of the ledgers.
-pub trait Record: Clone + Sized {
-    const FILE: &'static str;
-    /// # Errors
-    /// Names the line that is no row.
-    fn parse(text: &str) -> Result<Vec<Self>, String>;
-    fn render(rows: &[Self]) -> String;
+/// A row of one of the ledgers. No code outside this module can name how it
+/// is stored, or add another.
+pub trait Record: stored::Stored {}
+
+mod stored {
+    pub trait Stored: Clone + Sized {
+        const FILE: &'static str;
+        /// # Errors
+        /// Names the line that is no row.
+        fn parse(text: &str) -> Result<Vec<Self>, String>;
+        fn render(rows: &[Self]) -> String;
+    }
 }
 
 macro_rules! record {
     ($row:ty, $file:ident, $parse:ident, $render:ident) => {
-        impl Record for $row {
+        impl Record for $row {}
+
+        impl stored::Stored for $row {
             const FILE: &'static str = $file;
             fn parse(text: &str) -> Result<Vec<Self>, String> {
                 $parse(text)

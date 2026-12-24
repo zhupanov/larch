@@ -358,8 +358,8 @@ struct Settling<'a> {
 /// recorded.
 ///
 /// It takes a grant only when the grant is open, of the run's loop, and
-/// names the PR's project in the operator's explicit instruction (#9523); the question was bound to the PR at the head the
-/// step is agreed at now; and neither the step's carry record for that head
+/// names the PR's project in the operator's explicit instruction (#9523); the
+/// question was bound to the PR at the head the step is agreed at now; and neither the step's carry record for that head
 /// nor the binding says `not carried`. Then it writes, each once: the
 /// `lifts` row with the grant, the binding marked used, the loop's
 /// `granted.tsv` row, the answer's timeline line, the question count, the

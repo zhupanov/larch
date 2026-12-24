@@ -75,6 +75,9 @@ fn rules_lists_registered_rules_in_name_order() {
         .assert()
         .success()
         .stdout(predicate::str::contains(
+            "approval-ledger-read\tReject production uses of an approval ledger's file outside implement_epic::evidence\n",
+        ))
+        .stdout(predicate::str::contains(
             "env-via-config-constant\tReject bare environment-key literals already owned by shared ENV_* constants\n",
         ))
         .stdout(predicate::str::contains(

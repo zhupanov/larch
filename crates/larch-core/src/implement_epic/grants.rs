@@ -1,7 +1,9 @@
 //! Protocol 2's standing grant (#9203): the operator's word that settles
 //! every lift question about an agreed step's PR in the projects it names,
-//! for the loop under way, until a hold or the loop's end. Their words are
-//! the instruction `lift approvals for <projects>` and no others (#9523).
+//! for the loop under way, until a hold or the loop's end.
+//!
+//! Their words are the instruction `lift approvals for <projects>` and no
+//! others (#9523).
 //!
 //! The loop directory's `grants.tsv` holds each grant, and `granted.tsv`
 //! each lift a settle took on one. Every function here is pure; the CLI

@@ -56,10 +56,10 @@ pub(super) fn rewrite(next: &Rewrite) -> Result<(), String> {
 
 /// Put the ledger `read` gave back as it was, after a later write failed.
 pub(super) fn put_back<R: Record>(read: &Evidence<R>) {
-    let _ = match read.original() {
-        Some(text) => write_atomic(read.path(), text),
-        None => fs::remove_file(read.path()).map_err(|error| error.to_string()),
-    };
+    let _ = read.original().map_or_else(
+        || fs::remove_file(read.path()).map_err(|error| error.to_string()),
+        |text| write_atomic(read.path(), text),
+    );
 }
 
 /// Whether the loop directory `dir` is protocol 2's, with its ledger.
@@ -119,9 +119,10 @@ pub fn grant(args: &LoopGrantArgs) -> Verb {
 ///
 /// # Errors
 /// Refuses protocol 1, no loop under way, a malformed project, words other
-/// than `lift approvals for` exactly these projects (#9523), words none of `inputs`, the host's operator inputs, holds,
-/// a turn that gave a grant already (#9734), an unreadable `grants.tsv`, or a lock that can't be taken;
-/// each writes nothing.
+/// than `lift approvals for` exactly these projects (#9523), words none of
+/// `inputs`, the host's operator inputs, holds, a turn that gave a grant
+/// already (#9734), an unreadable `grants.tsv`, or a lock that can't be
+/// taken; each writes nothing.
 pub fn give_from(
     dir: &Path,
     projects: &str,

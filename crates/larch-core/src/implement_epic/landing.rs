@@ -694,7 +694,8 @@ pub(super) fn answer_holds(answered: &[Answered], lift: &Lift) -> Result<(), Str
 ///
 /// The grant is open, of the loop `loop_id`, lists the PR's project, and its
 /// `granted.tsv` entry for the run `run`, the row's question, PR and head is
-/// there, and its words give that scope (#9523). Why not never quotes the grant's words or how it ended.
+/// there, and its words give that scope (#9523). Why not never quotes the
+/// grant's words or how it ended.
 ///
 /// # Errors
 /// Why the grant no longer authorizes the lift.

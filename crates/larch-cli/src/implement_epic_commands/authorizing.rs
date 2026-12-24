@@ -89,10 +89,10 @@ async fn operator(
     }
     let dir = loop_dir(run).ok_or_else(|| Refused::No("the run has no loop".to_owned()))?;
     valid(run, &dir, &lift).map_err(no)?;
-    let (kind, reference) = match &lift.grant {
-        Some(grant) => (LiftKind::Grant, grant.clone()),
-        None => (LiftKind::Answer, lift.question.clone()),
-    };
+    let (kind, reference) = lift.grant.as_ref().map_or_else(
+        || (LiftKind::Answer, lift.question.clone()),
+        |grant| (LiftKind::Grant, grant.clone()),
+    );
     Ok(Authorization {
         kind,
         reference,
