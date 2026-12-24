@@ -213,3 +213,79 @@ fn verify_completion_publishes_the_epic_as_a_typed_reference() {
         b"EPIC_COMPLETION_VERIFIED=true\nEPIC_REF=owner/repo#12\n"
     );
 }
+
+/// The snapshot `verb` reads, for a source with `body`.
+fn composer_snapshot(verb: &str, body: &str) -> String {
+    let value = if verb == "gitlab-create" {
+        serde_json::json!({
+            "version": 1, "forge": "gitlab", "project": "g/p", "group": "", "source": 1,
+            "title": "Split", "body": body, "blocking_links": true,
+        })
+    } else {
+        serde_json::json!({
+            "repository": "owner/repo", "number": "12", "title": "Split", "body": body,
+            "state": "OPEN", "updated_at": "2026-08-03T00:00:00Z",
+        })
+    };
+    value.to_string()
+}
+
+/// Both proposal composers refuse a removed option, a drafted leaf that
+/// carries a lift section and, on GitLab, a source that does. The reason is
+/// their own, not a usage error, and nothing is written (#9709).
+#[test]
+fn the_proposal_composers_refuse_a_lift_before_any_effect() {
+    use larch_core::implement_epic::{
+        forge::{ForgeKind, Owed},
+        lift::{filed_by, section},
+    };
+    let marker = filed_by("epic", "run-1", "1").expect("marker");
+    let owed = [Owed::ApprovalsBeforeMerge(1)];
+    let lift = format!("{}{marker}", section(ForgeKind::GitLab, "main", &owed));
+    let plain = "### A\n\nA.\n\n### B\n\nB.\n".to_owned();
+    let lifted = format!("### A\n\nA.\n\n### B\n\nB.\n\n{lift}\n");
+    let options = [["--approvals-lift", "value"], ["--approvals-lift-run", "value"]];
+    for verb in ["persist-proposal", "gitlab-create"] {
+        let section_reason = ("approvals-lift-section", "carries an approvals-lift section");
+        let option_reason = ("approvals-lift-removed", "were removed");
+        let mut cases = vec![
+            (&plain, String::new(), &options[0][..], option_reason),
+            (&plain, String::new(), &options[1][..], option_reason),
+            (&lifted, String::new(), &[][..], section_reason),
+        ];
+        if verb == "gitlab-create" {
+            cases.push((&plain, format!("Context.\n\n{lift}"), &[][..], section_reason));
+        }
+        for (batch, body, extra, (reason, why)) in cases {
+            let directory = tempfile::TempDir::new().expect("temporary directory");
+            let root = std::fs::canonicalize(directory.path()).expect("resolve the root");
+            let path = |name: &str| root.join(name).to_str().expect("utf-8 path").to_owned();
+            std::fs::write(path("snapshot.json"), composer_snapshot(verb, &body))
+                .expect("snapshot");
+            std::fs::write(path("batch.md"), batch).expect("batch");
+            let named = [
+                ("--snapshot", "snapshot.json"),
+                ("--batch-input", "batch.md"),
+                ("--output", "new.json"),
+                ("--issue-input-output", "input.txt"),
+                ("--deps-output", "deps.tsv"),
+            ]
+            .map(|(flag, name)| (flag, path(name)));
+            let mut line: Vec<&str> = named
+                .iter()
+                .flat_map(|(flag, value)| [*flag, value.as_str()])
+                .collect();
+            line.extend(extra);
+            let refused = run(verb, &line);
+            assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&refused.stdout),
+                format!("EPIC_FAILED=true\nREASON={reason}\n"),
+                "{verb}"
+            );
+            let stderr = String::from_utf8_lossy(&refused.stderr);
+            assert!(stderr.contains(why), "{verb}: {stderr}");
+            assert_eq!(std::fs::read_dir(&root).expect("list").count(), 2, "{verb}");
+        }
+    }
+}

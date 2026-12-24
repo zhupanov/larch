@@ -18,16 +18,22 @@ mod epic_forge_scenarios {
     };
     use larch_core::{
         EpicSnapshot, LeafState, ProcessCancellation, ProposalRecord, ResolvedLeaf,
+        compose_gitlab_epic_description,
         epic_forge::{EpicCapabilities, EpicForge, ForgeProject},
-        epic_lift_removal::pending_batch_digest,
+        epic_lift_removal::{pending_batch_digest, remove_unfiled_lifts},
         epic_parts::{
             DESCRIPTION_TOO_LARGE, GITHUB_DESCRIPTION_LIMIT, GITLAB_DESCRIPTION_LIMIT, PartComments,
         },
         epic_proposal_block,
         forge::{EpicChildRef, EpicRef},
         gitlab::{GitLabNamespacePath, GitLabProjectPath},
-        implement_epic::blocks,
-        mark_leaf_in_flight, prepare_proposal_from_batch, record_leaf_resolved,
+        implement_epic::{
+            blocks,
+            forge::{ForgeKind, Owed},
+            lift::{LIFT_MARKER, carries_lift_section, filed_by, section},
+        },
+        mark_leaf_in_flight, prepare_gitlab_proposal, prepare_proposal_from_batch,
+        record_leaf_resolved,
     };
     use larch_test_support::{EpicScenarioWorld, FakeEpicForge, NeverCancelled};
     use std::{
@@ -324,11 +330,20 @@ mod epic_forge_scenarios {
     }
 
     fn checkpoint(host: &FakeHost, epic: &EpicRef, record: &ProposalRecord) -> Result<(), Refusal> {
+        checkpoint_approved(host, epic, record, None)
+    }
+
+    fn checkpoint_approved(
+        host: &FakeHost,
+        epic: &EpicRef,
+        record: &ProposalRecord,
+        approved: Option<&str>,
+    ) -> Result<(), Refusal> {
         if host.github.is_none() {
-            return block_on(sync_record(host, epic, record));
+            return block_on(sync_record(host, epic, record, approved));
         }
         let before = host.epic_body(epic);
-        let after = block_on(staged_description(host, epic, &before, record))?;
+        let after = block_on(staged_description(host, epic, &before, record, approved))?;
         host.forge.set_epic_body(epic, &after);
         Ok(())
     }
@@ -388,6 +403,42 @@ mod epic_forge_scenarios {
             adopted_epic: false,
         };
         let (record, _) = prepare_proposal_from_batch(&snapshot, batch, deps).expect("partition");
+        checkpoint(&host, &epic, &record).expect("published");
+        (host, epic, record)
+    }
+
+    /// The end an earlier `/epic --approvals-lift` gave leaf `key`'s body.
+    fn lift_tail(github: bool, key: u8) -> String {
+        let (kind, owed) = if github {
+            let name = "main".to_owned();
+            (ForgeKind::GitHub, Owed::RulesetReviews { name, reviews: 1 })
+        } else {
+            (ForgeKind::GitLab, Owed::ApprovalsBeforeMerge(1))
+        };
+        let marker = filed_by("epic", "run-1", &key.to_string()).expect("marker");
+        format!("{}{marker}", section(kind, "main", &[owed]))
+    }
+
+    /// An epic an earlier `/epic` published. It is seeded in place, since no
+    /// new epic may carry a lift section.
+    fn legacy_proposal(
+        github: bool,
+        batch: &str,
+        deps: &str,
+    ) -> (FakeHost, EpicRef, ProposalRecord) {
+        if github {
+            return pending_proposal(true, batch, deps);
+        }
+        let host = FakeHost::gitlab();
+        let source = prepared(&host, None).expect("prepared");
+        let context = compose_gitlab_epic_description(SOURCE_BODY).expect("context");
+        let project = ForgeProject::GitLab(host.project.clone());
+        let made = host
+            .forge
+            .create_epic(&project, "Split", &context, &NeverCancelled);
+        let epic = block_on(made).expect("group epic").reference;
+        let (record, _) = prepare_gitlab_proposal(&source.snapshot(&epic.to_string()), batch, deps)
+            .expect("partition");
         checkpoint(&host, &epic, &record).expect("published");
         (host, epic, record)
     }
@@ -544,20 +595,14 @@ mod epic_forge_scenarios {
     /// only `Second` reached the forge before the interruption.
     #[test]
     fn a_pending_lift_section_needs_a_new_approval_and_files_no_issue_twice() {
-        use larch_core::implement_epic::lift::{HEADING, LIFT_MARKER, carries_lift_section};
-        let tail = |key: u8| {
-            format!(
-                "{HEADING}\n\nMay merge.\n\n{LIFT_MARKER}\n<!-- larch:filed-by epic run-1 {key} -->"
-            )
-        };
-        let batch = format!(
-            "### First\n\nOne.\n\n{}\n\n### Second\n\nTwo.\n\n{}\n\n### Third\n\nThree.\n\n{}\n",
-            tail(1),
-            tail(2),
-            tail(3)
-        );
         for github in [false, true] {
-            let (host, epic, record) = pending_proposal(github, &batch, "1\t3\n2\t3\n");
+            let batch = format!(
+                "### First\n\nOne.\n\n{}\n\n### Second\n\nTwo.\n\n{}\n\n### Third\n\nThree.\n\n{}\n",
+                lift_tail(github, 1),
+                lift_tail(github, 2),
+                lift_tail(github, 3)
+            );
+            let (host, epic, record) = legacy_proposal(github, &batch, "1\t3\n2\t3\n");
             let mut flying = file_leaf(&host, &record, 0);
             for leaf in &mut flying.leaves[1..] {
                 leaf.state = LeafState::InFlight;
@@ -598,7 +643,17 @@ mod epic_forge_scenarios {
             assert_eq!(next.leaves[1].body, flying.leaves[1].body);
             assert_ne!(next.leaves[2].identity, flying.leaves[2].identity);
             let next = mark_leaf_in_flight(&next, &next.leaves[2].identity).expect("marked");
-            checkpoint(&host, &epic, &next).expect("the approved change is published");
+            // The step that replaces the protected record checks the approval
+            // itself, so the caller's file alone never changes it.
+            for approved in [None, Some("0")] {
+                assert_eq!(
+                    checkpoint_approved(&host, &epic, &next, approved).map_err(|e| e.reason),
+                    Err("lift-section-needs-approval")
+                );
+                assert_eq!(host.epic_body(&epic), published);
+            }
+            checkpoint_approved(&host, &epic, &next, Some(&digest))
+                .expect("the approved change is published");
             // A crash here resumes the changed leaf without another question.
             let (again, pending) = recover_to_fresh_scratch(&host, &epic);
             assert_eq!(pending, changed);
@@ -625,16 +680,12 @@ mod epic_forge_scenarios {
     /// `mark-in-flight` never hands a lift section to `/issue`.
     #[test]
     fn a_late_original_leaf_stops_its_replacement() {
-        use larch_core::{
-            epic_lift_removal::remove_unfiled_lifts,
-            implement_epic::lift::{HEADING, LIFT_MARKER},
-        };
-        let tail = format!(
-            "{HEADING}\n\nMay merge.\n\n{LIFT_MARKER}\n<!-- larch:filed-by epic run-1 1 -->"
-        );
-        let batch = format!("### First\n\nOne.\n\n{tail}\n\n### Second\n\nTwo.\n");
         for github in [false, true] {
-            let (host, epic, record) = pending_proposal(github, &batch, "");
+            let batch = format!(
+                "### First\n\nOne.\n\n{}\n\n### Second\n\nTwo.\n",
+                lift_tail(github, 1)
+            );
+            let (host, epic, record) = legacy_proposal(github, &batch, "");
             let dir = tempfile::tempdir().expect("scratch");
             let path = dir.path().join("proposal.json").display().to_string();
             crate::epic_commands::persist_record(&path, &record).expect("saved");
@@ -652,11 +703,56 @@ mod epic_forge_scenarios {
                 .record;
             let _ = host.file(&flying.leaves[0].title, &flying.leaves[0].body);
             let published = host.epic_body(&epic);
+            let digest = pending_batch_digest(&pending_batch(&next));
             assert_eq!(
-                checkpoint(&host, &epic, &next),
+                checkpoint_approved(&host, &epic, &next, Some(&digest)),
                 Err(Refusal::new("stale-proposal-record"))
             );
             assert_eq!(host.epic_body(&epic), published);
+        }
+    }
+
+    /// Leaves that would become one leaf, and a section someone edited, stop
+    /// the resume before any question, with the original identities.
+    #[test]
+    fn sections_that_cannot_be_taken_out_stop_the_resume_with_the_original_evidence() {
+        for github in [false, true] {
+            let twins = format!(
+                "### Same\n\nOne.\n\n{}\n\n### Same\n\nOne.\n\n{}\n",
+                lift_tail(github, 1),
+                lift_tail(github, 2)
+            );
+            let edited = format!(
+                "### First\n\nOne.\n\n{}\n\n### Second\n\nTwo.\n",
+                lift_tail(github, 1).replace(LIFT_MARKER, &format!("Keep it.\n\n{LIFT_MARKER}"))
+            );
+            for (batch, deps, named) in [(twins, "1\t2\n", 2), (edited, "", 1)] {
+                let (host, epic, record) = legacy_proposal(github, &batch, deps);
+                let published = host.epic_body(&epic);
+                let recovered = resume(&host, &epic).expect("resume");
+                let refused = remove_unfiled_lifts(&recovered).expect_err("not removable");
+                assert_eq!(refused.refusal.reason(), "lift-section-not-removable");
+                for leaf in &record.leaves[..named] {
+                    assert!(refused.detail.contains(&leaf.title), "{}", refused.detail);
+                    assert!(
+                        refused.detail.contains(&leaf.identity),
+                        "{}",
+                        refused.detail
+                    );
+                }
+                let dir = tempfile::tempdir().expect("scratch");
+                let path = |name: &str| dir.path().join(name).display().to_string();
+                let values = BTreeMap::from([
+                    ("--output".to_owned(), path("proposal.json")),
+                    ("--issue-input-output".to_owned(), path("issue-input.txt")),
+                ]);
+                assert_eq!(
+                    publish_resume(&values, Ok((epic.clone(), recovered)), "resume"),
+                    std::process::ExitCode::from(2)
+                );
+                assert_eq!(std::fs::read_dir(dir.path()).expect("list").count(), 0);
+                assert_eq!(host.epic_body(&epic), published);
+            }
         }
     }
 
@@ -786,8 +882,8 @@ mod epic_forge_scenarios {
                     )
                 };
                 host.forge.set_epic_body(&epic, &before);
-                let published =
-                    block_on(staged_description(&host, &epic, &before, &record)).expect("staged");
+                let published = block_on(staged_description(&host, &epic, &before, &record, None))
+                    .expect("staged");
                 assert!(published.contains("\"version\":2"));
                 // Simulate the description write failing after the parts landed.
                 assert_eq!(host.epic_body(&epic), before);
@@ -878,7 +974,7 @@ mod epic_forge_scenarios {
         assert!(host.notes.lock().expect("lock")[0].1.contains(&reference));
 
         let record = file_all(&host, &record);
-        block_on(sync_record(&host, &epic, &record)).expect("synced");
+        block_on(sync_record(&host, &epic, &record, None)).expect("synced");
         block_on(finish_epic(&host, &record)).expect("finished");
         let children = block_on(host.forge.list_children(&epic, &NeverCancelled)).expect("graph");
         assert_eq!(children.leaves.len(), 3);
@@ -923,7 +1019,7 @@ mod epic_forge_scenarios {
         // it was recorded; the third was never filed.
         let record = file_leaf(&host, &record, 0);
         let flying = mark_leaf_in_flight(&record, &record.leaves[1].identity).expect("flight");
-        block_on(sync_record(&host, &epic, &flying)).expect("synced");
+        block_on(sync_record(&host, &epic, &flying, None)).expect("synced");
         let second = host.file(&flying.leaves[1].title, &flying.leaves[1].body);
 
         let resumed = block_on(resume_epic(&host, &epic)).expect("resumed");
@@ -966,7 +1062,7 @@ mod epic_forge_scenarios {
         let host = FakeHost::gitlab();
         let (epic, record, _) = created(&host, "");
         let flying = mark_leaf_in_flight(&record, &record.leaves[0].identity).expect("flight");
-        block_on(sync_record(&host, &epic, &flying)).expect("synced");
+        block_on(sync_record(&host, &epic, &flying, None)).expect("synced");
         host.trusted.store(false, Ordering::SeqCst);
         assert_eq!(
             block_on(resume_epic(&host, &epic))
@@ -1142,7 +1238,7 @@ mod epic_forge_scenarios {
         let body = format!("{}\n{plan}", host.epic_body(&epic));
         host.forge.set_epic_body(&epic, &body);
         let record = file_leaf(&host, &record, 0);
-        block_on(sync_record(&host, &epic, &record)).expect("synced");
+        block_on(sync_record(&host, &epic, &record, None)).expect("synced");
         assert!(host.epic_body(&epic).ends_with(plan.trim_end()));
         let nested = format!(
             "<!-- implement-epic:plan:begin -->\n{}<!-- implement-epic:plan:end -->\n",
@@ -1150,7 +1246,7 @@ mod epic_forge_scenarios {
         );
         host.forge.set_epic_body(&epic, &nested);
         assert_eq!(
-            block_on(sync_record(&host, &epic, &record)).map_err(|refusal| refusal.reason),
+            block_on(sync_record(&host, &epic, &record, None)).map_err(|refusal| refusal.reason),
             Err("foreign-block-changed")
         );
     }

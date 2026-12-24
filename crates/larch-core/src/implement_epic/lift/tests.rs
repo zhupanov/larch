@@ -281,15 +281,66 @@ mod section_tests {
         assert!(carries_lift_section(&body));
         assert_eq!(without_lift_section(&body), Some("Do it."));
         assert!(!carries_lift_section("Do it."));
-        // Text after it, a second section and a reworded heading stay for a
-        // person to judge.
+        // Text after it, a second section, a reworded heading and a
+        // requirement anywhere inside stay for a person to judge.
         for edited in [
+            body.replace(
+                LIFT_MARKER,
+                &format!("Keep the API stable.\n\n{LIFT_MARKER}"),
+            ),
+            body.replace(
+                &format!("{HEADING}\n"),
+                &format!("{HEADING}\n\nKeep the API.\n"),
+            ),
+            body.replace(".\n\nThe run", ". Keep the API stable.\n\nThe run"),
+            body.replace("`main`", "`main` and keep the API"),
             format!("{body}\nMore."),
             format!("{body}\n\n{section}{marker}"),
             body.replace(HEADING, "## Merge it"),
         ] {
             assert!(carries_lift_section(&edited));
             assert_eq!(without_lift_section(&edited), None, "{edited}");
+        }
+    }
+
+    #[test]
+    fn a_section_for_every_requirement_is_taken_out_on_either_forge() {
+        let name = || "Core: team (a)".to_owned();
+        let branch = || "main".to_owned();
+        let protection = |last_push| Owed::Protection {
+            branch: branch(),
+            reviews: 2,
+            last_push,
+        };
+        let every = [
+            Owed::Rule {
+                name: name(),
+                required: 1,
+            },
+            Owed::CodeOwners { branch: branch() },
+            Owed::ApprovalsBeforeMerge(2),
+            Owed::MrRule {
+                name: name(),
+                required: 1,
+            },
+            protection(false),
+            protection(true),
+            Owed::RulesetReviews {
+                name: name(),
+                reviews: 1,
+            },
+            Owed::RulesetCodeOwners { name: name() },
+        ];
+        let marker = filed_by("epic", "run-1", "1").expect("marker");
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let body = |owed: &[Owed]| format!("Do it.\n\n{}{marker}", section(kind, "main", owed));
+            assert_eq!(without_lift_section(&body(&every)), Some("Do it."));
+            for owed in every.clone() {
+                let body = body(&[owed]);
+                assert_eq!(without_lift_section(&body), Some("Do it."), "{body}");
+                let edited = body.replace(".\n\nThe run", " and keep the API.\n\nThe run");
+                assert_eq!(without_lift_section(&edited), None, "{edited}");
+            }
         }
     }
 }

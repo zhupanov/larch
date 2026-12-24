@@ -11,7 +11,9 @@ use larch_core::{
     CandidateIssue, GitHubIssueBodyMode, GitHubIssueList, GitHubIssueListMode, GitHubIssueState,
     GitHubRepositoryRef, GitHubService, InputMode, LeafState, ProposalRecord,
     epic_forge::{EpicForge, ItemState},
-    epic_lift_removal::{remove_unfiled_lifts, unfiled_lift},
+    epic_lift_removal::{
+        LIFT_SECTION_NEEDS_APPROVAL, pending_batch_digest, remove_unfiled_lifts, unfiled_lift,
+    },
     epic_parts::{PartComments, Publication, StoredProposal, description_record},
     first_line_opens_leaf,
     forge::EpicRef,
@@ -24,6 +26,7 @@ use std::future::Future;
 /// that does not reach the pre-filing anchor is never proof of absence.
 pub const RECOVERY_WINDOW: usize = 500;
 const INCOMPLETE: &str = "incomplete-in-flight-recovery";
+const NO_APPROVED_DIGEST: &str = "the epic's unfiled leaves carry approvals-lift sections: resume it, and publish the changed batch with the digest the operator approved";
 const AMBIGUOUS: &str = larch_core::AMBIGUOUS_IN_FLIGHT_RECOVERY.reason();
 
 pub(super) struct IssueWindow {
@@ -252,13 +255,28 @@ pub(super) fn preflight(record: &ProposalRecord, before: &str) -> Result<Publica
     Ok(plan)
 }
 
+/// Require the operator's approval of exactly the batch still pending in
+/// `record`, whose lift sections were taken out.
+fn check_approval(record: &ProposalRecord, approved: Option<&str>) -> Result<(), Refusal> {
+    if approved == Some(pending_batch_digest(&pending_batch(record)).as_str()) {
+        return Ok(());
+    }
+    Err(Refusal::with_detail(
+        LIFT_SECTION_NEEDS_APPROVAL.reason(),
+        NO_APPROVED_DIGEST,
+    ))
+}
+
 /// Verify the previous checkpoint before reusing parts or moving any leaf.
 /// A failed write can leave unreferenced parts. Reuse exact copies on retry.
+/// `approved` is the digest of the changed batch the operator approved, needed
+/// only when `record` takes a lift section out of the published record.
 pub(super) async fn staged_description(
     host: &impl ProposalHost,
     epic: &EpicRef,
     before: &str,
     record: &ProposalRecord,
+    approved: Option<&str>,
 ) -> Result<String, Refusal> {
     if RecordRefs::read(record)?.epic != *epic {
         return Err("stale-proposal-record".into());
@@ -268,7 +286,8 @@ pub(super) async fn staged_description(
     let mut anchor =
         if let Some(text) = description_record(before)?.filter(|text| !text.trim().is_empty()) {
             let mut old = StoredProposal::read(&text, &comments)?;
-            if !old.permits(record) && unfiled_lift(&old.record) {
+            let lifted = !old.permits(record) && unfiled_lift(&old.record);
+            if lifted {
                 // A renewed approval replaced unfiled bodies that carried a
                 // lift section. Settle the original filing first, so a leaf
                 // that did reach the forge is never replaced.
@@ -287,6 +306,9 @@ pub(super) async fn staged_description(
             }
             if !old.permits(record) {
                 return Err("stale-proposal-record".into());
+            }
+            if lifted {
+                check_approval(&old.record, approved)?;
             }
             // A v1 flight cannot acquire a new anchor after the fact.
             if old.flight_anchor.is_none()
@@ -687,7 +709,8 @@ pub fn github_sync(
                     }
                     validate_final_epic(title, larch_core::EPIC_PROPOSAL_MARKER, adopted)?;
                 }
-                let body = staged_description(host, epic, &before.body, &record).await?;
+                let approved = values.get("--approved-batch").map(String::as_str);
+                let body = staged_description(host, epic, &before.body, &record, approved).await?;
                 finalize_epic(
                     &owner,
                     host.cancellation,

@@ -126,37 +126,6 @@ mod epic_forge_command_tests {
         assert!(!directory.path().join("resumed.json").exists());
     }
 
-    /// Both proposal composers refuse a removed option before they read or
-    /// write a file or reach the forge (#9709).
-    #[test]
-    fn the_removed_lift_options_are_refused_before_any_effect() {
-        let directory = tempfile::tempdir().expect("directory");
-        let path = |name: &str| directory.path().join(name).display().to_string();
-        for option in ["--approvals-lift", "--approvals-lift-run"] {
-            let line = arguments(&[
-                "--snapshot",
-                &path("missing.json"),
-                "--batch-input",
-                &path("batch.md"),
-                "--output",
-                &path("new.json"),
-                "--issue-input-output",
-                &path("input.txt"),
-                "--deps-output",
-                &path("deps.tsv"),
-                option,
-                "value",
-            ]);
-            assert!(crate::epic_commands::refuse_lift_options(&line).is_some());
-            assert_eq!(gitlab_create(&line), ExitCode::from(2));
-            assert_eq!(
-                crate::epic_commands::persist_proposal(&line),
-                ExitCode::from(2)
-            );
-        }
-        assert_eq!(fs::read_dir(directory.path()).expect("list").count(), 0);
-    }
-
     #[test]
     fn a_gitlab_source_is_prepared_through_the_live_host() {
         let mut tracker = IssueTracker::with_open_issues(2);

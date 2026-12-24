@@ -69,7 +69,7 @@ For an issue number, use `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" epic prepare 
   --issue-input-output "$EPIC_TMPDIR/issue-input.txt"
 ```
 
-On `lift-section-needs-approval`, an earlier `/epic` recorded unfiled leaves that would let a merge skip an approval. The helper took that section out in `$EPIC_TMPDIR/issue-input.txt` and changed nothing else. Even with `--skip-approve`, show one `AskUserQuestion` with that batch's titles and full bodies and its `PENDING_BATCH_SHA256`. On approval, repeat the command with `--approved-batch <that digest>`. On rejection, or on `lift-section-not-removable`, stop and report the epic and the refusal's `ERROR` line; the epic keeps the original record.
+On `lift-section-needs-approval`, an earlier `/epic` recorded unfiled leaves that would let a merge skip an approval. The helper took that section out in `$EPIC_TMPDIR/issue-input.txt` and changed nothing else. Even with `--skip-approve`, show one `AskUserQuestion` with that batch's titles and full bodies and its `PENDING_BATCH_SHA256`. On approval, repeat the command with `--approved-batch <that digest>`, and append the same flag to the next `epic mutate` (`epic gitlab-sync` on GitLab): the publisher refuses the changed record without it. On rejection, or on `lift-section-not-removable`, stop and report the epic and the refusal's `ERROR` line; the epic keeps the original record.
 
 For a prepared resume, append the complete `--sentinel-file`, `--sentinel-root`, `--prepared-input` and `--prepared-deps` group from Step 4. The helper compares the approved hashes and full graph before returning any partial batch. Require `EPIC_RESUMED=true`. Retain `PENDING_COUNT`. Go to Step 2.
 
@@ -104,7 +104,7 @@ Outside prepared-partition mode, draft only the generic leaf batch at `$EPIC_TMP
   --deps-output "$EPIC_TMPDIR/persisted-deps.tsv"
 ```
 
-Require `PROPOSAL_PERSISTED=true` and `LEAF_COUNT` between 2 and 100. The composer parses the batch once, adds the exact leaf title prefix and opening, computes content identities, normalizes body bytes to the `/issue` parser contract, validates and copies the edge file, and writes the durable proposal. A caller-drafted compatibility record that uses `--proposal` now names repairable contract failures as `identity-mismatch`, `missing-leaf-prefix`, `missing-leaf-opening`, or `bad-state`.
+Require `PROPOSAL_PERSISTED=true` and `LEAF_COUNT` between 2 and 100. On `approvals-lift-section`, a drafted leaf carries an approvals-lift section: take it out and ask for approval again. The composer parses the batch once, adds the exact leaf title prefix and opening, computes content identities, normalizes body bytes to the `/issue` parser contract, validates and copies the edge file, and writes the durable proposal. A caller-drafted compatibility record that uses `--proposal` now names repairable contract failures as `identity-mismatch`, `missing-leaf-prefix`, `missing-leaf-opening`, or `bad-state`.
 
 ## Step 2 — Approval
 
@@ -253,7 +253,7 @@ Require `EPIC_CREATED=true` and `LEAF_COUNT` between 2 and 100, and keep `EPIC_R
 4. saves the local proposal and filing inputs, verifies the notes, then publishes the record in the description;
 5. closes the source with a note that links the epic.
 
-A line GitLab would run as a quick action, in the context or in a leaf body, gets a backslash before its `/`, which Markdown does not show. Sensitive local paths in the context are redacted. Before creation the helper refuses a leaf that redaction would change with `record-not-publishable` and an oversized description with `epic-description-too-large`. A source changed or closed since G1 is refused as `stale-snapshot`; run G1 again.
+A line GitLab would run as a quick action, in the context or in a leaf body, gets a backslash before its `/`, which Markdown does not show. Sensitive local paths in the context are redacted. Before creation the helper refuses a leaf or a source body that carries an approvals-lift section with `approvals-lift-section`, a leaf that redaction would change with `record-not-publishable` and an oversized description with `epic-description-too-large`. A source changed or closed since G1 is refused as `stale-snapshot`; run G1 again.
 
 Creating an epic is not idempotent:
 

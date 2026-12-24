@@ -46,7 +46,7 @@ use larch_adapters::{
     runtime::Cancellation,
 };
 use larch_core::epic_lift_removal::{
-    LIFT_SECTION_NEEDS_APPROVAL, pending_batch_digest, remove_unfiled_lifts,
+    LIFT_SECTION_NEEDS_APPROVAL, LiftRemovalRefusal, pending_batch_digest, remove_unfiled_lifts,
 };
 use larch_core::{
     DescriptionWriter, EpicSnapshot, ExpectedLeaf, LeafState, ProcessCancellation, ProposalRecord,
@@ -60,8 +60,8 @@ use larch_core::{
         GitLabAccessLevel, GitLabLifecycle, GitLabLifecycleConfig, GitLabNamespacePath,
         GitLabProjectPath, GitLabReference, GitLabState, parse_iid,
     },
-    has_implement_epic_marker, has_proposal_token, prepare_gitlab_proposal, redact,
-    render_proposal,
+    has_implement_epic_marker, has_proposal_token, parse_issue_input, prepare_gitlab_proposal,
+    redact, render_proposal,
 };
 use proposal::{ProposalHost, preflight, resume_record, staged_description};
 use serde_json::{Value, json};
@@ -71,7 +71,7 @@ const WIRE_USAGE: &str = "Usage: epic wire --proposal PATH";
 const PREPARE_USAGE: &str =
     "Usage: epic gitlab-prepare --issue IID --output PATH [--group GROUP_PATH]";
 const CREATE_USAGE: &str = "Usage: epic gitlab-create --snapshot PATH --batch-input PATH [--deps PATH] --output PATH --issue-input-output PATH --deps-output PATH";
-const SYNC_USAGE: &str = "Usage: epic gitlab-sync --proposal PATH";
+const SYNC_USAGE: &str = "Usage: epic gitlab-sync --proposal PATH [--approved-batch SHA256]";
 const RESUME_USAGE: &str = "Usage: epic gitlab-resume --epic GROUP&IID --output PATH --issue-input-output PATH [--approved-batch SHA256]";
 const FINISH_USAGE: &str = "Usage: epic gitlab-finish --proposal PATH";
 
@@ -130,6 +130,12 @@ impl From<&'static str> for Refusal {
 impl From<larch_core::EpicRefusal> for Refusal {
     fn from(refusal: larch_core::EpicRefusal) -> Self {
         Self::new(refusal.reason())
+    }
+}
+
+impl From<LiftRemovalRefusal> for Refusal {
+    fn from(refused: LiftRemovalRefusal) -> Self {
+        Self::with_detail(refused.refusal.reason(), refused.detail)
     }
 }
 
@@ -614,7 +620,7 @@ async fn create_epic(
         prepare_gitlab_proposal(&source.snapshot(&epic.to_string()), batch, deps)?;
     // Both copies are attempted, so either one is left to continue from.
     let local = persist(&record, &issue_input);
-    let synced = sync_record(host, &epic, &record).await;
+    let synced = sync_record(host, &epic, &record, None).await;
     local?;
     synced?;
     let note =
@@ -629,11 +635,13 @@ async fn create_epic(
 }
 
 /// Write `record` into the epic's proposal block, keeping every other block,
-/// and prove by read-back that the block holds exactly the record.
+/// and prove by read-back that the block holds exactly the record. `approved`
+/// is as in [`staged_description`].
 async fn sync_record(
     host: &impl GitLabEpicHost,
     epic: &EpicRef,
     record: &ProposalRecord,
+    approved: Option<&str>,
 ) -> Result<(), Refusal> {
     let read = async || {
         host.forge()
@@ -643,7 +651,7 @@ async fn sync_record(
             .map_err(|error| Refusal::forge("read-failed", &error))
     };
     let before = trusted_epic_description(host, epic).await?;
-    let after = staged_description(host, epic, &before, record).await?;
+    let after = staged_description(host, epic, &before, record, approved).await?;
     if after != before {
         host.replace_description(epic, &before, &after)
             .await
@@ -734,7 +742,7 @@ async fn finish_epic(host: &impl GitLabEpicHost, record: &ProposalRecord) -> Res
     {
         return Err("incomplete-graph-state".into());
     }
-    sync_record(host, &refs.epic, record).await?;
+    sync_record(host, &refs.epic, record, None).await?;
     wire_epic(host.forge(), &refs, record, host.cancellation()).await
 }
 
@@ -1010,6 +1018,10 @@ fn create_with_paths(
         || Ok(String::new()),
         |path| read_utf8(path).map_err(|_| Refusal::new("invalid-prepared-partition")),
     )?;
+    // The source's body becomes the epic's description.
+    let items = parse_issue_input(&batch_text).items;
+    let bodies = items.iter().map(|item| item.body.as_str());
+    crate::epic_commands::refuse_lift_section(bodies.chain([source.body.as_str()]))?;
     let origin = gitlab_origin()?;
     if source.project != origin.project {
         return Err(Refusal::new("stale-snapshot"));
@@ -1043,7 +1055,7 @@ pub fn gitlab_sync(arguments: &[OsString]) -> ExitCode {
     if let Some(exit_code) = help_requested(arguments, SYNC_USAGE) {
         return exit_code;
     }
-    let Some(values) = parse_values(arguments, &["--proposal"]) else {
+    let Some(values) = parse_values(arguments, &["--proposal", "--approved-batch"]) else {
         return refuse_with_usage("usage", SYNC_USAGE);
     };
     if !has_required(&values, &["--proposal"]) {
@@ -1053,7 +1065,8 @@ pub fn gitlab_sync(arguments: &[OsString]) -> ExitCode {
         let (record, refs) = gitlab_record(&values["--proposal"], &origin)?;
         let group = refs.gitlab()?.1.clone();
         on_gitlab(&origin, Some(group), async |host| {
-            sync_record(host, &refs.epic, &record).await
+            let approved = values.get("--approved-batch").map(String::as_str);
+            sync_record(host, &refs.epic, &record, approved).await
         })
     });
     match outcome {

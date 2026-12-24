@@ -45,6 +45,7 @@ use larch_adapters::{
     runtime::Cancellation,
 };
 use larch_core::epic_lift_removal::{LIFT_SECTION_NEEDS_APPROVAL, unfiled_lift};
+use larch_core::implement_epic::lift::carries_lift_section;
 use larch_core::{
     ADOPTED_EPIC_SOURCE, ADOPTED_UMBRELLA_SOURCE, CandidateIssue, CompletionSentinel,
     DescriptionWriter, EpicSnapshot, GitHubIssueState, GitHubService, GitHubTransportPolicy,
@@ -82,7 +83,7 @@ const MARK_IN_FLIGHT_USAGE: &str =
     "Usage: epic mark-in-flight --proposal PATH (--identity SHA256 | --all-pending true)";
 const RECORD_RESOLVED_USAGE: &str = "Usage: epic record-resolved --proposal PATH --identity SHA256 --number N --url URL [--issue-id ID]";
 const RECONCILE_IN_FLIGHT_USAGE: &str = "Usage: epic reconcile-in-flight (--repo OWNER/REPO --issue N --output PATH --issue-input-output PATH [--approved-batch SHA256] [--sentinel-file PATH --sentinel-root PATH --prepared-input PATH --prepared-deps PATH] | --proposal PATH --identity SHA256 --candidates PATH)";
-const MUTATE_USAGE: &str = "Usage: epic mutate --repo OWNER/REPO --issue N --title TITLE (--proposal PATH [--snapshot PATH] | --body-file PATH) [--managed-partition true|false] [--adopted-epic true|false]";
+const MUTATE_USAGE: &str = "Usage: epic mutate --repo OWNER/REPO --issue N --title TITLE (--proposal PATH [--snapshot PATH] [--approved-batch SHA256] | --body-file PATH) [--managed-partition true|false] [--adopted-epic true|false]";
 const VERIFY_USAGE: &str = "Usage: epic verify --proposal PATH --leaves PATH [--sentinel-file PATH --sentinel-root PATH --prepared-input PATH --prepared-deps PATH]";
 const VERIFY_COMPLETION_USAGE: &str = "Usage: epic verify-completion --repo OWNER/REPO --issue N --sentinel-file PATH --sentinel-root PATH --prepared-input PATH --prepared-deps PATH";
 
@@ -478,9 +479,10 @@ pub fn persist_proposal(arguments: &[OsString]) -> ExitCode {
         if values.len() != 2 || !values.contains_key("--output") {
             return refuse_with_usage("usage", PERSIST_PROPOSAL_USAGE);
         }
-        return match load_drafted_record(&values["--proposal"])
-            .and_then(|record| persist_record(&values["--output"], &record))
-        {
+        return match load_drafted_record(&values["--proposal"]).and_then(|record| {
+            refuse_lift_section(record.leaves.iter().map(|leaf| leaf.body.as_str()))?;
+            persist_record(&values["--output"], &record)
+        }) {
             Ok(()) => {
                 emit_kv("PROPOSAL_PERSISTED", "true");
                 ExitCode::SUCCESS
@@ -583,6 +585,7 @@ fn persist_standard_proposal(values: &BTreeMap<String, String>) -> Result<usize,
     )?;
     let (record, issue_input) = prepare_proposal_from_batch(&snapshot, &input_text, &deps_text)
         .map_err(larch_core::EpicRefusal::reason)?;
+    refuse_lift_section(record.leaves.iter().map(|leaf| leaf.body.as_str()))?;
     // The proposal is the durable mutation prerequisite, so publish it last.
     // A failed companion write can leave only overwrite-safe scratch output,
     // never a proposal that appears ready for leaf filing.
@@ -607,6 +610,18 @@ pub fn refuse_lift_options(arguments: &[OsString]) -> Option<ExitCode> {
             eprintln!("ERROR={NO_LIFT_AT_FILING}");
             refuse("approvals-lift-removed")
         })
+}
+
+/// Refuse a new epic whose text already carries an approvals-lift section,
+/// before it is recorded or published anywhere.
+pub fn refuse_lift_section<'a>(
+    mut bodies: impl Iterator<Item = &'a str>,
+) -> Result<(), &'static str> {
+    if bodies.any(carries_lift_section) {
+        eprintln!("ERROR={}", crate::issue_create_commands::NO_LIFT_SECTION);
+        return Err("approvals-lift-section");
+    }
+    Ok(())
 }
 
 /// The two trusted roots one prepared-partition invocation declares.
@@ -684,6 +699,7 @@ fn persist_prepared_proposal(values: &BTreeMap<String, String>) -> Result<usize,
         .map_err(|_| "invalid-prepared-partition")?;
     let (record, issue_input) = prepare_proposal_from_batch(&snapshot, &input_text, &deps_text)
         .map_err(larch_core::EpicRefusal::reason)?;
+    refuse_lift_section(record.leaves.iter().map(|leaf| leaf.body.as_str()))?;
     for (flag, text) in [
         ("--output", render_proposal(&record)),
         ("--issue-input-output", issue_input),
@@ -1079,6 +1095,7 @@ pub fn mutate(arguments: &[OsString]) -> ExitCode {
             "--body-file",
             "--proposal",
             "--snapshot",
+            "--approved-batch",
             "--managed-partition",
             "--adopted-epic",
         ],
@@ -1087,7 +1104,10 @@ pub fn mutate(arguments: &[OsString]) -> ExitCode {
     };
     if !has_required(&values, &["--repo", "--issue", "--title"])
         || values.contains_key("--proposal") == values.contains_key("--body-file")
-        || values.contains_key("--snapshot") && !values.contains_key("--proposal")
+        || !values.contains_key("--proposal")
+            && ["--snapshot", "--approved-batch"]
+                .iter()
+                .any(|flag| values.contains_key(*flag))
     {
         return refuse_with_usage("usage", MUTATE_USAGE);
     }
@@ -3227,6 +3247,149 @@ mod tests {
         assert_eq!(
             super::check_resumed_partition(&flags, &record),
             Err("stale-completion-sentinel")
+        );
+    }
+
+    /// A partition a parent `/design` approved, and a caller-drafted record,
+    /// cannot start a new epic with a lift section either.
+    #[test]
+    fn a_new_record_with_a_lift_section_is_refused_on_every_path() {
+        let directory = TempDir::new().expect("scratch");
+        let sandbox = root(&directory);
+        let lifted = lifted_record();
+        let draft = write(&sandbox, "draft.json", &render_proposal(&lifted));
+        let output = text_path(&sandbox.join("proposal.json"));
+        assert_eq!(
+            persist_proposal(&arguments(&["--proposal", &draft, "--output", &output])),
+            ExitCode::from(2)
+        );
+        let path = |name: &str| text_path(&sandbox.join(name));
+        let source = snapshot(&managed_title("Split"), "Context.", "OPEN");
+        let values = BTreeMap::from([
+            (
+                "--snapshot".to_owned(),
+                write(&sandbox, "snapshot.json", &render_snapshot(&source)),
+            ),
+            ("--prepared-root".to_owned(), text_path(&sandbox)),
+            (
+                "--prepared-input".to_owned(),
+                write(&sandbox, "batch.md", &lifted_batch()),
+            ),
+            ("--prepared-deps".to_owned(), write(&sandbox, "deps", "")),
+            ("--completion-sentinel".to_owned(), path("complete")),
+            ("--output-root".to_owned(), text_path(&sandbox)),
+            ("--output".to_owned(), output.clone()),
+            ("--issue-input-output".to_owned(), path("input.txt")),
+            ("--deps-output".to_owned(), path("deps.tsv")),
+        ]);
+        assert_eq!(
+            persist_prepared_proposal(&values),
+            Err("approvals-lift-section")
+        );
+        assert!(!Path::new(&output).exists());
+    }
+
+    fn lifted_batch() -> String {
+        use larch_core::implement_epic::{
+            forge::{ForgeKind, Owed},
+            lift::{filed_by, section},
+        };
+        let owed = [Owed::CodeOwners {
+            branch: "main".to_owned(),
+        }];
+        let lift = section(ForgeKind::GitHub, "main", &owed);
+        let marker = filed_by("epic", "run-1", "2").expect("marker");
+        format!("### One\n\nFirst.\n\n### Two\n\nSecond.\n\n{lift}{marker}\n")
+    }
+
+    /// A pending record an earlier `/epic --approvals-lift` published.
+    fn lifted_record() -> ProposalRecord {
+        let source = snapshot("Split", "Context.", "OPEN");
+        prepare_proposal_from_batch(&source, &lifted_batch(), "")
+            .expect("partition")
+            .0
+    }
+
+    /// `epic mutate` hands `--approved-batch` to the publisher, which writes
+    /// nothing without the digest of the changed batch.
+    #[test]
+    fn github_replaces_a_lifted_record_only_with_the_approved_digest() {
+        use larch_core::epic_lift_removal::{pending_batch_digest, remove_unfiled_lifts};
+        let directory = TempDir::new().expect("scratch");
+        let title = "[EPIC] Split";
+        let old = lifted_record();
+        let next = remove_unfiled_lifts(&old)
+            .expect("removable")
+            .expect("changed")
+            .record;
+        let file = write(&root(&directory), "proposal.json", &render_proposal(&next));
+        let checkpoint = |record: &ProposalRecord, before: &str, id: u64| {
+            let plan = larch_core::epic_parts::Publication::plan(record, before).expect("plan");
+            let part = plan.parts()[0].clone();
+            let body = plan.render(before, &[id.to_string()]).expect("description");
+            let comment = json!({
+                "id": id, "node_id": format!("C_{id}"), "body": part,
+                "url": format!("https://example.test/repos/owner/repo/issues/comments/{id}"),
+                "html_url": format!("https://github.com/owner/repo/issues/12#issuecomment-{id}"),
+                "issue_url": "https://example.test/repos/owner/repo/issues/12",
+                "user": issue_response(12, 120, title, "")["user"],
+                "created_at": "2026-08-03T00:00:00Z", "updated_at": "2026-08-03T00:00:00Z",
+                "author_association": "OWNER",
+            });
+            (body, comment)
+        };
+        let (before, first) = checkpoint(&old, "Context.", 77);
+        let (after, second) = checkpoint(&next, &before, 78);
+        let opening = epic_leaf_opening_text("12");
+        let digest = pending_batch_digest(&format!(
+            "### One\n\n{opening}\n\nFirst.\n### Two\n\n{opening}\n\nSecond.\n"
+        ));
+        let response =
+            |value: &Value| IssueServiceExchange::any_json(200, value.to_string()).expect("JSON");
+        let read = |body: &str| issue_at(title, body, "2026-08-03T00:00:01Z");
+        let line = |extra: &[&str]| {
+            let base = ["--repo", "owner/repo", "--issue", "12", "--title", title];
+            arguments(&[&base[..], extra].concat())
+        };
+        for approved in [&[][..], &["--approved-batch", "0"]] {
+            let (github, server) = service([read(&before), response(&json!([first]))]);
+            let command = line(&[&["--proposal", &file], approved].concat());
+            assert_eq!(
+                with_test_github_service(github, || mutate(&command)),
+                ExitCode::from(2)
+            );
+            let requests = server.finish().expect("refused after the reads");
+            assert_eq!(requests.len(), 2);
+            assert!(requests.iter().all(|request| request.method == "GET"));
+        }
+        let (github, server) = service([
+            read(&before),
+            response(&json!([first])),
+            IssueServiceExchange::json(
+                "POST",
+                "/repos/owner/repo/issues/12/comments",
+                201,
+                second.to_string(),
+            )
+            .expect("new comment"),
+            response(&json!([first, second])),
+            response(&json!([first, second])),
+            read(&before),
+            read(&before),
+            issue_at(title, &after, "2026-08-03T00:00:02Z"),
+            issue_at(title, &after, "2026-08-03T00:00:02Z"),
+        ]);
+        let command = line(&["--proposal", &file, "--approved-batch", &digest]);
+        assert_eq!(
+            with_test_github_service(github, || mutate(&command)),
+            ExitCode::SUCCESS
+        );
+        let requests = server.finish().expect("published");
+        assert!(requests.iter().any(|request| request.method == "PATCH"));
+        // The digest approves a proposal, never a free body.
+        assert_eq!(
+            mutate(&line(&["--body-file", &file, "--approved-batch", &digest])),
+            ExitCode::from(2)
         );
     }
 

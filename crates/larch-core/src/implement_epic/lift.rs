@@ -633,6 +633,9 @@ pub const FILING_SKILLS: [&str; 3] = ["issue", "epic", "implement-epic"];
 /// The heading that opens the section.
 pub const HEADING: &str = "## Merging without an approval";
 
+/// How the section's first sentence opens, before the branch.
+const SECTION_OPENING: &str = "This project requires an approval to merge into `";
+
 /// The forge's sentence: how the merge without an approval is made there.
 #[must_use]
 pub const fn forge_sentence(kind: ForgeKind) -> &'static str {
@@ -649,9 +652,13 @@ pub const fn forge_sentence(kind: ForgeKind) -> &'static str {
 /// The section for a project whose requirement on `branch` is `lift <owed>`.
 #[must_use]
 pub fn section(kind: ForgeKind, branch: &str, owed: &[Owed]) -> String {
-    let what = owed_text(owed);
+    section_text(kind, branch, &owed_text(owed))
+}
+
+/// The section with `what` the requirement owes already spelled out.
+fn section_text(kind: ForgeKind, branch: &str, what: &str) -> String {
     format!(
-        "{HEADING}\n\nThis project requires an approval to merge into `{branch}`: {what}.\n\n\
+        "{HEADING}\n\n{SECTION_OPENING}{branch}`: {what}.\n\n\
          The run that merges this issue's PR may merge it without one, for that merge alone, \
          once the PR is green and reviewed to agreement, at its agreed head.\n{}\n\n{LIFT_MARKER}\n",
         forge_sentence(kind)
@@ -727,17 +734,76 @@ pub fn carries_lift_section(body: &str) -> bool {
 }
 
 /// `body` without the section and filing marker an earlier `/issue` or
-/// `/epic` put after it; `None` unless they end the body as written there.
+/// `/epic` put after it; `None` unless they end the body exactly as written
+/// there, so no text a person added is dropped unseen.
 #[must_use]
 pub fn without_lift_section(body: &str) -> Option<&str> {
     let start = body.rfind(&format!("\n\n{HEADING}\n"))?;
-    let (section, marker) = body[start..].trim_end().rsplit_once('\n')?;
     let rest = &body[..start];
-    (section.ends_with(&format!("\n{LIFT_MARKER}"))
-        && section.matches(LIFT_MARKER).count() == 1
-        && is_filing_marker(marker)
-        && !carries_lift_section(rest))
-    .then_some(rest)
+    let (section, marker) = body[start + 2..].trim_end().rsplit_once('\n')?;
+    (is_written_section(section) && is_filing_marker(marker) && !carries_lift_section(rest))
+        .then_some(rest)
+}
+
+/// Whether `text` is a [`section`] for either forge, with nothing added.
+fn is_written_section(text: &str) -> bool {
+    let Some((branch, what)) = text
+        .strip_prefix(HEADING)
+        .and_then(|rest| rest.strip_prefix("\n\n"))
+        .and_then(|rest| rest.strip_prefix(SECTION_OPENING))
+        .and_then(|rest| rest.split_once("`: "))
+        .and_then(|(branch, rest)| Some((branch, rest.split_once(".\n\n")?.0)))
+    else {
+        return false;
+    };
+    is_branch(branch)
+        && what.split("; ").all(is_owed)
+        && [ForgeKind::GitHub, ForgeKind::GitLab]
+            .into_iter()
+            .any(|kind| section_text(kind, branch, what).trim_end() == text)
+}
+
+/// Whether `text` can be a branch name: one word.
+fn is_branch(text: &str) -> bool {
+    !text.is_empty() && !text.contains(char::is_whitespace)
+}
+
+/// Whether `text` is one [`Owed`] as [`owed_text`] writes it. A rule's name
+/// is free text on one line, so only its place is checked; one with `; ` in
+/// it is not recognized, and its section stays for a person to judge.
+fn is_owed(text: &str) -> bool {
+    let count = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let reviews = |text: &str| text.strip_suffix(" approving review(s)").is_some_and(count);
+    let required = |text: &str| {
+        text.strip_suffix(')')
+            .and_then(|text| text.rsplit_once(" ("))
+            .is_some_and(|(name, required)| !name.is_empty() && count(required))
+    };
+    if text.contains('\n') {
+        return false;
+    }
+    if let Some(branch) = text.strip_prefix("code owners on ") {
+        return is_branch(branch);
+    }
+    if let Some(rest) = text.strip_prefix("protection on ") {
+        return rest.split_once(": ").is_some_and(|(branch, rest)| {
+            is_branch(branch) && reviews(rest.strip_suffix(", last push approval").unwrap_or(rest))
+        });
+    }
+    if let Some(rest) = text.strip_prefix("ruleset ") {
+        return rest.rsplit_once(": ").is_some_and(|(name, rest)| {
+            !name.is_empty() && (rest == "code owners" || reviews(rest))
+        });
+    }
+    if let Some(rest) = text.strip_prefix("approvals before merge ") {
+        return rest
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(')'))
+            .is_some_and(count);
+    }
+    text.strip_prefix("MR rule ")
+        .or_else(|| text.strip_prefix("rule "))
+        .is_some_and(required)
 }
 
 /// Whether an issue's lift section is honoured for a PR in `pr_project`.
