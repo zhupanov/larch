@@ -68,6 +68,16 @@ impl SystemProcessIdentityHost {
         arguments: &[&str],
         timeout: Duration,
     ) -> Result<(i32, String), ProcessErrorKind> {
+        self.host_utility_output(program, arguments, timeout)
+            .and_then(|output| exit_code_and_stdout(&output))
+    }
+
+    fn host_utility_output(
+        &self,
+        program: HostUtilityProgram,
+        arguments: &[&str],
+        timeout: Duration,
+    ) -> Result<ProcessOutput, ProcessErrorKind> {
         let request = ProcessRequest::new(
             ExternalProgram::HostUtility(program),
             arguments.iter().map(|argument| (*argument).to_owned()),
@@ -91,13 +101,9 @@ impl SystemProcessIdentityHost {
             request
         };
         let cancellation = Cancellation::new();
-        match self
-            .runtime
+        self.runtime
             .block_on(self.runner.run(request, &cancellation))
-        {
-            Ok(output) => exit_code_and_stdout(&output),
-            Err(error) => Err(error.kind()),
-        }
+            .map_err(|error| error.kind())
     }
 }
 
@@ -223,17 +229,14 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
     }
 
     fn process_table(&self) -> Option<Vec<ProcessRow>> {
-        let answer = self.run_host_utility(
+        let answer = self.host_utility_output(
             HostUtilityProgram::Ps,
             &[
                 "-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat=",
             ],
             PROCESS_IDENTITY_PS_TIMEOUT,
         );
-        let Ok((0, stdout)) = answer else {
-            return None;
-        };
-        parse_process_table(&stdout, |process_id| {
+        parse_process_table(&whole_stdout(&answer.ok()?)?, |process_id| {
             getsid(Some(Pid::from_raw(process_id))).map(Pid::as_raw)
         })
     }
@@ -735,6 +738,15 @@ fn exit_code_and_stdout(output: &ProcessOutput) -> Result<(i32, String), Process
     Ok((code, String::from_utf8_lossy(output.stdout()).into_owned()))
 }
 
+/// The stdout of a program that succeeded, or `None` when it is cut short: a
+/// row that is missing would read as a process that is gone.
+fn whole_stdout(output: &ProcessOutput) -> Option<String> {
+    match exit_code_and_stdout(output) {
+        Ok((0, stdout)) if !output.stdout_truncated() => Some(stdout),
+        _ => None,
+    }
+}
+
 const fn to_nix_signal(signal: TerminateSignal) -> Signal {
     match signal {
         TerminateSignal::Term => Signal::SIGTERM,
@@ -966,5 +978,21 @@ mod tests {
             exit_code_and_stdout(&finished(None)),
             Err(ProcessErrorKind::Wait)
         );
+    }
+
+    #[test]
+    fn a_process_table_cut_short_is_refused_though_its_rows_parse() {
+        let answer = |code, truncated| {
+            super::whole_stdout(&ProcessOutput::new(
+                ProcessStatus::new(code == 0, Some(code)),
+                b"6 5 6 S\n".to_vec(),
+                Vec::new(),
+                truncated,
+                false,
+            ))
+        };
+        assert_eq!(answer(0, false), Some("6 5 6 S\n".to_owned()));
+        assert_eq!(answer(0, true), None);
+        assert_eq!(answer(1, false), None);
     }
 }

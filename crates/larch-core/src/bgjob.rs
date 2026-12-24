@@ -29,6 +29,12 @@ use crate::{
     validate_process_identity_with_policy,
 };
 
+mod epic_job;
+pub use epic_job::{
+    ENV_TEST_STOP_GRACE_S, entry_stop_grace, epic_stop_grace, epic_stop_grace_from_env,
+    is_epic_command,
+};
+
 /// Registry directory below the larch cache root.
 pub const BGJOB_REGISTRY_DIRNAME: &str = "daemons";
 /// Session-local subdirectory that holds bgjob wire files.
@@ -1677,12 +1683,26 @@ pub fn iter_entries_at(root: &Path) -> Vec<(PathBuf, Option<RegistryEntry>)> {
         .collect()
 }
 
-/// Remove a regular registry entry, leaving symlinks untouched.
+/// Remove a regular registry entry, leaving symlinks untouched, with what the
+/// stops of its job stored.
 pub fn unlink_entry(path: &Path) {
     if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
         return;
     }
     let _ = fs::remove_file(path);
+    // The evidence outlives a row that could not be removed.
+    if fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+        let _ = fs::remove_file(stop_evidence_path(path));
+    }
+}
+
+/// Where the stops of a registry row's job store what they learn: beside the
+/// row, under a name [`iter_entries_at`] does not read as one.
+fn stop_evidence_path(registry: &Path) -> PathBuf {
+    let name = registry
+        .file_name()
+        .map_or_else(Default::default, |name| name.to_string_lossy());
+    registry.with_file_name(format!(".{name}.stop.jsonl"))
 }
 
 /// Claim a registry row for foreground recovery without racing another cleaner.
@@ -1816,10 +1836,16 @@ pub const fn child_identity_policy(entry: &RegistryEntry) -> ProcessIdentityVali
     }
 }
 
-/// The process groups of an entry's job, for a stop that accounts for them all.
+/// The process groups of an entry's job, for a stop that accounts for them
+/// all, with what earlier stops stored beside its row `registry`.
 #[must_use]
-pub const fn job_groups(entry: &RegistryEntry) -> JobGroups<'_> {
-    JobGroups::new(&entry.child, child_identity_policy(entry), &entry.daemon)
+pub fn job_groups<'a>(entry: &'a RegistryEntry, registry: &Path) -> JobGroups<'a> {
+    JobGroups::new(
+        &entry.child,
+        child_identity_policy(entry),
+        &entry.daemon,
+        stop_evidence_path(registry),
+    )
 }
 
 /// Validate the recorded daemon identity against a host process table.

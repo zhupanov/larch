@@ -702,17 +702,28 @@ using it as a one-call escalation anchor. If neither the leader nor such a
 validated anchor remains, larch retains the record instead of signaling a bare,
 possibly recycled numeric group.
 
-An `implement-epic land` or `review-cli` job, and every job an explicit
-`implement-epic` sweep stops, is accounted for by all its process groups
-(#9775). The supervisor's `setsid` gives the job a session no other process can
+An `implement-epic land` or `review-cli` job that larch's own entry point runs,
+and every job an explicit `implement-epic` sweep stops, is accounted for by all
+its process groups (#9775). The supervisor's `setsid` gives the job a session no other process can
 join. While a process with a recorded birth identity is still in that session,
 its groups are the job's, even after the wrapper that started one has exited. A
 descendant that left the session is found through its live parent. Before each
 signal to a group, larch revalidates the recorded birth identity of one of its
 members. A group in the session with no recorded process left to prove it is
 reported as unverified and never signaled. An unreadable process table proves
-nothing. In each case the teardown fails as below. A descendant that left the
-session and whose parent exited before any look is not found.
+nothing, and one cut short by the output limit counts as unreadable. In each
+case the teardown fails as below. A descendant that left the session and whose
+parent exited before any look is not found.
+
+An identity captured during a stop is kept only when a second process table,
+read after the capture, still proves that process to be the job's, so a PID
+reused in between authorizes nothing. Before the first TERM the stop appends
+these identities, and the time of each TERM, to an owner-only file beside the
+registry row, `.<row>.stop.jsonl`, bound to the job by its daemon's PID, start
+time and birth identity. An identity that could not be stored authorizes no
+signal. A later stop loads the file and revalidates each identity before it
+signals. A file that is there but unreadable, or a symlink, proves nothing.
+The file goes with the row.
 
 A recorded process is proven gone only when no process has its PID, or when the
 PID now has another kernel birth identity. For a record without a birth

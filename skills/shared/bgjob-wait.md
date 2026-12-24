@@ -30,7 +30,9 @@ On budget expiry or a lost owner the daemon sends TERM, then KILL to what is
 left. Most jobs have two seconds between the two. An `implement-epic land` or
 `implement-epic review-cli` job has 60 seconds, once for the whole job and
 every process group it started, and ends as soon as they are all gone. Until
-then `bgjob wait` prints `WAIT`.
+then `bgjob wait` prints `WAIT`. When the daemon itself is dead, the wait does
+that stop within its own `--max-wait-s`; the next wait goes on with what is
+left of the same 60 seconds.
 
 `BGJOB_RC=timeout` and `BGJOB_RC=orphaned` mean the processes were confirmed
 gone, not that their cleanup succeeded. If that cannot be confirmed, there is

@@ -14,7 +14,8 @@ use std::{
 };
 
 mod job_groups;
-pub use job_groups::{JobGroups, JobStopRequest, ProcessRow};
+mod stop_evidence;
+pub use job_groups::{JobGroups, JobStopRequest, ProcessRow, STOP_TIME_LIMIT};
 
 /// Field count for `ps -o lstart=` (weekday month day time year).
 pub const PS_LSTART_FIELD_COUNT: usize = 5;
@@ -1120,9 +1121,17 @@ pub fn confirm_process_group_absent(
     recorded: &RecordedProcessIdentity,
     policy: ProcessIdentityValidationPolicy,
 ) -> TerminationResult {
-    let deadline = host
-        .monotonic_now()
-        .saturating_add(TERMINATE_CONFIRM_TIMEOUT);
+    confirm_process_group_absent_within(host, recorded, policy, TERMINATE_CONFIRM_TIMEOUT)
+}
+
+/// [`confirm_process_group_absent`] within `timeout`.
+fn confirm_process_group_absent_within(
+    host: &dyn ProcessIdentityHost,
+    recorded: &RecordedProcessIdentity,
+    policy: ProcessIdentityValidationPolicy,
+    timeout: Duration,
+) -> TerminationResult {
+    let deadline = host.monotonic_now().saturating_add(timeout);
     let mut last = validate_process_identity_with_policy(host, recorded, policy);
     loop {
         if last.ok {

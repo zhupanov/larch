@@ -13,7 +13,7 @@ use super::{
     Outcome, RecordArgs, Run, StepOnlyArgs, StopJobsArgs, Verb, bindings, file_names, read_file,
     read_optional_file, steps, write_atomic,
 };
-use crate::bgjob_commands::{ENV_TEST_STOP_GRACE_S, JobStop, epic_stop_grace, stop_jobs_under};
+use crate::bgjob_commands::{JobStop, stop_jobs_under};
 use larch_core::implement_epic::{
     brief::{Role, description},
     handback::reply,
@@ -21,6 +21,7 @@ use larch_core::implement_epic::{
     table::one_line,
     utc_now, waiting,
 };
+use larch_core::{ENV_TEST_STOP_GRACE_S, epic_stop_grace};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -139,7 +140,8 @@ pub(super) fn open_fixers(dir: &Path, step: &str) -> Result<Vec<u32>, String> {
 }
 
 /// A reply out of form: the fixers that may still run, or else the owner's
-/// jobs stopped, the deadline off, the anomaly, and a successor now.
+/// jobs stopped, the deadline off, the anomaly, and a successor now, or none
+/// while a job of the owner's may still run.
 fn no_handback(run: &Run, step: &str, dir: &Path, owner: &str, why: &str) -> Verb {
     let mut lines = vec![format!("no-handback {step}: {why}")];
     let fixers = open_fixers(dir, step)?;
@@ -151,21 +153,47 @@ fn no_handback(run: &Run, step: &str, dir: &Path, owner: &str, why: &str) -> Ver
         );
         return Ok(Outcome::ok(lines));
     }
-    lines.extend(stop_step_jobs(
+    let stopped = stop_step_jobs(
         run,
         &[(step.to_owned(), dir.to_path_buf())],
         NO_HANDBACK_STOP_REASON,
-    )?);
+    )?;
+    lines.extend(jobs_stopped(run, step, dir, owner, why, stopped)?);
+    Ok(Outcome::ok(lines))
+}
+
+/// The end of [`no_handback`] once the stop printed `lines`: with every job
+/// ended, the successor; with one unanswered, no successor, since the job may
+/// still work on the step.
+pub(super) fn jobs_stopped(
+    run: &Run,
+    step: &str,
+    dir: &Path,
+    owner: &str,
+    why: &str,
+    mut lines: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let unanswered = lines.iter().any(|line| line.starts_with("unanswered "));
     let _ = fs::remove_file(dir.join("deadline"));
     steps::log_anomaly(
         run,
         &format!("owner {owner} returned with no hand-back: {why}"),
         &dir.display().to_string(),
-        "record --reply stopped the owner's jobs, took the deadline off and started a successor at once (why stale)",
+        if unanswered {
+            "record --reply took the deadline off and started no successor: a job of the owner's did not end"
+        } else {
+            "record --reply stopped the owner's jobs, took the deadline off and started a successor at once (why stale)"
+        },
         "-",
     )?;
-    lines.push(format!("successor {step} why=stale"));
-    Ok(Outcome::ok(lines))
+    lines.push(if unanswered {
+        format!(
+            "no-successor {step}: a job may still run; repeat stop-jobs --step {step} until it prints no unanswered line"
+        )
+    } else {
+        format!("successor {step} why=stale")
+    });
+    Ok(lines)
 }
 
 /// `stop-jobs`: the jobs left running in one step directory, or in every
