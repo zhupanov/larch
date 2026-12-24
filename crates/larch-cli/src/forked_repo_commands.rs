@@ -1,4 +1,4 @@
-//! Rust owner for `/set-up-forked-open-source-repo` repository setup (#8798).
+//! Rust owner for `/set-up-fork` repository setup (#8798).
 
 use std::{
     env,

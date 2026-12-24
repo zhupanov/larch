@@ -618,6 +618,49 @@ mod tests {
     }
 
     #[test]
+    fn projects_the_maintenance_skills_only_under_their_current_names() {
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let external = tempfile::tempdir().expect("external destination root");
+        let destination = external.path().join("plugin");
+        generate_projection(&repository_root(&checkout), &destination)
+            .expect("checkout projection generation");
+
+        for (name, command) in [
+            ("clean-larch", "cleanup run"),
+            ("set-up-fork", "forked-repo setup"),
+        ] {
+            let skill = fs::read_to_string(destination.join(format!("skills/{name}/SKILL.md")))
+                .expect("read projected skill");
+            assert!(skill.contains(&format!("\nname: {name}\n")), "{name}");
+            assert!(
+                skill.contains(&format!("/scripts/larch.sh\" {command}")),
+                "{name}"
+            );
+        }
+        for entry in fs::read_dir(destination.join("skills")).expect("projected skills") {
+            let path = entry
+                .expect("projected skill entry")
+                .path()
+                .join("SKILL.md");
+            let Ok(skill) = fs::read_to_string(&path) else {
+                continue;
+            };
+            for retired in ["cleanup", "set-up-forked-open-source-repo"] {
+                assert!(
+                    !path.ends_with(format!("{retired}/SKILL.md")),
+                    "{}",
+                    path.display()
+                );
+                assert!(
+                    !skill.contains(&format!("\nname: {retired}\n")),
+                    "{}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn generates_the_projection_into_an_external_destination() {
         let fixture = fixture();
         let root = repository_root(fixture.path());

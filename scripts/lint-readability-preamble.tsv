@@ -17,7 +17,7 @@ skills/design/references/plan-review-runtime.md	external-prompt	1	plan-review
 skills/alias/SKILL.md	orchestrator-inline	1		
 skills/block-issue/SKILL.md	orchestrator-inline	1		
 skills/file-bug/SKILL.md	orchestrator-inline	1		
-skills/cleanup/SKILL.md	orchestrator-inline	1		
+skills/clean-larch/SKILL.md	orchestrator-inline	1		
 skills/combine-issues/SKILL.md	orchestrator-inline	1		
 skills/deps/SKILL.md	orchestrator-inline	1		
 skills/difficulty-calibration/SKILL.md	orchestrator-inline	1		
@@ -35,7 +35,7 @@ skills/report-tokens/SKILL.md	orchestrator-inline	1
 skills/research/SKILL.md	orchestrator-inline	1		
 skills/review/SKILL.md	orchestrator-inline	1		
 skills/review-and-fix/SKILL.md	orchestrator-inline	1		
-skills/set-up-forked-open-source-repo/SKILL.md	orchestrator-inline	1		
+skills/set-up-fork/SKILL.md	orchestrator-inline	1		
 skills/status/SKILL.md	orchestrator-inline	1		
 skills/upgrade-larch/SKILL.md	orchestrator-inline	1		
 skills/voter-calibration/SKILL.md	orchestrator-inline	1		

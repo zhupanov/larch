@@ -172,6 +172,18 @@ fn seed_tracked_tree(repository: &TempRepo) {
     );
     seed_skill_run_lifecycle_fixture(repository);
     repository.write(
+        "crates/larch-lint/data/reserved-skill-names.toml",
+        ["claude-code", "codex", "cursor"]
+            .iter()
+            .fold("schema_version = 1\n".to_owned(), |inventory, host| {
+                inventory
+                    + &format!(
+                        "[[hosts]]\nid = \"{host}\"\nscope = \"fixture\"\nchecked = 2026-01-01\nsources = [\"fixture\"]\nmatching = \"exact\"\ncommands = [\"fixture\"]\nbundled = []\naliases = {{}}\n"
+                    )
+            })
+            .as_bytes(),
+    );
+    repository.write(
         "README.md",
         b"<table>\n<tr><td><a href=\"docs/skills.md#design\"><code>/design</code></a></td></tr>\n<tr><td><a href=\"docs/skills.md#review\"><code>/review</code></a></td></tr>\n</table>\n",
     );

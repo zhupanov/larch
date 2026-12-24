@@ -1144,7 +1144,7 @@ closed route requests without interpreting assessment prose.
 
 ### Destructive and background workflows
 
-`/set-up-forked-open-source-repo` verifies the immediate fork parent through the
+`/set-up-fork` verifies the immediate fork parent through the
 typed GitHub service, reads repository state through `RepositoryRead`, and uses
 only closed `GitCli` mutations. It prints exact branch identities, requires
 explicit confirmation, and reprobes immediately before its scoped destructive
@@ -1153,7 +1153,7 @@ Remote renames record typed inverse operations, changed config values are
 snapshotted, and both are reverified after rollback. URL overrides remain
 operator-supplied test-seam trust inputs.
 
-Rust-owned `/cleanup` and SessionStart cleanup use fixed roots, name
+Rust-owned `/clean-larch` and SessionStart cleanup use fixed roots, name
 allowlists, age gates, bounded nested-activity checks, and symlink rejection.
 The sweep collects session directories named by live environment state and
 current pointers before it considers deletion, then re-reads that pointer

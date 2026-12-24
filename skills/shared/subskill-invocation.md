@@ -223,6 +223,8 @@ Skill resolution from a consumer repo differs from resolution inside the larch p
 
 Never start with the fully-qualified name — it couples the caller to the plugin namespace and breaks in repos that install the plugin under a different name. The alias generator at `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" alias generate` emits this fallback automatically for every alias; follow the same shape when authoring an invocation by hand.
 
+A bare name works only while the coding tool has no command of that name. `larch lint rule reserved-skill-names` refuses a skill name that Claude Code, Codex or Cursor already uses; `/design`, `/review` and `/status` are exceptions until they are renamed.
+
 ## Agent-type qualified-name-first fallback
 
 Agent resolution differs from skill resolution. Plugin-defined agents (e.g., `agents/code-reviewer.md`) are namespaced at runtime as `<plugin-name>:<agent-name>` — the bare name does **not** resolve. This is the opposite of the skill-name pattern, where bare names resolve first.

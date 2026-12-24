@@ -32,7 +32,7 @@ Residual non-Rust Git owners are listed in
 "Skill(audit-umbrella)",
 "Skill(block-issue)",
 "Skill(bug)",
-"Skill(cleanup)",
+"Skill(clean-larch)",
 "Skill(complete-umbrella)",
 "Skill(debate)",
 "Skill(design)",
@@ -48,7 +48,7 @@ Residual non-Rust Git owners are listed in
 "Skill(larch:audit-umbrella)",
 "Skill(larch:block-issue)",
 "Skill(larch:bug)",
-"Skill(larch:cleanup)",
+"Skill(larch:clean-larch)",
 "Skill(larch:complete-umbrella)",
 "Skill(larch:debate)",
 "Skill(larch:design)",
@@ -62,13 +62,13 @@ Residual non-Rust Git owners are listed in
 "Skill(larch:report-tokens)",
 "Skill(larch:research)",
 "Skill(larch:review)",
-"Skill(larch:set-up-forked-open-source-repo)",
+"Skill(larch:set-up-fork)",
 "Skill(larch:umbrella)",
 "Skill(rejected-analysis)",
 "Skill(report-tokens)",
 "Skill(research)",
 "Skill(review)",
-"Skill(set-up-forked-open-source-repo)",
+"Skill(set-up-fork)",
 "Skill(umbrella)"
 ```
 
@@ -730,7 +730,7 @@ When set to `true`, `/implement` Step 17 prints the full per-step token/timing t
 
 ### `LARCH_CLEANUP_RETENTION_DAYS`
 
-Retention window for `/cleanup` age-based session directory pruning. Default: `7` (positive integer days). `/cleanup` removes entries under `~/.cache/larch/sessions/` and matching `/tmp` larch patterns when the entry's top-level mtime is older than the cutoff. Non-numeric or non-positive explicit values warn on stderr and fall back to `7`. The Rust owner refuses symlinked entries, confines deletion to session roots, and preserves active sessions.
+Retention window for `/clean-larch` age-based session directory pruning. Default: `7` (positive integer days). `/clean-larch` removes entries under `~/.cache/larch/sessions/` and matching `/tmp` larch patterns when the entry's top-level mtime is older than the cutoff. Non-numeric or non-positive explicit values warn on stderr and fall back to `7`. The Rust owner refuses symlinked entries, confines deletion to session roots, and preserves active sessions.
 
 ### CI-fix model policy
 
