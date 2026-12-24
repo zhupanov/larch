@@ -362,7 +362,7 @@ mod tests {
             // A report, a notice, an entry of no origin, a meta entry, a
             // sidechain's, and a tool's result beside an operator's origin.
             json!({"type": "user", "uuid": "x", "origin": {"kind": "peer"}, "message": {"content": "lift"}}),
-            json!({"type": "attachment", "uuid": "x", "attachment": {"type": "queued_command", "origin": {"kind": "task-notification"}, "prompt": "lift"}}),
+            json!({"type": "attachment", "uuid": "x", "attachment": {"type": "queued_command", "origin": {"kind": "notice"}, "prompt": "lift"}}),
             json!({"type": "user", "uuid": "x", "message": {"content": "lift"}}),
             json!({"type": "user", "uuid": "x", "isMeta": true, "origin": {"kind": "human"}, "message": {"content": "lift"}}),
             json!({"type": "user", "uuid": "x", "isSidechain": true, "origin": {"kind": "human"}, "message": {"content": "lift"}}),
