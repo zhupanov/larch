@@ -718,6 +718,29 @@ fn not_authorized_after_the_lock_writes_nothing() {
 }
 
 #[test]
+fn a_head_without_the_target_s_tip_is_lifted_and_merged_nowhere() {
+    let world = world();
+    world.forge.state().changes.get_mut(PR).expect("pr").behind = true;
+    let stale = ["lifted none\tthe target advanced past the head's base"];
+    assert_eq!(lines(&world.lift()), stale);
+    assert!(!world.merged());
+    assert_eq!(world.value("rule Security"), "2");
+    // An MR that can't be read is sent no merge either.
+    let world = self::world();
+    world
+        .forge
+        .state()
+        .failing
+        .insert("read_change".to_owned());
+    let report = lines(&world.lift());
+    assert!(
+        report[0].starts_with("lifted none\tthe MR can't be read"),
+        "{report:?}"
+    );
+    assert!(!world.merged());
+}
+
+#[test]
 fn a_grant_s_words_never_appear_in_any_note() {
     let world = world();
     world.add_other(13, "main");

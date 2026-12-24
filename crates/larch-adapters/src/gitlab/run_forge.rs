@@ -980,7 +980,11 @@ impl<'a> GitLabRunForge<'a> {
             .client
             .branch(project, &request.target_branch, self.cancellation)
             .await
-            .map_err(|error| failure(&error))?
+            .map_err(|error| {
+                let failure = failure(&error);
+                let target = &request.target_branch;
+                Failure::new(failure.kind, format!("target {target}: {}", failure.detail))
+            })?
             .commit
             .id;
         let of_head = request

@@ -2281,9 +2281,29 @@ mod gitlab_tests {
                 ),
                 Exchange::new(
                     "GET",
+                    &format!("{P}/repository/branches/main"),
+                    200,
+                    r#"{"name":"main","commit":{"id":"tip"}}"#,
+                ),
+                Exchange::new(
+                    "GET",
                     P,
                     200,
                     r#"{"id":42,"path_with_namespace":"group/sub/project","default_branch":"main","merge_method":"merge"}"#,
+                ),
+                // An approval owed is filled from the approvals answer.
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/merge_requests/7"),
+                    200,
+                    &merge_request_json("abc", "not_approved", None)
+                        .replace(r#""head_sha":"abc""#, r#""head_sha":"old""#),
+                ),
+                Exchange::new(
+                    "GET",
+                    &approvals,
+                    200,
+                    r#"{"approvals_left":1,"approved":false}"#,
                 ),
                 Exchange::new(
                     "GET",
@@ -2291,18 +2311,12 @@ mod gitlab_tests {
                     200,
                     r#"{"name":"main","commit":{"id":"tip"}}"#,
                 ),
-                // An approval owed is filled from the approvals answer.
+                // Diff refs of another head don't answer: the merge base does.
                 Exchange::new(
                     "GET",
-                    &format!("{P}/merge_requests/7"),
+                    &format!("{P}/repository/merge_base?refs%5B%5D=tip&refs%5B%5D=abc"),
                     200,
-                    &merge_request_json("abc", "not_approved", None),
-                ),
-                Exchange::new(
-                    "GET",
-                    &approvals,
-                    200,
-                    r#"{"approvals_left":1,"approved":false}"#,
+                    r#"{"id":"older"}"#,
                 ),
                 Exchange::new(
                     "GET",
@@ -2347,6 +2361,8 @@ mod gitlab_tests {
         };
         assert_eq!(review.kind, ReviewKind::Approval);
         assert_eq!(review.approvals_left, Some(1));
+        assert!(owed.behind, "an owed approval hides no stale base");
+        assert!(!owed.stale_base, "the project's method insists on it");
         assert!(
             harness
                 .run(forge.read_change("group/sub/project!7"))

@@ -15,8 +15,8 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
         approvals::{ClassicProtection, GitHubBranch, GitLabBranch, ProjectRule, RuleKind},
         ci::Conclusion,
         forge::{
-            AccessTier, Account, ApprovalSetting, ForgeKind, MergeResult, Mergeability, Review,
-            ReviewKind, RunForge as _,
+            AccessTier, Account, ApprovalSetting, ForgeKind, MergeResult, Mergeability,
+            RebaseResult, Review, ReviewKind, RunForge as _, UpdateResult,
         },
         grants::{Grant, Granted, render_granted, render_grants},
         operator_answers::{Answered, render_answered},
@@ -749,6 +749,19 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                     || lifting.land_waiting(revoke),
                     |operation| {
                         lifting.before(operation, revoke);
+                        if operation == "read_change" {
+                            // The landing's first read comes before the lock.
+                            let forge = lifting.world.forge.clone();
+                            let mut state = lifting.world.forge.state();
+                            let revoker = state.before.remove(operation).expect("hook");
+                            let then = move || {
+                                let mut state = forge.state();
+                                state.before.insert("read_change".to_owned(), revoker);
+                            };
+                            state
+                                .before
+                                .insert(operation.to_owned(), CallHook(Box::new(then)));
+                        }
                         lifting.land()
                     },
                 );
@@ -762,6 +775,69 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                 assert!(
                     !last(&lines).contains("zebra-quartz"),
                     "a hold's words stay out: {lines:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_authorized_lift_brings_a_stale_base_in_first() {
+        for kind in KINDS {
+            for by in [By::Answer, By::Nothing] {
+                let lifting = Lifting::new(kind, StepKind::Issue, by);
+                let (pr, head, moved) = (lifting.pr.clone(), sha('a'), sha('e'));
+                let lib = lifting.lib();
+                let forge = lifting.world.forge.clone();
+                let mut state = forge.state();
+                state.changes.get_mut(&pr).expect("pr").behind = true;
+                state.trees.insert(head.clone(), "new".into());
+                state.trees.insert(moved.clone(), "new".into());
+                state.contents.insert(
+                    format!("{lib}:{moved}:.gitlab-ci.yml"),
+                    b"test: {}".to_vec(),
+                );
+                let updated = UpdateResult::Updated(moved.clone());
+                state.updates.insert(pr.clone(), [updated].into());
+                let rebased = RebaseResult::Rebased(moved.clone());
+                state.rebases.insert(pr.clone(), [rebased].into());
+                let (target, change, sha) = (forge.clone(), pr.clone(), moved.clone());
+                let pipeline = move || {
+                    let new = FakePipeline {
+                        change: change.clone(),
+                        project: lib.to_owned(),
+                        sha: Some(sha),
+                        git_ref: "refs/merge-requests/7/head".to_owned(),
+                        ..FakePipeline::default()
+                    };
+                    target.set_head_pipeline(&change, "91", new);
+                };
+                state
+                    .before
+                    .insert("rebase".to_owned(), CallHook(Box::new(pipeline)));
+                drop(state);
+                forge.script_checks(lib, &moved, vec![vec![check("test", Conclusion::Success)]]);
+                let lines = lifting.land();
+                if by == By::Nothing {
+                    let owed = format!("review-required {pr} notapproved");
+                    assert_eq!(last(&lines), owed, "{kind:?}: {lines:?}");
+                    assert_eq!(lifting.calls(), Vec::<String>::new(), "{kind:?}");
+                    continue;
+                }
+                assert_eq!(last(&lines), "merged s1", "{kind:?}: {lines:?}");
+                let calls = lifting.calls();
+                let at = |start: &str| calls.iter().position(|call| call.starts_with(start));
+                let brought = match kind {
+                    ForgeKind::GitHub => at(&format!("update {pr} {head} ")),
+                    ForgeKind::GitLab => at(&format!("rebase {pr} {head}")),
+                };
+                let lift = at(&format!("lift {pr}"));
+                assert!(brought.is_some() && brought < lift, "{calls:?}");
+                let log = lifting.log();
+                assert!(log.contains(&format!(" wait: {pr} {moved}\n")), "{log}");
+                let merged = format!("head {pr} {moved} ");
+                assert!(
+                    lines.iter().any(|line| line.starts_with(&merged)),
+                    "{lines:?}"
                 );
             }
         }
