@@ -1237,7 +1237,8 @@ process group on timeout or cancellation.
 in a private system temporary directory and removes on return. The clone's own
 configuration sets `core.hooksPath=/dev/null` before anything is fetched, so no
 hook of the user's configuration runs. The fetches of the PR's head, its target
-and, by full id, any other commit run Git with the operator's configuration.
+and, by full id, any other commit run Git with the operator's configuration, and
+with `GIT_DIR` naming the clone, so that `safe.bareRepository` can't refuse it.
 Only it holds what they need for transport and credentials: credential helpers,
 `insteadOf` rewrites, proxies, CA files and SSH. Larch holds no Git credential
 of its own to pass. The heads compared, and a merged PR's base, are full commit

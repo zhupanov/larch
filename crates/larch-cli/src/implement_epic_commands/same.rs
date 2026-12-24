@@ -8,7 +8,7 @@
 //! checkouts and the owner's clone are never touched.
 
 use super::{
-    Outcome, Verb, clone,
+    Outcome, Verb,
     lift_carry::Bare,
     rows::{self, Git},
 };
@@ -297,12 +297,11 @@ pub(super) fn first_same(
         scope
             .spawn(|| {
                 let bare = Bare::fetch(source)?;
-                let remote = clone::Git::new(bare.dir());
                 let read = |commit: &str| {
-                    bare.read(&remote, commit)
+                    bare.read(commit)
                         .ok_or_else(|| format!("{commit} can't be read from {}", source.head_ref))
                 };
-                let target = bare.target(&remote, source)?;
+                let target = bare.target(source)?;
                 let mut commits = Vec::with_capacity(pairs.len());
                 for (reviewed, head) in pairs {
                     commits.push((read(reviewed)?, read(head)?));

@@ -422,9 +422,10 @@ mod real_trees_tests {
     }
 
     /// Two tests here, run again in a process whose user has a hook that
-    /// refuses every ref update and whose environment names another worktree,
-    /// index and object directory: they pass only if no temporary repository
-    /// turns to any of them.
+    /// refuses every ref update, whose Git may discover no bare repository,
+    /// and whose environment names another worktree, index and object
+    /// directory: they pass only if no temporary repository turns to any of
+    /// them.
     #[test]
     fn the_users_hooks_and_the_callers_environment_reach_no_temporary_repository() {
         let other = tempfile::tempdir().expect("home");
@@ -435,7 +436,10 @@ mod real_trees_tests {
         fs::create_dir(home.join("hooks")).expect("hooks");
         fs::write(&hook, "#!/bin/sh\n: >\"$HOME/ran\"\nexit 1\n").expect("hook");
         fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("mode");
-        let config = format!("[core]\n\thooksPath = {}\n", home.join("hooks").display());
+        let config = format!(
+            "[core]\n\thooksPath = {}\n[safe]\n\tbareRepository = explicit\n",
+            home.join("hooks").display()
+        );
         fs::write(home.join(".gitconfig"), config).expect("config");
         let (_, module) = module_path!().split_once("::").expect("a crate's module");
         let mut command = Command::new(env::current_exe().expect("test executable")); // lint-subprocess-via-runner: ok test-only child

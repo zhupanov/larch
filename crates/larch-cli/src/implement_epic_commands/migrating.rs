@@ -769,7 +769,7 @@ async fn history(forge: &dyn RunForge, work: &Work, pr: &str) -> Result<Vec<Stri
         .map_err(|error| format!("cannot read {project}'s settings: {error}"))?
         .clone_url;
     let dir = work.claim("history")?;
-    let git = Git::new(&dir);
+    let git = Git::in_bare(&dir);
     git.cli()?
         .init(
             InitRequest {

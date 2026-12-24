@@ -205,6 +205,8 @@ pub fn claim(clones: &Path, step: &str) -> Result<(PathBuf, String), String> {
 /// Git in one directory, through larch's git layer.
 pub struct Git {
     dir: PathBuf,
+    /// Whether `dir` is a bare repository, named to Git as such.
+    bare: bool,
     runner: TokioProcessRunner,
     pub cancellation: Cancellation,
     /// Most bytes of a command's output kept; the git layer's own default
@@ -232,9 +234,19 @@ impl Git {
     pub fn new(dir: &Path) -> Self {
         Self {
             dir: dir.to_path_buf(),
+            bare: false,
             runner: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
             cancellation: Cancellation::new(),
             output_limit: None,
+        }
+    }
+
+    /// Git in the bare repository `dir`, which it is told of rather than
+    /// left to discover: a user's `safe.bareRepository` can forbid that.
+    pub fn in_bare(dir: &Path) -> Self {
+        Self {
+            bare: true,
+            ..Self::new(dir)
         }
     }
 
@@ -250,6 +262,9 @@ impl Git {
             .with_timeout(GIT_TIMEOUT);
         if let Some(limit) = self.output_limit {
             policy = policy.with_output_limit(limit);
+        }
+        if self.bare {
+            policy = policy.with_git_dir(&self.dir);
         }
         Ok(GitCli::new(&self.runner, policy))
     }

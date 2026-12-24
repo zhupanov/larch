@@ -183,6 +183,8 @@ pub struct GitCliPolicy {
     /// An empty directory for `HOME` and `XDG_CONFIG_HOME`, with system and
     /// global configuration off, when no Git configuration may apply.
     isolated_config: Option<PathBuf>,
+    /// The repository to use, when Git may discover none.
+    git_dir: Option<PathBuf>,
 }
 
 impl GitCliPolicy {
@@ -206,6 +208,7 @@ impl GitCliPolicy {
             shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
             output_limit: NonZeroUsize::new(DEFAULT_OUTPUT_LIMIT).expect("non-zero constant"),
             isolated_config: None,
+            git_dir: None,
         })
     }
 
@@ -215,6 +218,14 @@ impl GitCliPolicy {
     #[must_use]
     pub fn with_isolated_config(mut self, home: impl Into<PathBuf>) -> Self {
         self.isolated_config = Some(home.into());
+        self
+    }
+
+    /// Name the repository by `GIT_DIR`, so that Git discovers none and the
+    /// user's `safe.bareRepository` does not apply.
+    #[must_use]
+    pub fn with_git_dir(mut self, git_dir: impl Into<PathBuf>) -> Self {
+        self.git_dir = Some(git_dir.into());
         self
     }
 
@@ -353,6 +364,9 @@ where
             for (key, value) in ISOLATED_ENVIRONMENT {
                 request = request.with_environment(key, value);
             }
+        }
+        if let Some(git_dir) = &self.policy.git_dir {
+            request = request.with_environment(ChildEnvironment::GitDir, git_dir.clone());
         }
         let label = request.program().operation();
         let output = self.runner.run(request, cancellation).await?;
