@@ -1184,12 +1184,143 @@ fn a_target_leader_can_exit_while_a_term_resistant_descendant_remains_owned() {
         entry.child.command_signature.contains("bgjob start"),
         "the durable group leader must be the persistent worker: {entry:?}"
     );
+    assert_eq!(entry.teardown_grace_ms, None, "only epic jobs record one");
 
     let settled = wait_until_settled(&sandbox, "leaderless-target", &tmpdir);
     assert!(settled.contains("BGJOB_STATUS=DONE"), "{settled:?}");
     assert!(settled.contains("BGJOB_RC=timeout"), "{settled:?}");
     assert_group_gone(pgid, "leaderless target descendant");
     assert!(!row.exists(), "leaderless target retained the registry row");
+}
+
+/// A script's child in a process group of its own that ignores TERM, as a
+/// reviewer's CLI may: it writes its PID to `$2` once it does.
+const NESTED: &str = r#"perl -e 'setpgrp(0, 0); $SIG{TERM} = "IGNORE"; open(F, ">", $ARGV[0]); print F "$$\n"; close(F); sleep 120' "$2" & "#;
+
+/// Start `script` as an epic landing with a stop grace of `grace_s`, and
+/// `$2` a file it may write: its registry row and that file.
+fn start_landing(
+    sandbox: &Sandbox,
+    step: &str,
+    grace_s: &str,
+    budget_s: &str,
+    owner_pid: i32,
+    script: &str,
+) -> (PathBuf, PathBuf) {
+    let tmpdir = sandbox.session(step);
+    let file = tmpdir.join("written");
+    sandbox
+        .larch()
+        .env("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", grace_s)
+        .args(["bgjob", "start", "--step", step, "--tmpdir"])
+        .arg(&tmpdir)
+        .args(["--budget-s", budget_s, "--owner-pid"])
+        .arg(owner_pid.to_string())
+        .args(["--", "/bin/sh", "-c", script, "implement-epic", "land"])
+        .arg(&file)
+        .assert()
+        .success();
+    (registry_row(sandbox, step), file)
+}
+
+fn written_pid(path: &Path) -> i32 {
+    let deadline = Instant::now() + DEADLINE;
+    while Instant::now() < deadline {
+        if let Ok(text) = fs::read_to_string(path)
+            && let Some(pid) = text.strip_suffix('\n').and_then(|pid| pid.parse().ok())
+        {
+            return pid;
+        }
+        sleep(POLL);
+    }
+    panic!("no PID in {}", path.display());
+}
+
+/// Wait for the result of `step`, which must not be there while the group
+/// `nested` has a member.
+fn assert_no_result_before_the_end_of(tmpdir: &Path, step: &str, nested: i32) {
+    let result = result_env_path(tmpdir, step).expect("result path");
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let reported = result.is_file();
+        let live = group_is_live(nested);
+        assert!(!(reported && live), "{step} ended with {nested} alive");
+        if reported {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{step} never ended");
+        sleep(POLL);
+    }
+}
+
+#[test]
+fn an_epic_jobs_timeout_waits_for_a_separately_grouped_child() {
+    let sandbox = Sandbox::new();
+    let step = "epic-timeout";
+    let owner = std::process::id().try_into().expect("pid");
+    // The wrapper ends at the TERM and leaves the child behind.
+    let script = format!("{NESTED} wait");
+    let (row, file) = start_landing(&sandbox, step, "3", "2", owner, &script);
+    let entry = read_entry(&row).expect("registry entry");
+    assert_eq!(entry.teardown_grace_ms, Some(3000));
+    let nested = written_pid(&file);
+    assert_ne!(nested, entry.child.pgid);
+    assert_eq!(
+        SystemProcessIdentityHost::new().get_pgid(nested),
+        Some(nested)
+    );
+
+    let tmpdir = sandbox.session(step);
+    assert_no_result_before_the_end_of(&tmpdir, step, nested);
+    let settled = wait_until_settled(&sandbox, step, &tmpdir);
+    assert!(settled.contains("BGJOB_RC=timeout"), "{settled:?}");
+    assert_group_gone(entry.child.pgid, "epic timeout");
+    assert!(!row.exists(), "a proven end retained the registry row");
+}
+
+#[test]
+fn an_orphaned_epic_job_ends_a_child_whose_wrapper_was_killed_first() {
+    let mut sandbox = Sandbox::new();
+    let step = "epic-orphan";
+    let owner = sandbox.sleeper();
+    // A second command keeps the job running once the wrapper is gone.
+    let script = format!("{NESTED} sleep 120 & wait");
+    let (row, file) = start_landing(&sandbox, step, "1", "60", owner, &script);
+    let nested = written_pid(&file);
+    let wrapper = SystemProcessIdentityHost::new()
+        .parent_of(nested)
+        .expect("wrapper");
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(wrapper),
+        nix::sys::signal::Signal::SIGKILL,
+    )
+    .expect("kill the wrapper");
+    let owner = &mut sandbox.children[0];
+    owner.kill().expect("kill owner");
+    owner.wait().expect("reap owner");
+
+    let tmpdir = sandbox.session(step);
+    assert_no_result_before_the_end_of(&tmpdir, step, nested);
+    let settled = wait_until_settled(&sandbox, step, &tmpdir);
+    assert!(settled.contains("BGJOB_RC=orphaned"), "{settled:?}");
+    assert!(!row.exists(), "a proven end retained the registry row");
+}
+
+/// The restore outlasts the two seconds other jobs get, and the job ends with
+/// it: `wait_until_settled` gives up long before the full grace.
+#[test]
+fn an_epic_landing_restores_within_its_grace_and_ends_at_once() {
+    let sandbox = Sandbox::new();
+    let step = "epic-restore";
+    let owner = std::process::id().try_into().expect("pid");
+    let script = "trap 'sleep 3; echo restored >\"$2\"; exit 0' TERM; while :; do sleep 0.2; done";
+    let (_, file) = start_landing(&sandbox, step, "60", "1", owner, script);
+    let settled = wait_until_settled(&sandbox, step, &sandbox.session(step));
+    assert!(settled.contains("BGJOB_RC=timeout"), "{settled:?}");
+    assert_eq!(
+        fs::read_to_string(file).expect("the restore was cut short"),
+        "restored\n"
+    );
 }
 
 #[test]

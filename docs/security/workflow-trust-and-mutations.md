@@ -702,6 +702,18 @@ using it as a one-call escalation anchor. If neither the leader nor such a
 validated anchor remains, larch retains the record instead of signaling a bare,
 possibly recycled numeric group.
 
+An `implement-epic land` or `review-cli` job, and every job an explicit
+`implement-epic` sweep stops, is accounted for by all its process groups
+(#9775). The supervisor's `setsid` gives the job a session no other process can
+join. While a process with a recorded birth identity is still in that session,
+its groups are the job's, even after the wrapper that started one has exited. A
+descendant that left the session is found through its live parent. Before each
+signal to a group, larch revalidates the recorded birth identity of one of its
+members. A group in the session with no recorded process left to prove it is
+reported as unverified and never signaled. An unreadable process table proves
+nothing. In each case the teardown fails as below. A descendant that left the
+session and whose parent exited before any look is not found.
+
 A recorded process is proven gone only when no process has its PID, or when the
 PID now has another kernel birth identity. For a record without a birth
 identity, only a missing PID is proof. A probe that timed out or failed proves
