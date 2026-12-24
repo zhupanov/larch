@@ -11,6 +11,7 @@ mod git;
 mod http;
 mod issue;
 mod issue_forge;
+mod lift_section;
 mod process;
 mod process_identity;
 mod run_forge;
@@ -45,6 +46,7 @@ pub use issue_forge::{
     IssueTracker, ServedTracker, TRACKER_USER, TRACKER_USER_ID, TrackedIssue, serve_github,
     serve_gitlab,
 };
+pub use lift_section::legacy_lift_section;
 pub use process::{FakeProcessRunner, NeverCancelled, ProcessOutputBuilder};
 pub use process_identity::{
     FAKE_CHILD_PID, FAKE_DAEMON_PID, FakeProcess, FakeProcessHost, fake_registry_entry,

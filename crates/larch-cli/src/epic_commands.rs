@@ -3290,16 +3290,10 @@ mod tests {
     }
 
     fn lifted_batch() -> String {
-        use larch_core::implement_epic::{
-            forge::{ForgeKind, Owed},
-            lift::{filed_by, section},
-        };
-        let owed = [Owed::CodeOwners {
-            branch: "main".to_owned(),
-        }];
-        let lift = section(ForgeKind::GitHub, "main", &owed);
-        let marker = filed_by("epic", "run-1", "2").expect("marker");
-        format!("### One\n\nFirst.\n\n### Two\n\nSecond.\n\n{lift}{marker}\n")
+        use larch_core::implement_epic::forge::ForgeKind;
+        let owed = "code owners on main";
+        let lift = larch_test_support::legacy_lift_section(ForgeKind::GitHub, owed, 2);
+        format!("### One\n\nFirst.\n\n### Two\n\nSecond.\n\n{lift}\n")
     }
 
     /// A pending record an earlier `/epic --approvals-lift` published.

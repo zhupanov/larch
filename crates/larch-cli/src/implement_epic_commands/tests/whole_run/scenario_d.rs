@@ -1,7 +1,8 @@
 //! Scenario d, a lift by each authorization (#9210 rule 5d), on both fake
-//! forges: four steps whose PRs owe only an approval. d1's issue carries the
-//! lift section written at filing; d2 is lifted by the operator's recorded
-//! answer `lift` to its bound question; d3 by the operator's standing grant
+//! forges: d1 owes nothing and merges; the PRs of d2 to d4 owe only an
+//! approval. d2's issue carries the lift section of an earlier filing, which
+//! authorizes nothing (#9524), so d2 waits, and is lifted by the operator's
+//! recorded answer `lift` to its bound question; d3 by the operator's standing grant
 //! for its project; d4's grant is ended by a hold before its landing, so it
 //! stays `review-required`. On GitLab each lift lifts the project's setting,
 //! merges and restores it, leaving nothing lifted; on GitHub it is an admin
@@ -18,9 +19,9 @@ use super::{
 };
 use larch_core::implement_epic::{
     forge::{Account, ChangeState, ForgeKind},
-    lift::{LIFT_MARKER, filed_by},
     table::{Step, StepKind},
 };
+use larch_test_support::legacy_lift_section;
 use std::{collections::BTreeMap, fs, path::Path};
 
 /// The owner's PR and one clean review; then the PR owes an approval.
@@ -50,9 +51,9 @@ fn rule(session: &Session, text: &str) {
     ]);
 }
 
-/// The epic: d1, whose issue carries the lift section `ann` wrote at
-/// filing, and d2 to d4, which merge after it, so the session agent lands
-/// them and only its landing asks a lift question. Each step's issue.
+/// The epic: d1, and d2 to d4, which merge after it, so the session agent
+/// lands them and only its landing asks a lift question. d2's issue carries
+/// the lift section `ann`, at `Maintain`, filed. Each step's issue.
 fn epic(harness: &Harness, kind: ForgeKind) -> BTreeMap<&'static str, String> {
     let n = names(kind);
     serve(harness, n.lib);
@@ -69,11 +70,9 @@ fn epic(harness: &Harness, kind: ForgeKind) -> BTreeMap<&'static str, String> {
         issues.insert(step, issue);
     }
     let mut state = harness.world.forge.state();
-    let section = state.issues.get_mut(&issues["d1"]).expect("d1's issue");
-    section.body = format!(
-        "A leaf.\n\n## Merging without an approval\n\n{LIFT_MARKER}\n{}\n",
-        filed_by("issue", "run-1", "1").expect("marker")
-    );
+    let section = state.issues.get_mut(&issues["d2"]).expect("d2's issue");
+    let text = legacy_lift_section(kind, "code owners on main", 1);
+    section.body = format!("A leaf.\n\n{text}\n");
     section.author = Some(Account {
         id: "id-ann".to_owned(),
         login: "ann".to_owned(),
@@ -205,9 +204,9 @@ fn land_with_hold(acts: &mut Acts, session: &Session) -> String {
     }
 }
 
-/// d1 to d3 merged by a lift, each naming what authorized it in its note on
+/// d2 and d3 merged by a lift, each naming what authorized it in its note on
 /// the PR; d4 not lifted; on GitLab every setting restored.
-fn lifted(harness: &Harness, kind: ForgeKind, by: [(&str, String); 3], held: &str) {
+fn lifted(harness: &Harness, kind: ForgeKind, by: [(&str, String); 2], held: &str) {
     let n = names(kind);
     let state = harness.world.forge.state();
     for (step, by) in by {
@@ -259,7 +258,7 @@ pub fn scenario_d(kind: ForgeKind) -> Harness {
     };
     session.verb("waiting-check", &[]);
     session.verb("continuation-read", &[]);
-    let reviews: [(&str, Review); 4] = [("d1", owing), ("d2", owing), ("d3", owing), ("d4", owing)];
+    let reviews: [(&str, Review); 4] = [("d1", clean), ("d2", owing), ("d3", owing), ("d4", owing)];
     let mut acts = Acts::new(&harness, kind, issues, reviews.into_iter().collect());
     while acts.questions.len() < 3 {
         assert_eq!(acts.pass(&session), "go", "{:?}", acts.done);
@@ -279,7 +278,6 @@ pub fn scenario_d(kind: ForgeKind) -> Harness {
         "d4's bound question goes to the operator: {ended:?}"
     );
     let by = [
-        ("d1", format!("section {}", acts.issues["d1"])),
         ("d2", format!("answer {answered}")),
         ("d3", "grant g1".to_owned()),
     ];

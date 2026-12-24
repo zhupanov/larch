@@ -1,6 +1,6 @@
 //! Lifts in a landing (#9204) on both fake forges: each authorization path
-//! alone (an honoured section, the operator's answer, a standing grant),
-//! none, each revocation while the landing waits and after `land --check`,
+//! alone (the operator's answer, a standing grant), none, a lift section in
+//! the step's issue, which authorizes nothing (#9524), each revocation while the landing waits and after `land --check`,
 //! a review of the PR's own, the step kinds that never lift and the
 //! reformat step that does, moved heads, GitLab's cap, window and
 //! left-lifted end, GitHub's refusals, and protocol 1 lifting nothing.
@@ -20,12 +20,12 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
         },
         grants::{Grant, Granted, render_granted, render_grants},
         landing::parse_unified,
-        lift::{LIFT_MARKER, filed_by},
         operator_answers::{Answered, render_answered},
         table::{StateTable, Step, StepKind, StepState, WaitingKind},
     };
     use larch_test_support::{
-        CallHook, FakeApprovalBranch, FakeLiftProject, FakePipeline, run_account,
+        CallHook, FakeApprovalBranch, FakeLiftProject, FakePipeline, legacy_lift_section,
+        run_account,
     };
     use std::{fs, path::PathBuf};
 
@@ -40,7 +40,6 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum By {
         Nothing,
-        Section,
         Answer,
         Grant,
     }
@@ -110,7 +109,6 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
             lifting.owe();
             match by {
                 By::Nothing => {}
-                By::Section => lifting.section(),
                 By::Answer => lifting.answer(lifted),
                 By::Grant => lifting.grant(lifted),
             }
@@ -128,16 +126,16 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
             owe_pr(&self.world, &self.pr);
         }
 
-        /// The issue's lift section, written by `ann` at `Maintain`.
+        /// A lift section in the step's issue as an earlier filing wrote it,
+        /// its author and only editor `ann`, at `Maintain`.
         fn section(&self) {
-            let body = format!(
-                "Do it.\n\n## Merging without an approval\n\n{LIFT_MARKER}\n{}\n",
-                filed_by("issue", "run-1", "1").expect("marker")
-            );
+            let section = legacy_lift_section(self.kind, "code owners on main", 1);
+            let body = format!("Do it.\n\n{section}\n");
             let mut state = self.world.forge.state();
             let issue = state.issues.get_mut(&self.issue).expect("issue");
             issue.body = body;
             issue.author = Some(named("ann"));
+            issue.edits.push(Some(named("ann")));
             drop(state);
         }
 
@@ -235,8 +233,6 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
 
         /// What `revoke` does, to run once.
         fn revoker(&self, revoke: Revoke) -> impl FnOnce() + Send + 'static {
-            let forge = self.world.forge.clone();
-            let issue = self.issue.clone();
             let dir = self.world.scratch().join("loop");
             let hold = render_answered(&[
                 self.answered("q3", "lift", &self.head),
@@ -244,19 +240,6 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
             ]);
             let lib = self.lib().to_owned();
             move || match revoke {
-                Revoke::SectionDeleted => {
-                    "Do it.\n"
-                        .clone_into(&mut forge.state().issues.get_mut(&issue).expect("issue").body);
-                }
-                Revoke::EditorBelowMaintain => {
-                    forge
-                        .state()
-                        .issues
-                        .get_mut(&issue)
-                        .expect("issue")
-                        .edits
-                        .push(Some(named("wes")));
-                }
                 Revoke::Hold => fs::write(dir.join("answered.tsv"), &hold).expect("hold"),
                 Revoke::GrantEnded => fs::write(
                     dir.join("grants.tsv"),
@@ -469,8 +452,6 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
 
     #[derive(Clone, Copy, Debug)]
     enum Revoke {
-        SectionDeleted,
-        EditorBelowMaintain,
         Hold,
         GrantEnded,
     }
@@ -513,9 +494,9 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     }
 
     #[test]
-    fn an_honoured_section_lifts_and_prints_what_it_did() {
+    fn a_lift_prints_and_records_what_it_did() {
         for kind in KINDS {
-            let lifting = Lifting::new(kind, StepKind::Issue, By::Section);
+            let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
             let lines = lifting.land();
             merged_by_lift(&lifting, &lines);
             let printed = match kind {
@@ -528,13 +509,10 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
             assert_eq!(lines[0], printed, "{kind:?}: {lines:?}");
             let notes = lifting.notes();
             assert!(
-                notes[0].starts_with(&marker(&lifting, "section", &lifting.issue)),
+                notes[0].starts_with(&marker(&lifting, "answer", "q3")),
                 "{kind:?}: {notes:?}"
             );
-            assert!(notes[0].contains(&format!(
-                "authorized by the approvals-lift section of {}.",
-                lifting.issue
-            )));
+            assert!(notes[0].contains("authorized by the operator's answer \"lift\" to q3."));
             // Every report line is in the step's log, the merge too.
             let log = lifting.log();
             let logged = match kind {
@@ -652,8 +630,14 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
 
     #[test]
     fn no_authorization_runs_no_check_and_keeps_the_approval_row() {
-        for kind in KINDS {
+        for (kind, section) in KINDS
+            .into_iter()
+            .flat_map(|kind| [(kind, false), (kind, true)])
+        {
             let lifting = Lifting::new(kind, StepKind::Issue, By::Nothing);
+            if section {
+                lifting.section();
+            }
             let checked = lifting.watch_check();
             let lines = lifting.land();
             assert_eq!(
@@ -669,8 +653,8 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
             let log = lifting.log();
             assert!(
                 log.contains(&format!(
-                    "note: lift none {}: {} has no approvals-lift section; the operator lifted no approval of {}",
-                    lifting.pr, lifting.issue, lifting.pr
+                    "note: lift none {0}: the operator lifted no approval of {0}\n",
+                    lifting.pr
                 )),
                 "{kind:?}: {log}"
             );
@@ -692,17 +676,69 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
         }
     }
 
+    /// #9524: a run whose lift an issue's section once authorized waits on
+    /// the approval row after a resume, and only the operator's answer for
+    /// the PR and head releases it, never an edit of the issue.
+    #[test]
+    fn an_earlier_section_waits_for_an_answer_no_edit_replaces() {
+        for kind in KINDS {
+            let lifting = Lifting::new(kind, StepKind::Issue, By::Nothing);
+            lifting.section();
+            let refused = || {
+                let lines = lifting.land();
+                assert_eq!(
+                    last(&lines),
+                    format!("review-required {} notapproved", lifting.pr),
+                    "{kind:?}: {lines:?}"
+                );
+                assert!(!lifting.lifted(), "{kind:?}");
+                assert_eq!(lifting.notes(), Vec::<String>::new());
+                lines
+            };
+            let output = format!("{}\n", refused().join("\n"));
+            let recorded = block_on(record_landing(
+                lifting.world.dyn_forge(),
+                &lifting.world.run,
+                "s1",
+                &output,
+            ))
+            .expect("record");
+            assert_eq!(recorded, [format!("approval {}", lifting.pr)]);
+            // The same section again, by a second edit at `Maintain`.
+            lifting.section();
+            refused();
+            // An answer for a head with another change is no authority here.
+            let other = sha('c');
+            let mut state = lifting.world.forge.state();
+            state.diffs.insert(other.clone(), diff("other"));
+            state.diffs.insert(lifting.head.clone(), diff("new"));
+            drop(state);
+            let carry = format!(
+                "carry {} {other} {}: not carried: commit 1 changed\n",
+                lifting.pr, lifting.head
+            );
+            let dir = lifting.world.run.step_dir("s1").expect("dir");
+            fs::write(dir.join("carry-1.txt"), carry).expect("carry");
+            lifting.answer(&other);
+            let lines = lifting.land();
+            assert!(
+                last(&lines).contains(" lift not carried: "),
+                "{kind:?}: {lines:?}"
+            );
+            assert!(!lifting.lifted(), "{kind:?}");
+            lifting.answer(&lifting.head);
+            merged_by_lift(&lifting, &lifting.land());
+        }
+    }
+
     /// Each revocation alone, made just before the forge's first
     /// `operation`, or while the landing waits for the lock (`None`).
     fn withdrawn_each(operation: Option<&str>) {
         for kind in KINDS {
-            for (by, revoke) in [
-                (By::Section, Revoke::SectionDeleted),
-                (By::Section, Revoke::EditorBelowMaintain),
-                (By::Answer, Revoke::Hold),
-                (By::Grant, Revoke::GrantEnded),
-            ] {
+            for (by, revoke) in [(By::Answer, Revoke::Hold), (By::Grant, Revoke::GrantEnded)] {
                 let lifting = Lifting::new(kind, StepKind::Issue, by);
+                // The issue's section takes no withdrawn authority's place.
+                lifting.section();
                 let lines = operation.map_or_else(
                     || lifting.land_waiting(revoke),
                     |operation| {
@@ -741,8 +777,9 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     #[test]
     fn a_revocation_after_the_second_read_is_caught_just_before_the_call() {
         for kind in KINDS {
-            let lifting = Lifting::new(kind, StepKind::Issue, By::Section);
-            lifting.before("merge_lifting_approval", Revoke::SectionDeleted);
+            let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
+            lifting.section();
+            lifting.before("merge_lifting_approval", Revoke::Hold);
             let lines = lifting.land();
             assert!(
                 last(&lines)
@@ -771,7 +808,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                 Review::new(ReviewKind::Thread, "unresolved threads"),
                 Review::new(ReviewKind::Changes, "changes requested"),
             ] {
-                let lifting = Lifting::new(kind, StepKind::Issue, By::Section);
+                let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
                 let why = review.why.clone();
                 lifting
                     .world
@@ -798,7 +835,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     /// anyway, is not landed (rule 11), as the landing's own merge is not.
     #[test]
     fn a_kept_commits_step_s_lifted_merge_squashed_anyway_is_blocked() {
-        let lifting = Lifting::new(ForgeKind::GitLab, StepKind::Issue, By::Section);
+        let lifting = Lifting::new(ForgeKind::GitLab, StepKind::Issue, By::Answer);
         let mut table = lifting.world.run.table().expect("table");
         "commits kept".clone_into(&mut table.get_mut("s1").expect("s1").note);
         lifting.world.run.save_table(&table).expect("table");
@@ -825,11 +862,11 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     }
 
     /// A skill step's PR, its head a PR state under protocol 2, is never
-    /// lifted, even with a section.
+    /// lifted, even with the operator's answer.
     #[test]
     fn a_skill_step_s_pr_never_lifts() {
         for kind in KINDS {
-            let lifting = Lifting::new(kind, StepKind::Issue, By::Section);
+            let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
             let mut table = lifting.world.run.table().expect("table");
             let step = table.get_mut("s1").expect("s1");
             step.kind = StepKind::Skill;
@@ -850,7 +887,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     fn chore_and_person_steps_never_lift_a_reformat_step_does() {
         for kind in KINDS {
             for step_kind in [StepKind::Chore, StepKind::Person] {
-                let lifting = Lifting::new(kind, step_kind, By::Section);
+                let lifting = Lifting::new(kind, step_kind, By::Answer);
                 let lines = lifting.land();
                 assert_eq!(
                     last(&lines),
@@ -863,7 +900,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                     "no lift is considered"
                 );
             }
-            let lifting = Lifting::new(kind, StepKind::Reformat, By::Section);
+            let lifting = Lifting::new(kind, StepKind::Reformat, By::Answer);
             let lines = lifting.land();
             merged_by_lift(&lifting, &lines);
         }
@@ -993,7 +1030,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     #[test]
     fn gitlab_refuses_a_fourth_lift_reports_the_window_and_ends_left_lifted() {
         let kind = ForgeKind::GitLab;
-        let lifting = Lifting::new(kind, StepKind::Issue, By::Section);
+        let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
         let count = count_file(&lifting);
         fs::create_dir_all(count.parent().expect("dir")).expect("state dir");
         let line = format!("20261217T000000Z\t{}\t1\n", lifting.head);
@@ -1008,7 +1045,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
             "{lines:?}"
         );
 
-        let lifting = Lifting::new(kind, StepKind::Issue, By::Section);
+        let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
         let clock = lifting.world.forge.state().lift_env.clock.clone();
         let now = clock.load(std::sync::atomic::Ordering::SeqCst);
         lifting
@@ -1040,7 +1077,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
         );
 
         // The lift's write passes; the restore's write is refused.
-        let lifting = Lifting::new(kind, StepKind::Issue, By::Section);
+        let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
         let mut state = lifting.world.forge.state();
         state.pass_first.insert("write_approval".to_owned(), 1);
         state.fail_times.insert("write_approval".to_owned(), 1);
@@ -1066,7 +1103,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     #[test]
     fn github_refuses_a_required_queue_and_a_token_with_no_bypass_right() {
         let kind = ForgeKind::GitHub;
-        let lifting = Lifting::new(kind, StepKind::Issue, By::Section);
+        let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
         if let Some(FakeApprovalBranch::GitHub(branch)) = lifting
             .world
             .forge
@@ -1084,7 +1121,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
         );
         assert!(!lifting.lifted());
 
-        let lifting = Lifting::new(kind, StepKind::Issue, By::Section);
+        let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
         lifting
             .world
             .forge
@@ -1104,7 +1141,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     #[test]
     fn protocol_one_waits_for_the_approval_and_lifts_nothing() {
         for kind in KINDS {
-            let lifting = Lifting::new(kind, StepKind::Issue, By::Section);
+            let lifting = Lifting::new(kind, StepKind::Issue, By::Answer);
             let table = lifting.world.run.table().expect("table");
             lifting
                 .world

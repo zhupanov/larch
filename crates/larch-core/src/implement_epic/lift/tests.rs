@@ -142,25 +142,16 @@ mod lift_tests {
     #[test]
     fn the_note_head_names_the_authorization_never_its_words() {
         let head = "c".repeat(40);
-        let section = Authorization {
-            kind: LiftKind::Section,
-            reference: "acme/widgets#7".to_owned(),
-            words: String::new(),
-        };
-        assert_eq!(
-            note_head(&section, "acme/widgets#12", &head),
-            format!(
-                "<!-- larch:approval-lift section acme/widgets#7 acme/widgets#12 {head} -->\nlarch merges this PR without its approval, at `{head}`, authorized by the approvals-lift section of acme/widgets#7.\n"
-            )
-        );
         let answer = Authorization {
             kind: LiftKind::Answer,
             reference: "q3".to_owned(),
             words: "lift it".to_owned(),
         };
-        assert!(
-            note_head(&answer, "acme/widgets#12", &head)
-                .contains("authorized by the operator's answer \"lift\" to q3.")
+        assert_eq!(
+            note_head(&answer, "acme/widgets#12", &head),
+            format!(
+                "<!-- larch:approval-lift answer q3 acme/widgets#12 {head} -->\nlarch merges this PR without its approval, at `{head}`, authorized by the operator's answer \"lift\" to q3.\n"
+            )
         );
         let grant = Authorization {
             kind: LiftKind::Grant,
@@ -207,6 +198,8 @@ mod lift_tests {
 mod section_tests {
     use super::super::*;
 
+    const MARKER: &str = "<!-- larch:filed-by epic run-1 1 -->";
+
     fn owed() -> Vec<Owed> {
         vec![Owed::RulesetReviews {
             name: "main".to_owned(),
@@ -214,70 +207,30 @@ mod section_tests {
         }]
     }
 
-    #[test]
-    fn none_prints_nothing_and_kept_prints_one_unmarked_line() {
-        assert_eq!(text_for(ForgeKind::GitHub, "main", &Requirement::None), "");
-        let kept = text_for(
-            ForgeKind::GitLab,
-            "main",
-            &Requirement::Kept(Kept::Unreadable("PR".to_owned())),
-        );
-        assert_eq!(kept.lines().count(), 1);
-        assert!(kept.starts_with("Its PR needs a person's approval to merge: larch keeps"));
-        assert!(!kept.contains(LIFT_MARKER));
+    /// The section and filing marker an earlier filing ended a body with.
+    fn written(kind: ForgeKind, owed: &[Owed]) -> String {
+        format!("{}{MARKER}", section_text(kind, "main", &owed_text(owed)))
     }
 
     #[test]
-    fn the_section_ends_in_the_marker_with_each_forges_sentence() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let text = text_for(kind, "main", &Requirement::Lift(owed()));
-            assert!(text.starts_with(HEADING));
-            assert!(text.contains(
-                "This project requires an approval to merge into `main`: ruleset main: 1 approving review(s)."
-            ));
-            assert!(text.contains(forge_sentence(kind)));
-            assert_eq!(text.trim_end().lines().last(), Some(LIFT_MARKER));
+    fn a_section_counts_only_with_a_filing_marker_after_the_lift_marker() {
+        assert!(carries_lift_section(&format!(
+            "body\n\n{LIFT_MARKER}\n{MARKER}\n"
+        )));
+        for body in [
+            "body".to_owned(),
+            LIFT_MARKER.to_owned(),
+            format!("{MARKER}\n{LIFT_MARKER}\n"),
+            format!("{LIFT_MARKER}\n<!-- larch:filed-by someone run 1 -->\n"),
+        ] {
+            assert!(!carries_lift_section(&body), "{body}");
         }
-        assert_ne!(
-            forge_sentence(ForgeKind::GitHub),
-            forge_sentence(ForgeKind::GitLab)
-        );
-    }
-
-    #[test]
-    fn a_filing_marker_counts_only_after_the_lift_marker() {
-        let marker = filed_by("issue", "run-1", "1").expect("marker");
-        let good = format!("body\n\n{LIFT_MARKER}\n{marker}\n");
-        assert_eq!(markers_missing("o/r#1", &good), None);
-        assert_eq!(
-            markers_missing("o/r#1", "body"),
-            Some("o/r#1 has no approvals-lift section".to_owned())
-        );
-        let before = format!("{marker}\n{LIFT_MARKER}\n");
-        assert_eq!(
-            markers_missing("o/r#1", &before),
-            Some("o/r#1's approvals-lift section has no filing marker after it".to_owned())
-        );
-        let other = format!("{LIFT_MARKER}\n<!-- larch:filed-by someone run 1 -->\n");
-        assert!(markers_missing("o/r#1", &other).is_some());
-    }
-
-    #[test]
-    fn filed_by_takes_single_tokens_from_the_filing_skills() {
-        assert_eq!(
-            filed_by("implement-epic", "o/r#9", "-").as_deref(),
-            Some("<!-- larch:filed-by implement-epic o/r#9 - -->")
-        );
-        assert_eq!(filed_by("design", "r", "1"), None);
-        assert_eq!(filed_by("epic", "a b", "1"), None);
-        assert_eq!(filed_by("epic", "r", ""), None);
     }
 
     #[test]
     fn only_a_section_as_an_earlier_filing_wrote_it_is_taken_out() {
-        let section = text_for(ForgeKind::GitHub, "main", &Requirement::Lift(owed()));
-        let marker = filed_by("epic", "run-1", "2").expect("marker");
-        let body = format!("Do it.\n\n{section}{marker}");
+        let section = written(ForgeKind::GitHub, &owed());
+        let body = format!("Do it.\n\n{section}");
         assert!(carries_lift_section(&body));
         assert_eq!(without_lift_section(&body), Some("Do it."));
         assert!(!carries_lift_section("Do it."));
@@ -295,7 +248,7 @@ mod section_tests {
             body.replace(".\n\nThe run", ". Keep the API stable.\n\nThe run"),
             body.replace("`main`", "`main` and keep the API"),
             format!("{body}\nMore."),
-            format!("{body}\n\n{section}{marker}"),
+            format!("{body}\n\n{section}"),
             body.replace(HEADING, "## Merge it"),
         ] {
             assert!(carries_lift_section(&edited));
@@ -331,9 +284,8 @@ mod section_tests {
             },
             Owed::RulesetCodeOwners { name: name() },
         ];
-        let marker = filed_by("epic", "run-1", "1").expect("marker");
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let body = |owed: &[Owed]| format!("Do it.\n\n{}{marker}", section(kind, "main", owed));
+            let body = |owed: &[Owed]| format!("Do it.\n\n{}", written(kind, owed));
             assert_eq!(without_lift_section(&body(&every)), Some("Do it."));
             for owed in every.clone() {
                 let body = body(&[owed]);
