@@ -988,17 +988,16 @@ impl GitHubTransportPolicy {
         policy
     }
 
-    /// Reviewed exhaustive-history policy for the migration audit.
+    /// Reviewed bounded-history policy for the epic auditor.
     ///
-    /// The aggregate must account for historical managed leaves, so its issue
+    /// The auditor must account for historical managed leaves, so its issue
     /// corpus is larger than ordinary interactive command snapshots. This is
     /// still a fixed, fail-closed transport boundary: it admits at most 100
     /// pages and 10,000 raw REST rows. Historical issue plans can legitimately
     /// exceed an interactive issue body's 64 KiB cap, so it raises that one
-    /// field cap to 256 KiB. A full repository corpus can require more than
-    /// the standard interactive aggregate deadline, so callers pair this
-    /// policy with [`Self::migration_audit_aggregate_timeout`] while preserving
-    /// the standard per-request, response-byte, nesting, and retry limits.
+    /// field cap to 256 KiB. An issue list may outlast the standard deadline of
+    /// one interactive read, so each of its pages gets that deadline instead.
+    /// The per-request, response-byte, nesting, and retry limits are standard.
     #[must_use]
     pub const fn migration_audit() -> Self {
         Self {

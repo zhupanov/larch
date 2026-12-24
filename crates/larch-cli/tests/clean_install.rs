@@ -1959,11 +1959,6 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
     ),
     CleanInstallCase::new("clean-install-issue-resolve-repo", "issue", "resolve-repo"),
     CleanInstallCase::new(
-        "clean-install-issue-migration-audit",
-        "issue",
-        "migration-audit",
-    ),
-    CleanInstallCase::new(
         "clean-install-issue-governance-gate",
         "issue",
         "governance-gate",
