@@ -45,9 +45,8 @@ mod publications_tests {
     }
 
     fn bodies(world: &World, epic: &str) -> Vec<String> {
-        let state = world.forge.state();
-        let comments = &state.issues[epic].comments;
-        comments.iter().map(|it| it.body.clone()).collect()
+        let comments = world.forge.state().issues[epic].comments.clone();
+        comments.into_iter().map(|comment| comment.body).collect()
     }
 
     /// Fail the `nth` next call of `operation`.
@@ -67,7 +66,7 @@ mod publications_tests {
                         block_on(world.dyn_forge().post_comment(epic, body)).expect("post");
                     };
                     write(&world, epic, name, "").expect("nothing to retire");
-                    assert!(bodies(&world, epic).is_empty());
+                    assert_eq!(bodies(&world, epic), Vec::<String>::new());
                     post("a person's comment");
                     let old = two_parts("old");
                     if legacy {

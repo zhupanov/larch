@@ -465,7 +465,7 @@ mod record_session_tests {
                 &blocks::compose_publication("costs", KEY, id, &long)[0],
             );
             let mut given = args(epic, None, Some(KEY));
-            given.transcript = Some(transcript.clone());
+            given.transcript = Some(transcript);
             let refused = record_session(&given).expect_err("no run");
             assert!(refused.contains("--run"), "{refused}");
             given.run = Some(world.run.dir.clone());
