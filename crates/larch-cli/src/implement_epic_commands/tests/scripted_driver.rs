@@ -19,6 +19,7 @@ mod scripted_driver_tests {
     use crate::implement_epic_commands::{
         COUNTED_FILE, ImplementEpicCommand, Run, WaitingAddArgs,
         binding::Pace,
+        bindings::set_test_var,
         dispatch,
         granting::{end_all_from, give, give_from},
         looping::{record_answer, record_answer_from},
@@ -757,6 +758,8 @@ mod scripted_driver_tests {
         for kind in KINDS {
             let looped = Loop::new(kind);
             let run = session(&looped, 1, &looped.start());
+            // The verbs run from the installation the loop keeps (#9735).
+            set_test_var("CLAUDE_PLUGIN_ROOT", &looped.root().display().to_string());
             host(&run);
             let steps = run.join("steps/s1");
             fs::write(steps.join("brief-fix-1.md"), "x").expect("brief");

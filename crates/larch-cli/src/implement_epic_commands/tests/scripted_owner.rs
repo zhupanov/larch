@@ -91,6 +91,7 @@ mod scripted_owner_tests {
         fn new(kind: ForgeKind) -> Self {
             let n = names(kind);
             let world = World::new(kind, n.epic);
+            world.keep_installation();
             let source = GitRepository::builder(GitFixture::Refs)
                 .build()
                 .expect("fixture");

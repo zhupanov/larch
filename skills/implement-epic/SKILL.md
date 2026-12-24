@@ -42,7 +42,7 @@ Every later pass runs `loop-start` with the epic alone:
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic loop-start --scratch "$SCRATCH" --epic "$EPIC" # lint-consecutive-bash: ok the first pass and each later pass run apart
 ```
 
-Its lines are tab-separated, `<key><TAB><value…>`, `protocol<TAB>2` first. Bind `LOOP` from the `loop` line. Report to the operator, in a few lines:
+Its lines are tab-separated, `<key><TAB><value…>`, `protocol<TAB>2` first. One line `installation<TAB><root><TAB><file>` instead means that the run keeps another installation of larch and no session started: read `<file>` whole with `cat` and follow it in place of this text, from its Step 1 with the same arguments, with `<root>` as the plugin's directory, but each helper is `CLAUDE_PLUGIN_ROOT="<root>" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic <verb>`, this text's script, which checks that installation. Bind `LOOP` from the `loop` line. Report to the operator, in a few lines:
 
 - `session` and its `id`;
 - `continuation`;
@@ -51,6 +51,7 @@ Its lines are tab-separated, `<key><TAB><value…>`, `protocol<TAB>2` first. Bin
 - `spend`: the dollars, the average a finished step, the average a started step;
 - `limit` and `tripwire`, each when it isn't `none`;
 - `skill`, when it says `older than the run's` or `stale`;
+- `pinned`, on a new run: the larch version and directory the run keeps, and its note, when it has one;
 - each `panel<TAB><cli><TAB>unavailable<TAB><why>` line: that reviewer CLI is out, and the run goes on without it;
 - the `migration` line and each `migration warning:` line, when there are any: the first start of a new loop moved a run started under version 58 to protocol 2.
 

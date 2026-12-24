@@ -85,6 +85,7 @@ pub mod found;
 pub mod grants;
 pub mod handback;
 pub mod identity;
+pub mod installation;
 pub mod landing;
 pub mod ledger;
 pub mod lift;
