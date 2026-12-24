@@ -657,7 +657,7 @@ fn check_calls(
         }
         if checker != reviewer && !stands_in(&calls, into, (reviewer, checker), files) {
             return Err(format!(
-                "{} is checked by {checker}, and the round's calls do not show that {reviewer}, and each substitute before {checker}, failed its retry",
+                "{} is checked by {checker}, and the round's calls do not show that {reviewer}, and each substitute before {checker}, failed its retry before that call",
                 file.name
             ));
         }
@@ -667,30 +667,32 @@ fn check_calls(
 
 /// Whether `checker` is the one [`substitute`] names for `reviewer`: each
 /// before it failed its retry, for `reviewer` or on its own part, or answered
-/// no first review.
+/// no first review. Each failure comes before the call that stands in for it.
 fn stands_in(
     calls: &Calls<'_>,
     into: u32,
     (reviewer, checker): (&str, &str),
     files: &Files,
 ) -> bool {
-    if !calls.failed(reviewer, reviewer) {
+    let Some(mut ready) = calls.failed(reviewer, reviewer) else {
         return false;
-    }
+    };
     let order = inputs::substitutes(files, into);
     let reviewers: Vec<String> = order.iter().map(|(name, _)| name.clone()).collect();
-    let passed = |next: &String| {
-        calls.failed(reviewer, next)
-            || calls.failed(next, next)
-            || order.contains(&(next.clone(), false))
-    };
     let mut failed = vec![reviewer.to_owned()];
     while let Ok(Some(next)) = substitute(&failed, &reviewers) {
         if next == checker {
-            return true;
+            return calls.started(reviewer, checker) >= Some(ready);
         }
-        if !passed(&next) {
-            return false;
+        if !order.contains(&(next.clone(), false)) {
+            let stood = calls
+                .failed(reviewer, &next)
+                .filter(|_| calls.started(reviewer, &next) >= Some(ready));
+            let own = calls.failed(&next, &next);
+            let Some(end) = stood.into_iter().chain(own).min() else {
+                return false;
+            };
+            ready = ready.max(end);
         }
         failed.push(next);
     }

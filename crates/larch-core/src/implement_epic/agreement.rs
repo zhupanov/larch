@@ -109,11 +109,12 @@ impl<'a> Round<'a> {
     /// A record of no known role, and files that contradict it.
     fn kind(&self) -> Result<Kind, String> {
         let number = self.number;
-        let marked = self.files.contains_key(&format!("after-{number}.md"));
+        let mark = self.files.get(&format!("after-{number}.md"));
+        let marked = mark.is_some();
+        let mark = mark.and_then(|text| after_of(text));
         let triaged = self.files.contains_key(&format!("triage-{number}.md"));
-        let list_checks = self
-            .list
-            .is_some_and(|text| is_check(text) || after_of(text).is_some());
+        let listed = self.list.and_then(|text| after_of(text));
+        let list_checks = listed.is_some() || self.list.is_some_and(|text| is_check(text));
         let checks = marked || list_checks || self.texts.values().any(|text| is_check(text));
         let Some(record) = &self.record else {
             return Ok(if checks {
@@ -131,8 +132,15 @@ impl<'a> Round<'a> {
             role @ ("check" | "after") => (
                 Kind::Check,
                 triaged
-                    || (marked && role == "check")
                     || (self.list.is_some() && !list_checks)
+                    || if role == "check" {
+                        marked || listed.is_some()
+                    } else {
+                        // One that ended exhausted has no list.
+                        mark.is_none()
+                            || mark != record.source
+                            || (self.list.is_some() && listed != mark)
+                    }
                     || self.texts.values().any(|text| !is_check(text)),
             ),
             PANEL => (Kind::Panel, checks || !self.texts.is_empty()),
@@ -151,12 +159,18 @@ impl<'a> Round<'a> {
         Ok(kind)
     }
 
-    /// Whether every reviewer the review round was given is accounted for.
+    /// Whether `reviewer`'s file is a review's: no newer call of it failed.
+    fn read_by(&self, reviewer: &str) -> bool {
+        self.texts.contains_key(reviewer) && self.calls.answered(reviewer, reviewer) != Some(false)
+    }
+
+    /// Why the review round is unfinished, `None` when every reviewer it owes
+    /// is accounted for: with a record, each it was given, and Opus once no
+    /// codex and no cursor is left, has a review or a failure after its retry.
     ///
     /// # Errors
-    /// An answered call whose file is missing, and, for a round with a record,
-    /// a reviewer with neither an answer nor a failure after its retry.
-    fn accounted(&self) -> Result<(), String> {
+    /// An answered call whose file is missing.
+    fn unfinished(&self) -> Result<Option<String>, String> {
         let number = self.number;
         let answering = self.calls.answering();
         if let Some(reviewer) = answering
@@ -168,19 +182,33 @@ impl<'a> Round<'a> {
             ));
         }
         let Some(record) = &self.record else {
-            return Ok(());
+            return Ok(None);
         };
         let parts = inputs::parts(self.files, number).map(|(reviewer, _)| reviewer);
-        let mut given = record.panel.iter().map(String::as_str).chain(parts);
-        let missing = given.find(|reviewer| {
-            let read = self.texts.contains_key(reviewer) && !self.calls.all_failed(reviewer);
-            !read && !self.calls.failed(reviewer, reviewer)
-        });
-        missing.map_or(Ok(()), |reviewer| {
-            Err(format!(
-                "round {number} was given to {reviewer}, and neither its review nor a call that failed after its retry is recorded: `round-fetch`, or call it again with `review-cli`"
-            ))
-        })
+        let given: Vec<&str> = record
+            .panel
+            .iter()
+            .map(String::as_str)
+            .chain(parts)
+            .collect();
+        let missing = |reviewer: &&str| {
+            !self.read_by(reviewer) && self.calls.failed(reviewer, reviewer).is_none()
+        };
+        if let Some(reviewer) = given.iter().copied().find(missing) {
+            return Ok(Some(format!(
+                "round {number} was given to {reviewer}, and neither its review nor a call that failed after its retry is recorded: `round-fetch`, or call it again with `review-cli`; once a PR has moved, run a full review in a new round"
+            )));
+        }
+        let mut first = given
+            .iter()
+            .filter(|name| matches!(**name, "codex" | "cursor"))
+            .peekable();
+        let left = first.peek().is_none() || first.any(|reviewer| self.read_by(reviewer));
+        Ok((!left && missing(&"opus")).then(|| {
+            format!(
+                "round {number} has no codex and no cursor left, and neither opus's review in their place nor its call that failed after its retry is recorded: call opus with `review-cli`"
+            )
+        }))
     }
 
     /// Whether the round holds a successful review of every one of `prs`.
@@ -197,7 +225,7 @@ impl<'a> Round<'a> {
                     self.number
                 ));
             }
-            if self.calls.all_failed(reviewer) {
+            if !self.read_by(reviewer) {
                 continue;
             }
             let all = self.record.as_ref().map_or_else(
@@ -234,6 +262,17 @@ fn rounds(files: &Files, rows: &[UsageRow]) -> Result<BTreeSet<u32>, String> {
             .or_else(|| triage_round(name))
     };
     let mut rounds: BTreeSet<u32> = files.keys().filter_map(of).collect();
+    rounds.append(&mut answered_reviews(files, rows)?);
+    Ok(rounds)
+}
+
+/// The rounds a reviewer's newest review call answered, by the usage rows and
+/// the ended-call files.
+///
+/// # Errors
+/// A record that is none of its round's.
+pub(super) fn answered_reviews(files: &Files, rows: &[UsageRow]) -> Result<BTreeSet<u32>, String> {
+    let mut rounds = BTreeSet::new();
     let called = rows
         .iter()
         .filter(|row| row.role == Role::Review)
@@ -270,15 +309,20 @@ pub fn prove(step: &Step<'_>) -> Result<(), String> {
     let rows = step.usage.map(|text| parse_usage("cli-usage.tsv", text));
     let rows = rows.transpose()?.unwrap_or_default();
     let mut full = false;
+    let mut unfinished = None;
     let mut limited = None;
     let mut partial = None;
     let numbers = rounds(files, &rows)?;
     for number in numbers.into_iter().filter(|round| !old.contains(round)) {
         let round = Round::read(files, &rows, number)?;
         let kind = round.kind()?;
-        if kind == Kind::Review {
-            round.accounted()?;
-        }
+        let why = if kind == Kind::Review {
+            round.unfinished()?
+        } else {
+            None
+        };
+        let finished = why.is_none();
+        unfinished = why.or(unfinished);
         match kind {
             Kind::Check => checks::verify(number, files)?,
             Kind::Review | Kind::Panel => {
@@ -303,8 +347,10 @@ pub fn prove(step: &Step<'_>) -> Result<(), String> {
         let whole = whole(step, round.record.as_ref());
         if kind == Kind::Review {
             match round.reviewed(step.prs)? {
-                Reviewed::Every if whole => {
+                Reviewed::Every if whole && finished => {
                     full = true;
+                    // It covers what an earlier round left unread.
+                    unfinished = None;
                     limited = None;
                     continue;
                 }
@@ -315,6 +361,9 @@ pub fn prove(step: &Step<'_>) -> Result<(), String> {
         if !whole {
             limited = Some(number);
         }
+    }
+    if let Some(why) = unfinished {
+        return Err(why);
     }
     if let Some(round) = limited {
         return Err(format!(

@@ -17,7 +17,7 @@ use larch_core::implement_epic::{
     caps::REVIEW_CAP,
     checks::Files,
     forge::{ForgeKind, RunForge},
-    inputs, read_optional, reviewed, rounds,
+    inputs, read_evidence, read_optional, reviewed, rounds,
     settings::round_lock_seconds_setting,
     table::reference_parts,
     utc_now,
@@ -258,7 +258,23 @@ pub(super) fn write_verified(dir: &Path, file: &str, text: &str) -> Result<(), S
 /// directory or a counted file that is there and can't be read.
 pub(super) fn trusted_files(
     dir: &Path,
+    list: impl FnMut() -> Result<Carried, String>,
+) -> Result<Files, String> {
+    trusted_by(dir, list, read_optional)
+}
+
+/// [`trusted_files`] for the gate, which takes no counted entry for absent.
+///
+/// # Errors
+/// As [`trusted_files`], a counted link to nothing named too.
+pub(super) fn evidence_files(dir: &Path) -> Result<Files, String> {
+    trusted_by(dir, || read_carried(dir), read_evidence)
+}
+
+fn trusted_by(
+    dir: &Path,
     mut list: impl FnMut() -> Result<Carried, String>,
+    read: fn(&Path) -> Result<Option<String>, String>,
 ) -> Result<Files, String> {
     let mut carried = list()?;
     loop {
@@ -270,7 +286,7 @@ pub(super) fn trusted_files(
         for name in names {
             if is_counted(&name)
                 && !carried.names.contains(&name)
-                && let Some(text) = read_optional(&dir.join(&name))?
+                && let Some(text) = read(&dir.join(&name))?
             {
                 files.insert(name, text);
             }

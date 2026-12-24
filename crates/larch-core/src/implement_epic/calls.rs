@@ -20,6 +20,7 @@ pub struct Call<'a> {
     pub by: &'a str,
     pub attempt: &'a str,
     pub start: &'a str,
+    pub end: &'a str,
     pub status: &'a str,
 }
 
@@ -50,6 +51,7 @@ impl<'a> Calls<'a> {
             by: row.reviewer.as_str(),
             attempt: &row.attempt,
             start: &row.start,
+            end: &row.end,
             status: &row.status,
         }));
         self
@@ -66,30 +68,34 @@ impl<'a> Calls<'a> {
             .filter(move |call| call.reviewer == reviewer && call.by == by)
     }
 
+    fn newest(&self, reviewer: &str, by: &str) -> Option<&Call<'a>> {
+        self.of(reviewer, by)
+            .max_by_key(|call| (call.start, call.attempt))
+    }
+
     /// Whether `by`'s newest call for `reviewer`'s part answered; `None` when
     /// no call of it is recorded.
     #[must_use]
     pub fn answered(&self, reviewer: &str, by: &str) -> Option<bool> {
-        self.of(reviewer, by)
-            .max_by_key(|call| (call.start, call.attempt))
-            .map(Call::answered)
+        self.newest(reviewer, by).map(Call::answered)
     }
 
-    /// Whether calls of `reviewer` for its own part are recorded and none of
-    /// them answered.
+    /// When `by`'s newest call for `reviewer`'s part started.
     #[must_use]
-    pub fn all_failed(&self, reviewer: &str) -> bool {
-        let mut calls = self.of(reviewer, reviewer).peekable();
-        calls.peek().is_some() && !calls.any(Call::answered)
+    pub fn started(&self, reviewer: &str, by: &str) -> Option<&'a str> {
+        self.newest(reviewer, by).map(|call| call.start)
     }
 
-    /// Whether `by` failed `reviewer`'s part after its retry.
+    /// When `by` had failed `reviewer`'s part after its retry; `None` when it
+    /// did not.
     #[must_use]
-    pub fn failed(&self, reviewer: &str, by: &str) -> bool {
-        self.answered(reviewer, by) == Some(false)
-            && self
-                .of(reviewer, by)
-                .any(|call| call.attempt == "2" && call.status == "failed")
+    pub fn failed(&self, reviewer: &str, by: &str) -> Option<&'a str> {
+        let retried = self
+            .of(reviewer, by)
+            .any(|call| call.attempt == "2" && call.status == "failed");
+        self.newest(reviewer, by)
+            .filter(|call| retried && !call.answered())
+            .map(|call| call.end)
     }
 
     /// The reviewers whose own newest call answered.

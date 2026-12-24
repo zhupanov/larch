@@ -366,6 +366,11 @@ mod reviewed_gate_tests {
                 assert!(unread.lines[0].contains(name), "{:?}", unread.lines);
                 assert_eq!(gate.state(), StepState::Review);
                 fs::remove_file(&path).expect("rm");
+                // A link to nothing is an entry too.
+                std::os::unix::fs::symlink(gate.dir().join("gone"), &path).expect("link");
+                let refused = gate.verb(&head, false).expect_err(name);
+                assert!(refused.contains(name), "{refused}");
+                fs::remove_file(&path).expect("rm");
             }
             assert_eq!(gate.verb(&head, false).expect("reviewed").code, 0);
         }

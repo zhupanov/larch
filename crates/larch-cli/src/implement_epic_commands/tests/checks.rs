@@ -158,7 +158,8 @@ mod checks_tests {
             "merge", "--dir", &at, "--round", "1", "--into", "2", "codex", "cursor", "opus",
         ];
         let ended = |reviewer: &str| {
-            let (name, text) = ended_call(record, (2, reviewer), (reviewer, 1), "now", "ok");
+            let (name, text) =
+                ended_call(record, (2, reviewer), (reviewer, 1), ("now", "now"), "ok");
             write(&dir, &name, &text);
         };
         ended("codex");

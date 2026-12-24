@@ -75,7 +75,7 @@ mod inputs_tests {
         let files = files(&[("inputs-3.md", &text)]);
         let good = |name: &str, text: &str| fault("s1", name, text, &files).is_none();
         assert!(good(&name, &part) && !good("inputs-3-cursor.md", &part));
-        let (name, call) = ended_call(&text, (3, "codex"), ("opus", 2), "now", "failed");
+        let (name, call) = ended_call(&text, (3, "codex"), ("opus", 2), ("now", "now"), "failed");
         assert!(good(&name, &call));
         assert!(!good(&name, &call.replace("failed", "ok")));
         // The name alone tells an addition: a whole record in its text does not
@@ -340,7 +340,7 @@ mod inputs_tests {
                 let (name, text) = assignment(record, 1, reviewer, &[1]);
                 post(&name, &text);
             }
-            let (name, text) = ended_call(record, (1, "codex"), ("codex", 1), "now", "ok");
+            let (name, text) = ended_call(record, (1, "codex"), ("codex", 1), ("now", "now"), "ok");
             post(&name, &text);
         }
         let selection = crate::implement_epic::rounds::select("s1", &comments, "me");

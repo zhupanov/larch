@@ -19,7 +19,7 @@ use larch_core::implement_epic::{
     cost::cli::USAGE_FILE,
     forge::RunForge,
     inputs::drop_strays,
-    read_optional,
+    read_evidence,
     reviewed::{self, Verdict},
     rounds,
     table::{Step, StepKind},
@@ -134,9 +134,9 @@ fn inputs(step: &Step, dir: &Path) -> Result<Read, String> {
     if step.kind != StepKind::Issue {
         return Ok(Read::default());
     }
-    let mut files = round_files::trusted_files(dir, || round_files::read_carried(dir))?;
+    let mut files = round_files::evidence_files(dir)?;
     let strays = drop_strays(&step.name, &mut files);
-    let text = |name: &str| read_optional(&dir.join(name));
+    let text = |name: &str| read_evidence(&dir.join(name));
     Ok((files, text(USAGE_FILE)?, text(RECHECK_FILE)?, strays))
 }
 

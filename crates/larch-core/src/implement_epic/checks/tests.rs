@@ -191,6 +191,15 @@ mod checks_tests {
     /// raised, with its record, its parts and `calls`, each the reviewer, who
     /// ran it, its attempt and its result.
     fn recorded(calls: &[(&str, &str, u8, &str)]) -> Files {
+        let timed: Vec<_> = calls.iter().map(|call| (*call, (0, 0))).collect();
+        recorded_at(&timed)
+    }
+
+    /// A call of [`recorded`], and the minutes it started and ended at.
+    type Timed<'a> = ((&'a str, &'a str, u8, &'a str), (u8, u8));
+
+    /// [`recorded`], each call with the minutes it started and ended at.
+    fn recorded_at(calls: &[Timed<'_>]) -> Files {
         let record = "step: s1\nround: 2\nrole: check\nsource: 1\npanel: codex,cursor,opus\nplan: codex 1,3;cursor 1,2\npaths: -\nbefore: -\npr: o/r#1\topen\ta\tb\to/r\tf\tmain\t-\t-\n";
         let mut step = with(two_reviewed(), &[("inputs-2.md", record)]);
         for (reviewer, numbers) in [("codex", &[1, 3]), ("cursor", &[1, 2])] {
@@ -201,12 +210,13 @@ mod checks_tests {
                 format!("{H}\nsettled: {},{}\nlater: none\n", numbers[0], numbers[1]),
             );
         }
-        for (reviewer, by, attempt, result) in calls {
+        for ((reviewer, by, attempt, result), (start, end)) in calls {
+            let at = |minute: &u8| format!("2026-01-01T00:{minute:02}:00Z");
             let (name, text) = inputs::ended_call(
                 record,
                 (2, reviewer),
                 (by, *attempt),
-                "2026-01-01T00:00:00Z",
+                (&at(start), &at(end)),
                 result,
             );
             step.insert(name, text);
@@ -267,6 +277,53 @@ mod checks_tests {
         let record = three["inputs-2.md"].replace("opus,codex,cursor", "codex,opus,cursor");
         three.insert("inputs-2.md".to_owned(), record);
         assert!(refused(&three).contains("each substitute before opus"));
+    }
+
+    /// #9765: a substitute is called once the failures it stands in for are
+    /// over, those of a substitute before it too.
+    #[test]
+    fn a_substitute_follows_the_failures_it_stands_in_for() {
+        let reviewers = names(&["codex", "cursor"]);
+        let merged = |by: &str, panel: &str, calls: &[Timed<'_>]| {
+            let own = [
+                (("codex", "codex", 1, "ok"), (0, 1)),
+                (("cursor", "cursor", 1, "failed"), (0, 1)),
+                (("cursor", "cursor", 2, "failed"), (5, 7)),
+            ];
+            let mut step = recorded_at(&[&own, calls].concat());
+            let text = step["findings-2-cursor.md"]
+                .replace("settled:", &format!("checked by: {by}\nsettled:"));
+            step.insert("findings-2-cursor.md".to_owned(), text);
+            let record = step["inputs-2.md"].replace("codex,cursor,opus", panel);
+            step.insert("inputs-2.md".to_owned(), record);
+            merge(1, 2, &reviewers, &step).map(|_| ())
+        };
+        let one = |start| {
+            merged(
+                "codex",
+                "codex,cursor",
+                &[(("cursor", "codex", 1, "ok"), (start, 9))],
+            )
+        };
+        assert_eq!(one(8), Ok(()));
+        for early in [3, 6] {
+            assert!(
+                one(early)
+                    .expect_err("too early")
+                    .contains("failed its retry before that call")
+            );
+        }
+        // Cursor's part goes to codex, then opus.
+        let two = |codex: (u8, u8), opus| {
+            let calls = [
+                (("cursor", "codex", 1, "failed"), (8, 9)),
+                (("cursor", "codex", 2, "failed"), codex),
+                (("cursor", "opus", 1, "ok"), (opus, 30)),
+            ];
+            merged("opus", "codex,opus,cursor", &calls)
+        };
+        assert_eq!(two((10, 12), 13), Ok(()));
+        two((10, 12), 11).expect_err("opus before codex's retry ended");
     }
 
     /// #9765: a round of an earlier larch is rebuilt from the newest list

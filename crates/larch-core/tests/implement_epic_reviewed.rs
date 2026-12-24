@@ -1056,7 +1056,7 @@ fn a_recorded_review_accounts_for_its_whole_panel() {
         world.file("inputs-1.md", &record);
         let call = |world: &mut World, by: &str, attempt: u8, result: &str| {
             let at = "2026-01-01T00:00:00Z";
-            let (name, text) = ended_call(&record, (1, by), (by, attempt), at, result);
+            let (name, text) = ended_call(&record, (1, by), (by, attempt), (at, at), result);
             world.file(&name, &text);
         };
         let given = "round 1 was given to cursor, and neither its review nor a call";
@@ -1073,7 +1073,21 @@ fn a_recorded_review_accounts_for_its_whole_panel() {
         call(&mut world, "codex", 1, "failed");
         call(&mut world, "codex", 2, "failed");
         let why = world.judge(&[&sha('a')]);
-        assert!(blocked(&why).starts_with("no full review ran"), "{why:?}");
+        let unled = "round 1 has no codex and no cursor left, and neither opus's";
+        assert!(blocked(&why).starts_with(unled), "{why:?}");
+        // Fable, added to the panel, reviews beside Opus, not in its place.
+        let mut added = world.files.clone();
+        std::mem::swap(&mut added, &mut world.files);
+        world.file("inputs-1.md", &record.replace("codex,cursor", "codex,cursor,fable"));
+        for name in ["findings-1.md", "triage-1.md"] {
+            let text = world.files[name].replace("codex", "fable");
+            world.file(name, &text);
+        }
+        let review = world.files.remove("findings-1-codex.md").expect("review");
+        world.file("findings-1-fable.md", &review);
+        let why = world.judge(&[&sha('a')]);
+        assert!(blocked(&why).starts_with(unled), "{why:?}");
+        world.files = added;
         // Opus stood in for both.
         for name in ["findings-1.md", "triage-1.md"] {
             let text = world.files[name].replace("codex", "opus");
@@ -1083,10 +1097,60 @@ fn a_recorded_review_accounts_for_its_whole_panel() {
         world.file("findings-1-opus.md", &review);
         call(&mut world, "opus", 1, "ok");
         passes(&world);
+        // The table has the failed calls alone: opus's file shows it answered.
+        let rows = ["codex", "cursor"].map(|by| call_row("1", by, 2, "failed")).concat();
+        world.usage = Some(format!("{USAGE_HEADER}\n{rows}"));
+        passes(&world);
+        world.usage = None;
         world.files.remove("findings-1-opus.md");
         world.review_round(3, &sha('a'), "");
         let why = world.judge(&[&sha('a')]);
         assert!(blocked(&why).contains("findings-1-opus.md is missing"), "{why:?}");
+    }
+}
+
+/// #9765: a reviewer's newest call decides, also over a file of an earlier one.
+#[test]
+fn a_file_is_no_review_once_a_newer_call_failed() {
+    for kind in KINDS {
+        let mut world = World::new(kind);
+        world.review(&sha('a'), "");
+        let rows = call_row("1", "codex", 1, "ok") + &call_row("1", "codex", 2, "failed");
+        world.usage = Some(format!("{USAGE_HEADER}\n{rows}"));
+        let why = world.judge(&[&sha('a')]);
+        assert!(blocked(&why).starts_with("no full review ran"), "{why:?}");
+    }
+}
+
+/// #9765: a round left unfinished as a PR moved, whose missing reviewer can no
+/// longer be called, is covered by a later full review.
+#[test]
+fn a_later_full_review_covers_an_unfinished_round() {
+    for kind in KINDS {
+        let mut world = World::new(kind);
+        world.review(&sha('b'), "");
+        asked(&mut world, &[(&sha('b'), "main")]);
+        let record = world.files["inputs-1.md"].replace("panel: -", "panel: codex,cursor");
+        world.file("inputs-1.md", &record);
+        let at = "2026-01-01T00:00:00Z";
+        let (name, text) = ended_call(&record, (1, "cursor"), ("cursor", 1), (at, at), "failed");
+        world.file(&name, &text);
+        let given = "round 1 was given to cursor";
+        assert!(blocked(&world.judge(&[&sha('b')])).starts_with(given));
+
+        world.review_round(2, &sha('a'), "");
+        let second = record.replace("round: 1", "round: 2").replace(&sha('b'), &sha('a'));
+        world.file("inputs-2.md", &second);
+        let why = world.judge(&[&sha('a')]);
+        assert!(blocked(&why).starts_with("round 2 was given to cursor"), "{why:?}");
+        let clean = world.files["findings-2-codex.md"].clone();
+        world.file("findings-2-cursor.md", &clean);
+        let triage = world.files["triage-2.md"].replace("reviewers: codex", "reviewers: codex cursor");
+        world.file("triage-2.md", &triage);
+        assert_eq!(reviewed(&world.judge(&[&sha('a')])), READ);
+        // The unfinished round's own files are still held to its triage.
+        world.files.remove("triage-1.md");
+        blocked(&world.judge(&[&sha('a')]));
     }
 }
 
@@ -1113,6 +1177,31 @@ fn a_record_s_role_decides_what_a_round_is() {
         world.file("after-1.md", "after: 1\n");
         world.review_round(3, &sha('a'), "");
         assert!(blocked(&world.judge(&[&sha('a')])).contains("not of the `review`"));
+        world.files.remove("after-1.md");
+
+        // The check after agreement has its mark, and its list names the same source.
+        world.review(&sha('a'), "\n## 1. blocking: a bug\n\ntext\n");
+        world.files.retain(|name, _| !name.contains("-3"));
+        world.file("answers-1.md", "## 1. fixed in 1234567\n");
+        world.check(2, &sha('a'), "");
+        let of = |role: &str| {
+            record
+                .replace("round: 1", "round: 2")
+                .replace("role: review", &format!("role: {role}"))
+                .replace("source: -", "source: 1")
+        };
+        world.file("inputs-2.md", &of("check"));
+        assert_eq!(reviewed(&world.judge(&[&sha('a')])), READ);
+        world.file("inputs-2.md", &of("after"));
+        let unmarked = "round 2's files are not of the `after`";
+        assert!(blocked(&world.judge(&[&sha('a')])).starts_with(unmarked), "no mark");
+        world.file("after-2.md", "after: 1\n");
+        assert!(blocked(&world.judge(&[&sha('a')])).starts_with(unmarked), "an ordinary list");
+        let list = world.files["findings-2.md"].replacen('\n', "\nafter: 1\n", 1);
+        world.file("findings-2.md", &list);
+        reviewed(&world.judge(&[&sha('a')]));
+        world.file("inputs-2.md", &of("after").replace("source: 1", "source: 2"));
+        assert!(blocked(&world.judge(&[&sha('a')])).starts_with(unmarked), "another source");
     }
 }
 

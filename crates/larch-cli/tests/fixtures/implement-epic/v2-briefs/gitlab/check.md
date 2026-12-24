@@ -13,7 +13,7 @@ You check the fixes of round 1 of step s1 of epic g&1, in check round 2. The PRs
 
 **The step's note**: reformat: check differs / src/a.rs
 
-**Reformat**: the step's note starts `reformat:`, so the PR is a formatter's output plus the paths the note names. The staged diffs and fix patches hold those paths alone (staged with `--paths`), the rest only as counts in `diff-<i>.stat`. Judge those paths. No one reads the formatter's part.
+**Reformat**: the step's note starts `reformat:`, so the PR is a formatter's output plus the paths the note names. Where `diff-<i>.stat` is staged, the diffs and fix patches hold those paths alone (staged with `--paths`), the rest only as counts in it: judge those paths, and no one reads the rest. With no such file they are whole, since nothing shows that the rest is the formatter's at this head: judge the whole change.
 
 ## What was settled
 

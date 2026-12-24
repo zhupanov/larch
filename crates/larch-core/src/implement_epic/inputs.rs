@@ -750,11 +750,11 @@ pub fn ended_call(
     inputs: &str,
     (round, reviewer): (u32, &str),
     (by, attempt): (&str, u8),
-    start: &str,
+    (start, end): (&str, &str),
     result: &str,
 ) -> (String, String) {
     let text = format!(
-        "inputs: {}\nreviewer: {reviewer}\nby: {by}\nattempt: {attempt}\nstart: {start}\nresult: {result}\n",
+        "inputs: {}\nreviewer: {reviewer}\nby: {by}\nattempt: {attempt}\nstart: {start}\nend: {end}\nresult: {result}\n",
         digest(inputs)
     );
     let name = format!(
@@ -799,11 +799,14 @@ pub fn ended(files: &Files, round: u32) -> impl Iterator<Item = Call<'_>> {
         if of != round || words.len() != 4 || !addition_in_form(&words, text) {
             return None;
         }
+        let start = value(text, "start")?;
         Some(Call {
             reviewer: value(text, "reviewer")?,
             by: value(text, "by")?,
             attempt: value(text, "attempt")?,
-            start: value(text, "start")?,
+            start,
+            // A file of an earlier larch names no end.
+            end: value(text, "end").unwrap_or(start),
             status: value(text, "result")?,
         })
     })

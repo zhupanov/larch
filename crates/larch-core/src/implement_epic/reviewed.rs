@@ -422,14 +422,17 @@ impl Local {
         })
     }
 
-    /// Rule 4's call: a review row `ok` or `kept`, or with no review row, a
-    /// reviewer's session file.
+    /// Rule 4's call: a review that either record of its calls says answered, or
+    /// with no review row, a reviewer's session file.
     fn call_made(step: &Step<'_>, names: &[String]) -> Result<(), String> {
         let rows = match step.usage.map(|text| parse_usage("cli-usage.tsv", text)) {
             Some(Err(why)) => return Err(format!("no review call recorded: {why}")),
             Some(Ok(rows)) => rows,
             None => Vec::new(),
         };
+        if !super::agreement::answered_reviews(step.files, &rows)?.is_empty() {
+            return Ok(());
+        }
         let reviews: Vec<&str> = rows
             .iter()
             .filter(|row| row.role == Role::Review)
