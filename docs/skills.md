@@ -395,22 +395,14 @@ Compatibility alias for [`/implement-epic`](#implement-epic), which replaced the
 
 These skills live under `.claude/skills/` and are **dev-only**: they are not exported by the plugin and run only inside this larch source tree. Most resolve runtime paths with `$PWD/...` rather than `${CLAUDE_PLUGIN_ROOT}/...`.
 
-- [`/agnix-fix`](#agnix-fix)
 - [`/analyze-bugs`](#analyze-bugs)
 - [`/validate-merged`](#validate-merged)
 - [`/analyze-issues`](#analyze-issues)
 - [`/audit-runs`](#audit-runs)
-- [`/larch-size`](#larch-size)
 - [`/rebalance-tests`](#rebalance-tests)
 - [`/release`](#release)
 
-### `/agnix-fix`
-
-**Arguments**: `<upstream-issue-number> [extra-flags...]`
-
-**Source**: [`.claude/skills/agnix-fix/SKILL.md`](../.claude/skills/agnix-fix/SKILL.md)
-
-Fix an open `agent-sh/agnix` issue end-to-end via fork-CI dry-run from this larch clone. Goes beyond plain flag-forwarding by (a) fetching the upstream issue body so `/implement` does not have to research it, (b) idempotently provisioning the `skip-changelog` label on the fork, and (c) baking CI-monitoring guidance into the prompt (the fork's `add-to-project` check always fails on fork PRs and is treated as expected). The first whitespace-separated token is the upstream issue number; remaining tokens are forwarded verbatim to `/implement --forked`, which runs after `/design` has written `larch:plan` to that issue.
+To report tracked repository line counts by language and test status, plus `larch-logs` size breakdowns, run `scripts/larch.sh repo size` from the repository root. It takes no flags.
 
 ### `/analyze-issues`
 
@@ -449,14 +441,6 @@ Dev-only, report-only validation of recent first-parent merges for possible unfi
 **Source**: [`.claude/skills/audit-runs/SKILL.md`](../.claude/skills/audit-runs/SKILL.md)
 
 Audit recently-merged larch run logs for the selected skill (`--skill=design|implement`) for anomalies, always file a chain-of-history audit-report issue, and record bug-issue candidates as proposals that are acted on only after explicit user direction in chat. Proposal duplicate classification is capped at the 100 newest matching issues. The optional positional `<verbal-description>` selects which PRs to audit (`last N PRs`, `since last audit`, `since <ISO8601>`, `#N`); empty defaults to `since last audit`. `--repo` targets a repo (default `zhupanov/larch`); `--allow-concurrent` overrides the shared 5-minute concurrency guard. The removed `--no-fix-issues` flag is rejected.
-
-### `/larch-size`
-
-**Arguments**: *(none)*
-
-**Source**: [`.claude/skills/larch-size/SKILL.md`](../.claude/skills/larch-size/SKILL.md)
-
-Report tracked repository line counts by language and test status, plus `larch-logs` size breakdowns. Runs `"$PWD/scripts/larch.sh" repo size` from the repo root and passes the output through unchanged. Takes no flags.
 
 ### `/rebalance-tests`
 
