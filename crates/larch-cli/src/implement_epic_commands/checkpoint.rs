@@ -1842,14 +1842,17 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
         row.state
     );
     // Read before the comment, so a list that can't be read writes nothing.
-    let mut rows = run.waiting()?;
-    let mut parked = parked(run)?;
+    question_reads(run)?;
+    parked(run)?;
     post_comment_once(forge, &issue, &text).await?;
     let wanted = shared_status(&table, &issue);
     forge
         .set_status(&issue, wanted)
         .await
         .map_err(|error| error.to_string())?;
+    let _lock = super::recording::StateLock::take(run, step)?;
+    let mut rows = run.waiting()?;
+    let mut parked = parked(run)?;
     let asked = rows
         .iter()
         .find(|row| {
@@ -1887,14 +1890,17 @@ pub fn reopen(args: &ReopenArgs) -> Verb {
 }
 
 fn question(run: &Run, step: &str, why: &str) -> Result<(), String> {
-    if run.waiting()?.iter().any(|row| row.why == why) {
-        return Ok(());
-    }
     let holds = if step == "-" {
         Vec::new()
     } else {
         vec![step.to_owned()]
     };
+    if run.protocol()? == 2 {
+        return super::waitlist::ask_once(run, &holds, why).map(drop);
+    }
+    if run.waiting()?.iter().any(|row| row.why == why) {
+        return Ok(());
+    }
     add_question(run, &holds, why).map(drop)
 }
 

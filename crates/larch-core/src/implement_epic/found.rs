@@ -8,6 +8,8 @@
 use super::is_token;
 use super::ops::add_step;
 use super::table::{FoundRow, StateTable, Step, StepKind, reference_parts, reference_step};
+use super::waiting::person_holds;
+use std::collections::BTreeSet;
 
 /// What `--against` says for a filing against no merged step: a bug of none,
 /// work the run left, a part of a split, or what was there before the run.
@@ -42,6 +44,40 @@ impl FoundKind {
             Self::Person => 'p',
         }
     }
+}
+
+/// The step of `holds` that a person step blocked by `blocked_by` waits for.
+///
+/// It is named there, or waited for in turn by what is: with that step held
+/// until the person step ends, neither could go on. A freed item keeps
+/// nothing waiting.
+#[must_use]
+pub fn held_blocker(table: &StateTable, blocked_by: &[String], holds: &[String]) -> Option<String> {
+    let mut queue: Vec<&str> = blocked_by.iter().map(String::as_str).collect();
+    let mut seen = BTreeSet::new();
+    while let Some(item) = queue.pop() {
+        if table.freed(item) || !seen.insert(item) {
+            continue;
+        }
+        let (name, agreed) = reference_step(item);
+        if holds.iter().any(|held| held == name) {
+            return Some(name.to_owned());
+        }
+        let Some(step) = table.get(name) else {
+            continue;
+        };
+        queue.extend(step.blocked_by.iter().map(String::as_str));
+        if !agreed {
+            queue.extend(step.merge_after.iter().map(String::as_str));
+        }
+        let holders = table.steps.iter().filter(|person| {
+            person.kind == StepKind::Person
+                && !person.state.is_finished()
+                && person_holds(&person.note).is_some_and(|held| held.contains(&name))
+        });
+        queue.extend(holders.map(|person| person.name.as_str()));
+    }
+    None
 }
 
 /// The step name for a filed issue: `b<n>`, `w<n>`, or `p<n>`, with `-2`,

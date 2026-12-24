@@ -25,10 +25,10 @@ use larch_core::implement_epic::{
     forge::{
         AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch, BranchCommit,
         ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, CommitRead, DefaultCi,
-        EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, Kept, LiftReport,
-        LiftRequest, MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings,
-        Requirement, Resolution, RunForge, RunFuture, SourceClone, SquashPolicy, StartResult,
-        UpdateResult,
+        EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, IssueText, Kept,
+        LastEditor, LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline, RebaseResult,
+        RebaseWait, RepoSettings, Requirement, Resolution, RunForge, RunFuture, SourceClone,
+        SquashPolicy, StartResult, UpdateResult,
     },
     forge::{ApprovalLift, ApprovalSetting, AutoMerge, Review, ReviewKind},
     identity::{ObjectSource, TreeJudge},
@@ -58,7 +58,6 @@ pub struct FakeIssue {
     /// The GitLab status widget value, or the GitHub title prefix's meaning.
     pub status: Option<ChildStatus>,
     pub labels: Vec<String>,
-    pub author_trusted: bool,
     pub comments: Vec<Comment>,
     pub closer: Option<Closer>,
     /// The epic this issue is a child of.
@@ -299,7 +298,8 @@ pub struct FakeState {
     pub trees: BTreeMap<String, String>,
     /// The comparison run on real repositories in place of `trees`.
     pub tree_judge: Option<TreeJudge>,
-    /// Merge bases by `project:left:right`, either order.
+    /// Merge bases by `project:left:right`, either order. One not listed, of
+    /// a change's target and its head, is that change's `merge_base`.
     pub merge_bases: BTreeMap<String, String>,
     /// Raw contents by `project:ref:path`; a missing one is no file.
     pub contents: BTreeMap<String, Vec<u8>>,
@@ -458,7 +458,16 @@ impl FakeRunForge {
         }
     }
 
-    /// Add an open issue (or epic) with a trusted author.
+    /// Give the account `login` the access `tier` on `project`.
+    pub fn set_tier(&self, project: &str, login: &str, tier: AccessTier) {
+        self.state()
+            .tiers
+            .entry(project.to_owned())
+            .or_default()
+            .insert(login.to_owned(), tier);
+    }
+
+    /// Add an open issue (or epic) by the run's account.
     pub fn add_issue(&self, reference: &str, title: &str, body: &str) {
         self.state().issues.insert(
             reference.to_owned(),
@@ -467,7 +476,6 @@ impl FakeRunForge {
                 body: body.to_owned(),
                 open: true,
                 status: Some(ChildStatus::ToDo),
-                author_trusted: true,
                 author: Some(run_account()),
                 ..FakeIssue::default()
             },
@@ -872,8 +880,6 @@ impl FakeRunForge {
             status: if issue.open { issue.status } else { None },
             labels: issue.labels.clone(),
             url: format!("https://forge.test/{reference}"),
-            author_trusted: issue.author_trusted,
-            editor_trusted: issue.author_trusted,
             author: issue.author.clone(),
             resolution: issue.resolution.or(match (issue.open, issue.status) {
                 (false, Some(ChildStatus::NotPlanned)) => Some(Resolution::NotPlanned),
@@ -1407,6 +1413,9 @@ impl RunForge for FakeRunForge {
     }
 
     fn read_issue<'a>(&'a self, issue: &'a str) -> RunFuture<'a, Issue> {
+        if let Err(failure) = self.check("read_issue") {
+            return boxed(Err(failure));
+        }
         let state = self.state();
         boxed(
             state
@@ -1511,6 +1520,16 @@ impl RunForge for FakeRunForge {
                 })
                 .ok_or_else(|| not_found(target)),
         )
+    }
+
+    fn unjudged_comments<'a>(&'a self, target: &'a str) -> RunFuture<'a, Vec<Comment>> {
+        Box::pin(async move {
+            let mut comments = self.comments(target).await?;
+            for comment in &mut comments {
+                comment.trusted = false;
+            }
+            Ok(comments)
+        })
     }
 
     fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> RunFuture<'a, String> {
@@ -1703,6 +1722,15 @@ impl RunForge for FakeRunForge {
             .merge_bases
             .get(&format!("{project}:{left}:{right}"))
             .or_else(|| state.merge_bases.get(&format!("{project}:{right}:{left}")))
+            .or_else(|| {
+                // A change's target, by name or as merged, and its head.
+                let of = |change: &&FakeChange| {
+                    change.project == project
+                        && change.head == right
+                        && (change.base == left || change.base_commit.as_deref() == Some(left))
+                };
+                state.changes.values().find(of)?.merge_base.as_ref()
+            })
             .cloned()))
     }
 
@@ -2193,6 +2221,26 @@ impl RunForge for FakeRunForge {
             }
             drop(state);
             Ok(editors)
+        }))
+    }
+
+    fn issue_text<'a>(&'a self, issue: &'a str) -> RunFuture<'a, IssueText> {
+        boxed(self.check("issue_text").and_then(|()| {
+            let item = self
+                .state()
+                .issues
+                .get(issue)
+                .cloned()
+                .ok_or_else(|| not_found(issue))?;
+            Ok(IssueText {
+                body: item.body,
+                author: item.author,
+                editor: match item.edits.last().cloned() {
+                    None => LastEditor::Never,
+                    Some(None) => LastEditor::Unnamed,
+                    Some(Some(editor)) => LastEditor::Account(editor),
+                },
+            })
         }))
     }
 

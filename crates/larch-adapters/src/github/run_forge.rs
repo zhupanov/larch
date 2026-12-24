@@ -30,10 +30,10 @@ use larch_core::{
             AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch,
             BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
             CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
-            IssueClosure, LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline,
-            RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, Review, ReviewKind,
-            SourceClone, SquashPolicy, StartResult, UpdateResult, base64_content, cached_account,
-            is_github_login,
+            IssueClosure, IssueText, LastEditor, LiftReport, LiftRequest, MergeResult,
+            Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Requirement,
+            Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult,
+            base64_content, cached_account, is_github_login,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
@@ -60,7 +60,8 @@ macro_rules! edit_fields {
     };
 }
 
-/// Authors GitHub counts as having write access.
+/// The associations of a comment's author that [`Comment::trusted`] counts.
+/// A member or collaborator may have read access only.
 const TRUSTED_ASSOCIATIONS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
 /// Pages read from a paginated list.
 const PAGES: usize = 10;
@@ -145,9 +146,9 @@ fn comment_view(comment: &Value) -> Comment {
             .unwrap_or("")
             .to_owned(),
         author_id: comment
-            .pointer("/user/id")
-            .and_then(Value::as_u64)
-            .map_or_else(String::new, |id| id.to_string()),
+            .get("user")
+            .and_then(account)
+            .map_or_else(String::new, |author| author.id),
         trusted: TRUSTED_ASSOCIATIONS.contains(&text(comment, "author_association").as_str()),
         body: text(comment, "body"),
         created_at: text(comment, "created_at"),
@@ -476,7 +477,6 @@ pub fn issue_view(value: &Value) -> Issue {
     };
     let open = text(value, "state") == "open";
     let title = text(value, "title");
-    let trusted = TRUSTED_ASSOCIATIONS.contains(&text(value, "author_association").as_str());
     Issue {
         author: value.get("user").and_then(account),
         reference,
@@ -496,8 +496,6 @@ pub fn issue_view(value: &Value) -> Issue {
                 labels.iter().map(|label| text(label, "name")).collect()
             }),
         url: text(value, "html_url"),
-        author_trusted: trusted,
-        editor_trusted: trusted,
     }
 }
 
@@ -623,12 +621,37 @@ pub fn change_size_of(pull: &Value) -> Option<ChangeSize> {
     })
 }
 
-/// The last editor's login in an issue's GraphQL answer, if it was edited.
-#[must_use]
-pub fn editor_login(data: &Value) -> Option<String> {
-    data.pointer("/repository/issue/editor/login")
+/// An issue's text from its GraphQL answer.
+///
+/// # Errors
+/// An answer without the issue, its body, or whether it was edited.
+pub fn issue_text_of(data: &Value) -> Result<IssueText, Failure> {
+    let issue = data
+        .pointer("/repository/issue")
+        .filter(|issue| issue.is_object())
+        .ok_or_else(|| failure(FailureKind::NotFound, "GitHub returned no such issue"))?;
+    let body = issue
+        .get("body")
         .and_then(Value::as_str)
-        .map(str::to_owned)
+        .ok_or_else(|| failure(FailureKind::Other, "the issue has no body"))?;
+    let named = |key: &str| issue.get(key).and_then(account);
+    // A deleted editor is null as well: only the edit's time tells the two
+    // apart.
+    let editor = match (issue.get("lastEditedAt"), issue.get("editor")) {
+        (Some(Value::Null), Some(Value::Null)) => LastEditor::Never,
+        (Some(_), Some(_)) => named("editor").map_or(LastEditor::Unnamed, LastEditor::Account),
+        _ => {
+            return Err(failure(
+                FailureKind::Other,
+                "GitHub does not say whether the issue was edited",
+            ));
+        }
+    };
+    Ok(IssueText {
+        body: body.to_owned(),
+        author: named("author"),
+        editor,
+    })
 }
 
 /// Map a PR's `mergeable_state`, review decision, and whether a review
@@ -1319,16 +1342,6 @@ impl<'a> GitHubRunForge<'a> {
         IssueMutationOwner::new(self.service)
     }
 
-    async fn permission_trusted(&self, repository: &GitHubRepositoryRef, login: &str) -> bool {
-        let route = route(repository, &format!("collaborators/{login}/permission"));
-        self.get(&route).await.is_ok_and(|value| {
-            matches!(
-                text(&value, "permission").as_str(),
-                "admin" | "maintain" | "write"
-            )
-        })
-    }
-
     /// An issue's REST answer. GitHub answers 410 for a deleted issue, which is
     /// not found; a 410 of any other route stays an unnamed failure.
     async fn issue_answer(
@@ -1347,19 +1360,7 @@ impl<'a> GitHubRunForge<'a> {
     async fn read_issue(&self, reference: &str) -> Result<Issue, Failure> {
         let (repository, number) = parts(reference)?;
         let value = self.issue_answer(&repository, number).await?;
-        let mut issue = issue_view(&value);
-        let query = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){editor{login}}}}";
-        let variables = json!({"o": repository.owner(), "r": repository.name(), "n": number});
-        // An editor lookup that fails leaves the edit untrusted; an issue never
-        // edited is the author's.
-        issue.editor_trusted = match self.graphql(query, variables).await {
-            Ok(data) => match editor_login(&data) {
-                Some(editor) => self.permission_trusted(&repository, &editor).await,
-                None => issue.author_trusted,
-            },
-            Err(_) => false,
-        };
-        Ok(issue)
+        Ok(issue_view(&value))
     }
 
     async fn write_title(&self, reference: &str, title: &str) -> Result<(), Failure> {
@@ -2488,6 +2489,14 @@ impl GitHubRunForge<'_> {
         Ok(comments.iter().map(comment_view).collect())
     }
 
+    async fn unjudged_comments(&self, target: &str) -> Result<Vec<Comment>, Failure> {
+        let mut comments = self.comments(target).await?;
+        for comment in &mut comments {
+            comment.trusted = false;
+        }
+        Ok(comments)
+    }
+
     async fn post_comment(&self, target: &str, body: &str) -> Result<String, Failure> {
         let (repository, number) = parts(target)?;
         let comment = self
@@ -3014,7 +3023,9 @@ impl GitHubRunForge<'_> {
             return Err(status_failure(status, &value, "branch"));
         }
         let (_, repo) = self.repo(project).await?;
+        let head = value.pointer("/commit/sha").and_then(Value::as_str);
         Ok(Some(Branch {
+            head: head.unwrap_or_default().to_owned(),
             protected: value
                 .get("protected")
                 .and_then(Value::as_bool)
@@ -3143,6 +3154,13 @@ impl GitHubRunForge<'_> {
             .content_edits(issue, query, variables, "/repository/issue")
             .await?;
         Ok(editors)
+    }
+
+    async fn issue_text(&self, issue: &str) -> Result<IssueText, Failure> {
+        let (repository, number) = parts(issue)?;
+        let query = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){body lastEditedAt author{login ... on User{databaseId} ... on Bot{databaseId}} editor{login ... on User{databaseId} ... on Bot{databaseId}}}}}";
+        let variables = json!({"o": repository.owner(), "r": repository.name(), "n": number});
+        issue_text_of(&self.graphql(query, variables).await?)
     }
 
     /// The author, if GitHub names one, and the editors of the content that

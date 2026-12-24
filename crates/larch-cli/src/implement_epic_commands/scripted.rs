@@ -18,15 +18,18 @@ use larch_adapters::{
 use larch_core::{
     ExternalProcessRunner as _, ExternalProgram, FormatterProgram, RepositoryRead as _, Revision,
     implement_epic::{
+        authority,
         chore::{self, Action, Fact},
         ci::CiVerdict,
-        forge::{ChangeState, Failure, RunForge},
+        forge::{AccessTier, Account, ChangeState, Comment, Failure, IssueText, RunForge},
         ops::{ChildStatus, Op},
         reformat::{self, Command, Verdict},
         table::{StepKind, StepState, project_of, reference_parts},
     },
 };
-use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap, future::Future, path::PathBuf, pin::Pin, sync::Arc, time::Duration,
+};
 
 /// A boxed local-work future.
 pub type LocalFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
@@ -642,29 +645,100 @@ fn closing_line(issue: &str) -> String {
     format!("Closes {issue}")
 }
 
-/// Read and trust a step's block: the issue's author and last editor need
-/// write access (open question 4).
-async fn trusted_body(
+/// The write-access check before a scripted step acts: each account's access
+/// to each project, read once.
+struct Preflight<'a> {
+    forge: &'a dyn RunForge,
+    seen: BTreeMap<(String, String), Result<AccessTier, Failure>>,
+}
+
+impl<'a> Preflight<'a> {
+    fn new(forge: &'a dyn RunForge) -> Self {
+        Self {
+            forge,
+            seen: BTreeMap::new(),
+        }
+    }
+
+    /// Why `account` may not ask for work in `project`; `None` when it can
+    /// write there.
+    async fn lacks(&mut self, role: &str, account: &Account, project: &str) -> Option<String> {
+        // Both forges read a project's path without regard to case.
+        let key = (account.id.clone(), project.to_ascii_lowercase());
+        if !self.seen.contains_key(&key) {
+            let read = self.forge.access_level(project, account).await;
+            self.seen.insert(key.clone(), read);
+        }
+        authority::shortfall(role, account, project, &self.seen[&key])
+    }
+
+    /// Whether the read of `account`'s access to `project` failed.
+    fn unread(&self, account: &Account, project: &str) -> bool {
+        self.seen
+            .get(&(account.id.clone(), project.to_ascii_lowercase()))
+            .is_some_and(Result::is_err)
+    }
+
+    /// Hold `step` with a question when an account behind `text` can't write
+    /// to one of `projects`: the `held` line.
+    async fn hold(
+        &mut self,
+        run: &Run,
+        step: &str,
+        issue: &str,
+        text: &IssueText,
+        projects: &[String],
+    ) -> Result<Option<String>, String> {
+        let (accounts, mut lacking) = authority::writers(text);
+        for (role, account) in accounts {
+            for project in projects {
+                lacking.extend(self.lacks(role, account, project).await);
+            }
+        }
+        if lacking.is_empty() {
+            return Ok(None);
+        }
+        held(run, step, issue, projects, &lacking).map(Some)
+    }
+}
+
+/// Ask the question that holds a step whose block may not run.
+fn held(
+    run: &Run,
+    step: &str,
+    issue: &str,
+    projects: &[String],
+    lacking: &[String],
+) -> Result<String, String> {
+    let why = authority::question(issue, projects, lacking);
+    let reference = add_question(run, &[step.to_owned()], &why)?;
+    Ok(format!("held {reference} untrusted block"))
+}
+
+/// A step's issue, its project, and its text as the forge gives it now, or
+/// the `held` line when who wrote it could not be read.
+async fn step_text(
     forge: &dyn RunForge,
     run: &Run,
     name: &str,
-) -> Result<Result<(String, larch_core::implement_epic::forge::Issue), String>, String> {
-    let table = run.table()?;
-    let issue = table
+) -> Result<Result<(String, String, IssueText), String>, String> {
+    let issue = run
+        .table()?
         .get(name)
         .and_then(|step| step.issue.clone())
         .ok_or_else(|| format!("step `{name}` has no issue"))?;
-    let item = forge
-        .read_issue(&issue)
-        .await
-        .map_err(|error| error.to_string())?;
-    if !item.author_trusted || !item.editor_trusted {
-        let why =
-            format!("{issue}'s block was written by an account without write access: run it?");
-        let reference = add_question(run, &[name.to_owned()], &why)?;
-        return Ok(Err(format!("held {reference} untrusted block")));
+    let project = project_of(&issue)
+        .ok_or("the issue has no project")?
+        .to_owned();
+    match forge.issue_text(&issue).await {
+        Ok(text) => Ok(Ok((issue, project, text))),
+        Err(why) => {
+            let lacking = [format!(
+                "its author and last editor could not be read ({why})"
+            )];
+            held(run, name, &issue, &[project], &lacking).map(Err)
+        }
     }
-    Ok(Ok((issue, item)))
 }
 
 /// Mark a scripted reformat job as running so `next` does not print it again
@@ -739,17 +813,21 @@ pub async fn reformat_make(
     let Some(_claim) = claim_script(run, name)? else {
         return Ok(vec!["held running".to_owned()]);
     };
-    let (issue, item) = match trusted_body(forge, run, name).await? {
+    let (issue, project, text) = match step_text(forge, run, name).await? {
         Ok(found) => found,
         Err(held) => return Ok(vec![held]),
     };
-    let commands = match reformat::parse_block(&item.body) {
+    let projects = [project.clone()];
+    if let Some(held) = Preflight::new(forge)
+        .hold(run, name, &issue, &text, &projects)
+        .await?
+    {
+        return Ok(vec![held]);
+    }
+    let commands = match reformat::parse_block(&text.body) {
         Ok(commands) => commands,
         Err(why) => return Ok(vec![Verdict::Full(why).line()]),
     };
-    let project = project_of(&issue)
-        .ok_or("the issue has no project")?
-        .to_owned();
     let number = reference_parts(&issue, '#').map_or(0, |(_, number)| number);
     let branch = format!("{number}-reformat");
     let settings = forge
@@ -774,6 +852,12 @@ pub async fn reformat_make(
                 Verdict::Full("the branch exists with no open PR".to_owned()).line(),
             ]);
         }
+        // Read before the push: a read that failed after it would leave a
+        // branch with no PR.
+        let item = forge
+            .read_issue(&issue)
+            .await
+            .map_err(|error| error.to_string())?;
         let formatted = match workspace
             .format_branch(
                 &settings.clone_url,
@@ -836,14 +920,26 @@ pub async fn reformat_recheck(
     let Some(_claim) = claim_script(run, name)? else {
         return Ok(vec!["held running".to_owned()]);
     };
-    let (_, item) = match trusted_body(forge, run, name).await? {
+    let (issue, source, text) = match step_text(forge, run, name).await? {
         Ok(found) => found,
         Err(held) => return Ok(vec![held]),
     };
     let table = run.table()?;
     let step = table.get(name).ok_or_else(|| format!("no step `{name}`"))?;
     let pr = step.mr.first().cloned().ok_or("the step has no PR")?;
-    let commands = match reformat::parse_block(&item.body) {
+    let project = project_of(&pr).ok_or("the PR has no project")?.to_owned();
+    // The formatters run in the PR's project.
+    let mut projects = vec![source];
+    if projects[0] != project {
+        projects.push(project.clone());
+    }
+    if let Some(held) = Preflight::new(forge)
+        .hold(run, name, &issue, &text, &projects)
+        .await?
+    {
+        return Ok(vec![held]);
+    }
+    let commands = match reformat::parse_block(&text.body) {
         Ok(commands) => commands,
         Err(why) => return Ok(vec![Verdict::Full(why).line()]),
     };
@@ -851,7 +947,6 @@ pub async fn reformat_recheck(
         .read_change(&pr)
         .await
         .map_err(|error| error.to_string())?;
-    let project = project_of(&pr).ok_or("the PR has no project")?.to_owned();
     let settings = forge
         .settings(&project)
         .await
@@ -1037,26 +1132,85 @@ async fn fact(forge: &dyn RunForge, action: &Action) -> Result<Fact, String> {
     })
 }
 
+/// The numbers of the actions already done: those a marker by an account with
+/// write access to the issue's project records. An author the forge does not
+/// name, or an access that can't be read, is an error, unless another marker
+/// records the same action: that action may be done or not.
+async fn done_numbers(
+    preflight: &mut Preflight<'_>,
+    project: &str,
+    comments: &[Comment],
+    actions: &[Action],
+) -> Result<Vec<usize>, Vec<String>> {
+    let mut done = Vec::new();
+    let mut unread = Vec::new();
+    for (number, comment) in chore::done_markers(comments, actions) {
+        if done.contains(&number) {
+            continue;
+        }
+        if comment.author_id.is_empty() {
+            let why = format!(
+                "the forge names no account for the author of action {number}'s done comment {}",
+                comment.id
+            );
+            unread.push((number, why));
+            continue;
+        }
+        let author = Account {
+            id: comment.author_id.clone(),
+            login: comment.author.clone(),
+        };
+        let role = format!("action {number}'s done comment {}, by", comment.id);
+        match preflight.lacks(&role, &author, project).await {
+            None => done.push(number),
+            Some(why) if preflight.unread(&author, project) => unread.push((number, why)),
+            Some(_) => {}
+        }
+    }
+    unread.retain(|(number, _)| !done.contains(number));
+    if unread.is_empty() {
+        Ok(done)
+    } else {
+        Err(unread.into_iter().map(|(_, why)| why).collect())
+    }
+}
+
 /// Run a chore step (section 3, Chore steps): every guard first, then the actions not
 /// already done, each leaving a marker.
 ///
 /// # Errors
 /// Fails on a forge or file error.
 pub async fn run_chore(forge: &dyn RunForge, run: &Run, name: &str) -> Result<Outcome, String> {
-    let (issue, item) = match trusted_body(forge, run, name).await? {
+    let (issue, source, text) = match step_text(forge, run, name).await? {
         Ok(found) => found,
         Err(held) => return Ok(Outcome::with_code(vec![held], 1)),
     };
-    let actions = chore::parse_block(&item.body)?;
+    // A block that doesn't parse names no targets; its author is checked
+    // before anyone is told what is wrong with it.
+    let parsed = chore::parse_block(&text.body);
+    let mut projects = vec![source.clone()];
+    for target in chore::target_projects(parsed.as_deref().unwrap_or_default()) {
+        if target != source {
+            projects.push(target);
+        }
+    }
+    let mut preflight = Preflight::new(forge);
+    if let Some(held) = preflight.hold(run, name, &issue, &text, &projects).await? {
+        return Ok(Outcome::with_code(vec![held], 1));
+    }
+    let actions = parsed?;
     let closing = chore::closing_prs(&actions);
-    let markers: Vec<(bool, String)> = forge
-        .comments(&issue)
+    let comments = forge
+        .unjudged_comments(&issue)
         .await
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .map(|comment| (comment.trusted, comment.body))
-        .collect();
-    let done = chore::done_numbers(&markers, &actions);
+        .map_err(|error| error.to_string())?;
+    let done = match done_numbers(&mut preflight, &source, &comments, &actions).await {
+        Ok(done) => done,
+        Err(lacking) => {
+            let held = held(run, name, &issue, &[source], &lacking)?;
+            return Ok(Outcome::with_code(vec![held], 1));
+        }
+    };
     let mut refusals = Vec::new();
     for (index, action) in actions.iter().enumerate() {
         if done.contains(&(index + 1)) {
@@ -1104,7 +1258,7 @@ pub async fn run_chore(forge: &dyn RunForge, run: &Run, name: &str) -> Result<Ou
 }
 
 async fn perform(forge: &dyn RunForge, action: &Action) -> Result<(), String> {
-    let failed = |error: larch_core::implement_epic::forge::Failure| error.to_string();
+    let failed = |error: Failure| error.to_string();
     match action {
         Action::ClosePr { pr, note, .. } => {
             if !note.is_empty() {

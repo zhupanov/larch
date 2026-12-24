@@ -430,6 +430,47 @@ mod gitlab_tests {
     }
 
     #[test]
+    fn unjudged_comments_read_no_membership() {
+        use larch_core::implement_epic::forge::RunForge;
+        let notes = format!("{P}/issues/3/notes?sort=asc&per_page=100");
+        let two = format!("[{},{}]", note_json(1, "one"), note_json(2, "two"));
+        let member = || {
+            Exchange::new(
+                "GET",
+                &format!("{P}/members/all/1"),
+                200,
+                r#"{"id":1,"username":"ann","access_level":30}"#,
+            )
+        };
+        // The harness takes these requests and no other: the unjudged read
+        // makes one, and the judged one a membership read for each note.
+        let harness = Harness::new(
+            vec![
+                Exchange::new("GET", &notes, 200, &two),
+                Exchange::new("GET", &notes, 200, &two),
+                member(),
+                member(),
+            ],
+            &["glpat-one"],
+        );
+        let forge = GitLabRunForge::new(
+            &harness.client,
+            larch_core::gitlab::GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let forge: &dyn RunForge = &forge;
+        let unjudged = harness.run(forge.unjudged_comments("group/sub/project#3"));
+        let mut unjudged = unjudged.expect("unjudged");
+        assert!(unjudged.iter().all(|comment| !comment.trusted));
+        let judged = harness.run(forge.comments("group/sub/project#3"));
+        for comment in &mut unjudged {
+            comment.trusted = true;
+        }
+        assert_eq!(judged.expect("judged"), unjudged);
+        harness.finish();
+    }
+
+    #[test]
     fn paged_reads_follow_link_and_next_page_headers_on_one_origin() {
         let notes = format!("{P}/issues/3/notes");
         let first = format!("{notes}?sort=asc&per_page=100");
@@ -2164,7 +2205,63 @@ mod gitlab_tests {
     }
 
     #[test]
-    fn the_run_forge_fails_closed_on_editor_lookups_and_flags_a_stale_base() {
+    fn the_run_forge_fails_closed_on_editor_lookups() {
+        use larch_core::implement_epic::forge::{Account, LastEditor, RunForge};
+        let text = |edit: &str| {
+            format!(
+                r#"{{"data":{{"namespace":{{"workItem":{{"author":{{"id":"gid://gitlab/User/1","username":"ann"}},"widgets":[{{"type":"DESCRIPTION","description":"b",{edit}}}]}}}}}}}}"#
+            )
+        };
+        let harness = Harness::new(
+            vec![
+                Exchange::new("POST", GQL, 200, r#"{"errors":[{"message":"no access"}]}"#),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &text(r#""lastEditedAt":null,"lastEditedBy":null"#),
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &text(
+                        r#""lastEditedAt":"2026-12-01T10:00:00Z","lastEditedBy":{"id":"gid://gitlab/User/2","username":"bob"}"#,
+                    ),
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &text(r#""lastEditedAt":"2026-12-01T10:00:00Z","lastEditedBy":null"#),
+                ),
+                Exchange::new("POST", GQL, 200, &text(r#""lastEditedBy":null"#)),
+            ],
+            &["glpat-one"],
+        );
+        let forge = GitLabRunForge::new(
+            &harness.client,
+            larch_core::gitlab::GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let text = || harness.run(forge.issue_text("group/sub/project#3"));
+        assert!(text().is_err(), "a failed editor lookup names no editor");
+        let unedited = text().expect("unedited");
+        assert_eq!(unedited.body, "b");
+        assert_eq!(unedited.author.expect("author").login, "ann");
+        assert_eq!(unedited.editor, LastEditor::Never);
+        let bob = Account {
+            id: "2".to_owned(),
+            login: "bob".to_owned(),
+        };
+        assert_eq!(text().expect("edited").editor, LastEditor::Account(bob));
+        assert_eq!(text().expect("no name").editor, LastEditor::Unnamed);
+        assert!(text().is_err(), "an answer that says nothing of an edit");
+        harness.finish();
+    }
+
+    #[test]
+    fn the_run_forge_reads_no_resolution_on_a_failed_lookup_and_flags_a_stale_base() {
         use larch_core::implement_epic::forge::{Mergeability, ReviewKind, RunForge};
         let approvals = format!("{P}/merge_requests/7/approvals");
         let issue = r#"{"id":1003,"iid":3,"project_id":42,"title":"Issue 3","description":"b",
@@ -2173,13 +2270,6 @@ mod gitlab_tests {
         let harness = Harness::new(
             vec![
                 Exchange::new("GET", &format!("{P}/issues/3"), 200, issue),
-                Exchange::new(
-                    "GET",
-                    &format!("{P}/members/all/1"),
-                    200,
-                    r#"{"id":1,"username":"ann","access_level":30}"#,
-                ),
-                Exchange::new("POST", GQL, 200, r#"{"errors":[{"message":"no access"}]}"#),
                 // A closed issue's work item read for how it ended fails: no
                 // resolution.
                 Exchange::new("POST", GQL, 200, r#"{"errors":[{"message":"no access"}]}"#),
@@ -2239,11 +2329,6 @@ mod gitlab_tests {
         let read = harness
             .run(forge.read_issue("group/sub/project#3"))
             .expect("issue");
-        assert!(read.author_trusted, "a Developer author is trusted");
-        assert!(
-            !read.editor_trusted,
-            "a failed editor lookup leaves the edit untrusted"
-        );
         assert_eq!(read.resolution, None);
         let change = harness
             .run(forge.read_change("group/sub/project!7"))
@@ -3517,7 +3602,7 @@ mod gitlab_tests {
         assert!(
             body["query"]
                 .as_str()
-                .is_some_and(|query| query.contains("lastEditedBy { id }"))
+                .is_some_and(|query| query.contains("lastEditedBy { id username }"))
         );
     }
 

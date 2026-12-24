@@ -67,6 +67,7 @@ mod round_files;
 mod rows;
 mod same;
 mod scheduler_v2;
+mod scripted_access;
 mod scripted_driver;
 mod scripted_owner;
 mod scripted_session;
@@ -109,6 +110,8 @@ pub struct FakeWorkspace {
     pub formatted: Formatted,
     pub differs: Vec<String>,
     pub merged_target: Option<MergedTarget>,
+    /// How often a branch was formatted and pushed.
+    pub pushed: std::sync::atomic::AtomicU32,
 }
 
 impl Workspace for FakeWorkspace {
@@ -138,6 +141,8 @@ impl Workspace for FakeWorkspace {
         _: &'a str,
         _: &'a [Command],
     ) -> LocalFuture<'a, Formatted> {
+        self.pushed
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Box::pin(std::future::ready(Ok(self.formatted.clone())))
     }
 

@@ -484,4 +484,268 @@ mod waitlist_v2_tests {
             );
         }
     }
+
+    /// Acceptance 1 of #9773: questions asked at once keep their own refs,
+    /// rows and logs, beside a row that was there before.
+    #[test]
+    fn questions_asked_at_once_are_all_kept() {
+        let world = world(ForgeKind::GitHub, 2);
+        add(&world, "question", "-", "s6", "Old?");
+        let dir = &world.run.dir;
+        std::thread::scope(|scope| {
+            for number in 1..=5 {
+                scope.spawn(move || {
+                    let run = crate::implement_epic_commands::Run::open(dir).expect("run");
+                    let step = format!("s{number}");
+                    steps::add_question(&run, &[step], &format!("Which {number}?")).expect("added");
+                });
+            }
+        });
+        let rows = world.run.waiting().expect("rows");
+        let mut refs: Vec<&str> = rows.iter().map(|row| row.reference.as_str()).collect();
+        assert_eq!(refs[0], "q1");
+        refs.sort_unstable();
+        assert_eq!(refs, ["q1", "q2", "q3", "q4", "q5", "q6"]);
+        for row in &rows[1..] {
+            let ask = format!("ask: {} holds {}: {}", row.reference, row.holds[0], row.why);
+            assert_eq!(count(&log(&world, &row.holds[0]), &ask), 1);
+        }
+        assert_eq!(world.run.read("questions").trim(), "6");
+        assert!(!world.run.exists("state.lock"));
+    }
+
+    /// #9773: a person step holds its steps between one question and the
+    /// next, a row from before the change included, until the step ends.
+    #[test]
+    fn a_person_step_holds_until_it_ends() {
+        for kind in KINDS {
+            let world = world(kind, 2);
+            let mut table = world.run.table().expect("table");
+            table.get_mut("s6").expect("s6").kind = StepKind::Person;
+            world.run.save_table(&table).expect("saved");
+            add(&world, "person", "s6", "s1,s2", "Sign it.");
+            // As an earlier larch left it: the row alone knows its steps.
+            world.run.save_table(&table).expect("old table");
+            steps::settle_two(
+                &world.run,
+                "s6",
+                None,
+                Some("not yet"),
+                &crate::implement_epic_commands::binding::Pace::fake(0),
+            )
+            .expect("settled");
+            let next = lines(steps::next(&world.run));
+            assert!(next.contains(&"person s6".to_owned()), "{next:?}");
+            assert!(!next.iter().any(|line| line.starts_with("start s1 ")));
+            assert!(next.iter().any(|line| line.starts_with("start s3 ")));
+            steps::set(&crate::implement_epic_commands::SetArgs {
+                run: world.run.dir.clone(),
+                step: "s6".to_owned(),
+                fields: vec!["note=ask Ann".to_owned()],
+                force: false,
+            })
+            .expect("set");
+
+            add(&world, "person", "s6", "-", "Signed now?");
+            assert_eq!(world.run.waiting().expect("rows")[0].holds, ["s1", "s2"]);
+            let issue = format!("{}#7", names(kind).app);
+            world
+                .forge
+                .state()
+                .issues
+                .get_mut(&issue)
+                .expect("issue")
+                .open = false;
+            assert_eq!(check(&world)[0], "settled person s6 closed s1,s2");
+            let next = lines(steps::next(&world.run));
+            assert!(next.iter().any(|line| line.starts_with("start s1 ")));
+        }
+    }
+
+    /// The run of [`world`] with `s6` a person step, its table saved.
+    fn person_world(kind: ForgeKind) -> World {
+        let world = world(kind, 2);
+        let mut table = world.run.table().expect("table");
+        table.get_mut("s6").expect("s6").kind = StepKind::Person;
+        world.run.save_table(&table).expect("saved");
+        world
+    }
+
+    fn starts(world: &World, step: &str) -> bool {
+        let start = format!("start {step} ");
+        lines(steps::next(&world.run))
+            .iter()
+            .any(|line| line.starts_with(&start))
+    }
+
+    fn set_note(world: &World, note: &str) {
+        steps::set(&crate::implement_epic_commands::SetArgs {
+            run: world.run.dir.clone(),
+            step: "s6".to_owned(),
+            fields: vec![format!("note={note}")],
+            force: false,
+        })
+        .expect("set");
+    }
+
+    fn note(world: &World) -> String {
+        let table = world.run.table().expect("table");
+        table.get("s6").expect("s6").note.clone()
+    }
+
+    fn close_person_issue(world: &World, kind: ForgeKind) {
+        let issue = format!("{}#7", names(kind).app);
+        let mut forge = world.forge.state();
+        forge.issues.get_mut(&issue).expect("issue").open = false;
+    }
+
+    /// #9773: the first `next` holds what only the timelines say an earlier
+    /// larch held, also when the row asked again since holds nothing.
+    #[test]
+    fn next_holds_what_the_timelines_say_a_person_step_held() {
+        for asked_again in [false, true] {
+            let world = person_world(ForgeKind::GitHub);
+            fs::create_dir_all(world.run.dir.join("steps/s1")).expect("step");
+            fs::write(
+                world.run.dir.join("steps/s1/log.md"),
+                "- 2026-01-01T00:00:00Z escalate: held for s6: Sign it.\n",
+            )
+            .expect("log");
+            if asked_again {
+                let rows =
+                    "kind\tref\tholds\tsince\twhy\nperson\ts6\t-\t2026-01-02T00:00:00Z\tSign it.\n";
+                world.run.write("waiting.tsv", rows).expect("row");
+            }
+            assert!(!starts(&world, "s1"), "asked again: {asked_again}");
+            assert!(starts(&world, "s2"));
+            assert_eq!(note(&world), "holds: s1");
+        }
+    }
+
+    /// #9773: while one timeline can't be read, `next` refuses and records
+    /// nothing, so the next pass still finds every hold.
+    #[test]
+    fn next_records_no_holds_while_a_timeline_is_unreadable() {
+        let world = person_world(ForgeKind::GitHub);
+        let log = |step: &str| world.run.dir.join("steps").join(step).join("log.md");
+        let held = b"- 2026-01-01T00:00:00Z note: \xff\n- 2026-01-01T00:00:00Z escalate: held for s6: Sign it.\n";
+        fs::create_dir_all(log("s1").parent().expect("dir")).expect("step");
+        fs::write(log("s1"), held).expect("log");
+        fs::create_dir_all(log("s2")).expect("a log that can't be read");
+        let why = steps::next(&world.run).expect_err("refused");
+        assert!(why.contains("steps/s2/log.md"), "{why}");
+        try_add(&world, "person", "s6", "s3", "Sign it.").expect_err("refused");
+        assert_eq!(note(&world), "");
+        fs::remove_dir(log("s2")).expect("readable");
+        fs::write(log("s2"), held).expect("log");
+        assert!(!starts(&world, "s1") && !starts(&world, "s2"));
+        assert_eq!(note(&world), "holds: s1,s2");
+    }
+
+    /// #9773: `holds: -` lets the steps go for good: the next note keeps it,
+    /// and neither the timelines nor the listed row bring them back.
+    #[test]
+    fn released_steps_stay_released() {
+        for listed in [false, true] {
+            let world = person_world(ForgeKind::GitHub);
+            add(&world, "person", "s6", "s1,s2", "Sign it.");
+            let settle = || {
+                steps::settle_two(
+                    &world.run,
+                    "s6",
+                    None,
+                    Some("not yet"),
+                    &crate::implement_epic_commands::binding::Pace::fake(0),
+                )
+                .expect("settled");
+            };
+            if !listed {
+                settle();
+            }
+            set_note(&world, "holds: -");
+            assert!(starts(&world, "s1"), "listed: {listed}");
+            if listed {
+                assert_eq!(world.run.waiting().expect("rows")[0].holds.len(), 0);
+                settle();
+            }
+            set_note(&world, "ask Ann");
+            assert_eq!(note(&world), "ask Ann; holds: -");
+            add(&world, "person", "s6", "-", "Signed now?");
+            assert_eq!(world.run.waiting().expect("rows")[0].holds.len(), 0);
+            assert!(starts(&world, "s1") && starts(&world, "s2"));
+            // Only what is asked anew is held.
+            add(&world, "person", "s6", "s2", "Signed now?");
+            assert_eq!(world.run.waiting().expect("rows")[0].holds, ["s2"]);
+            assert!(starts(&world, "s1") && !starts(&world, "s2"));
+        }
+    }
+
+    /// #9773: a person row leaves only with its step closed: a refused close
+    /// keeps the row and what it holds.
+    #[test]
+    fn a_person_row_stays_when_its_step_cannot_close() {
+        for kind in KINDS {
+            let world = person_world(kind);
+            add(&world, "person", "s6", "s1", "Sign it.");
+            let mut table = world.run.table().expect("table");
+            table.get_mut("s6").expect("s6").state = StepState::Review;
+            world.run.save_table(&table).expect("review");
+            close_person_issue(&world, kind);
+            block_on(check_waiting(world.dyn_forge(), &world.run)).expect_err("no close");
+            assert_eq!(world.run.waiting().expect("rows").len(), 1);
+            table.get_mut("s6").expect("s6").state = StepState::Todo;
+            world.run.save_table(&table).expect("todo");
+            let printed = check(&world);
+            assert_eq!(
+                printed[..2],
+                ["settled person s6 closed s1", "step s6 done"].map(str::to_owned)
+            );
+            assert_eq!(world.run.waiting().expect("rows").len(), 0);
+        }
+    }
+
+    /// #9773: larch asking its question again after an add cut short writes
+    /// the missing parking and log line, once.
+    #[test]
+    fn a_question_larch_asks_again_repairs_its_add() {
+        let world = world(ForgeKind::GitHub, 2);
+        let holds = ["s2".to_owned()];
+        let ask = || waitlist::ask_once(&world.run, &holds, "Which way?").expect("asked");
+        assert_eq!(ask(), "q1");
+        // As an add stopped right after its row left it.
+        fs::remove_file(world.run.dir.join("parked")).expect("parked");
+        fs::remove_file(world.run.dir.join("steps/s2/log.md")).expect("log");
+        for _ in 0..2 {
+            assert_eq!(ask(), "q1");
+            assert_eq!(world.run.waiting().expect("rows").len(), 1);
+            assert_eq!(world.run.read("parked").trim(), "s2");
+            assert_eq!(count(&log(&world, "s2"), "ask: q1 holds s2: Which way?"), 1);
+        }
+        // A whole add is not made again.
+        world.run.write("parked", "").expect("taken up");
+        assert_eq!(ask(), "q1");
+        assert_eq!(world.run.read("parked").trim(), "");
+    }
+
+    /// #9773: what the forge said holds for a row only while the row and the
+    /// steps it holds are as they were.
+    #[test]
+    fn a_forge_read_is_dropped_when_its_row_or_steps_changed() {
+        let world = world(ForgeKind::GitHub, 2);
+        let pr = pr(ForgeKind::GitHub, 12);
+        add(&world, "question", "", "s1", "first");
+        add(&world, "approval", &pr, "s3", "review");
+        let before = world.run.table().expect("table");
+        let row = world.run.waiting().expect("rows")[1].clone();
+        let place = || waitlist::unchanged(&world.run, &before, &row).expect("read");
+        assert_eq!(place(), Some(1));
+        agree(&world, "s2", &pr);
+        assert_eq!(place(), Some(1), "a step it does not hold");
+        agree(&world, "s3", &pr);
+        assert_eq!(place(), None, "a held step");
+        world.run.save_table(&before).expect("back");
+        assert_eq!(place(), Some(1));
+        add(&world, "approval", &pr, "s4", "review");
+        assert_eq!(place(), None, "the row");
+    }
 }
