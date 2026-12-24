@@ -1,12 +1,17 @@
 //! *Sessions*: one row a session, and with more than one a row for them all.
 
+use super::helpers::{shown_amount, sum_amount};
 use super::{
-    helpers::{UNKNOWN, code, dollars, fold, known, money, over, secs, sum_count, sum_dollars},
+    helpers::{UNKNOWN, code, fold, known, over, secs, sum_count},
     page::{Cell, Column, Page, TableRow},
-    run::{Row, Run, Writer, cell},
+    run::{Row, Run, Writer, cell, counted_once, is_driver},
     sentences,
 };
-use crate::audit_epic_run::read::{SESSIONS_FILE, evidence::block_id};
+use crate::{
+    audit_epic_run::read::{AGENTS_FILE, SESSIONS_FILE, evidence::block_id},
+    implement_epic::cost::{Amount, LOOP_AGENT},
+};
+use std::collections::BTreeSet;
 
 /// Protocol 1's sessions, as *Recorded* names them.
 const PROTOCOL_1: &str = "protocol 1";
@@ -50,7 +55,7 @@ pub fn write(run: &Run, page: &mut Page<'_>) {
     let mut rows: Vec<TableRow> = sessions.iter().map(|row| session_row(run, row)).collect();
     if rows.len() > 1 {
         rows.push(TableRow {
-            cells: all_cells(sessions),
+            cells: all_cells(run, sessions),
             evidence: rows.iter().flat_map(|row| row.evidence.clone()).collect(),
         });
     }
@@ -91,7 +96,7 @@ pub(super) fn recorded(run: &Run, row: &Row) -> &'static str {
 fn session_row(run: &Run, row: &Row) -> TableRow {
     let session = cell(row, "session");
     let text = |column: &str| Cell::text(cell(row, column));
-    let spent = |column: &str| Cell::text(known(dollars(row, column), money));
+    let spent = |column: &str| Cell::text(shown_amount(sum_amount([row], column)));
     let evidence = block_id("costs", session);
     TableRow {
         cells: vec![
@@ -128,7 +133,40 @@ fn over_200k(sessions: &[Row]) -> Cell {
     }))
 }
 
-fn all_cells(sessions: &[Row]) -> Vec<Cell> {
+/// The sum of a column of dollars over `sessions`, less what two of them both
+/// recorded of the cost rows `of` picks (#9526). A session with nothing
+/// reliable there added nothing, so its rows take nothing away.
+fn spent_once(
+    run: &Run,
+    sessions: &[Row],
+    column: &str,
+    of: impl Fn(&Row) -> bool,
+) -> Option<Amount> {
+    let of = |row: &&Row| cell(row, "agent") != LOOP_AGENT && of(row);
+    let sum = sum_amount(sessions, column)?;
+    let added: BTreeSet<&str> = sessions
+        .iter()
+        .filter(|row| sum_amount([*row], column).is_some_and(|sum| sum.floor().is_some()))
+        .map(|row| cell(row, "session"))
+        .collect();
+    let rows: Vec<Row> = run
+        .rows(AGENTS_FILE)
+        .iter()
+        .filter(|row| added.contains(cell(row, "session")))
+        .cloned()
+        .collect();
+    let every = sum_amount(rows.iter().filter(of), "cost").unwrap_or_default();
+    let once = sum_amount(counted_once(&rows).iter().filter(of), "cost").unwrap_or_default();
+    if every == once {
+        return Some(sum);
+    }
+    let floor = |amount: Amount| amount.floor().unwrap_or(0);
+    let twice = floor(every).saturating_sub(floor(once));
+    let sum = sum.map(|sum| sum.saturating_sub(twice));
+    Some(if once.is_known() { sum } else { sum.lacking() })
+}
+
+fn all_cells(run: &Run, sessions: &[Row]) -> Vec<Cell> {
     let unknown = || Cell::text(UNKNOWN);
     let times = |column: &'static str| {
         sessions
@@ -137,7 +175,9 @@ fn all_cells(sessions: &[Row]) -> Vec<Cell> {
             .filter(|time| *time != UNKNOWN)
     };
     let counted = |column: &str| Cell::text(known(sum_count(sessions, column), |n| n.to_string()));
-    let spent = |column: &str| Cell::text(known(sum_dollars(sessions, column), money));
+    let spent = |column: &str, of: &dyn Fn(&Row) -> bool| {
+        Cell::text(shown_amount(spent_once(run, sessions, column, of)))
+    };
     vec![
         Cell::text("all"),
         Cell::text(
@@ -155,9 +195,9 @@ fn all_cells(sessions: &[Row]) -> Vec<Cell> {
         counted("requests"),
         over_200k(sessions),
         counted("rewrites"),
-        spent("driver"),
-        spent("agents"),
-        spent("total"),
+        spent("driver", &is_driver),
+        spent("agents", &|row| !is_driver(row)),
+        spent("total", &|_| true),
         counted("steps_finished"),
         unknown(),
         counted("steps_started"),

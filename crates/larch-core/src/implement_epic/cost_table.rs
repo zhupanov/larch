@@ -8,7 +8,12 @@
 //! session priced now, and each PR's size, and hands them in. Every figure
 //! is exact until it is printed, rounded half up.
 
-use super::cost::cli::KEY_PREFIX;
+use super::cost::{
+    Amount,
+    cli::KEY_PREFIX,
+    driver::ROLE as LOOP_ROLE,
+    once::{Seen, count_once},
+};
 use super::records::CostRow;
 use super::table::StepState;
 use std::collections::BTreeSet;
@@ -84,6 +89,15 @@ pub struct Charged {
     /// 58's and protocol 1's do, not its own interval (a comment with no
     /// `driver-interval` line). The newest row of each transcript counts.
     pub whole_loop: bool,
+    /// What its costs lack that may belong to any step (#9526).
+    pub missing: Vec<String>,
+}
+
+impl Charged {
+    /// Whether its rows may leave out some of any step's cost.
+    const fn is_short(&self) -> bool {
+        self.floor.is_some() || !self.missing.is_empty()
+    }
 }
 
 /// What the table is made from.
@@ -126,9 +140,9 @@ enum Dollars {
 #[derive(Clone, Debug, Default)]
 struct Figures {
     rows: usize,
-    /// Ten-thousandths of a dollar: in all, `own`, `fix`, `review-opus`, `discuss-opus`.
-    dollars: [u64; 5],
-    floor: bool,
+    /// Ten-thousandths of a dollar: in all, `own`, `fix`, `review-opus`,
+    /// `discuss-opus`, any other.
+    dollars: [Amount; 6],
     owners: usize,
     peak: u64,
     over_150k: u64,
@@ -144,19 +158,33 @@ fn number(row: &CostRow, column: &str) -> Option<u64> {
 }
 
 impl Figures {
+    const fn state(&self) -> Dollars {
+        if self.dollars[0].is_known() {
+            Dollars::Known
+        } else {
+            Dollars::Floor
+        }
+    }
+
+    /// Any of its dollars may be short.
+    fn lack(&mut self) {
+        self.dollars = self.dollars.map(Amount::lacking);
+    }
+
     fn add(&mut self, row: &CostRow, floor: bool) {
         self.rows += 1;
-        self.floor |= floor;
-        self.dollars[0] += row.cost;
         let slot = match row.role.as_str() {
-            "own" => Some(1),
-            "fix" => Some(2),
-            "review-opus" => Some(3),
-            "discuss-opus" => Some(4),
-            _ => None,
+            "own" => 1,
+            "fix" => 2,
+            "review-opus" => 3,
+            "discuss-opus" => 4,
+            _ => 5,
         };
-        if let Some(slot) = slot {
-            self.dollars[slot] += row.cost;
+        for slot in [0, slot] {
+            self.dollars[slot] = self.dollars[slot].plus(row.cost);
+        }
+        if floor {
+            self.lack();
         }
         if row.role == "own" {
             self.owners += 1;
@@ -234,6 +262,20 @@ fn dollars(amount: u128) -> String {
 struct Fraction {
     num: u128,
     den: u128,
+}
+
+/// The shared costs a step, and what is known of them all: a figure that adds
+/// them in is of the same kind.
+#[derive(Clone, Copy, Debug)]
+struct Share {
+    part: Fraction,
+    whole: Amount,
+}
+
+impl Share {
+    fn show(self, figure: Fraction) -> String {
+        self.whole.show(|_| figure.show(2))
+    }
 }
 
 impl Fraction {
@@ -320,9 +362,84 @@ fn shown<'a>(inputs: &'a Inputs, charged: &BTreeSet<&str>) -> Vec<&'a StepInput>
         .collect()
 }
 
+/// What each session's costs lack (#9526).
+fn lacking_clauses(inputs: &Inputs) -> Vec<String> {
+    let mut clauses = Vec::new();
+    for session in &inputs.sessions {
+        if !session.missing.is_empty() {
+            clauses.push(format!(
+                "session {} lacks {}",
+                session.key,
+                session.missing.join(", ")
+            ));
+        }
+        for row in session.rows.iter().filter(|row| !row.cost.is_known()) {
+            clauses.push(format!(
+                "session {} lacks some of the cost of {}",
+                session.key, row.description
+            ));
+        }
+    }
+    clauses
+}
+
+/// The sessions with what two of them recorded in the newer alone, at what is
+/// known of it (#9526).
+fn counted_once(sessions: &[Charged]) -> Vec<Charged> {
+    let rows = || {
+        sessions
+            .iter()
+            .flat_map(|session| session.rows.iter().map(move |row| (session, row)))
+    };
+    let seen: Vec<Seen<'_>> = rows()
+        .map(|(session, row)| Seen {
+            session: session.key.clone(),
+            key: &row.key,
+            agent: row.column("agent"),
+            item: &row.item,
+            role: if is_loop(row) { LOOP_ROLE } else { &row.role },
+            first: &row.first,
+            last: &row.last,
+            first_id: row.column("first_id").to_owned(),
+            last_id: row.column("last_id").to_owned(),
+            cost: row.cost,
+        })
+        .collect();
+    let counted = count_once(&seen, 0);
+    let mut costs = counted.rows.into_iter().enumerate();
+    sessions
+        .iter()
+        .map(|session| {
+            let mut rows = Vec::new();
+            for (row, (index, cost)) in session.rows.iter().zip(costs.by_ref()) {
+                rows.extend(cost.map(|cost| CostRow {
+                    cost,
+                    ..row.clone()
+                }));
+                // What two steps are charged is shared by them.
+                let apart = counted.apart.iter().filter(|(at, _)| *at == index);
+                rows.extend(apart.map(|(_, cost)| CostRow {
+                    item: "-".to_owned(),
+                    role: "other".to_owned(),
+                    cost: *cost,
+                    ..row.clone()
+                }));
+            }
+            Charged {
+                rows,
+                ..session.clone()
+            }
+        })
+        .collect()
+}
+
 /// Render the table: its first line, then the table in a code fence.
 #[must_use]
 pub fn render(inputs: &Inputs) -> Vec<String> {
+    let inputs = &Inputs {
+        sessions: counted_once(&inputs.sessions),
+        ..inputs.clone()
+    };
     let names: BTreeSet<&str> = inputs.steps.iter().map(|step| step.name.as_str()).collect();
     let step_rows =
         |row: &&CostRow| !is_loop(row) && !is_session(row) && names.contains(row.item.as_str());
@@ -348,17 +465,19 @@ pub fn render(inputs: &Inputs) -> Vec<String> {
         for session in &inputs.sessions {
             for row in session.rows.iter().filter(step_rows) {
                 if row.item == step.name {
-                    figures.add(row, session.floor.is_some());
+                    figures.add(row, session.is_short());
                 }
             }
         }
         let unpriced = inputs.own_unpriced && inputs.started.contains(&step.name);
+        // A session that charged it nothing may still lack some of its cost.
+        if lacks_some(inputs) {
+            figures.lack();
+        }
         let state = if unpriced || figures.rows == 0 {
             Dollars::Unknown
-        } else if figures.floor {
-            Dollars::Floor
         } else {
-            Dollars::Known
+            figures.state()
         };
         if figures.rows == 0 && !unpriced {
             no_cost.push(format!(
@@ -384,12 +503,13 @@ pub fn render(inputs: &Inputs) -> Vec<String> {
             .collect();
         if !floored.is_empty() {
             clauses.push(format!(
-                "session {} to its last checkpoint ({time}): the dollars of steps {} at least those shown (+)",
+                "session {} to its last checkpoint ({time}): the dollars of steps {} at least those shown (≥)",
                 session.key,
                 floored.join(", ")
             ));
         }
     }
+    clauses.extend(lacking_clauses(inputs));
     work_rows(inputs, &mut table);
     let (loop_spend, loop_clauses) = loop_spend(inputs);
     clauses.extend(loop_clauses);
@@ -436,20 +556,11 @@ fn step_cells(step: &StepInput, figures: &Figures, state: Dollars) -> Vec<String
         step.kind.clone(),
         step.lines.map_or_else(dash, |lines| lines.to_string()),
     ];
-    let mark = if state == Dollars::Floor { "+" } else { "" };
-    let other = figures.dollars[0] - figures.dollars[1..].iter().sum::<u64>();
-    for amount in [
-        figures.dollars[0],
-        figures.dollars[1],
-        figures.dollars[2],
-        figures.dollars[3],
-        figures.dollars[4],
-        other,
-    ] {
+    for amount in figures.dollars {
         cells.push(if state == Dollars::Unknown {
             dash()
         } else {
-            format!("{}{mark}", dollars(u128::from(amount)))
+            amount.show(dollars)
         });
     }
     cells.extend(
@@ -485,6 +596,11 @@ fn step_cells(step: &StepInput, figures: &Figures, state: Dollars) -> Vec<String
     cells
 }
 
+/// Whether a session lacks what may be any step's or work's.
+fn lacks_some(inputs: &Inputs) -> bool {
+    inputs.sessions.iter().any(|one| !one.missing.is_empty())
+}
+
 /// A row for each work outside steps a session charged (#9184), its item
 /// `@<qref>` and kind `work`, after the steps: no step's, and in no mean,
 /// median or shared row.
@@ -501,15 +617,14 @@ fn work_rows(inputs: &Inputs, table: &mut Vec<Vec<String>>) {
         for session in &inputs.sessions {
             for row in session.rows.iter().filter(|row| !is_loop(row)) {
                 if row.item == item {
-                    figures.add(row, session.floor.is_some());
+                    figures.add(row, session.is_short());
                 }
             }
         }
-        let state = if figures.floor {
-            Dollars::Floor
-        } else {
-            Dollars::Known
-        };
+        if lacks_some(inputs) || inputs.own_unpriced {
+            figures.lack();
+        }
+        let state = figures.state();
         let work = StepInput {
             name: item.to_owned(),
             state: StepState::Doing,
@@ -529,13 +644,13 @@ fn work_rows(inputs: &Inputs, table: &mut Vec<Vec<String>>) {
 /// transcript. Rows of different transcripts all count: a resumed loop in
 /// a new conversation prices only its own transcript. A clause for each
 /// transcript with two or more such rows.
-fn loop_spend(inputs: &Inputs) -> (u128, Vec<String>) {
-    let mut sum = 0u128;
+fn loop_spend(inputs: &Inputs) -> (Amount, Vec<String>) {
+    let mut sum = Amount::ZERO;
     let mut transcripts: Vec<Vec<(&str, &CostRow)>> = Vec::new();
     for session in &inputs.sessions {
         for row in session.rows.iter().filter(|row| is_loop(row)) {
             if !session.whole_loop {
-                sum += u128::from(row.cost);
+                sum = sum.plus(row.cost);
                 continue;
             }
             let found = transcripts
@@ -556,7 +671,7 @@ fn loop_spend(inputs: &Inputs) -> (u128, Vec<String>) {
         else {
             continue;
         };
-        sum += u128::from(row.cost);
+        sum = sum.plus(row.cost);
         if rows.len() > 1 {
             let keys: Vec<&str> = rows.iter().map(|(key, _)| *key).collect();
             clauses.push(format!(
@@ -584,10 +699,10 @@ fn shared_rows(
     inputs: &Inputs,
     names: &BTreeSet<&str>,
     steps: usize,
-    loop_spend: u128,
+    loop_spend: Amount,
     table: &mut Vec<Vec<String>>,
-) -> Option<Fraction> {
-    let mut sums = [0u128, loop_spend, 0];
+) -> Option<Share> {
+    let mut sums = [Amount::ZERO, loop_spend, Amount::ZERO];
     for row in inputs.sessions.iter().flat_map(|session| &session.rows) {
         let slot = if is_loop(row) {
             continue;
@@ -600,26 +715,32 @@ fn shared_rows(
         } else {
             continue;
         };
-        sums[slot] += u128::from(row.cost);
+        sums[slot] = sums[slot].plus(row.cost);
     }
-    let total: u128 = sums.iter().sum();
+    if inputs.own_unpriced || inputs.sessions.iter().any(Charged::is_short) {
+        sums = sums.map(Amount::lacking);
+    }
+    let total: Amount = sums.into_iter().sum();
     for (label, amount) in [
         ("shared: the session agents", sums[0]),
         ("shared: the loop driver", sums[1]),
         ("shared: charged to no step", sums[2]),
         ("shared, in all", total),
     ] {
-        table.push(labelled(label, [(DOLLARS, dollars(amount))]));
+        table.push(labelled(label, [(DOLLARS, amount.show(dollars))]));
     }
-    let per_step = (steps > 0).then(|| Fraction {
-        num: total,
-        den: steps as u128 * DOLLAR,
+    let per_step = (steps > 0).then(|| Share {
+        part: Fraction {
+            num: total.floor().unwrap_or(0),
+            den: steps as u128 * DOLLAR,
+        },
+        whole: total,
     });
     table.push(labelled(
         "shared, a step",
         [(
             DOLLARS,
-            per_step.map_or_else(|| "-".to_owned(), |share| share.show(2)),
+            per_step.map_or_else(|| "-".to_owned(), |share| share.show(share.part)),
         )],
     ));
     per_step
@@ -629,17 +750,14 @@ fn shared_rows(
 /// column's scale; `None` when it has none.
 fn figure(step: &StepInput, figures: &Figures, state: Dollars, column: usize) -> Option<u128> {
     let owned = figures.owners > 0;
+    if (DOLLARS..=10).contains(&column) {
+        return match (state, figures.dollars[column - DOLLARS]) {
+            (Dollars::Known, Amount::Known(sum)) => Some(sum),
+            _ => None,
+        };
+    }
     let value = match column {
         LINES => step.lines?,
-        5..=10 => {
-            if state != Dollars::Known {
-                return None;
-            }
-            match column {
-                10 => figures.dollars[0] - figures.dollars[1..].iter().sum::<u64>(),
-                _ => figures.dollars[column - DOLLARS],
-            }
-        }
         11..=15 => u64::from(step.counts[column - 11]?),
         16 => owned.then_some(figures.peak)?,
         17 => (owned && !figures.unbanded).then_some(figures.over_150k)?,
@@ -652,7 +770,7 @@ fn figure(step: &StepInput, figures: &Figures, state: Dollars, column: usize) ->
 /// The `mean`, `median` and `per 1,000 lines` rows, each `shared in` row after its own.
 fn summary_rows(
     steps: &[(&StepInput, Figures, Dollars)],
-    shared: Option<Fraction>,
+    shared: Option<Share>,
     table: &mut Vec<Vec<String>>,
 ) {
     let mut means = Vec::new();
@@ -679,7 +797,7 @@ fn summary_rows(
         medians.push((column, show(|pair| pair.1)));
     }
     let shared_in = |pick: fn((Fraction, Fraction)) -> Fraction| match (dollars_mean, shared) {
-        (Some(pair), Some(share)) => pick(pair).plus(share).show(2),
+        (Some(pair), Some(share)) => share.show(pick(pair).plus(share.part)),
         _ => "-".to_owned(),
     };
     table.push(labelled("mean", means));
@@ -696,8 +814,10 @@ fn summary_rows(
     let mut lines: u128 = 0;
     let mut counted: u128 = 0;
     for (step, figures, state) in steps {
-        if let (Some(changed), Dollars::Known) = (step.lines, state) {
-            spent += u128::from(figures.dollars[0]);
+        if let (Some(changed), Dollars::Known, Amount::Known(cost)) =
+            (step.lines, state, figures.dollars[0])
+        {
+            spent += cost;
             lines += u128::from(changed);
             counted += 1;
         }
@@ -707,21 +827,18 @@ fn summary_rows(
         den: lines * DOLLAR,
     });
     let with_shared = per_lines.zip(shared).map(|(per, share)| {
-        per.plus(Fraction {
-            num: 1000 * counted * share.num,
-            den: lines * share.den,
-        })
+        share.show(per.plus(Fraction {
+            num: 1000 * counted * share.part.num,
+            den: lines * share.part.den,
+        }))
     });
     for (label, value) in [
-        ("per 1,000 lines", per_lines),
+        ("per 1,000 lines", per_lines.map(|value| value.show(2))),
         ("per 1,000 lines, the shared in", with_shared),
     ] {
         table.push(labelled(
             label,
-            [(
-                DOLLARS,
-                value.map_or_else(|| "-".to_owned(), |value| value.show(2)),
-            )],
+            [(DOLLARS, value.unwrap_or_else(|| "-".to_owned()))],
         ));
     }
 }

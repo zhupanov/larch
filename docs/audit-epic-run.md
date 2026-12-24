@@ -145,6 +145,8 @@ An unreadable `state` block leaves `state.tsv`, `waiting.tsv`, `found.tsv` and `
 
 In every table `-` means "not recorded", never "none" or zero. `?` means a value that is there but not known yet.
 
+Dollars are known (`12.30`), at least (`≥ 12.30`) or unknown (`?`), as [the costs' record](implement-epic.md#whether-a-cost-is-known) says. A sum over a part that isn't known, a `-` among recorded dollars included, is `≥` the rest, or `?` when nothing is left. A share, or a difference, of dollars that aren't known is `?`. Tables order such rows by their reliable part.
+
 | File | Columns |
 |---|---|
 | `sessions.tsv` | `session protocol loop number started ended version projection source requests over200k rewrites driver agents total steps_finished average_finished steps_started average_started targets_counted average_targets note` |
@@ -439,11 +441,11 @@ Each step with a line in at least 3 sessions' timelines, with its state in the e
 
 #### Tripwire
 
-`ok`, `tripped:` with the average (or the step's or work's own cost) that passed the limit, or `not recorded`, from the last tripwire line of each session's costs comment.
+`ok`, `tripped:` with the average (or the step's or work's own cost) that passed the limit, `can't tell:` with what the session's costs lacked, or `not recorded`, from the last tripwire line of each session's costs comment.
 
 #### Cost by step kind
 
-The dollars of the cost rows, a column for each session and a *Total*. `run` is the loop driver, the session agents and any row with no item. Any other row has the kind that the final state table gives its step, or `unknown step`. For a kind it has no row of, a session shows `0.00`, or `-` when `agents.tsv` has no row of it that records more than its `agent`, `item` and `role`. A cell adds the rows that recorded their dollars, and is `-` when the kind has rows there and none did: their cost is unknown, by a [fault](#faults) or a table with no such column. A row's evidence names the sessions that recorded dollars for its kind.
+The dollars of the cost rows, a column for each session and a *Total*. `run` is the loop driver, the session agents and any row with no item. Any other row has the kind that the final state table gives its step, or `unknown step`. For a kind it has no row of, a session shows `0.00`, `?` when its costs name a gap that may be any step's (a `missing -` line), or `-` when `agents.tsv` has no row of it that records more than its `agent`, `item` and `role`. A cell adds the rows that recorded their dollars, and is `-` when the kind has rows there and none did: their cost is unknown, by a [fault](#faults) or a table with no such column. A row's evidence names the sessions that recorded dollars for its kind.
 
 ### The cost tables
 
@@ -452,9 +454,13 @@ They split the dollars of `agents.tsv`, as recorded. With no row there, each sec
 - ***By role*** and ***By model***: a row for each role or model of a session, and with more than one session a row `all` for each over them all. *Agents* counts the cost rows, CLI calls among them. *Share of the session* is the share of the session's cost rows' sum, so a session's shares add up to 100%. *Dollars an agent* leaves out a row with no dollars recorded.
 - ***By token kind***: each role's dollars priced again from its tokens, beside what was recorded. A large *Difference* means that the prices file and the records disagree, or that a line could not be priced. The table's own text gives the rules. Version 58 recorded no model, so none of its lines can be priced: they are *Not exact*, with all their dollars in *Difference*.
 - ***The dearest agents***: the ten of most dollars, without drivers and CLI calls.
-- ***The dearest paid CLI calls***: the ten of most dollars, then the count and dollars of every call recorded above $0. *Tokens* are the call's input, cache read and cache write tokens together.
+- ***The dearest paid CLI calls***: the ten of most dollars, then the count and dollars of every call not known to have cost $0. A call of unknown cost is one of them, and makes the sum `≥` or `?`. *Tokens* are the call's input, cache read and cache write tokens together.
 - ***Charged to no step***: the rows with no item, or with one that is no step of the `state` block. *Question* is the operator's question the work answers: its item (`q2`, or `@q2` for a call), or with no item the first word of what it was started as.
 - ***The drivers apart***: each driver's row as recorded, and the loop driver's spend.
+
+**A session's gaps.** A `missing -` line in a session's costs names spending that may be any step's. Every figure over that session's step costs, and every total over it, then shows `≥`, or `?` with nothing known.
+
+**What two sessions recorded is counted once.** A sum over sessions follows the rule in [Whether a cost is known](implement-epic.md#whether-a-cost-is-known), by the agent and its `first_id`. Each session's own rows still show what that session recorded. In the sum of the sessions' own totals, only what two of those totals both hold is taken off.
 
 **The loop driver is counted once.** Under protocol 2 each session holds the loop driver's requests of its own interval, so its rows add up. Version 58 priced the driver's whole transcript at every checkpoint. Of its loop driver rows with the same first request time, a sum over sessions counts only the one with the latest last request. Each session's own rows still show what that session recorded. A loop driver row with no dollars recorded shows `-` and counts in no sum of dollars.
 
@@ -623,7 +629,7 @@ What the steps of kind `skill`, which run another larch skill, cost and left beh
 
 A row for each target a report row names, in byte order within its step. *Reports* counts the rows over the sessions covered, and *Last report* is the latest one's `report`: `gathered`, `relayed` or `none`. *Fix made* is `yes` where any report says so, `no` where they say only that, and `-` where none says.
 
-A second table has a row for each step. *Agents*, *Starts* and *Dollars* are those of the agents the skill started (role `skill/sub`), without CLI calls. They are `0` for a step whose skill agent started none, and `-` for a step with no cost row of a skill. *Targets given* is the `targets` of the step's latest hand-back. No report says which agent worked its target, so no table splits an agent's dollars by target.
+A second table has a row for each step. *Agents*, *Starts* and *Dollars* are those of the agents the skill started (role `skill/sub`), without CLI calls. They are `0` for a step whose skill agent started none, with `?` dollars when a session covered lacks costs that may be any step's, and `-` for a step with no cost row of a skill. *Targets given* is the `targets` of the step's latest hand-back. No report says which agent worked its target, so no table splits an agent's dollars by target.
 
 #### Hand-offs
 

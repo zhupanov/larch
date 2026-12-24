@@ -7,11 +7,11 @@
 //! `-`, stays `-` (not recorded), where a checkpoint that adds up spending
 //! refuses it.
 
-use super::split_table;
+use super::{super::figures::helpers::sum_amount, split_table};
 use crate::implement_epic::{
     cost::{
-        AGENTS_TABLE, CHECKPOINTS_TABLE, DRAINS_TABLE, LOOP_AGENT, ROWS_HEADER, SESSION_TABLE,
-        cli::is_cli_key, driver::ROLE as LOOP_ROLE, parse_dollars4,
+        AGENTS_TABLE, Amount, CHECKPOINTS_TABLE, DRAINS_TABLE, LOOP_AGENT, ROWS_HEADER,
+        SESSION_TABLE, cli::is_cli_key, driver::ROLE as LOOP_ROLE, parse_dollars4,
     },
     parse_utc,
     records::{CostPart, Costs, cost_parts, named_rows, tagged_line},
@@ -57,11 +57,12 @@ pub const AGENT_COLUMNS: [(&str, &str); 28] = [
 
 /// The first words of the tagged lines the reader knows: one of these in
 /// another form is a bad line, any other word another writer's line.
-const KNOWN_TAGS: [&str; 9] = [
+const KNOWN_TAGS: [&str; 10] = [
     "table",
     "driver",
     "context",
     "tripwire",
+    "missing",
     "transcript",
     "prices",
     "recorded-late",
@@ -148,6 +149,14 @@ fn is_count(text: &str) -> bool {
     text.parse::<u64>().is_ok()
 }
 
+/// A figure of dollars to 4 places, `≥ <figure>`, or `?` (#9526).
+fn is_amount(text: &str) -> bool {
+    Amount::parse(text, |text| {
+        parse_dollars4(text).or_else(|| parse_dollars(text))
+    })
+    .is_some()
+}
+
 fn is_time(text: &str) -> bool {
     text == "-" || parse_utc(text).is_some()
 }
@@ -226,9 +235,9 @@ fn agent_row(header: &[&str], line: &str, session: &str, old: bool) -> Result<Ro
             "cost" => {
                 (is_loop && unknown)
                     || if old {
-                        parse_dollars(cell).is_some()
+                        Amount::parse(cell, parse_dollars).is_some()
                     } else {
-                        parse_dollars4(cell).is_some()
+                        is_amount(cell)
                     }
             }
             "first" | "last" => is_time(cell),
@@ -276,7 +285,7 @@ fn figure_rows(
                         cell == "-" || is_count(cell)
                     }
                     "driver" | "agents" | "total" | "average_finished" | "average_started"
-                    | "average_skills" | "dollars" => cell == "-" || parse_dollars4(cell).is_some(),
+                    | "average_skills" | "dollars" => cell == "-" || is_amount(cell),
                     "first" | "last" | "time" => is_time(cell),
                     "session" => good_key(cell),
                     _ => !cell.trim().is_empty(),
@@ -435,21 +444,30 @@ pub fn read_costs(session: &str, text: &str) -> Result<CostsRead, String> {
 }
 
 /// Ten-thousandths of a dollar, to 4 places.
-fn dollars4(cost: u64) -> String {
+pub(crate) fn dollars4(cost: u128) -> String {
     format!("{}.{:04}", cost / 10_000, cost % 10_000)
 }
 
-/// A column's sum over `rows`; `-` when none recorded it.
-fn sum<'a>(
+/// Ten-thousandths of a dollar, to the cent.
+fn dollars2(cost: u128) -> String {
+    dollars(u64::try_from(cost / 100).unwrap_or(u64::MAX))
+}
+
+/// A count's sum over `rows`; `-` when none recorded it.
+fn sum<'a>(rows: impl IntoIterator<Item = &'a Row>, column: &str) -> String {
+    rows.into_iter()
+        .filter_map(|row| count(cell(row, column)))
+        .reduce(u64::saturating_add)
+        .map_or_else(|| "-".to_owned(), |sum| sum.to_string())
+}
+
+/// The sum of a column of dollars, of the kind its parts make it (#9526).
+fn paid<'a>(
     rows: impl IntoIterator<Item = &'a Row>,
     column: &str,
-    parse: impl Fn(&str) -> Option<u64>,
-    write: impl Fn(u64) -> String,
+    write: fn(u128) -> String,
 ) -> String {
-    rows.into_iter()
-        .filter_map(|row| parse(cell(row, column)))
-        .reduce(u64::saturating_add)
-        .map_or_else(|| "-".to_owned(), write)
+    sum_amount(rows, column).map_or_else(|| "-".to_owned(), |sum| sum.show(write))
 }
 
 fn count(text: &str) -> Option<u64> {
@@ -471,10 +489,7 @@ pub fn session_figures(session: &str, costs: Option<&SessionCosts>, old: bool) -
             if let Some(ended) = rows().filter_map(|row| parse_utc(cell(row, "last"))).max() {
                 figures.insert("ended", crate::implement_epic::utc_seconds(ended));
             }
-            figures.insert(
-                "requests",
-                sum(rows(), "requests", count, |n| n.to_string()),
-            );
+            figures.insert("requests", sum(rows(), "requests"));
             for (name, rows) in [
                 ("driver", rows().filter(drives).collect::<Vec<_>>()),
                 ("agents", rows().filter(|row| !drives(row)).collect()),
@@ -482,12 +497,16 @@ pub fn session_figures(session: &str, costs: Option<&SessionCosts>, old: bool) -
             ] {
                 // A record with rows but none of this kind cost nothing.
                 let none = rows.is_empty() && !costs.agents.is_empty();
-                let figure = if none {
-                    dollars(0)
+                let session = rows.iter().any(|row| cell(row, "role") == "session");
+                let sum = if none {
+                    Some(Amount::ZERO)
                 } else {
-                    sum(rows, "cost", parse_dollars, dollars)
+                    sum_amount(rows, "cost")
                 };
-                figures.insert(name, figure);
+                // The drivers' own rows say what each lacks.
+                let whole = !costs.lines.is_short() || (name == "driver" && session);
+                let sum = sum.map(|sum| if whole { sum } else { sum.lacking() });
+                figures.insert(name, sum.map_or_else(dash, |sum| sum.show(dollars2)));
             }
         }
     } else if let Some(costs) = costs {
@@ -521,31 +540,26 @@ pub fn session_figures(session: &str, costs: Option<&SessionCosts>, old: bool) -
             ] {
                 figures.insert(name, cell(own, column).to_owned());
             }
-            let both = |column: &str, parse: fn(&str) -> Option<u64>, write: fn(u64) -> String| {
-                if cell(own, column) == "-" {
-                    return dash();
-                }
-                sum(
-                    std::iter::once(own).chain(&costs.loop_driver),
-                    column,
-                    parse,
-                    write,
-                )
-            };
+            let both = || std::iter::once(own).chain(&costs.loop_driver);
             for (name, column) in [
                 ("requests", "requests"),
                 ("over200k", "over_200k"),
                 ("rewrites", "written_again"),
             ] {
-                figures.insert(name, both(column, count, |n| n.to_string()));
+                if cell(own, column) != "-" {
+                    figures.insert(name, sum(both(), column));
+                }
             }
-            figures.insert("total", both("total", parse_dollars4, dollars4));
-            let driver = parse_dollars4(cell(own, "driver")).map(|driver| {
+            if cell(own, "total") != "-" {
+                figures.insert("total", paid(both(), "total", dollars4));
+            }
+            let amount = |row: &Row, column: &str| sum_amount([row], column);
+            let driver = amount(own, "driver").map(|driver| {
                 let looped = costs
                     .loop_driver
                     .as_ref()
-                    .and_then(|row| parse_dollars4(cell(row, "total")));
-                dollars4(driver.saturating_add(looped.unwrap_or(0)))
+                    .map(|row| amount(row, "total").unwrap_or(Amount::Unknown));
+                driver.plus(looped.unwrap_or_default()).show(dollars4)
             });
             figures.insert("driver", driver.unwrap_or_else(dash));
         }
@@ -569,7 +583,8 @@ pub fn checkpoint_rows(costs: &SessionCosts) -> Vec<Vec<String>> {
                     line.last.clone(),
                     line.requests.to_string(),
                     line.tokens.to_string(),
-                    dollars(line.cents),
+                    line.cents
+                        .show(|cents| dollars(u64::try_from(cents).unwrap_or(u64::MAX))),
                     line.finished.to_string(),
                 ]
             })
@@ -618,7 +633,12 @@ mod tests {
 
     #[test]
     fn every_recorded_agent_column_has_its_short_name() {
-        let mut recorded: Vec<&str> = AGENTS_HEADER.split('\t').skip(1).collect();
+        // `held_ids` serves a later pricing alone.
+        let mut recorded: Vec<&str> = AGENTS_HEADER
+            .split('\t')
+            .skip(1)
+            .filter(|column| *column != "held_ids")
+            .collect();
         let mut read: Vec<&str> = AGENT_COLUMNS.iter().map(|(_, column)| *column).collect();
         recorded.sort_unstable();
         read.sort_unstable();

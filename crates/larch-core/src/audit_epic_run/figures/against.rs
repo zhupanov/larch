@@ -5,9 +5,10 @@
 //! Each cell rests on its column's session alone, so that no figure one
 //! session supports reads as a trend of several.
 
+use super::helpers::{shown_amount, sum_amount};
 use super::{
-    cost::{is_call, only, spent},
-    helpers::{UNKNOWN, count, dollars, each, float, known, mean, money, over, pct, sum_count},
+    cost::{is_call, only},
+    helpers::{UNKNOWN, count, each, float, known, mean, money, over, sum_count},
     page::{Cell, Column, Page, TableRow},
     run::{Row, Run, STATE_FILE, Writer, cell, is_driver},
     sentences,
@@ -136,14 +137,14 @@ impl<'a> Session<'a> {
     }
 
     fn money(&self, column: &str) -> Cell {
-        Cell::text(known(dollars(self.row, column), money))
+        Cell::text(shown_amount(sum_amount([self.row], column)))
     }
 
     /// The session row's figures.
     fn recorded(&self) -> Vec<(&'static str, Cell)> {
         let requests = count(self.row, "requests");
         let large = count(self.row, "over200k").zip(requests);
-        let share = dollars(self.row, "driver").zip(dollars(self.row, "total"));
+        let amount = |column: &str| sum_amount([self.row], column);
         vec![
             ("Skill", Cell::code(cell(self.row, "version"))),
             ("Recorded", Cell::text(recorded(self.run, self.row))),
@@ -159,7 +160,7 @@ impl<'a> Session<'a> {
             ("Total, dollars", self.money("total")),
             (
                 "Driver's share",
-                Cell::text(known(share, |(driver, total)| pct(driver, total))),
+                Cell::text(super::cost::share_of(amount("driver"), amount("total"))),
             ),
         ]
     }
@@ -177,10 +178,8 @@ impl<'a> Session<'a> {
         let above = |counts: &[u64], limit: u64| {
             figure((!counts.is_empty()).then(|| counts.iter().filter(|n| **n > limit).count()))
         };
-        let priced = only(&agents, |row| dollars(row, "cost").is_some()).len();
-        let paid = only(&self.rows, |row| {
-            is_call(row) && dollars(row, "cost").is_some_and(|dollars| dollars > 0.0)
-        });
+        let paid = only(&self.rows, super::cost::is_paid);
+        let session = [self.key.to_owned()];
         vec![
             (
                 "Agents, the driver apart",
@@ -188,9 +187,10 @@ impl<'a> Session<'a> {
             ),
             (
                 "Dollars an agent",
-                Cell::text(known(spent(&agents), |dollars| {
-                    each(dollars, priced as u64)
-                })),
+                Cell::text(super::cost::each_of(
+                    super::cost::amount_in(self.run, &session, &agents),
+                    agents.len() as u64,
+                )),
             ),
             (
                 "Mean peak of an agent",
@@ -204,7 +204,11 @@ impl<'a> Session<'a> {
             ("Paid CLI calls", figure(read.then_some(paid.len()))),
             (
                 "Paid CLI calls, dollars",
-                Cell::text(known(read.then(|| spent(&paid).unwrap_or_default()), money)),
+                Cell::text(if read && paid.is_empty() {
+                    money(0.0)
+                } else {
+                    super::cost::paid(&paid)
+                }),
             ),
             (
                 "Items its agents were charged to",

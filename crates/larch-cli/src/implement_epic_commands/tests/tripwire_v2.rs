@@ -9,12 +9,13 @@ mod tripwire_v2_tests {
         Outcome, Run, StartRunArgs, TripwireArgs,
         bindings::{env, from_process},
         checkpoint::{carry_costs, checkpoint, start_run},
+        cost_table::table_lines,
         ledger::{RUN_TSV, render_pairs},
         watching::{EXIT_TRIPWIRE, EXIT_UNPRICED, PRICINGS, keep_trip, tripwire_verb, watch_once},
     };
     use larch_core::implement_epic::{
         cost::{CARRIED_PARTIAL_FILE, cli},
-        forge::{FailureKind, ForgeKind},
+        forge::{Comment, FailureKind, ForgeKind},
         settings::Settings,
         table::{StateTable, Step, StepKind},
     };
@@ -137,10 +138,15 @@ mod tripwire_v2_tests {
         /// An agent of a model no price file names.
         fn unpriced_agent(&self, on: bool) {
             let path = self.transcripts.join("subagents/agent-x.jsonl");
+            let meta = path.with_extension("meta.json");
             if !on {
                 fs::remove_file(path).expect("remove");
+                fs::remove_file(meta).expect("remove");
                 return;
             }
+            // The session's own agent: another one's stops nothing (#9526).
+            let started = json!({"description": "other", "parentAgentId": "root"});
+            fs::write(meta, started.to_string()).expect("meta");
             let request = json!({
                 "type": "assistant",
                 "timestamp": "2026-01-01T00:01:00Z",
@@ -230,7 +236,7 @@ mod tripwire_v2_tests {
             "type": "assistant",
             "timestamp": "2026-01-01T00:01:00Z",
             "message": {
-                "id": format!("m-{step}"),
+                "id": format!("m-{agent}"),
                 "model": "claude-opus-5-5",
                 "content": [],
                 "usage": {"input_tokens": 0, "output_tokens": output},
@@ -329,6 +335,37 @@ mod tripwire_v2_tests {
             let lower = session.set(Some("7.50"));
             assert_eq!(lower.code, EXIT_TRIPWIRE, "{:?}", lower.lines);
             assert_eq!(last(&lower), Some("tripwire 7.50 tripped s1 30.00"));
+        }
+    }
+
+    /// #9526: `--set` keeps a trip whose own figure is over the new limit and
+    /// removes one within it, whatever a later incomplete reading shows.
+    #[test]
+    fn a_kept_trip_stands_or_falls_by_its_own_figure() {
+        for kind in KINDS {
+            for (limit, stands) in [("40", true), ("60", false)] {
+                let session = Session::new(kind, Some(2), DOLLARS_25 * 2);
+                assert_eq!(session.checkpoint().code, EXIT_TRIPWIRE);
+                let kept = "tripped 20.00 s1 50.00";
+                assert_eq!(session.kept(), Some(format!("{kept}\n")));
+                // The later figures: s1's files are gone and under the limit.
+                session
+                    .run()
+                    .write(
+                        "trip-lines",
+                        "spend ≥ 10.00\nsession 0.00\nfinished 3 ≥ 3.33\nstarted 3 ≥ 3.33\nskills 0 0.00\nsteps 3 s2 ≥ 5.00\nmissing - agent s1 has no files\ntripwire 20.00 can't tell: agent s1 has no files\n",
+                    )
+                    .expect("figures");
+                let set = session.set(Some(limit));
+                let kept_line = format!("trip kept: {kept}");
+                assert_eq!(has(&set, &kept_line), stands, "{:?}", set.lines);
+                assert_eq!(set.code, if stands { EXIT_TRIPWIRE } else { 0 });
+                assert_eq!(session.kept().is_some(), stands);
+                assert_eq!(
+                    last(&set),
+                    Some(format!("tripwire {limit}.00 can't tell: agent s1 has no files").as_str())
+                );
+            }
         }
     }
 
@@ -662,7 +699,7 @@ mod tripwire_v2_tests {
             assert_eq!(second.read(CARRIED_PARTIAL_FILE), format!("{rejected}\n"));
             let partial = price_second(&first, &second, &transcripts);
             assert!(
-                has(&partial, "steps 1 s2 21.00 partial"),
+                has(&partial, "steps 1 s2 ≥ 21.00 partial"),
                 "{:?}",
                 partial.lines
             );
@@ -736,10 +773,75 @@ mod tripwire_v2_tests {
             assert_eq!(second.read(CARRIED_PARTIAL_FILE), format!("{missing}\n"));
             let partial = price_second(&first, &second, &transcripts);
             assert!(
-                has(&partial, "steps 1 s2 21.00 partial"),
+                has(&partial, "steps 1 s2 ≥ 21.00 partial"),
                 "{:?}",
                 partial.lines
             );
+        }
+    }
+
+    /// #9526: a carry made in part is session 2's fault alone. Once the
+    /// session it lacked is recorded late, session 3 carries both whole.
+    #[test]
+    fn a_partial_carry_ends_once_the_missing_session_is_recorded() {
+        for kind in KINDS {
+            let first = first_session(kind);
+            let (_, key) = first.run().session();
+            let marker = format!("implement-epic:costs:{key}");
+            let is_first = |comment: &Comment| comment.body.contains(&marker);
+            // Session 1 has a timeline and no costs comment when 2 starts.
+            let mut state = first.world.forge.state();
+            let comments = &mut state.issues.get_mut(first.epic).expect("epic").comments;
+            let late: Vec<Comment> = comments.iter().filter(|c| is_first(c)).cloned().collect();
+            comments.retain(|comment| !is_first(comment));
+            let mut timeline = comments.first().cloned().unwrap_or_else(|| Comment {
+                id: "timeline".to_owned(),
+                author: "run-bot".to_owned(),
+                author_id: String::new(),
+                trusted: true,
+                body: String::new(),
+                created_at: String::new(),
+                system: false,
+            });
+            timeline.id = "timeline".to_owned();
+            timeline.body = larch_core::implement_epic::blocks::compose_comments(
+                "timeline",
+                &key,
+                "- 2026-01-01T00:00:00Z started\n",
+            )
+            .remove(0);
+            comments.push(timeline);
+            drop(state);
+            assert_eq!(late.len(), 1);
+            let (_, second, transcripts) = second_session(&first);
+            let partial = price_second(&first, &second, &transcripts);
+            assert!(
+                partial.lines.iter().any(|line| line
+                    == "missing carried costs of earlier sessions, carried only in part"),
+                "{:?}",
+                partial.lines
+            );
+            let mut state = first.world.forge.state();
+            let comments = &mut state.issues.get_mut(first.epic).expect("epic").comments;
+            comments.extend(late);
+            drop(state);
+            let third = Run {
+                dir: first.world.scratch().join("third"),
+            };
+            fs::create_dir_all(&third.dir).expect("third");
+            let carried = block_on(carry_costs(
+                first.world.dyn_forge(),
+                first.epic,
+                &third,
+                "20261231T000000Z",
+            ));
+            assert!(
+                carried.len() == 1 && carried[0].ends_with(" of 2 sessions"),
+                "{carried:?}"
+            );
+            assert_eq!(third.read(CARRIED_PARTIAL_FILE), "");
+            let table = table_lines(&second, true).expect("table");
+            assert!(!table[0].contains("carried only in part"), "{}", table[0]);
         }
     }
 

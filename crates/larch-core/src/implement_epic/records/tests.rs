@@ -38,7 +38,7 @@ mod records_tests {
             requests: 10,
             first: at.to_owned(),
             last: at.to_owned(),
-            cost: cents * 10_000_000_000,
+            cost: (cents * 10_000_000_000).into(),
             ..AgentRow::default()
         }
     }
@@ -275,7 +275,7 @@ mod records_tests {
         assert_eq!(costs.rows.len(), 4);
         assert_eq!(costs.rows[0].key, K1);
         assert_eq!(costs.rows[1].key, format!("{K1}.4"));
-        assert_eq!(costs.rows[1].cost, 30_000);
+        assert_eq!(costs.rows[1].cost, Amount::Known(30_000));
         assert_eq!(costs.driver[0].tokens, 90_000);
         assert_eq!(costs.context, Some((150_000, false)));
         assert!(matches!(costs.tripwire, Some(TripLine::Tripped { .. })));
@@ -336,7 +336,10 @@ mod records_tests {
         assert!(bad.is_empty(), "{bad:?}");
         assert_eq!(new.rows.len(), 3);
         assert_eq!(new.rows[1].key, format!("{K1}.4"));
-        assert_eq!((old.rows[1].cost, new.rows[1].cost), (30_000, 30_000));
+        assert_eq!(
+            (old.rows[1].cost, new.rows[1].cost),
+            (Amount::Known(30_000), Amount::Known(30_000))
+        );
         assert_eq!(new.rows[1].column("cost"), "3.0000");
         assert_eq!(old.rows[1].column("cost"), "3.00", "cents as written");
         assert_eq!(new.rows[0].column("agent"), "loop");
@@ -409,6 +412,7 @@ mod records_tests {
                 },
                 &figures,
                 "gave up s4",
+                true,
             ),
             render_checkpoints(
                 &named,

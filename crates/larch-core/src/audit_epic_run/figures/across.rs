@@ -2,12 +2,13 @@
 
 use super::{
     ending::{Drain, Ending, Signs, ending, tripwire},
-    helpers::{UNKNOWN, known, money, sum_dollars},
+    helpers::{UNKNOWN, shown_amount, sum_amount},
     page::{Cell, Column, Page, TableRow},
     run::{RUN_LABEL, Row, Run, STATE_FILE, cell, is_driver},
     sentences,
     timeline::owner_start,
 };
+use crate::implement_epic::cost::Amount;
 use crate::{
     audit_epic_run::read::{
         AGENTS_FILE, SESSIONS_FILE, TIMELINE_FILE,
@@ -398,7 +399,7 @@ impl<'a> Across<'a> {
     /// The cost rows of each kind of step, by the epic's final state table.
     /// The drivers come first: a session agent's item is its number, which a
     /// step may have as its name.
-    fn by_kind(&self) -> BTreeMap<&'a str, Vec<&'a Row>> {
+    fn by_kind(&self, rows: &'a [Row]) -> BTreeMap<&'a str, Vec<&'a Row>> {
         let kinds: BTreeMap<&str, &str> = self
             .run
             .whole(STATE_FILE)
@@ -406,7 +407,7 @@ impl<'a> Across<'a> {
             .map(|row| (cell(row, "step"), cell(row, "kind")))
             .collect();
         let mut by_kind: BTreeMap<&str, Vec<&Row>> = BTreeMap::new();
-        for row in self.run.rows(AGENTS_FILE) {
+        for row in rows {
             let item = cell(row, "item");
             let kind = if is_driver(row) || item == UNKNOWN {
                 RUN_KIND
@@ -420,7 +421,8 @@ impl<'a> Across<'a> {
 
     fn costs(&self, page: &mut Page<'_>) {
         page.heading(3, "Cost by step kind");
-        let by_kind = self.by_kind();
+        let by_kind = self.by_kind(self.run.rows(AGENTS_FILE));
+        let once = self.by_kind(self.run.once());
         if by_kind.is_empty() {
             page.text(sentences::NO_COSTS);
             return;
@@ -454,27 +456,39 @@ impl<'a> Across<'a> {
             .map(|(kind, charged)| {
                 let mut cells = vec![Cell::text(kind)];
                 let mut paid = Vec::new();
+                let mut whole = true;
                 for session in &self.sessions {
                     let own: Vec<&Row> = charged
                         .iter()
                         .copied()
                         .filter(|row| cell(row, "session") == session.key)
                         .collect();
-                    let recorded = sum_dollars(own.iter().copied(), "cost");
+                    let recorded = sum_amount(own.iter().copied(), "cost");
                     if recorded.is_some() {
                         paid.push(session.key);
                     }
-                    let spent = if own.is_empty() && is_read(session.key) {
-                        Some(0.0)
+                    let paid_in = if own.is_empty() && is_read(session.key) {
+                        Some(Amount::ZERO)
                     } else {
                         recorded
                     };
+                    // A session's unread cost is missing from the total too.
+                    let short = self.run.is_short(session.key);
+                    whole &= paid_in.is_some() && !short;
+                    let paid_in = if short {
+                        Some(paid_in.unwrap_or_default().lacking())
+                    } else {
+                        paid_in
+                    };
                     cells.push(
-                        Cell::text(known(spent, money)).resting_on(evidence(kind, &[session.key])),
+                        Cell::text(shown_amount(paid_in))
+                            .resting_on(evidence(kind, &[session.key])),
                     );
                 }
-                let total = sum_dollars(charged.iter().copied(), "cost");
-                cells.push(Cell::text(known(total, money)));
+                let counted = once.get(kind).into_iter().flatten().copied();
+                let total = sum_amount(counted, "cost")
+                    .map(|total| if whole { total } else { total.lacking() });
+                cells.push(Cell::text(shown_amount(total)));
                 TableRow {
                     cells,
                     evidence: evidence(kind, &paid),

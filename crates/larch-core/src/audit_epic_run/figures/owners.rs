@@ -6,10 +6,11 @@
 
 mod transcripts;
 
+use super::cost::paid;
 use super::{
     context::{OWNER, has_bands, is_owners, timeline_ids},
-    cost::{evidence, spent},
-    helpers::{UNKNOWN, count, known, money, secs},
+    cost::evidence,
+    helpers::{UNKNOWN, count, known, secs},
     page::{Cell, Column, Page, TableRow},
     run::{Row, Run, STATE_FILE, cell},
     sentences,
@@ -623,7 +624,7 @@ impl<'a> Owners<'a> {
                         Cell::code(cell(owner.row, "agent")),
                         Cell::text(known(owner.first, utc_seconds)),
                         Cell::text(why.shown()),
-                        Cell::text(known(spent(&[owner.row]), money)),
+                        Cell::text(paid(&[owner.row])),
                     ],
                     evidence: self.evidence(owner, &why.read),
                 });
@@ -675,7 +676,7 @@ fn summary(
         if rows.is_empty() {
             continue;
         }
-        let dollars = known(spent(&rows), money);
+        let dollars = paid(&rows);
         kinds.push(format!("{} {kind} ({dollars})", rows.len()));
         let mut rests = evidence(run, &rows);
         let sessions = whys
