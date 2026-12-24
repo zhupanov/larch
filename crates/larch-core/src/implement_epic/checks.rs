@@ -521,9 +521,8 @@ pub fn verify(into: u32, files: &Files) -> Result<(), String> {
     let mut fault = None;
     for source in sources {
         let made = original(files, source, into)
-            .and_then(|shares| match shares {
-                Some(shares) => Ok(shares),
-                None => plan(source, &present(files, into), files),
+            .and_then(|shares| {
+                shares.map_or_else(|| plan(source, &present(files, into), files), Ok)
             })
             .and_then(|shares| combine(source, into, &shares, files));
         let why = match made {
@@ -581,6 +580,21 @@ pub fn merge(round: u32, into: u32, reviewers: &[String], files: &Files) -> Resu
     Ok(merged)
 }
 
+/// Refuse a check made by none of the step's reviewers.
+fn check_parties(into: u32, checks: &[CheckFile<'_>], files: &Files) -> Result<(), String> {
+    let party = inputs::parties(files, into);
+    if let Some(file) = checks
+        .iter()
+        .find(|file| !party.is_empty() && !party.contains(&file.checker))
+    {
+        return Err(format!(
+            "{} is checked by {}, which is none of the step's reviewers",
+            file.name, file.checker
+        ));
+    }
+    Ok(())
+}
+
 /// [`merge`] of the files of `shares`, whatever `findings-<into>.md` is there.
 fn combine(round: u32, into: u32, shares: &[Share], files: &Files) -> Result<Merged, String> {
     if let Some(extra) = present(files, into)
@@ -600,16 +614,7 @@ fn combine(round: u32, into: u32, shares: &[Share], files: &Files) -> Result<Mer
         checks.push(parse_check(name, &share.reviewer, text)?);
     }
     check_files(shares, &checks)?;
-    let party = inputs::parties(files, into);
-    if let Some(file) = checks
-        .iter()
-        .find(|file| !party.is_empty() && !party.contains(&file.checker))
-    {
-        return Err(format!(
-            "{} is checked by {}, which is none of the step's reviewers",
-            file.name, file.checker
-        ));
-    }
+    check_parties(into, &checks, files)?;
     let given: BTreeSet<u32> = shares
         .iter()
         .flat_map(|share| share.numbers.iter().copied())

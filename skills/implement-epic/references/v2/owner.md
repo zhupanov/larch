@@ -85,7 +85,7 @@ Run directory {{run}}; step directory {{step_dir}}. Helpers are `"${CLAUDE_PLUGI
    - **Caps**: 2 check rounds a finding, 3 review rounds a step. A blocking finding past them goes once to the panel (`triage-<p>.md`, `raised: check-<number>`): dropped is done; kept gets one last fix outside the cap; still short, you decide it alone with `decide --dir {{step_dir}} --round <q> --finding <m> --why <text> --pr <the step's first PR>`, counted in `decided_alone`.
    - A non-blocking finding past a cap, or bigger than a few lines, is a `found` line. A repair that moves a head mid-round takes its own round.
    - Before agreement, small non-blocking findings (a few lines in files the PR changes, under 2 rounds, a review round left) get one round.
-   - **Agreed**: nothing blocking open, and CI green at the head last read.
+   - **Agreed**: nothing blocking open, and CI green at the head last read. The gate also needs a full review, every reviewer's and checker's file, and each list as its evidence makes it: its `blocked` line names the round and the repair.
 5. **Landing**, as your land line says. Where the session agent lands, hand back `agreed`. Else log `agreed '<heads> rounds <n> blocking <n> other <n> capped <n> decided_alone <n>'`, and run `land` as job `landing-<k>`; its `approvals` lines go into `approvals:`, tabs written as `|`. By its last line:
    - `merged` or `already-merged`: run `clean --run {{run}} --step {{step}} --prs <PRs>` in a call that does not `cd` into a clone, since it keeps a clone a process works in; it deletes the step's clones and their build output. Then hand back `merged`.
    - `review-required <PR> <why>`: `review-required`.

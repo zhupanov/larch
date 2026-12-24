@@ -13,6 +13,7 @@ use larch_core::implement_epic::{
 };
 use larch_test_support::FakeRunForge;
 use std::{
+    fmt::Write as _,
     future::Future,
     task::{Context, Poll, Waker},
 };
@@ -90,11 +91,11 @@ impl World {
         for (at, line) in (1..).zip(headings) {
             let (_, rest) = line.split_once(". ").expect("heading");
             let (severity, title) = rest.split_once(": ").expect("severity");
-            raised += &format!("\n## {at}. {rest}\n\ntext\n");
-            triage += &format!(
+            let _ = write!(raised,"\n## {at}. {rest}\n\ntext\n");
+            let _ = write!(triage,
                 "\n## {at}. accepted: {title}\nraised: codex-{at}\nseverity: {severity}\nfix {at}a (codex-{at}): mend it\n"
             );
-            list += &format!("\n## {at}. {rest}\nFix {at}a: mend it\nsettled: accepted\n");
+            let _ = write!(list,"\n## {at}. {rest}\nFix {at}a: mend it\nsettled: accepted\n");
         }
         if findings.is_empty() {
             raised += "result: none\n";
