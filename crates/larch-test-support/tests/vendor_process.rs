@@ -15,7 +15,8 @@ const VENDORS: [VendorProgram; 3] = [
     VendorProgram::Codex,
     VendorProgram::Cursor,
 ];
-const TIMEOUT_AND_CANCELLATION_DELAY: Duration = Duration::from_secs(1);
+/// Long enough for a fixture to start and write on a busy machine.
+const TIMEOUT_AND_CANCELLATION_DELAY: Duration = Duration::from_secs(15);
 
 struct DelayedCancellation(Duration);
 
@@ -102,58 +103,46 @@ fn every_vendor_replays_success_and_nonzero_exit() {
 #[test]
 fn every_vendor_replays_timeout_and_cancellation_with_partial_output() {
     let harness = VendorProcessHarness::new(&binaries()).expect("vendor harness");
-    let runner = TokioProcessRunner::default();
-    let runtime = runtime();
+    // Each case waits for the whole delay, so all of them wait together.
+    std::thread::scope(|scope| {
+        for vendor in VENDORS {
+            let harness = &harness;
+            scope.spawn(move || replays_timeout(harness, vendor));
+            scope.spawn(move || replays_cancellation(harness, vendor));
+        }
+    });
+}
 
-    for vendor in VENDORS {
-        let timeout_script = VendorScript::new(vendor)
-            .with_chunks([VendorChunk::stdout(format!(
-                "{}-timeout-partial\n",
-                label(vendor)
-            ))])
-            .with_never_exit(true);
-        let timeout_request = harness
-            .request_with(
-                &timeout_script,
-                VendorRunOptions::default().with_timeout(TIMEOUT_AND_CANCELLATION_DELAY),
-            )
-            .expect("timeout request");
-        let error = runtime
-            .block_on(runner.run(timeout_request, &NeverCancelled))
-            .expect_err("never-exit fixture must time out");
-        assert_eq!(error.kind(), ProcessErrorKind::TimedOut, "{vendor:?}");
-        assert_eq!(
-            error.output().expect("timeout partial output").stdout(),
-            format!("{}-timeout-partial\n", label(vendor)).as_bytes(),
-            "{vendor:?}"
-        );
+fn replays_timeout(harness: &VendorProcessHarness, vendor: VendorProgram) {
+    let partial = format!("{}-timeout-partial\n", label(vendor));
+    let script = VendorScript::new(vendor)
+        .with_chunks([VendorChunk::stdout(partial.clone())])
+        .with_never_exit(true);
+    let options = VendorRunOptions::default().with_timeout(TIMEOUT_AND_CANCELLATION_DELAY);
+    let request = harness
+        .request_with(&script, options)
+        .expect("timeout request");
+    let error = runtime()
+        .block_on(TokioProcessRunner::default().run(request, &NeverCancelled))
+        .expect_err("never-exit fixture must time out");
+    assert_eq!(error.kind(), ProcessErrorKind::TimedOut, "{vendor:?}");
+    let output = error.output().expect("timeout partial output");
+    assert_eq!(output.stdout(), partial.as_bytes(), "{vendor:?}");
+}
 
-        let cancel_script = VendorScript::new(vendor)
-            .with_chunks([VendorChunk::stderr(format!(
-                "{}-cancel-partial\n",
-                label(vendor)
-            ))])
-            .with_never_exit(true);
-        let error = runtime
-            .block_on(
-                runner.run(
-                    harness
-                        .request(&cancel_script)
-                        .expect("cancellation request"),
-                    &DelayedCancellation(TIMEOUT_AND_CANCELLATION_DELAY),
-                ),
-            )
-            .expect_err("cancelled fixture must stop");
-        assert_eq!(error.kind(), ProcessErrorKind::Cancelled, "{vendor:?}");
-        assert_eq!(
-            error
-                .output()
-                .expect("cancellation partial output")
-                .stderr(),
-            format!("{}-cancel-partial\n", label(vendor)).as_bytes(),
-            "{vendor:?}"
-        );
-    }
+fn replays_cancellation(harness: &VendorProcessHarness, vendor: VendorProgram) {
+    let partial = format!("{}-cancel-partial\n", label(vendor));
+    let script = VendorScript::new(vendor)
+        .with_chunks([VendorChunk::stderr(partial.clone())])
+        .with_never_exit(true);
+    let cancellation = DelayedCancellation(TIMEOUT_AND_CANCELLATION_DELAY);
+    let request = harness.request(&script).expect("cancellation request");
+    let error = runtime()
+        .block_on(TokioProcessRunner::default().run(request, &cancellation))
+        .expect_err("cancelled fixture must stop");
+    assert_eq!(error.kind(), ProcessErrorKind::Cancelled, "{vendor:?}");
+    let output = error.output().expect("cancellation partial output");
+    assert_eq!(output.stderr(), partial.as_bytes(), "{vendor:?}");
 }
 
 #[cfg(unix)]
@@ -173,7 +162,7 @@ fn timed_out_vendor_leaves_no_live_separate_group_descendant() {
         .request_with(
             &script,
             VendorRunOptions::default()
-                .with_timeout(Duration::from_secs(2))
+                .with_timeout(TIMEOUT_AND_CANCELLATION_DELAY)
                 .with_shutdown_grace(Duration::from_millis(100)),
         )
         .expect("descendant request");
@@ -397,7 +386,7 @@ fn diagnostic_contracts_include_failure_text_truncation_and_redaction() {
     let request = harness
         .request_with(
             &policy,
-            VendorRunOptions::default().with_timeout(Duration::from_secs(2)),
+            VendorRunOptions::default().with_timeout(TIMEOUT_AND_CANCELLATION_DELAY),
         )
         .expect("policy request");
     let error = runtime

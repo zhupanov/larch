@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod release_prepare_tests {
     use super::super::{
-        BumpType, Cancellation, GixRepository, LarchRuntime, PrepareArguments,
+        BumpType, CONCURRENT_READS, Cancellation, GixRepository, LarchRuntime, PrepareArguments,
         ReconcileNotesArguments, ReleasePlanningService, ReleasePullRequest, apply_bump, classify,
         companion_title, flag_tokens, frontmatter, frontmatter_field, idempotency_subject,
         is_bump_subject, is_log_housekeeping, is_release_subject, pr_suffix, prepare_out_dir,
@@ -18,6 +18,8 @@ mod release_prepare_tests {
         collections::{BTreeMap, BTreeSet},
         fs,
         path::Path,
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
     };
 
     #[derive(Default)]
@@ -31,6 +33,10 @@ mod release_prepare_tests {
         fail_associated: bool,
         fail_latest: bool,
         fail_open: bool,
+        /// A pull request answers this many milliseconds minus its number later.
+        pull_delay: u64,
+        reading: AtomicUsize,
+        most_reading: AtomicUsize,
     }
 
     impl ReleasePlanningService for FakeReleaseService {
@@ -60,24 +66,25 @@ mod release_prepare_tests {
             })
         }
 
-        fn pull_request(
+        async fn pull_request(
             &self,
             _cancellation: &dyn ProcessCancellation,
             _owner: &str,
             _repo: &str,
             number: u64,
-        ) -> impl Future<Output = Result<ReleasePullRequest, GitHubOperationError>> {
+        ) -> Result<ReleasePullRequest, GitHubOperationError> {
+            let reading = self.reading.fetch_add(1, Ordering::Relaxed) + 1;
+            self.most_reading.fetch_max(reading, Ordering::Relaxed);
+            let delay = self.pull_delay.saturating_sub(number);
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            self.reading.fetch_sub(1, Ordering::Relaxed);
             if self.failed_pulls.contains(&number) {
-                return std::future::ready(Err(GitHubOperationError::Malformed(
-                    "missing pull request",
-                )));
+                return Err(GitHubOperationError::Malformed("missing pull request"));
             }
-            std::future::ready(
-                self.pulls
-                    .get(&number)
-                    .cloned()
-                    .ok_or(GitHubOperationError::Malformed("missing pull request")),
-            )
+            self.pulls
+                .get(&number)
+                .cloned()
+                .ok_or(GitHubOperationError::Malformed("missing pull request"))
         }
 
         fn commit_pull_requests(
@@ -1241,6 +1248,51 @@ mod release_prepare_tests {
                 .expect_err("missing prepared list")
                 .token,
             "pr-list-read-failed"
+        );
+    }
+
+    #[test]
+    fn pull_requests_are_read_together_in_order_up_to_a_limit() {
+        let fixture = release_repository();
+        let repository = GixRepository::open(fixture.root()).expect("open repository");
+        let head = resolve(&repository, "origin/main").expect("head");
+        let baseline = resolve(&repository, "v1.2.3").expect("baseline");
+        let commit = repository
+            .walk_commits_range(&baseline, &head, 10)
+            .expect("commits")
+            .swap_remove(0);
+        let numbers = 101..=120;
+        let commits: Vec<_> = numbers
+            .clone()
+            .map(|number| {
+                let mut commit = commit.clone();
+                commit.subject = format!("Feature (#{number})").into_bytes();
+                commit
+            })
+            .collect();
+        let service = FakeReleaseService {
+            pull_delay: 200,
+            pulls: numbers
+                .clone()
+                .map(|number| (number, pull_request(number, "Feature")))
+                .collect(),
+            ..FakeReleaseService::default()
+        };
+        let selection = LarchRuntime::paused_current_thread()
+            .expect("test runtime")
+            .block_on(select_pull_requests(
+                &service,
+                &Cancellation::new(),
+                "o",
+                "r",
+                &commits,
+            ))
+            .expect("selection");
+        let selected: Vec<_> = selection.selected.iter().map(|pull| pull.number).collect();
+        assert_eq!(selected, numbers.collect::<Vec<_>>());
+        assert_eq!(
+            service.most_reading.load(Ordering::Relaxed),
+            CONCURRENT_READS
         );
     }
 }

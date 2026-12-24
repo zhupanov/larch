@@ -50,30 +50,31 @@ impl Worktrees<'_> {
         Ok(GitCli::new(self.runner, policy))
     }
 
-    fn change(&self, request: WorktreeRequest) -> Result<(), String> {
+    fn change(&self, request: WorktreeRequest, cancellation: &Cancellation) -> Result<(), String> {
         self.runtime
-            .block_on(
-                self.git(self.repo_root)?
-                    .worktree(request, self.cancellation),
-            )
+            .block_on(self.git(self.repo_root)?.worktree(request, cancellation))
             .map(|_| ())
             .map_err(|error| error.to_string())
     }
 
     fn add(&self, path: &Path, commit: &str) -> Result<(), String> {
-        self.change(WorktreeRequest::Add {
+        let request = WorktreeRequest::Add {
             branch: None,
             detach: true,
             path: WorktreePath::new(path.to_path_buf()).map_err(|error| error.to_string())?,
             start_point: Some(GitRef::new(commit).map_err(|error| error.to_string())?),
-        })
+        };
+        self.change(request, self.cancellation)
     }
 
+    /// Remove a worktree, also after a cancellation. Git's own time limit
+    /// still applies.
     fn remove(&self, path: &Path) -> Result<(), String> {
-        self.change(WorktreeRequest::Remove {
+        let request = WorktreeRequest::Remove {
             force: true,
             path: WorktreePath::new(path.to_path_buf()).map_err(|error| error.to_string())?,
-        })
+        };
+        self.change(request, &Cancellation::new())
     }
 
     /// Check out the tagged commit, if the early commit has the merged sources.
@@ -121,8 +122,12 @@ impl Worktrees<'_> {
         let temporary =
             SecureTempDir::create(&temporary_root, prefix).map_err(|error| error.to_string())?;
         let worktree = temporary.path().join("worktree");
-        self.add(&worktree, commit)?;
-        let result = operate(&worktree);
+        let result = self
+            .add(&worktree, commit)
+            .and_then(|()| operate(&worktree));
+        if result.is_err() && !worktree.exists() {
+            return result;
+        }
         let removed = self.remove(&worktree).map_err(|error| {
             // The temporary directory is reclaimed on drop, but a failed removal
             // leaves the repository's worktree administrative entry behind; name
@@ -132,6 +137,9 @@ impl Worktrees<'_> {
                 worktree.display()
             )
         });
+        if let (Err(_), Err(error)) = (&result, &removed) {
+            eprintln!("release build: {error}");
+        }
         // Surface an operation failure first; otherwise a cleanup failure fails closed.
         result.and_then(|value| removed.map(|()| value))
     }
@@ -740,6 +748,28 @@ mod tests {
             .expect("usable early build");
         claimed.finish(|_| Ok(())).expect("finish");
         assert_eq!(builds(&root).expect("early builds").len(), 0);
+    }
+
+    #[test]
+    fn a_failed_checkout_leaves_no_worktree_behind() {
+        let fixture = Fixture::new();
+        let repo = fixture.repo();
+        // Git has made and recorded the worktree when this hook fails.
+        let hooks = repo.join(".git/hooks");
+        git(
+            &repo,
+            &["config", "core.hooksPath", &hooks.to_string_lossy()],
+        );
+        let hook = hooks.join("post-checkout");
+        fs::create_dir_all(&hooks).expect("hooks");
+        fs::write(&hook, "#!/bin/sh\nexit 1\n").expect("hook");
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("mode");
+        let unused = |_: &Path| -> Result<(), String> { panic!("no checkout") };
+        fixture
+            .worktrees(&repo)
+            .with_temporary(&fixture.tagged, "larch-test-", unused)
+            .expect_err("failed hook");
+        assert_eq!(git(&repo, &["worktree", "list"]).lines().count(), 1);
     }
 
     #[test]

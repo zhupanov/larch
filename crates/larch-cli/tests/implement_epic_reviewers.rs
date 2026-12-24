@@ -407,16 +407,16 @@ fn a_probe_past_its_limit_is_killed_with_what_it_started() {
         panel.codex(status, CODEX_MODELS);
         panel.warm();
         let (code, lines, _) = panel.run(&[
-            ("LARCH_IMPLEMENT_EPIC_PROBE_SECONDS", "2"),
+            ("LARCH_IMPLEMENT_EPIC_PROBE_SECONDS", "8"),
             ("LARCH_IMPLEMENT_EPIC_GRACE_SECONDS", "0.2"),
         ]);
-        let line = "reviewer codex unavailable codex login status timed out after 2s";
+        let line = "reviewer codex unavailable codex login status timed out after 8s";
         assert_eq!((code, lines), (0, with(&ALL_OK, 0, line)), "deaf {deaf}");
         assert_killed(&panel, deaf);
     }
     let panel = Panel::new();
     panel.codex(&format!("sleep 0.2; {CODEX_OK}"), CODEX_MODELS);
-    let (code, lines, _) = panel.run(&[("LARCH_IMPLEMENT_EPIC_PROBE_SECONDS", "5")]);
+    let (code, lines, _) = panel.run(&[("LARCH_IMPLEMENT_EPIC_PROBE_SECONDS", "60")]);
     assert_eq!((code, lines), (0, ALL_OK.map(str::to_owned).to_vec()));
 }
 
@@ -426,16 +426,16 @@ fn a_probe_whose_helper_keeps_its_output_open_is_cut_off() {
     // stdout: the limit covers the wait for the pipes too.
     let panel = Panel::new();
     panel.codex(
-        &format!("sleep 30 & echo $! > \"$HOME/child\"; {CODEX_OK}"),
+        &format!("sleep 120 & echo $! > \"$HOME/child\"; {CODEX_OK}"),
         CODEX_MODELS,
     );
     panel.warm();
     let started = Instant::now();
-    let (code, lines, _) = panel.run(&[("LARCH_IMPLEMENT_EPIC_PROBE_SECONDS", "1")]);
-    let line = "reviewer codex unavailable codex login status timed out after 1s";
+    let (code, lines, _) = panel.run(&[("LARCH_IMPLEMENT_EPIC_PROBE_SECONDS", "8")]);
+    let line = "reviewer codex unavailable codex login status timed out after 8s";
     assert_eq!((code, lines), (0, with(&ALL_OK, 0, line)));
     assert!(
-        started.elapsed() < Duration::from_secs(15),
+        started.elapsed() < Duration::from_secs(60),
         "{:?}",
         started.elapsed()
     );

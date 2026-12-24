@@ -7,9 +7,11 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
+    future::{Future as _, poll_fn},
     path::Path,
     process::ExitCode,
-    time::Duration,
+    task::Poll,
+    time::{Duration, Instant},
 };
 
 use larch_adapters::{
@@ -21,7 +23,7 @@ use larch_adapters::{
         AssetUpload, AttestationOperations, DraftReleaseInput, OctocrabAttestationTransport,
         OctocrabReleaseTransport, ReleaseOperations, RepoSlug,
     },
-    runtime::{Cancellation, LarchRuntime},
+    runtime::{Cancellation, LarchRuntime, cancel_on_shutdown_signal},
 };
 use larch_core::{
     ArtifactAttestationRequest, AsyncClock, GitHubActionsService, GitHubMutationOutcome,
@@ -40,7 +42,7 @@ const ASSET_WORKFLOW: &str = "rust-release-assets.yaml";
 const ASSET_RUN_REGISTRATION_TIMEOUT: Duration = Duration::from_secs(60);
 const ASSET_RUN_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const ASSET_RUN_COMPLETION_TIMEOUT: Duration = Duration::from_hours(1);
-const ASSET_RUN_COMPLETION_INTERVAL: Duration = Duration::from_secs(20);
+const ASSET_RUN_COMPLETION_INTERVAL: Duration = Duration::from_secs(5);
 const ASSET_RUN_NOT_REGISTERED: &str = "dispatched asset workflow run is not registered";
 const ASSET_RUN_NOT_COMPLETED: &str = "asset workflow run did not complete in time";
 const ASSET_RUN_WAIT_CANCELLED: &str = "asset workflow run wait cancelled";
@@ -114,15 +116,38 @@ fn prebuild_at(commit: &str) -> Result<(), String> {
         cancellation: &git.cancellation,
         runner: &git.runner,
     };
+    stop_on_signal(&git.runtime, &git.cancellation)?;
     EarlyBuild::create(&release_cache_root(), &worktrees, commit, |worktree| {
-        release_build::compile(worktree, None)
+        release_build::compile(worktree, None, &git.cancellation)
     })
+}
+
+/// Cancel this command when it is asked to stop.
+///
+/// Build steps lead their own process groups, so an interrupt from the terminal
+/// reaches only this process, which must stop them.
+fn stop_on_signal(runtime: &LarchRuntime, cancellation: &Cancellation) -> Result<(), String> {
+    let cancellation = cancellation.clone();
+    let mut watch =
+        Box::pin(async move { cancel_on_shutdown_signal(&cancellation).await.map(|_| ()) });
+    // The first poll registers the signal handlers, before any step starts.
+    let first = runtime.block_on(poll_fn(|context| Poll::Ready(watch.as_mut().poll(context))));
+    if let Poll::Ready(ended) = first {
+        return ended.map_err(|error| format!("cannot watch for a stop request: {error}"));
+    }
+    runtime.spawn(watch);
+    Ok(())
 }
 
 pub fn build_assets(version: &str, repo: &str, source_commit: &str) -> ExitCode {
     release_common::command(
         ProductionServices::new(),
-        |services| build_assets_with(services, version, repo, source_commit),
+        |services| {
+            stop_on_signal(&services.runtime, &services.cancellation)?;
+            release_build::timed("all of build-assets", || {
+                build_assets_with(services, version, repo, source_commit)
+            })
+        },
         |run| {
             emit_kv("ASSET_RUN_ID", &run.database_id.to_string());
             emit_kv(
@@ -224,7 +249,8 @@ trait Services: release_common::PostMergeReleaseServices {
     fn workflow_run(&self, repo: &GitHubRepositoryRef, id: u64) -> Result<WorkflowRun, String>;
     fn wait_for_asset_run_poll(&self, duration: Duration) -> Result<(), String>;
     fn download_asset(&self, repo: &RepoSlug, asset_id: u64, size: u64) -> Result<Vec<u8>, String>;
-    fn verify_artifact(&self, request: &ArtifactAttestationRequest) -> Result<(), String>;
+    /// Verify every request, loading the trust root once.
+    fn verify_artifacts(&self, requests: &[ArtifactAttestationRequest]) -> Result<(), String>;
 }
 
 type ProductionServices = release_common::ProductionReleaseServices;
@@ -455,12 +481,13 @@ impl Services for ProductionServices {
                 tagged: identity.projection_commit,
                 merged: identity.merged_commit,
             };
-            let build = |worktree: &Path| release_build::build(worktree, identity);
+            let build =
+                |worktree: &Path| release_build::build(worktree, identity, &self.cancellation);
             let early = EarlyBuild::claim(
                 &root,
                 &worktrees,
                 commits,
-                |worktree| release_build::compile(worktree, Some(identity)),
+                |worktree| release_build::compile(worktree, Some(identity), &self.cancellation),
                 |delay| self.wait_for_asset_run_poll(delay),
             )?;
             if let Some(early) = early {
@@ -533,12 +560,18 @@ impl Services for ProductionServices {
             .map_err(|error| error.to_string())
     }
 
-    fn verify_artifact(&self, request: &ArtifactAttestationRequest) -> Result<(), String> {
+    fn verify_artifacts(&self, requests: &[ArtifactAttestationRequest]) -> Result<(), String> {
         let transport = OctocrabAttestationTransport::new(&self.github, &self.cancellation);
-        self.runtime
-            .block_on(AttestationOperations::new(&transport).verify_artifact(request))
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        let operations = AttestationOperations::new(&transport);
+        self.runtime.block_on(async {
+            for request in requests {
+                operations
+                    .verify_artifact(request)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -861,14 +894,16 @@ fn build_assets_with(
     let built = services.build_archive(&identity)?;
     // The build takes minutes, so read the draft again before changing it.
     let release = mutable_draft(services, &slug, &tag)?;
-    services.replace_draft_asset(
-        &slug,
-        &release,
-        &AssetUpload {
-            name: built.name,
-            content: built.archive,
-        },
-    )?;
+    release_build::timed("upload", || {
+        services.replace_draft_asset(
+            &slug,
+            &release,
+            &AssetUpload {
+                name: built.name,
+                content: built.archive,
+            },
+        )
+    })?;
     let filters = WorkflowRunFilters {
         branch: Some(tag.clone()),
         workflow: Some(ASSET_WORKFLOW.to_owned()),
@@ -882,14 +917,16 @@ fn build_assets_with(
         .iter()
         .map(|run| run.database_id)
         .collect();
-    services.dispatch_workflow(&WorkflowDispatchRequest {
-        repository: repository.clone(),
-        workflow: ASSET_WORKFLOW.to_owned(),
-        git_reference: tag.clone(),
-        inputs: BTreeMap::from([("fragment".to_owned(), built.fragment)]),
+    let completed = release_build::timed("signing workflow", || {
+        services.dispatch_workflow(&WorkflowDispatchRequest {
+            repository: repository.clone(),
+            workflow: ASSET_WORKFLOW.to_owned(),
+            git_reference: tag.clone(),
+            inputs: BTreeMap::from([("fragment".to_owned(), built.fragment)]),
+        })?;
+        let run = registered_run(services, &repository, &filters, &earlier, source_commit)?;
+        completed_run(services, &repository, run.database_id)
     })?;
-    let run = registered_run(services, &repository, &filters, &earlier, source_commit)?;
-    let completed = completed_run(services, &repository, run.database_id)?;
     services.forget_archive(&identity);
     Ok(completed)
 }
@@ -933,12 +970,14 @@ fn registered_run(
     }
 }
 
-/// Wait for one run to succeed. A failed read is retried until the deadline.
+/// Wait for one run to succeed. A failed read is retried until the deadline,
+/// which counts the time that reads take.
 fn completed_run(
     services: &dyn Services,
     repository: &GitHubRepositoryRef,
     id: u64,
 ) -> Result<WorkflowRun, String> {
+    let start = Instant::now();
     let mut waited = Duration::ZERO;
     loop {
         let observed = services.workflow_run(repository, id);
@@ -954,13 +993,15 @@ fn completed_run(
                 ))
             };
         }
-        if waited >= ASSET_RUN_COMPLETION_TIMEOUT {
+        let left = ASSET_RUN_COMPLETION_TIMEOUT.saturating_sub(waited.max(start.elapsed()));
+        if left.is_zero() {
             return Err(observed
                 .err()
                 .unwrap_or_else(|| ASSET_RUN_NOT_COMPLETED.to_owned()));
         }
-        services.wait_for_asset_run_poll(ASSET_RUN_COMPLETION_INTERVAL)?;
-        waited = waited.saturating_add(ASSET_RUN_COMPLETION_INTERVAL);
+        let delay = ASSET_RUN_COMPLETION_INTERVAL.min(left);
+        services.wait_for_asset_run_poll(delay)?;
+        waited = waited.saturating_add(delay);
     }
 }
 
@@ -1080,10 +1121,7 @@ fn validate_assets(
         &asset_dir,
         &license_path,
     )?;
-    for request in &attestations {
-        services.verify_artifact(request)?;
-    }
-    Ok(())
+    services.verify_artifacts(&attestations)
 }
 
 fn require_policy(services: &dyn Services, repo: &RepoSlug) -> Result<(), String> {
@@ -1424,7 +1462,16 @@ mod tests {
                 .cloned()
                 .ok_or_else(|| "missing download".to_owned())
         }
-        fn verify_artifact(&self, _request: &ArtifactAttestationRequest) -> Result<(), String> {
+        fn verify_artifacts(&self, requests: &[ArtifactAttestationRequest]) -> Result<(), String> {
+            for request in requests {
+                self.events.borrow_mut().push(format!(
+                    "verify {} {} {} {}",
+                    request.subject().name(),
+                    request.subject().digest(),
+                    request.tag().as_str(),
+                    request.source_commit().as_str()
+                ));
+            }
             self.attestation_error.clone().map_or(Ok(()), Err)
         }
     }
@@ -2282,6 +2329,13 @@ mod tests {
         );
 
         let (assets, downloads) = complete_assets();
+        let verified: Vec<_> = assets
+            .iter()
+            .map(|asset| {
+                let digest = asset.digest().as_str();
+                format!("verify {} {digest} v1.2.3 {PROJECTION}", asset.name())
+            })
+            .collect();
         let complete = FakeServices {
             releases: RefCell::new(vec![Some(draft(assets))]),
             downloads,
@@ -2298,6 +2352,7 @@ mod tests {
             )
             .is_ok()
         );
+        assert_eq!(*complete.events.borrow(), verified);
     }
 
     #[test]
