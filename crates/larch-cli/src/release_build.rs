@@ -9,14 +9,25 @@ use std::{
     env,
     ffi::OsString,
     fs,
+    io::{self, Write as _},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use larch_adapters::{
+    runtime::{Cancellation, ChildProcess as _, LarchRuntime, shutdown_child},
+    spawn_release_cargo,
 };
 
 use crate::{release_assets, release_worktree::require_private};
 
 const TARGET: &str = "aarch64-apple-darwin";
 const DEPLOYMENT_TARGET: &str = "11.0";
+/// How long a `cargo` call may take to end after it is asked to stop. Then it is
+/// killed. The background job runner kills this process 2 s after asking it to
+/// stop.
+const STOP_GRACE: Duration = Duration::from_millis(500);
 /// The only ambient variables the build may see.
 const INHERITED: [&str; 8] = [
     "PATH",
@@ -56,8 +67,13 @@ pub struct BuiltArchive {
 ///
 /// # Errors
 /// Returns a message when the host is not an Apple Silicon Mac, a compile fails,
-/// or `worktree` is not a checkout of the identity's tagged commit.
-pub fn compile(worktree: &Path, identity: Option<&BuildIdentity<'_>>) -> Result<(), String> {
+/// `cancellation` fires, or `worktree` is not a checkout of the identity's
+/// tagged commit.
+pub fn compile(
+    worktree: &Path,
+    identity: Option<&BuildIdentity<'_>>,
+    cancellation: &Cancellation,
+) -> Result<(), String> {
     require_apple_silicon()?;
     let ambient = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
     let mut environment = base_environment(ambient);
@@ -71,12 +87,24 @@ pub fn compile(worktree: &Path, identity: Option<&BuildIdentity<'_>>) -> Result<
     }
     let mut tests = test_arguments();
     tests.push("--no-run");
-    run(worktree, "cargo", &tests, &environment)?;
+    cargo(
+        "early build: test compile",
+        worktree,
+        &tests,
+        &environment,
+        cancellation,
+    )?;
     environment.extend(remap_environment(&roots));
     if let Some(identity) = identity {
         environment.extend(commit_environment(identity));
     }
-    run(worktree, "cargo", &build_arguments(), &environment)
+    cargo(
+        "early build: release compile",
+        worktree,
+        &build_arguments(),
+        &environment,
+        cancellation,
+    )
 }
 
 fn require_apple_silicon() -> Result<(), String> {
@@ -91,52 +119,81 @@ fn require_apple_silicon() -> Result<(), String> {
 ///
 /// # Errors
 /// Returns a message when the host is not an Apple Silicon Mac, the checkout is
-/// not the tagged commit, or any test, build, or executable check fails.
-pub fn build(worktree: &Path, identity: &BuildIdentity<'_>) -> Result<BuiltArchive, String> {
+/// not the tagged commit, `cancellation` fires, or any test, build, or executable
+/// check fails.
+pub fn build(
+    worktree: &Path,
+    identity: &BuildIdentity<'_>,
+    cancellation: &Cancellation,
+) -> Result<BuiltArchive, String> {
     require_apple_silicon()?;
     release_assets::verify_candidate_checkout(worktree, identity.tag, identity.projection_commit)?;
     let ambient = |name: &str| env::var_os(name).filter(|value| !value.is_empty());
     let environment = base_environment(ambient);
     let roots = local_roots(worktree, ambient)?;
 
-    run(worktree, "cargo", &test_arguments(), &environment)?;
+    cargo(
+        "tests",
+        worktree,
+        &test_arguments(),
+        &environment,
+        cancellation,
+    )?;
     let mut build_environment = environment.clone();
     build_environment.extend(remap_environment(&roots));
     build_environment.extend(commit_environment(identity));
-    run(worktree, "cargo", &build_arguments(), &build_environment)?;
+    cargo(
+        "release compile",
+        worktree,
+        &build_arguments(),
+        &build_environment,
+        cancellation,
+    )?;
 
+    timed("executable checks and packaging", || {
+        check_and_package(worktree, identity, &environment, &roots)
+    })
+}
+
+/// Check the compiled release executable, sign it for this Mac, and package it.
+fn check_and_package(
+    worktree: &Path,
+    identity: &BuildIdentity<'_>,
+    environment: &[(OsString, OsString)],
+    roots: &[(String, &'static str)],
+) -> Result<BuiltArchive, String> {
     let binary = worktree.join("target").join(TARGET).join("release/larch");
     let path = binary
         .to_str()
         .ok_or_else(|| "release worktree path is not UTF-8".to_owned())?;
-    let architectures = capture(worktree, "lipo", &["-archs", path], &environment)?;
+    let architectures = capture(worktree, "lipo", &["-archs", path], environment)?;
     if architectures.trim() != "arm64" {
         return Err(format!(
             "release executable architecture is {}, not arm64",
             architectures.trim()
         ));
     }
-    let load_commands = capture(worktree, "otool", &["-l", path], &environment)?;
+    let load_commands = capture(worktree, "otool", &["-l", path], environment)?;
     if minimum_macos(&load_commands) != Some(DEPLOYMENT_TARGET) {
         return Err(format!(
             "release executable does not target macOS {DEPLOYMENT_TARGET}"
         ));
     }
     let bytes = fs::read(&binary).map_err(|error| error.to_string())?;
-    if let Some(root) = embedded_root(&bytes, &roots) {
+    if let Some(root) = embedded_root(&bytes, roots) {
         return Err(format!("release executable embeds the local path {root}"));
     }
     run(
         worktree,
         "codesign",
         &["--force", "--sign", "-", "--timestamp=none", path],
-        &environment,
+        environment,
     )?;
     run(
         worktree,
         "codesign",
         &["--verify", "--verbose=2", path],
-        &environment,
+        environment,
     )?;
     package(worktree, &binary, identity)
 }
@@ -401,6 +458,58 @@ fn command(
     command
 }
 
+/// Run `operate` and report how long it took.
+pub fn timed<T>(label: &str, operate: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let start = Instant::now();
+    let result = operate();
+    let outcome = if result.is_ok() { "done" } else { "failed" };
+    let seconds = start.elapsed().as_secs_f64();
+    say(&format!("{label}: {outcome} after {seconds:.1} s"));
+    result
+}
+
+/// Print one line. A closed stderr must not end a build that has a step running.
+fn say(line: &str) {
+    let _closed = writeln!(io::stderr(), "release build: {line}");
+}
+
+/// Run one `cargo` call with its output on stderr and report how long it took.
+///
+/// A failure or `cancellation` stops the call with every process below it. After
+/// a cancellation, no call starts.
+fn cargo(
+    label: &str,
+    worktree: &Path,
+    arguments: &[&str],
+    environment: &[(OsString, OsString)],
+    cancellation: &Cancellation,
+) -> Result<(), String> {
+    if cancellation.is_cancelled() {
+        return Err("the build was cancelled".to_owned());
+    }
+    say(&format!("{label}: started"));
+    let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
+    timed(label, || {
+        runtime.block_on(async {
+            let mut child = spawn_release_cargo(worktree, arguments, environment)
+                .map_err(|error| format!("{label} could not start: {error}"))?;
+            let failure = tokio::select! {
+                biased;
+                status = child.wait() => match status {
+                    Ok(status) if status.success() => return Ok(()),
+                    Ok(status) => format!("{label} failed: {status}"),
+                    Err(error) => format!("{label} failed: {error}"),
+                },
+                () = cancellation.cancelled() => "the build was cancelled".to_owned(),
+            };
+            Err(match shutdown_child(&mut child, STOP_GRACE).await {
+                Ok(_) => failure,
+                Err(error) => format!("{failure}; {label} may still be running: {error}"),
+            })
+        })
+    })
+}
+
 /// Run one step with its output on stderr, which keeps stdout for result rows.
 fn run(
     worktree: &Path,
@@ -457,6 +566,76 @@ mod tests {
             .iter()
             .find(|(key, _)| key == name)
             .and_then(|(_, value)| value.to_str())
+    }
+
+    /// Make a `cargo` of this script and return an environment that finds it.
+    fn fake_cargo(directory: &Path, script: &str) -> Vec<(OsString, OsString)> {
+        let cargo = directory.join("cargo");
+        fs::write(&cargo, format!("#!/bin/bash\n{script}\n")).expect("cargo");
+        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("mode");
+        let mut path = directory.as_os_str().to_owned();
+        path.push(":/usr/bin:/bin");
+        vec![("PATH".into(), path)]
+    }
+
+    #[test]
+    fn a_cargo_call_sees_only_its_own_environment_and_never_starts_after_a_cancellation() {
+        let directory = tempfile::tempdir().expect("directory");
+        let seen = directory.path().join("seen");
+        let environment = fake_cargo(directory.path(), "/usr/bin/env > seen; exit $(cat code)");
+        let cancellation = Cancellation::new();
+        let call = || cargo("tests", directory.path(), &[], &environment, &cancellation);
+        fs::write(directory.path().join("code"), "0").expect("code");
+        assert_eq!(call(), Ok(()));
+        let names = fs::read_to_string(&seen).expect("environment");
+        assert!(names.contains("PATH=") && !names.contains("HOME="));
+
+        fs::write(directory.path().join("code"), "3").expect("code");
+        assert_eq!(call(), Err("tests failed: exit status: 3".to_owned()));
+
+        fs::remove_file(&seen).expect("remove");
+        cancellation.cancel();
+        assert_eq!(call(), Err("the build was cancelled".to_owned()));
+        assert!(!seen.exists());
+    }
+
+    #[test]
+    fn a_cancelled_cargo_call_stops_with_every_process_below_it() {
+        let directory = tempfile::tempdir().expect("directory");
+        let children = directory.path().join("children");
+        // One child in the call's process group and one in its own group. Both
+        // end by themselves, so a failed test leaves nothing behind for long.
+        let environment = fake_cargo(
+            directory.path(),
+            "sleep 120 & a=$!; set -m; sleep 120 & \
+             ps -o pgid= -p $a > groups; ps -o pgid= -p $! >> groups; \
+             echo \"$a $!\" > new; mv new children; wait",
+        );
+        let cancellation = Cancellation::new();
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while !children.exists() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                cancellation.cancel();
+            });
+            cargo("tests", directory.path(), &[], &environment, &cancellation)
+        });
+        assert_eq!(result, Err("the build was cancelled".to_owned()));
+        let groups = fs::read_to_string(directory.path().join("groups")).expect("groups");
+        let groups: Vec<_> = groups.split_whitespace().collect();
+        assert!(groups.len() == 2 && groups[0] != groups[1], "{groups:?}");
+        let children = fs::read_to_string(&children).expect("children");
+        assert_eq!(children.split_whitespace().count(), 2);
+        for child in children.split_whitespace() {
+            let child = nix::unistd::Pid::from_raw(child.parse().expect("process id"));
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while nix::sys::signal::kill(child, None).is_ok() {
+                assert!(Instant::now() < deadline, "{child} outlived its call");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
     }
 
     #[test]

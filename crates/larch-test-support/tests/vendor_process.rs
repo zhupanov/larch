@@ -15,7 +15,21 @@ const VENDORS: [VendorProgram; 3] = [
     VendorProgram::Codex,
     VendorProgram::Cursor,
 ];
-const TIMEOUT_AND_CANCELLATION_DELAY: Duration = Duration::from_secs(1);
+const TIMEOUT_AND_CANCELLATION_DELAY: Duration = Duration::from_secs(5);
+
+/// Run each fake once with the long default limit. macOS checks a new executable
+/// file when it first starts, and that can take longer than a short limit.
+fn warm(harness: &VendorProcessHarness, vendors: &[VendorProgram]) {
+    for vendor in vendors {
+        let request = harness
+            .request(&VendorScript::new(*vendor))
+            .expect("warm request");
+        let output = runtime()
+            .block_on(TokioProcessRunner::default().run(request, &NeverCancelled))
+            .expect("warm run");
+        assert!(output.status().success(), "{vendor:?}");
+    }
+}
 
 struct DelayedCancellation(Duration);
 
@@ -102,58 +116,47 @@ fn every_vendor_replays_success_and_nonzero_exit() {
 #[test]
 fn every_vendor_replays_timeout_and_cancellation_with_partial_output() {
     let harness = VendorProcessHarness::new(&binaries()).expect("vendor harness");
-    let runner = TokioProcessRunner::default();
-    let runtime = runtime();
+    warm(&harness, &VENDORS);
+    // Each case waits for the whole delay, so all of them wait together.
+    std::thread::scope(|scope| {
+        for vendor in VENDORS {
+            let harness = &harness;
+            scope.spawn(move || replays_timeout(harness, vendor));
+            scope.spawn(move || replays_cancellation(harness, vendor));
+        }
+    });
+}
 
-    for vendor in VENDORS {
-        let timeout_script = VendorScript::new(vendor)
-            .with_chunks([VendorChunk::stdout(format!(
-                "{}-timeout-partial\n",
-                label(vendor)
-            ))])
-            .with_never_exit(true);
-        let timeout_request = harness
-            .request_with(
-                &timeout_script,
-                VendorRunOptions::default().with_timeout(TIMEOUT_AND_CANCELLATION_DELAY),
-            )
-            .expect("timeout request");
-        let error = runtime
-            .block_on(runner.run(timeout_request, &NeverCancelled))
-            .expect_err("never-exit fixture must time out");
-        assert_eq!(error.kind(), ProcessErrorKind::TimedOut, "{vendor:?}");
-        assert_eq!(
-            error.output().expect("timeout partial output").stdout(),
-            format!("{}-timeout-partial\n", label(vendor)).as_bytes(),
-            "{vendor:?}"
-        );
+fn replays_timeout(harness: &VendorProcessHarness, vendor: VendorProgram) {
+    let partial = format!("{}-timeout-partial\n", label(vendor));
+    let script = VendorScript::new(vendor)
+        .with_chunks([VendorChunk::stdout(partial.clone())])
+        .with_never_exit(true);
+    let options = VendorRunOptions::default().with_timeout(TIMEOUT_AND_CANCELLATION_DELAY);
+    let request = harness
+        .request_with(&script, options)
+        .expect("timeout request");
+    let error = runtime()
+        .block_on(TokioProcessRunner::default().run(request, &NeverCancelled))
+        .expect_err("never-exit fixture must time out");
+    assert_eq!(error.kind(), ProcessErrorKind::TimedOut, "{vendor:?}");
+    let output = error.output().expect("timeout partial output");
+    assert_eq!(output.stdout(), partial.as_bytes(), "{vendor:?}");
+}
 
-        let cancel_script = VendorScript::new(vendor)
-            .with_chunks([VendorChunk::stderr(format!(
-                "{}-cancel-partial\n",
-                label(vendor)
-            ))])
-            .with_never_exit(true);
-        let error = runtime
-            .block_on(
-                runner.run(
-                    harness
-                        .request(&cancel_script)
-                        .expect("cancellation request"),
-                    &DelayedCancellation(TIMEOUT_AND_CANCELLATION_DELAY),
-                ),
-            )
-            .expect_err("cancelled fixture must stop");
-        assert_eq!(error.kind(), ProcessErrorKind::Cancelled, "{vendor:?}");
-        assert_eq!(
-            error
-                .output()
-                .expect("cancellation partial output")
-                .stderr(),
-            format!("{}-cancel-partial\n", label(vendor)).as_bytes(),
-            "{vendor:?}"
-        );
-    }
+fn replays_cancellation(harness: &VendorProcessHarness, vendor: VendorProgram) {
+    let partial = format!("{}-cancel-partial\n", label(vendor));
+    let script = VendorScript::new(vendor)
+        .with_chunks([VendorChunk::stderr(partial.clone())])
+        .with_never_exit(true);
+    let cancellation = DelayedCancellation(TIMEOUT_AND_CANCELLATION_DELAY);
+    let request = harness.request(&script).expect("cancellation request");
+    let error = runtime()
+        .block_on(TokioProcessRunner::default().run(request, &cancellation))
+        .expect_err("cancelled fixture must stop");
+    assert_eq!(error.kind(), ProcessErrorKind::Cancelled, "{vendor:?}");
+    let output = error.output().expect("cancellation partial output");
+    assert_eq!(output.stderr(), partial.as_bytes(), "{vendor:?}");
 }
 
 #[cfg(unix)]
@@ -166,6 +169,7 @@ fn timed_out_vendor_leaves_no_live_separate_group_descendant() {
     };
 
     let harness = VendorProcessHarness::new(&binaries()).expect("vendor harness");
+    warm(&harness, &[VendorProgram::Codex]);
     let script = VendorScript::new(VendorProgram::Codex)
         .with_never_exit(true)
         .with_descendant_depth(2);
@@ -173,7 +177,7 @@ fn timed_out_vendor_leaves_no_live_separate_group_descendant() {
         .request_with(
             &script,
             VendorRunOptions::default()
-                .with_timeout(Duration::from_secs(2))
+                .with_timeout(TIMEOUT_AND_CANCELLATION_DELAY)
                 .with_shutdown_grace(Duration::from_millis(100)),
         )
         .expect("descendant request");
@@ -186,7 +190,7 @@ fn timed_out_vendor_leaves_no_live_separate_group_descendant() {
         "unexpected timeout result: {error:?}"
     );
 
-    let pids: Vec<i32> = std::fs::read_to_string(harness.pid_file(0))
+    let pids: Vec<i32> = std::fs::read_to_string(harness.pid_file(1))
         .expect("PID ledger")
         .lines()
         .map(|line| line.parse().expect("numeric PID"))
