@@ -9,6 +9,7 @@ use super::forge::{
 };
 use super::settings::MergeMethod;
 use super::table::{StepKind, StepState, project_of};
+use super::timeline::is_full_sha;
 use std::collections::BTreeMap;
 
 /// One file of a diff against the target: its added and removed lines.
@@ -360,14 +361,14 @@ pub fn branch_protection_blocks() -> Review {
 }
 
 /// What a fresh read says of a merge asked for at `head`; `None` while the
-/// change is open at that head with no conflict, or merged with no revision
-/// shown yet.
+/// change is open at that head with no conflict, or merged with no full commit
+/// id shown yet.
 fn sent_outcome(change: &ChangeRequest, head: &str) -> Option<MergeResult> {
     let moved = change.head != head;
     match change.state {
         ChangeState::Merged if moved => Some(MergeResult::MergedElsewhere(change.head.clone())),
         ChangeState::Merged => {
-            let commit = change.merge_commit.clone().filter(|sha| !sha.is_empty())?;
+            let commit = change.merge_commit.clone().filter(|sha| is_full_sha(sha))?;
             Some(MergeResult::Merged {
                 commit,
                 squash_commit: change.squash_commit.clone(),
@@ -382,13 +383,28 @@ fn sent_outcome(change: &ChangeRequest, head: &str) -> Option<MergeResult> {
     }
 }
 
-/// Settle a merge's answer (an enqueue's, with `queue`) by the change itself.
+/// How a merge was sent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MergeCall {
+    /// A plain merge.
+    Merge,
+    /// An enqueue, or GitLab's auto-merge.
+    Queue,
+    /// The privileged merge of an approval lift.
+    Lifted,
+}
+
+/// Settle a merge's answer by the change itself.
 ///
 /// A failure that leaves the outcome open is [`MergeResult::Unknown`]. That,
 /// an unexplained refusal and a refusal that speaks of a review are read
 /// again, [`approvals::TRIES`] times at most, a pause apart: a conflict or an
-/// owed review needs the forge's evidence, never a message's word. An
-/// unknown outcome the reads don't resolve stays unknown.
+/// owed review needs the forge's evidence, never a message's word. A GitLab
+/// status with 0 approvals left may be stale, so it is no such evidence. After
+/// a lifted merge the change owes its approval again whatever refused it, so
+/// a refusal that claimed no review stays a refusal. A queue lookup that fails
+/// is read again and never says the change is not queued. An unknown outcome
+/// the reads don't resolve stays unknown.
 ///
 /// # Errors
 /// A failure that says the request was not taken: a missing right, or a
@@ -397,7 +413,7 @@ pub async fn settle_merge(
     forge: &dyn RunForge,
     pr: &str,
     head: &str,
-    queue: bool,
+    call: MergeCall,
     answer: Result<MergeResult, Failure>,
 ) -> Result<MergeResult, Failure> {
     let answer = match answer {
@@ -427,14 +443,21 @@ pub async fn settle_merge(
         if change.state == ChangeState::Merged {
             continue;
         }
-        if queue && forge.queued(pr).await == Ok(true) {
-            return Ok(MergeResult::Queued);
+        if call == MergeCall::Queue {
+            match forge.queued(pr).await {
+                Ok(true) => return Ok(MergeResult::Queued),
+                Ok(false) => {}
+                Err(_) => continue,
+            }
         }
         let shown = match &change.mergeable {
-            Mergeability::ReviewRequired(review) => Some(review.clone()),
+            Mergeability::ReviewRequired(review) if review.approvals_left != Some(0) => {
+                Some(review.clone())
+            }
             _ => None,
         };
         match &answer {
+            MergeResult::Refused(_) if call == MergeCall::Lifted => return Ok(answer),
             MergeResult::Refused(_) => {
                 return Ok(shown.map_or(answer, MergeResult::ReviewRequired));
             }
@@ -462,6 +485,9 @@ pub async fn settle_merge(
 
 /// How long after it was sent a merge with an unknown outcome may still
 /// land, in seconds: far past the time either forge gives one request.
+///
+/// After it, a read that shows the change untouched says the merge was not
+/// taken.
 pub const SENT_SECONDS: i64 = 1800;
 
 /// A merge as a landing sent it, kept in the step's directory from just

@@ -1828,36 +1828,60 @@ mod gitlab_tests {
     }
 
     /// Only an MR shown merged at the head asked for is a merge, at the
-    /// revision GitLab names or, after a fast-forward, its own head once the
-    /// target holds it.
+    /// revision GitLab names or, in a fast-forward project, its own head once
+    /// the target holds it.
     #[test]
     fn a_merge_is_what_the_returned_mr_shows() {
         use crate::gitlab::GitLabRunForge;
         use larch_core::implement_epic::forge::{MergeResult, RunForge};
+        let head = "a".repeat(40);
+        let revision = "3e".repeat(20);
         let put = "/api/v4/projects/group%2Fsub%2Fproject/merge_requests/7/merge";
         let branch = "/api/v4/projects/group%2Fsub%2Fproject/repository/branches/main";
-        let base = "/api/v4/projects/group%2Fsub%2Fproject/repository/merge_base?refs%5B%5D=tip&refs%5B%5D=old";
-        let open = merge_request_json("old", "mergeable", None);
+        let base = format!(
+            "/api/v4/projects/group%2Fsub%2Fproject/repository/merge_base?refs%5B%5D=tip&refs%5B%5D={head}"
+        );
+        let open = merge_request_json(&head, "mergeable", None);
         let no_commit = open.replacen("\"opened\"", "\"merged\"", 1);
-        let with_commit = no_commit.replacen(
-            "\"merge_commit_sha\":null",
-            "\"merge_commit_sha\":\"3e6\"",
+        let with_commit = |commit: &str| {
+            no_commit.replacen(
+                "\"merge_commit_sha\":null",
+                &format!("\"merge_commit_sha\":\"{commit}\""),
+                1,
+            )
+        };
+        // A malformed merge commit gives way to nothing else.
+        let malformed = with_commit("3e6").replacen(
+            "\"squash_commit_sha\":null",
+            &format!("\"squash_commit_sha\":\"{revision}\""),
             1,
         );
         let tip = r#"{"name":"main","commit":{"id":"tip"}}"#;
+        let project = |method: &str| {
+            format!(
+                r#"{{"id":42,"path_with_namespace":"group/sub/project","merge_method":"{method}"}}"#
+            )
+        };
         let harness = Harness::new(
             vec![
                 Exchange::new("PUT", put, 200, &open),
                 Exchange::new("PUT", put, 200, &open),
                 Exchange::new("PUT", put, 200, "{}"),
-                Exchange::new("PUT", put, 200, &with_commit),
+                Exchange::new("PUT", put, 200, &with_commit(&revision)),
+                Exchange::new("PUT", put, 200, &malformed),
                 Exchange::new("PUT", put, 200, &no_commit),
+                Exchange::new("GET", P, 200, &project("ff")),
                 Exchange::new("GET", branch, 200, tip),
-                Exchange::new("GET", base, 200, r#"{"id":"old"}"#),
+                Exchange::new("GET", &base, 200, &format!(r#"{{"id":"{head}"}}"#)),
                 Exchange::new("PUT", put, 200, &no_commit),
+                Exchange::new("GET", P, 200, &project("ff")),
                 Exchange::new("GET", branch, 200, tip),
-                Exchange::new("GET", base, 200, r#"{"id":"other"}"#),
+                Exchange::new("GET", &base, 200, r#"{"id":"other"}"#),
+                // A merge commit's target holds the head too.
+                Exchange::new("PUT", put, 200, &no_commit),
+                Exchange::new("GET", P, 200, &project("merge")),
                 Exchange::new("PUT", put, 405, r#"{"message":"405 Method Not Allowed"}"#),
+                Exchange::new("PUT", put, 408, r#"{"message":"408 Request Timeout"}"#),
             ],
             &["fake-token"],
         );
@@ -1871,7 +1895,7 @@ mod gitlab_tests {
             harness.run(RunForge::merge(
                 &forge,
                 mr,
-                "old",
+                &head,
                 larch_core::implement_epic::settings::MergeMethod::Merge,
                 None,
             ))
@@ -1884,17 +1908,20 @@ mod gitlab_tests {
         };
         assert!(matches!(merge(), Ok(MergeResult::Unknown(_))));
         assert!(matches!(
-            harness.run(RunForge::enqueue(&forge, mr, "old")),
+            harness.run(RunForge::enqueue(&forge, mr, &head)),
             Ok(MergeResult::Unknown(_))
         ));
         assert_eq!(
             merge().expect_err("no MR in the answer").kind,
             larch_core::implement_epic::forge::FailureKind::Other
         );
-        assert_eq!(merge(), at_commit("3e6"));
-        assert_eq!(merge(), at_commit("old"));
-        assert!(matches!(merge(), Ok(MergeResult::Unknown(_))));
+        assert_eq!(merge(), at_commit(&revision));
+        assert!(matches!(merge(), Ok(MergeResult::Unknown(_))), "malformed");
+        assert_eq!(merge(), at_commit(&head));
+        assert!(matches!(merge(), Ok(MergeResult::Unknown(_))), "not held");
+        assert!(matches!(merge(), Ok(MergeResult::Unknown(_))), "no ff");
         assert!(matches!(merge(), Ok(MergeResult::Refused(_))));
+        assert!(matches!(merge(), Ok(MergeResult::Unknown(_))), "a 408");
         harness.finish();
     }
 
@@ -1920,7 +1947,7 @@ mod gitlab_tests {
             .replacen("\"state\":\"opened\"", "\"state\":\"merged\"", 1)
             .replacen(
                 "\"squash_commit_sha\":null",
-                "\"squash_commit_sha\":\"5ab\"",
+                "\"squash_commit_sha\":\"5ab05ab05ab05ab05ab05ab05ab05ab05ab05ab0\"",
                 1,
             );
         let tip = r#"{"name":"main","commit":{"id":"tip"}}"#;
@@ -2082,8 +2109,8 @@ mod gitlab_tests {
                     ))
                     .expect("merged"),
                 MergeResult::Merged {
-                    commit: "5ab".to_owned(),
-                    squash_commit: Some("5ab".to_owned())
+                    commit: "5ab05ab05ab05ab05ab05ab05ab05ab05ab05ab0".to_owned(),
+                    squash_commit: Some("5ab05ab05ab05ab05ab05ab05ab05ab05ab05ab0".to_owned())
                 }
             );
         }

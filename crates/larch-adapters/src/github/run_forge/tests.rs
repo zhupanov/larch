@@ -575,20 +575,20 @@ mod github_run_forge_tests {
                     }).to_string()),
                     ("GET", "/repos/o/r/pulls/7") => (200, json!({
                         "title": "Fix it", "body": "Why.",
-                        "state": "open", "merged": false, "head": {"sha": "abc1234", "ref": "b", "repo": null},
+                        "state": "open", "merged": false, "head": {"sha": "abc12340abc12340abc12340abc12340abc12340", "ref": "b", "repo": null},
                         "base": {"ref": "main"}, "draft": false, "html_url": "u", "mergeable_state": "clean"
                     }).to_string()),
                     ("GET", "/repos/o/r/pulls/8") => (200, json!({
                         "state": "open", "merged": false,
-                        "head": {"sha": "abc1234", "ref": "b", "repo": {"full_name": "o/r",
+                        "head": {"sha": "abc12340abc12340abc12340abc12340abc12340", "ref": "b", "repo": {"full_name": "o/r",
                             "clone_url": "https://github.com/o/r.git", "default_branch": "trunk"}},
                         "base": {"ref": "main"}, "draft": false, "html_url": "u", "mergeable_state": "clean"
                     }).to_string()),
-                    ("GET", "/repos/o/r/compare/main...abc1234") => (200, json!({
+                    ("GET", "/repos/o/r/compare/main...abc12340abc12340abc12340abc12340abc12340") => (200, json!({
                         "behind_by": 2, "merge_base_commit": {"sha": "base123"}, "files": []
                     }).to_string()),
                     ("GET", "/repos/o/r/pulls/9" | "/repos/o/r/pulls/10") => {
-                        let head = if path.ends_with("/9") { "nocompare" } else { "noby" };
+                        let head = if path.ends_with("/9") { "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c" } else { "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b" };
                         (200, json!({
                             "state": "open", "merged": false, "head": {"sha": head, "ref": "b", "repo": null},
                             "base": {"ref": "main"}, "draft": false, "html_url": "u", "mergeable_state": "clean"
@@ -598,11 +598,11 @@ mod github_run_forge_tests {
                         let merged = path.ends_with("/11");
                         (200, json!({
                             "state": "closed", "merged": merged, "merge_commit_sha": "m11",
-                            "head": {"sha": "nocompare", "ref": "b", "repo": null},
+                            "head": {"sha": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c", "ref": "b", "repo": null},
                             "base": {"ref": "gone"}, "draft": false, "html_url": "u", "mergeable_state": "unknown"
                         }).to_string())
                     }
-                    ("GET", "/repos/o/r/compare/main...noby") => (200, json!({
+                    ("GET", "/repos/o/r/compare/main...0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b") => (200, json!({
                         "merge_base_commit": {"sha": "base123"}, "files": []
                     }).to_string()),
                     ("PUT", "/repos/o/r/pulls/7/merge") => (403, json!({"message": "Resource not accessible"}).to_string()),
@@ -691,7 +691,7 @@ mod github_run_forge_tests {
         assert_eq!(change.merge_base.as_deref(), Some("base123"));
         assert_eq!(
             change.merge_base_head.as_deref(),
-            Some("abc1234"),
+            Some("abc12340abc12340abc12340abc12340abc12340"),
             "the compare is of the head read"
         );
         assert_eq!(
@@ -712,7 +712,12 @@ mod github_run_forge_tests {
             Some("o/r")
         );
         let denied = forge
-            .merge("o/r#7", "abc1234", MergeMethod::Squash, None)
+            .merge(
+                "o/r#7",
+                "abc12340abc12340abc12340abc12340abc12340",
+                MergeMethod::Squash,
+                None,
+            )
             .await
             .expect_err("denied");
         assert_eq!(denied.kind, FailureKind::Denied);
@@ -751,6 +756,97 @@ mod github_run_forge_tests {
         assert_eq!(closed.merge_commit, None);
     }
 
+    /// Only errors that are all the enqueue's own, of a type that refuses or
+    /// denies, say it was not taken.
+    #[test]
+    fn an_enqueue_answer_is_queued_refused_denied_or_unknown() {
+        let error =
+            |kind: &str| json!({"type": kind, "path": ["enqueuePullRequest"], "message": "m"});
+        let entry = json!({"enqueuePullRequest": {"mergeQueueEntry": {"state": "QUEUED"}}});
+        let none = json!({"enqueuePullRequest": null});
+        assert_eq!(
+            enqueue_result(&json!({"data": entry})),
+            Ok(MergeResult::Queued)
+        );
+        for kind in ["UNPROCESSABLE", "NOT_FOUND"] {
+            let answer = json!({"data": none, "errors": [error(kind)]});
+            assert!(
+                matches!(enqueue_result(&answer), Ok(MergeResult::Refused(_))),
+                "{answer}"
+            );
+        }
+        for kind in ["FORBIDDEN", "INSUFFICIENT_SCOPES"] {
+            let answer = json!({"data": none, "errors": [error("UNPROCESSABLE"), error(kind)]});
+            let denied = enqueue_result(&answer).expect_err("denied");
+            assert_eq!(denied.kind, FailureKind::Denied, "{answer}");
+        }
+        let elsewhere = json!({"type": "NOT_FOUND", "path": ["enqueuePullRequest", "mergeQueueEntry"], "message": "m"});
+        for errors in [
+            json!([{"message": "Something went wrong while executing your query. This may be the result of a timeout"}]),
+            json!([error("UNPROCESSABLE"), error("SERVICE_UNAVAILABLE")]),
+            json!([{"type": "UNPROCESSABLE", "message": "m"}]),
+            json!([elsewhere]),
+            json!("timeout"),
+            json!([]),
+            Value::Null,
+        ] {
+            let answer = json!({"data": none, "errors": errors});
+            assert!(
+                matches!(enqueue_result(&answer), Ok(MergeResult::Unknown(_))),
+                "{answer}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_queue_lookup_or_pr_read_that_shows_nothing_fails() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(unclear_reads());
+    }
+
+    async fn unclear_reads() {
+        let cancellation = crate::runtime::Cancellation::new();
+        for (answer, queued) in [
+            (
+                r#"{"data":{"repository":{"pullRequest":{"mergeQueueEntry":{"state":"QUEUED"}}}}}"#,
+                Some(true),
+            ),
+            (
+                r#"{"data":{"repository":{"pullRequest":{"mergeQueueEntry":null}}}}"#,
+                Some(false),
+            ),
+            (r#"{"data":{"repository":{"pullRequest":null}}}"#, None),
+            (r#"{"data":null}"#, None),
+        ] {
+            let service = routed(answer);
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            assert_eq!(forge.queued("o/r#7").await.ok(), queued, "{answer}");
+        }
+        let head = json!({"sha": "a".repeat(40), "ref": "b"});
+        for pull in [
+            json!({}),
+            json!({"merged": false, "head": head}),
+            json!({"state": "odd", "merged": false, "head": head}),
+            json!({"state": "closed", "head": head}),
+            json!({"state": "closed", "merged": true}),
+            json!({"state": "closed", "merged": false, "head": {"sha": "abc1234", "ref": "b"}}),
+        ] {
+            let (service, _) = scripted(vec![
+                ("GET", "/repos/o/r/pulls/7", 200, pull.clone()),
+                (
+                    "POST",
+                    "/graphql",
+                    200,
+                    serde_json::from_str(PR_STATE).expect("PR state"),
+                ),
+            ]);
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            let unread = forge.read_change("o/r#7").await.expect_err("unread");
+            assert_eq!(unread.kind, FailureKind::Other, "{pull}");
+        }
+    }
+
     /// A flag the method contradicts is refused before any call; the other
     /// protocol-2 calls need no call on GitHub.
     async fn routed_squash_and_source(forge: &GitHubRunForge<'_>) {
@@ -760,13 +856,23 @@ mod github_run_forge_tests {
             (MergeMethod::Rebase, Some(true)),
         ] {
             let refused = forge
-                .merge("o/r#7", "abc1234", method, squash)
+                .merge(
+                    "o/r#7",
+                    "abc12340abc12340abc12340abc12340abc12340",
+                    method,
+                    squash,
+                )
                 .await
                 .expect_err("refused");
             assert_eq!(refused.kind, FailureKind::Rejected);
         }
         let flagged = forge
-            .merge("o/r#7", "abc1234", MergeMethod::Squash, Some(true))
+            .merge(
+                "o/r#7",
+                "abc12340abc12340abc12340abc12340abc12340",
+                MergeMethod::Squash,
+                Some(true),
+            )
             .await
             .expect_err("sent");
         assert_eq!(flagged.kind, FailureKind::Denied, "the method decides");
@@ -784,7 +890,11 @@ mod github_run_forge_tests {
         );
         assert_eq!(
             forge
-                .rebase("o/r#7", "abc1234", RebaseWait::PROTOCOL_2)
+                .rebase(
+                    "o/r#7",
+                    "abc12340abc12340abc12340abc12340abc12340",
+                    RebaseWait::PROTOCOL_2
+                )
                 .await
                 .expect("rebase"),
             RebaseResult::Unavailable
@@ -1300,24 +1410,24 @@ mod github_run_forge_tests {
                 "GET",
                 "/repos/o/r/pulls/7",
                 200,
-                json!({"state": "open", "head": {"sha": "a", "ref": "b", "repo": {"full_name": "fork/r"}},
+                json!({"state": "open", "head": {"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "ref": "b", "repo": {"full_name": "fork/r"}},
                     "base": {"ref": "main"}}),
             ),
             (
                 "GET",
                 "/repos/o/r/pulls/8",
                 200,
-                json!({"state": "open", "head": {"sha": "a", "ref": "b", "repo": null}, "base": {"ref": "main"}}),
+                json!({"state": "open", "head": {"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "ref": "b", "repo": null}, "base": {"ref": "main"}}),
             ),
             (
                 "GET",
-                "/repos/o/r/compare/main...a",
+                "/repos/o/r/compare/main...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 200,
                 json!({"behind_by": 0}),
             ),
             (
                 "GET",
-                "/repos/o/r/compare/main...a",
+                "/repos/o/r/compare/main...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 200,
                 json!({"behind_by": 0}),
             ),
@@ -2553,7 +2663,9 @@ mod github_run_forge_tests {
                 "merge_base_commit": {"sha": "mb"}});
             ("GET", route, 200, answer)
         };
-        let from = "/repos/o/r/compare/fix/%239755%2541%2B%26...h1";
+        let head = "1111111111111111111111111111111111111111";
+        let from =
+            "/repos/o/r/compare/fix/%239755%2541%2B%26...1111111111111111111111111111111111111111";
         let to = "/repos/o/r/compare/main...fix/%239755%2541%2B%26";
         let (service, _) = scripted(vec![
             (
@@ -2566,7 +2678,7 @@ mod github_run_forge_tests {
                 "GET",
                 "/repos/o/r/pulls/5",
                 200,
-                json!({"state": "open", "merged": false, "head": {"sha": "h1", "ref": "b"},
+                json!({"state": "open", "merged": false, "head": {"sha": head, "ref": "b"},
                     "base": {"ref": ODD_REF}}),
             ),
             (
@@ -2589,8 +2701,8 @@ mod github_run_forge_tests {
         let forge = GitHubRunForge::new(&service, &cancellation);
         let found = forge.find_change("o/r", ODD_REF).await.expect("found");
         assert_eq!(found.expect("a PR").reference, "o/r#5");
-        assert!(forge.behind_of("o/r", ODD_REF, "h1").await.expect("behind"));
-        for (left, right) in [(ODD_REF, "h1"), ("main", ODD_REF)] {
+        assert!(forge.behind_of("o/r", ODD_REF, head).await.expect("behind"));
+        for (left, right) in [(ODD_REF, head), ("main", ODD_REF)] {
             forge.diff("o/r", left, right).await.expect("diff");
             let base = forge.merge_base("o/r", left, right).await.expect("base");
             assert_eq!(base.as_deref(), Some("mb"));

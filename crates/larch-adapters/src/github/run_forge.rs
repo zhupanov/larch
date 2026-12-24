@@ -41,6 +41,7 @@ use larch_core::{
         ops::ChildStatus,
         settings::MergeMethod,
         table::{project_of, reference_parts},
+        timeline::is_full_sha,
     },
     strip_lifecycle_prefix,
 };
@@ -1452,19 +1453,7 @@ impl<'a> GitHubRunForge<'a> {
                     "the PR's answer says nothing of a merge queue",
                 )
             })?;
-        let state = match (
-            text(&value, "state").as_str(),
-            value.get("merged").and_then(Value::as_bool),
-        ) {
-            (_, Some(true)) => ChangeState::Merged,
-            ("open", _) => ChangeState::Open,
-            _ => ChangeState::Closed,
-        };
-        let head = value
-            .pointer("/head/sha")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
+        let (state, head) = state_and_head(&value)?;
         let base = value
             .pointer("/base/ref")
             .and_then(Value::as_str)
@@ -1883,6 +1872,66 @@ impl<'a> GitHubRunForge<'a> {
     }
 }
 
+/// The state and head a PR's REST answer shows. One with no known state or no
+/// full head is a failed read, never a closed PR.
+fn state_and_head(value: &Value) -> Result<(ChangeState, String), Failure> {
+    let state = match (
+        text(value, "state").as_str(),
+        value.get("merged").and_then(Value::as_bool),
+    ) {
+        (_, Some(true)) => ChangeState::Merged,
+        ("open", _) => ChangeState::Open,
+        ("closed", Some(false)) => ChangeState::Closed,
+        _ => {
+            let why = "the PR's answer shows no known state";
+            return Err(failure(FailureKind::Other, why));
+        }
+    };
+    let head = value.pointer("/head/sha").and_then(Value::as_str);
+    let head = head
+        .filter(|sha| is_full_sha(sha))
+        .ok_or_else(|| failure(FailureKind::Other, "the PR's answer names no full head"))?;
+    Ok((state, head.to_owned()))
+}
+
+/// Map an enqueue's GraphQL answer. It is refused, or denied, only when every
+/// error is the mutation's own and its type says so; GitHub's timeouts and
+/// partial answers leave the outcome open.
+///
+/// # Errors
+/// A missing right.
+pub fn enqueue_result(answer: &Value) -> Result<MergeResult, Failure> {
+    let empty = Vec::new();
+    let errors = match answer.get("errors") {
+        None | Some(Value::Null) => &empty,
+        Some(Value::Array(errors)) => errors,
+        Some(other) => return Ok(MergeResult::Unknown(other.to_string())),
+    };
+    if errors.is_empty() {
+        let entry = answer.pointer("/data/enqueuePullRequest/mergeQueueEntry");
+        return Ok(if entry.is_some_and(Value::is_object) {
+            MergeResult::Queued
+        } else {
+            MergeResult::Unknown("GitHub's answer names no queue entry".to_owned())
+        });
+    }
+    let detail = Value::from(errors.clone()).to_string();
+    let mut denied = false;
+    for error in errors {
+        let kind = text(error, "type");
+        let own = error.get("path") == Some(&json!(["enqueuePullRequest"]));
+        match kind.as_str() {
+            "UNPROCESSABLE" | "NOT_FOUND" if own => {}
+            "FORBIDDEN" | "INSUFFICIENT_SCOPES" if own => denied = true,
+            _ => return Ok(MergeResult::Unknown(detail)),
+        }
+    }
+    if denied {
+        return Err(failure(FailureKind::Denied, detail));
+    }
+    Ok(MergeResult::Refused(detail))
+}
+
 /// Map a REST merge answer. Only `merged: true` with a full commit id is a
 /// merge. A refusal's words name what it claims, a claim
 /// [`settle_merge`](larch_core::implement_epic::landing::settle_merge) checks:
@@ -1898,12 +1947,10 @@ pub fn merge_result(status: u16, value: &Value) -> MergeResult {
     let answered = || format!("GitHub answered {status}: {message}");
     let review = |kind| MergeResult::ReviewRequired(Review::new(kind, message.as_str()));
     match status {
-        200 if merged && larch_core::implement_epic::timeline::is_full_sha(&sha) => {
-            MergeResult::Merged {
-                commit: sha,
-                squash_commit: None,
-            }
-        }
+        200 if merged && is_full_sha(&sha) => MergeResult::Merged {
+            commit: sha,
+            squash_commit: None,
+        },
         409 => MergeResult::HeadMoved,
         405 if lower.contains("already in progress") => MergeResult::Unknown(answered()),
         405 if lower.contains("base branch was modified") => MergeResult::Refused(answered()),
@@ -2908,23 +2955,10 @@ impl GitHubRunForge<'_> {
     async fn enqueue(&self, change: &str, head: &str) -> Result<MergeResult, Failure> {
         let (_, value) = self.change(change).await?;
         let mutation = "mutation($id:ID!,$head:GitObjectID){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{state}}}";
-        match self
-            .graphql(
-                mutation,
-                json!({"id": text(&value, "node_id"), "head": head}),
-            )
-            .await
-        {
-            Ok(data)
-                if data
-                    .pointer("/enqueuePullRequest/mergeQueueEntry")
-                    .is_some_and(Value::is_object) =>
-            {
-                Ok(MergeResult::Queued)
-            }
-            Ok(_) => Ok(MergeResult::Unknown(
-                "GitHub's answer names no queue entry".to_owned(),
-            )),
+        let variables = json!({"id": text(&value, "node_id"), "head": head});
+        let body = json!({"query": mutation, "variables": variables});
+        match self.json(Method::Post, "/graphql", Some(&body)).await {
+            Ok(answer) => enqueue_result(&answer),
             Err(error) if error.kind == FailureKind::Rejected => {
                 Ok(MergeResult::Refused(error.detail))
             }
@@ -2937,9 +2971,14 @@ impl GitHubRunForge<'_> {
         let query = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){mergeQueueEntry{state}}}}";
         let variables = json!({"o": repository.owner(), "r": repository.name(), "n": number});
         let data = self.graphql(query, variables).await?;
-        Ok(data
-            .pointer("/repository/pullRequest/mergeQueueEntry")
-            .is_some_and(Value::is_object))
+        match data.pointer("/repository/pullRequest/mergeQueueEntry") {
+            Some(Value::Object(_)) => Ok(true),
+            Some(Value::Null) => Ok(false),
+            _ => Err(failure(
+                FailureKind::Other,
+                "the PR's answer says nothing of a queue entry",
+            )),
+        }
     }
 
     async fn close_change(&self, change: &str) -> Result<(), Failure> {

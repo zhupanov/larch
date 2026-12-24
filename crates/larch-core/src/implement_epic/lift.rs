@@ -20,7 +20,7 @@ use super::forge::{
     ApprovalTarget, Authorization, ChangeRequest, ChangeState, Failure, ForgeKind, Kept,
     LiftReport, LiftRequest, MergeResult, Owed, Requirement, RunForge,
 };
-use super::landing::settle_merge;
+use super::landing::{MergeCall, settle_merge};
 use super::settings::ENV_PREFIX;
 use super::table::reference_parts;
 use serde::{Deserialize, Serialize};
@@ -575,7 +575,7 @@ async fn send_merges(
         let sent = forge
             .merge(request.change, request.head, *method, request.merge.squash)
             .await;
-        answer = settle_merge(forge, request.change, request.head, false, sent).await;
+        answer = settle_merge(forge, request.change, request.head, MergeCall::Lifted, sent).await;
         if !matches!(answer, Ok(MergeResult::MethodNotAllowed)) {
             break;
         }

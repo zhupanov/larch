@@ -321,7 +321,8 @@ pub struct ChangeRequest {
     /// `squash_on_merge`, where the version gives it); `None` on GitHub.
     pub squash_on_merge: Option<bool>,
     /// The forge is still working out the merge status (GitLab `checking`,
-    /// `unchecked`, `preparing`, `approvals_syncing`).
+    /// `unchecked`, `preparing`, `approvals_syncing`), or is carrying out a
+    /// merge (a `locked` MR).
     pub checking: bool,
     /// The forge's merge status still says it is a draft (GitLab
     /// `draft_status`), which can lag a mark-ready.

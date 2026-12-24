@@ -55,6 +55,7 @@ use larch_core::{
         ops::ChildStatus,
         parse_utc,
         settings::MergeMethod,
+        timeline::is_full_sha,
         utc_seconds,
     },
     redact_issue_text_outbound,
@@ -1256,6 +1257,8 @@ impl<'a> GitLabRunForge<'a> {
                 "GitLab's answer doesn't show the MR merged at that head".to_owned(),
             )),
             Err(error) => match error.kind() {
+                // A 408 is a timeout: GitLab may have taken the request.
+                _ if error.status() == Some(408) => Ok(MergeResult::Unknown(error.to_string())),
                 GitLabErrorKind::HeadMismatch => Ok(MergeResult::HeadMoved),
                 GitLabErrorKind::NotMergeable
                 | GitLabErrorKind::MergeFailed
@@ -1270,8 +1273,9 @@ impl<'a> GitLabRunForge<'a> {
     }
 
     /// The commit a merged MR landed as: its merge commit, else its squash
-    /// commit, else, after a fast-forward, its own head, once the target
-    /// branch holds it.
+    /// commit, else, in a fast-forward project, its own head, once the target
+    /// branch holds it: a merge commit's target holds it too. An id that is no
+    /// full commit id names no revision, and nothing else is taken for it.
     async fn landed_revision(
         &self,
         project: &GitLabProjectPath,
@@ -1279,9 +1283,13 @@ impl<'a> GitLabRunForge<'a> {
     ) -> Option<String> {
         let named = request.merge_commit_sha.as_ref();
         if let Some(commit) = named.or(request.squash_commit_sha.as_ref()) {
-            return Some(commit.clone());
+            return is_full_sha(commit).then(|| commit.clone());
         }
-        let head = request.sha.as_deref()?;
+        let head = request.sha.as_deref().filter(|sha| is_full_sha(sha))?;
+        let settings = self.client.project(project, self.cancellation).await.ok()?;
+        if settings.merge_method != GitLabMergeMethod::FastForward {
+            return None;
+        }
         let target = &request.target_branch;
         let tip = self.client.branch(project, target, self.cancellation).await;
         let tip = tip.ok()?.commit.id;
@@ -1502,7 +1510,8 @@ pub fn required_pipeline(
 /// Map a merge request to the run's view.
 #[must_use]
 pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeRequest {
-    // `locked` is a merge GitLab is still carrying out: the MR is open.
+    // `locked` is a merge GitLab is still carrying out: the MR is open, its
+    // status still being worked out.
     let state = match request.state {
         GitLabState::Merged => ChangeState::Merged,
         GitLabState::Closed => ChangeState::Closed,
@@ -1536,7 +1545,8 @@ pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeReque
         squash: request.squash,
         squash_on_merge: request.squash_on_merge,
         checking: request.detailed_merge_status.class()
-            == larch_core::gitlab::GitLabMergeStatusClass::Transient,
+            == larch_core::gitlab::GitLabMergeStatusClass::Transient
+            || request.state == GitLabState::Locked,
         not_ready: request.detailed_merge_status == GitLabDetailedMergeStatus::DraftStatus,
         source_project: None,
     }

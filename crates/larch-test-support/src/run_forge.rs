@@ -2038,7 +2038,10 @@ impl RunForge for FakeRunForge {
     }
 
     fn queued<'a>(&'a self, change: &'a str) -> RunFuture<'a, bool> {
-        boxed(Ok(self.state().queued.contains(change)))
+        boxed(
+            self.check("queued")
+                .map(|()| self.state().queued.contains(change)),
+        )
     }
 
     fn read_pause(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {

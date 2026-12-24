@@ -9,9 +9,10 @@ mod landing_rules_tests {
             ChangeState, ForgeKind, MergeResult, Mergeability, Review, ReviewKind, RunForge as _,
             UpdateResult,
         },
-        landing::{Change, FileChange, SENT_SECONDS, SentMerge, settle_merge},
+        landing::{Change, FileChange, MergeCall, SENT_SECONDS, SentMerge, settle_merge},
         table::{StateTable, Step, StepKind, StepState},
     };
+    use larch_test_support::CallHook;
 
     fn change_of(line: &str) -> Change {
         Change::from([(
@@ -642,7 +643,7 @@ mod landing_rules_tests {
             sent.count()
         };
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            for end in ["merged", "elsewhere", "moved", "old", "conflict"] {
+            for end in ["merged", "malformed", "moved", "old", "conflict"] {
                 let (world, pr) = agreed(kind, "unknown");
                 world
                     .forge
@@ -665,30 +666,257 @@ mod landing_rules_tests {
                             change.state = ChangeState::Merged;
                             change.merge_commit = Some("c".repeat(40));
                         }
-                        "elsewhere" => {
+                        "malformed" => {
                             change.state = ChangeState::Merged;
-                            change.head = "d".repeat(40);
+                            change.merge_commit = Some("3e6".to_owned());
                         }
                         "conflict" => change.mergeable = Mergeability::Conflict,
                         "moved" => sent.head = "e".repeat(40),
                         _ => sent.at -= SENT_SECONDS,
                     }
-                    state.changes.insert(pr.clone(), change);
+                    state.changes.insert(pr, change);
                     drop(state);
                 }
                 std::fs::write(&path, sent.line()).expect("write");
                 let last = landed(&world).last().cloned().expect("a last line");
                 match end {
-                    "elsewhere" => assert!(
-                        last.starts_with(&format!("blocked {pr} merged at ddd")),
-                        "{last}"
-                    ),
+                    "malformed" => assert_eq!(last, blocked),
                     "conflict" => assert!(last.starts_with("conflict "), "{last}"),
                     _ => assert!(last.contains("merged s1"), "{end}: {last}"),
                 }
                 assert_eq!(merges(&world), usize::from(matches!(end, "moved" | "old")));
-                assert!(!path.exists(), "{end}");
+                assert_eq!(path.exists(), end == "malformed", "{end}");
             }
+        }
+    }
+
+    /// Past its time a merge with no known outcome is sent again only once a
+    /// read shows it was not taken; else the landing stays blocked and keeps
+    /// the file.
+    #[test]
+    fn an_old_unknown_outcome_needs_a_read_that_shows_it_untaken() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            for (queue, unread) in [
+                (false, "read_change"),
+                (false, "checking"),
+                (true, "queued"),
+            ] {
+                let (world, pr) = agreed(kind, "old");
+                let head = world.forge.state().changes[&pr].head.clone();
+                let path = sent_file(&world);
+                let sent = SentMerge {
+                    pr: pr.clone(),
+                    head: head.clone(),
+                    agreed: head,
+                    queue,
+                    at: world.pace.now() - SENT_SECONDS,
+                };
+                std::fs::write(&path, sent.line()).expect("write");
+                let obscure = |on: bool| {
+                    let mut state = world.forge.state();
+                    if unread == "checking" {
+                        state.changes.get_mut(&pr).expect("pr").checking = on;
+                    } else {
+                        // The landing's own first read of the PR passes.
+                        let passes = u32::from(unread == "read_change");
+                        state.pass_first.insert(unread.to_owned(), passes);
+                        let fails = if on { 100 } else { 0 };
+                        state.fail_times.insert(unread.to_owned(), fails);
+                    }
+                };
+                obscure(true);
+                let blocked = format!("blocked merge outcome unknown {pr}");
+                assert_eq!(landed(&world).last(), Some(&blocked), "{unread}");
+                assert!(path.exists(), "{unread}");
+                obscure(false);
+                let last = landed(&world).last().cloned();
+                assert_eq!(last.as_deref(), Some("merged s1"), "{unread}");
+                assert!(!path.exists(), "{unread}");
+            }
+        }
+    }
+
+    /// Script a PR merged at another head just as its merge or enqueue is
+    /// sent, and that call's own answer.
+    fn merges_elsewhere(world: &World, pr: &str, queue: bool, answer: MergeResult) {
+        let mut state = world.forge.state();
+        state.changes.get_mut(pr).expect("pr").queue = queue;
+        state.merges.insert(pr.to_owned(), [answer].into());
+        let (forge, pr) = (world.forge.clone(), pr.to_owned());
+        let hook = move || {
+            let mut state = forge.state();
+            let change = state.changes.get_mut(&pr).expect("pr");
+            change.state = ChangeState::Merged;
+            change.head = "d".repeat(40);
+            change.merge_commit = Some("c".repeat(40));
+            drop(state);
+        };
+        state
+            .before
+            .insert("merge".to_owned(), CallHook(Box::new(hook)));
+    }
+
+    /// A PR merged at another head is reported by every landing, whichever
+    /// read found it, until the step agrees to the head it merged at.
+    #[test]
+    fn a_merge_at_another_head_stays_reported() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            for (queue, answer) in [
+                (false, MergeResult::Unknown("502".to_owned())),
+                (false, MergeResult::HeadMoved),
+                (true, MergeResult::Queued),
+            ] {
+                let (world, pr) = agreed(kind, "elsewhere");
+                merges_elsewhere(&world, &pr, queue, answer.clone());
+                let at = "d".repeat(40);
+                let blocked = format!("blocked {pr} merged at {at}, not at abcdef1");
+                for _ in 0..3 {
+                    assert_eq!(landed(&world).last(), Some(&blocked), "{answer:?}");
+                    assert!(sent_file(&world).exists(), "{answer:?}");
+                }
+                let mut table = world.run.table().expect("table");
+                table.get_mut("s1").expect("s1").head = vec![at];
+                world.run.save_table(&table).expect("table");
+                let last = landed(&world).last().cloned();
+                assert_eq!(last.as_deref(), Some("already-merged s1"), "{answer:?}");
+                assert!(!sent_file(&world).exists(), "{answer:?}");
+            }
+        }
+    }
+
+    /// A merge sent at a head the landing adopted, its outcome known only to
+    /// the next landing, is the step's own: `land-record` has since taken
+    /// that head for the agreed one.
+    #[test]
+    fn a_merge_sent_at_an_adopted_head_lands_on_the_next_landing() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            for queued in [false, true] {
+                let (world, pr) = agreed(kind, "adopted");
+                let project = pr.split(['#', '!']).next().expect("project").to_owned();
+                let adopted = "b".repeat(40);
+                let checks = vec![vec![check("test", Conclusion::Success)]];
+                world.forge.script_checks(&project, &adopted, checks);
+                {
+                    let mut state = world.forge.state();
+                    state.changes.get_mut(&pr).expect("pr").mergeable = Mergeability::Behind;
+                    let updated = UpdateResult::Updated(adopted.clone());
+                    state.updates.insert(pr.clone(), [updated].into());
+                    let unknown = MergeResult::Unknown("502".to_owned());
+                    state.merges.insert(pr.clone(), [unknown].into());
+                }
+                let lines = landed(&world);
+                let blocked = format!("blocked merge outcome unknown {pr}");
+                assert_eq!(lines.last(), Some(&blocked), "{lines:?}");
+                let output = lines.join("\n");
+                let record = record_landing(world.dyn_forge(), &world.run, "s1", &output);
+                block_on(record).expect("record");
+                let table = world.run.table().expect("table");
+                let step = table.get("s1").expect("s1");
+                assert_eq!(step.head, vec![adopted.clone()]);
+                {
+                    let mut state = world.forge.state();
+                    let change = state.changes.get_mut(&pr).expect("pr");
+                    change.state = ChangeState::Merged;
+                    change.merge_commit = Some("c".repeat(40));
+                    drop(state);
+                }
+                // Agreed to neither the head sent nor the one it was sent for.
+                let mut other = table.clone();
+                other.get_mut("s1").expect("s1").head = vec!["e".repeat(40)];
+                world.run.save_table(&other).expect("table");
+                let mut not = format!(
+                    "blocked {pr} merged at {adopted}, not at {}",
+                    "e".repeat(40)
+                );
+                if queued {
+                    let path = sent_file(&world);
+                    let text = std::fs::read_to_string(&path).expect("sent");
+                    let mut sent = SentMerge::parse(&text).expect("a sent merge");
+                    sent.queue = true;
+                    std::fs::write(&path, sent.line()).expect("write");
+                    let mut state = world.forge.state();
+                    state.changes.get_mut(&pr).expect("pr").state = ChangeState::Open;
+                    state.queued.insert(pr.clone());
+                    drop(state);
+                    not = not.replace("merged at", "is queued at");
+                }
+                assert_eq!(landed(&world).last(), Some(&not));
+                assert!(sent_file(&world).exists());
+                world.run.save_table(&table).expect("table");
+                let mut state = world.forge.state();
+                state.changes.get_mut(&pr).expect("pr").state = ChangeState::Merged;
+                drop(state);
+                let lines = landed(&world);
+                assert_eq!(lines.last().map(String::as_str), Some("already-merged s1"));
+                let head = format!("head {pr} {adopted} {}", "c".repeat(40));
+                assert!(lines.contains(&head), "{lines:?}");
+            }
+        }
+    }
+
+    /// A queue's merge counts only at a full commit id.
+    #[test]
+    fn a_queued_merge_with_a_malformed_revision_is_not_landed() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (world, pr) = agreed(kind, "malformed");
+            merges_elsewhere(&world, &pr, true, MergeResult::Queued);
+            let hook = world.forge.state().before.remove("merge");
+            let (forge, reference) = (world.forge.clone(), pr.clone());
+            let merge = move || {
+                hook.expect("the hook").0();
+                let mut state = forge.state();
+                let change = state.changes.get_mut(&reference).expect("pr");
+                change.head = "abcdef1".to_owned();
+                change.merge_commit = Some("3e6".to_owned());
+                drop(state);
+            };
+            let hook = CallHook(Box::new(merge));
+            world.forge.state().before.insert("merge".to_owned(), hook);
+            let last = landed(&world).last().cloned().expect("a last line");
+            assert!(last.starts_with(&format!("red {pr} failed ")), "{last}");
+        }
+    }
+
+    /// What a status is worth as evidence: GitLab's with 0 approvals left
+    /// may be stale, a lifted merge's approval is owed again, and a failed
+    /// queue lookup never says the PR is not queued.
+    #[test]
+    fn a_settled_answer_takes_only_the_forge_s_evidence() {
+        let settled = |world: &World, pr: &str, call, answer: &MergeResult| {
+            let sent = Ok(answer.clone());
+            let settled = settle_merge(world.dyn_forge(), pr, "abcdef1", call, sent);
+            block_on(settled).expect("settled")
+        };
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (world, pr) = agreed(kind, "evidence");
+            let refused = MergeResult::Refused("no".to_owned());
+            for (left, owed) in [(None, true), (Some(1), true), (Some(0), false)] {
+                let mut review = Review::new(ReviewKind::Approval, "not_approved");
+                review.approvals_left = left;
+                world
+                    .forge
+                    .state()
+                    .changes
+                    .get_mut(&pr)
+                    .expect("pr")
+                    .mergeable = Mergeability::ReviewRequired(review.clone());
+                let expected = if owed {
+                    MergeResult::ReviewRequired(review)
+                } else {
+                    refused.clone()
+                };
+                assert_eq!(settled(&world, &pr, MergeCall::Merge, &refused), expected);
+                assert_eq!(settled(&world, &pr, MergeCall::Lifted, &refused), refused);
+            }
+            let unknown = MergeResult::Unknown("502".to_owned());
+            let mut state = world.forge.state();
+            state.queued.insert(pr.clone());
+            state.fail_times.insert("queued".to_owned(), 2);
+            drop(state);
+            assert_eq!(
+                settled(&world, &pr, MergeCall::Queue, &unknown),
+                MergeResult::Queued
+            );
         }
     }
 
@@ -701,7 +929,13 @@ mod landing_rules_tests {
             let head = world.forge.state().changes[&pr].head.clone();
             let review = Review::new(ReviewKind::Approval, "Review and try the merge again.");
             let claim = Ok(MergeResult::ReviewRequired(review));
-            let settled = block_on(settle_merge(world.dyn_forge(), &pr, &head, false, claim));
+            let settled = block_on(settle_merge(
+                world.dyn_forge(),
+                &pr,
+                &head,
+                MergeCall::Merge,
+                claim,
+            ));
             assert_eq!(
                 settled,
                 Ok(MergeResult::Refused(
