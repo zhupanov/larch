@@ -266,9 +266,10 @@ pub fn recorded_entry(reference: &str, question: &str, answer: &str) -> String {
 /// `loop-end`'s explanation of the tripwire's stop (#9155, #9795).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TripExplained {
-    /// Tab-separated: the run's kept trip, `tripped <limit> <which>
-    /// <figure>` or `tripped - unpriced: <reason>`, else `tripped - unread:
-    /// <why>`; then an `explained` line that says what it means.
+    /// Tab-separated: the run's kept trip,
+    /// `tripped <limit> <which> <figure>` or `tripped - unpriced: <reason>`,
+    /// else `tripped - unread: <why>`; then an `explained` line that says what
+    /// it means.
     pub lines: Vec<String>,
     /// Whether a higher limit may help: a monetary trip with a known limit.
     pub raise: bool,
@@ -326,16 +327,16 @@ pub fn explain_trip(kept: Result<Option<&str>, &str>, last: &str) -> TripExplain
         .filter(|line| super::cost::parse_missing_line(line).is_some())
         .cloned()
         .collect();
-    let least = if missing.is_empty() { "" } else { "at least " };
+    let at_least = if missing.is_empty() { "" } else { "at least " };
     let across = format!(
-        "cost {least}${figure} in total across the run's sessions, over the ${limit} limit of each child issue and work item; a new session keeps these charges"
+        "cost {at_least}${figure} in total across the run's sessions, over the ${limit} limit of each child issue and work item; a new session keeps these charges"
     );
     let what = match which {
         "skills" => format!(
-            "the average cost of this session's skill steps was {least}${figure}, over the ${limit} limit"
+            "the average cost of this session's skill steps was {at_least}${figure}, over the ${limit} limit"
         ),
         "finished" | "started" => format!(
-            "the average cost of a {which} step was {least}${figure}, over the ${limit} limit, as an earlier larch judged it"
+            "the average cost of a {which} step was {at_least}${figure}, over the ${limit} limit, as an earlier larch judged it"
         ),
         work if super::work::is_item(work) => format!("work item {work} {across}"),
         child => format!("child step {child} {across}"),

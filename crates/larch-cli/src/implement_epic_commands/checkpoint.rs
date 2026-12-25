@@ -95,7 +95,7 @@ fn keep_restoration(run: &Run, restored: &[String]) -> Result<(), String> {
         .filter(|line| {
             line.starts_with("approvals\tleft ") || line.starts_with("approvals\tfailed ")
         })
-        .map(|line| format!("{line}\n"))
+        .flat_map(|line| [line.as_str(), "\n"])
         .collect();
     run.write(super::ledger::APPROVALS_LEFT, &left)
 }

@@ -1244,45 +1244,12 @@ pub fn conclude(
                 };
                 Ok(left.line(&epic, &named.unwrap_or_default()))
             };
-            let mut lines = Vec::new();
-            match handback.verdict {
-                SessionVerdict::Next => {
-                    let resumed = cancel.then(|| resume_line(left()?)).transpose()?;
-                    keep(Some(Path::new(&handback.run)))?;
-                    lines.push(format!("start\t{}", file.clone().unwrap_or_default()));
-                    lines.extend(resumed);
-                }
-                SessionVerdict::Done => {
-                    remove_file(&dir.join(TRIPWIRE))?;
-                    lines.extend(done_output(&handback));
-                }
-                SessionVerdict::Blocked => {
-                    let resumed = resume_line(left()?)?;
-                    let asked = keep(Some(Path::new(&handback.run)))?;
-                    if asked.is_empty() {
-                        lines.push(format!("stop\tblocked\t{why}"));
-                    } else {
-                        lines.push(format!("ask\tblocked\t{why}"));
-                        lines.extend(asked.iter().map(tab_question_line));
-                    }
-                    lines.push(resumed);
-                }
-                SessionVerdict::Limit => {
-                    // The limit ended the run only when the count shows it.
-                    let left = left()?;
-                    let known = !matches!(left, Left::Unknown(_));
-                    let resumed = resume_line(if known { Left::Unlimited } else { left })?;
-                    keep(Some(run))?;
-                    let table = || limit_table(dir, &rows, &handback.run);
-                    lines.extend(limit_end(known, &limited, &why, resumed, table));
-                }
-                verdict => {
-                    let resumed = resume_line(left()?)?;
-                    keep(Some(Path::new(&handback.run)))?;
-                    lines.push(format!("stop\t{}\t{why}", verdict.as_str()));
-                    lines.push(resumed);
-                }
-            }
+            let limit = |known: bool, resumed: String| {
+                let table = || limit_table(dir, &rows, &handback.run);
+                limit_end(known, &limited, &why, resumed, table)
+            };
+            let keep = || keep(Some(run));
+            let lines = verdict_lines(dir, &handback, cancel, keep, left, resume_line, limit)?;
             (lines, handback.verdict.as_str().to_owned(), why, file)
         }
     };
@@ -1317,6 +1284,64 @@ pub fn conclude(
     write_atomic(&dir.join(LEDGER), &render_ledger(&rows))?;
     let terminal = Terminal::of(&lines, waits);
     Ok((lines, terminal))
+}
+
+/// The lines of a valid hand-back's end by its verdict: `keep` keeps the
+/// session's questions, `left` reads what is left of the limit,
+/// `resume_line` names it with the continuation, and `limit` ends a run at
+/// its limit. With `cancel`, a `next` has its `resume` line last too.
+fn verdict_lines(
+    dir: &Path,
+    handback: &SessionHandback,
+    cancel: bool,
+    keep: impl Fn() -> Result<Vec<WaitingRow>, String>,
+    left: impl Fn() -> Result<Left, String>,
+    resume_line: impl Fn(Left) -> Result<String, String>,
+    limit: impl Fn(bool, String) -> Vec<String>,
+) -> Result<Vec<String>, String> {
+    let why = one_line(&handback.why);
+    let mut lines = Vec::new();
+    match handback.verdict {
+        SessionVerdict::Next => {
+            let resumed = cancel.then(|| resume_line(left()?)).transpose()?;
+            keep()?;
+            lines.push(format!(
+                "start\t{}",
+                handback.continuation.clone().unwrap_or_default()
+            ));
+            lines.extend(resumed);
+        }
+        SessionVerdict::Done => {
+            remove_file(&dir.join(TRIPWIRE))?;
+            lines.extend(done_output(handback));
+        }
+        SessionVerdict::Blocked => {
+            let resumed = resume_line(left()?)?;
+            let asked = keep()?;
+            if asked.is_empty() {
+                lines.push(format!("stop\tblocked\t{why}"));
+            } else {
+                lines.push(format!("ask\tblocked\t{why}"));
+                lines.extend(asked.iter().map(tab_question_line));
+            }
+            lines.push(resumed);
+        }
+        SessionVerdict::Limit => {
+            // The limit ended the run only when the count shows it.
+            let left = left()?;
+            let known = !matches!(left, Left::Unknown(_));
+            let resumed = resume_line(if known { Left::Unlimited } else { left })?;
+            keep()?;
+            lines.extend(limit(known, resumed));
+        }
+        verdict => {
+            let resumed = resume_line(left()?)?;
+            keep()?;
+            lines.push(format!("stop\t{}\t{why}", verdict.as_str()));
+            lines.push(resumed);
+        }
+    }
+    Ok(lines)
 }
 
 /// Whether `loop-end`'s `lines` go on to a next session: they start with
