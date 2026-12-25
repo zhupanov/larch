@@ -166,3 +166,41 @@ fn unreachable_branch_respects_reasoned_suppressions_and_rejects_empty_ones() {
         .stdout(predicate::str::is_empty())
         .stderr("larch-lint: error: suppression lint-unreachable-branch lacks a reason\n");
 }
+
+#[test]
+fn unreachable_branch_reads_expressions_with_non_ascii_characters() {
+    let repository = TempRepo::new();
+    repository.write(
+        "crates/demo/src/lib.rs",
+        "\u{feff}fn first_line(n: u8) -> u8 { if n == 1 { return 2; } if n == 1 { return 2; } 3 }
+
+fn after_a_character(n: u8) -> u8 {
+    /* ≥ é 𝄞 */ if n == 1 { return 2; }
+    if n == 1 { return 2; }
+    /* ≥ */ if n == 12 { return 2; }
+    3
+}
+
+fn across_lines(name: &str) -> &str {
+    /* ≥ */ if name
+        == \"é\" { return \"𝄞\"; }
+    if name == \"é\" { return \"𝄞\"; }
+    if name == \"è\" { return \"𝄞\"; }
+    name
+}
+"
+        .as_bytes(),
+    );
+    repository.commit_all();
+
+    TempRepo::command_from(repository.path())
+        .args(["rule", "unreachable-branch"])
+        .assert()
+        .code(1)
+        .stdout(concat!(
+            "crates/demo/src/lib.rs:1: branch is contradicted by an earlier return of the same value\n",
+            "crates/demo/src/lib.rs:5: branch is contradicted by an earlier return of the same value\n",
+            "crates/demo/src/lib.rs:13: branch is contradicted by an earlier return of the same value\n",
+        ))
+        .stderr(predicate::str::is_empty());
+}
