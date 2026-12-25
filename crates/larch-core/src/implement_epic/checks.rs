@@ -291,6 +291,15 @@ fn numbers(text: &str) -> Option<BTreeSet<u32>> {
     text.split(',').map(|part| plain(part.trim())).collect()
 }
 
+/// The substitute a reviewer's file says checked for it, above its findings.
+#[must_use]
+pub fn checked_by(text: &str) -> Option<&str> {
+    text.lines()
+        .take_while(|line| numbered(line).is_none())
+        .find_map(|line| line.strip_prefix("checked by:"))
+        .map(str::trim)
+}
+
 fn parse_check<'a>(name: String, reviewer: &str, text: &'a str) -> Result<CheckFile<'a>, String> {
     let mut lines = text.lines().filter(|line| !line.trim().is_empty());
     let heads = lines
@@ -668,7 +677,8 @@ fn check_calls(
 /// Whether `checker` is the one [`substitute`] names for `reviewer`: each
 /// before it failed its retry, for `reviewer` or on its own part, or answered
 /// no first review and was not called for `reviewer`. Each failure, and each
-/// failed retry for `reviewer`, comes before the call that stands in for it.
+/// failed retry for `reviewer`, comes before the call that stands in for it:
+/// `checker`'s is the one that ran its CLI, not one that kept its answer.
 fn stands_in(
     calls: &Calls<'_>,
     into: u32,
@@ -683,7 +693,7 @@ fn stands_in(
     let mut failed = vec![reviewer.to_owned()];
     while let Ok(Some(next)) = substitute(&failed, &reviewers) {
         if next == checker {
-            return calls.started(reviewer, checker) >= Some(ready);
+            return calls.answer_started(reviewer, checker) >= Some(ready);
         }
         let called = calls.started(reviewer, &next);
         if called.is_some() || !order.contains(&(next.clone(), false)) {
