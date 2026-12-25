@@ -1630,13 +1630,18 @@ pub(super) mod gitlab_run_forge_tests {
             project_id: 42,
         }
         .lock(dir.path());
-        std::fs::write(&lock, lock_line(pid, &path.display().to_string())).expect("lock");
-        let watch = |alive: fn(u32) -> bool| LiftWatch {
+        std::fs::write(&lock, lock_line(pid, &path.display().to_string(), None)).expect("lock");
+        let watch = |holds: fn(&str) -> bool| LiftWatch {
             dir: dir.path().to_path_buf(),
-            alive,
+            holds,
         };
-        let (line, _) =
-            watched_requirement(case.clone(), Some(watch(|pid| pid == std::process::id()))).await;
+        let (line, _) = watched_requirement(
+            case.clone(),
+            Some(watch(|line| {
+                line.starts_with(&std::process::id().to_string())
+            })),
+        )
+        .await;
         assert_eq!(line, "lift rule r (2)");
         let (line, _) = watched_requirement(case, Some(watch(|_| false))).await;
         assert_eq!(

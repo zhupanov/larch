@@ -7,7 +7,7 @@ use super::{
     binding::{Pace, with_forge},
     gating::{gated_wait, gated_wait_after},
     land_check::{check_one, ci_line},
-    locks::{Taken, alive, lock_dir, take, try_lock, unlock},
+    locks::{self, Taken, lock_dir, started, take, try_lock, unlock},
     read_file,
     scripted::{GitWorkspace, MergeInFailure, Workspace, await_head, merge_target_in},
     steps::{question_reads, step_op},
@@ -22,6 +22,7 @@ use larch_core::implement_epic::{
         Recovery, RepoSettings, Review, ReviewKind, RunForge, RunFuture, StillAuthorized,
         UpdateResult,
     },
+    holder,
     identity::{StackResult, stack_change, step_prs},
     landing::{
         AfterRebase, BringUp, Checked, KeptSquash, MergeCall, Outcome as Landing, SENT_SECONDS,
@@ -413,7 +414,7 @@ async fn acquire_v58(
                 &waiting::log_line(
                     &utc_now(),
                     "wait",
-                    &format!("landing lock held by {}", holder.trim()),
+                    &format!("landing lock held by {}", holder::shown(&holder)),
                 ),
             )?;
         }
@@ -673,19 +674,34 @@ fn ticket_at(seconds: i64, pid: u32) -> Result<Ticket, String> {
 enum Waited {
     Taken,
     Stopped(&'static str),
+    /// The wait's limit ran out.
+    TimedOut,
+}
+
+/// A ticket's line, and whether its landing may still wait. A ticket that
+/// can't be read is judged by the pid in its name.
+fn waiting_ticket(dir: &Path, ticket: Ticket) -> (String, bool) {
+    let text = fs::read_to_string(dir.join(ticket.name())).unwrap_or_default();
+    let held = if holder::pid(&text) == Some(ticket.pid) {
+        locks::held(&text)
+    } else {
+        locks::held(&format!("{}\n", ticket.pid))
+    };
+    (text, held)
 }
 
 /// Hold the machine-wide lock of one repository under protocol 2, in the
 /// order the landings asked for it: `asks` before the first try, a ticket in
 /// the queue while it must wait, the `waits` note when it starts and a
 /// `still waits` note every 5 minutes, and `takes` or `gives up` at the end.
-/// A `wait` line always means CI.
+/// A `wait` line always means CI. Returns whether it holds the lock: `false`
+/// after [`limits::LANDING_QUEUE_SECONDS`] without it, its ticket removed.
 async fn acquire(
     pace: &Pace,
     run: &Run,
     request: &Request<'_>,
     stops: &mut Stops,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let asked = pace.now();
     let key = RequestKey {
         project: request.project.to_owned(),
@@ -706,7 +722,14 @@ async fn acquire(
     // while it holds this landing's own line.
     match waited {
         Ok(Waited::Taken) => note(LandingNote::Takes { key, seconds })
+            .map(|()| true)
             .inspect_err(|_| unlock(request.lock, request.line)),
+        Ok(Waited::TimedOut) => note(LandingNote::GivesUp {
+            key,
+            seconds,
+            stop: Stop::Timeout,
+        })
+        .map(|()| false),
         Ok(Waited::Stopped(signal)) => {
             note(LandingNote::GivesUp {
                 key,
@@ -736,11 +759,14 @@ async fn wait_in_turn(
 ) -> Result<Waited, String> {
     let project = request.project;
     let dir = request.tickets;
-    let ticket_text = ticket_line(
+    let ticket_text = started(
         request.pid,
-        request.step,
-        request.epic,
-        &request.run_dir.display().to_string(),
+        &ticket_line(
+            request.pid,
+            request.step,
+            request.epic,
+            &request.run_dir.display().to_string(),
+        ),
     );
     let mut own = ticket_at(asked, request.pid)?;
     let mut placed: Option<Placed> = None;
@@ -759,11 +785,12 @@ async fn wait_in_turn(
         let mut behind = None;
         for other in ahead(&tickets, own) {
             let path = dir.join(other.name());
-            let text = fs::read_to_string(&path).unwrap_or_default();
+            let (text, held) = waiting_ticket(dir, other);
             let holder = ticket_holder(&text).and_then(Holder::parse);
-            if alive(other.pid) {
+            if held {
                 behind = behind.or(Some(holder));
-            } else if fs::remove_file(&path).is_ok()
+            } else if fs::read_to_string(&path).unwrap_or_default() == text
+                && fs::remove_file(&path).is_ok()
                 && let Some(holder) = holder
             {
                 note(LandingNote::PassesOver {
@@ -780,7 +807,7 @@ async fn wait_in_turn(
             let overtaken = taken != Taken::No
                 && ahead(&queue(dir)?, own)
                     .iter()
-                    .any(|ticket| alive(ticket.pid));
+                    .any(|ticket| waiting_ticket(dir, *ticket).1);
             if overtaken {
                 unlock(request.lock, request.line);
             } else if taken != Taken::No {
@@ -822,6 +849,10 @@ async fn wait_in_turn(
             noted = pace.now();
             waits_noted = true;
             note(wait)?;
+        }
+        let waited = u64::try_from(pace.now() - asked).unwrap_or(0);
+        if waited >= limits::LANDING_QUEUE_SECONDS {
+            return Ok(Waited::TimedOut);
         }
         if let Some(signal) = stops.pause(pace).await {
             return Ok(Waited::Stopped(signal));
@@ -2456,7 +2487,7 @@ pub async fn land_given(
         Waiter::Driver
     };
     let dir = run.step_dir(name)?;
-    let line = lock_line(own_pid(), name, &run.epic());
+    let line = started(own_pid(), &lock_line(own_pid(), name, &run.epic()));
     let step_lock = dir.join("landing.lock");
     if !try_lock(&step_lock, &line)? {
         return Ok(vec![
@@ -2582,7 +2613,10 @@ async fn land_locked(
     };
     let mut stops = Stops::catch();
     let halt = Halt::new(Stops::catch());
-    acquire(pace, run, &request, &mut stops).await?;
+    if !acquire(pace, run, &request, &mut stops).await? {
+        let why = format!("landing queue timeout {project}");
+        return Ok(vec![Landing::Blocked(why).line(&name)]);
+    }
     // A stop signal after the take ends the landing, and the lock is let go,
     // but not before a lift under way has restored its settings.
     let result = {

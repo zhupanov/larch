@@ -1045,7 +1045,7 @@ impl Holder {
     /// The holder a lock file's line `<pid> <step> of <epic>` names.
     #[must_use]
     pub fn of_lock_line(line: &str) -> Option<Self> {
-        let (_, rest) = line.trim().split_once(' ')?;
+        let (_, rest) = super::holder::shown(line).split_once(' ')?;
         Self::parse(rest)
     }
 
@@ -1082,6 +1082,8 @@ pub enum Stop {
     Signal(String),
     /// `exit <status>`.
     Exit(i32),
+    /// `queue timeout`: the wait's limit ran out.
+    Timeout,
 }
 
 impl fmt::Display for Stop {
@@ -1089,6 +1091,7 @@ impl fmt::Display for Stop {
         match self {
             Self::Signal(signal) => write!(out, "stopped by {signal}"),
             Self::Exit(status) => write!(out, "exit {status}"),
+            Self::Timeout => out.write_str("queue timeout"),
         }
     }
 }
@@ -1099,6 +1102,9 @@ impl Stop {
             return ["HUP", "INT", "TERM"]
                 .contains(&signal)
                 .then(|| Self::Signal(signal.to_owned()));
+        }
+        if text == "queue timeout" {
+            return Some(Self::Timeout);
         }
         let status = text.strip_prefix("exit ")?;
         let digits = status.strip_prefix('-').unwrap_or(status);

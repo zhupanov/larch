@@ -19,11 +19,11 @@ use super::{LiftPlace, LiftState, disk};
 use crate::implement_epic::approvals::{GitLabBranch, GitLabChange};
 
 /// Where a forge binding looks for a live lift: the lift's state directory,
-/// and whether a pid's process lives.
+/// and whether the process a lock's line names still holds it.
 #[derive(Debug, Clone)]
 pub struct LiftWatch {
     pub dir: PathBuf,
-    pub alive: fn(u32) -> bool,
+    pub holds: fn(&str) -> bool,
 }
 
 impl LiftWatch {
@@ -31,7 +31,7 @@ impl LiftWatch {
     /// account, as [`live_lift`] finds it.
     #[must_use]
     pub fn read(&self, host: &str, project_id: u64) -> Option<LiveLift> {
-        live_lift(&self.dir, host, project_id, &self.alive)
+        live_lift(&self.dir, host, project_id, &self.holds)
     }
 }
 
@@ -59,14 +59,14 @@ pub fn live_lift(
     dir: &Path,
     host: &str,
     project_id: u64,
-    alive: &dyn Fn(u32) -> bool,
+    holds: &dyn Fn(&str) -> bool,
 ) -> Option<LiveLift> {
     let place = LiftPlace {
         host: host.to_owned(),
         project_id,
     };
     let lock = place.lock(dir);
-    let Ok(holder) = disk::live_holder(&lock, alive) else {
+    let Ok(holder) = disk::live_holder(&lock, holds) else {
         return Some(LiveLift::Left(lock));
     };
     let Ok(outstanding) = disk::unrestored(dir, Some((host, project_id))) else {

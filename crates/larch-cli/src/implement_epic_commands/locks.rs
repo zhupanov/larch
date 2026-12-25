@@ -4,14 +4,14 @@
 //!
 //! A lock is a file holding its holder's line. It appears whole: the line is
 //! written aside, then linked or renamed into place. A lock whose process is
-//! gone is taken over. The locks are local to this machine; across machines
+//! gone, or whose pid another process now has, is taken over (#9776). The locks are local to this machine; across machines
 //! only the compare-before-write and the later-session guard order writers.
 
 use super::binding::Pace;
 use larch_adapters::{SystemProcessIdentityHost, runtime::LarchRuntime};
 use larch_core::implement_epic::{
     forge::ForgeKind,
-    landing::lock_pid,
+    holder, lift,
     settings::{Settings, limits},
 };
 use larch_core::{IdentityProbeOutput, ProcessIdentityHost as _, parse_ps_identity};
@@ -63,6 +63,25 @@ pub(super) fn alive(pid: u32) -> bool {
         .is_ok_and(|pid| nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok())
 }
 
+/// `line`, whose pid is `pid`, with the start of that process.
+pub(super) fn started(pid: u32, line: &str) -> String {
+    holder::with_start(line, larch_adapters::process_start(pid).as_deref())
+}
+
+/// Whether the process that wrote a lock's or a ticket's `line` still runs.
+/// A line without its start is judged by its pid alone; one whose start can't
+/// be compared is held unless its process is proven gone.
+pub(super) fn held(line: &str) -> bool {
+    let living = |pid| {
+        if holder::split_start(line).1.is_some() {
+            lift::alive(pid)
+        } else {
+            alive(pid)
+        }
+    };
+    holder::held(line, &larch_adapters::process_start, &living)
+}
+
 /// Make `path` hold `line`, whole: the line is written beside it first, then
 /// hard-linked into place, so the file is never seen half-written. Returns
 /// the link's result; an error writing the line beside it fails.
@@ -109,7 +128,7 @@ pub(super) fn take(path: &Path, line: &str) -> Result<Taken, String> {
         Err(error) => return Err(format!("{}: {error}", path.display())),
     }
     let holder = fs::read_to_string(path).unwrap_or_default();
-    if lock_pid(&holder).is_some_and(alive) {
+    if held(&holder) {
         return Ok(Taken::No);
     }
     take_over(path, &holder, line)
@@ -229,10 +248,12 @@ impl EpicLocks {
     }
 }
 
-/// The write lock's line: `<pid> <verb> of <epic> <session key>`.
+/// The write lock's line: `<pid> <verb> of <epic> <session key>`, then the
+/// process's start.
 #[must_use]
 pub fn write_line(verb: &str, epic: &str, key: &str) -> String {
-    format!("{} {verb} of {epic} {key}\n", std::process::id())
+    let pid = std::process::id();
+    started(pid, &format!("{pid} {verb} of {epic} {key}"))
 }
 
 /// Hold the write lock at `path`, polling every second for up to 300
@@ -256,7 +277,7 @@ pub async fn hold(pace: &Pace, path: &Path, line: &str) -> Result<(), String> {
             return Err(format!(
                 "the epic's lock {} is held by {}: the epic is left as it is",
                 path.display(),
-                holder.trim()
+                holder::shown(&holder)
             ));
         }
         pace.sleep(limits::EPIC_LOCK_POLL_SECONDS).await;
@@ -397,9 +418,11 @@ pub fn loop_holder(line: Option<&str>, own: u32, processes: &dyn Processes) -> L
     if pid == own || !processes.alive(pid) {
         return LoopHolder::Free;
     }
-    match processes.start_time(pid) {
-        Some(now) if start != "-" && now != start => LoopHolder::Free,
-        _ => LoopHolder::Live { pid, dir },
+    let recorded = Some(start.as_str()).filter(|start| *start != "-");
+    if holder::replaced(recorded, processes.start_time(pid).as_deref()) {
+        LoopHolder::Free
+    } else {
+        LoopHolder::Live { pid, dir }
     }
 }
 

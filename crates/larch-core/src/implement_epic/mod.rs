@@ -15,6 +15,7 @@
 //! * [`brief`]: brief filling and its refusals (section 1, Agent topology and The step owner).
 //! * [`rounds`]: round numbering and round files on the PR (section 4, Round files on a PR).
 //! * [`ci`]: CI on one commit (section 6, Wait for CI on one commit).
+//! * [`holder`]: who holds a lock file or a ticket: a pid and its process's start.
 //! * [`landing`]: same-change, merge methods, locks, and landing lines (section 6, CI, locks, landing and post-merge).
 //! * [`lift`]: a lift of an owed approval: its settings, lock, count and
 //!   notes, and GitHub's admin merge (#9198, #9199); an issue's
@@ -90,6 +91,7 @@ pub mod forge;
 pub mod found;
 pub mod grants;
 pub mod handback;
+pub mod holder;
 pub mod identity;
 pub mod inputs;
 pub mod installation;

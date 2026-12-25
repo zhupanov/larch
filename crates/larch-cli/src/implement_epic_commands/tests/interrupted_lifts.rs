@@ -318,7 +318,7 @@ mod interrupted_lifts_tests {
     fn a_dead_lift_s_process_number_that_another_program_has_now_holds_nothing() {
         let sleeper = Sleeper::new();
         let lifting = killed(gone_pid(), sleeper.pid());
-        lifting.world.forge.state().lift_env.alive = larch_adapters::lift_holder;
+        lifting.world.forge.state().lift_env.holds = larch_adapters::lift_holder;
         lands_after_the_restore(&lifting);
     }
 
@@ -336,7 +336,7 @@ mod interrupted_lifts_tests {
                 fs::write(&left[0], "{").expect("damage");
             }),
             ("a live holder", |lifting| {
-                lifting.world.forge.state().lift_env.alive = |_| true;
+                lifting.world.forge.state().lift_env.holds = |_| true;
             }),
             ("a link to nothing as the lock", |lifting| {
                 let lock = state_dir(lifting).join("forge.test_42.lock");

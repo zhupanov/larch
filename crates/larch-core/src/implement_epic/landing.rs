@@ -618,7 +618,7 @@ pub fn lock_line(pid: u32, step: &str, epic: &str) -> String {
 /// The PID a lock line names.
 #[must_use]
 pub fn lock_pid(line: &str) -> Option<u32> {
-    line.split_whitespace().next()?.parse().ok()
+    super::holder::pid(line)
 }
 
 /// Check the PRs and heads an owner gives `land` (`--prs`, `--heads`).

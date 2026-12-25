@@ -5,7 +5,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{LiftState, is_project_state, lock_holder, lock_pid, replace};
+use super::{LiftState, is_project_state, lock_holder, replace};
+use crate::implement_epic::holder;
 
 /// The pid and state file of the lock at `path`'s live holder, if any.
 ///
@@ -17,7 +18,7 @@ use super::{LiftState, is_project_state, lock_holder, lock_pid, replace};
 /// A lock that is there but can't be read, a link to nothing included.
 pub fn live_holder(
     path: &Path,
-    alive: &dyn Fn(u32) -> bool,
+    holds: &dyn Fn(&str) -> bool,
 ) -> Result<Option<(u32, PathBuf)>, String> {
     let missing = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
     let unread = |error: std::io::Error| format!("{}: {error}", path.display());
@@ -32,8 +33,8 @@ pub fn live_holder(
         answer => answer.map_err(unread)?,
     };
     let state = lock_holder(&line).map_or("", |(_, state)| state);
-    Ok(lock_pid(&line)
-        .filter(|pid| alive(*pid))
+    Ok(holder::pid(&line)
+        .filter(|_| holds(&line))
         .map(|pid| (pid, PathBuf::from(state))))
 }
 
@@ -124,9 +125,11 @@ mod tests {
         };
         let lock = place.lock(dir.path());
         let state = dir.path().join("h_1.20261217T000000Z.5.json");
-        let held = ApprovalsLock::take(&lock, &lock_line(5, &state.display().to_string()), &|_| {
-            true
-        })
+        let held = ApprovalsLock::take(
+            &lock,
+            &lock_line(5, &state.display().to_string(), None),
+            &|_| true,
+        )
         .expect("take")
         .expect("held");
         assert_eq!(live_holder(&lock, &|_| true), Ok(Some((5, state))));
@@ -147,7 +150,7 @@ mod tests {
         for line in ["", "x /s/a\n"] {
             fs::write(&lock, line).expect("write");
             assert_eq!(live_holder(&lock, &|_| true), Ok(None), "{line:?}");
-            let taken = ApprovalsLock::take(&lock, &lock_line(6, "/s/b"), &|_| true);
+            let taken = ApprovalsLock::take(&lock, &lock_line(6, "/s/b", None), &|_| true);
             assert!(taken.expect("take").is_some(), "{line:?}");
         }
         std::os::unix::fs::symlink(dir.path().join("absent"), &lock).expect("link");

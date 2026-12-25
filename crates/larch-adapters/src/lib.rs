@@ -40,7 +40,7 @@ mod session_lifecycle;
 pub mod stall_recovery;
 pub mod statusline;
 
-pub use approval_lift::lift_holder;
+pub use approval_lift::{lift_holder, process_start};
 pub use codex_home::{CodexHomeContext, CodexHomeError, CodexHomePreparer};
 pub use cursor_config::CursorConfigContext;
 pub use file_io::{

@@ -17,9 +17,9 @@ use super::{
 };
 use larch_adapters::atomic_write_in_with;
 use larch_core::implement_epic::{
-    caps::REVIEW_CAP, checks::Files, forge::RunForge, inputs, publishing::Kind, read_evidence,
-    read_optional, reviewed, rounds, settings::round_lock_seconds_setting, table::reference_parts,
-    utc_now,
+    caps::REVIEW_CAP, checks::Files, forge::RunForge, holder, inputs, publishing::Kind,
+    read_evidence, read_optional, reviewed, rounds, settings::round_lock_seconds_setting,
+    table::reference_parts, utc_now,
 };
 use larch_core::redact_issue_text_outbound;
 use std::{
@@ -492,15 +492,15 @@ pub(super) struct RoundLock {
     line: String,
 }
 
-/// The text of a lock whose process is gone. An entry that is no regular
+/// The text of a lock whose process is gone or replaced. An entry that is no regular
 /// file, or names no process, is no lock and is never taken.
 fn dead_holder(path: &Path) -> Option<String> {
     if !fs::symlink_metadata(path).ok()?.file_type().is_file() {
         return None;
     }
     let text = fs::read_to_string(path).ok()?;
-    let pid: u32 = text.split_whitespace().next()?.parse().ok()?;
-    (!locks::alive(pid)).then_some(text)
+    holder::pid(&text)?;
+    (!locks::held(&text)).then_some(text)
 }
 
 /// Remove `path` only while it holds `line`.
@@ -515,11 +515,9 @@ fn release(path: &Path, line: &str) {
 /// was removed.
 fn reclaim(dir: &Path, path: &Path, dead: &str) -> Result<bool, String> {
     let reclaim = dir.join(RECLAIM);
-    let line = format!(
-        "{} reclaim {}\n",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    );
+    let pid = std::process::id();
+    let mark = uuid::Uuid::new_v4().simple();
+    let line = locks::started(pid, &format!("{pid} reclaim {mark}"));
     if !locks::create(&reclaim, &line)? {
         if let Some(stale) = dead_holder(&reclaim) {
             release(&reclaim, &stale);
@@ -539,11 +537,9 @@ impl RoundLock {
     /// Names the holder when the wait runs out, or the file that failed.
     pub(super) fn take(dir: &Path, who: &str, seconds: f64) -> Result<Self, String> {
         let path = dir.join(LOCK);
-        let line = format!(
-            "{} {who} {}\n",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        );
+        let pid = std::process::id();
+        let mark = uuid::Uuid::new_v4().simple();
+        let line = locks::started(pid, &format!("{pid} {who} {mark}"));
         // A wait too long for a `Duration` or an `Instant` has no deadline.
         let deadline = Duration::try_from_secs_f64(seconds)
             .ok()
@@ -565,7 +561,7 @@ impl RoundLock {
                 return Err(format!(
                     "the round lock {} is held by {}: nothing was counted",
                     path.display(),
-                    holder.trim()
+                    holder::shown(&holder)
                 ));
             }
             std::thread::sleep(left.min(Duration::from_millis(50)));

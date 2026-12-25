@@ -9,7 +9,7 @@ use super::{
     BodyError, GitHubEpicForge, IssueMutationOwner, LiveMutationRequest, OctocrabGitHubService,
     collect_capped_response,
 };
-use crate::approval_lift::{Stops, lift_holder};
+use crate::approval_lift::{Stops, lift_holder, process_start};
 use crate::github_actions::encode_path_segment;
 use larch_core::{
     CreatedIssue, DONE_PREFIX, GitHubActionsError, GitHubActionsErrorKind, GitHubCloseReason,
@@ -3296,7 +3296,17 @@ impl GitHubRunForge<'_> {
         let Some(stops) = Stops::catch() else {
             return Ok(LiftReport::none("the stop signals can't be caught"));
         };
-        lift::admin_merge(self, &place, &request, &lift_holder, &|| stops.seen()).await
+        let start = process_start(std::process::id());
+        let signalled = || stops.seen();
+        lift::admin_merge(
+            self,
+            &place,
+            &request,
+            &lift_holder,
+            start.as_deref(),
+            &signalled,
+        )
+        .await
     }
 
     /// GitHub's lift changes no setting, so none is ever left to restore.

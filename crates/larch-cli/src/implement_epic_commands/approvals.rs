@@ -213,7 +213,8 @@ pub fn approvals_restore(args: &ApprovalsRestoreArgs) -> Verb {
             lift: &*forge,
             settings: &settings,
             pid: env.pid,
-            alive: &env.alive,
+            start: None,
+            holds: &env.holds,
             clock: &clock,
             signalled: &signalled,
         };
@@ -230,12 +231,14 @@ pub fn approvals_restore(args: &ApprovalsRestoreArgs) -> Verb {
     with_gitlab_client(&origin, async |client, cancellation| {
         let forge = GitLabRunForge::new(client, config, cancellation);
         let signalled = || false;
+        let start = larch_adapters::process_start(std::process::id());
         let run = LiftRun {
             forge: &forge,
             lift: &forge,
             settings: &settings,
             pid: std::process::id(),
-            alive: &larch_adapters::lift_holder,
+            start: start.as_deref(),
+            holds: &larch_adapters::lift_holder,
             clock: &LiftWallClock,
             signalled: &signalled,
         };

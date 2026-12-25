@@ -9,7 +9,7 @@ use super::{
     issuing::UNCOUNTED,
     ledger::{RUN_TSV, render_pairs},
     lifting::loop_dir,
-    locks::{EpicLocks, alive, hold, lock_dir, unlock, write_line},
+    locks::{EpicLocks, held, hold, lock_dir, unlock, write_line},
     loop_driver::{LoopRow, at_checkpoint},
     looping::loop_skill,
     operator_answers::{consume, hold_run_ledger, published, publishing, settling},
@@ -39,9 +39,7 @@ use larch_core::implement_epic::{
     },
     draft,
     forge::{ChangeState, Closer, Comment, FailureKind, ForgeKind, Mergeability, RunForge},
-    is_token,
-    landing::lock_pid,
-    ledger,
+    is_token, ledger,
     limit::{RunLimit, StateLimit, state_line},
     ops::{Op, shared_status},
     reports::{
@@ -1917,7 +1915,7 @@ fn under_way(run: &Run, step: &str) -> Result<bool, String> {
     let ours = |path: &std::path::Path| {
         let line = std::fs::read_to_string(path).unwrap_or_default();
         Holder::of_lock_line(&line).is_some_and(|holder| holder.step == step && holder.epic == epic)
-            && lock_pid(&line).is_some_and(alive)
+            && held(&line)
     };
     if ours(&run.dir.join("steps").join(step).join("landing.lock")) {
         return Ok(true);

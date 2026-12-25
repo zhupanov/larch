@@ -25,7 +25,7 @@ use larch_core::implement_epic::{
     table::{StepKind, one_line, parse_list},
     timeline::{self, Context},
     utc_now,
-    watch::{Event, Owner, look},
+    watch::{Deadline, Event, Owner, look},
 };
 use serde_json::Value;
 use std::{
@@ -43,7 +43,7 @@ pub const EXIT_TRIPWIRE: u8 = 3;
 pub const EXIT_UNPRICED: u8 = 4;
 pub const EXIT_LATE: u8 = 5;
 
-fn mtime(path: &Path) -> Option<i64> {
+pub(super) fn mtime(path: &Path) -> Option<i64> {
     let modified = fs::metadata(path).ok()?.modified().ok()?;
     i64::try_from(modified.duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()
 }
@@ -1557,12 +1557,6 @@ fn owners(run: &Run) -> Vec<Owner> {
             let dir = run.dir.join("steps").join(&step);
             let deadline = dir.join("deadline");
             let text = fs::read_to_string(&deadline).ok()?;
-            let mut words = text.split_whitespace();
-            let due = words.next()?.parse().ok()?;
-            let minutes = words
-                .next()
-                .and_then(|word| word.parse().ok())
-                .unwrap_or(10);
             let newest = newest_progress(&dir);
             let last_log = fs::read_to_string(dir.join("log.md"))
                 .unwrap_or_default()
@@ -1572,9 +1566,7 @@ fn owners(run: &Run) -> Vec<Owner> {
                 .to_owned();
             Some(Owner {
                 step,
-                set_at: mtime(&deadline)?,
-                due,
-                minutes,
+                deadline: Deadline::parse(&text, mtime(&deadline)?)?,
                 handback: mtime(&dir.join("handback.md")),
                 newest,
                 last_log,
@@ -1583,14 +1575,10 @@ fn owners(run: &Run) -> Vec<Owner> {
         .collect()
 }
 
-fn renew(run: &Run, renewals: &[(String, i64)]) -> Result<(), String> {
-    for (step, due) in renewals {
+fn renew(run: &Run, renewals: &[(String, Deadline)]) -> Result<(), String> {
+    for (step, deadline) in renewals {
         let path = run.dir.join("steps").join(step).join("deadline");
-        let minutes = fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| text.split_whitespace().nth(1).map(str::to_owned))
-            .unwrap_or_else(|| "10".to_owned());
-        super::write_atomic(&path, &format!("{due} {minutes}\n"))?;
+        super::write_atomic(&path, &deadline.text())?;
     }
     Ok(())
 }
