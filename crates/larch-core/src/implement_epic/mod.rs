@@ -186,6 +186,28 @@ pub fn read_optional(path: &std::path::Path) -> Result<Option<String>, String> {
     }
 }
 
+/// The entries of the directory `dir`; `None` when it doesn't exist.
+///
+/// # Errors
+/// Names the directory when it can't be listed.
+pub fn read_dir_optional(dir: &std::path::Path) -> Result<Option<std::fs::ReadDir>, String> {
+    match std::fs::read_dir(dir) {
+        Ok(entries) => Ok(Some(entries)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", dir.display())),
+    }
+}
+
+/// The last line of `output` that isn't blank, or an empty one.
+#[must_use]
+pub fn last_line(output: &str) -> &str {
+    output
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+}
+
 /// [`read_optional`] for evidence: only a path with no entry is absent.
 ///
 /// # Errors

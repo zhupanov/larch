@@ -620,8 +620,7 @@ pub fn check_output<'a>(
     output: &'a str,
 ) -> Result<Vec<(&'a str, &'a str, &'a str)>, String> {
     let lines: Vec<&str> = output.lines().map(str::trim_end).collect();
-    let last = lines.iter().rev().find(|line| !line.is_empty());
-    let last = last.copied().unwrap_or_default();
+    let last = super::last_line(output).trim_end();
     let end = Outcome::parse(last).ok_or("the output ends in no landing line")?;
     let ends = |line: &&&str| Outcome::parse(line).is_some();
     if lines.iter().filter(ends).count() > 1 {

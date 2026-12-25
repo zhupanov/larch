@@ -8,7 +8,7 @@ use super::{
     Run,
     binding::Pace,
     bindings,
-    landing::{land_given, record_landing as record_landed},
+    landing::{Given, land_given, record_landing as record_landed},
     round_files::write_durable,
     scripted::{Workspace, reformat_branch, reformat_make, reformat_recheck, reformat_settle},
 };
@@ -16,7 +16,7 @@ use crate::bgjob_commands::ENV_JOB;
 use larch_core::implement_epic::{
     attempt::{Attempt, AttemptEnd, AttemptVerb, attempt_line, digest, named, shown},
     forge::{ChangeRequest, ChangeState, RunForge},
-    is_token, landing, read_optional, reformat,
+    is_token, landing, last_line, read_dir_optional, read_optional, reformat,
     table::{Step, StepKind, project_of},
 };
 use std::{
@@ -53,10 +53,8 @@ fn own_job(step_dir: &Path) -> String {
 
 /// The numbers of the step's attempts, in order.
 fn numbers(dir: &Path) -> Result<Vec<u32>, String> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("{}: {error}", dir.display())),
+    let Some(entries) = read_dir_optional(dir)? else {
+        return Ok(Vec::new());
     };
     let mut numbers = Vec::new();
     for entry in entries {
@@ -149,7 +147,7 @@ pub async fn land(
     run: &Run,
     workspace: &dyn Workspace,
     name: &str,
-    given: Option<(Vec<String>, Vec<String>)>,
+    given: Given,
 ) -> Result<Vec<String>, String> {
     let step = step_of(run, name)?;
     let dir = run.step_dir(name)?;
@@ -292,10 +290,8 @@ const AGAIN: &str = "record the current attempt's own output, or run the command
 /// A job's file that can't be read.
 fn older_job(run: &Run, name: &str, output: &str) -> Result<Option<AttemptVerb>, String> {
     let dir = run.step_dir(name)?.join("bgjob");
-    let entries = match fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("{}: {error}", dir.display())),
+    let Some(entries) = read_dir_optional(&dir)? else {
+        return Ok(None);
     };
     let failed = |error: std::io::Error| format!("{}: {error}", dir.display());
     let mut newest = None;
@@ -373,7 +369,7 @@ pub async fn record_landing(
     }
     let success = ["merged", "already-merged"]
         .iter()
-        .any(|word| super::landing::last_line(output).trim_end() == format!("{word} {name}"));
+        .any(|word| last_line(output).trim_end() == format!("{word} {name}"));
     // Only the forge's own word that all merged stands without a job.
     let older = attempt.is_none();
     if !success && older && older_job(run, name, output)? != Some(AttemptVerb::Land) {
@@ -422,7 +418,7 @@ pub async fn record_reformat(
     };
     let recheck = verb == AttemptVerb::ReformatCheck;
     let mr = reformat::check_output(recheck, output).map_err(refused)?;
-    let held = super::landing::last_line(output).starts_with("held ");
+    let held = last_line(output).starts_with("held ");
     let accepted = attempt.as_ref().is_some_and(|attempt| attempt.accepted);
     if !held && !accepted && step.kind != StepKind::Reformat {
         return Err(refused(format!("{name} is no reformat step now")));

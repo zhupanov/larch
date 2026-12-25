@@ -24,6 +24,7 @@ use larch_core::{
         chore::{self, Action, Attempt, BranchFact, Fact},
         ci::CiVerdict,
         forge::{AccessTier, Account, ChangeState, Comment, Failure, IssueText, RunForge},
+        last_line,
         ops::{ChildStatus, Op},
         read_optional,
         reformat::{self, Command, Verdict},
@@ -1041,7 +1042,7 @@ pub async fn reformat_settle(
     name: &str,
     output: &str,
 ) -> Result<Vec<String>, String> {
-    let last = super::landing::last_line(output);
+    let last = last_line(output);
     if last.starts_with("held ") {
         // A held job recorded nothing: a question or a running job holds it.
         return Ok(vec![format!("held {name}")]);

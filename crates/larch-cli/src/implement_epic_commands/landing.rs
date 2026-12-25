@@ -32,6 +32,7 @@ use larch_core::implement_epic::{
         may_lift, merge_methods, printed_lift_lines, same_change, settle, settle_merge,
         ticket_holder, ticket_line, tickets_name, wants_approvals,
     },
+    last_line,
     lift::{self, left, lift_settings},
     ops::{Op, write_heads},
     reviewed::Verdict,
@@ -2489,6 +2490,9 @@ pub async fn land(
     land_given(forge, pace, run, workspace, name, None).await
 }
 
+/// The PRs and heads an owner gives a landing, or `None` for the table's.
+pub type Given = Option<(Vec<String>, Vec<String>)>;
+
 /// Land a step, under protocol 2 with the PRs and heads its owner gives
 /// (`--prs`, `--heads`) when `given`: then the step may be `doing`, `review`
 /// or `agreed`, and no table is written. A refused `given` is an error.
@@ -2501,7 +2505,7 @@ pub async fn land_given(
     run: &Run,
     workspace: &dyn Workspace,
     name: &str,
-    given: Option<(Vec<String>, Vec<String>)>,
+    given: Given,
 ) -> Result<Vec<String>, String> {
     let table = run.table()?;
     let row = table
@@ -3132,16 +3136,6 @@ pub fn write_round_findings(run: &Run, name: &str, text: &str) -> Result<u32, St
     super::write_atomic(&dir.join(format!("findings-{round}.md")), text)?;
     super::write_atomic(&dir.join("fix-round"), &format!("{round}\n"))?;
     Ok(round)
-}
-
-/// The last non-blank line of an output.
-#[must_use]
-pub fn last_line(output: &str) -> &str {
-    output
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("")
 }
 
 pub fn land_record(args: &LandRecordArgs) -> Verb {
