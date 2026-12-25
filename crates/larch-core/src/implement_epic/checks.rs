@@ -12,7 +12,7 @@
 //! a red pipeline's round of its failed jobs. All are pure: they read only the
 //! step directory's files, or the CI wait's output, they are given.
 
-use super::{calls::Calls, inputs, panel_answer, reviewed, rounds};
+use super::{calls::Calls, finding_origin, inputs, panel_answer, reviewed, rounds};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -30,7 +30,7 @@ fn plain(text: &str) -> Option<u32> {
 }
 
 /// `## <k>. …`: its number.
-fn numbered(line: &str) -> Option<u32> {
+pub(super) fn numbered(line: &str) -> Option<u32> {
     plain(line.strip_prefix("## ")?.split_once(". ")?.0)
 }
 
@@ -72,8 +72,7 @@ fn add_all(into: &mut Vec<String>, names: Vec<String>) {
 /// Who raised finding `k` of `findings-<round>.md`, in order: its own
 /// `raised by:` line (a merged check's file); else its triage item's
 /// `raised:` ids in `triage-<round>.md`, a panel item's `check-<i>` read as
-/// the raisers of finding `i` in the latest earlier `findings-<x>.md` that
-/// has it; else none.
+/// the raisers of finding `i` of the last check before it; else none.
 fn raisers(files: &Files, round: u32, k: u32) -> Vec<String> {
     if let Some(line) = files
         .get(&format!("findings-{round}.md"))
@@ -106,13 +105,7 @@ fn raisers(files: &Files, round: u32, k: u32) -> Vec<String> {
             continue;
         };
         if who == "check" {
-            let earlier = files
-                .iter()
-                .filter_map(|(name, text)| {
-                    let x = plain(name.strip_prefix("findings-")?.strip_suffix(".md")?)?;
-                    (x < round && section(text, i).is_some()).then_some(x)
-                })
-                .max();
+            let earlier = finding_origin::last_check(files, round);
             if let Some(x) = earlier {
                 add_all(&mut raised, raisers(files, x, i));
             }
@@ -458,7 +451,7 @@ pub(super) fn generated(text: &str) -> bool {
 /// The lists the check in round `into`, whose source nothing records, may be
 /// of: the newest before it that a review, a panel or a check made, and each
 /// [`generated`] one after that. The newest is first.
-fn sources(files: &Files, into: u32) -> Vec<u32> {
+pub(super) fn sources(files: &Files, into: u32) -> Vec<u32> {
     let mut sources = Vec::new();
     for round in (1..into).rev() {
         let Some(text) = files.get(&format!("findings-{round}.md")) else {
@@ -515,13 +508,30 @@ fn original(files: &Files, round: u32, into: u32) -> Result<Option<Vec<Share>>, 
 }
 
 /// The reviewers with a file of round `round`.
-fn present(files: &Files, round: u32) -> Vec<String> {
+pub(super) fn present(files: &Files, round: u32) -> Vec<String> {
     files
         .keys()
         .filter_map(|name| reviewed::reviewer_file(name))
         .filter(|(of, _)| *of == round)
         .map(|(_, reviewer)| reviewer.to_owned())
         .collect()
+}
+
+/// Whether round `into`'s checkers' files, as a check of round `source`'s
+/// findings, make its `list`.
+///
+/// # Errors
+/// Why they don't.
+pub(super) fn made_of(files: &Files, source: u32, into: u32, list: &str) -> Result<(), String> {
+    let shares = original(files, source, into)?;
+    let shares = shares.map_or_else(|| plan(source, &present(files, into), files), Ok)?;
+    let made = combine(source, into, &shares, files)?;
+    if made.text.trim_end() == list.trim_end() {
+        return Ok(());
+    }
+    Err(format!(
+        "findings-{into}.md is not what `checks merge` makes of its checkers' files"
+    ))
 }
 
 /// Hold round `into`'s `findings-<into>.md` to its checkers' files: it is what
@@ -548,15 +558,8 @@ pub fn verify(into: u32, files: &Files) -> Result<(), String> {
     let sources = known.map_or_else(|| sources(files, into), |source| vec![source]);
     let mut faults = Vec::new();
     for source in &sources {
-        let made = original(files, *source, into)
-            .and_then(|shares| {
-                shares.map_or_else(|| plan(*source, &present(files, into), files), Ok)
-            })
-            .and_then(|shares| combine(*source, into, &shares, files));
-        let why = match made {
-            Ok(made) if made.text.trim_end() == list.trim_end() => return Ok(()),
-            Ok(_) => format!("{name} is not what `checks merge` makes of its checkers' files"),
-            Err(why) => why,
+        let Err(why) = made_of(files, *source, into, list) else {
+            return Ok(());
         };
         faults.push(if sources.len() > 1 {
             format!("as a check of findings-{source}.md, {why}")

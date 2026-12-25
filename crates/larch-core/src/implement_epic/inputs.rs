@@ -22,6 +22,10 @@ use std::fmt::Write as _;
 /// The role of a round only votes ran in: it read no change whole.
 pub const PANEL: &str = "panel";
 
+/// The line of a record written by a larch that holds an accepted item to its
+/// raisers' severity (#9766): the rule binds the step's triages from it on.
+const SEVERITY_HELD: &str = "severity: held";
+
 /// The role of a round whose reviewers read the change.
 pub const REVIEW: &str = "review";
 
@@ -90,7 +94,7 @@ impl PrInput {
         .join("\t")
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    pub(super) fn parse(text: &str) -> Option<Self> {
         let cells: Vec<String> = text.split('\t').map(str::to_owned).collect();
         if cells.len() < 9 || cells.iter().any(String::is_empty) {
             return None;
@@ -193,7 +197,7 @@ impl Inputs {
             plan.join(";")
         };
         let mut text = format!(
-            "step: {}\nround: {}\nrole: {}\nsource: {source}\npanel: {}\nplan: {plan}\npaths: {}\nbefore: {}\n",
+            "step: {}\nround: {}\nrole: {}\nsource: {source}\npanel: {}\nplan: {plan}\npaths: {}\nbefore: {}\n{SEVERITY_HELD}\n",
             self.step,
             self.round,
             self.role,
@@ -346,6 +350,14 @@ pub fn of_round(files: &Files, round: u32) -> Result<Option<Inputs>, String> {
                 .ok_or_else(|| format!("{name} is no record of round {round}"))
         })
         .transpose()
+}
+
+/// Whether a record up to round `round` is of a larch with the severity rule.
+#[must_use]
+pub fn holds_severity(files: &Files, round: u32) -> bool {
+    (1..=round)
+        .filter_map(|round| files.get(&Inputs::file(round)))
+        .any(|text| text.lines().any(|line| line == SEVERITY_HELD))
 }
 
 /// Whether round `round` checked fixes and reviewed nothing, by its mark, its
