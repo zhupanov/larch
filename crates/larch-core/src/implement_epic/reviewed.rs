@@ -188,8 +188,8 @@ pub async fn resolutions<F: RunForge + ?Sized>(
 /// An answer names the commit that makes the fix, never a merge of the target,
 /// but for a conflict or a failed job, which such a merge can be the fix of.
 /// Past the caps, where no check reads the fix, the last commit named must make
-/// the change of the PR's head too, except in a round of conflicts alone, none
-/// held open by a check, whose check is still to come.
+/// the change of the PR's head too, except in a round of conflicts alone that no
+/// check wrote, whose check is still to come.
 ///
 /// # Errors
 /// A forge read that failed.
@@ -200,16 +200,13 @@ pub async fn answered_heads<F: RunForge + ?Sized>(
 ) -> Result<(Vec<String>, Vec<Resolution>), Failure> {
     let files = step.files;
     let file = format!("answers-{round}.md");
-    let list = files
-        .get(&format!("findings-{round}.md"))
-        .map_or_default(|text| findings(text));
+    let text = files.get(&format!("findings-{round}.md"));
+    let list = text.map_or_default(|text| findings(text));
     let conflict =
         |(number, _, heading, _): &(u32, bool, &str, Vec<&str>)| conflict_form(heading, *number);
-    // One a check held open gets no further check.
-    let to_check = !list.is_empty()
-        && list
-            .iter()
-            .all(|item| conflict(item) && before_open(item.2) == item.2);
+    // A check's own list, a new conflict in it too, gets no further check.
+    let checked = text.is_some_and(|text| is_check(text) || after_of(text).is_some());
+    let to_check = !checked && !list.is_empty() && list.iter().all(conflict);
     let merged: Vec<u32> = list
         .iter()
         .filter(|item| conflict(item) || job_form(before_open(item.2), item.0))
@@ -1168,7 +1165,7 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
         if reading.unchecked {
             for (index, seen) in reading.seen.iter().enumerate() {
                 // Holding a merged PR's keeps nothing out, and no check reads it.
-                if seen == "-" || self.step.heads[index] == "-" {
+                if seen == "-" || self.change(&prs[index]).await?.state == ChangeState::Merged {
                     continue;
                 }
                 let merges = self.hand_merges(index, seen).await?;

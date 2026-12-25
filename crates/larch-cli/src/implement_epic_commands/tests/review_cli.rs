@@ -3390,23 +3390,26 @@ fi
             let source = &setup.source;
             // `low` changes a file of the base, and the target deletes it.
             git(source, &["checkout", "--quiet", "main"]);
-            source.write("kept.txt", b"one\n").expect("write");
+            source.write("[k]ept.txt", b"one\n").expect("write");
             git(source, &["add", "-A"]);
             git(source, &["commit", "--quiet", "-m", "base"]);
             git(source, &["checkout", "--quiet", "low"]);
             git(source, &["merge", "--quiet", "--no-edit", "main"]);
-            source.write("kept.txt", b"two\n").expect("write");
+            source.write("[k]ept.txt", b"two\n").expect("write");
             git(source, &["commit", "--quiet", "-am", "change"]);
             let before = setup.head("low");
             git(source, &["checkout", "--quiet", "main"]);
-            git(source, &["rm", "--quiet", "kept.txt"]);
+            git(source, &["rm", "--quiet", "[k]ept.txt"]);
+            // Its name as a pattern matches a file that is in no conflict.
+            source.write("kept.txt", b"unrelated\n").expect("write");
+            git(source, &["add", "-A"]);
             git(source, &["commit", "--quiet", "-m", "delete"]);
             git(source, &["push", "--quiet", &setup.bare, "main"]);
             let target = setup.head("main");
             git(source, &["checkout", "--quiet", "low"]);
             let merge = source.git(["merge", "--no-edit", "main"]).expect("git");
             assert!(!merge.success(), "a conflict");
-            git(source, &["add", "kept.txt"]);
+            git(source, &["add", "[k]ept.txt"]);
             git(source, &["commit", "--quiet", "--no-edit"]);
             let head = setup.head("low");
             git(source, &["checkout", "--quiet", "main"]);
@@ -3425,7 +3428,7 @@ fi
             let dir = stage(&clone, "review-check-2-codex-1");
             let resolved = read(&dir, "resolution-1.patch");
             let start = format!(
-                "merge {head} of {target} into {before}\nconflict in kept.txt: from {before} to {head}\nconflict in kept.txt: from {target} to {head}\ndiff --git a/kept.txt b/kept.txt\nnew file"
+                "merge {head} of {target} into {before}\nconflict in [k]ept.txt: from {before} to {head}\nconflict in [k]ept.txt: from {target} to {head}\ndiff --git a/[k]ept.txt b/[k]ept.txt\nnew file"
             );
             assert!(resolved.starts_with(&start), "{resolved}");
             assert!(resolved.ends_with("+two\n"), "{resolved}");

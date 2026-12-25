@@ -2562,8 +2562,11 @@ impl ReviewClone {
             }
             // Git's tree can hold the very side the resolution kept.
             let listed = path_list(&conflicts);
-            // A name git would read as an option or a pathspec's magic.
-            let conflicts: Vec<String> = conflicts.iter().map(|p| format!("./{p}")).collect();
+            // A name git would read as an option, a pattern or a pathspec's magic.
+            let conflicts: Vec<String> = conflicts
+                .iter()
+                .map(|p| format!(":(top,literal){p}"))
+                .collect();
             for parent in [&first, &second] {
                 let _ = writeln!(text, "conflict in {listed}: from {parent} to {merge}");
                 let side = self.diff(parent, &merge, &conflicts, false).await?;

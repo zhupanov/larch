@@ -717,24 +717,28 @@ mod real_trees_tests {
         }
     }
 
-    /// #9910: a conflict a check held open gets no further check, so its
-    /// repair is held to the head as any last fix is.
+    /// #9910: a conflict a check held open or raised gets no further check, so
+    /// its repair is held to the head as any last fix is.
     #[test]
-    fn a_push_after_the_repair_of_a_conflict_held_open_is_refused() {
+    fn a_push_after_the_repair_of_a_conflict_in_a_checks_list_is_refused() {
         let (repo, read, fix) = fixed_past_the_cap();
         let repair = repo.commit(&[("f", blocks(6, 1).as_bytes())]);
         let push = repo.commit(&[("h", b"unread\n")]);
         for kind in KINDS {
             let step = past_the_cap(&repo, kind, &[&read, &fix, &repair, &push]);
             write(&step, "after-6.md", "after: 5\n");
-            let open = "## 1. blocking: a conflict with main (open after round 5)\nshort\n";
-            let text = format!("heads: {fix}\nafter: 5\nsettled: none\nlater: none\n{open}");
-            write(&step, "findings-6.md", &text);
-            let refused = answers_check_of(&step, 6, &format!("## 1. fixed in {repair}\n"));
-            assert_eq!(refused.code, 1, "{:?}", refused.lines);
-            assert!(refused.lines[0].contains("a push after the last fix"));
-            let named = answers_check_of(&step, 6, &format!("## 1. fixed in {push}\n"));
-            assert_eq!(named.code, 0, "{:?}", named.lines);
+            for (number, settled, how) in [(1, "none", "open after round 5"), (2, "1", "new")] {
+                let open = format!("## {number}. blocking: a conflict with main ({how})\nshort\n");
+                let text =
+                    format!("heads: {fix}\nafter: 5\nsettled: {settled}\nlater: none\n{open}");
+                write(&step, "findings-6.md", &text);
+                let answer = |id: &str| format!("## {number}. fixed in {id}\n");
+                let refused = answers_check_of(&step, 6, &answer(&repair));
+                assert_eq!(refused.code, 1, "{:?}", refused.lines);
+                assert!(refused.lines[0].contains("a push after the last fix"));
+                let named = answers_check_of(&step, 6, &answer(&push));
+                assert_eq!(named.code, 0, "{:?}", named.lines);
+            }
         }
     }
 
@@ -755,8 +759,12 @@ mod real_trees_tests {
             change.merge_commit = Some("9".repeat(40));
             change.base_commit = Some(base.clone());
             drop(state);
-            let line = gate_line(&step, "-");
-            assert!(line.starts_with("reviewed\ts1\t"), "{kind:?}: {line}");
+            for given in ["-", &head] {
+                let line = gate_line(&step, given);
+                assert!(line.starts_with("reviewed\ts1\t"), "{kind:?}: {line}");
+            }
+            // The landing gives the merged PR's full head.
+            assert_eq!(last(&step.land()), "already-merged s1", "{kind:?}");
         }
     }
 
