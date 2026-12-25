@@ -1557,9 +1557,14 @@ impl RunForge for FakeRunForge {
 
     fn parent_of<'a>(&'a self, issue: &'a str, epic: &'a str) -> RunFuture<'a, Parent> {
         boxed(self.check("parent_of").and_then(|()| {
-            let state = self.state();
-            let item = state.issues.get(issue).ok_or_else(|| not_found(issue))?;
-            Ok(match item.parent.as_deref() {
+            let parent = self
+                .state()
+                .issues
+                .get(issue)
+                .ok_or_else(|| not_found(issue))?
+                .parent
+                .clone();
+            Ok(match parent.as_deref() {
                 None => Parent::None,
                 Some(parent) if parent == epic => Parent::This,
                 Some(_) => Parent::Other,

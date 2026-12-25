@@ -241,19 +241,16 @@ impl PartId<'_> {
         let (mut ours, mut old, mut other) = (false, false, false);
         for marker in body.lines().filter_map(PartMarker::parse) {
             let same = marker.step == self.step && marker.part == self.part;
-            match marker.home {
-                Some((source, epic)) => {
-                    // Both forges take a path in any case.
-                    let here = same
-                        && source.eq_ignore_ascii_case(self.source)
-                        && epic.eq_ignore_ascii_case(self.epic);
-                    ours |= here;
-                    other |= !here;
-                }
-                None => {
-                    old |= same;
-                    other |= !same;
-                }
+            if let Some((source, epic)) = marker.home {
+                // Both forges take a path in any case.
+                let here = same
+                    && source.eq_ignore_ascii_case(self.source)
+                    && epic.eq_ignore_ascii_case(self.epic);
+                ours |= here;
+                other |= !here;
+            } else {
+                old |= same;
+                other |= !same;
             }
         }
         match (ours, other) {
@@ -262,7 +259,6 @@ impl PartId<'_> {
             (true, false) => {
                 Claim::Unclear("its marker names this part and its first line does not")
             }
-            (false, true) => Claim::Other,
             (false, false) if old && first_line => Claim::Old,
             (false, false) if old && names.is_none() => {
                 Claim::Unclear("its marker names no epic and its first line names no part")
@@ -270,7 +266,7 @@ impl PartId<'_> {
             (false, false) if first_line => {
                 Claim::Unclear("its first line names this part and it has no marker")
             }
-            (false, false) => Claim::Other,
+            (false, _) => Claim::Other,
         }
     }
 }

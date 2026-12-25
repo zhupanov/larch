@@ -1324,18 +1324,18 @@ impl<'a> GitHubRunForge<'a> {
         self.pages_whole(route, key, PAGES).await
     }
 
-    /// [`Self::pages_complete`] of at most `pages` pages.
+    /// [`Self::pages_complete`] of at most `limit` pages.
     async fn pages_whole(
         &self,
         route: &str,
         key: Option<&str>,
-        pages: usize,
+        limit: usize,
     ) -> Result<Vec<Value>, Failure> {
-        let (items, cut) = self.paged(route, key, true, pages).await?;
+        let (items, cut) = self.paged(route, key, true, limit).await?;
         if cut {
             return Err(failure(
                 FailureKind::Other,
-                format!("{route} holds more than {} rows", pages * 100),
+                format!("{route} holds more than {} rows", limit * 100),
             ));
         }
         Ok(items)
@@ -1361,7 +1361,7 @@ impl<'a> GitHubRunForge<'a> {
         Ok(list.rows)
     }
 
-    /// The rows of up to `pages` pages of 100, and whether the last was full.
+    /// The rows of up to `limit` pages of 100, and whether the last was full.
     /// An answer that holds no list is a failure when `strict`, else an empty
     /// page.
     async fn paged(
@@ -1369,11 +1369,11 @@ impl<'a> GitHubRunForge<'a> {
         route: &str,
         key: Option<&str>,
         strict: bool,
-        pages: usize,
+        limit: usize,
     ) -> Result<(Vec<Value>, bool), Failure> {
         let mut items = Vec::new();
         let cut = self
-            .walk(route, pages, |paged, page, size| {
+            .walk(route, limit, |paged, page, size| {
                 let list = key.map_or(page, |key| page.get(key).unwrap_or(&Value::Null));
                 if strict && !list.is_array() {
                     return Err(failure(
@@ -1391,19 +1391,19 @@ impl<'a> GitHubRunForge<'a> {
     }
 
     /// Hand each page of a list route, its own route and its size to `take`,
-    /// up to `pages` pages of 100. `take` answers the rows held so far, or
+    /// up to `limit` pages of 100. `take` answers the rows held so far, or
     /// `None` to end there. Whether the limit ended the walk. A page past the
     /// response cap is asked again in smaller pages ([`LIST_PAGE_SIZES`]),
     /// down to one row a page.
     async fn walk(
         &self,
         route: &str,
-        pages: usize,
+        limit: usize,
         mut take: impl FnMut(&str, &Value, usize) -> Result<Option<usize>, Failure> + Send,
     ) -> Result<bool, Failure> {
         let separator = if route.contains('?') { '&' } else { '?' };
         let (mut read, mut size) = (0, LIST_PAGE_SIZES[0]);
-        while read < pages * LIST_PAGE_SIZES[0] {
+        while read < limit * LIST_PAGE_SIZES[0] {
             let page = read / size + 1;
             let paged = format!("{route}{separator}per_page={size}&page={page}");
             let Some((status, value)) = self.exchange_capped(Method::Get, &paged, None).await?

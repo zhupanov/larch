@@ -363,9 +363,13 @@ mod split_start_tests {
     }
 
     fn set_parent(world: &World, reference: &str, parent: Option<&str>) {
-        let mut state = world.forge.state();
-        let issue = state.issues.get_mut(reference).expect("issue");
-        issue.parent = parent.map(str::to_owned);
+        world
+            .forge
+            .state()
+            .issues
+            .get_mut(reference)
+            .expect("issue")
+            .parent = parent.map(str::to_owned);
     }
 
     /// `split-start` stops `unsettled`, naming each of `named`, with
@@ -591,7 +595,7 @@ mod split_start_tests {
             .map(|outcome| outcome.lines)
             .expect_err("cut");
         assert!(error.contains("more than 5000 rows"), "{error}");
-        assert!(world.forge.state().calls.is_empty());
+        assert_eq!(world.forge.state().calls, [] as [String; 0]);
         assert_eq!(split_comments(&world, kind), 0);
         assert!(!world.run.dir.join("steps/s4/split.tsv").exists());
     }
