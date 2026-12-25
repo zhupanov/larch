@@ -24,11 +24,13 @@ use super::{
     binding::with_forge,
     bindings,
     clone::{Git, failed, git_ref},
-    file_names, locks, looping, named_step, read_file, real_dir,
+    file_names, locks, looping, named_step,
+    publishing::{Destination, establish},
+    read_file, real_dir,
     reviewers::read_pins,
     round_files::{
-        self, RoundLock, adopt_text, counting, post_and_adopt, post_once, post_text,
-        post_text_and_adopt,
+        self, RoundLock, adopt_text, counting, is_carried, make_own, post_and_adopt, post_once,
+        post_text, post_text_and_adopt,
     },
     round_inputs,
     work::usage_rows,
@@ -53,7 +55,7 @@ use larch_core::{
         panel_answer::{self, CheckGround, Grammar, VoteGround},
         panel_pins::{Cli, PanelPins, Role},
         panel_sessions::{self, Disposition, SessionChoice, Writer},
-        rounds,
+        read_evidence, rounds,
         settings::{ProbeLimits, cli_limits, reviewers_setting, round_lock_seconds_setting},
         staging::{
             counts_for_highest, filter_answers, filter_findings, finding_numbers, forge_merge_base,
@@ -423,8 +425,14 @@ pub async fn review_cli(
     }
     let mut request = check_args(args, forge, setup.pins)?;
     named_step(&run.table()?, &request.step)?;
+    let dir = run.step_dir(&request.step)?;
+    owner_voted(&dir, &request)?;
+    let of = (request.step.as_str(), request.round);
+    round_inputs::held(forge, run, of, &request.prs, request.post.is_some()).await?;
+    let first = request.first();
     let target = Target {
-        dir: run.step_dir(&request.step)?,
+        to: Some(establish(forge, run, &request.step, first, Some(request.round)).await?),
+        dir,
         file: panel_answer::file_name(
             request.role,
             &request.round_text,
@@ -432,9 +440,6 @@ pub async fn review_cli(
         ),
         seconds,
     };
-    owner_voted(&target.dir, &request)?;
-    let of = (request.step.as_str(), request.round);
-    round_inputs::held(forge, run, of, &request.prs, request.post.is_some()).await?;
     let apart = Apart::new(run, &request, setup.limits)?;
     let mut lines = Vec::new();
     // Held until the call ends, so no other call's answer, usage or total
@@ -502,9 +507,7 @@ async fn take(
         keep_there(forge, request, target, &session, lines).await?;
         let clone = apart.clone(&request.clone).await?;
         let now = Session::of(&target.dir, request).map_err(Unheld::Failed)?;
-        if (&now.file, &now.resume) != (&session.file, &session.resume)
-            || fs::symlink_metadata(target.path()).is_ok()
-        {
+        if !session.stands(&now) || fs::symlink_metadata(target.path()).is_ok() {
             continue;
         }
         let posted = posted_totals(forge, request, &session)
@@ -536,8 +539,9 @@ async fn keep_there(
                     lines.extend(record_kept(target, request));
                     // That, and what an earlier call could not post of the
                     // round.
-                    let at = (request.step.as_str(), target.dir.as_path());
-                    lines.extend(round_inputs::post_missing(forge, at, request.round).await);
+                    if let Some(to) = &target.to {
+                        lines.extend(round_inputs::post_missing(forge, to, request.round).await);
+                    }
                     Err(Unheld::Kept(target.file.clone()))
                 }
                 // Set aside: the call answers in the PR's session.
@@ -838,17 +842,13 @@ impl Session {
                 held: None,
             });
         };
-        let id = panel_sessions::session_id(&file, &read_file(&dir.join(&file))?)?;
+        let text = read_evidence(&dir.join(&file))?.ok_or_else(|| format!("no {file}"))?;
+        let id = panel_sessions::session_id(&file, &text)?;
         let lost = fs::read_to_string(dir.join(panel_sessions::lost_file(cli)))
             .ok()
             .map(|text| text.trim().to_owned());
         if request.attempt == 2 && lost.as_deref() == Some(id.as_str()) {
-            return Ok(Self {
-                file: panel_sessions::next_session_file(cli, names.iter().map(String::as_str)),
-                resume: None,
-                replaces: Some(id.clone()),
-                held: Some(id),
-            });
+            return Ok(Self::replacing(dir, request.cli, id));
         }
         vendor_handle(request.cli, &file, &id)?;
         Ok(Self {
@@ -857,6 +857,26 @@ impl Session {
             replaces: None,
             held: Some(id),
         })
+    }
+
+    /// The session of `cli` in the next file, in place of `old`, which is lost
+    /// or on no PR.
+    fn replacing(dir: &Path, cli: Cli, old: String) -> Self {
+        let names = file_names(dir);
+        let names = names.iter().map(String::as_str);
+        Self {
+            file: panel_sessions::next_session_file(cli.as_str(), names),
+            resume: None,
+            replaces: Some(old.clone()),
+            held: Some(old),
+        }
+    }
+
+    /// Whether the step directory, read again as `now`, still has the session
+    /// this call goes on with, or the carried one it replaces.
+    fn stands(&self, now: &Self) -> bool {
+        (&now.file, &now.resume) == (&self.file, &self.resume)
+            || self.replaces.is_some() && now.resume == self.replaces
     }
 
     /// The transport's handle of the session resumed.
@@ -869,8 +889,9 @@ impl Session {
 
     /// Before a resumed call given `--post` calls the CLI: read the PR's
     /// session; post the local one where the PR has none and read it back,
-    /// or adopt the PR's. The transport's handle of the session the call
-    /// resumes, if any.
+    /// or adopt the PR's. A carried copy the PR has no comment of is never
+    /// posted: a new session takes its place. The transport's handle of the
+    /// session the call resumes, if any.
     ///
     /// # Errors
     /// The comments unread, the session not posted or not read back, or
@@ -893,6 +914,10 @@ impl Session {
             .map(|text| panel_sessions::session_id(&self.file, &text))
             .transpose()?;
         let id = match panel_sessions::session_choice(&local, there.as_deref()) {
+            SessionChoice::Post if is_carried(&target.dir, &self.file)? => {
+                *self = Self::replacing(&target.dir, request.cli, local);
+                return Ok(None);
+            }
             // The read-back adopts another run's session posted meanwhile.
             SessionChoice::Post => target
                 .post_session(forge, request, pr, &self.file, lines)
@@ -932,6 +957,8 @@ pub fn vendor_handle(cli: Cli, file: &str, id: &str) -> Result<VendorSessionHand
 
 /// The reviewer's file of the call in the step directory.
 struct Target {
+    /// Where the call's files go; `None` for a work outside steps.
+    to: Option<Destination>,
     dir: PathBuf,
     file: String,
     /// The round lock's wait.
@@ -1008,6 +1035,7 @@ impl Target {
         }
         let text = text?;
         self.link_writer(writer)?;
+        make_own(&self.dir, &self.file)?;
         match locks::link_whole(&path, &text)
             .map_err(|why| format!("the file could not be written: {why}"))?
         {
@@ -1029,6 +1057,7 @@ impl Target {
     /// first to link wins, and the second fails so its retry resumes it.
     fn link_session(&self, file: &str, id: &str) -> Result<(), String> {
         let path = self.dir.join(file);
+        make_own(&self.dir, file)?;
         match locks::link_whole(&path, &format!("{id}\n"))? {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -1071,10 +1100,10 @@ impl Target {
         session: &Session,
         lines: &mut Vec<String>,
     ) -> Posted {
-        let Some(pr) = &request.post else {
+        let (Some(pr), Some(to)) = (&request.post, &self.to) else {
             return Posted::Done;
         };
-        let pr_session = if self.dir.join(&session.file).is_file() {
+        let pr_session = if fs::symlink_metadata(self.dir.join(&session.file)).is_ok() {
             match self
                 .post_session(forge, request, pr, &session.file, lines)
                 .await
@@ -1101,37 +1130,20 @@ impl Target {
                 return Posted::Done;
             }
             Ok(Some(_)) => {
-                let posted = post_and_adopt(
-                    forge,
-                    &request.step,
-                    &self.dir,
-                    pr,
-                    &self.file,
-                    self.seconds,
-                )
-                .await;
+                let posted = post_and_adopt(forge, to, &self.file, self.seconds).await;
                 self.extend_adopted(lines, posted);
                 return Posted::Done;
             }
             Ok(None) => {}
         }
         let local = match self
-            .settle(forge, request, pr, session, pr_session, lines)
+            .settle(forge, request, (pr, to), session, pr_session, lines)
             .await
         {
             Ok(local) => local,
             Err(posted) => return posted,
         };
-        let posted = post_text_and_adopt(
-            forge,
-            &request.step,
-            &self.dir,
-            pr,
-            &self.file,
-            &local,
-            self.seconds,
-        )
-        .await;
+        let posted = post_text_and_adopt(forge, to, &self.file, &local, self.seconds).await;
         self.extend_adopted(lines, posted);
         Posted::Done
     }
@@ -1148,14 +1160,18 @@ impl Target {
         file: &str,
         lines: &mut Vec<String>,
     ) -> Result<String, Unconfirmed> {
-        let local = match read_file(&self.dir.join(file)) {
+        let Some(to) = &self.to else {
+            return Err(Unconfirmed::Not(SESSION_UNPOSTED));
+        };
+        let local = match to.local(file) {
             Ok(local) => local,
             Err(why) => {
                 lines.push(format!("unposted {file} {why}"));
                 return Err(Unconfirmed::Not(SESSION_UNPOSTED));
             }
         };
-        let (posted, chosen) = post_text(forge, &request.step, pr, file, &local).await;
+        let post = to.read(file);
+        let (posted, chosen) = post_text(forge, to, file, post.as_deref()).await;
         let went = posted.starts_with("posted ");
         lines.push(posted);
         if let Ok(Some(text)) = &chosen {
@@ -1199,12 +1215,14 @@ impl Target {
     }
 
     /// Under the round lock, read the answer and its writer record, and
-    /// post it or set it aside: the text to post, or how the post ended.
+    /// post it or set it aside: the text to post, or how the post ended. The
+    /// PR has no comment of it, so a carried copy is set aside: nothing will
+    /// verify it.
     async fn settle(
         &self,
         forge: &dyn RunForge,
         request: &Request,
-        pr: &str,
+        (pr, to): (&str, &Destination),
         session: &Session,
         mut pr_session: Option<String>,
         lines: &mut Vec<String>,
@@ -1237,6 +1255,23 @@ impl Target {
                     self.seconds
                 ))
             })?;
+            // A recorded failure is no session's work: none is set aside for a
+            // ballot, and a carried one is refused its post below.
+            let marker = request.role == Role::Discuss
+                && read_evidence(&self.path())
+                    .is_ok_and(|text| text.is_some_and(|text| rounds::is_marker_vote(&text)));
+            if marker {
+                return self.checked(to, lines);
+            }
+            if is_carried(&self.dir, &self.file).unwrap_or(false) {
+                let writer = self.writer().map(|writer| writer.session);
+                let new_name = panel_sessions::set_aside_name(&self.file, writer.as_deref());
+                let line = format!(
+                    "set aside {} as {new_name}: it is a carried copy, and no comment of the PR has it",
+                    self.file
+                );
+                return Err(self.set_aside(&new_name, line));
+            }
             if request.for_cli.is_some() {
                 // A twin's session linked meanwhile is confirmed against the
                 // PR before anything is set aside.
@@ -1262,13 +1297,6 @@ impl Target {
                     continue;
                 }
             }
-            let text = match read_file(&self.path()) {
-                Ok(text) => text,
-                Err(why) => {
-                    lines.push(format!("unposted {} {why}", self.file));
-                    return Err(Posted::Done);
-                }
-            };
             let writer = self.writer();
             if writer != seen {
                 continue;
@@ -1280,7 +1308,7 @@ impl Target {
                 pr_session.as_deref(),
                 substitute.as_deref(),
             ) {
-                None | Some(Disposition::Post) => Ok(text),
+                None | Some(Disposition::Post) => self.checked(to, lines),
                 Some(Disposition::SetAside { new_name, line }) => {
                     Err(self.set_aside(&new_name, line))
                 }
@@ -1293,9 +1321,20 @@ impl Target {
         Err(Posted::Done)
     }
 
+    /// The answer's text, checked for its post; else the line that says why
+    /// it is not posted, and it stays.
+    fn checked(&self, to: &Destination, lines: &mut Vec<String>) -> Result<String, Posted> {
+        to.read(&self.file).map_err(|why| {
+            lines.push(format!("unposted {} {why}", self.file));
+            Posted::Done
+        })
+    }
+
     /// Whether the answer is posted or set aside: `None` where it has no
     /// session to be posted as, posted as before. An own call's answer with
-    /// no record is the session's the file held before any adopt.
+    /// no record is the session's the file held before any adopt. While the
+    /// session that replaces that one is not there yet, the answer is no PR
+    /// session's work.
     fn disposition(
         &self,
         request: &Request,
@@ -1330,6 +1369,7 @@ impl Target {
             ));
         }
         pr_session
+            .or_else(|| session.replaces.as_ref().map(|_| "none yet"))
             .map(|pr| panel_sessions::own_disposition(&self.file, reviewer, &writer, pr, |_| None))
     }
 
@@ -1432,8 +1472,8 @@ async fn answer<F: Future<Output = ()>>(
     // A stop that arrived since the CLI ended is taken here, after the row;
     // one that arrives during a post is taken once the post is done.
     let mut stopped = matches!(end, End::Stopped) || stop.arrived().await;
-    if let (Some(file), Some(pr)) = (&ended.total, &request.post) {
-        lines.push(post_codex_total(forge, &request.step, &target.dir, pr, file).await);
+    if let (Some(file), Some(_), Some(to)) = (&ended.total, &request.post, &target.to) {
+        lines.push(post_codex_total(forge, to, file).await);
         stopped = stopped || stop.arrived().await;
     }
     if let Some(inputs) = &staged.inputs
@@ -1448,10 +1488,9 @@ async fn answer<F: Future<Output = ()>>(
         );
         if let Err(why) = round_files::write_durable(&target.dir, &file, text.as_bytes(), None) {
             lines.push(format!("unrecorded {file} {why}"));
-        } else if !stopped {
+        } else if let (false, Some(to)) = (stopped, &target.to) {
             let addition = (file.as_str(), text.as_str());
-            let unposted =
-                round_inputs::post_addition(forge, &request.step, request.first(), addition);
+            let unposted = round_inputs::post_addition(forge, to, addition);
             lines.extend(unposted.await);
             stopped = stop.arrived().await;
         }
@@ -1609,15 +1648,9 @@ fn mark_lost(request: &Request, target: &Target, session: &Session) -> String {
 /// cuts the post short: a stop is taken only once it is done. `posted
 /// <file>`, `posted <file> there already`, or `unposted <file> <why>`,
 /// which the owner posts by hand with `round-post`.
-async fn post_codex_total(
-    forge: &dyn RunForge,
-    step: &str,
-    dir: &Path,
-    pr: &str,
-    file: &str,
-) -> String {
-    let posted = match read_file(&dir.join(file)) {
-        Ok(content) => post_once(forge, step, &[], (pr, file), &content, None).await,
+async fn post_codex_total(forge: &dyn RunForge, to: &Destination, file: &str) -> String {
+    let posted = match to.read(file) {
+        Ok(content) => post_once(forge, to, &[], file, &content, None).await,
         Err(why) => Err(why),
     };
     match posted {

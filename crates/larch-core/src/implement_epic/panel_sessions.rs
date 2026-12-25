@@ -35,6 +35,21 @@ pub fn session_id(file: &str, text: &str) -> Result<String, String> {
     }
 }
 
+/// Whether a session file is in its form: one session id and no other line.
+///
+/// The id has 8 characters or more and a digit, so a word such as `none` is
+/// not taken for one.
+#[must_use]
+pub fn session_in_form(text: &str) -> bool {
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    let id = lines.next().unwrap_or_default().trim();
+    is_session_id(id)
+        && id.len() >= 8
+        && id.bytes().any(|byte| byte.is_ascii_digit())
+        && session_id("", text).is_ok()
+        && lines.next().is_none()
+}
+
 /// The session file of `cli`'s generation `g`: `session-<cli>.md` for the
 /// first, `session-<cli>-<g>.md` for each replacement.
 #[must_use]

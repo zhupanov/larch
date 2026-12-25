@@ -2641,6 +2641,18 @@ impl GitLabRunForge<'_> {
         Ok(Some(view))
     }
 
+    async fn changes_from(&self, project_path: &str, branch: &str) -> Result<Vec<String>, Failure> {
+        let requests = self
+            .client
+            .open_merge_requests_from(&project(project_path)?, branch, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        Ok(requests
+            .iter()
+            .map(|request| format!("{project_path}!{}", request.iid))
+            .collect())
+    }
+
     async fn create_change(
         &self,
         project_path: &str,

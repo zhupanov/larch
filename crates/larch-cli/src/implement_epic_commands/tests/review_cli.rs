@@ -1137,6 +1137,7 @@ fi
             let review = || setup.args(&clone, "review", "1");
             let names = names(kind);
             let missing = format!("{}{}99", names.app, names.change);
+            let with_missing = format!("{},{missing}", setup.prs[0]);
             let thread = findings.display().to_string();
             let before = format!("{full},{full}");
             for (role, field, value, why) in [
@@ -1157,8 +1158,8 @@ fi
                 ("check", "only", "x", "no finding number"),
                 ("check", "for", "gemini", "names no CLI"),
                 ("review", "step", "nope", "no step `nope`"),
-                ("review", "step", "s2", "has no issue"),
-                ("review", "prs", &missing, "cannot read"),
+                ("review", "step", "s2", "is step s1's, not step s2's"),
+                ("review", "prs", &with_missing, "cannot read"),
                 ("review", "post", &missing, "--post"),
                 ("review", "post", &setup.prs[1], "not the step's first PR"),
             ] {
@@ -1461,9 +1462,11 @@ fi
 
             fs::remove_file(&file).expect("remove");
             std::os::unix::fs::symlink(setup.dir().join("nowhere"), &file).expect("link");
-            let outcome = setup.outcome(&args);
-            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
-            assert!(last(&outcome).starts_with("failed the file could not be written"));
+            // `call` would remove the link first.
+            let error = setup
+                .outcome_with(&args, &PanelPins::shipped().expect("pins"))
+                .expect_err("refused");
+            assert!(error.contains("is no regular file"), "{error}");
             fs::remove_file(&file).expect("remove");
             setup.hook(&format!(
                 "ln -s '{}' '{}'\n",
@@ -2221,6 +2224,286 @@ fi
         }
     }
 
+    /// #9786: `--prs` and `--post` that name one foreign PR, with a reservation
+    /// of it made before the first hand-back, start no call and post nothing.
+    #[test]
+    fn a_foreign_pr_given_throughout_gets_no_evidence() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let mut table = setup.run.table().expect("table");
+            table.get_mut("s1").expect("s1").mr = Vec::new();
+            setup.run.save_table(&table).expect("table");
+            let foreign = setup.prs[0].clone();
+            setup.step_file("round-1", &format!("2026-12-01T00:00:00Z\t{foreign}\n"));
+            for post in [None, Some(foreign.clone())] {
+                let error = setup.refusal(&ReviewCliArgs {
+                    prs: Some(foreign.clone()),
+                    post,
+                    ..setup.args(&clone, "review", "1")
+                });
+                assert!(error.contains("is not shown to be step s1's"), "{error}");
+            }
+            assert!(!setup.started());
+            assert_eq!(setup.bodies(&foreign), [""; 0]);
+        }
+    }
+
+    /// #9786: before the first hand-back, a reservation of a stack's upper PR,
+    /// alone or before the lower one, sends it no evidence.
+    #[test]
+    fn a_reservation_of_a_stacks_upper_pr_gets_no_evidence() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let mut table = setup.run.table().expect("table");
+            table.get_mut("s1").expect("s1").mr = Vec::new();
+            setup.run.save_table(&table).expect("table");
+            let [lower, upper] = setup.prs.clone();
+            {
+                let mut state = setup.world.forge.state();
+                for (pr, branch, base) in [(&lower, "5-low", "main"), (&upper, "5-up", "5-low")] {
+                    let change = state.changes.get_mut(pr).expect("change");
+                    branch.clone_into(&mut change.branch);
+                    base.clone_into(&mut change.base);
+                    "part of #5".clone_into(&mut change.description);
+                }
+                drop(state);
+            }
+            for prs in [upper.clone(), format!("{upper},{lower}")] {
+                setup.step_file("round-1", &format!("2026-12-01T00:00:00Z\t{prs}\n"));
+                let error = setup.refusal(&ReviewCliArgs {
+                    prs: Some(prs),
+                    post: Some(upper.clone()),
+                    ..setup.args(&clone, "review", "1")
+                });
+                assert!(error.contains(&format!("is stacked on {lower}")), "{error}");
+            }
+            assert_eq!(setup.bodies(&upper), [""; 0]);
+        }
+    }
+
+    /// #9786: no link is posted by a call, whatever valid text it holds.
+    #[cfg(unix)]
+    #[test]
+    fn a_call_posts_no_linked_file() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let args = ReviewCliArgs {
+                post: Some(pr.clone()),
+                ..setup.args(&clone, "review", "1")
+            };
+            let posted = || setup.world.forge.state().changes[&pr].comments.len();
+            for name in ["session-codex.md", "inputs-1.md"] {
+                setup.step_file("elsewhere", &format!("{THREAD}\n"));
+                let link = setup.dir().join(name);
+                std::os::unix::fs::symlink("elsewhere", &link).expect("symlink");
+                let error = setup.refusal(&args);
+                assert!(
+                    error.contains(name) && error.contains("no regular file"),
+                    "{error}"
+                );
+                fs::remove_file(link).expect("unlinked");
+            }
+            assert_eq!(posted(), 0);
+        }
+    }
+
+    /// #9786: a carried session and a carried answer the PR never got are
+    /// posted by no call and stop none: a new session answers, and both its
+    /// files are posted and this run's own. A listed name with no file left is
+    /// the call's to write.
+    #[test]
+    fn a_carried_session_the_pr_never_got_gives_way_to_a_new_one() {
+        for kind in KINDS {
+            for (there, session) in [(true, "session-codex-1.md"), (false, "session-codex.md")] {
+                let setup = setup(kind);
+                let clone = setup.clone();
+                let pr = setup.prs[0].clone();
+                let copies = ["session-codex.md", "findings-1-codex.md"];
+                if there {
+                    setup.step_file(copies[0], &format!("{THREAD}\n"));
+                    setup.step_file(copies[1], UNREAD);
+                }
+                write_carried(&setup.dir(), &copies.map(str::to_owned)).expect("carried");
+                setup.thread(OTHER);
+                let outcome = setup.outcome(&ReviewCliArgs {
+                    post: Some(pr.clone()),
+                    ..setup.args(&clone, "review", "1")
+                });
+                assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
+                assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+                assert!(!setup.last_codex_call().starts_with("exec resume"));
+                let replaced = format!("session {session} {OTHER} replaces {THREAD}");
+                assert_eq!(outcome.lines.contains(&replaced), there);
+                assert_eq!(read(&setup.dir(), session), format!("{OTHER}\n"));
+                for file in [session, "findings-1-codex.md"] {
+                    assert_eq!(setup.on_pr(&pr, file), 1, "{file}");
+                }
+                for body in setup.bodies(&pr) {
+                    assert!(!body.contains(THREAD) && !body.contains(UNREAD), "{body}");
+                }
+                let aside = ".findings-1-codex.md.set-aside-unrecorded";
+                assert_eq!(setup.dir().join(aside).exists(), there);
+                let listed = read(&setup.dir(), "carried");
+                assert!(!listed.contains("findings-1-codex.md"), "{listed}");
+                assert_eq!(listed.contains("session-codex.md"), there);
+
+                // The next round resumes the new session.
+                let outcome = setup.outcome(&ReviewCliArgs {
+                    post: Some(pr),
+                    ..setup.args(&clone, "review", "2")
+                });
+                assert_eq!(last(&outcome), "wrote findings-2-codex.md");
+                assert!(
+                    setup
+                        .last_codex_call()
+                        .starts_with(&format!("exec resume {OTHER} "))
+                );
+            }
+        }
+    }
+
+    /// #9786: an answer a call without `--post` wrote in a carried session the
+    /// PR never got is set aside by the posting retry, with its writer record
+    /// or without: a new session answers, on the PR before its answer.
+    #[test]
+    fn a_local_answer_of_an_unverified_session_is_answered_again() {
+        for kind in KINDS {
+            for (recorded, lost) in [(true, false), (false, false), (true, true)] {
+                let setup = setup(kind);
+                let clone = setup.clone();
+                let pr = setup.prs[0].clone();
+                setup.step_file("session-codex.md", &format!("{THREAD}\n"));
+                write_carried(&setup.dir(), &["session-codex.md".to_owned()]).expect("carried");
+                let mut args = setup.args(&clone, "review", "1");
+                let outcome = setup.outcome(&args);
+                assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+                assert!(
+                    setup
+                        .last_codex_call()
+                        .starts_with(&format!("exec resume {THREAD} "))
+                );
+                let writer = ".findings-1-codex.md.writer";
+                assert_eq!(read(&setup.dir(), writer), format!("codex {THREAD}\n"));
+                if !recorded {
+                    fs::remove_file(setup.dir().join(writer)).expect("no record");
+                }
+                if lost {
+                    setup.step_file(".session-codex.lost", &format!("{THREAD}\n"));
+                }
+
+                setup.thread(OTHER);
+                args.post = Some(pr.clone());
+                args.attempt = Some("2".to_owned());
+                let outcome = setup.outcome(&args);
+                let aside = format!(".findings-1-codex.md.set-aside-{THREAD}");
+                assert_eq!(
+                    outcome.lines[0],
+                    format!(
+                        "set aside findings-1-codex.md as {aside}: session {THREAD} wrote it, the PR's is none yet"
+                    )
+                );
+                assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+                assert!(!setup.last_codex_call().starts_with("exec resume"));
+                assert!(setup.dir().join(&aside).exists());
+                assert_eq!(read(&setup.dir(), writer), format!("codex {OTHER}\n"));
+                let bodies = setup.round_bodies(&pr);
+                assert_eq!(bodies.len(), 2, "{bodies:?}");
+                assert!(
+                    bodies[0].contains("session-codex-1.md") && bodies[0].contains(OTHER),
+                    "{bodies:?}"
+                );
+                assert!(bodies[1].contains("findings-1-codex.md"), "{bodies:?}");
+            }
+        }
+    }
+
+    /// #9786: a recorded failure stays, whatever the session is: a carried one
+    /// is not posted and this run's own is, and no call puts a ballot in its
+    /// place.
+    #[test]
+    fn a_marker_vote_is_never_set_aside_for_a_ballot() {
+        const MARKER: &str = "none: codex failed twice\n";
+        const VOTE: &str = "vote-1-1-codex.md";
+        for kind in KINDS {
+            for carried in [
+                vec![VOTE, "session-codex.md"],
+                vec![VOTE],
+                vec!["session-codex.md"],
+            ] {
+                let setup = setup(kind);
+                let clone = setup.clone();
+                let pr = setup.prs[0].clone();
+                setup.contested();
+                setup.step_file("discuss-1-1.md", THREAD_1);
+                setup.step_file(
+                    "vote-1-1-owner.md",
+                    "## 1. keep: line 1 reads no input\nseverity: blocking\n",
+                );
+                setup.step_file(VOTE, MARKER);
+                setup.step_file("session-codex.md", &format!("{THREAD}\n"));
+                let names: Vec<String> = carried.iter().map(|&name| name.to_owned()).collect();
+                write_carried(&setup.dir(), &names).expect("carried");
+                setup.answer(&format!(
+                    "{}\n## 1. drop: late\nseverity: not blocking\nkeep: 0   drop: 1   amend: 0",
+                    setup.heads_line()
+                ));
+                for attempt in ["1", "2"] {
+                    let outcome = setup.outcome(&ReviewCliArgs {
+                        thread: Some(setup.dir().join("discuss-1-1.md")),
+                        post: Some(pr.clone()),
+                        attempt: Some(attempt.to_owned()),
+                        ..setup.args(&clone, "discuss", "1-1")
+                    });
+                    assert_eq!(
+                        last(&outcome),
+                        format!("kept {VOTE}"),
+                        "{:?}",
+                        outcome.lines
+                    );
+                    assert_eq!(read(&setup.dir(), VOTE), MARKER);
+                    let unverified = carried.contains(&VOTE);
+                    assert_eq!(setup.on_pr(&pr, VOTE), usize::from(!unverified));
+                    let refused = format!("unposted {VOTE} {VOTE} was not posted: it is a carried");
+                    let said = outcome.lines.iter().any(|line| line.starts_with(&refused));
+                    assert_eq!(said, unverified, "{:?}", outcome.lines);
+                }
+                assert!(!setup.started(), "no CLI called");
+            }
+        }
+    }
+
+    /// #9786: the record that counts on the PR is compared with the call before
+    /// it is written here, where it would show its PRs to be the step's.
+    #[test]
+    fn a_record_of_another_reading_is_not_written() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let args = setup.args(&clone, "review", "1");
+            setup.call(&args).expect("review");
+            let record = read(&setup.dir(), "inputs-1.md");
+            for name in listed(&setup.dir()) {
+                if name.starts_with("inputs-") || name.starts_with("findings-") {
+                    fs::remove_file(setup.dir().join(name)).expect("removed");
+                }
+            }
+            let pr = setup.prs[0].clone();
+            let mut state = setup.world.forge.state();
+            let change = state.changes.get_mut(&pr).expect("pr");
+            change.comments.clear();
+            drop(state);
+            let other = record.replace(&setup.head("up"), &"8".repeat(40));
+            setup.own_comment(&pr, "inputs-1.md", &other);
+            let error = setup.refusal(&args);
+            assert!(error.contains("round 1 was asked of"), "{error}");
+            assert!(!setup.dir().join("inputs-1.md").exists());
+        }
+    }
+
     /// A compiled list alone shows no head read, and a record whose answers are
     /// gone still holds its PRs' order.
     #[test]
@@ -2244,7 +2527,7 @@ fi
             fs::remove_file(setup.dir().join("findings-1-codex.md")).expect("lost");
             check.prs = Some(format!("{},{}", setup.prs[1], setup.prs[0]));
             let error = setup.refusal(&check);
-            assert!(error.contains("round 1 read "), "{error}");
+            assert!(error.contains("is not step s1's first PR"), "{error}");
         }
     }
 

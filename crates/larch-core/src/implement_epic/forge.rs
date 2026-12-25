@@ -1260,6 +1260,10 @@ pub trait RunForge: Send + Sync {
         project: &'a str,
         branch: &'a str,
     ) -> RunFuture<'a, Option<ChangeRequest>>;
+    /// The references of `project`'s open changes from `branch`, every page,
+    /// of which [`RunForge::find_change`] takes the first; a list a page limit
+    /// cuts fails the call. It never asks for those that target the branch.
+    fn changes_from<'a>(&'a self, project: &'a str, branch: &'a str) -> RunFuture<'a, Vec<String>>;
     #[allow(clippy::too_many_arguments)] // one change request's fields
     fn create_change<'a>(
         &'a self,
@@ -1626,6 +1630,10 @@ macro_rules! impl_run_forge {
 
             fn find_change<'a>(&'a self, project: &'a str, branch: &'a str,) -> $crate::implement_epic::forge::RunFuture<'a, Option<$crate::implement_epic::forge::ChangeRequest>> {
                 Box::pin(self.find_change(project, branch))
+            }
+
+            fn changes_from<'a>(&'a self, project: &'a str, branch: &'a str,) -> $crate::implement_epic::forge::RunFuture<'a, Vec<String>> {
+                Box::pin(self.changes_from(project, branch))
             }
 
             fn create_change<'a>(&'a self, project: &'a str, branch: &'a str, title: &'a str, body: &'a str, draft: bool, labels: &'a [String],) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::ChangeRequest> {

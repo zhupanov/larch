@@ -100,6 +100,20 @@ struct Triage {
     items: BTreeMap<u32, Item>,
 }
 
+impl Triage {
+    fn names(&self, party: &str) -> bool {
+        self.reviewers.iter().any(|name| name == party)
+    }
+
+    fn contested(&self) -> BTreeSet<u32> {
+        self.items
+            .iter()
+            .filter(|(_, item)| item.kind == Some(Kind::Contested))
+            .map(|(m, _)| *m)
+            .collect()
+    }
+}
+
 enum Place {
     Preamble,
     Item(u32),
@@ -745,7 +759,35 @@ struct Tally<'a> {
     outages: Vec<String>,
 }
 
-impl Tally<'_> {
+impl<'a> Tally<'a> {
+    const fn new(round: u32, triage: &'a Triage) -> Self {
+        Self {
+            round,
+            triage,
+            settled: BTreeMap::new(),
+            new_fixes: BTreeMap::new(),
+            outages: Vec::new(),
+        }
+    }
+
+    /// The contested items still open, and those settled.
+    fn open(&self) -> (BTreeSet<u32>, BTreeSet<u32>) {
+        self.triage
+            .contested()
+            .into_iter()
+            .partition(|m| !self.settled.contains_key(m))
+    }
+
+    /// Whether every reviewer's vote of a discussion round is `none:`, so that
+    /// the stand-in's counts.
+    fn all_failed(&self, votes: &BTreeMap<&str, &str>) -> bool {
+        self.triage.reviewers.iter().all(|reviewer| {
+            votes
+                .get(reviewer.as_str())
+                .is_some_and(|text| none_of(text).is_some())
+        })
+    }
+
     /// Rule 12: whether an amend in round `k` on item `m` names a fix a
     /// ballot may name.
     fn known_fix(&self, id: &str, m: u32, k: u32) -> bool {
@@ -782,11 +824,7 @@ impl Tally<'_> {
         let triage = self.triage;
         let reviewers = &triage.reviewers;
         let stand_in = !reviewers.iter().any(|reviewer| reviewer == STAND_IN);
-        let outage = reviewers.iter().all(|reviewer| {
-            files
-                .get(reviewer.as_str())
-                .is_some_and(|text| none_of(text).is_some())
-        });
+        let outage = self.all_failed(files);
         let votes = self.read_votes(k, open, frozen, files, outage, faults);
         if open.is_empty() {
             return true;
@@ -1056,29 +1094,12 @@ pub fn tally(
 ) -> Result<Round, Vec<String>> {
     let (triage, panel) = read_triage(round, files, migrated)?;
     let mut faults = Vec::new();
-    let contested: BTreeSet<u32> = triage
-        .items
-        .iter()
-        .filter(|(_, item)| item.kind == Some(Kind::Contested))
-        .map(|(m, _)| *m)
-        .collect();
     let votes = votes_of(round, files);
     let empty = BTreeMap::new();
-    let mut tally = Tally {
-        round,
-        triage: &triage,
-        settled: BTreeMap::new(),
-        new_fixes: BTreeMap::new(),
-        outages: Vec::new(),
-    };
+    let mut tally = Tally::new(round, &triage);
     let mut due = None;
     for k in [1, 2] {
-        let open: BTreeSet<u32> = contested
-            .iter()
-            .filter(|m| !tally.settled.contains_key(m))
-            .copied()
-            .collect();
-        let frozen: BTreeSet<u32> = contested.difference(&open).copied().collect();
+        let (open, frozen) = tally.open();
         let complete = tally.discuss(
             k,
             &open,
@@ -1102,6 +1123,120 @@ pub fn tally(
         items,
         lines,
     })
+}
+
+/// Round `round`'s triage among `files`, read alone; `None` for none in form.
+fn triage_alone(round: u32, files: &BTreeMap<String, String>) -> Option<Triage> {
+    let mut faults = Vec::new();
+    let triage = parse_triage(
+        round,
+        files.get(&format!("triage-{round}.md"))?,
+        &mut faults,
+    );
+    faults.is_empty().then_some(triage)
+}
+
+/// The tally as discussion `k` finds it. `None` when `k` is not due: the second
+/// is only once the first is complete, with no fault, and left an item open.
+fn before<'a>(
+    k: u32,
+    round: u32,
+    triage: &'a Triage,
+    votes: &BTreeMap<u32, BTreeMap<&str, &str>>,
+) -> Option<Tally<'a>> {
+    let mut tally = Tally::new(round, triage);
+    if k == 1 {
+        return Some(tally);
+    }
+    let mut faults = Vec::new();
+    let empty = BTreeMap::new();
+    let complete = tally.discuss(
+        1,
+        &triage.contested(),
+        &BTreeSet::new(),
+        votes.get(&1).unwrap_or(&empty),
+        &mut faults,
+    );
+    (complete && faults.is_empty() && !tally.open().0.is_empty()).then_some(tally)
+}
+
+/// Whether [`settle`] takes `party`'s vote of discussion `k` of round `round`.
+///
+/// By the round's triage among `files` it is an expected party's, with a ballot
+/// for each open item and known fixes. A fault of another party's file of the
+/// same discussion is none of this one's. No vote of the second discussion is
+/// taken before the first is complete: until then what is open is unknown.
+#[must_use]
+pub fn takes_vote(round: u32, k: u32, party: &str, files: &BTreeMap<String, String>) -> bool {
+    let Some(triage) = triage_alone(round, files) else {
+        return false;
+    };
+    let votes = votes_of(round, files);
+    let Some(mut tally) = before(k, round, &triage, &votes) else {
+        return false;
+    };
+    let Some(of) = votes.get(&k).filter(|of| of.contains_key(party)) else {
+        return false;
+    };
+    let failed = tally.all_failed(of);
+    if party != OWNER && !triage.names(party) && !(party == STAND_IN && failed) {
+        return false;
+    }
+    let (open, frozen) = tally.open();
+    let mut faults = Vec::new();
+    tally.read_votes(k, &open, &frozen, of, failed, &mut faults);
+    let file = format!("vote-{round}-{k}-{party}.md");
+    !faults.iter().any(|fault| fault.starts_with(&file))
+}
+
+/// Whether [`settle`] says that discussion `k` of round `round` is an outage
+/// that settles exactly `items`, with `parties` among those whose calls failed.
+/// It says nothing of a round it refuses.
+#[must_use]
+pub fn is_outage(
+    round: u32,
+    k: u32,
+    (items, parties): (&BTreeSet<u32>, &[&str]),
+    files: &BTreeMap<String, String>,
+    migrated: bool,
+) -> bool {
+    let (Some(triage), Ok(settled)) = (triage_alone(round, files), tally(round, files, migrated))
+    else {
+        return false;
+    };
+    let votes = votes_of(round, files);
+    before(k, round, &triage, &votes).is_some_and(|tally| tally.open().0 == *items)
+        && settled.lines.contains(&format!("outage {k} fix"))
+        && parties
+            .iter()
+            .all(|party| *party == STAND_IN || triage.names(party))
+}
+
+/// Whether `items`, those of the thread of discussion `k` of round `round`, are
+/// contested ones of the round's triage, with each still open. The second
+/// discussion has no thread before the first is complete.
+#[must_use]
+pub fn discusses(
+    round: u32,
+    k: u32,
+    items: &BTreeSet<u32>,
+    files: &BTreeMap<String, String>,
+) -> bool {
+    let Some(triage) = triage_alone(round, files) else {
+        return false;
+    };
+    before(k, round, &triage, &votes_of(round, files)).is_some_and(|tally| {
+        items.is_subset(&triage.contested()) && tally.open().0.is_subset(items)
+    })
+}
+
+/// The numbers of the `## <m>. …` headings of a thread or a vote.
+#[must_use]
+pub fn numbered(text: &str) -> BTreeSet<u32> {
+    sections(text.lines())
+        .iter()
+        .filter_map(|section| number(section.heading[3..].split_once(". ")?.0))
+        .collect()
 }
 
 /// The text of fix `id` of item `m`: the triage's, or an `amend new`'s.
