@@ -138,7 +138,12 @@ fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> 
                     "--session-id `{id}` needs protocol 2 and the form YYYYMMDDTHHMMSSZ-<4 hex>"
                 ));
             }
-            (id.clone(), claim_run_dir(&parent, &format!("{slug}-{id}"))?)
+            let made = args.loop_dir.as_deref().map_or_else(
+                || Ok(Vec::new()),
+                |dir| allowance::issued_runs(dir, args.session),
+            )?;
+            let name = format!("{slug}-{id}");
+            (id.clone(), claim_run_dir(&parent, &name, &made)?)
         } else {
             let key = compact(&utc_now());
             let dir = parent.join(format!("{slug}-{key}"));
@@ -381,11 +386,16 @@ fn or_dash(text: &str) -> String {
 }
 
 /// Claim `<parent>/<name>` with an exclusive create, else the first free of
-/// `<name>-2`, `<name>-3`, and so on.
+/// `<name>-2`, `<name>-3`, and so on. The name of a run in `made` is never
+/// free, so a run that is gone is not taken for the one that replaces it.
 ///
 /// # Errors
 /// Fails on a file error other than the name being taken.
-pub fn claim_run_dir(parent: &std::path::Path, name: &str) -> Result<std::path::PathBuf, String> {
+pub fn claim_run_dir(
+    parent: &std::path::Path,
+    name: &str,
+    made: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, String> {
     std::fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
     for n in 1_u32.. {
         let dir = if n == 1 {
@@ -393,6 +403,9 @@ pub fn claim_run_dir(parent: &std::path::Path, name: &str) -> Result<std::path::
         } else {
             parent.join(format!("{name}-{n}"))
         };
+        if made.iter().any(|run| run.file_name() == dir.file_name()) {
+            continue;
+        }
         match std::fs::create_dir(&dir) {
             Ok(()) => return Ok(dir),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}

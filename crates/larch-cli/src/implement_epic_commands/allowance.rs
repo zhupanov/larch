@@ -27,15 +27,16 @@ use std::{
 /// `counted` file that starts so is one `start-run` could not fill.
 pub const UNKNOWN: &str = "remaining limit unknown";
 
-/// The run's second record of its count, written whole just after
-/// [`COUNTED_FILE`]: a step in it that `counted` lacks was lost. A run of an
-/// earlier release has none.
+/// The run's second record of its count: a step in it that `counted` lacks
+/// was lost. A counted start writes it just after [`COUNTED_FILE`], and
+/// `start-run`'s own count just before. A run of an earlier release has none.
 pub const COUNTED_COPY: &str = "counted-copy";
 
 /// The limit line, malformed or of another start, that the description held
 /// when the run started and no run of its allowance had saved one yet: damage
 /// or a count from before the allowance. Empty when there was none, and once
-/// a checkpoint saved the allowance's own line.
+/// a checkpoint saved the allowance's own line. Written before the count, so a
+/// finished count without it lost it, unless an earlier release made the run.
 pub const LIMIT_BEFORE: &str = "limit-before";
 
 /// A limited run's limit and the steps counted against it.
@@ -136,6 +137,14 @@ pub fn check_issued(dir: &Path, n: u32, limit: Option<&RunLimit>) -> Result<(), 
         )),
         _ => Ok(()),
     }
+}
+
+/// The runs in session `n`'s record; none in a loop without one.
+///
+/// # Errors
+/// Names the record when it can't be read or is malformed.
+pub fn issued_runs(dir: &Path, n: u32) -> Result<Vec<PathBuf>, String> {
+    Ok(issued(dir, n)?.map_or_default(|record| record.runs))
 }
 
 /// Add `run` to session `n`'s record, once its `run.tsv` is written.
@@ -308,14 +317,26 @@ impl Run {
     }
 
     /// Whether `line`, a limit line not of the run's allowance, was there
-    /// before it, as far as this run tells. A run that could not establish its
-    /// count kept no record and rules nothing out; one of an earlier release
-    /// saved its own line at its first checkpoint.
+    /// before it, as far as this run tells. A run whose count is unfinished or
+    /// unknown may have no record and rules nothing out; one of an earlier
+    /// release, with no [`COUNTED_COPY`], saved its own line at its first
+    /// checkpoint.
+    ///
+    /// # Errors
+    /// Names the record that can't be read, or that a counted run lost.
     fn predates(&self, line: &str) -> Result<bool, String> {
-        Ok(read_optional(&self.dir.join(LIMIT_BEFORE))?.map_or_else(
-            || !self.exists("checkpointed") || self.exists(COUNTED_COPY),
-            |before| before.trim_end() == line,
-        ))
+        let path = self.dir.join(LIMIT_BEFORE);
+        if let Some(before) = read_optional(&path)? {
+            return Ok(before.trim_end() == line);
+        }
+        let counted = read_optional(&self.dir.join(COUNTED_FILE))?;
+        if counted.is_some_and(|text| text.starts_with(UNKNOWN)) {
+            return Ok(true);
+        }
+        if self.exists(COUNTED_COPY) {
+            return Err(format!("{} is missing", path.display()));
+        }
+        Ok(!self.exists("checkpointed"))
     }
 
     /// Record that `body`, now the epic's description, holds the allowance's
@@ -374,7 +395,7 @@ impl Run {
         }
     }
 
-    /// Write the run's count, `text`, to both of its records: `counted`
+    /// Write a start's count, `text`, to both of its records: `counted`
     /// first, so a write cut short between them loses nothing, and the same
     /// start made again completes it.
     ///
@@ -615,7 +636,11 @@ pub fn keep(
         Ok(counted) => {
             let before = other_line(limit, body).unwrap_or_default();
             run.write(LIMIT_BEFORE, &before)?;
-            run.write_counted(&render_list(&counted))?;
+            // `counted` last: cut short before it, the run stays one that did
+            // not finish its count, which the next `start-run` passes over.
+            let list = render_list(&counted);
+            run.write(COUNTED_COPY, &list)?;
+            run.write(COUNTED_FILE, &list)?;
             Ok(format!(
                 "limit\t{} steps, {} started",
                 limit.n,

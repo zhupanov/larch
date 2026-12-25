@@ -7,8 +7,8 @@ mod limited_run_tests {
     use super::super::loop_ledger::loop_ledger_tests::{Loop, value};
     use super::super::{World, lines, names};
     use crate::implement_epic_commands::{
-        COUNTED_FILE, CheckpointArgs, LIMIT_FILE, Run, RunArgs, StepArgs,
-        allowance::{COUNTED_COPY, LIMIT_BEFORE, check_issued},
+        COUNTED_FILE, CheckpointArgs, LIMIT_FILE, Run, RunArgs, StartRunArgs, StepArgs,
+        allowance::{COUNTED_COPY, LIMIT_BEFORE, check_issued, keep, open},
         checkpoint::checkpoint_verb,
         ledger::{FIRST, RUN_TSV, read_pairs, resume_tail},
         recording::StateLock,
@@ -1046,7 +1046,7 @@ mod limited_run_tests {
             let (second, _) = begin(&looped, 1, &printed);
             let limit = RunLimit::parse(value(&printed, "limit")).expect("limit");
             fs::remove_file(second.dir.join(LIMIT_BEFORE)).expect("cut short");
-            crate::implement_epic_commands::allowance::open(&second, &limit).expect("cut short");
+            open(&second, &limit).expect("cut short");
             assert_closed_fresh(&second, "did not finish its count");
             assert_closed(&first, "newest run");
             let (third, said) = begin(&looped, 1, &printed);
@@ -1055,6 +1055,144 @@ mod limited_run_tests {
                 "{said:?}"
             );
             start(&third, "b").expect("room for one more");
+        }
+    }
+
+    /// `start-run`'s count cut short at either of its two records leaves the
+    /// run unfinished, and the next one goes on with the whole count.
+    #[test]
+    fn a_first_count_cut_short_between_its_records_lets_the_next_go_on() {
+        for kind in KINDS {
+            for cut in [COUNTED_COPY, COUNTED_FILE] {
+                let (looped, printed) = limited_loop(kind, "2");
+                let (first, _) = begin(&looped, 1, &printed);
+                start(&first, "a").expect("a");
+                let (second, _) = begin(&looped, 1, &printed);
+                let limit = RunLimit::parse(value(&printed, "limit")).expect("limit");
+                open(&second, &limit).expect("begun again");
+                let unfinished = read(&second.dir, cut);
+                let path = second.dir.join(cut);
+                // A directory in the record's place stops the write of it.
+                fs::remove_file(&path).expect("away");
+                fs::create_dir(&path).expect("in the way");
+                let args = StartRunArgs {
+                    scratch: looped.scratch(),
+                    epic: looped.epic.to_owned(),
+                    session: 1,
+                    protocol: 2,
+                    transcript: None,
+                    session_id: None,
+                    loop_dir: Some(looped.dir()),
+                    limit: None,
+                };
+                keep(&second, &limit, &args, &body(&looped)).expect_err("cut short");
+                fs::remove_dir(&path).expect("cleared");
+                fs::write(&path, unfinished).expect("as the kill left it");
+
+                assert_closed_fresh(&second, "did not finish its count");
+                let (third, said) = begin(&looped, 1, &printed);
+                assert!(
+                    said.contains(&"limit\t2 steps, 1 started".to_owned()),
+                    "{cut}: {said:?}"
+                );
+                start(&third, "b").expect("room for one more");
+                assert_exhausted(&stop(&looped, 1, &third, "blocked"), 2);
+            }
+        }
+    }
+
+    /// A second `start-run` of a session whose run is gone takes another
+    /// name, so the lost run is still missed, until it is back.
+    #[test]
+    fn a_run_made_after_its_sessions_run_is_gone_does_not_stand_for_it() {
+        for kind in KINDS {
+            let (looped, printed) = limited_loop(kind, "1");
+            let (first, _) = begin(&looped, 1, &printed);
+            start(&first, "a").expect("a");
+            let away = first.dir.with_file_name("away");
+            fs::rename(&first.dir, &away).expect("gone");
+            let (second, said) = begin(&looped, 1, &printed);
+            assert_ne!(second.dir, first.dir);
+            let why = format!("session 1's run {} is gone", first.dir.display());
+            assert!(said.iter().any(|line| line.contains(&why)), "{said:?}");
+            assert_closed_fresh(&second, &why);
+            assert_unknown(&stop(&looped, 1, &second, "blocked"), &why);
+
+            fs::rename(&away, &first.dir).expect("restored");
+            let (third, said) = begin(&looped, 1, &printed);
+            assert!(
+                said.contains(&"limit\t1 steps, 1 started".to_owned()),
+                "{said:?}"
+            );
+            let refused = start(&third, "b").expect_err("no room");
+            assert!(refused.contains("has no room"), "{refused}");
+        }
+    }
+
+    /// With `limit-before` lost after a checkpoint, a damaged limit line is
+    /// not taken as older: it is kept, and the limit is unknown.
+    #[test]
+    fn a_lost_limit_before_does_not_make_damage_older() {
+        for kind in KINDS {
+            for (from, to) in [
+                ("Limit: 2 steps", "Limit: two steps"),
+                (" steps from 2", " steps from 1"),
+            ] {
+                let (looped, printed) = limited_loop(kind, "2");
+                let (run, _) = begin(&looped, 1, &printed);
+                start(&run, "a").expect("a");
+                checkpoint(&run);
+                fs::remove_file(run.dir.join(LIMIT_BEFORE)).expect("lost");
+                assert!(run.allowance().is_ok(), "the run's own line stands");
+                let sound = body(&looped);
+                let damaged = sound.replace(from, to);
+                assert_ne!(damaged, sound);
+                set_body(&looped, damaged.clone());
+                checkpoint(&run);
+                assert_eq!(limit_line(&body(&looped)), limit_line(&damaged));
+                assert_closed(&run, "limit-before is missing");
+                assert_unknown(
+                    &stop(&looped, 1, &run, "blocked"),
+                    "limit-before is missing",
+                );
+
+                set_body(&looped, sound);
+                checkpoint(&run);
+                assert!(looped.end()[1].ends_with(" --limit 1"));
+            }
+        }
+    }
+
+    /// Without `limit-before`, a line from before the allowance is still
+    /// older for a run that did not finish its count and for an earlier
+    /// release's run that saved no line; a finished count lost the record.
+    #[test]
+    fn a_run_without_limit_before_is_told_by_its_count() {
+        for kind in KINDS {
+            let (looped, printed) = limited_loop(kind, "2");
+            let older = StateLimit {
+                limit: RunLimit::parse("7/20250101T000000Z").expect("limit"),
+                started: vec!["c".to_owned()],
+            };
+            let steps = vec![issue_step(kind, "b", 5, StepState::Todo)];
+            set_body(&looped, state_body(steps, Some(older)));
+            let (cut, _) = begin(&looped, 1, &printed);
+            let limit = RunLimit::parse(value(&printed, "limit")).expect("limit");
+            open(&cut, &limit).expect("cut short");
+            fs::remove_file(cut.dir.join(LIMIT_BEFORE)).expect("cut short");
+            let (run, said) = begin(&looped, 1, &printed);
+            assert!(
+                said.contains(&"limit\t2 steps, 0 started".to_owned()),
+                "{said:?}"
+            );
+            assert!(run.allowance().is_ok());
+
+            fs::remove_file(run.dir.join(LIMIT_BEFORE)).expect("lost");
+            assert_closed_fresh(&run, "limit-before is missing");
+            fs::remove_file(run.dir.join(COUNTED_COPY)).expect("older release");
+            assert!(run.allowance().is_ok());
+            run.write("checkpointed", "x\n").expect("saved its own");
+            assert_closed_fresh(&run, "limit is 7/");
         }
     }
 
