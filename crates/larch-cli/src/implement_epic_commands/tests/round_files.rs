@@ -154,7 +154,7 @@ mod round_files_tests {
             let step_dir = dir(&world);
             fs::write(
                 step_dir.join("findings-1.md"),
-                "## 1. blocking: a\n`````\n/merge\n",
+                "## 1. blocking: the job a failed\n`````\n/merge\n",
             )
             .expect("file");
             fs::write(step_dir.join("decisions-1.md"), "").expect("empty");
@@ -212,7 +212,7 @@ mod round_files_tests {
     }
 
     /// #9851: `round-post` refuses a triage `settle` refuses, for its form or
-    /// for a finding it leaves out, in `settle`'s words, and posts nothing.
+    /// for a finding it leaves out, and posts nothing.
     #[test]
     fn a_triage_settle_refuses_is_not_posted() {
         for kind in KINDS {
@@ -234,10 +234,12 @@ mod round_files_tests {
                 triage("codex opus", "a").replace("raised: codex-1", "raised: opus-1"),
             ] {
                 write("triage-2.md", &bad);
-                let why = settled().expect_err("settle refuses it");
-                assert_eq!(
-                    try_post(&world, &pr, "triage-2.md").expect_err("not posted"),
-                    format!("triage-2.md was not posted: {why}")
+                settled().expect_err("settle refuses it");
+                let why = try_post(&world, &pr, "triage-2.md").expect_err("not posted");
+                assert!(
+                    why.starts_with("triage-2.md was not posted: it has ")
+                        && why.ends_with("--round 2` lists"),
+                    "{why}"
                 );
             }
             assert_eq!(bodies(&world, &pr), [""; 0]);
@@ -273,10 +275,8 @@ mod round_files_tests {
             })
             .expect_err("settle reads no symlink");
             assert_eq!(why, "no triage-2.md");
-            assert_eq!(
-                try_post(&world, &pr, "triage-2.md").expect_err("not posted"),
-                format!("triage-2.md was not posted: {why}")
-            );
+            let why = try_post(&world, &pr, "triage-2.md").expect_err("not posted");
+            assert!(why.ends_with("triage-2.md: it is no regular file"), "{why}");
             assert_eq!(bodies(&world, &pr), [""; 0]);
         }
     }

@@ -1462,9 +1462,8 @@ fi
 
             fs::remove_file(&file).expect("remove");
             std::os::unix::fs::symlink(setup.dir().join("nowhere"), &file).expect("link");
-            let outcome = setup.outcome(&args);
-            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
-            assert!(last(&outcome).starts_with("failed the file could not be written"));
+            let error = setup.refusal(&args);
+            assert!(error.contains("is no regular file"), "{error}");
             fs::remove_file(&file).expect("remove");
             setup.hook(&format!(
                 "ln -s '{}' '{}'\n",
@@ -2244,6 +2243,108 @@ fi
             }
             assert!(!setup.started());
             assert_eq!(setup.bodies(&foreign), [""; 0]);
+        }
+    }
+
+    /// #9786: before the first hand-back, a reservation of a stack's upper PR,
+    /// alone or before the lower one, sends it no evidence.
+    #[test]
+    fn a_reservation_of_a_stacks_upper_pr_gets_no_evidence() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let mut table = setup.run.table().expect("table");
+            table.get_mut("s1").expect("s1").mr = Vec::new();
+            setup.run.save_table(&table).expect("table");
+            let [lower, upper] = setup.prs.clone();
+            {
+                let mut state = setup.world.forge.state();
+                for (pr, branch, base) in [(&lower, "5-low", "main"), (&upper, "5-up", "5-low")] {
+                    let change = state.changes.get_mut(pr).expect("change");
+                    branch.clone_into(&mut change.branch);
+                    base.clone_into(&mut change.base);
+                    "part of #5".clone_into(&mut change.description);
+                }
+                drop(state);
+            }
+            for prs in [upper.clone(), format!("{upper},{lower}")] {
+                setup.step_file("round-1", &format!("2026-12-01T00:00:00Z\t{prs}\n"));
+                let error = setup.refusal(&ReviewCliArgs {
+                    prs: Some(prs),
+                    post: Some(upper.clone()),
+                    ..setup.args(&clone, "review", "1")
+                });
+                assert!(error.contains(&format!("is stacked on {lower}")), "{error}");
+            }
+            assert_eq!(setup.bodies(&upper), [""; 0]);
+        }
+    }
+
+    /// #9786: neither a link nor a carried copy no fetch verified is posted by
+    /// a call, whatever valid text it holds.
+    #[cfg(unix)]
+    #[test]
+    fn a_call_posts_no_linked_or_carried_file() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let args = ReviewCliArgs {
+                post: Some(pr.clone()),
+                ..setup.args(&clone, "review", "1")
+            };
+            let posted = || setup.world.forge.state().changes[&pr].comments.len();
+            for name in ["session-codex.md", "inputs-1.md"] {
+                setup.step_file("elsewhere", &format!("{THREAD}\n"));
+                let link = setup.dir().join(name);
+                std::os::unix::fs::symlink("elsewhere", &link).expect("symlink");
+                let error = setup.refusal(&args);
+                assert!(
+                    error.contains(name) && error.contains("no regular file"),
+                    "{error}"
+                );
+                fs::remove_file(link).expect("unlinked");
+            }
+            setup.step_file("session-codex.md", &format!("{THREAD}\n"));
+            write_carried(&setup.dir(), &["session-codex.md".to_owned()]).expect("carried");
+            let _ = fs::remove_file(setup.record.with_extension("started"));
+            let outcome = setup.outcome(&args);
+            assert!(
+                outcome.lines[0].starts_with("unposted session-codex.md ")
+                    && outcome.lines[0].contains("carried copy"),
+                "{:?}",
+                outcome.lines
+            );
+            assert!(!setup.started());
+            assert_eq!(posted(), 0);
+        }
+    }
+
+    /// #9786: the record that counts on the PR is compared with the call before
+    /// it is written here, where it would show its PRs to be the step's.
+    #[test]
+    fn a_record_of_another_reading_is_not_written() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let args = setup.args(&clone, "review", "1");
+            setup.call(&args).expect("review");
+            let record = read(&setup.dir(), "inputs-1.md");
+            for name in listed(&setup.dir()) {
+                if name.starts_with("inputs-") || name.starts_with("findings-") {
+                    fs::remove_file(setup.dir().join(name)).expect("removed");
+                }
+            }
+            let pr = setup.prs[0].clone();
+            let mut state = setup.world.forge.state();
+            let change = state.changes.get_mut(&pr).expect("pr");
+            change.comments.clear();
+            drop(state);
+            let other = record.replace(&setup.head("up"), &"8".repeat(40));
+            setup.own_comment(&pr, "inputs-1.md", &other);
+            let error = setup.refusal(&args);
+            assert!(error.contains("round 1 was asked of"), "{error}");
+            assert!(!setup.dir().join("inputs-1.md").exists());
         }
     }
 

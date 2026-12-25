@@ -13,6 +13,7 @@ mod publishing_tests {
         forge::{Comment, ForgeKind},
         inputs::{Inputs, PrInput},
         panel_pins::{Cli, Role},
+        rounds::compose_protocol_two_comment,
         table::{StateTable, Step, StepKind, StepState},
     };
     use std::{fs, path::PathBuf};
@@ -107,14 +108,18 @@ mod publishing_tests {
     fn a_private_unknown_linked_or_malformed_file_is_not_posted() {
         let malformed = [
             ("findings-1.md", "free text\n"),
+            ("findings-1.md", "## 1. blocking: free text\n"),
             ("findings-1-codex.md", "free text\n"),
+            ("findings-1-codex.md", "note: free text\n"),
             ("triage-1.md", "free text\n"),
+            ("triage-1.md", "## free text\n"),
             ("discuss-1-1.md", "free text\n"),
             ("vote-1-1-codex.md", "free text\n"),
             ("outage-1-1.md", "outage 1 opus due\n"),
             ("answers-1.md", "## 1. perhaps\n"),
             ("decisions-1.md", "## 1. fixed in abcdef1\n"),
             ("decided-1.md", "free text\n"),
+            ("decided-1.md", "## 1. so\nfix: free text\n"),
             ("after-1.md", "after: 1\n"),
             ("exhausted-2.md", "after: 1\n"),
             ("session-codex.md", "019ae1c2-session\nfree text\n"),
@@ -162,6 +167,7 @@ mod publishing_tests {
                 std::os::unix::fs::symlink("log.md", dir(&world).join("findings-1-codex.md"))
                     .expect("symlink");
                 refused("findings-1-codex.md");
+                fs::remove_file(dir(&world).join("findings-1-codex.md")).expect("removed");
             }
             fs::create_dir(dir(&world).join("findings-3-codex.md")).expect("directory");
             refused("findings-3-codex.md");
@@ -189,6 +195,69 @@ mod publishing_tests {
                 post(&world, &prs[0], "findings-1-codex.md").expect("its first PR");
                 assert_eq!(comments(&world), 1);
             }
+        }
+    }
+
+    /// Acceptance 1 and 2: a reservation of a stack's upper PR, alone or before
+    /// the lower one, does not make it the first.
+    #[test]
+    fn a_reservation_makes_no_stacks_upper_pr_the_first() {
+        for kind in KINDS {
+            let (world, prs) = world(kind);
+            write(&world, "findings-1-codex.md", "## 1. blocking: a\n");
+            let (lower, upper) = (prs[0].clone(), prs[1].clone());
+            for order in [
+                vec![upper.clone()],
+                vec![upper.clone(), lower.clone()],
+                vec![lower.clone(), upper.clone()],
+            ] {
+                lines(reserve(&world, &order));
+                let first = order[0] == lower;
+                let why = post(&world, &upper, "findings-1-codex.md").expect_err("upper");
+                if first {
+                    post(&world, &lower, "findings-1-codex.md").expect("the first");
+                } else {
+                    assert!(why.contains(&format!("is stacked on {lower}")), "{why}");
+                }
+                assert_eq!(comments(&world), usize::from(first));
+                fs::remove_file(dir(&world).join("round-1")).expect("reservation");
+            }
+        }
+    }
+
+    /// A round's record read from a PR takes no foreign PR for the step's.
+    #[test]
+    fn a_fetched_record_that_names_a_foreign_pr_is_skipped() {
+        for kind in KINDS {
+            let (world, prs) = world(kind);
+            record(&world, "s1", &prs[..1]);
+            let own = inputs(1, &prs[..2]).text();
+            let post = |text: &str| {
+                let body = compose_protocol_two_comment("s1", "inputs-1.md", "x", text);
+                place(&world, &prs[0], &body.expect("body"));
+            };
+            post(&inputs(1, &[prs[0].clone(), prs[2].clone()]).text());
+            write(&world, "inputs-1.md", &own);
+            let fetched = lines(fetch(&world, &[]));
+            let skipped = format!("it names {}, which is not shown", prs[2]);
+            assert!(fetched[0].contains(&skipped), "{fetched:?}");
+            let path = dir(&world).join("inputs-1.md");
+            assert_eq!(fs::read_to_string(&path).expect("local"), own);
+            fs::remove_file(&path).expect("removed");
+            lines(fetch(&world, &[]));
+            assert!(!path.exists());
+            // One of PRs shown to be the step's is taken.
+            world
+                .forge
+                .state()
+                .changes
+                .get_mut(&prs[0])
+                .expect("pr")
+                .comments
+                .clear();
+            post(&own);
+            lines(fetch(&world, &[]));
+            assert_eq!(fs::read_to_string(&path).expect("fetched"), own);
         }
     }
 
@@ -250,27 +319,50 @@ mod publishing_tests {
         }
     }
 
+    /// The record of a review of `prs`.
+    fn inputs(round: u32, prs: &[String]) -> Inputs {
+        let read = |pr: &String| PrInput {
+            reference: pr.clone(),
+            head: HEAD.to_owned(),
+            base: "main".to_owned(),
+            source_project: "a/lib".to_owned(),
+            source_branch: "2-lower".to_owned(),
+            target: "main".to_owned(),
+            target_revision: HEAD.to_owned(),
+            merge_commit: "-".to_owned(),
+            merged: false,
+        };
+        Inputs {
+            step: "s1".to_owned(),
+            round,
+            role: "review".to_owned(),
+            panel: vec!["codex".to_owned()],
+            prs: prs.iter().map(read).collect(),
+            ..Inputs::default()
+        }
+    }
+
+    /// Place `body` on `pr` as the run's account's comment.
+    fn place(world: &World, pr: &str, body: &str) {
+        let mut state = world.forge.state();
+        state.next_number += 1;
+        let id = state.next_number.to_string();
+        let comments = &mut state.changes.get_mut(pr).expect("pr").comments;
+        comments.push(Comment {
+            id,
+            author: "run-bot".to_owned(),
+            author_id: String::new(),
+            trusted: true,
+            body: body.to_owned(),
+            created_at: String::new(),
+            system: false,
+        });
+        drop(state);
+    }
+
     /// A step's files of every kind, each made from those before it.
     fn every_file(pr: &str) -> Vec<(String, String)> {
         let total = "019ae1c2-thread\t12\t4\t0\t3\t0";
-        let inputs = Inputs {
-            step: "s1".to_owned(),
-            round: 5,
-            role: "review".to_owned(),
-            panel: vec!["codex".to_owned()],
-            prs: vec![PrInput {
-                reference: pr.to_owned(),
-                head: HEAD.to_owned(),
-                base: "main".to_owned(),
-                source_project: "a/lib".to_owned(),
-                source_branch: "2-lower".to_owned(),
-                target: "main".to_owned(),
-                target_revision: HEAD.to_owned(),
-                merge_commit: "-".to_owned(),
-                merged: false,
-            }],
-            ..Inputs::default()
-        };
         let own = |file: &str, text: &str| (file.to_owned(), text.to_owned());
         vec![
             own(
@@ -295,21 +387,44 @@ mod publishing_tests {
             ),
             own("decisions-1.md", ""),
             own("answers-1.md", "## 1. fixed in abcdef1\n"),
+            own(
+                "findings-2-codex.md",
+                &format!("heads: {HEAD}\n## 1. blocking: one\nsrc/a.rs:1\n"),
+            ),
+            own(
+                "triage-2.md",
+                "reviewers: codex\n\n## 1. contested: one\nraised: codex-1\nseverity: blocking\nfix 1a (codex-1): guard it\nwhy: no\n",
+            ),
             own("discuss-2-1.md", "## 1. one\nfix 1a (codex-1): guard it\n"),
             own("vote-2-1-owner.md", "## 1. keep: yes\nseverity: blocking\n"),
             own("vote-2-1-codex.md", "none: codex timed out\n"),
+            own("vote-2-1-opus.md", "none: opus not logged in\n"),
             own(
                 "outage-2-1.md",
                 "outage 1 fix\nitems: 1\ncodex: timed out twice\nopus: not logged in\n",
+            ),
+            own(
+                "findings-2.md",
+                &format!(
+                    "heads: {HEAD}\n## 1. blocking: one\nsrc/a.rs:1\nFix 1a: guard it\nsettled: tie\n"
+                ),
             ),
             // A check of the substitute of the reviewer it names.
             own(
                 "findings-3-codex.md",
                 &format!("heads: {HEAD}\nchecked by: opus\nsettled: 1\nlater: none\n"),
             ),
-            own("after-3.md", "after: 1\n"),
-            own("exhausted-4.md", "exhausted: 3\n"),
-            own("decided-4.md", "## 1. the issue rules it out\n"),
+            // A failed job's fix after agreement, which no reviewer could check.
+            own(
+                "findings-4.md",
+                "## 1. blocking: the job ci/test failed\nhttps://ci.example/1\n",
+            ),
+            own("after-5.md", "after: 4\n"),
+            own("exhausted-5.md", "exhausted: 4\n"),
+            own(
+                "decided-5.md",
+                &format!("## 1. the issue rules it out\nfix: {HEAD} {pr}\n## 2. an older one\n"),
+            ),
             own("session-codex.md", "019ae1c2-session\n"),
             own("session-codex-1.md", "019ae1c3-session\n"),
             (
@@ -324,7 +439,10 @@ mod publishing_tests {
                 total_file_name(Role::Check, "3", 1, Some(Cli::Cursor), total),
                 format!("{total}\n"),
             ),
-            (Inputs::file(5), inputs.text()),
+            (
+                Inputs::file(6),
+                inputs(6, std::slice::from_ref(&pr.to_owned())).text(),
+            ),
         ]
     }
 
@@ -376,20 +494,7 @@ mod publishing_tests {
                 let body = format!(
                     "<!-- implement-epic:{step}:{file} -->\nA round file.\n\n````text\n## 1. blocking: foreign\n````\n"
                 );
-                let mut state = world.forge.state();
-                state.next_number += 1;
-                let id = state.next_number.to_string();
-                let comments = &mut state.changes.get_mut(pr).expect("pr").comments;
-                comments.push(Comment {
-                    id,
-                    author: "run-bot".to_owned(),
-                    author_id: String::new(),
-                    trusted: true,
-                    body,
-                    created_at: String::new(),
-                    system: false,
-                });
-                drop(state);
+                place(&world, pr, &body);
             };
             place(&prs[2], "s1", "findings-1-codex.md");
             place(&prs[0], "s3", "findings-1-codex.md");

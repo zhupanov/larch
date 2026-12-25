@@ -418,3 +418,6 @@ fn list_fits(round: u32, text: &str, files: &Files, migrated: bool) -> bool {
         Err(_) => false,
     }
 }
+
+#[cfg(test)]
+mod tests;
