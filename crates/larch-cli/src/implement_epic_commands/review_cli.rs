@@ -25,7 +25,9 @@ use super::{
     binding::with_forge,
     bindings,
     clone::{Git, failed, git_ref},
-    file_names, locks, looping, named_step,
+    file_names,
+    lift_carry::merged_tree,
+    locks, looping, named_step,
     outstanding::Started,
     publishing::{Destination, establish},
     read_file, real_dir,
@@ -39,8 +41,8 @@ use super::{
     write_atomic,
 };
 use larch_adapters::{
-    CheckoutRequest, ExactDiffRequest, GitPath, GixRepository, NoopProcessObserver,
-    TokioProcessRunner,
+    CheckoutRequest, ExactDiffRequest, GitPath, GixRepository, MergeTreeRequest,
+    NoopProcessObserver, TokioProcessRunner,
     runtime::Cancellation,
     vendor_reviewers::{PanelCall, PanelCallResult, run_panel_call},
 };
@@ -71,7 +73,9 @@ use larch_core::{
     reviewer_panel::{Outcome as CallOutcome, PanelUsage, check_request},
 };
 use std::{
+    collections::BTreeSet,
     ffi::OsString,
+    fmt::Write as _,
     fs,
     num::NonZeroUsize,
     path::{Path, PathBuf},
@@ -2492,8 +2496,66 @@ impl ReviewClone {
         Ok(result.output().stdout().to_vec())
     }
 
+    /// What the PR's own merges past `before` changed of what git makes of
+    /// their parents, the oldest first, as `git log --remerge-diff` shows it:
+    /// a fix patch hides a side that a resolution dropped (#9910).
+    async fn resolutions(
+        &self,
+        base: &str,
+        before: &str,
+        head: &str,
+        paths: &[String],
+    ) -> Result<String, String> {
+        let merges = {
+            let repository = self.repository()?;
+            let id = |name: &str| {
+                repository
+                    .resolve_revision(&Revision::new(name))
+                    .map_err(|error| format!("cannot read {name} in the clone: {error}"))
+            };
+            let head = id(head)?;
+            let past = |from: &str| {
+                repository
+                    .walk_commits_range(&id(from)?, &head, usize::MAX)
+                    .map_err(|error| format!("cannot read the commits past {from}: {error}"))
+            };
+            let own: BTreeSet<String> = past(base)?
+                .iter()
+                .map(|commit| commit.id.to_hex())
+                .collect();
+            let mut merges: Vec<[String; 3]> = Vec::new();
+            for commit in past(before)?.iter().rev() {
+                if let [first, second] = commit.parents.as_slice()
+                    && own.contains(&commit.id.to_hex())
+                {
+                    merges.push([&commit.id, first, second].map(larch_core::ObjectId::to_hex));
+                }
+            }
+            merges
+        };
+        let mut text = String::new();
+        for [merge, first, second] in merges {
+            let request = MergeTreeRequest {
+                first: git_ref(&first)?,
+                second: git_ref(&second)?,
+            };
+            let made = self
+                .git
+                .cli()?
+                .merge_tree(request, &self.git.cancellation)
+                .await;
+            let (made, _) = merged_tree(made)?;
+            let diff = self.diff(&made, &merge, paths, false).await?;
+            if !diff.is_empty() {
+                let _ = writeln!(text, "merge {merge} of {second} into {first}");
+                text.push_str(&String::from_utf8_lossy(&diff));
+            }
+        }
+        Ok(text)
+    }
+
     /// Each open PR's `diff-<i>.patch`, with `--paths` its `diff-<i>.stat`,
-    /// and for a check its `fix-<i>.patch`.
+    /// and for a check its `fix-<i>.patch` and `resolution-<i>.patch`.
     async fn stage_texts(
         &self,
         request: &Request,
@@ -2525,6 +2587,10 @@ impl ReviewClone {
                     format!("fix-{number}.patch"),
                     String::from_utf8_lossy(&fix).into_owned(),
                 ));
+                let resolved = self.resolutions(base, before, head, &paths).await?;
+                if !resolved.is_empty() {
+                    files.push((format!("resolution-{number}.patch"), resolved));
+                }
             }
         }
         Ok(files)

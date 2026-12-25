@@ -177,7 +177,7 @@ pub async fn resolutions<F: RunForge + ?Sized>(
         heads: landing_heads(forge, step).await?,
         changes: BTreeMap::new(),
     };
-    let held = gate.hold(&local.reading()).await?;
+    let held = gate.checked(&local).await?;
     Ok(held.map(|held| held.unread).map_err(|(_, why)| why))
 }
 
@@ -185,9 +185,11 @@ pub async fn resolutions<F: RunForge + ?Sized>(
 /// `step`'s files, at its PRs' current heads (#9910): the faults, then the
 /// resolutions a reviewer has yet to read, which are no fault.
 ///
-/// An answer names the commit that makes the fix, never a merge of the target
-/// alone. Past the caps, where no check reads the fix, the last commit named
-/// must make the change of the PR's head too.
+/// An answer names the commit that makes the fix, never a merge of the target,
+/// but for a conflict or a failed job, which such a merge can be the fix of.
+/// Past the caps, where no check reads the fix, the last commit named must make
+/// the change of the PR's head too, except in a round of conflicts alone, whose
+/// check is still to come.
 ///
 /// # Errors
 /// A forge read that failed.
@@ -198,11 +200,15 @@ pub async fn answered_heads<F: RunForge + ?Sized>(
 ) -> Result<(Vec<String>, Vec<Resolution>), Failure> {
     let files = step.files;
     let file = format!("answers-{round}.md");
-    let conflicts: Vec<u32> = files
+    let list = files
         .get(&format!("findings-{round}.md"))
-        .map_or_default(|text| findings(text))
+        .map_or_default(|text| findings(text));
+    let conflict =
+        |(number, _, heading, _): &(u32, bool, &str, Vec<&str>)| conflict_form(heading, *number);
+    let to_check = !list.is_empty() && list.iter().all(conflict);
+    let merged: Vec<u32> = list
         .iter()
-        .filter(|(number, _, heading, _)| conflict_form(heading, *number))
+        .filter(|item| conflict(item) || job_form(before_open(item.2), item.0))
         .map(|(number, ..)| *number)
         .collect();
     let mut gate = Gate {
@@ -217,7 +223,7 @@ pub async fn answered_heads<F: RunForge + ?Sized>(
         let Some(sha) = rest.strip_prefix("fixed in ").map(first_word) else {
             continue;
         };
-        if conflicts.contains(&number) || !names_commit(&sha) {
+        if merged.contains(&number) || !names_commit(&sha) {
             continue;
         }
         let fix = Fix {
@@ -230,9 +236,9 @@ pub async fn answered_heads<F: RunForge + ?Sized>(
             Ok((index, id)) => {
                 let pr = &step.prs[index];
                 let project = project_of(pr).unwrap_or_default();
-                if gate.merges_alone(pr, project, &id).await? {
+                if gate.target_parent(pr, project, &id).await?.is_some() {
                     faults.push(format!(
-                        "finding {number}: {id} only merges the target of {pr} into it: name the commit that makes the fix"
+                        "finding {number}: {id} merges the target of {pr} into it: name the commit that makes the fix"
                     ));
                 }
             }
@@ -249,7 +255,7 @@ pub async fn answered_heads<F: RunForge + ?Sized>(
     // With a check to come, or nothing read, the landing holds no fix to a head.
     let Some(read) = Local::read_heads(files, &rows, round, step.prs.len())
         .ok()
-        .filter(|_| capped || past_after)
+        .filter(|_| (capped || past_after) && !to_check)
     else {
         return Ok((faults, Vec::new()));
     };
@@ -570,6 +576,13 @@ fn job_form(heading: &str, number: u32) -> bool {
         .strip_prefix(&format!("## {number}. blocking: the job "))
         .and_then(|rest| rest.strip_suffix(" failed"))
         .is_some_and(|name| !name.trim().is_empty())
+}
+
+/// A heading without the `(open after round <r>)` a check that held it open added.
+fn before_open(heading: &str) -> &str {
+    heading
+        .split_once(" (open after round ")
+        .map_or(heading, |(before, _)| before)
 }
 
 /// `## <m>. blocking: a conflict with …`.
@@ -982,7 +995,7 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
 
     /// A PR read as merged, or landed as `-`, that is not the merged PR read,
     /// or one retargeted since its reading.
-    async fn unread_target(&mut self, local: &Local) -> Result<Option<Verdict>, Failure> {
+    async fn unread_target(&mut self, local: &Local) -> Result<Option<(String, String)>, Failure> {
         let prs = self.step.prs;
         for (index, pr) in prs.iter().enumerate() {
             let dash = local.read.2[index] == "-";
@@ -991,15 +1004,16 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
             }
             let change = self.change(pr).await?;
             if change.state != ChangeState::Merged {
-                return Ok(Some(self.blocked(format!("{pr} is not merged"))));
+                return Ok(Some((self.heads.join(","), format!("{pr} is not merged"))));
             }
             let read = local.inputs.as_ref().map(|inputs| &inputs.prs[index]);
             if let Some(read) = read.filter(|read| read.merged && !read.same_merge(&change)) {
-                return Ok(Some(self.blocked(format!(
+                let why = format!(
                     "{pr} was read as merged at {}, and the forge has {}",
                     read.merge_commit,
                     change.merge_commit.as_deref().unwrap_or("no merge commit")
-                ))));
+                );
+                return Ok(Some((self.heads.join(","), why)));
             }
         }
         let Some(inputs) = &local.inputs else {
@@ -1011,26 +1025,29 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
         let moved = inputs::retargeted(self.forge, inputs, &self.changes).await?;
         Ok(moved.map(|pr| {
             let index = prs.iter().position(|item| *item == pr).unwrap_or_default();
-            Verdict::Blocked {
-                head: self.heads[index].clone(),
-                why: format!("{pr} retargeted"),
-            }
+            (self.heads[index].clone(), format!("{pr} retargeted"))
         }))
+    }
+
+    /// The targets and the owner's decisions, then the heads: what else than
+    /// an unread resolution blocks the step is the inner error, as [`Self::hold`]'s.
+    async fn checked(&mut self, local: &Local) -> Result<Result<Held, (String, String)>, Failure> {
+        if let Some(blocked) = self.unread_target(local).await? {
+            return Ok(Err(blocked));
+        }
+        for decision in &local.decisions {
+            if let Err(why) = self.decided(decision).await? {
+                return Ok(Err((self.heads.join(","), why)));
+            }
+        }
+        self.hold(&local.reading()).await
     }
 
     /// Rules 8 to 11.
     async fn accept(&mut self, local: &Local) -> Result<Verdict, Failure> {
         let read_file = &local.read.1;
         let prs = self.step.prs;
-        if let Some(verdict) = self.unread_target(local).await? {
-            return Ok(verdict);
-        }
-        for decision in &local.decisions {
-            if let Err(why) = self.decided(decision).await? {
-                return Ok(self.blocked(why));
-            }
-        }
-        let held = match self.hold(&local.reading()).await? {
+        let held = match self.checked(local).await? {
             Ok(held) => held,
             Err((head, why)) => return Ok(Verdict::Blocked { head, why }),
         };
@@ -1146,7 +1163,7 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
         let mut unread = Vec::new();
         if reading.unchecked {
             for (index, seen) in reading.seen.iter().enumerate() {
-                if seen == "-" || self.step.heads[index] == "-" {
+                if seen == "-" {
                     continue;
                 }
                 let merges = self.hand_merges(index, seen).await?;
@@ -1201,11 +1218,9 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
     }
 
     /// The merges of PR `index`'s target past `seen`, the head last read,
-    /// whose result is not what git makes, the oldest first. One in the fix
-    /// of a round whose check no reviewer could make is not held again.
+    /// whose result is not what git makes, the oldest first.
     async fn hand_merges(&mut self, index: usize, seen: &str) -> Result<Vec<HandMerge>, Failure> {
-        let step = self.step;
-        let pr = &step.prs[index];
+        let pr = &self.step.prs[index];
         let head = self.heads[index].clone();
         if head.eq_ignore_ascii_case(seen) {
             return Ok(Vec::new());
@@ -1214,30 +1229,12 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
         let from = self.base_of(pr).await?;
         let own = self.forge.commits_between(project, &from, &head).await?;
         let past = self.forge.commits_between(project, seen, &head).await?;
-        let mut excused = Vec::new();
-        for (name, text) in step.files {
-            let Some(round) = numbered_file(name, "exhausted").and_then(|_| exhausted_of(text))
-            else {
-                continue;
-            };
-            let answers = step.files.get(&format!("answers-{round}.md"));
-            excused.extend(answers.map_or_default(|text| fixes_of(text)));
-        }
         let mut merges: Vec<HandMerge> = Vec::new();
         for id in own.iter().filter(|id| past.contains(id)) {
             let Some(merge) = self.target_merge(project, &own, id).await? else {
                 continue;
             };
             if same_change(self.forge, pr, &merge.parent, id).await? {
-                continue;
-            }
-            let mut read = false;
-            for fix in &excused {
-                read |= self
-                    .within(project, id, &self.forge.commit(project, fix).await?.id)
-                    .await?;
-            }
-            if read {
                 continue;
             }
             let mut at = merges.len();
@@ -1349,23 +1346,36 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
         Ok(Ok((index, id)))
     }
 
-    /// Whether commit `id` only merges the PR's target into it: a merge whose
-    /// one parent that the target lacks, first or not, makes its change too, or
-    /// whose first parent does where the target holds them all.
+    /// Whether commit `id` only merges the PR's target into it: such a merge
+    /// whose parent of the PR's own makes its change too.
     async fn merges_alone(&mut self, pr: &str, project: &str, id: &str) -> Result<bool, Failure> {
+        match self.target_parent(pr, project, id).await? {
+            Some(parent) => same_change(self.forge, pr, &parent, id).await,
+            None => Ok(false),
+        }
+    }
+
+    /// The parent of the PR's own of a merge `id` of its target, however
+    /// resolved: the one parent that the target lacks, first or not, or the
+    /// first where the target holds them all. `None` for any other commit.
+    async fn target_parent(
+        &mut self,
+        pr: &str,
+        project: &str,
+        id: &str,
+    ) -> Result<Option<String>, Failure> {
         let parents = self.forge.commit(project, id).await?.parents;
         if parents.len() < 2 {
-            return Ok(false);
+            return Ok(None);
         }
         let from = self.base_of(pr).await?;
         let commits = self.forge.commits_between(project, &from, id).await?;
         let mut own = parents.iter().filter(|parent| commits.contains(parent));
-        let parent = match (own.next(), own.next()) {
-            (Some(parent), None) => parent,
-            (None, _) => &parents[0],
-            _ => return Ok(false),
-        };
-        same_change(self.forge, pr, parent, id).await
+        Ok(match (own.next(), own.next()) {
+            (Some(parent), None) => Some(parent.clone()),
+            (None, _) => Some(parents[0].clone()),
+            _ => None,
+        })
     }
 
     /// Whether commit `id` is `head` or in its history.

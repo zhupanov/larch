@@ -22,8 +22,8 @@ use super::{
 };
 use clap::Args;
 use larch_adapters::{
-    FetchMode, FetchRequest, GitCliError, GitPath, GitRef, GitRefspec, GitRemote, GitUrl,
-    GixRepository, InitRequest, MergeTreeRequest, RangeDiffRequest, RemoteMutationRequest,
+    FetchMode, FetchRequest, GitCliError, GitCliResult, GitPath, GitRef, GitRefspec, GitRemote,
+    GitUrl, GixRepository, InitRequest, MergeTreeRequest, RangeDiffRequest, RemoteMutationRequest,
 };
 use larch_core::{
     RepositoryRead as _, Revision,
@@ -173,6 +173,42 @@ impl Bare {
     }
 }
 
+/// Exit code and stdout of a call whose nonzero exit can be an answer.
+fn answer(result: Result<GitCliResult, GitCliError>, what: &str) -> Result<(i32, String), String> {
+    match result {
+        Ok(result) | Err(GitCliError::Failed(result)) => {
+            let output = result.output();
+            let code = output.status().code().unwrap_or(-1);
+            if code != 0 && code != 1 {
+                return Err(format!(
+                    "{what} failed (exit {code}): {}",
+                    String::from_utf8_lossy(output.stderr()).trim()
+                ));
+            }
+            Ok((code, String::from_utf8_lossy(output.stdout()).into_owned()))
+        }
+        Err(error) => Err(format!("{what} failed: {error}")),
+    }
+}
+
+/// The tree a [`MergeTreeRequest`] wrote, and the paths it left in conflict.
+///
+/// # Errors
+/// A call that failed or wrote no tree.
+pub(super) fn merged_tree(
+    result: Result<GitCliResult, GitCliError>,
+) -> Result<(String, Vec<String>), String> {
+    let (_, stdout) = answer(result, "git merge-tree")?;
+    let mut parts = stdout.split('\0').filter(|part| !part.is_empty());
+    let tree = parts
+        .next()
+        .map(str::trim)
+        .filter(|tree| is_full_sha(tree))
+        .ok_or_else(|| "git merge-tree wrote no tree".to_owned())?
+        .to_owned();
+    Ok((tree, parts.map(str::to_owned).collect()))
+}
+
 /// [`CarryGit`] over the bare clone.
 struct BareGit<'a> {
     bare: &'a Bare,
@@ -195,27 +231,6 @@ impl BareGit<'_> {
 
     fn reference(name: &str) -> Result<GitRef, String> {
         GitRef::new(name).map_err(text)
-    }
-
-    /// Exit code and stdout of a call whose nonzero exit can be an answer.
-    fn answer(
-        result: Result<larch_adapters::GitCliResult, GitCliError>,
-        what: &str,
-    ) -> Result<(i32, String), String> {
-        match result {
-            Ok(result) | Err(GitCliError::Failed(result)) => {
-                let output = result.output();
-                let code = output.status().code().unwrap_or(-1);
-                if code != 0 && code != 1 {
-                    return Err(format!(
-                        "{what} failed (exit {code}): {}",
-                        String::from_utf8_lossy(output.stderr()).trim()
-                    ));
-                }
-                Ok((code, String::from_utf8_lossy(output.stdout()).into_owned()))
-            }
-            Err(error) => Err(format!("{what} failed: {error}")),
-        }
     }
 }
 
@@ -289,21 +304,12 @@ impl CarryGit for BareGit<'_> {
             second: Self::reference(second)?,
         };
         let git = &self.bare.git;
-        let (_, stdout) = Self::answer(
+        merged_tree(
             git.runtime.block_on(
                 git.cli(&self.bare.dir)?
                     .merge_tree(request, &git.cancellation),
             ),
-            "git merge-tree",
-        )?;
-        let mut parts = stdout.split('\0').filter(|part| !part.is_empty());
-        let tree = parts
-            .next()
-            .map(str::trim)
-            .filter(|tree| is_full_sha(tree))
-            .ok_or_else(|| "git merge-tree wrote no tree".to_owned())?
-            .to_owned();
-        Ok((tree, parts.map(str::to_owned).collect()))
+        )
     }
 
     fn changed_paths(&self, old_tree: &str, new_tree: &str) -> Result<Vec<String>, String> {

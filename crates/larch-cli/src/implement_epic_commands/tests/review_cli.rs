@@ -3318,6 +3318,68 @@ fi
         }
     }
 
+    /// #9910: a check shows what a merge of the target resolved by hand made
+    /// of it, a side it dropped included, and none of the target's own change.
+    #[test]
+    fn a_check_stages_what_a_resolution_by_hand_changed() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let source = &setup.source;
+            let agreed = setup.heads_line();
+            let before = setup.head("low");
+            source.write("low.txt", b"theirs\n").expect("write");
+            source.write("later.txt", b"unrelated\n").expect("write");
+            git(source, &["add", "-A"]);
+            git(source, &["commit", "--quiet", "-m", "target"]);
+            git(source, &["push", "--quiet", &setup.bare, "main"]);
+            let target = setup.head("main");
+            git(source, &["checkout", "--quiet", "low"]);
+            // The PR's version of the file in conflict, the target's dropped.
+            git(
+                source,
+                &[
+                    "merge",
+                    "--quiet",
+                    "--no-ff",
+                    "-X",
+                    "ours",
+                    "--no-edit",
+                    "main",
+                ],
+            );
+            git(source, &["checkout", "--quiet", "main"]);
+            setup.push(0, "low");
+            setup.change(0, |change| change.merge_base = Some(target.clone()));
+            setup.serve("main", &target);
+            setup.serve("low", &setup.head("low"));
+            setup.step_file("findings-1-codex.md", &format!("{agreed}\nresult: none\n"));
+            let clone = setup.clone();
+            let mut check = setup.args(&clone, "check", "2");
+            check.findings = Some(findings_at(
+                &setup.run,
+                &agreed,
+                "## 1. blocking: a conflict with main\n",
+            ));
+            check.before = Some(format!("{before},{}", setup.head("up")));
+            setup.call(&check).expect("check");
+            let dir = stage(&clone, "review-check-2-codex-1");
+            let fix = read(&dir, "fix-1.patch");
+            assert!(
+                fix.contains("later.txt") && !fix.contains("low.txt"),
+                "{fix}"
+            );
+            let resolved = read(&dir, "resolution-1.patch");
+            let head = setup.head("low");
+            let first = format!("merge {head} of {target} into {before}\n");
+            assert!(resolved.starts_with(&first), "{resolved}");
+            assert!(
+                resolved.contains("-theirs") && !resolved.contains("later.txt"),
+                "{resolved}"
+            );
+            assert!(!dir.join("resolution-2.patch").exists());
+        }
+    }
+
     // Reviewer sessions in a step (#9181).
 
     /// Another Codex thread: a second run's session of the same reviewer.
