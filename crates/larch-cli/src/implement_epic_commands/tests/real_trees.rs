@@ -9,7 +9,7 @@ mod real_trees_tests {
         lift_carry::lift_carry_tests::git,
         lifts_landing::lifts_landing_tests::{By, Lifting},
         names, reviewed_at,
-        reviewed_gate::reviewed_gate_tests::capped_at,
+        reviewed_gate::reviewed_gate_tests::Gate,
     };
     use crate::implement_epic_commands::{
         CheckWorkerArgs, LandArgs, Outcome, ReviewedArgs,
@@ -482,7 +482,7 @@ mod real_trees_tests {
         let mut table = step.world.run.table().expect("table");
         table.get_mut("s1").expect("s1").head = vec![head.clone()];
         step.world.run.save_table(&table).expect("table");
-        capped_at(&step.world.run.step_dir("s1").expect("dir"), read, fix);
+        Gate::capped_at(&step.world.run.step_dir("s1").expect("dir"), read, fix);
         history(repo, &step, ids);
         let project = step.pr.split(['#', '!']).next().expect("project");
         let mut state = step.world.forge.state();
