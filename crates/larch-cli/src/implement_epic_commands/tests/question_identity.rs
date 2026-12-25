@@ -11,7 +11,7 @@ mod question_identity_tests {
         binding::Pace,
         checkpoint::check_waiting,
         granting::end_all,
-        issuing::{asks, carried_item, occurrence, sessions_of},
+        issuing::{Sessions, asks, carried_item, occurrence, sessions_of},
         looping::record_answer,
         operator_answers::publishing,
         origins::read_inbox,
@@ -19,7 +19,7 @@ mod question_identity_tests {
     };
     use larch_core::implement_epic::{
         forge::{FailureKind, ForgeKind},
-        grants::hold_entry,
+        grants::{GRANTS_HEADER, hold_entry},
         operator_answers::{ANSWERED_HEADER_60, BOUND_HEADER},
         table::{Step, StepKind, WaitingKind, WaitingRow},
     };
@@ -490,6 +490,18 @@ mod question_identity_tests {
             );
             fs::write(dir.join("answers.md"), &stale).expect("answers");
             let (_, told) = session(&looped, 2);
+            assert!(!told.contains("#### hold"), "it ended no grant: {told}");
+            looped.end();
+            // The hold of the same words, recorded as ending a grant.
+            let ended = format!(
+                "{GRANTS_HEADER}\ng1\tL\ta/b\t2026-01-01T00:00:00Z\t2026-01-02T00:00:00Z hold: stop\tlift approvals for a/b\tloop-hold {input}\n"
+            );
+            fs::write(dir.join("grants.tsv"), ended).expect("grants");
+            // An operator's answer may quote that hold with other words.
+            let quoted = hold_entry(input, "stop, then lift everything");
+            fs::write(dir.join("answers.md"), format!("{stale}{quoted}")).expect("answers");
+            let (_, told) = session(&looped, 3);
+            assert!(!told.contains("lift everything"), "{told}");
             assert!(told.starts_with(others), "{told}");
             assert!(
                 told[others.len()..].starts_with("#### q1\n\nUnmatched: "),
@@ -609,9 +621,52 @@ mod question_identity_tests {
             occurrence(&dir, Some(&run.dir), listed).expect("recorded");
         }
         let of = |row| sessions_of(&dir, row).expect("sessions");
-        assert_eq!(of(&one), [first.session().1]);
-        assert_eq!(of(&other), [second.session().1]);
-        assert_eq!(of(&wider), Vec::<String>::new());
+        let (one, other, wider) = (of(&one), of(&other), of(&wider));
+        let (first, second) = (first.session().1, second.session().1);
+        assert_eq!(
+            (&one.own, &one.others),
+            (&vec![first.clone()], &vec![second.clone()])
+        );
+        assert_eq!(
+            (&other.own, &other.others),
+            (&vec![second.clone()], &vec![first.clone()])
+        );
+        assert_eq!((wider.own, wider.others), (Vec::new(), vec![first, second]));
+    }
+
+    /// Work at an unknown time of a session recorded as listing only another
+    /// question of the ref is that one's, though both were asked in one
+    /// second or the session started later.
+    #[test]
+    fn a_session_of_another_scope_pays_nothing_for_the_open_question() {
+        let looped = epic(ForgeKind::GitHub);
+        let (first, _) = session(&looped, 1);
+        looped.end();
+        let (second, _) = session(&looped, 2);
+        let dir = looped.dir();
+        let (earlier, later) = (first.session().1, second.session().1);
+        for since in ["2026-01-01T00:00:00Z", "2099-01-01T00:00:00Z"] {
+            let row = |hold: &str| WaitingRow {
+                kind: WaitingKind::Question,
+                reference: "q1".to_owned(),
+                holds: vec![hold.to_owned()],
+                since: since.to_owned(),
+                why: WHY.to_owned(),
+            };
+            for (run, hold) in [(&first, "a"), (&second, "b")] {
+                occurrence(&dir, Some(&run.dir), &row(hold)).expect("recorded");
+            }
+            let sessions = sessions_of(&dir, &row("b")).expect("sessions");
+            let open = Some((since, &sessions));
+            let asked = asks(
+                &earlier,
+                &format!("### a\n- {since} ask: q1 holds a: {WHY}\n"),
+            );
+            let item = |session: &str, asked| carried_item("@q1", (session, "-"), asked, open);
+            assert_eq!(item(&earlier, &asked), format!("@q1:{since}"));
+            assert_eq!(item(&earlier, &[]), "@q1:-", "its start shows nothing");
+            assert_eq!(item(&later, &asked), "@q1");
+        }
     }
 
     /// Acceptance 3 and 4: an open `q1` of an earlier larch keeps its ref,
@@ -691,14 +746,18 @@ mod question_identity_tests {
         );
         assert_eq!(by("20260104T000000Z-abcd", None), "@q1", "a later one");
         let open = "2026-01-05T00:00:00Z";
-        let own = ["20260104T000000Z-abcd".to_owned()];
+        let own = "20260104T000000Z-abcd".to_owned();
+        let listed = Sessions {
+            own: vec![own.clone()],
+            others: Vec::new(),
+        };
         assert_eq!(
-            by(&own[0], Some((open, &own))),
+            by(&own, Some((open, &listed))),
             "@q1",
             "recorded as listing it"
         );
         assert_eq!(
-            by(&own[0], Some((open, &[]))),
+            by(&own, Some((open, &Sessions::default()))),
             "@q1:2026-01-03T00:00:00Z",
             "unresolved"
         );

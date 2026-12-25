@@ -13,7 +13,7 @@ use super::{
     issuing::{occurrence, occurrence_asked, unpublished},
     locks::{EpicLocks, hold_blocking, unlock, write_line},
     looping::loop_dir,
-    operator_answers::{hold_ledger, owed, reopen},
+    operator_answers::{hold_ledger, lift_begun, owed, reopen},
     origins::UNMATCHED,
     read_file,
     steps::check_continuation_file,
@@ -851,6 +851,11 @@ fn delivery(
     };
     let owed = owed(dir, &asked, "")?;
     for reference in untold {
+        // A lift cut short takes no answer: the session finishes it.
+        let own = asked.iter().find(|own| own.reference == reference);
+        if own.map_or(Ok(false), |own| lift_begun(dir, None, own))? {
+            continue;
+        }
         if !in_answers_md(&owed, &reference) && !in_answers_md(&given, &reference) {
             let _ = write!(given, "#### {reference}\n\nUnmatched: {UNMATCHED}\n\n");
         }

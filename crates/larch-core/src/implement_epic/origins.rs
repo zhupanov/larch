@@ -245,13 +245,6 @@ pub fn cut_hold(rows: &[Row], input: &Input) -> Result<Option<Vec<String>>, Stri
         })
 }
 
-/// The ids of the inputs that gave a hold.
-pub fn hold_inputs(rows: &[Row]) -> impl Iterator<Item = &str> {
-    rows.iter()
-        .filter(|row| row[1] == HOLD_TAKEN)
-        .map(|row| row[0].as_str())
-}
-
 /// Put the hold of `input` in `rows`: cut short with the ids of the grants
 /// it is to end, or done with `None`.
 pub fn put_hold(rows: &mut Vec<Row>, input: &Input, cut: Option<&[String]>) {

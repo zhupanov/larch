@@ -406,7 +406,7 @@ fn part_questions(
     for row in run.waiting()? {
         let sessions = match loop_dir.filter(|dir| dir.is_dir()) {
             Some(dir) => super::issuing::sessions_of(dir, &row)?,
-            None => Vec::new(),
+            None => super::issuing::Sessions::default(),
         };
         open.push((row, sessions));
     }
@@ -418,7 +418,7 @@ fn part_questions(
         let since = open
             .iter()
             .find(|(one, _)| qref == Some(one.reference.as_str()))
-            .map(|(one, sessions)| (one.since.as_str(), sessions.as_slice()));
+            .map(|(one, sessions)| (one.since.as_str(), sessions));
         let origin = (*session, row.first.as_str());
         row.item = super::issuing::carried_item(&row.item, origin, &asks, since);
     }

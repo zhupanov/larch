@@ -183,6 +183,19 @@ pub(super) fn lift_begun(
         .is_some_and(|mark| mark.lifts && run.is_none_or(|run| mark.run == run)))
 }
 
+/// Whether a settle of `row` that lifts, by any run, is still marked.
+///
+/// # Errors
+/// Names `settling` when it is there but can't be read.
+pub(super) fn lift_marked(dir: &Path, row: &WaitingRow) -> Result<bool, String> {
+    let text = read_ledger(&dir.join(SETTLING))?;
+    let question = cell_text(&row.why);
+    Ok(text.lines().filter_map(Mark::read).any(|mark| {
+        let marked = (mark.reference, mark.since, mark.question);
+        mark.lifts && marked == (&row.reference, &row.since, &question)
+    }))
+}
+
 /// The binding of `asked`: the open one, or the newest, used or not, when a
 /// lift's settle was cut short, since that settle may have used it.
 ///

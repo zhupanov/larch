@@ -50,8 +50,8 @@
 //! ```
 
 use super::grants::{
-    GRANTED, GRANTS, Grant, Granted, end_grants, grant_entry, next_grant, parse_granted,
-    parse_grants, render_granted, render_grants, unconfirmed,
+    GRANTED, GRANTS, Grant, Granted, end_grants, grant_entry, held, hold_entry, next_grant,
+    parse_granted, parse_grants, render_granted, render_grants, unconfirmed,
 };
 use super::ledger::cell_text;
 use super::looping::recorded_entry;
@@ -264,13 +264,16 @@ pub struct Ending {
 }
 
 impl Evidence<Grant> {
-    /// Whether `entry`, of `answers.md`, is that of a grant recorded here.
+    /// Whether `entry`, of `answers.md`, is whole that of a grant recorded
+    /// here, or of a hold that ended one, its words included.
     #[must_use]
     pub fn gave(&self, entry: &str) -> bool {
         let entry = cell_text(entry);
         self.rows().iter().any(|row| {
-            let own = grant_entry(&row.grant, &row.projects, &row.words);
-            cell_text(&own).trim_end() == entry.trim_end()
+            let given = grant_entry(&row.grant, &row.projects, &row.words);
+            let hold = held(row).map(|(input, words)| hold_entry(input, words));
+            let mut own = [Some(given), hold].into_iter().flatten();
+            own.any(|own| cell_text(&own).trim_end() == entry.trim_end())
         })
     }
 

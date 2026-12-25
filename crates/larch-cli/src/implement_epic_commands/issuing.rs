@@ -7,7 +7,7 @@ use super::{
     granting::read_ledger,
     ledger::run_root_dirs,
     lifting::loop_dir,
-    operator_answers::{pending, reconcile},
+    operator_answers::{lift_marked, pending, reconcile},
     recording::RecordLock,
     waitlist::ADDS,
     write_atomic,
@@ -222,7 +222,9 @@ pub(super) fn occurrence(
 /// The rows of the epic's earlier runs that are no longer in the list `open`
 /// but have an answer no published settle has finished with: their session
 /// ended before it published them, or the settle. The next session is given
-/// the answer and lists the row again as it was. So is a row the last run
+/// the answer and lists the row again as it was. So is a row whose lift
+/// `settling` marks as begun, on a standing grant too, which records no
+/// answer: only a settle in a session finishes it. So is a row the last run
 /// before `own` was left with, when an answer to the same words may be its
 /// own: it is held until the operator answers it again. A row whose ref
 /// `open` has, or a person row whose step is not `unfinished`, is left out,
@@ -262,8 +264,9 @@ pub(super) fn unpublished(
             continue;
         }
         seen.push(row.reference.clone());
+        let lifting = lift_marked(dir, &row)?;
         if !answerable(row.kind)
-            || !answered.mentions(&row.reference, &row.why)
+            || !(lifting || answered.mentions(&row.reference, &row.why))
             || (row.kind == WaitingKind::Person && !unfinished(&row.reference))
         {
             continue;
@@ -271,7 +274,10 @@ pub(super) fn unpublished(
         let asked = occurrence(dir, None, &row)?;
         let unclear =
             || last.contains(&row) && answered.count(&asked) == 0 && answered.unmatched(&asked);
-        if answered.to(&asked).is_some() || pending(dir, &answered, &asked)?.is_some() || unclear()
+        if lifting
+            || answered.to(&asked).is_some()
+            || pending(dir, &answered, &asked)?.is_some()
+            || unclear()
         {
             found.push(row);
         }
@@ -315,36 +321,56 @@ pub(super) fn asks(session: &str, timeline: &str) -> Vec<Ask> {
         .collect()
 }
 
-/// The keys of the sessions recorded in the loop directory `dir` as listing
-/// the question `row`, with its words and steps.
+/// The keys of the sessions recorded as listing a question's ref.
+#[derive(Default)]
+pub(super) struct Sessions {
+    /// Those that listed that very question, with its words and steps.
+    pub(super) own: Vec<String>,
+    /// Those that listed only another question of the ref.
+    pub(super) others: Vec<String>,
+}
+
+/// The sessions recorded in the loop directory `dir` as listing the question
+/// `row`, or only another of its ref.
 ///
 /// # Errors
 /// Names `questions.tsv` when it can't be read.
-pub(super) fn sessions_of(dir: &Path, row: &WaitingRow) -> Result<Vec<String>, String> {
+pub(super) fn sessions_of(dir: &Path, row: &WaitingRow) -> Result<Sessions, String> {
     let issued = read_issued(dir)?;
     let theirs = Occurrence::of(&issued, row).map_or_default(|asked| asked.runs().to_vec());
-    Ok(theirs
-        .iter()
-        .map(|run| Run {
-            dir: PathBuf::from(run),
-        })
-        .filter(|run| run.exists("session"))
-        .map(|run| run.session().1)
-        .collect())
+    let others: Vec<String> = issued
+        .into_iter()
+        .filter(|own| own.reference == row.reference && !theirs.contains(&own.run))
+        .map(|own| own.run)
+        .collect();
+    let keys = |runs: &[String]| {
+        runs.iter()
+            .map(|run| Run {
+                dir: PathBuf::from(run),
+            })
+            .filter(|run| run.exists("session"))
+            .map(|run| run.session().1)
+            .collect()
+    };
+    Ok(Sessions {
+        own: keys(&theirs),
+        others: keys(&others),
+    })
 }
 
 /// Tell the work on `item` that the session `session` paid for, begun at
 /// `first`, from that on another question of the same ref (#9782): its item,
 /// or [`work::earlier_key`] when it was begun before the last of `asks`.
 /// `open` is when the question listed now was asked, and the sessions
-/// recorded as listing it. Work begun at an unknown time stays only when its
-/// session listed that question, asked it, or started after it was asked:
+/// recorded as listing it or another of its ref. Work begun at an unknown
+/// time stays only when its session listed that question or, unless it is
+/// recorded as listing only another, asked it or started after it was asked:
 /// any other is kept apart.
 pub(super) fn carried_item(
     item: &str,
     (session, first): (&str, &str),
     asks: &[Ask],
-    open: Option<(&str, &[String])>,
+    open: Option<(&str, &Sessions)>,
 ) -> String {
     let Some(number) = work::qref_of(item).and_then(question_number) else {
         return item.to_owned();
@@ -366,9 +392,13 @@ pub(super) fn carried_item(
     let begun = second(first);
     let present = begun.as_ref().map_or_else(
         || {
-            open.is_some_and(|(_, sessions)| sessions.iter().any(|own| own == session))
-                || asked().any(|ask| ask.session == session && ask.time == last)
-                || (second(last).is_some() && started.as_deref() > Some(last))
+            let recorded = |keys: &[String]| keys.iter().any(|key| key == session);
+            if open.is_some_and(|(_, sessions)| recorded(&sessions.own)) {
+                return true;
+            }
+            !open.is_some_and(|(_, sessions)| recorded(&sessions.others))
+                && (asked().any(|ask| ask.session == session && ask.time == last)
+                    || (second(last).is_some() && started.as_deref() > Some(last)))
         },
         |begun| second(last).is_none_or(|last| *begun >= last),
     );

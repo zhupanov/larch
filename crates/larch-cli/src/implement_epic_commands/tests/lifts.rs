@@ -5,7 +5,9 @@
 #[cfg(test)]
 mod lifts_tests {
     use super::super::{
-        World, block_on, lines,
+        World, block_on,
+        limited_run::limited_run_tests::checkpoint,
+        lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
         names,
     };
@@ -922,12 +924,13 @@ mod lifts_tests {
     }
 
     /// #9782: a settle on a standing grant stopped after any of its writes
-    /// takes no answer once its session ended, and the next session finishes
-    /// it.
+    /// takes no answer once its session ended, and the next session lists the
+    /// question again and finishes it, until a checkpoint publishes that. So
+    /// it does after one that finished and was never published.
     #[test]
     fn a_grant_lift_cut_short_is_finished_by_the_next_session() {
         for kind in KINDS {
-            for written in 1..=6 {
+            for written in 1..=7 {
                 let (looped, run) = running(kind);
                 let (dir, five) = (looped.dir(), pr(kind, 5));
                 add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
@@ -959,20 +962,69 @@ mod lifts_tests {
                 for given in [None, Some("lift"), Some("hold")] {
                     let why = record_answer(&dir, "q1", "hold", given, &Pace::fake(0))
                         .expect_err("a second answer");
-                    assert!(why.contains("answered already"), "{written}: {why}");
+                    let expected = if written < 7 {
+                        "answered already"
+                    } else {
+                        "the last end asked no q1"
+                    };
+                    assert!(why.contains(expected), "{written}: {why}");
                 }
-                let id = value(&looped.start(), "id").to_owned();
-                let second = looped.run(2, &id);
+                // An entry of no answer recorded is not called unmatched.
+                let entry = "#### q1\n\nQuestion: Lift it?\n\nAnswer: lift\n\n";
+                fs::write(dir.join("answers.md"), entry).expect("answers");
+                let started = looped.start();
+                assert_eq!(value(&started, "answers"), "none", "{written}");
+                let second = looped.run(2, value(&started, "id"));
                 table(&second, kind, &head('a'));
                 let opened = Run::open(&second).expect("run");
-                opened.save_waiting(&asked).expect("read from the epic");
+                assert_eq!(opened.waiting().expect("rows"), asked, "{written}");
                 let why = record_answer(&dir, "q1", "hold", None, &Pace::fake(0))
                     .expect_err("still a lift question");
                 assert!(why.contains("is bound to"), "{written}: {why}");
                 settle(&second, "q1", Some(&five)).unwrap_or_else(|why| panic!("{written}: {why}"));
                 assert_eq!(opened.waiting().expect("rows"), []);
                 assert_eq!(file(&second.join("lifts")).lines().count(), 1);
+                checkpoint(&opened);
+                assert_eq!(file(&dir.join("settling")), "", "{written}");
+                looped.end();
+                let id = value(&looped.start(), "id").to_owned();
+                let third = Run::open(&looped.run(3, &id)).expect("run");
+                assert_eq!(third.waiting().expect("rows"), [], "{written}");
             }
+        }
+    }
+
+    /// A lift question listed again for a settle never published is retired
+    /// when its PR merged, and once that is published it is not listed again.
+    #[test]
+    fn a_retired_lift_question_leaves_no_mark_of_an_earlier_session() {
+        for kind in KINDS {
+            let (looped, run) = running(kind);
+            let (dir, five) = (looped.dir(), pr(kind, 5));
+            add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
+            let app = names(kind).app;
+            let words = format!("lift approvals for {app}");
+            give(&dir, app, &words, &Pace::fake(0)).expect("grant");
+            settle(&run, "q1", Some(&five)).expect("lifted");
+            looped.end();
+            let id = value(&looped.start(), "id").to_owned();
+            let second = looped.run(2, &id);
+            table(&second, kind, &head('a'));
+            let opened = Run::open(&second).expect("run");
+            assert_eq!(opened.waiting().expect("rows").len(), 1);
+            let world = &looped.world;
+            world.forge.add_change(&five, "b", &head('a'));
+            world
+                .forge
+                .state()
+                .changes
+                .get_mut(&five)
+                .expect("change")
+                .state = ChangeState::Merged;
+            let printed = block_on(check_waiting(world.dyn_forge(), &opened)).expect("check");
+            assert_eq!(printed, ["settled question q1 merged s1", "waitlist 0 -"]);
+            checkpoint(&opened);
+            assert_eq!(file(&dir.join("settling")), "");
         }
     }
 

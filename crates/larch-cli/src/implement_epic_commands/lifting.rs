@@ -417,9 +417,15 @@ impl Obsolete {
         finish_ask(run, lock, row)?;
         let reference = row.reference.as_str();
         let now = utc_now();
+        let asked = occurrence(dir, Some(&run.dir), row)?;
+        // A lift's mark that an earlier run left becomes this run's, so that
+        // its checkpoint drops it with the row.
+        if lift_begun(dir, None, &asked)? {
+            mark_settle(dir, &run.dir.display().to_string(), row, &now, true)?;
+        }
         let bound = Evidence::<Bound>::read(dir)?;
         if let Some(next) = bound
-            .to(&occurrence(dir, Some(&run.dir), row)?)
+            .to(&asked)
             .and_then(|binding| bound.using(&binding, &now))
         {
             rewrite(&next)?;
