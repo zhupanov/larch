@@ -2652,6 +2652,15 @@ mod tests {
         }
     }
 
+    /// #9777: a watch that finds a broken session's agent quiet leads back to
+    /// `next`, whose verdict then ends the session for the operator's answer.
+    #[test]
+    fn a_question_recovery_asks_leads_back_to_next() {
+        assert!(SESSION.contains(
+            "run `recover --run $RUN` first, then `next --run $RUN` when it printed anything but the `recovering ...` lines you last read"
+        ));
+    }
+
     /// #9207 acceptance 6: the owner's hand-back form has the keys `record`
     /// reads, in rule 21's order, `mr` written with its project, and notes
     /// as log lines.

@@ -13,7 +13,7 @@
 mod scripted_driver_tests {
     use super::super::{
         block_on, lines,
-        loop_ledger::loop_ledger_tests::{Loop, value},
+        loop_ledger::loop_ledger_tests::{Loop, finished, value},
         names,
     };
     use crate::implement_epic_commands::{
@@ -648,17 +648,12 @@ mod scripted_driver_tests {
             let mut step = Step::new("s1", StepKind::Issue, None);
             step.state = StepState::Done;
             table(&run, step);
-            let summary = run.join("summary.md");
-            fs::write(&summary, "FYI: Epic done: u\nAll done.\n").expect("summary");
+            let summary = finished(&run);
             looped.hand_back(1, "done", &run, "none", &summary.display().to_string());
             let relayed = relay(&looped.end());
-            assert_eq!(
-                relayed[..3],
-                ["FYI: Epic done: u", "All done.", ""],
-                "{relayed:?}"
-            );
+            assert_eq!(relayed[4..6], ["Summary: All done.", ""], "{relayed:?}");
             assert!(
-                relayed[3].starts_with(&format!(
+                relayed[6].starts_with(&format!(
                     "Each step's cost, over every session of the epic, {id}"
                 )),
                 "{relayed:?}"

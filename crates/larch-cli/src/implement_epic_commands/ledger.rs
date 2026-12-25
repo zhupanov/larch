@@ -24,7 +24,7 @@ use larch_core::implement_epic::{
         prices::{PriceTable, row_model},
     },
     evidence::Evidence,
-    forge::Comment,
+    forge::{Comment, EpicView},
     grants::Grant,
     ledger::{
         BROKEN, LedgerRow, broke_before, ledger_running, loop_key, loop_name, next_start,
@@ -179,7 +179,7 @@ pub fn resume_tail(dir: &Path, epic: &str, body: Option<&str>) -> [String; 2] {
     let run = session_run(dir, own.as_deref(), epic, last.session, &last.id);
     let left_by_run = || run.as_deref().map_or_default(|run| read(run, "epic.md"));
     let body = body.map_or_else(
-        || read_body(epic).unwrap_or_else(|_| left_by_run()),
+        || read_epic(epic).map_or_else(|_| left_by_run(), |view| view.body),
         str::to_owned,
     );
     let file = choose_continuation(dir, epic, None, &rows, &body)
@@ -812,10 +812,59 @@ fn open_dir(start: &SessionStart) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuse a hand-back whose run is another session's or another epic's (#9777).
+fn own_run(run: &Path, epic: &str, n: u32, id: &str) -> Result<(), String> {
+    if run_is(run, epic, n, id) {
+        Ok(())
+    } else {
+        Err(format!("run {} is not session {n}'s", run.display()))
+    }
+}
+
+/// Refuse a `done` whose run `finish` did not complete (#9777): the summary is
+/// the run's own file, and no step or waiting row of the run is open. What
+/// only the forge shows is [`check_closed`]'s.
+pub(super) fn check_finished(run: &Path, summary: &Path) -> Result<(), String> {
+    let own = run.join("summary.md");
+    let linked = fs::symlink_metadata(&own).is_ok_and(|meta| meta.file_type().is_symlink());
+    if linked || fs::canonicalize(summary).ok() != fs::canonicalize(&own).ok() {
+        return Err(format!("done, but the summary is not {}", own.display()));
+    }
+    let of = Run {
+        dir: run.to_path_buf(),
+    };
+    let open = !of.exists("state.tsv")
+        || of
+            .table()?
+            .steps
+            .iter()
+            .any(|step| !step.state.is_finished())
+        || !of.waiting()?.is_empty();
+    if open {
+        return Err(unfinished(run));
+    }
+    Ok(())
+}
+
+fn unfinished(run: &Path) -> String {
+    format!("done, but `finish` did not complete run {}", run.display())
+}
+
+/// Refuse a `done` of `run` whose summary is not what `finish` writes of the
+/// epic `view`, or whose epic is open: `finish` closes the epic before it
+/// writes the summary, in every earlier version too (#9777).
+pub(super) fn check_closed(run: &Path, view: &EpicView) -> Result<(), String> {
+    let summary = read(run, "summary.md");
+    if view.open || !larch_core::implement_epic::blocks::is_done_summary(&summary, &view.url) {
+        return Err(unfinished(run));
+    }
+    Ok(())
+}
+
 /// The hand-back's files checked (rule 14): a continuation that is there
 /// and passes the check; a `done` run with `run.tsv` and a non-empty
 /// summary.
-fn check_files(handback: &SessionHandback, n: u32) -> Result<(), String> {
+fn check_files(handback: &SessionHandback, epic: &str, n: u32, id: &str) -> Result<(), String> {
     if handback.verdict == SessionVerdict::Done {
         let summary = handback.summary.clone().unwrap_or_default();
         if read(Path::new(""), &summary).trim().is_empty() {
@@ -825,7 +874,8 @@ fn check_files(handback: &SessionHandback, n: u32) -> Result<(), String> {
         if !run.join(RUN_TSV).is_file() {
             return Err(format!("done, but run {} has no run.tsv", run.display()));
         }
-        return Ok(());
+        own_run(run, epic, n, id)?;
+        return check_finished(run, Path::new(&summary));
     }
     let file = handback.continuation.clone().unwrap_or_default();
     let path = Path::new(&file);
@@ -835,9 +885,39 @@ fn check_files(handback: &SessionHandback, n: u32) -> Result<(), String> {
     let run = Run {
         dir: PathBuf::from(&handback.run),
     };
+    own_run(&run.dir, epic, n, id)?;
     check_continuation_file(&run, path, &read_file(path)?)
         .map(drop)
         .map_err(|why| format!("{file}: {why}"))
+}
+
+/// The lines of a broken hand-back: a second one in a row stops the loop with
+/// its `resume` line.
+fn broken_lines(why: &str, resume: Option<String>) -> Vec<String> {
+    resume.map_or_else(
+        || vec![format!("start\tbroken\t{why}")],
+        |resume| vec![format!("stop\tbroken\t{why}"), resume],
+    )
+}
+
+/// Reads an epic from its forge.
+pub(super) type EpicNow<'a> = &'a dyn Fn(&str) -> Result<EpicView, String>;
+
+/// A hand-back as read, a `done` refused as [`check_closed`] does.
+///
+/// # Errors
+/// An epic that can't be read, which proves nothing: the end is run again.
+fn done_closed(
+    read: Result<SessionHandback, String>,
+    epic: &str,
+    epic_now: EpicNow<'_>,
+) -> Result<Result<SessionHandback, String>, String> {
+    Ok(match read {
+        Ok(handback) if handback.verdict == SessionVerdict::Done => {
+            check_closed(Path::new(&handback.run), &epic_now(epic)?).map(|()| handback)
+        }
+        read => read,
+    })
 }
 
 /// `done`, the summary as `finish` wrote it, a blank line, then the epic's
@@ -853,7 +933,13 @@ fn done_output(handback: &SessionHandback) -> Vec<String> {
 
 /// Read session `n`'s hand-back in `dir`: version 58's key check, then its
 /// files; a `limit` needs a loop that is `limited` (#9161).
-fn read_handback(dir: &Path, n: u32, limited: bool) -> Result<SessionHandback, String> {
+fn read_handback(
+    dir: &Path,
+    epic: &str,
+    n: u32,
+    id: &str,
+    limited: bool,
+) -> Result<SessionHandback, String> {
     let path = dir.join(format!("session-{n}.md"));
     let text = fs::read_to_string(&path).unwrap_or_default();
     if text.trim().is_empty() {
@@ -872,7 +958,7 @@ fn read_handback(dir: &Path, n: u32, limited: bool) -> Result<SessionHandback, S
             why
         }
     })?;
-    check_files(&handback, n)?;
+    check_files(&handback, epic, n, id)?;
     if handback.verdict == SessionVerdict::Limit && !limited {
         return Err("verdict limit, and the run has no limit".to_owned());
     }
@@ -931,18 +1017,29 @@ pub fn session_run(
     if let Some(own) = own.filter(|own| run_is(own, epic, n, id)) {
         return Some(own.to_path_buf());
     }
-    let beside = dir.parent()?;
-    fs::read_dir(beside)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir() && run_is(path, epic, n, id))
-        .max_by_key(|path| {
-            read_pairs(&path.join(RUN_TSV))
-                .get("started")
-                .cloned()
-                .unwrap_or_default()
-        })
+    session_runs(dir, epic, n, id).ok()?.pop()
+}
+
+/// Every run directory beside the loop's that is session `n`'s, oldest first:
+/// a `start-run` run again makes a further one.
+///
+/// # Errors
+/// Names a run root that can't be read.
+pub fn session_runs(dir: &Path, epic: &str, n: u32, id: &str) -> Result<Vec<PathBuf>, String> {
+    let beside = dir
+        .parent()
+        .ok_or_else(|| format!("{} has no run root", dir.display()))?;
+    let unread = |error: std::io::Error| format!("{}: {error}", beside.display());
+    let mut runs = Vec::new();
+    for entry in fs::read_dir(beside).map_err(unread)? {
+        let path = entry.map_err(unread)?.path();
+        if path.is_dir() && run_is(&path, epic, n, id) {
+            let started = read_pairs(&path.join(RUN_TSV)).remove("started");
+            runs.push((started.unwrap_or_default(), path));
+        }
+    }
+    runs.sort();
+    Ok(runs.into_iter().map(|(_, path)| path).collect())
 }
 
 /// The rows of `run`'s waiting list the operator answers: its question
@@ -968,8 +1065,9 @@ pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
 /// only `ask` prints them. It adds to `answers.md` each open answer
 /// recorded mid-session to a question it keeps, all under the loop's
 /// ledger lock.
-/// `body_now` reads the epic's description, needed only to test whether a
-/// stopped session's continuation reached the epic. A `tripwire` stop
+/// `epic_now` reads the epic, needed only to test whether a stopped session's
+/// continuation reached its description, and whether a `done` session closed
+/// it. A `tripwire` stop
 /// prints the session's run's `tripped` line and, when a run is found, the
 /// `raise` command under the plugin `root` (#9155); a `done` end removes
 /// the loop's kept limit.
@@ -984,7 +1082,7 @@ pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
 /// write.
 pub fn conclude(
     dir: &Path,
-    body_now: &dyn Fn(&str) -> Result<String, String>,
+    epic_now: EpicNow<'_>,
     pace: &Pace,
     root: Option<&str>,
 ) -> Result<Vec<String>, String> {
@@ -1004,19 +1102,17 @@ pub fn conclude(
     let keep = |own: Option<&Path>| keep_questions(dir, own, &epic, n, &id);
     let resume = format!("resume\t/implement-epic {epic}");
     let left = |run: Option<&Path>| left_suffix(limited.as_ref(), run, &epic, n, &id);
-    let (lines, verdict, why, continuation) = match read_handback(dir, n, limited.is_some()) {
+    let read = done_closed(
+        read_handback(dir, &epic, n, &id, limited.is_some()),
+        &epic,
+        epic_now,
+    )?;
+    let (lines, verdict, why, continuation) = match read {
         Err(why) => {
             keep(None)?;
             let why = one_line(&why);
-            let lines = if previous_broken {
-                let named = named_run(dir, n);
-                vec![
-                    format!("stop\tbroken\t{why}"),
-                    format!("{resume}{}", left(named.as_deref())),
-                ]
-            } else {
-                vec![format!("start\tbroken\t{why}")]
-            };
+            let resume = || format!("{resume}{}", left(named_run(dir, n).as_deref()));
+            let lines = broken_lines(&why, previous_broken.then(resume));
             (lines, BROKEN.to_owned(), why, None)
         }
         Ok(handback) => {
@@ -1029,8 +1125,10 @@ pub fn conclude(
             // that can't be read refuses the end with nothing written.
             let resume_line = |limit: bool| -> Result<String, String> {
                 let named = match &file {
-                    Some(file) => unwritten(run, &epic, n, &id, Path::new(file), &body_now(&epic)?)
-                        .then(|| format!(" {file}")),
+                    Some(file) => {
+                        unwritten(run, &epic, n, &id, Path::new(file), &epic_now(&epic)?.body)
+                            .then(|| format!(" {file}"))
+                    }
                     None => None,
                 };
                 let limit = if limit { left_own.as_str() } else { "" };
@@ -1192,12 +1290,11 @@ pub(super) fn remove_file(path: &Path) -> Result<(), String> {
 ///
 /// # Errors
 /// Fails with the forge's error.
-pub fn read_body(epic: &str) -> Result<String, String> {
+pub fn read_epic(epic: &str) -> Result<EpicView, String> {
     with_forge(epic, async |forge, _| {
         forge
             .read_epic(epic)
             .await
-            .map(|view| view.body)
             .map_err(|error| error.to_string())
     })
 }

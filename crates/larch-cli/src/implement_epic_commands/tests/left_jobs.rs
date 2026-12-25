@@ -4,7 +4,7 @@
 //! reads that registry, and `stop-jobs` stops a job it holds that ignores
 //! TERM, after that grace.
 #[cfg(test)]
-pub(super) mod left_jobs_tests {
+pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
     use super::super::{World, names};
     use crate::implement_epic_commands::{
         JobWaitArgs, RecordArgs, StopJobsArgs,

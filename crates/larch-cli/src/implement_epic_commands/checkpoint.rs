@@ -184,6 +184,7 @@ fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> 
         // Written whole and last: a directory with no `run.tsv` is no run.
         if let Some(loop_dir) = &args.loop_dir {
             write_run_tsv(&run, args, &epic, &key, loop_dir, limit)?;
+            lines.extend(super::recovering::start_lines(&run));
         }
         Ok(Outcome::ok(lines))
     })

@@ -47,7 +47,7 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs::{self, File},
-    io::{BufRead as _, BufReader, Write as _},
+    io::{self, BufRead as _, BufReader, Write as _},
     os::unix::{
         fs::PermissionsExt as _,
         process::{CommandExt as _, ExitStatusExt as _},
@@ -2125,6 +2125,95 @@ pub enum JobStop {
     Unanswered(i32),
 }
 
+/// The registered jobs whose tmpdir is `tmpdir` and which are not proven gone.
+fn left_under(tmpdir: &Path, registry_root: &Path) -> Vec<(PathBuf, RegistryEntry)> {
+    let target = fs::canonicalize(tmpdir).unwrap_or_else(|_| tmpdir.to_path_buf());
+    let host = SystemProcessIdentityHost::new();
+    iter_entries_at(registry_root)
+        .into_iter()
+        .filter_map(|(path, entry)| Some((path, entry?)))
+        .filter(|(_, entry)| {
+            fs::canonicalize(&entry.tmpdir).unwrap_or_else(|_| entry.tmpdir.clone()) == target
+        })
+        .filter(|(path, entry)| {
+            !child_liveness(&host, entry).gone || job_groups(entry, path).may_survive(&host)
+        })
+        .collect()
+}
+
+/// Why the registry can't show every job of `tmpdir` (#9777): it is there but
+/// can't be read, or a registration that may be of `tmpdir` can't be.
+fn unread_under(tmpdir: &Path, registry_root: &Path) -> Option<String> {
+    let unread = |path: &Path, why: &str| Some(format!("{}: {why}", path.display()));
+    let entries = match fs::read_dir(registry_root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) => return unread(registry_root, &error.to_string()),
+    };
+    for entry in entries {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(error) => return unread(registry_root, &error.to_string()),
+        };
+        if path.extension().is_none_or(|extension| extension != "env") {
+            continue;
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.is_file() || read_entry(&path).is_some() => continue,
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return unread(&path, &error.to_string()),
+        }
+        match fs::read_to_string(&path) {
+            Ok(text) if names_elsewhere(&text, tmpdir) => {}
+            Ok(_) => return unread(&path, "not a job's registration"),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return unread(&path, &error.to_string()),
+        }
+    }
+    None
+}
+
+/// Whether a registration that doesn't parse still says it is another
+/// directory's than `tmpdir`: its `TMPDIR` row is whole and names one that is
+/// there, or one that is gone, whose rows outlive it.
+fn names_elsewhere(text: &str, tmpdir: &Path) -> bool {
+    let named = text
+        .split_inclusive('\n')
+        .filter_map(|line| line.strip_suffix('\n'))
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .find_map(|line| line.strip_prefix("TMPDIR="))
+        .map(Path::new)
+        .filter(|named| named.is_absolute() && *named != tmpdir);
+    match named.map(fs::canonicalize) {
+        Some(Ok(named)) => {
+            named.is_dir() && fs::canonicalize(tmpdir).is_ok_and(|tmpdir| tmpdir != named)
+        }
+        Some(Err(error)) => error.kind() == io::ErrorKind::NotFound,
+        None => false,
+    }
+}
+
+/// Each job left under `tmpdir`, by its bgjob step and pid, and why there may
+/// be more, when the registry can't be read whole; signals nothing.
+/// The probes run on a thread of their own, since a caller may be on a
+/// runtime and they make another.
+///
+/// # Panics
+/// When a probe does.
+#[must_use]
+pub fn jobs_left_under(
+    tmpdir: &Path,
+    registry_root: &Path,
+) -> (Vec<(String, i32)>, Option<String>) {
+    let jobs = thread::scope(|scope| scope.spawn(|| left_under(tmpdir, registry_root)).join())
+        .expect("the job probes")
+        .into_iter()
+        .map(|(_, entry)| (entry.step, entry.child.pid))
+        .collect();
+    (jobs, unread_under(tmpdir, registry_root))
+}
+
 /// Stop every registered job whose tmpdir is `tmpdir` and which is not proven
 /// gone, by its registry entry alone, never by a name or a pattern: TERM to
 /// the job's process group, then to a group it leaves behind, KILL to what is
@@ -2143,18 +2232,7 @@ pub fn stop_jobs_under(
     caller: &str,
     reason: &str,
 ) -> Vec<(String, JobStop)> {
-    let target = fs::canonicalize(tmpdir).unwrap_or_else(|_| tmpdir.to_path_buf());
-    let host = SystemProcessIdentityHost::new();
-    let running: Vec<(PathBuf, RegistryEntry)> = iter_entries_at(registry_root)
-        .into_iter()
-        .filter_map(|(path, entry)| Some((path, entry?)))
-        .filter(|(_, entry)| {
-            fs::canonicalize(&entry.tmpdir).unwrap_or_else(|_| entry.tmpdir.clone()) == target
-        })
-        .filter(|(path, entry)| {
-            !child_liveness(&host, entry).gone || job_groups(entry, path).may_survive(&host)
-        })
-        .collect();
+    let running = left_under(tmpdir, registry_root);
     thread::scope(|scope| {
         let stops: Vec<_> = running
             .iter()
