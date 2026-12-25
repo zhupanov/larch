@@ -10,7 +10,7 @@ use super::{
     cleaning::CLONES,
     file_names,
     ledger::{RUN_TSV, read_pairs},
-    read_file,
+    posting, read_file,
     recording::RECORDED,
     round_files::{
         CARRIED, RoundLock, listable, lock_seconds, mend_carried, write_carried, write_durable,
@@ -23,6 +23,7 @@ use larch_core::implement_epic::{
         recording::{self, RecordLine, digest},
         v2::{parse_owner_v2, prepare},
     },
+    panel_sessions,
     reports::HANDBACK_LEDGER,
     skill_step,
     table::{StepKind, StepState},
@@ -101,7 +102,8 @@ struct Plan<'a> {
 impl Plan<'_> {
     /// Plan one file, unless it is never carried, the run has it already
     /// (with `newer`, as new a one), or an earlier directory gave it (a
-    /// `conflict` when the bytes differ).
+    /// `conflict` when the bytes differ). A writer record that says its answer
+    /// is owed goes as the file that says so where it can be written (#9525).
     fn file(
         &mut self,
         source: &mut Source,
@@ -110,12 +112,21 @@ impl Plan<'_> {
         path: &Path,
         before: Option<jiff::Timestamp>,
     ) -> Result<(), String> {
+        let owed = match (panel_sessions::written_answer(rel), path.parent()) {
+            (Some(file), Some(dir)) => posting::owed_by_record(dir, file)?
+                .map(|writer| (posting::owed_file(file), writer.text().into_bytes())),
+            _ => None,
+        };
+        let rel = owed.as_ref().map_or(rel, |(owed, _)| owed);
         let name = rel.rsplit('/').next().unwrap_or(rel);
         // A mark of a record the broken session's checkpoint may not hold.
         if never_carried(name) || self.newer && name == HANDBACK_RECORDED {
             return Ok(());
         }
-        let mut bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let mut bytes = match &owed {
+            Some((_, text)) => text.clone(),
+            None => fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?,
+        };
         if name == RECORDED {
             let text = String::from_utf8_lossy(&bytes).into_owned();
             match before.and_then(|time| trim_recorded(&text, time)) {

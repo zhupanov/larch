@@ -2829,7 +2829,14 @@ impl GitHubRunForge<'_> {
             .owner()
             .create_comment(self.cancellation, &AUTHORIZATION, &repository, number, body)
             .await
-            .map_err(|error| failure(FailureKind::Rejected, error.to_string()))?;
+            .map_err(|error| {
+                let kind = if error.is_not_written() {
+                    FailureKind::Rejected
+                } else {
+                    FailureKind::Other
+                };
+                failure(kind, error.to_string())
+            })?;
         Ok(comment.id.to_string())
     }
 

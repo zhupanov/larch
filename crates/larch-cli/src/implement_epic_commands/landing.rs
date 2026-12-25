@@ -3084,7 +3084,8 @@ async fn never_started(
     let step = table.get_mut(name)?;
     if step.note.split("; ").any(|part| part == asked) {
         let why = format!("{why}: nothing changed since an owner was asked to correct it");
-        let question = super::waitlist::ask_once_locked(run, &lock, &[name.to_owned()], &why)?;
+        let question =
+            super::waitlist::ask_once_locked(run, &lock, &[name.to_owned()], &why)?.reference;
         return Ok(vec![format!("question {name} {question}")]);
     }
     step.note = lift::with_note(&step.note, &asked);

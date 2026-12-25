@@ -707,6 +707,44 @@ pub(super) mod gitlab_run_forge_tests {
         assert!(!refused.to_string().contains("BEGIN"), "{refused}");
     }
 
+    /// #9525: a refused note is told from one whose outcome is unknown.
+    #[tokio::test]
+    async fn a_failed_note_says_whether_it_was_refused() {
+        use larch_test_support::IssueServiceStub;
+        for (status, unknown) in [
+            (400, false),
+            (403, false),
+            (404, false),
+            (408, true),
+            (422, false),
+            (429, false),
+            (500, true),
+            (502, true),
+            // It landed, and its answer can't be read.
+            (201, true),
+        ] {
+            let stub = IssueServiceStub::start_with_handler(move |_| {
+                larch_test_support::HttpResponseBuilder::new(status)
+                    .header("content-type", "application/json")
+                    .expect("content type")
+                    .body("{\"message\": \"no\"}".to_owned())
+                    .build()
+                    .expect("response")
+            })
+            .expect("stub");
+            let client = stub_client(stub.base_url()).await;
+            let cancellation = crate::runtime::Cancellation::new();
+            let forge =
+                GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
+            for target in ["g/p#7", "g/p!8"] {
+                let failed = forge.post_comment(target, "text").await;
+                let kind = failed.expect_err("failed").kind;
+                let said = matches!(kind, FailureKind::Timeout | FailureKind::Other);
+                assert_eq!(said, unknown, "{status}: {kind:?}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn the_first_parent_listing_is_filtered_by_gitlab() {
         use larch_test_support::IssueServiceStub;
