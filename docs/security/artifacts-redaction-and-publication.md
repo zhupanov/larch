@@ -727,6 +727,30 @@ projection generation and validation, the local pattern scan when installed,
 and the required CI scanner jobs. Scanner success does not supersede the
 confidentiality classes in this document.
 
+## `/implement-epic` comments, descriptions and private logs
+
+Two public forms apply, the same on GitHub and GitLab. Applying either one
+twice gives the same bytes, and the adapters apply it again as the last guard.
+
+- **A comment** (posted or edited, on an issue, a PR or an epic) has its
+  secrets redacted. Paths stay: a comment may name a repository path.
+- **An issue's or epic's description, when it is updated,** has its session
+  and operator paths redacted, then its secrets.
+
+Callers take the public form before they compare, cut or hash a text, so a
+token can't be parted between two comments and a read-back matches. Redaction
+that can't be proved refuses the write. GitLab's quick-action guard reads the
+public form.
+
+A state field that redaction would change is refused by its table, row and
+column, and an operator's rule by `rule needs public wording`: a changed
+instruction or identifier is never published. No refusal repeats the text that
+caused it.
+
+The run directory stays private: `log.md`, the state tables and the round
+files keep their text as written. The timeline comment writes paths of the run
+directory relative to it.
+
 ## `/implement-epic` session comments and carried files
 
 Each write of a session's `timeline`, `anomalies` or `costs` comment is one

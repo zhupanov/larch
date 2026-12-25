@@ -401,8 +401,8 @@ mod round_files_tests {
         for kind in KINDS {
             let (world, pr, _) = world(kind);
             let file = "answers-1.md";
-            // GitHub's adapter redacts what it posts, so the comment there
-            // differs from the file; GitLab's posts it as written.
+            // Both adapters redact what they post, so the comment there
+            // differs from the file.
             let token = format!("ghp_{}", "a1".repeat(18));
             fs::write(dir(&world).join(file), format!("text {token}\n")).expect("file");
             comment(&world, &pr, "mallory", file, &format!("text {token}\n"));
@@ -419,11 +419,7 @@ mod round_files_tests {
             assert!(refused.contains("comment-read-back-failed"), "{refused}");
             assert_eq!(bodies(&world, &pr).len(), 3, "the refused post landed");
             let landed = bodies(&world, &pr)[2].clone();
-            assert_eq!(
-                landed.contains(&token),
-                kind == ForgeKind::GitLab,
-                "{landed}"
-            );
+            assert!(!landed.contains(&token), "{landed}");
             assert_eq!(post(&world, &pr, file), [format!("there {pr} {file}")]);
             assert_eq!(bodies(&world, &pr).len(), 3);
 
@@ -433,10 +429,19 @@ mod round_files_tests {
             world.forge.state().failing.clear();
             assert_eq!(bodies(&world, &pr).len(), 3);
 
-            // On GitLab a comment with the redacted text is another text.
+            // An older GitLab post holds the text as written: the same post.
             if kind == ForgeKind::GitLab {
-                let redacted = redact_issue_text_outbound(&landed).expect("redacted");
-                assert!(!redacted.contains(&token), "{redacted}");
+                let text = fs::read_to_string(dir(&world).join(file)).expect("file");
+                let written = larch_core::implement_epic::rounds::compose_protocol_two_comment(
+                    "s1",
+                    file,
+                    &larch_core::implement_epic::rounds::describe(file),
+                    &text,
+                )
+                .expect("comment");
+                assert!(written.contains(&token));
+                let redacted = redact_issue_text_outbound(&written).expect("redacted");
+                assert_eq!(redacted, landed);
                 world
                     .forge
                     .state()
@@ -444,9 +449,9 @@ mod round_files_tests {
                     .get_mut(&pr)
                     .expect("pr")
                     .comments[2]
-                    .body = redacted;
-                assert_eq!(post(&world, &pr, file), [format!("posted {pr} {file}")]);
-                assert_eq!(bodies(&world, &pr).len(), 4);
+                    .body = written;
+                assert_eq!(post(&world, &pr, file), [format!("there {pr} {file}")]);
+                assert_eq!(bodies(&world, &pr).len(), 3);
             }
         }
     }

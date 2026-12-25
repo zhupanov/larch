@@ -8,7 +8,7 @@ mod operator_rules_tests {
     use crate::implement_epic_commands::{
         RuleArgs,
         locks::EpicLocks,
-        rule::{CHANGED_FIVE_TIMES, rule, write_failed},
+        rule::{CHANGED_FIVE_TIMES, NEEDS_PUBLIC_WORDING, rule, write_failed},
     };
     use larch_core::implement_epic::{
         blocks::{self, parts},
@@ -105,6 +105,32 @@ mod operator_rules_tests {
             names(kind).epic,
         );
         assert!(!lock.write.exists());
+    }
+
+    /// A rule the description's redaction would change is refused before any
+    /// call, again as often as it is run (#9784).
+    #[test]
+    fn a_rule_that_needs_public_wording_writes_nothing() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let start = format!("Goal.\n\n{PLAN}{STATE}\n{PROPOSAL}");
+            let world = world(kind, &start);
+            for private in [
+                "use /Users/me/tools/run.sh\n".to_owned(),
+                format!("log in with ghp_{}\n", "a".repeat(24)),
+                "-----BEGIN RSA PRIVATE KEY-----\n".to_owned(),
+            ] {
+                for _ in 0..2 {
+                    let why = rule(&args(&world, kind, &private)).expect_err("private");
+                    assert_eq!(why, NEEDS_PUBLIC_WORDING);
+                }
+            }
+            assert_eq!(body(&world, kind), start);
+            assert!(world.forge.state().calls.is_empty());
+            assert_eq!(
+                lines(rule(&args(&world, kind, RULE))),
+                printed(kind, "written")
+            );
+        }
     }
 
     /// Acceptance 9: each refusal leaves the epic as it is.

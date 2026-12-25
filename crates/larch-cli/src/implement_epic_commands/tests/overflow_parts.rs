@@ -502,6 +502,64 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         two_comment_part(ForgeKind::GitLab);
     }
 
+    /// Parts are cut and hashed from the public text (#9784): a token by each
+    /// possible cut is in no part, and one in a name is refused by its field.
+    #[test]
+    fn a_fold_is_of_the_public_text_and_a_private_name_is_refused() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let n = names(kind);
+            let token = format!("ghp_{}", "a".repeat(24));
+            let mut rows = table(&n, 60, 1_500);
+            for step in &mut rows.steps {
+                step.note.push_str(&token);
+            }
+            let world = world(kind, &padded(kind, "Goal.\n"), &rows, &short_title);
+            checkpoint(&world).expect("checkpoint");
+            let first = part_ids(&world);
+            assert!(first.len() > 1, "{first:?}");
+            assert_eq!(listed_ids(&world), first);
+            assert!(comments(&world).iter().all(|it| !it.body.contains("ghp_")));
+            let read = || block_on(parts::unfold(world.dyn_forge(), n.epic, &body(&world)));
+            let unfolded = read().expect("unfold");
+            assert!(!unfolded.contains("ghp_") && unfolded.contains("s60\t"));
+            checkpoint(&world).expect("again");
+            assert_eq!(part_ids(&world), first, "the same parts");
+            // The run's own table keeps its text.
+            assert!(world.run.read("state.tsv").contains(&token));
+
+            let held = body(&world);
+            let mut private = rows.clone();
+            private.steps[1].name.clone_from(&token);
+            world.run.save_table(&private).expect("table");
+            let why = checkpoint(&world).expect_err("a private name");
+            assert!(why.contains("field `step` of row 2 of state.tsv"), "{why}");
+            assert!(!why.contains("ghp_"), "{why}");
+            assert_eq!(body(&world), held);
+            assert_eq!(part_ids(&world), first);
+            world.run.save_table(&rows).expect("table");
+            checkpoint(&world).expect("corrected");
+
+            let id = &part_ids(&world)[0];
+            for comment in &mut world
+                .forge
+                .state()
+                .issues
+                .get_mut(n.epic)
+                .expect("epic")
+                .comments
+            {
+                if comment.id == *id {
+                    comment.body = comment.body.replacen("nnn", "nmn", 1);
+                }
+            }
+            assert!(
+                read()
+                    .expect_err("altered")
+                    .contains("doesn't match its hash")
+            );
+        }
+    }
+
     /// Acceptance 6: a listed part deleted or edited by hand fails every
     /// reader with its message; none reads an empty table.
     fn tampered(kind: ForgeKind) {
