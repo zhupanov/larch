@@ -781,6 +781,41 @@ async fn acquire(
     }
 }
 
+/// Try once to take the lock for the ticket `own`, with no ticket ahead of
+/// it. Reading the queue and the take itself both spend the wait, so the
+/// limit is looked at right before the take and after it: `None` once
+/// nothing is `left`, the lock let go.
+fn take_turn(
+    request: &Request<'_>,
+    own: Ticket,
+    left: &impl Fn() -> u64,
+) -> Result<Option<Taken>, String> {
+    if left() == 0 {
+        return Ok(None);
+    }
+    let taken = take(request.lock, request.line)?;
+    if taken == Taken::No {
+        return Ok(Some(taken));
+    }
+    // A ticket that came before this one while the queue was read and the
+    // lock taken keeps its turn: the lock is let go again.
+    let dir = request.tickets;
+    let overtaken = ahead(&queue(dir)?, own)
+        .iter()
+        .any(|ticket| waiting_ticket(dir, *ticket).1);
+    let late = left() == 0;
+    if overtaken || late {
+        unlock(request.lock, request.line);
+    }
+    Ok(if late {
+        None
+    } else if overtaken {
+        Some(Taken::No)
+    } else {
+        Some(taken)
+    })
+}
+
 async fn wait_in_turn(
     pace: &Pace,
     request: &Request<'_>,
@@ -800,7 +835,7 @@ async fn wait_in_turn(
         queue_seconds().saturating_sub(waited)
     };
     loop {
-        // Before each try, so none takes the lock once the limit is reached.
+        // At the top of every pass, the one that asks for a new ticket too.
         if left() == 0 {
             return Ok(Waited::TimedOut);
         }
@@ -832,16 +867,10 @@ async fn wait_in_turn(
             }
         }
         if behind.is_none() {
-            let taken = take(request.lock, request.line)?;
-            // A ticket that came before this one while the queue was read
-            // and the lock taken keeps its turn: the lock is let go again.
-            let overtaken = taken != Taken::No
-                && ahead(&queue(dir)?, own)
-                    .iter()
-                    .any(|ticket| waiting_ticket(dir, *ticket).1);
-            if overtaken {
-                unlock(request.lock, request.line);
-            } else if taken != Taken::No {
+            let Some(taken) = take_turn(request, own, &left)? else {
+                return Ok(Waited::TimedOut);
+            };
+            if taken != Taken::No {
                 if let Taken::Over(dead) = taken
                     && let (Some(holder), Some(pid)) =
                         (Holder::of_lock_line(&dead), lock_pid(&dead))

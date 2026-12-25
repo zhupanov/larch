@@ -522,18 +522,21 @@ impl RoundLock {
         let deadline = Duration::try_from_secs_f64(seconds)
             .ok()
             .and_then(|wait| Instant::now().checked_add(wait));
+        let left = || {
+            deadline.map_or(Duration::MAX, |deadline| {
+                deadline.saturating_duration_since(Instant::now())
+            })
+        };
         loop {
             if locks::create(&path, &line)? {
                 return Ok(Self { path, line });
             }
             if let Some(dead) = dead_holder(&path)
-                && locks::take_over(&path, &dead, &line)? != locks::Taken::No
+                && locks::take_over(&path, &dead, &line, left())? != locks::Taken::No
             {
                 return Ok(Self { path, line });
             }
-            let left = deadline.map_or(Duration::MAX, |deadline| {
-                deadline.saturating_duration_since(Instant::now())
-            });
+            let left = left();
             if left.is_zero() {
                 let holder = fs::read_to_string(&path).unwrap_or_else(|_| "no lock".to_owned());
                 return Err(format!(

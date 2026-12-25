@@ -131,12 +131,12 @@ pub(super) fn take(path: &Path, line: &str) -> Result<Taken, String> {
     if held(&holder) {
         return Ok(Taken::No);
     }
-    take_over(path, &holder, line)
+    take_over(path, &holder, line, TAKEOVER_WAIT)
 }
 
-/// How long a take-over waits for another one under way before it gives
+/// The longest a take-over waits for another one under way before it gives
 /// way.
-const TAKEOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+pub(super) const TAKEOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Take over the lock at `path` from the dead holder whose line `read` was.
 /// Take-overs of one lock go one at a time, under `<lock>.takeover`, an
@@ -144,9 +144,15 @@ const TAKEOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 /// ends, so a dead taker never holds the others up. Holding it, the lock is
 /// read again and replaced only while it still holds `read`. Nothing but a
 /// take-over replaces a lock that holds a line, so a successor's live lock is
-/// never replaced or removed. Another take-over still under way after
-/// [`TAKEOVER_WAIT`] is `No`.
-pub(super) fn take_over(path: &Path, read: &str, line: &str) -> Result<Taken, String> {
+/// never replaced or removed. Another take-over still under way after `wait`,
+/// at most [`TAKEOVER_WAIT`], is `No`; a `wait` of zero tries once.
+pub(super) fn take_over(
+    path: &Path,
+    read: &str,
+    line: &str,
+    wait: std::time::Duration,
+) -> Result<Taken, String> {
+    let wait = wait.min(TAKEOVER_WAIT);
     let mut name = path.as_os_str().to_owned();
     name.push(".takeover");
     let marker_path = PathBuf::from(name);
@@ -162,10 +168,13 @@ pub(super) fn take_over(path: &Path, read: &str, line: &str) -> Result<Taken, St
     loop {
         match marker.try_lock() {
             Ok(()) => break,
-            Err(fs::TryLockError::WouldBlock) if start.elapsed() < TAKEOVER_WAIT => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+            Err(fs::TryLockError::WouldBlock) => {
+                let left = wait.saturating_sub(start.elapsed());
+                if left.is_zero() {
+                    return Ok(Taken::No);
+                }
+                std::thread::sleep(left.min(std::time::Duration::from_millis(10)));
             }
-            Err(fs::TryLockError::WouldBlock) => return Ok(Taken::No),
             Err(fs::TryLockError::Error(error)) => {
                 return Err(format!("{}: {error}", marker_path.display()));
             }

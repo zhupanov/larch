@@ -12,7 +12,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             land, record_landing, set_test_endless_queue, set_test_pid, set_test_poll_millis,
             set_test_stop,
         },
-        locks::{Taken, held, lock_dir, set_test_locks, started, take, take_over},
+        locks::{TAKEOVER_WAIT, Taken, held, lock_dir, set_test_locks, started, take, take_over},
     };
     use larch_core::implement_epic::{
         ci::{CheckState, Conclusion},
@@ -545,8 +545,13 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             // One that read the dead holder late finds a successor's lock.
             let live = format!("{} s2 of {epic}\n", std::process::id());
             fs::write(&path, &live).expect("live lock");
-            let taken = take_over(&path, &format!("{dead} s8 of {epic}\n"), "1 s3 of e\n")
-                .expect("take over");
+            let taken = take_over(
+                &path,
+                &format!("{dead} s8 of {epic}\n"),
+                "1 s3 of e\n",
+                TAKEOVER_WAIT,
+            )
+            .expect("take over");
             assert_eq!(taken, Taken::No);
             assert_eq!(fs::read_to_string(&path).expect("lock"), live);
         }
@@ -601,13 +606,16 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             .open(dir.path().join("forge.test_lib.lock.takeover"))
             .expect("marker");
         marker.lock().expect("hold the marker");
-        assert_eq!(take_over(&path, &dead, "1 s3 of e\n"), Ok(Taken::No));
+        assert_eq!(
+            take_over(&path, &dead, "1 s3 of e\n", TAKEOVER_WAIT),
+            Ok(Taken::No)
+        );
         assert_eq!(fs::read_to_string(&path).expect("lock"), dead);
         // The system lets go of a taker's marker when it ends; the file
         // itself, left behind, holds nobody off.
         drop(marker);
         assert_eq!(
-            take_over(&path, &dead, "1 s3 of e\n"),
+            take_over(&path, &dead, "1 s3 of e\n", TAKEOVER_WAIT),
             Ok(Taken::Over(dead.clone()))
         );
         assert_eq!(fs::read_to_string(&path).expect("lock"), "1 s3 of e\n");
@@ -681,7 +689,10 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
         let successor = started(own, &format!("{own} s8 of e\n"));
         assert!(!held(&read) && held(&successor));
         fs::write(&path, &successor).expect("lock");
-        assert_eq!(take_over(&path, &read, "1 s3 of e\n"), Ok(Taken::No));
+        assert_eq!(
+            take_over(&path, &read, "1 s3 of e\n", TAKEOVER_WAIT),
+            Ok(Taken::No)
+        );
         assert_eq!(take(&path, "1 s3 of e\n"), Ok(Taken::No));
         assert_eq!(fs::read_to_string(&path).expect("lock"), successor);
     }
@@ -785,6 +796,54 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
                 assert_eq!(count_tickets(&queue), 0);
                 notes_parse(&world, "s1");
             }
+        }
+    }
+
+    #[test]
+    fn a_dead_holders_lock_taken_over_past_the_limit_is_let_go() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let n = names(kind);
+            let world = world(kind, &[("s1", n.lib)]);
+            let path = hold(&world, n.lib);
+            let sleeper = Sleeper::new();
+            let clock = Arc::new(Pace::fake(START));
+            let stop = Arc::new(Mutex::new(None));
+            let paused = stop.lock().expect("stop");
+            let landing = spawn(
+                &world,
+                "s1",
+                As {
+                    pid: sleeper.pid(),
+                    clock: Some(clock.clone()),
+                    stop: Some(stop.clone()),
+                    ..As::default()
+                },
+            );
+            until("the first pause", || clock.now() == START + 10);
+            // One second is left when the landing finds a dead holder's lock
+            // whose take-over another process has under way.
+            block_on(clock.sleep(7_189));
+            let dead = format!("{} s8 of e\n", gone_pid());
+            fs::write(&path, &dead).expect("dead lock");
+            let mut name = path.clone().into_os_string();
+            name.push(".takeover");
+            let marker = fs::File::create(PathBuf::from(name)).expect("marker");
+            marker.lock().expect("hold the marker");
+            drop(paused);
+            // The limit runs out while the landing waits for the marker. One
+            // slower than this sleep meets the limit earlier, and ends alike.
+            std::thread::sleep(Duration::from_millis(300));
+            block_on(clock.sleep(1));
+            drop(marker);
+            let lines = landing.join().expect("thread").expect("land");
+            assert_eq!(
+                last(&lines),
+                format!("blocked landing queue timeout {}", n.lib)
+            );
+            assert_eq!(clock.now() - START, 7_200);
+            assert!(fs::read_to_string(&path).map_or(true, |text| text == dead));
+            assert_eq!(count_tickets(&tickets(&world, n.lib)), 0);
+            notes_parse(&world, "s1");
         }
     }
 

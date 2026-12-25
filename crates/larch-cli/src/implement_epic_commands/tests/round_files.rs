@@ -1162,6 +1162,34 @@ mod round_files_tests {
     }
 
     #[test]
+    fn a_busy_take_over_of_a_dead_round_lock_is_waited_for_only_as_long_as_the_lock() {
+        let dir = tempfile::tempdir().expect("dir");
+        let lock = dir.path().join(".round.lock");
+        let dead = format!("{} round of s1 gone\n", i32::MAX);
+        fs::write(&lock, &dead).expect("dead lock");
+        let marker = fs::File::create(dir.path().join(".round.lock.takeover")).expect("marker");
+        marker.lock().expect("hold the marker");
+        for seconds in [0.0, 0.2] {
+            let started = std::time::Instant::now();
+            let refused = RoundLock::take(dir.path(), "round of s1", seconds).err();
+            let took = started.elapsed();
+            assert!(
+                refused.is_some_and(|why| why.contains("is held by")),
+                "{seconds}"
+            );
+            // A take-over alone would be waited for a whole second.
+            assert!(
+                (Duration::from_secs_f64(seconds)..Duration::from_secs(1)).contains(&took),
+                "{seconds}: {took:?}"
+            );
+            assert_eq!(fs::read_to_string(&lock).expect("lock"), dead);
+        }
+        drop(marker);
+        drop(RoundLock::take(dir.path(), "round of s1", 0.0).expect("one try takes it"));
+        assert!(!lock.exists(), "released");
+    }
+
+    #[test]
     fn takers_racing_a_dead_round_lock_beside_a_dead_reclaim_guard_go_one_at_a_time() {
         const TAKERS: usize = 3;
         let dir = tempfile::tempdir().expect("dir");
