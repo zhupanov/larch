@@ -1894,8 +1894,13 @@ impl RunForge for FakeRunForge {
             let state = self.state();
             let item = state.changes.get(change).ok_or_else(|| not_found(change))?;
             let scripted = state.ci_evidence.get(change);
+            let project = change.rsplit_once('#').map_or(change, |(own, _)| own);
+            // What the gate's next read gives, so what registers after its last.
+            let next = state.checks.get(&format!("{project}@{}", item.head));
+            let next = next.and_then(VecDeque::front);
             let evidence = Evidence {
                 head: item.head.clone(),
+                present: next.map_or_else(BTreeSet::new, |checks| ci::given(checks)),
                 target: item.base.clone(),
                 unshown: scripted.map_or_else(Unshown::default, |own| own.unshown.clone()),
                 expected: scripted.map_or(Expected::Nothing, |own| own.expected.clone()),

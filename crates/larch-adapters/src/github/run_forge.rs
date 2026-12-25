@@ -25,7 +25,7 @@ use larch_core::{
             github_action_build, github_cancelled_needs, github_checkout_error,
             github_checkout_step, github_default_infra, github_gate_step, github_infra,
             github_reported_needs, github_time_limit, inherit_infra, landed_change, mark_required,
-            require, unexplained, wall_seconds,
+            missing_check, require, unexplained, wall_seconds,
         },
         ci_absence::Evidence,
         first_parents::FirstParents,
@@ -2995,7 +2995,8 @@ impl GitHubRunForge<'_> {
             .mark_optional((&repository, number, head), &mut checks, &required)
             .await;
         require(&mut checks, &required.checks);
-        require(&mut checks, &required.workflows_without(&ran));
+        // By its runs alone: another provider's check may have its name.
+        checks.extend(required.workflows_without(&ran).map(missing_check));
         let unshown = required.unshown(base);
         if checks.is_empty() {
             return Ok(Gate::Absent(unshown));

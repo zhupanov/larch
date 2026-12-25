@@ -1919,12 +1919,13 @@ This runs with no clone and no model request. It uses a 30 s poll and a 2 h limi
 
 #### Late or no CI on GitHub
 
-Under protocol 2, `ci-wait`, `land`, `land --check` and the last look before a lift decide a GitHub head with no check by one rule (#9771). A required check, or any check or status already there, takes the normal wait instead, and so does a workflow a ruleset requires that has no run at the head, whatever other checks are there. An optional external check a wait has left out counts as no check. The evidence is read for the PR's own target, once in a wait, 60 s after it began; a target that changes starts those 60 s again. A required check or workflow that the evidence's own read finds is expected to come.
+Under protocol 2, `ci-wait`, `land`, `land --check` and the last look before a lift decide a GitHub head with no check by one rule (#9771). A required check, or any check or status already there, takes the normal wait instead, and so does a workflow a ruleset requires that has no run at the head, whatever other checks are there. An optional external check a wait has left out counts as no check. The evidence is read for the PR's own target, once in a wait, 60 s after it began; a target that changes starts those 60 s again. A required check or workflow that the evidence's own read finds is expected to come. A check or status that registered since, or that is no longer the one left out, sends the wait back to the head's checks and the evidence is read afresh. A head or target that moves while the evidence is read makes that read fail, to be tried again.
 
 | What the evidence shows | How long the wait gives | Then |
 |---|---|---|
 | A workflow applies; one whose use is not known ran for the same event at an earlier head pushed to the open PR; or an earlier head had another provider's check or status, or one pushed to the open PR a run of GitHub's own such as code scanning, that this head does not have | 900 s | `CI never started <PR>` |
 | No workflow applies for certain, and GitHub refuses to show the PR's earlier heads | - | `the earlier heads of <PR> can't be read <PR>` |
+| Whether a workflow applies is not known, it ran for the same event at an earlier head, and GitHub refuses to show that head's files | - | `the file of <workflow> at an earlier head can't be read <PR>` |
 | Whether a workflow applies is not known, and a comparable earlier head with the same file had no run of it | 60 s | `none` |
 | Whether a workflow applies is not known, with no such head | 300 s | `none`, with a note on stderr |
 | No workflow applies and nothing else is expected | 60 s | `none` |
@@ -1934,7 +1935,7 @@ Under protocol 2, `ci-wait`, `land`, `land --check` and the last look before a l
 - **`CI never started`.** `ci-wait` fails with `CI never started <PR>`, and `land` ends `blocked CI never started <PR>` after a line `unstarted <PR> <head> <target> <evidence>`. The first such landing makes `land-record` take the step back to `review`, keep that line's SHA-256 digest in the step's note and print `owner <step> why=other`. When a later one has the same head, target and evidence, `land-record` starts no owner: it asks the operator by a question row holding the step and prints `question <step> <ref>`.
 - **What the target requires.** Classic protection and the rulesets are read for the target, with the five tries of patient reads. A timeout, a malformed answer or a service failure is never an empty rule set. A private repository whose plan has no protection requires nothing.
 - **A permission refusal** shows neither a requirement nor its absence. Where the protection is refused but the branch's own summary and its rules are read, an ordinary merge goes on, since GitHub enforces the rest on it. Where those are refused too, the wait and the landing stop with `what checks <target> requires can't be read <PR>`. A lift could bypass what is not shown, so before one any refusal, one that came after the wait too, ends in `blocked the whole protection of <target> can't be read <PR URL>`.
-- **One look a landing.** The evidence that showed no CI holds for that landing's later tries, its check before a lift and its last look before the merge, as long as the head and the target stay the same, the target requires no check, and what of its requirements can't be read stays the same. Otherwise the head is looked at afresh.
+- **One look a landing.** The evidence that showed no CI holds for that landing's later tries, its check before a lift and its last look before the merge, as long as the head and the target stay the same, the target requires no check, and what of its requirements can't be read and which checks were left out stay the same. Otherwise the head is looked at afresh.
 
 #### Landing locks
 

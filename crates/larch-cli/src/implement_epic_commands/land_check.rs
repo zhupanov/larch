@@ -115,8 +115,8 @@ pub(super) async fn ci_line(
 
 /// The line that `gate`, the gating CI of `pr` at `head`, ends the check with.
 /// `absence` is what showed a wait no CI there (GitHub), taken only while the
-/// requirements read as they did then; `privileged` says that such a merge
-/// follows.
+/// requirements and the checks left out read as they did then; `privileged`
+/// says that such a merge follows.
 async fn gate_line(
     forge: &dyn RunForge,
     repo: &RepoSettings,
@@ -126,6 +126,10 @@ async fn gate_line(
     absence: Option<&Evidence>,
     privileged: bool,
 ) -> Result<Option<String>, String> {
+    let present = match &gate {
+        Gate::Ours { checks, .. } => ci::given(checks),
+        _ => BTreeSet::new(),
+    };
     let gate = match gate {
         Gate::Ours { checks, .. } if !checks.is_empty() && ci::unobserved(&checks) => {
             return Ok(Some(format!("blocked pipeline missing {url}")));
@@ -156,7 +160,7 @@ async fn gate_line(
     };
     if let Some(unshown) = none.filter(|_| forge.kind() == ForgeKind::GitHub) {
         let shown = absence.filter(|evidence| {
-            evidence.head.eq_ignore_ascii_case(head) && evidence.unshown == *unshown
+            evidence.head.eq_ignore_ascii_case(head) && evidence.saw(unshown, &present)
         });
         let end = shown.map(|evidence| evidence.decide(limits::CI_REGISTER_SECONDS, privileged));
         let unread = match end {
@@ -395,7 +399,8 @@ impl<'a> Checker<'a> {
             let Gate::Absent(unshown) = &gate else {
                 break gate;
             };
-            absence.take_if(|evidence| evidence.unshown != *unshown);
+            let same = |evidence: &Evidence| evidence.saw(unshown, &BTreeSet::new());
+            absence.take_if(|evidence| !same(evidence));
             let ended = absence.is_some() || self.pace.now() >= limit_at;
             if self.landing || !github || ended {
                 break gate;
@@ -407,8 +412,8 @@ impl<'a> Checker<'a> {
             if let Some(line) = moved(&evidence.head, &evidence.target) {
                 return Ok(Some(line));
             }
-            // Other requirements than the gate's read: look again.
-            if evidence.unshown == *unshown {
+            // Other requirements than the gate's read, or a check: look again.
+            if same(&evidence) {
                 let seconds = u64::try_from(self.pace.now() - began).unwrap_or(0);
                 let comes = matches!(evidence.expected, Expected::Checks(_));
                 let end = evidence.decide(seconds, privileged);

@@ -208,6 +208,7 @@ impl<'a> Waiter<'a> {
             } => {
                 self.note(notes);
                 self.name_missing(&checks);
+                let present = ci::given(&checks);
                 let mut left_out = Vec::new();
                 let mut say = |note| left_out.push(note);
                 let checks = self.patience.judged(self.pace.now(), &checks, &mut say);
@@ -216,7 +217,7 @@ impl<'a> Waiter<'a> {
                 }
                 // Only checks left out are there: the rest may still come.
                 if checks.is_empty() && self.forge.kind() == ForgeKind::GitHub {
-                    return self.unregistered(&change.base, &unshown).await;
+                    return self.unregistered(&change.base, &unshown, &present).await;
                 }
                 let url = url.unwrap_or_else(|| change.url.clone());
                 let runs_in = project.unwrap_or_else(|| self.project.clone());
@@ -316,14 +317,17 @@ impl<'a> Waiter<'a> {
 
     /// No check at the head (GitHub): what its target requires, the workflows
     /// that apply and its earlier heads say how long one may still come.
-    /// `unshown` is what this poll's read of the requirements left out.
+    /// `unshown` is what this poll's read of the requirements left out, and
+    /// `present` the checks at the head that the wait left out.
     async fn unregistered(
         &mut self,
         target: &str,
         unshown: &Unshown,
+        present: &BTreeSet<String>,
     ) -> Result<Option<CiResult>, CiStop> {
         let (forge, pr, head) = (self.forge, self.pr, self.head);
-        let stands = |evidence: &Evidence| evidence.stands(head, target, unshown);
+        let stands =
+            |evidence: &Evidence| evidence.is_of(head, target) && evidence.saw(unshown, present);
         if let Some(prior) = self.prior.filter(|prior| stands(prior)) {
             return Ok(Some(self.no_ci(prior.clone())));
         }
@@ -339,8 +343,8 @@ impl<'a> Waiter<'a> {
                 .map_err(|why| CiStop::new(CiStopKind::MovedHead, why))?;
             self.evidence = Some(read);
         }
-        // Read of another target, or of other requirements, than this poll
-        // saw: the next one looks again.
+        // Read of another target, other requirements or other checks than
+        // this poll saw: the next one looks again.
         let Some(evidence) = self.evidence.clone().filter(stands) else {
             return Ok(None);
         };
@@ -393,7 +397,9 @@ impl<'a> Waiter<'a> {
                 self.evidence = None;
                 return Ok(None);
             };
-            return self.unregistered(&change.base, unshown).await;
+            return self
+                .unregistered(&change.base, unshown, &BTreeSet::new())
+                .await;
         }
         if elapsed < limits::CI_NONE_PROBE_SECONDS {
             return Ok(None);

@@ -373,6 +373,9 @@ pub struct Earlier {
     pub comparable: BTreeSet<File>,
     /// The events and files of the workflows that ran at a head pushed so.
     pub ran: BTreeSet<(String, File)>,
+    /// The events and paths of those that ran at one whose files can't be
+    /// read.
+    pub unread: BTreeSet<(String, String)>,
     /// A check or status of another provider at any of them, or a run of
     /// GitHub's own at one pushed so, that this head does not have.
     pub other: Option<String>,
@@ -438,6 +441,14 @@ pub fn expected(workflows: &[Workflow], earlier: Result<&Earlier, String>) -> Ex
             one.file.path
         ));
     }
+    let unread = |(one, paths): &&(&Workflow, bool)| {
+        let run = (one.event.as_str().to_owned(), one.file.path.clone());
+        !paths && earlier.unread.contains(&run)
+    };
+    if let Some((one, _)) = unsure.iter().find(unread) {
+        let what = format!("the file of {} at an earlier head", one.file.path);
+        return Expected::Unread(printable(&format!("{what} can't be read")));
+    }
     if let Some(name) = &earlier.once {
         return Expected::Unsure {
             what: printable(name),
@@ -483,6 +494,8 @@ pub struct Evidence {
     /// The branch the PR targets, whose requirements count.
     pub target: String,
     pub unshown: Unshown,
+    /// The ids of the checks there at the head, which `expected` leaves out.
+    pub present: BTreeSet<String>,
     pub expected: Expected,
 }
 
@@ -505,11 +518,11 @@ impl Evidence {
         self.head.eq_ignore_ascii_case(head) && self.target == target
     }
 
-    /// Whether it still stands at `head` for `target`, of whose requirements
-    /// the latest read could not show `unshown`.
+    /// Whether it saw what the latest read of its head did: `unshown` of the
+    /// requirements, and the checks `present`, each one left out.
     #[must_use]
-    pub fn stands(&self, head: &str, target: &str, unshown: &Unshown) -> bool {
-        self.is_of(head, target) && self.unshown == *unshown
+    pub fn saw(&self, unshown: &Unshown, present: &BTreeSet<String>) -> bool {
+        self.unshown == *unshown && self.present == *present
     }
 
     /// Decide after `seconds` with no check at the head. A `privileged` merge
@@ -738,6 +751,7 @@ mod tests {
                     unread: None,
                     refused: Some("a rule".to_owned()),
                 },
+                present: BTreeSet::new(),
                 expected: expected(&workflows, Ok(earlier)),
             };
             assert_eq!(evidence.decide(bound - 1, false), Absence::Wait);
@@ -748,8 +762,12 @@ mod tests {
             let unread = Absence::Unread("a rule".to_owned());
             assert_eq!(evidence.decide(bound, true), unread);
             let shown = Unshown::default();
-            assert!(evidence.stands("H", "main", &evidence.unshown));
-            assert!(!evidence.stands("h", "main", &shown), "a rule was refused");
+            assert!(evidence.is_of("H", "main") && !evidence.is_of("h", "dev"));
+            let none = BTreeSet::new();
+            assert!(evidence.saw(&evidence.unshown, &none));
+            assert!(!evidence.saw(&shown, &none), "a rule was refused");
+            let scan = BTreeSet::from(["check-7".to_owned()]);
+            assert!(!evidence.saw(&evidence.unshown, &scan), "one registered");
         }
     }
 

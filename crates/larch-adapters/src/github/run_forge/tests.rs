@@ -5973,7 +5973,7 @@ mod github_run_forge_tests {
         assert_eq!(absence::earlier_heads(&pushes, "gone", "", None), []);
     }
 
-    use larch_core::implement_epic::ci_absence::{Expected, Unshown};
+    use larch_core::implement_epic::ci_absence::{Evidence, Expected, Unshown};
 
     type Answers = Vec<(&'static str, &'static str, u16, Value)>;
 
@@ -6038,6 +6038,7 @@ mod github_run_forge_tests {
         let tree = |path: &str, kind: &str, sha: &str| json!({"tree": [{"path": path, "type": kind, "mode": "1", "sha": sha}]});
         let mut answers = first;
         answers.extend([
+            ("GET", "/repos/o/r/pulls/5", 200, pull.clone()),
             ("GET", "/repos/o/r/pulls/5", 200, pull),
             not_protected("/repos/o/r/branches/rel/protection/required_status_checks"),
             ("GET", "/repos/o/r/rules/branches/rel", 200, json!([])),
@@ -6247,9 +6248,8 @@ mod github_run_forge_tests {
         }
     }
 
-    /// What the evidence of `o/r#5` expects, `first` answered before the
-    /// usual reads.
-    fn expects(first: Answers, text: &str) -> Result<Expected, Failure> {
+    /// The evidence of `o/r#5`, `first` answered before the usual reads.
+    fn evidence_of(first: Answers, text: &str) -> Result<Evidence, Failure> {
         let read = async {
             let (service, _) = scripted(late_pr(first, text));
             let cancellation = crate::runtime::Cancellation::new();
@@ -6257,7 +6257,12 @@ mod github_run_forge_tests {
             forge.ci_evidence("o/r#5").await
         };
         let runtime = crate::runtime::LarchRuntime::new().expect("runtime");
-        runtime.block_on(read).map(|evidence| evidence.expected)
+        runtime.block_on(read)
+    }
+
+    /// What [`evidence_of`] expects.
+    fn expects(first: Answers, text: &str) -> Result<Expected, Failure> {
+        evidence_of(first, text).map(|evidence| evidence.expected)
     }
 
     const UNSURE: &str = "on: {pull_request: {}}\n";
@@ -6430,6 +6435,66 @@ mod github_run_forge_tests {
         }
     }
 
+    /// Whatever its result, for the wait to see that its gate missed it.
+    #[test]
+    fn the_evidence_names_the_checks_at_its_head() {
+        let failed = json!([{"id": 1, "context": "ext", "state": "failure"}]);
+        let scan = json!([app_check(4, 7, "scan", "in_progress", None)]);
+        let first = vec![
+            (
+                "GET",
+                "/repos/o/r/commits/h1/status",
+                200,
+                listed("statuses", &failed),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/h1/check-runs",
+                200,
+                listed("check_runs", &scan),
+            ),
+        ];
+        let read = evidence_of(first, "on: schedule\n").expect("evidence");
+        assert_eq!(read.expected, Expected::Nothing);
+        let present = ["check-4".to_owned(), "status-ext".to_owned()];
+        assert_eq!(read.present, present.into());
+        let read = evidence_of(vec![], "on: schedule\n").expect("evidence");
+        assert!(read.present.is_empty(), "{read:?}");
+    }
+
+    #[test]
+    fn a_pr_that_moves_while_its_evidence_is_read_gives_none() {
+        for (head, target) in [("h2", "rel"), ("h1", "main")] {
+            let repo = json!({"full_name": "o/r", "default_branch": "main"});
+            let pull = |head: &str, target: &str| {
+                json!({"base": {"ref": target, "repo": repo},
+                "head": {"ref": "fix", "sha": head, "repo": repo},
+                "created_at": "2026-01-01T10:00:00Z", "merge_commit_sha": "m1"})
+            };
+            let first = vec![
+                ("GET", "/repos/o/r/pulls/5", 200, pull("h1", "rel")),
+                ("GET", "/repos/o/r/pulls/5", 200, pull(head, target)),
+            ];
+            let read = evidence_of(first, "on: schedule\n");
+            let why = read.expect_err("moved").to_string();
+            assert!(why.contains("o/r#5 moved"), "{why}");
+        }
+    }
+
+    #[test]
+    fn an_earlier_run_whose_file_is_refused_is_unread() {
+        let unread = format!("the file of {CI_FILE} at an earlier head can't be read");
+        for (event, want) in [
+            ("pull_request", Expected::Unread(unread)),
+            ("workflow_dispatch", unsure_ci(false)),
+        ] {
+            let mut first = ran_before(event, CI_FILE);
+            first.push(("GET", "/repos/o/r/git/trees/h0", 403, json!({})));
+            let read = expects(first, UNSURE);
+            assert_eq!(read.expect("evidence"), want, "{event}");
+        }
+    }
+
     #[test]
     fn a_refused_history_is_unread_unless_a_workflow_applies() {
         let unread = Expected::Unread("the earlier heads of o/r#5 can't be read".to_owned());
@@ -6505,6 +6570,16 @@ mod github_run_forge_tests {
             assert_eq!(names, ["scan", "workflow .github/workflows/w.yml"]);
             assert_eq!(checks[1].state, CheckState::Missing);
         }
+        // Nor does a status that has the missing check's own name.
+        let mut first = rules(file);
+        let name = format!("workflow {file}");
+        let named = json!([{"id": 1, "context": name, "state": "success"}]);
+        let route = "/repos/o/r/commits/h1/status";
+        first.push(("GET", route, 200, listed("statuses", &named)));
+        let (checks, _) = gate_of(first, &[], vec![]).expect("gate");
+        let states: Vec<_> = checks.iter().map(|check| check.state).collect();
+        let passed = CheckState::Done(Conclusion::Success);
+        assert_eq!(states, [passed, CheckState::Missing]);
         for (path, runs) in [
             (".github/workflows/w.yml@refs/heads/fix", true),
             ("o/rules/.github/workflows/w.yml@refs/heads/main", true),
@@ -6515,7 +6590,11 @@ mod github_run_forge_tests {
                 ..producers::BranchRequired::default()
             };
             let ran = [run_file(&json!({"path": path}))].into();
-            assert_eq!(required.workflows_without(&ran).is_empty(), runs, "{path}");
+            assert_eq!(
+                required.workflows_without(&ran).next().is_none(),
+                runs,
+                "{path}"
+            );
         }
     }
 

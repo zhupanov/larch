@@ -118,24 +118,18 @@ pub struct BranchRequired {
 }
 
 impl BranchRequired {
-    /// The required workflows with no run among the files `ran`, as checks no
-    /// result answers.
-    #[must_use]
-    pub fn workflows_without(&self, ran: &BTreeSet<String>) -> Vec<RequiredCheck> {
-        let runs = |path: &str| {
+    /// The required workflows with no run among the files `ran`, as the names
+    /// of missing checks.
+    pub fn workflows_without(&self, ran: &BTreeSet<String>) -> impl Iterator<Item = String> {
+        let runs = move |path: &str| {
             let of = |file: &String| {
                 let before = file.strip_suffix(path);
                 before.is_some_and(|before| before.is_empty() || before.ends_with('/'))
             };
             ran.iter().any(of)
         };
-        let missing = self.workflows.iter().filter(|path| !runs(path));
-        missing
-            .map(|path| RequiredCheck {
-                context: format!("workflow {path}"),
-                app: None,
-            })
-            .collect()
+        let missing = self.workflows.iter().filter(move |path| !runs(path));
+        missing.map(|path| format!("workflow {path}"))
     }
 
     /// What this read of what `branch` requires could not show.
@@ -227,7 +221,7 @@ pub fn other_checks(rows: &[Value], runs: &JudgedRuns) -> Vec<Check> {
 
 /// Whether a check comes from outside GitHub Actions: only such a one may
 /// stop holding a wait.
-fn external(check: &Check) -> bool {
+pub fn external(check: &Check) -> bool {
     matches!(check.producer, Producer::App(app) if app != ACTIONS_APP)
         || check.producer == Producer::Unknown
 }

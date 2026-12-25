@@ -1033,11 +1033,15 @@ impl Lander<'_> {
             .settings(project)
             .await
             .map_err(|error| error.to_string())?;
-        let (checks, unshown) = match &gate {
+        let (checks, unshown, present) = match &gate {
             Gate::Ours {
                 checks, unshown, ..
-            } => (ci::waive(checks, &attempt.waived, false), unshown),
-            Gate::Absent(unshown) => (Vec::new(), unshown),
+            } => (
+                ci::waive(checks, &attempt.waived, false),
+                unshown,
+                ci::given(checks),
+            ),
+            Gate::Absent(unshown) => (Vec::new(), unshown, BTreeSet::new()),
             Gate::NotYet | Gate::NoHead => return Ok(false),
         };
         let now = if checks.is_empty() {
@@ -1050,10 +1054,9 @@ impl Lander<'_> {
         };
         let target = attempt.target.as_deref().unwrap_or_default();
         let shown = self.forge.kind() != ForgeKind::GitHub
-            || attempt
-                .absence
-                .as_ref()
-                .is_some_and(|evidence| evidence.stands(&attempt.expected, target, unshown));
+            || attempt.absence.as_ref().is_some_and(|evidence| {
+                evidence.is_of(&attempt.expected, target) && evidence.saw(unshown, &present)
+            });
         let allowed = now != CiVerdict::None || (repo.merge_without_checks && shown);
         Ok(*head == attempt.expected && now == *verdict && allowed)
     }

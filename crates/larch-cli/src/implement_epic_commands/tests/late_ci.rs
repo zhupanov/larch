@@ -22,7 +22,7 @@ mod late_ci_tests {
         table::{StateTable, Step, StepKind, StepState, WaitingKind},
     };
     use larch_test_support::{CallHook, FakeRunForge, FakeState};
-    use std::sync::Arc;
+    use std::{collections::BTreeSet, sync::Arc};
 
     const START: i64 = 1_000_000;
     const REFUSED: &str = "the whole protection of main can't be read";
@@ -68,6 +68,7 @@ mod late_ci_tests {
                 head: String::new(),
                 target: String::new(),
                 unshown: Unshown::default(),
+                present: BTreeSet::new(),
                 expected,
             },
         );
@@ -290,18 +291,60 @@ mod late_ci_tests {
     #[test]
     fn a_lone_pending_optional_check_is_left_out_and_the_head_has_no_ci() {
         let (world, pr) = world(Expected::Nothing);
-        let scan = Check {
-            state: CheckState::Running,
-            optional: Optional::Proven,
-            producer: Producer::App(7),
-            ..check("scan", Conclusion::Success)
-        };
         let lib = names(ForgeKind::GitHub).lib;
-        world.forge.script_checks(lib, &head(), vec![vec![scan]]);
+        world.forge.script_checks(lib, &head(), vec![vec![scan()]]);
         let (result, _, waited) = wait(&world, &pr);
         assert_eq!(result.expect("none").lines, ["none - - -"]);
         assert_eq!(waited, 600);
         assert_eq!(landed(&world).last().expect("end"), "merged s1");
+    }
+
+    fn scan() -> Check {
+        Check {
+            state: CheckState::Running,
+            optional: Optional::Proven,
+            producer: Producer::App(7),
+            ..check("scan", Conclusion::Success)
+        }
+    }
+
+    /// An earlier head's check, expected at 60 s, registers later and is left
+    /// out: the evidence is read again with it there.
+    #[test]
+    fn an_optional_check_that_registers_late_is_expected_no_longer() {
+        let what = "an earlier head had the check scan";
+        let (world, pr) = world(Expected::Checks(what.to_owned()));
+        let mut looks = vec![Vec::new(); 4];
+        looks.push(vec![scan()]);
+        let lib = names(ForgeKind::GitHub).lib;
+        world.forge.script_checks(lib, &head(), looks);
+        let own = pr.clone();
+        let act = move |state: &mut FakeState| {
+            state.ci_evidence.get_mut(&own).expect("evidence").expected = Expected::Nothing;
+        };
+        at(&world.forge, "ci_evidence", 1, Box::new(act));
+        let (result, _, waited) = wait(&world, &pr);
+        assert_eq!(result.expect("none").lines, ["none - - -"]);
+        assert_eq!(waited, 120 + 600);
+    }
+
+    /// A failure that registers between the gate's read and the evidence's.
+    #[test]
+    fn a_check_the_evidence_sees_first_is_judged_by_the_gate() {
+        let failing = |world: &World, empty: usize| {
+            let mut looks = vec![Vec::new(); empty];
+            looks.push(vec![check("build", Conclusion::Failure)]);
+            let lib = names(ForgeKind::GitHub).lib;
+            world.forge.script_checks(lib, &head(), looks);
+        };
+        let (world, pr) = world(Expected::Nothing);
+        failing(&world, 3);
+        let (result, _, waited) = wait(&world, &pr);
+        assert_eq!(result.expect("red").verdict, CiVerdict::Red);
+        assert_eq!(waited, 90);
+        failing(&world, 3);
+        let line = checked(&world, &pr);
+        assert!(line.starts_with("blocked pipeline failed "), "{line}");
     }
 
     #[test]

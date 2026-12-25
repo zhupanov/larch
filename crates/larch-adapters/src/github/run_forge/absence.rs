@@ -1,18 +1,22 @@
 //! What GitHub shows of the CI to come at a PR's head that has none (#9771).
 
 use super::{
-    ACTIONS_APP, GitHubRunForge, Trees, blob_content, check_run_entry, ci_pages::started_run_entry,
-    failure, parts, producers::refused, route, run_file, source_project, status_entry, text,
+    ACTIONS_APP, GitHubRunForge, Trees, blob_content, check_run_entry,
+    ci_pages::started_run_entry,
+    failure, parts,
+    producers::{external, refused},
+    route, run_file, source_project, status_entry, text,
 };
 use crate::github_actions::encode_path_segment;
 use larch_core::{
     GitHubRepositoryRef,
     implement_epic::{
+        ci,
         ci_absence::{
             Activity, Applies, Earlier, Event, Evidence, Expected, File, Subject, Workflow,
             applies, expected,
         },
-        forge::{Failure, FailureKind},
+        forge::{DefaultCi, Failure, FailureKind},
         settings::limits,
     },
 };
@@ -119,11 +123,22 @@ struct Ran {
 }
 
 impl GitHubRunForge<'_> {
+    /// What the CI to come at the PR's head is decided by; a failure, to be
+    /// asked again, where its head or target moved while this was read.
     pub(super) async fn evidence(&self, change: &str) -> Result<Evidence, Failure> {
         let (repository, number) = parts(change)?;
-        let pull = self
-            .get(&route(&repository, &format!("pulls/{number}")))
-            .await?;
+        let route = route(&repository, &format!("pulls/{number}"));
+        let evidence = self.looked(change, &self.get(&route).await?).await?;
+        let now = self.get(&route).await?;
+        if evidence.is_of(&text(&now["head"], "sha"), &text(&now["base"], "ref")) {
+            return Ok(evidence);
+        }
+        let why = format!("{change} moved while its CI was looked for");
+        Err(failure(FailureKind::Other, why))
+    }
+
+    async fn looked(&self, change: &str, pull: &Value) -> Result<Evidence, Failure> {
+        let (repository, number) = parts(change)?;
         let named = |pointer: &str| {
             let name = pull.pointer(pointer).and_then(Value::as_str);
             name.filter(|name| !name.is_empty())
@@ -137,8 +152,10 @@ impl GitHubRunForge<'_> {
         let workflows = required.workflows.iter();
         let workflows = workflows.map(|path| format!("workflow {path}"));
         let needed = checks.chain(workflows).next();
+        let here = self.observed(&repository, &head, None).await?;
         let mut evidence = Evidence {
             head,
+            present: ci::given(&here.checks),
             unshown: required.unshown(&target),
             expected: needed
                 .as_ref()
@@ -160,7 +177,7 @@ impl GitHubRunForge<'_> {
         }
         let head = evidence.head.as_str();
         let history = self
-            .history(&repository, number, &pull, (head, &opened))
+            .history(&repository, number, pull, (head, &opened))
             .await?;
         let subject = Subject {
             target: &evidence.target,
@@ -172,12 +189,12 @@ impl GitHubRunForge<'_> {
         };
         let mut trees = Trees::new();
         let workflows = self
-            .workflows(&repository, &pull, head, subject, &mut trees)
+            .workflows(&repository, pull, head, subject, &mut trees)
             .await?;
         let earlier = match &history {
             None => Err(format!("the earlier heads of {change} can't be read")),
             Some(history) => Ok(self
-                .earlier(&repository, head, &history.heads, &mut trees)
+                .earlier(&repository, &here, &history.heads, &mut trees)
                 .await?),
         };
         evidence.expected = expected(&workflows, earlier.as_ref().map_err(Clone::clone));
@@ -335,27 +352,28 @@ impl GitHubRunForge<'_> {
         }))
     }
 
-    /// What the PR's earlier `heads` show, beside what is at `head` itself.
+    /// What the PR's earlier `heads` show, beside what is `here`, at its own.
     async fn earlier(
         &self,
         repository: &GitHubRepositoryRef,
-        head: &str,
+        here: &DefaultCi,
         heads: &[Head],
         trees: &mut Trees,
     ) -> Result<Earlier, Failure> {
         let mut earlier = Earlier::default();
-        if heads.is_empty() {
-            return Ok(earlier);
-        }
+        let others = here.checks.iter().filter(|check| external(check));
+        let others: BTreeSet<String> = others.map(|check| check.name.clone()).collect();
         let project = format!("{}/{}", repository.owner(), repository.name());
-        let here = self.ran(repository, head).await?;
         for head in heads {
             let there = self.ran(repository, &head.sha).await?;
-            earlier.other = there.others.difference(&here.others).next().cloned();
-            let own = there.own.difference(&here.own).next().cloned();
+            earlier.other = there.others.difference(&others).next().cloned();
+            let own = there.own.difference(&here.workflows).next().cloned();
             if head.pushed {
                 earlier.other = earlier.other.take().or(own);
                 let files = allowed(self.files(&project, &head.sha, trees).await)?;
+                if files.is_none() {
+                    earlier.unread.extend(there.runs.iter().cloned());
+                }
                 let files = files.unwrap_or_default();
                 for (event, path) in there.runs {
                     let file = files.iter().find(|file| file.path == path);

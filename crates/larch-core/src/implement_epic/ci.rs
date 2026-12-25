@@ -221,22 +221,37 @@ pub fn require(checks: &mut Vec<Check>, required: &[RequiredCheck]) {
     let missing: Vec<Check> = required
         .iter()
         .filter(missing)
-        .map(|rule| Check {
-            job: "-".to_owned(),
-            workflow: "required".to_owned(),
-            name: rule.to_string(),
-            state: CheckState::Missing,
-            required: true,
-            started: None,
-            completed: None,
-            url: String::new(),
-            infra: None,
-            cause: None,
-            producer: Producer::Unknown,
-            optional: Optional::No,
-        })
+        .map(|rule| missing_check(rule.to_string()))
         .collect();
     checks.extend(missing);
+}
+
+/// A required check named `name` that no result answers.
+#[must_use]
+pub fn missing_check(name: String) -> Check {
+    Check {
+        job: "-".to_owned(),
+        workflow: "required".to_owned(),
+        name,
+        state: CheckState::Missing,
+        required: true,
+        started: None,
+        completed: None,
+        url: String::new(),
+        infra: None,
+        cause: None,
+        producer: Producer::Unknown,
+        optional: Optional::No,
+    }
+}
+
+/// The ids of the `checks` something gave, so not of the missing ones.
+#[must_use]
+pub fn given(checks: &[Check]) -> BTreeSet<String> {
+    let given = checks
+        .iter()
+        .filter(|check| check.state != CheckState::Missing);
+    given.map(|check| check.job.clone()).collect()
 }
 
 /// Whether nothing at all was observed: at most requirements no one answered.
