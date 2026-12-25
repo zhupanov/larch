@@ -67,6 +67,7 @@ mod real_trees;
 mod record_once;
 mod record_session;
 mod recovering;
+mod reformat_proof;
 mod reply_left;
 mod resume;
 mod review_cli;

@@ -13,6 +13,7 @@ mod gating_tests {
         agreement::RECHECK_FILE,
         ci::{CheckState, CiVerdict, Conclusion, Optional, RequiredCheck, require},
         forge::{AccessTier, ChangeState, Failure, FailureKind, ForgeKind, Mergeability},
+        reformat::{self, Recheck},
         settings::limits,
         table::{StateTable, Step, StepKind, StepState, project_of},
     };
@@ -1073,11 +1074,27 @@ mod gating_tests {
                     .contains(&"fallback s1 check differs in src/a.rs".to_owned())
             );
             assert!(!kept.exists(), "a caller's verdict exempts nothing");
-            let line = format!("differs {pr} {HEAD} src/a.rs");
+            let commands = [reformat::parse_command("make fmt").expect("command")];
+            let line = |head: &str| {
+                let recheck = Recheck {
+                    step: "s1".to_owned(),
+                    pr: pr.clone(),
+                    head: head.to_owned(),
+                    target: "main".to_owned(),
+                    base: "ba5e000".to_owned(),
+                    commands: reformat::instructions(&commands),
+                    rest: "rest".to_owned(),
+                    paths: vec!["src/a.rs".to_owned()],
+                };
+                format!("{}\n", recheck.line())
+            };
             for _ in 0..2 {
-                assert_eq!(recheck().last(), Some(&line));
+                assert_eq!(
+                    recheck().last(),
+                    Some(&format!("differs {pr} {HEAD} src/a.rs"))
+                );
                 let text = std::fs::read_to_string(&kept).expect("kept");
-                assert_eq!(text, format!("{line}\n"));
+                assert_eq!(text, line(HEAD));
             }
             let mut state = world.forge.state();
             state.changes.get_mut(&pr).expect("change").head = TIP.to_owned();
@@ -1085,7 +1102,7 @@ mod gating_tests {
             recheck();
             assert_eq!(
                 std::fs::read_to_string(&kept).expect("kept"),
-                format!("{line}\ndiffers {pr} {TIP} src/a.rs\n")
+                line(HEAD) + &line(TIP)
             );
         }
     }

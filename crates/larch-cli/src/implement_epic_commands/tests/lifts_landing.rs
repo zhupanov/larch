@@ -12,6 +12,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
         locks::set_test_locks,
     };
     use larch_core::implement_epic::{
+        agreement::RECHECK_FILE,
         approvals::{ClassicProtection, GitHubBranch, GitLabBranch, ProjectRule, RuleKind},
         ci::{Check, CheckState, Conclusion, Optional, Producer, RequiredCheck, require},
         forge::{
@@ -20,6 +21,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
         },
         grants::{Grant, Granted, render_granted, render_grants},
         operator_answers::{Answered, render_answered},
+        reformat,
         table::{StateTable, Step, StepKind, StepState, WaitingKind},
     };
     use larch_test_support::{
@@ -100,6 +102,28 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                 By::Grant => lifting.grant(lifted),
             }
             lifting
+        }
+
+        /// What a reformat step's recheck of its head leaves: a match, by
+        /// the block the issue then has.
+        fn recheck(&self) {
+            let mut state = self.world.forge.state();
+            let issue = state.issues.get_mut(&self.issue).expect("issue");
+            issue.body.push_str("\n```reformat\nmake fmt\n```\n");
+            let commands = reformat::parse_block(&issue.body).expect("block");
+            drop(state);
+            let recheck = reformat::Recheck {
+                step: "s1".to_owned(),
+                pr: self.pr.clone(),
+                head: self.head.clone(),
+                target: "main".to_owned(),
+                base: "ba5e000".to_owned(),
+                commands: reformat::instructions(&commands),
+                rest: "rest".to_owned(),
+                paths: Vec::new(),
+            };
+            let dir = self.world.run.step_dir("s1").expect("dir");
+            fs::write(dir.join(RECHECK_FILE), format!("{}\n", recheck.line())).expect("recheck");
         }
 
         fn lib(&self) -> &'static str {
@@ -1449,6 +1473,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                 );
             }
             let lifting = Lifting::new(kind, StepKind::Reformat, By::Answer);
+            lifting.recheck();
             let lines = lifting.land();
             merged_by_lift(&lifting, &lines);
         }

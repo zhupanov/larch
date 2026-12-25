@@ -81,6 +81,15 @@ pub struct Acts<'a> {
     pub questions: Vec<(String, String, String)>,
 }
 
+/// Run a reformat verb and record its output; the record's lines.
+fn scripted_reformat(session: &Session, step: &str, verb: &str) -> Vec<String> {
+    let printed = session.verb(verb, &["--step", step]);
+    let output = session.step_dir(step).join(format!("{verb}-1.out"));
+    fs::write(&output, printed.join("\n") + "\n").expect("output");
+    let file = output.display().to_string();
+    session.verb("reformat-record", &["--step", step, "--file", &file])
+}
+
 impl<'a> Acts<'a> {
     pub fn new(
         harness: &'a Harness,
@@ -280,6 +289,21 @@ impl<'a> Acts<'a> {
             self.done.push(format!("waits {step}"));
             return;
         }
+        // An agreed reformat with no proof, as an older larch's, is checked
+        // and recorded again.
+        if recorded
+            .iter()
+            .any(|line| line.starts_with("blocked ") && line.contains("run `reformat-check`"))
+        {
+            let checked = scripted_reformat(session, step, "reformat-check");
+            assert_eq!(
+                checked.last(),
+                Some(&format!("next land {step}")),
+                "{checked:?}"
+            );
+            self.land(session, step, prs, heads);
+            return;
+        }
         let mut landed = false;
         for line in &recorded {
             if let Some(landing) = line.strip_prefix("landed ") {
@@ -412,13 +436,7 @@ impl<'a> Acts<'a> {
                 forge.state().created_head = Some(head);
             })),
         );
-        let record = |verb: &str| {
-            let printed = session.verb(verb, &["--step", step]);
-            let output = session.step_dir(step).join(format!("{verb}-1.out"));
-            fs::write(&output, printed.join("\n") + "\n").expect("output");
-            let file = output.display().to_string();
-            session.verb("reformat-record", &["--step", step, "--file", &file])
-        };
+        let record = |verb: &str| scripted_reformat(session, step, verb);
         assert_eq!(record("reformat-do"), [format!("next check {step}")]);
         // The formatter's branch has the default branch as its merge base.
         let head = git(&served, &["rev-parse", &branch]);
