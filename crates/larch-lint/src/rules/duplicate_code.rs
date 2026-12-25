@@ -104,14 +104,16 @@ fn production_token_sequences(
     source: &str,
 ) -> Result<Vec<FileSequence>, LintError> {
     let syntax = RustSyntax::parse(path, source)?;
-    let line_starts = line_start_offsets(source);
+    // `syn` drops a byte order mark, so spans count from the character after it.
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let lines = line_offsets(source);
     let mut sequences = Vec::new();
     for item in &syntax.file().items {
         if should_skip_item(item) {
             continue;
         }
         let span = item.span();
-        let slice = source_slice_for_span(source, &line_starts, span)?;
+        let slice = source_slice_for_span(source, &lines, span)?;
         let stream = parse_token_stream(path, slice)?;
         let line_offset = span.start().line.saturating_sub(1);
         let mut tokens = Vec::new();
@@ -239,40 +241,52 @@ const fn delimiter_tokens(delimiter: Delimiter) -> (&'static str, &'static str) 
     }
 }
 
-fn line_start_offsets(source: &str) -> Vec<usize> {
-    let mut starts = vec![0];
-    for (index, byte) in source.bytes().enumerate() {
-        if byte == b'\n' {
-            starts.push(index + 1);
-        }
-    }
-    starts
+/// For each line, the byte offset of each of its characters and of its end.
+fn line_offsets(source: &str) -> Vec<Vec<usize>> {
+    let mut start = 0;
+    source
+        .split('\n')
+        .map(|line| {
+            let offsets = line
+                .char_indices()
+                .map(|(offset, _)| start + offset)
+                .chain([start + line.len()])
+                .collect();
+            start += line.len() + 1;
+            offsets
+        })
+        .collect()
 }
 
 fn source_slice_for_span<'source>(
     source: &'source str,
-    line_starts: &[usize],
+    lines: &[Vec<usize>],
     span: proc_macro2::Span,
 ) -> Result<&'source str, LintError> {
-    let start = byte_offset(line_starts, span.start())?;
-    let end = byte_offset(line_starts, span.end())?;
-    if start > end || end > source.len() {
-        return Err(LintError::new("token span escaped source bounds"));
-    }
-    Ok(&source[start..end])
+    let start = byte_offset(lines, span.start())?;
+    let end = byte_offset(lines, span.end())?;
+    source
+        .get(start..end)
+        .ok_or_else(|| LintError::new("token span escaped source bounds"))
 }
 
+/// The byte offset of a span's start or end. `LineColumn::column` counts characters.
 fn byte_offset(
-    line_starts: &[usize],
+    lines: &[Vec<usize>],
     location: proc_macro2::LineColumn,
 ) -> Result<usize, LintError> {
     let line_index = location.line.checked_sub(1).ok_or_else(|| {
         LintError::new(format!("invalid token line {}", location.line))
     })?;
-    let line_start = line_starts.get(line_index).copied().ok_or_else(|| {
+    let line = lines.get(line_index).ok_or_else(|| {
         LintError::new(format!("token line {} exceeds source", location.line))
     })?;
-    Ok(line_start.saturating_add(location.column))
+    line.get(location.column).copied().ok_or_else(|| {
+        LintError::new(format!(
+            "token column {} exceeds source line {}",
+            location.column, location.line
+        ))
+    })
 }
 
 fn find_cross_module_clones(sequences: &[FileSequence], min_tokens: usize) -> Vec<Finding> {
@@ -477,9 +491,10 @@ fn window_digest(tokens: &[LocatedToken]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        FileSequence, LocatedToken, MIN_TOKENS, NormToken, find_cross_module_clones,
-        flatten_stream, has_cfg_test, is_generated_source, is_test_function,
-        parse_token_stream, production_token_sequences, should_skip_item,
+        FileSequence, LocatedToken, MIN_TOKENS, NormToken, byte_offset,
+        find_cross_module_clones, flatten_stream, has_cfg_test, is_generated_source,
+        is_test_function, line_offsets, parse_token_stream,
+        production_token_sequences, should_skip_item,
     };
     use syn::parse_quote;
 
@@ -627,5 +642,53 @@ mod tests {
         let right: Vec<&str> = (0..MIN_TOKENS).map(|index| if index == 0 { "b" } else { "x" }).collect();
         let sequences = [sequence("a.rs", &left), sequence("b.rs", &right)];
         assert_eq!(find_cross_module_clones(&sequences, MIN_TOKENS), [] as [crate::runner::Finding; 0]);
+    }
+
+    /// A one-line item above the token threshold that ends right after `≥`.
+    fn non_ascii_item() -> String {
+        format!("const SIGNS: &[&str] = &[{}\"≥\"];", "\"é\", ".repeat(MIN_TOKENS))
+    }
+
+    fn token_values(source: &str) -> Vec<String> {
+        let sequences = production_token_sequences("src/lib.rs", source).expect("scan");
+        assert_eq!(sequences.len(), 1, "{source}");
+        sequences[0].tokens.iter().map(|token| token.token.0.clone()).collect()
+    }
+
+    #[test]
+    fn items_with_non_ascii_characters_are_read_whole() {
+        let item = non_ascii_item();
+        let mut expected = Vec::new();
+        flatten_stream(&parse_token_stream("a.rs", &item).expect("parse"), &mut expected, 0);
+        let expected: Vec<_> = expected.into_iter().map(|token| token.token.0).collect();
+
+        assert_eq!(token_values(&item), expected, "before the span's end");
+        for before in ["/* ≥ é 𝄞 */ ", "const S: &str = \"≥\"; ", "\u{feff}", "// ≥\r\n"] {
+            assert_eq!(token_values(&format!("{before}{item}\n")), expected, "{before:?}");
+        }
+    }
+
+    #[test]
+    fn clones_with_non_ascii_characters_are_found() {
+        let item = non_ascii_item();
+        let mut sequences = production_token_sequences("a.rs", &item).expect("scan");
+        let other = format!("/* ≥ */ {item}\n");
+        sequences.extend(production_token_sequences("b.rs", &other).expect("scan"));
+        let findings = find_cross_module_clones(&sequences, MIN_TOKENS);
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].to_string().contains("b.rs:1"));
+    }
+
+    #[test]
+    fn a_column_is_a_character_of_its_line_or_an_error() {
+        let lines = line_offsets("a≥b\nc");
+        let offset = |line, column| {
+            byte_offset(&lines, proc_macro2::LineColumn { line, column })
+                .map_err(|error| error.to_string())
+        };
+        assert_eq!([offset(1, 1), offset(1, 2), offset(1, 3)], [Ok(1), Ok(4), Ok(5)]);
+        assert_eq!([offset(2, 0), offset(2, 1)], [Ok(6), Ok(7)]);
+        assert_eq!(offset(1, 4), Err("token column 4 exceeds source line 1".to_owned()));
+        assert!(offset(0, 0).is_err() && offset(2, 2).is_err() && offset(3, 0).is_err());
     }
 }
