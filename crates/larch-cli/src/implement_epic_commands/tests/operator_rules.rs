@@ -125,7 +125,7 @@ mod operator_rules_tests {
                 }
             }
             assert_eq!(body(&world, kind), start);
-            assert!(world.forge.state().calls.is_empty());
+            assert_eq!(world.forge.state().calls, Vec::<String>::new());
             assert_eq!(
                 lines(rule(&args(&world, kind, RULE))),
                 printed(kind, "written")

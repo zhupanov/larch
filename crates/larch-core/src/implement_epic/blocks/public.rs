@@ -128,6 +128,11 @@ mod tests {
         format!("ghp_{}", "a".repeat(24))
     }
 
+    /// A private key's mark, built here so that no scanner reads one.
+    fn pem(mark: &str) -> String {
+        format!("-----{mark} RSA PRIVATE KEY-----")
+    }
+
     /// A body whose state table holds one row: `step`, `issue` and `note`.
     fn body(step: &str, issue: &str, note: &str) -> String {
         format!(
@@ -168,7 +173,7 @@ mod tests {
 
     #[test]
     fn a_changed_identifier_is_refused_by_its_row_and_field_only() {
-        let pem = "-----BEGIN RSA PRIVATE KEY-----";
+        let pem = pem("BEGIN");
         for (text, named) in [
             (
                 body("s1", &token(), "-"),
@@ -193,8 +198,10 @@ mod tests {
     #[test]
     fn redaction_that_would_take_a_block_away_is_refused() {
         let text = format!(
-            "-----BEGIN RSA PRIVATE KEY-----\n{}-----END RSA PRIVATE KEY-----\n",
-            body("s1", "o/r#2", "-")
+            "{}\n{}{}\n",
+            pem("BEGIN"),
+            body("s1", "o/r#2", "-"),
+            pem("END")
         );
         let why = public_body(&text).expect_err("refused");
         assert!(

@@ -93,11 +93,11 @@ mod publications_tests {
 
             let dir = world.run.dir.to_string_lossy().into_owned();
             let real = std::fs::canonicalize(&dir).expect("real path");
-            let log = format!(
+            let written = format!(
                 "clone {dir}/steps/s1/clones/s1-1\nin {}/log.md, {dir}\n",
                 real.display()
             );
-            world.run.write("log.md", &log).expect("log");
+            world.run.write("log.md", &written).expect("log");
             block_on(checkpoint(forge, &world.run, None, false, false)).expect("checkpoint");
             let timeline = text(&read(&world, epic), "timeline").or_else(|| {
                 let found = gather(&world.forge.state().issues[epic].comments);
@@ -111,7 +111,7 @@ mod publications_tests {
                 timeline.contains("clone steps/s1/clones/s1-1\nin log.md, .\n"),
                 "{timeline}"
             );
-            assert_eq!(world.run.read("log.md"), log);
+            assert_eq!(world.run.read("log.md"), written);
         }
     }
 
