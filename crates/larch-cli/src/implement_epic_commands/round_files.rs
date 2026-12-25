@@ -293,6 +293,19 @@ pub(super) fn evidence_files(dir: &Path) -> Result<Files, String> {
     trusted_by(dir, || read_carried(dir), read_evidence)
 }
 
+/// The names in `dir`, in order; none when it isn't there.
+///
+/// # Errors
+/// Names a directory that is there and can't be read.
+pub(super) fn names_in(dir: &Path) -> Result<Vec<String>, String> {
+    let mut names = match all_file_names(dir) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+        names => names.map_err(|error| format!("{}: {error}", dir.display()))?,
+    };
+    names.sort();
+    Ok(names)
+}
+
 fn trusted_by(
     dir: &Path,
     mut list: impl FnMut() -> Result<Carried, String>,
@@ -300,12 +313,8 @@ fn trusted_by(
 ) -> Result<Files, String> {
     let mut carried = list()?;
     loop {
-        let names = match all_file_names(dir) {
-            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
-            names => names.map_err(|error| format!("{}: {error}", dir.display()))?,
-        };
         let mut files = Files::new();
-        for name in names {
+        for name in names_in(dir)? {
             if is_counted(&name)
                 && !carried.names.contains(&name)
                 && let Some(text) = read(&dir.join(&name))?

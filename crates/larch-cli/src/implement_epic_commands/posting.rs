@@ -4,11 +4,13 @@
 //! the PR's comments and never sent again without the operator's word.
 
 use super::{
-    Outcome, RoundPostArgs, Run, Verb, all_file_names,
+    Outcome, RoundPostArgs, Run, Verb,
     binding::{Pace, with_forge},
     publishing::{Destination, establish},
     recovering::answered_question,
-    round_files::{RoundLock, comments_of, is_carried, lock_seconds, run_account, write_durable},
+    round_files::{
+        RoundLock, comments_of, is_carried, lock_seconds, names_in, run_account, write_durable,
+    },
     steps::settle_two,
     waitlist::ask_once,
 };
@@ -467,16 +469,6 @@ pub(super) async fn publish(
         rows.len() - 1
     });
     send(forge, &to.dir, &mut rows, at).await
-}
-
-/// The names in `dir`, in order; none when it isn't there.
-fn names_in(dir: &Path) -> Result<Vec<String>, String> {
-    let mut names = match all_file_names(dir) {
-        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
-        names => names.map_err(|error| format!("{}: {error}", dir.display()))?,
-    };
-    names.sort();
-    Ok(names)
 }
 
 /// The files of the step in `dir` whose last post is not confirmed.
