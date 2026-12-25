@@ -51,6 +51,7 @@ commits = [
     "8011e677bacb80e1f1db5411506ad537a8b2b8d8",
     "0c300aa5e457f736a795acae8e56469c76479713",
     "8881b27b0f4b08721a19846bb29fc758286a42fa",
+    "b6d19aa5f2026979b775f9b0eee855a5242e7b0f",
 ]
 # Synthetic test-fixture key used in redaction harnesses.
 # The value is obviously fake (sequential alphabet + digits) and appears in test

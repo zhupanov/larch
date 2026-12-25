@@ -7,7 +7,7 @@
 //! name, the latest comment of each name, and never overwrites a file.
 
 use super::is_token;
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 /// Whether `name` is a round file's safe name: `[A-Za-z0-9][A-Za-z0-9._-]*\.md`.
 #[must_use]
@@ -82,16 +82,27 @@ fn compose(step: &str, file: &str, what: &str, content: &str, gap: &str) -> Resu
     let longest = longest_backtick_run(content);
     let fence = "`".repeat(longest.max(2) + 1);
     let what = super::table::one_line(what);
-    let mut body = format!(
-        "{}\n{what}\n{gap}{fence}text\n{content}",
-        marker(step, file)
-    );
-    if !content.is_empty() && !content.ends_with('\n') {
-        body.push('\n');
+    Ok(format!(
+        "{}\n{what}\n{gap}{fence}text\n{}{fence}\n",
+        marker(step, file),
+        framed(content)
+    ))
+}
+
+/// `content` as its comment holds it between the fences: its last line ended.
+fn framed(content: &str) -> Cow<'_, str> {
+    if content.is_empty() || content.ends_with('\n') {
+        Cow::Borrowed(content)
+    } else {
+        Cow::Owned(format!("{content}\n"))
     }
-    body.push_str(&fence);
-    body.push('\n');
-    Ok(body)
+}
+
+/// Whether `posted`, the content read back from a round file's comment, is
+/// the file `local` in its public form, as the comment frames it.
+#[must_use]
+pub fn is_post_of(posted: &str, local: &str) -> bool {
+    crate::is_public_comment_of(posted, &framed(local))
 }
 
 /// The longest run of backticks in `text`: a fence must be longer.
@@ -607,6 +618,13 @@ fn triage_items(text: &str) -> &str {
     text.find("\n## ").map_or("", |at| &text[at + 1..])
 }
 
+/// [`triage_items`] of the text's public form, in which a post is compared:
+/// an older GitLab comment holds a secret as written, its correction does not.
+fn public_items(text: &str) -> String {
+    let public = crate::redact_issue_text_outbound(text);
+    triage_items(public.as_deref().unwrap_or(text)).to_owned()
+}
+
 /// Why a triage posted after the round's first use of it does not count.
 const OTHER_ITEMS: &str =
     "its items are not those the round used; only the lines before them can still be corrected";
@@ -616,9 +634,9 @@ const OTHER_ITEMS: &str =
 /// vote or compiled list on, so a correction posted before that counts, and a
 /// later one changes nothing the votes and checks were given. When none
 /// posted before the use is in its form, the first later one in its form
-/// whose items are the latest earlier one's counts: only the lines before
-/// them were corrected. With none posted before the use, the first in its
-/// form counts.
+/// whose items are the latest earlier one's in their public form counts: only
+/// the lines before them were corrected. With none posted before the use, the
+/// first in its form counts.
 fn choose_triage(
     selection: &mut Selection,
     name: &str,
@@ -643,10 +661,12 @@ fn choose_triage(
     let used_items = before
         .last()
         .filter(|_| in_time.is_none())
-        .map(|entry| triage_items(&entry.3));
+        .map(|entry| public_items(&entry.3));
     let other_items = |entry: &Own<'_>| {
         used.is_some_and(|used| key(entry) > used)
-            && used_items.is_some_and(|items| triage_items(&entry.3) != items)
+            && used_items
+                .as_ref()
+                .is_some_and(|items| public_items(&entry.3) != *items)
     };
     let chosen = in_time.or_else(|| {
         after

@@ -1993,6 +1993,13 @@ pub fn file_content(file: &larch_core::gitlab::GitLabRepositoryFile) -> Result<V
         .ok_or_else(|| Failure::new(FailureKind::Other, "a GitLab file's content is not base64"))
 }
 
+/// A comment's public form, the one the GitHub adapter sends. Redaction that
+/// can't be proved refuses the post, naming no text.
+fn public_comment(body: &str) -> Result<String, Failure> {
+    redact_issue_text_outbound(body)
+        .map_err(|error| Failure::new(FailureKind::Rejected, error.to_string()))
+}
+
 /// The merge methods a project's merge method allows.
 #[must_use]
 pub fn project_methods(method: &GitLabMergeMethod) -> Vec<MergeMethod> {
@@ -2461,6 +2468,7 @@ impl GitLabRunForge<'_> {
     }
 
     async fn post_comment(&self, target: &str, body: &str) -> Result<String, Failure> {
+        let body = &public_comment(body)?;
         if target.contains('&') {
             let id = self.epic_id(target).await?;
             return self
@@ -2484,6 +2492,7 @@ impl GitLabRunForge<'_> {
     }
 
     async fn edit_comment(&self, target: &str, id: &str, body: &str) -> Result<(), Failure> {
+        let body = &public_comment(body)?;
         if target.contains('&') {
             return self
                 .client

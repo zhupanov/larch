@@ -3,7 +3,10 @@
 #[cfg(test)]
 mod publications_tests {
     use super::super::{World, block_on, names};
-    use crate::implement_epic_commands::checkpoint::{checkpoint, write_comments};
+    use crate::implement_epic_commands::{
+        checkpoint::{checkpoint, write_comments},
+        steps::post_comment_once,
+    };
     use larch_core::implement_epic::{
         blocks::{COMMENT_NAMES, compose_comments},
         forge::ForgeKind,
@@ -54,6 +57,74 @@ mod publications_tests {
         let mut state = world.forge.state();
         state.pass_first.insert(operation.to_owned(), nth - 1);
         state.fail_times.insert(operation.to_owned(), 1);
+    }
+
+    /// Text is made public before it is cut and posted, on both forges, and a
+    /// timeline names no path of its run directory's (#9784).
+    #[test]
+    fn a_comment_is_public_and_a_timeline_is_relative_on_both_forges() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (world, epic) = world(kind);
+            let token = format!("ghp_{}", "a".repeat(24));
+            // One long line, cut within a token wherever the cut falls.
+            let long = format!("{token} ").repeat(4_000);
+            write(&world, epic, "costs", &long).expect("write");
+            let posted = bodies(&world, epic);
+            assert!(posted.iter().all(|body| !body.contains("aaaa")));
+            write(&world, epic, "costs", &long).expect("again");
+            assert_eq!(bodies(&world, epic), posted);
+
+            let target = names(kind).app.to_owned() + "#77";
+            world.forge.add_issue(&target, "Leaf", "x");
+            let forge = world.dyn_forge();
+            for place in [epic, target.as_str()] {
+                let id = block_on(forge.post_comment(place, &token)).expect("post");
+                block_on(forge.edit_comment(place, &id, &format!("b {token}"))).expect("edit");
+                let kept = block_on(forge.read_comment(place, &id)).expect("read");
+                let kept = kept.expect("comment").body;
+                assert!(kept.starts_with("b ") && !kept.contains(&token), "{kept}");
+                let text = format!("a {token}");
+                for _ in 0..2 {
+                    block_on(post_comment_once(forge, place, &text)).expect("once");
+                }
+                let all = &world.forge.state().issues[place].comments;
+                assert_eq!(all.iter().filter(|it| it.body.starts_with("a ")).count(), 1);
+            }
+
+            let dir = world.run.dir.to_string_lossy().into_owned();
+            let real = std::fs::canonicalize(&dir).expect("real path");
+            let written = format!(
+                "clone {dir}/steps/s1/clones/s1-1\nin {real}/log.md, {dir}\n\
+                 not {dir}-2/steps/s1, {real}.old/log.md\nWorking in {dir}. Then {real}.\nIn {dir}.",
+                real = real.display()
+            );
+            world.run.write("log.md", &written).expect("log");
+            block_on(checkpoint(forge, &world.run, None, false, false)).expect("checkpoint");
+            let timeline = text(&read(&world, epic), "timeline").or_else(|| {
+                let found = gather(&world.forge.state().issues[epic].comments);
+                found
+                    .sessions
+                    .values()
+                    .find_map(|it| Some(it.get("timeline")?.text.clone()))
+            });
+            let timeline = timeline.expect("timeline");
+            let name = |path: &std::path::Path| {
+                let name = path.file_name().expect("name");
+                name.to_string_lossy().into_owned()
+            };
+            let (own, resolved) = (name(&world.run.dir), name(&real));
+            assert!(
+                timeline.contains(&format!(
+                    "clone steps/s1/clones/s1-1\nin log.md, .\n\
+                     not ../{own}-2/steps/s1, ../{resolved}.old/log.md\n\
+                     Working in .. Then ..\nIn .."
+                )),
+                "{timeline}"
+            );
+            let parent = world.run.dir.parent().expect("parent").to_string_lossy();
+            assert!(!timeline.contains(&*parent), "{timeline}");
+            assert_eq!(world.run.read("log.md"), written);
+        }
     }
 
     #[test]
@@ -208,6 +279,16 @@ mod publications_tests {
                         .iter()
                         .any(|line| line.starts_with("comment timeline refused "));
                     assert_eq!(refused, bytes.is_some() && kept, "{:?}", outcome.lines);
+                    if refused {
+                        let why = format!("comment timeline refused {log}: ");
+                        let dir = world.run.dir.to_string_lossy().into_owned();
+                        assert!(
+                            outcome.lines.iter().any(|line| line.starts_with(&why))
+                                && outcome.lines.iter().all(|line| !line.contains(&dir)),
+                            "{:?}",
+                            outcome.lines
+                        );
+                    }
                     let found = read(&world, epic);
                     let there = found
                         .sessions

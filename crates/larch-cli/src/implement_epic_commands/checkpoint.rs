@@ -617,13 +617,14 @@ pub(super) async fn write_comments(
     if content.is_empty() && !any {
         return Ok(());
     }
+    // Made public whole: a cut could part a token no part then shows as one.
+    let content = &larch_core::redact_issue_text_outbound(content)
+        .map_err(|error| format!("its text can't be made public: {error}"))?;
     if let Some(Ok(Some(current))) = found(1).map(|it| blocks::read_publication(name, &it.body)) {
         let parts = blocks::compose_publication(name, key, &current.id, content);
-        if parts
-            .iter()
-            .enumerate()
-            .all(|(index, part)| found(index + 1).is_some_and(|comment| holds(&comment.body, part)))
-        {
+        if parts.iter().enumerate().all(|(index, part)| {
+            found(index + 1).is_some_and(|comment| comment.body.trim_end() == part.trim_end())
+        }) {
             return Ok(());
         }
     }
@@ -643,13 +644,6 @@ pub(super) async fn write_comments(
     Ok(())
 }
 
-/// Whether a comment's `body` is `part` as a forge keeps it: as written, or
-/// redacted.
-fn holds(body: &str, part: &str) -> bool {
-    let same = |text: &str| body.trim_end() == text.trim_end();
-    same(part) || larch_core::redact_issue_text_outbound(part).is_ok_and(|text| same(&text))
-}
-
 /// What a caller has for a session comment: text to publish, empty to retire
 /// it, `None` for no update, or why the text could not be read.
 type Update = Result<Option<String>, String>;
@@ -664,8 +658,7 @@ pub(super) fn update_from(run: &Run, name: &str) -> Update {
     {
         return Ok(None);
     }
-    let text =
-        std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let text = std::fs::read_to_string(&path).map_err(|error| format!("{name}: {error}"))?;
     Ok(Some(if text.trim().is_empty() {
         String::new()
     } else {
@@ -675,7 +668,8 @@ pub(super) fn update_from(run: &Run, name: &str) -> Update {
 
 /// The timeline comment: the run's log and each step's, then under
 /// protocol 2 the `### skill steps` tables of what this session's skill
-/// steps handed back and gathered. As an update it is `None` with no log
+/// steps handed back and gathered, each path in the run directory relative to
+/// it. As an update it is `None` with no log
 /// there and no table, and an error when a log can't be read.
 ///
 /// # Errors
@@ -694,7 +688,59 @@ fn timeline(run: &Run) -> Result<Update, String> {
     if !tables.is_empty() {
         text.push_str(&tables.render());
     }
-    Ok(Ok((logs.any || !text.is_empty()).then_some(text)))
+    Ok(Ok(
+        (logs.any || !text.is_empty()).then(|| in_run(&run.dir, &text))
+    ))
+}
+
+/// `text` with each path of the run directory `dir` relative to it, `dir`
+/// itself as `.` and a sibling as `../<name>`: in the directory's own
+/// spelling, its resolved one, and either without macOS's `/private`.
+fn in_run(dir: &std::path::Path, text: &str) -> String {
+    let mut spellings = Vec::new();
+    for path in [Some(dir.to_path_buf()), std::fs::canonicalize(dir).ok()] {
+        let Some(path) = path.filter(|path| path.is_absolute() && path.parent().is_some()) else {
+            continue;
+        };
+        let path = path.to_string_lossy().trim_end_matches('/').to_owned();
+        let bare = path.strip_prefix("/private").map(str::to_owned);
+        spellings.push(format!("/private{}", bare.as_deref().unwrap_or(&path)));
+        spellings.extend(bare);
+        spellings.push(path);
+    }
+    // The longest first, so none leaves another's beginning behind.
+    spellings.sort_by_key(|path| std::cmp::Reverse(path.len()));
+    let mut text = text.to_owned();
+    for path in spellings {
+        text = text.replace(&format!("{path}/"), "");
+        text = dir_as_dot(&text, &path);
+    }
+    text
+}
+
+/// `text` with the directory `path` as `.`, and a longer name that only begins
+/// with it, as a sibling run's `<name>-2`, as `../<name>-2`. A period is part
+/// of a name only when a name character follows it, so one that ends a
+/// sentence is none.
+fn dir_as_dot(text: &str, path: &str) -> String {
+    let in_name = |next: char| next.is_alphanumeric() || matches!(next, '_' | '-');
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let mut pieces = text.split(path);
+    let mut out = pieces.next().unwrap_or("").to_owned();
+    for piece in pieces {
+        if piece
+            .strip_prefix('.')
+            .unwrap_or(piece)
+            .starts_with(in_name)
+        {
+            out.push_str("../");
+            out.push_str(name);
+        } else {
+            out.push('.');
+        }
+        out.push_str(piece);
+    }
+    out
 }
 
 /// Each skill step's ledgers in this session's run directory, each row led
@@ -740,18 +786,20 @@ struct Logs {
 }
 
 impl Logs {
-    /// Keep the first fault; a path that isn't there is none.
-    fn failed(&mut self, path: &std::path::Path, error: &std::io::Error) {
+    /// Keep the first fault, of `file` in the run directory; one that isn't
+    /// there is none.
+    fn failed(&mut self, file: &str, error: &std::io::Error) {
         use std::io::ErrorKind::{NotADirectory, NotFound};
         if !matches!(error.kind(), NotFound | NotADirectory) && self.fault.is_none() {
-            self.fault = Some(format!("{}: {error}", path.display()));
+            self.fault = Some(format!("{file}: {error}"));
         }
     }
 
-    fn add(&mut self, label: &str, path: &std::path::Path) {
-        let log = match std::fs::read_to_string(path) {
+    /// The log `file` of the run directory `dir`, under `label`.
+    fn add(&mut self, label: &str, dir: &std::path::Path, file: &str) {
+        let log = match std::fs::read_to_string(dir.join(file)) {
             Ok(log) => log,
-            Err(error) => return self.failed(path, &error),
+            Err(error) => return self.failed(file, &error),
         };
         self.any = true;
         if !log.trim().is_empty() {
@@ -765,16 +813,15 @@ impl Logs {
 
 fn read_logs(run: &Run) -> Logs {
     let mut logs = Logs::default();
-    logs.add("run", &run.dir.join("log.md"));
-    let steps = run.dir.join("steps");
-    match super::all_file_names(&steps) {
+    logs.add("run", &run.dir, "log.md");
+    match super::all_file_names(&run.dir.join("steps")) {
         Ok(mut names) => {
             names.sort();
             for name in names {
-                logs.add(&name, &steps.join(&name).join("log.md"));
+                logs.add(&name, &run.dir, &format!("steps/{name}/log.md"));
             }
         }
-        Err(error) => logs.failed(&steps, &error),
+        Err(error) => logs.failed("steps", &error),
     }
     logs
 }
@@ -1296,6 +1343,9 @@ async fn write_tries(
         // Under protocol 2 a closed epic's run has ended, flag or not.
         let (composed, changes, notes) =
             compose_body(forge, run, &unfolded, epic_closed || !open, Some(writer)).await?;
+        // Made public first: the parts' hashes and the body's size are those
+        // of the text the forge keeps.
+        let composed = blocks::public_body(&composed)?;
         let plan = parts::plan_fold(&composed, forge.kind())?;
         let ids = post_parts(forge, epic, &plan, &parts::listings(&before)?, &mut posted).await?;
         let body = plan.render(&ids)?;
@@ -1422,6 +1472,7 @@ pub async fn checkpoint_with(
             .map_err(|error| error.to_string())?;
         let (body, changes, notes) =
             compose_body(forge, run, &view.body, epic_closed, None).await?;
+        let body = blocks::public_body(&body)?;
         check_cap(&body)?;
         if body != view.body {
             forge

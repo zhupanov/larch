@@ -86,6 +86,20 @@ mod add_guard_tests {
             refused.starts_with(&format!("add refused: can't read {missing}: ")),
             "{refused}"
         );
+        let private = steps::add(&AddArgs {
+            run: world.run.dir.clone(),
+            step: "s2".to_owned(),
+            kind: "issue".to_owned(),
+            issue: None,
+            blocked_by: None,
+            merge_after: None,
+            note: Some("\"use /Users/me/tools/run.sh\" (step s2)".to_owned()),
+            first: false,
+        });
+        assert_eq!(
+            private.expect_err("private"),
+            steps::NOTE_NEEDS_PUBLIC_WORDING
+        );
         assert_eq!(table(&world), before, "a refusal leaves the table");
         assert_eq!(
             add(&world, "s2", "issue", Some(&format!("{}#11", n.app))),
