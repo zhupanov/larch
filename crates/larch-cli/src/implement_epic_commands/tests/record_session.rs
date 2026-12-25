@@ -86,6 +86,11 @@ mod record_session_tests {
     /// session row (skills and step figures), one checkpoint line, its
     /// context, skill and tripwire lines.
     fn earlier_costs(world: &World, epic: &str, agents: &[AgentRow]) {
+        earlier_costs_with(world, epic, agents, "");
+    }
+
+    /// [`earlier_costs`], with the lines `more`.
+    fn earlier_costs_with(world: &World, epic: &str, agents: &[AgentRow], more: &str) {
         let figures = StepFigures(["2", "1.5000", "3", "1.0000", "0", "-"].map(str::to_owned));
         let text = [
             render_agents(KEY, 1, agents, None),
@@ -116,6 +121,7 @@ mod record_session_tests {
             "context 1000 ok\n".to_owned(),
             "skill 58.1.0 - -\n".to_owned(),
             "tripwire 20.00 ok\n".to_owned(),
+            more.to_owned(),
         ]
         .join("\n");
         for part in compose_comments("costs", KEY, &text) {
@@ -535,6 +541,36 @@ mod record_session_tests {
             assert_eq!(costs.len(), 2, "a new comment beside it");
             assert_eq!(costs[0], forged);
             assert!(costs[1].trusted && costs[1].body.contains("table session"));
+        }
+    }
+
+    /// #9794: recorded again with no run directory, a session keeps the gaps
+    /// its reviewer calls had, and so a total of at least what it shows.
+    #[test]
+    fn a_session_recorded_without_its_run_keeps_its_calls_gaps() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let epic = names(kind).epic;
+            let (world, transcript) = world(kind, "claude-haiku-5-5");
+            let gap = "missing - the panel's calls: the usage of the call cli:s1:review:1:opus:1:ok assignment 0123456789ab is not recorded: disk full\n";
+            let other = "missing - the agent `s1 own` has no files\n";
+            earlier_costs_with(&world, epic, &[], &format!("{gap}{other}"));
+            let mut args = args(epic, None, Some(KEY));
+            args.transcript = Some(transcript);
+            for _ in 0..2 {
+                let printed = lines(record_session(&args));
+                assert_eq!(printed, [format!("recorded {KEY} ≥ 1.00 {epic}")]);
+                let costs = &marked(&world, epic, "costs", KEY)[0].body;
+                assert_eq!(costs.matches(gap).count(), 1, "{costs}");
+                assert!(!costs.contains(other), "{costs}");
+            }
+            let audit = audited(&world.forge, epic, &world.scratch().join("audit")).expect("audit");
+            assert_eq!(audit.faults("costs"), Vec::<String>::new());
+            let sessions = audit.file("sessions.tsv");
+            let row = sessions
+                .lines()
+                .find(|line| line.contains(KEY))
+                .expect("row");
+            assert!(row.contains("\t≥ 1.0000\t"), "{sessions}");
         }
     }
 

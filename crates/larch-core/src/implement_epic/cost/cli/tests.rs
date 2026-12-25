@@ -104,6 +104,29 @@ mod cli_cost_tests {
         assert_eq!(priced[1].role, "review-codex");
     }
 
+    /// #9794: an incomplete metered row costs at least what it shows, or an
+    /// unknown amount; one on a subscription still costs nothing.
+    #[test]
+    fn an_incomplete_row_costs_an_unknown_amount_unless_on_a_subscription() {
+        for (billing, output, cost) in [
+            ("metered", "≥0", "?"),
+            ("metered", "≥1000000", "≥ 40.0000"),
+            ("subscription", "≥0", "0.0000"),
+        ] {
+            let text = file(&[row(&[
+                ("input", "≥0"),
+                ("cache_read", "≥0"),
+                ("cache_write", "≥0"),
+                ("output", output),
+                ("billing", billing),
+            ])]);
+            let rows = parse_usage("u", &text).expect("parses");
+            assert!(!rows[0].whole);
+            let priced = price_usage(&rows, &shipped()).expect("priced");
+            assert_eq!(show4(priced[0].cost), cost, "{billing} {output}");
+        }
+    }
+
     /// Acceptance 5: a metered Codex call with no metered price is
     /// unpriced, naming the model and mode.
     #[test]

@@ -899,6 +899,17 @@ pub struct SessionCosts {
     pub dir: PathBuf,
     /// What may be missing that belongs to no one row.
     pub gaps: Vec<String>,
+    /// The panel's calls under way, priced once they end.
+    pub under_way: Vec<String>,
+}
+
+/// Protocol 2's `cli:` rows, what of them is missing, and the calls that are
+/// still under way.
+#[derive(Default)]
+pub struct CliCosts {
+    pub rows: Vec<AgentRow>,
+    pub gaps: Vec<String>,
+    pub under_way: Vec<String>,
 }
 
 /// The run's file of the rows its last pricing gave, so that the next keeps
@@ -1008,35 +1019,38 @@ pub fn session_costs(
     }
     gaps.extend(members.gaps);
     let mut rows = members.rows;
-    let (cli, unread) = cli_costs(run, pricing)?;
-    rows.extend(cli);
-    gaps.extend(unread);
+    let cli = cli_costs(run, pricing)?;
+    rows.extend(cli.rows);
+    gaps.extend(cli.gaps);
     Ok(SessionCosts {
         rows,
         driver,
         dir,
         gaps,
+        under_way: cli.under_way,
     })
 }
 
 /// Protocol 2's `cli:` rows (#9183): one per row of each step's
 /// `cli-usage.tsv` in the run, read again at each pricing so no row counts
-/// twice, and what can't be listed. A step directory that is a link is another run's, whose session
+/// twice, and what can't be listed or read. A call left outstanding is settled
+/// first, and one whose row can't be written is priced from its record (#9794).
+/// A call that ended and left neither is a gap. A step directory that is a link is another run's, whose session
 /// counts its calls. Protocol 1 has none.
 ///
 /// # Errors
-/// Names a usage file that cannot be read or parsed, with its line, a row
-/// whose model and billing mode have no price, and a work's call with no
-/// row.
-pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<(Vec<AgentRow>, Vec<String>), String> {
+/// Names a row whose model and billing mode have no price, a work's usage
+/// file that cannot be read or parsed, with its line, and a work's call with
+/// no row.
+pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<CliCosts, String> {
     let Pricing::Table(table) = pricing else {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(CliCosts::default());
     };
     let steps = run.dir.join("steps");
     let mut gaps = Vec::new();
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut unread = |error: &std::io::Error| {
-        gaps.push(format!("the panel's calls are unread: {}", error.kind()));
+        gaps.push(format!("{} are unread: {}", cli::CALLS_GAP, error.kind()));
     };
     match fs::read_dir(&steps) {
         Ok(entries) => {
@@ -1052,7 +1066,8 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<(Vec<AgentRow>, Vec<Str
         Err(error) => unread(&error),
     }
     dirs.sort();
-    let mut rows = Vec::new();
+    let (mut rows, mut under_way) = (Vec::new(), Vec::new());
+    let (_, session) = run.session();
     for dir in dirs {
         // A work's call whose row could not be written, or that ended with
         // neither its row nor that said, stops the pricing (#9184).
@@ -1078,16 +1093,46 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<(Vec<AgentRow>, Vec<Str
                 ));
             }
         }
+        let calls = super::outstanding::settle(&dir);
+        under_way.extend(calls.under_way);
+        let mut faults = calls.unsettled;
         let path = dir.join(cli::USAGE_FILE);
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("{}: {error}", path.display())),
-        };
-        let usage = cli::parse_usage(&path.display().to_string(), &text)?;
+        let mut usage = Vec::new();
+        match calls.usage {
+            Ok(text) => {
+                let (read, unread) = cli::read_usage(&path.display().to_string(), &text);
+                faults.extend(unread);
+                usage = read;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => faults.push(format!("{}: {error}", path.display())),
+        }
         rows.extend(cli::price_usage(&usage, table)?);
+        for call in &calls.unrecorded {
+            rows.extend(cli::price_usage(std::slice::from_ref(&call.row), table)?);
+        }
+        // A work's charge must be known before its next call; a step's is
+        // incomplete.
+        if is_work && let Some(fault) = faults.first() {
+            return Err(fault.clone());
+        }
+        if !is_work {
+            let outstanding = calls.unrecorded.iter().chain(&calls.running);
+            faults.extend(super::outstanding::unpriced(
+                &dir,
+                &session,
+                &usage,
+                outstanding,
+            ));
+        }
+        let named = |fault| format!("{}: {fault}", cli::CALLS_GAP);
+        gaps.extend(faults.into_iter().map(named));
     }
-    Ok((rows, gaps))
+    Ok(CliCosts {
+        rows,
+        gaps,
+        under_way,
+    })
 }
 
 /// The tripwire inputs of this session.
@@ -1217,6 +1262,10 @@ pub fn judge(
         add_loop_line(&mut trip.lines, row.cost);
     }
     keep_lines(run, &trip.lines);
+    // Not kept: they say how things are now, not what was spent.
+    let calls = found.under_way.iter();
+    trip.lines
+        .extend(calls.map(|call| format!("under way {call}")));
     trip
 }
 
