@@ -60,6 +60,7 @@ mod real_paths;
 mod real_trees;
 mod record_once;
 mod record_session;
+mod recovering;
 mod reply_left;
 mod resume;
 mod review_cli;

@@ -51,7 +51,7 @@ pub fn limit_lines(run: &str, first: &str) -> Vec<String> {
     }
     Run::open(Path::new(run))
         .and_then(|run| {
-            let counted = run.counted();
+            let counted = super::allowance::counted_in(&run.dir)?;
             scoped_lines(
                 &run,
                 &Scope::Since {

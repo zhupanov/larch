@@ -120,7 +120,7 @@ impl Recovery<'_> {
             return format!("resume with `claude --plugin-dir {plugin}` and {start}");
         };
         format!(
-            "resume with `claude --plugin-dir {plugin}`: session {} is not concluded, so once its agent has ended run {} first and settle what it asks, then the command of its `resume` line, or {start} when it prints none",
+            "resume with `claude --plugin-dir {plugin}`: session {} is not concluded, so once its agent has ended run {} first and settle what it asks, then the command of its `resume` line; after an `exhausted` or `unknown` line going on takes a new `--limit <n>` from the operator, and only when it prints none of the three, {start}",
             row.session,
             by(
                 plugin,

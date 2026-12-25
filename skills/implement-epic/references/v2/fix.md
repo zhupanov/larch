@@ -41,7 +41,7 @@ How:
 
 ## Answers
 
-Write the answers into `{{step_dir}}/candidate-answers-{{round}}.md` with a heredoc, one numbered heading per finding, each followed by one line of text: `## <m>. fixed in <sha>`, `## <m>. later: <why>` or `## <m>. disputed: <why>`. Check them, and correct and check again until the check passes:
+Write the answers into `{{step_dir}}/candidate-answers-{{round}}.md` with a heredoc, one numbered heading per finding, each followed by one line of text: `## <m>. fixed in <sha>`, `## <m>. later: <why>` or `## <m>. disputed: <why>`. `<sha>` is the commit that repairs that finding, pushed to its PR: a later decision on the finding rests on it. Check them, and correct and check again until the check passes:
 
 `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic check-worker --kind answers --run {{run}} --step {{step}} --file {{step_dir}}/candidate-answers-{{round}}.md --fixed <n> --disputed <n> --later <n> --findings {{step_dir}}/findings-{{round}}.md --decisions {{step_dir}}/decisions-{{round}}.md`
 

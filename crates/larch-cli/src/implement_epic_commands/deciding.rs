@@ -1,23 +1,30 @@
 //! `decide` (#9189): under protocol 2, a finding the panel kept whose last
 //! fix is still short, or a blocking finding of the check after agreement
 //! (#9190) whose unchecked last fix is short, is decided by the step's
-//! owner alone, on record. The
-//! decision goes into `decided-<q>.md`, posted as a round file, a comment
+//! owner alone, on record, once the forge shows that last fix in the
+//! step's PR (#9766). The decision goes into `decided-<q>.md`, posted as a round file, a comment
 //! on the step's first PR, and the step's log.
 
 use super::{
     DecideArgs, Outcome, Verb,
     binding::{is_gitlab, with_forge},
-    bindings, read_file,
-    round_files::{RoundLock, comments_of, counting, run_account},
-    steps::{settle_files, step_of},
+    bindings,
+    checkpoint::migrated,
+    read_file,
+    round_files::{RoundLock, comments_of, counting, evidence_files, run_account},
+    steps::step_of,
     write_atomic,
 };
 use larch_core::implement_epic::{
-    caps, rounds, settings::round_lock_seconds_setting, table::reference_parts, timeline, utc_now,
-    waiting,
+    caps,
+    checks::Files,
+    inputs::{drop_strays, records},
+    reviewed, rounds,
+    settings::round_lock_seconds_setting,
+    table::{Step, reference_parts},
+    timeline, utc_now, waiting,
 };
-use std::fs;
+use std::{fs, path::Path};
 
 /// The step's first PR: the state's, or `--pr` while the state lists none.
 fn first_pr(state: Option<&String>, given: Option<&str>, epic: &str) -> Result<String, String> {
@@ -45,6 +52,79 @@ fn logged(log: &str, text: &str) -> bool {
         .any(|entry| entry.phase == "decided" && entry.text == text)
 }
 
+/// The step's files `decide` reads, as the gate reads them. A carried copy no
+/// fetch verified is no evidence, and a round's decisions are never added to one.
+fn files_of(dir: &Path, step: &str, round: u32) -> Result<Files, String> {
+    let mut files = evidence_files(dir)?;
+    let name = format!("decided-{round}.md");
+    if !files.contains_key(&name) && dir.join(&name).exists() {
+        return Err(format!(
+            "{name} is a carried copy nothing verified: run `round-fetch` first"
+        ));
+    }
+    drop_strays(step, &mut files);
+    Ok(files)
+}
+
+/// The full id and the PR of a last fix the forge shows, for a new decision.
+/// The step's PRs are the state's, else those its newest record names, else
+/// `pr` alone, each at the head the forge gives now.
+fn verified(
+    epic: &str,
+    row: &Step,
+    files: &Files,
+    pr: &str,
+    migrated: bool,
+    fix: &caps::LastFix,
+) -> Result<(String, String), String> {
+    let prs = if row.mr.is_empty() {
+        records(&row.name, files)
+            .max_by_key(|record| record.round)
+            .map_or_else(|| vec![pr.to_owned()], |record| record.references())
+    } else {
+        row.mr.clone()
+    };
+    let heads = vec!["-".to_owned(); prs.len()];
+    with_forge(epic, async |forge, _| {
+        let step = reviewed::Step {
+            name: &row.name,
+            kind: row.kind,
+            files,
+            usage: None,
+            prs: &prs,
+            heads: &heads,
+            migrated,
+            recheck: None,
+        };
+        reviewed::verify_fix(forge, &step, fix)
+            .await
+            .map_err(|failure| failure.to_string())?
+    })
+}
+
+/// A last fix, and the full id and PR the forge gives its commit.
+type Proof = (caps::LastFix, (String, String));
+
+/// The decision's last fix and where the forge shows it, read before anything
+/// is written; `None` for a decision there already, which is only posted again.
+fn proof(
+    epic: &str,
+    row: &Step,
+    dir: &Path,
+    args: &DecideArgs,
+    pr: &str,
+    migrated: bool,
+) -> Result<Option<Proof>, String> {
+    let files = files_of(dir, &row.name, args.round)?;
+    if caps::decided(&files, args.round, args.finding, &args.why) {
+        return Ok(None);
+    }
+    caps::decidable(&files, args.round, args.finding, &args.why)?;
+    let fix = caps::last_fix(&files, args.round, args.finding, migrated)?;
+    let found = verified(epic, row, &files, pr, migrated, &fix)?;
+    Ok(Some((fix, found)))
+}
+
 /// `decide --dir <step dir> --round <q> --finding <n> --why <text> [--pr
 /// <first PR>]`: write the decision, log it, post the file and comment on
 /// the step's first PR; each part done once, so a run again after a
@@ -63,19 +143,24 @@ pub fn decide(args: &DecideArgs) -> Verb {
     let dir = run.step_dir(&step)?;
     let name = format!("decided-{}.md", args.round);
     let why = args.why.trim();
+    let migrated = migrated(&run, &step);
+    let last_fix = |files: &Files| caps::last_fix(files, args.round, args.finding, migrated);
+    let fix = proof(&run.epic(), row, &dir, args, &pr, migrated)?;
     let mut lines = Vec::new();
     let after;
     {
         let _lock = RoundLock::take(&dir, &format!("decide of {step}"), seconds)?;
-        let mut files = settle_files(&dir)?;
-        match fs::read_to_string(dir.join(&name)) {
-            Ok(text) => {
-                files.insert(name.clone(), text);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("{}: {error}", dir.join(&name).display())),
+        let files = files_of(&dir, &step, args.round)?;
+        if let Some((fix, _)) = &fix
+            && !caps::decided(&files, args.round, args.finding, why)
+            && last_fix(&files)? != *fix
+        {
+            return Err(
+                "the step's files changed while its last fix was read: run it again".to_owned(),
+            );
         }
-        let decision = caps::decide(&files, args.round, args.finding, why)?;
+        let found = fix.as_ref().map(|(_, (id, pr))| (id.as_str(), pr.as_str()));
+        let decision = caps::decide(&files, args.round, args.finding, why, found)?;
         after = caps::is_after(&files, args.round);
         if decision.kept {
             lines.push(format!("kept {name}"));

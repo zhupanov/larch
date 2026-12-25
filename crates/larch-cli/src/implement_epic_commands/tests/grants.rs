@@ -5,7 +5,7 @@
 #[cfg(test)]
 mod grants_tests {
     use super::super::{
-        loop_ledger::loop_ledger_tests::{Loop, value},
+        loop_ledger::loop_ledger_tests::{Loop, finished, value},
         names,
     };
     use crate::implement_epic_commands::{
@@ -121,10 +121,8 @@ mod grants_tests {
     fn hand_back(looped: &Loop, n: u32, verdict: &str, run: &Path) {
         let continuation = run.join("continue.md");
         fs::write(&continuation, CONTINUATION).expect("continuation");
-        let summary = run.join("summary.md");
-        fs::write(&summary, "All done.\n").expect("summary");
         let (continuation, summary) = if verdict == "done" {
-            ("none".to_owned(), summary.display().to_string())
+            ("none".to_owned(), finished(run).display().to_string())
         } else {
             (continuation.display().to_string(), "none".to_owned())
         };
@@ -1034,6 +1032,7 @@ mod grants_tests {
                     writeln!(reopened, "{}", cells.join("\t")).expect("line");
                 }
                 fs::write(&path, reopened).expect("reopen");
+                looped.reopen();
                 let id = value(&looped.start(), "id").to_owned();
                 let second = looped.run(2, &id);
                 table(&second, kind, &head('a'));

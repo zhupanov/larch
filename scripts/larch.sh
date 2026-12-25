@@ -639,6 +639,11 @@ run_loop_end() {
     printf '%s' "${output%x}" || true
     [ "$status" -eq 0 ] || exit "$status"
     kept="$(printf '%s' "${output%x}" | awk -F '\t' '$1 == "resume" && !found++ { print $2 }')" || kept=""
+    # No command is left to a limit that is exhausted or unknown: that
+    # `loop-end` kept the epic and its continuation itself.
+    if [ -z "$kept" ] && printf '%s' "${output%x}" | awk -F '\t' '$1 == "exhausted" || $1 == "unknown" { found = 1 } END { exit !found }'; then
+        exit 0
+    fi
     if [ -d "$file" ] || ! { printf '%s' "${kept:+$kept
 }" > "$file.$$" && mv -f -- "$file.$$" "$file"; } 2>/dev/null; then
         rm -f -- "$file.$$" "$file" 2>/dev/null || true
@@ -939,7 +944,7 @@ refuse_pinned() {
     resume="resume with \`claude --plugin-dir $root\`"
     if [ "$session" = - ]; then
         session="$(awk -F '\t' 'END { print $1 }' "$loop/sessions.tsv")"
-        resume="$resume: session $session is not concluded, so once its agent has ended run \`CLAUDE_PLUGIN_ROOT=\"$root\" env -u LARCH_BINARY \"$root/scripts/larch.sh\" implement-epic loop-end --loop \"$loop\"\` first and settle what it asks, then the command of its \`resume\` line, or \`$start\` when it prints none"
+        resume="$resume: session $session is not concluded, so once its agent has ended run \`CLAUDE_PLUGIN_ROOT=\"$root\" env -u LARCH_BINARY \"$root/scripts/larch.sh\" implement-epic loop-end --loop \"$loop\"\` first and settle what it asks, then the command of its \`resume\` line; after an \`exhausted\` or \`unknown\` line going on takes a new \`--limit <n>\` from the operator, and only when it prints none of the three, \`$start\`"
     else
         resume="$resume and \`$start\`"
     fi

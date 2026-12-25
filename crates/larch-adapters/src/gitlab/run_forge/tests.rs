@@ -600,8 +600,31 @@ pub(super) mod gitlab_run_forge_tests {
             ["a1", "b2"],
             "oldest first"
         );
+        assert!(commits[0].parents.is_empty(), "a root");
         assert_eq!(commits[1].parents, ["a1", "x"]);
         assert_eq!(forge.repo_archived("g/p").await, Ok(Some(true)));
+    }
+
+    #[test]
+    fn a_commit_without_its_parents_is_no_root() {
+        use serde_json::{Value, json};
+        let read = |parents: Option<Value>| {
+            let mut row = json!({"id": "c1", "committed_date": "2026-01-02T00:00:00Z"});
+            if let Some(parents) = parents {
+                row["parent_ids"] = parents;
+            }
+            let commit = serde_json::from_value(row).expect("a commit");
+            super::super::branch_commit(commit).map(|commit| commit.parents)
+        };
+        assert_eq!(read(Some(json!([]))), Ok(Vec::new()), "a root");
+        for parents in [None, Some(Value::Null)] {
+            let refused = read(parents.clone()).expect_err("no list of parents");
+            assert_eq!(refused.kind, FailureKind::Other, "{parents:?}");
+            assert!(
+                refused.to_string().contains("no list of parents"),
+                "{refused}"
+            );
+        }
     }
 
     #[tokio::test]

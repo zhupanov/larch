@@ -21,9 +21,10 @@ use larch_core::{
             self, ClassicProtection, GitHubBranch, GitHubChange, MergeStatus, PrState, Ruleset,
         },
         ci::{
-            ChangedFile, Check, CheckState, Conclusion, github_action_build, github_checkout_error,
-            github_default_infra, github_gate_step, github_infra, github_reported_needs,
-            inherit_infra, landed_change, wall_seconds,
+            ChangedFile, Check, CheckState, Conclusion, github_action_build,
+            github_cancelled_needs, github_checkout_error, github_default_infra, github_gate_step,
+            github_infra, github_reported_needs, inherit_infra, landed_change, unexplained,
+            wall_seconds,
         },
         first_parents::FirstParents,
         forge::{
@@ -51,6 +52,11 @@ use std::{
     future::{Ready, ready},
     sync::OnceLock,
     time::Duration,
+};
+
+mod workflow_runs;
+use workflow_runs::{
+    RunChecks, newer_push, newest_runs, only_pull, run_check, run_id, unlisted_head, unlisted_heads,
 };
 
 /// What the edit history of an issue or a comment is read from.
@@ -219,6 +225,7 @@ fn commit_pulls(project: &str, value: &Value) -> Result<Vec<String>, Failure> {
 }
 
 /// A commit answer: exactly one object with its `sha`, and its parents' ids.
+/// One with no list of parents fails, since it would read as a root.
 fn commit_view(value: &Value) -> Result<Commit, Failure> {
     let object = value
         .as_object()
@@ -228,19 +235,24 @@ fn commit_view(value: &Value) -> Result<Commit, Failure> {
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
         .ok_or_else(|| failure(FailureKind::Other, "a commit answer has no sha"))?;
-    let parents = match object.get("parents").and_then(Value::as_array) {
-        None => Vec::new(),
-        Some(parents) => parents
-            .iter()
-            .map(|parent| {
-                parent
-                    .get("sha")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .ok_or_else(|| failure(FailureKind::Other, "a commit's parent has no sha"))
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-    };
+    let parents = object
+        .get("parents")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            failure(
+                FailureKind::Other,
+                format!("commit {id} has no list of parents"),
+            )
+        })?
+        .iter()
+        .map(|parent| {
+            parent
+                .get("sha")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| failure(FailureKind::Other, "a commit's parent has no sha"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(Commit {
         id: id.to_owned(),
         parents,
@@ -261,12 +273,6 @@ fn tree(value: &Value) -> String {
 /// read as a root and end the walk early.
 fn branch_commit(value: &Value) -> Result<BranchCommit, Failure> {
     let Commit { id, parents } = commit_view(value)?;
-    if !value.get("parents").is_some_and(Value::is_array) {
-        return Err(failure(
-            FailureKind::Other,
-            format!("commit {id} has no list of parents"),
-        ));
-    }
     let time = value
         .pointer("/commit/committer")
         .and_then(|committer| time(committer, "date"))
@@ -1597,13 +1603,14 @@ impl<'a> GitHubRunForge<'a> {
     }
 
     async fn all_checks(&self, project: &str, sha: &str) -> Result<Vec<Check>, Failure> {
-        Ok(self.checks_on(project, sha, false).await?.0)
+        Ok(self.checks_on(project, sha, false).await?.checks)
     }
 
     /// The default branch's own CI on `sha` (protocol 2's `post-merge`,
     /// rule 2): the jobs of the commit's runs pushed to the default branch,
     /// classified by the default-branch rule, plus the commit's statuses;
-    /// and each job label's retries the runs already list.
+    /// each job label's retries the runs already list; and, apart, what a
+    /// newer push cancelled.
     ///
     /// # Errors
     /// A failed read.
@@ -1611,7 +1618,7 @@ impl<'a> GitHubRunForge<'a> {
         &self,
         project: &str,
         sha: &str,
-    ) -> Result<(Vec<Check>, BTreeMap<String, u32>), Failure> {
+    ) -> Result<DefaultCi, Failure> {
         self.checks_on(project, sha, true).await
     }
 
@@ -1620,94 +1627,216 @@ impl<'a> GitHubRunForge<'a> {
         project: &str,
         sha: &str,
         default_branch: bool,
-    ) -> Result<(Vec<Check>, BTreeMap<String, u32>), Failure> {
+    ) -> Result<DefaultCi, Failure> {
         let (repository, value) = self.repo(project).await?;
         let base = text(&value, "default_branch");
-        let mut checks = Vec::new();
-        let mut retries = BTreeMap::new();
-        for run in self
+        let mut runs = self
             .pages(
                 &route(&repository, &format!("actions/runs?head_sha={sha}")),
                 Some("workflow_runs"),
             )
-            .await?
-        {
-            if default_branch && !default_branch_run(&run, &base) {
-                continue;
-            }
-            let workflow = text(&run, "name");
-            let id = run.get("id").and_then(Value::as_u64).unwrap_or(0);
-            let first = checks.len();
-            let mut gates = BTreeMap::new();
-            if text(&run, "status") == "waiting" {
-                checks.push(job_check(&workflow, &json!({"id": id, "name": "approval", "status": "waiting", "html_url": text(&run, "html_url")}), &[]));
-                continue;
-            }
-            for job in self
-                .pages(
-                    &route(&repository, &format!("actions/runs/{id}/jobs")),
-                    Some("jobs"),
-                )
-                .await?
-            {
-                let failed = text(&job, "conclusion") == "failure";
-                let messages = if failed {
-                    let job_id = job.get("id").and_then(Value::as_u64).unwrap_or(0);
-                    self.get(&route(
-                        &repository,
-                        &format!("check-runs/{job_id}/annotations"),
-                    ))
-                    .await
-                    .ok()
-                    .and_then(|value| value.as_array().cloned())
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|annotation| text(annotation, "message"))
-                    .collect()
-                } else {
-                    Vec::new()
-                };
-                let check = if default_branch {
-                    let check = default_job_check(&workflow, &job, &messages);
-                    let entry = retries.entry(check.label()).or_insert(0);
-                    *entry = (*entry).max(run_retries(&run));
-                    check
-                } else {
-                    job_check(&workflow, &job, &messages)
-                };
-                if failed
-                    && check.infra.is_none()
-                    && let Some(needs) = self.reported_needs(&repository, &job).await
-                {
-                    gates.insert(check.job.clone(), needs);
-                }
-                checks.push(check);
-            }
-            inherit_infra(&mut checks[first..], &gates);
+            .await?;
+        if default_branch {
+            runs.retain(|run| default_branch_run(run, &base));
         }
-        for status in self
+        self.name_pulls(&repository, &mut runs).await;
+        let mut read = DefaultCi::default();
+        let mut groups = Vec::new();
+        let (newest, replaced) = newest_runs(runs);
+        read.replaced = replaced.iter().filter_map(run_id).collect();
+        for run in newest {
+            let group = self.run_checks(&repository, run, default_branch).await?;
+            if default_branch {
+                for check in &group.checks {
+                    let entry = read.retries.entry(check.label()).or_insert(0);
+                    *entry = (*entry).max(run_retries(&group.run));
+                }
+            }
+            groups.push(group);
+        }
+        let statuses: Vec<Check> = self
             .get(&route(&repository, &format!("commits/{sha}/status")))
             .await?
             .get("statuses")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-        {
-            checks.push(status_check(status));
+            .map(status_check)
+            .collect();
+        // A failure of the code's own decides without the newer push.
+        let decided =
+            groups.iter().any(RunChecks::failed_itself) || statuses.iter().any(Check::failed);
+        for mut group in groups {
+            if default_branch
+                && !decided
+                && group.may_be_superseded()
+                && self.superseded(&repository, &group.run, &base).await?
+            {
+                read.superseded.extend(group.supersede());
+                let left = group.checks.iter().map(|check| check.job.clone());
+                read.no_rerun.extend(left);
+            }
+            if let Some(id) = run_id(&group.run) {
+                let jobs = group.checks.iter().map(|check| check.job.clone());
+                read.runs.extend(jobs.map(|job| (job, id.clone())));
+            }
+            read.checks.extend(group.checks);
         }
+        read.checks.extend(statuses);
         let required = self.required_checks(&repository, &base).await;
-        mark_required(&mut checks, &required);
-        Ok((checks, retries))
+        mark_required(&mut read.checks, &required);
+        Ok(read)
     }
 
-    /// The jobs a failed `job` names, when it says only that jobs it needs
-    /// failed ([`github_reported_needs`]). Its annotations are all read, and
-    /// only for a gate's step; a failed or cut read gives none.
-    async fn reported_needs(
+    /// The jobs of one workflow run as checks, and the run itself where they
+    /// don't show its state.
+    async fn run_checks(
+        &self,
+        repository: &GitHubRepositoryRef,
+        run: Value,
+        default_branch: bool,
+    ) -> Result<RunChecks, Failure> {
+        let workflow = text(&run, "name");
+        let mut checks = Vec::new();
+        let mut cancelled = BTreeSet::new();
+        let mut gates = BTreeMap::new();
+        for job in self.run_jobs(repository, &run).await? {
+            let failed = text(&job, "conclusion") == "failure";
+            let messages = if failed {
+                let job_id = job.get("id").and_then(Value::as_u64).unwrap_or(0);
+                self.get(&route(
+                    repository,
+                    &format!("check-runs/{job_id}/annotations"),
+                ))
+                .await
+                .ok()
+                .and_then(|value| value.as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .map(|annotation| text(annotation, "message"))
+                .collect()
+            } else {
+                Vec::new()
+            };
+            let check = if default_branch {
+                default_job_check(&workflow, &job, &messages)
+            } else {
+                job_check(&workflow, &job, &messages)
+            };
+            if failed
+                && check.infra.is_none()
+                && let Some((steps, messages)) = self.gate_report(repository, &job).await
+            {
+                if let Some(needs) = github_reported_needs(&steps, &messages) {
+                    gates.insert(check.job.clone(), needs);
+                } else if github_cancelled_needs(&steps, &messages) {
+                    cancelled.insert(check.job.clone());
+                }
+            }
+            checks.push(check);
+        }
+        inherit_infra(&mut checks, &gates);
+        let own = run_check(&workflow, &run);
+        if text(&run, "status") == "waiting" {
+            let waits = |check: &Check| check.state == CheckState::WaitingApproval;
+            if !checks.iter().any(waits) {
+                checks.push(job_check(&workflow, &json!({"id": run.get("id"), "name": "approval", "status": "waiting", "html_url": text(&run, "html_url")}), &[]));
+            }
+        } else if let Some(own) = &own
+            && unexplained(&checks, own.state)
+        {
+            checks.push(own.clone());
+        }
+        cancelled.extend(
+            checks
+                .iter()
+                .filter(|check| check.state == CheckState::Done(Conclusion::Cancelled))
+                .map(|check| check.job.clone()),
+        );
+        Ok(RunChecks {
+            run,
+            checks,
+            cancelled,
+            own,
+        })
+    }
+
+    /// The jobs of the latest attempt of a workflow `run`.
+    async fn run_jobs(
+        &self,
+        repository: &GitHubRepositoryRef,
+        run: &Value,
+    ) -> Result<Vec<Value>, Failure> {
+        let id = run.get("id").and_then(Value::as_u64).unwrap_or(0);
+        let jobs = route(repository, &format!("actions/runs/{id}/jobs"));
+        self.pages(&jobs, Some("jobs")).await
+    }
+
+    /// Name the pull request of the runs that list none, where telling them
+    /// apart needs it ([`unlisted_heads`]) and only one has their head. After
+    /// a failed read they stay as they are, each judged for itself.
+    async fn name_pulls(&self, repository: &GitHubRepositoryRef, runs: &mut [Value]) {
+        for head in unlisted_heads(runs) {
+            let pulls = route(
+                repository,
+                &format!("pulls?state=all&head={}", encode_path_segment(&head.1)),
+            );
+            let Some(number) = self
+                .get(&pulls)
+                .await
+                .ok()
+                .and_then(|pulls| only_pull(&pulls, head.0))
+            else {
+                continue;
+            };
+            for run in runs.iter_mut() {
+                if unlisted_head(run).as_ref() == Some(&head) {
+                    run["pull_requests"] = json!([{"number": number}]);
+                }
+            }
+        }
+    }
+
+    /// Whether a later push to the default branch `base` started `run`'s
+    /// workflow again. An answer that lists no runs is a failed read, never a
+    /// "no".
+    async fn superseded(
+        &self,
+        repository: &GitHubRepositoryRef,
+        run: &Value,
+        base: &str,
+    ) -> Result<bool, Failure> {
+        let Some(workflow) = run.get("workflow_id").and_then(Value::as_u64) else {
+            return Ok(false);
+        };
+        let newest = route(
+            repository,
+            &format!(
+                "actions/workflows/{workflow}/runs?branch={}&event=push&per_page=20",
+                encode_path_segment(base)
+            ),
+        );
+        let answer = self.get(&newest).await?;
+        let runs = answer
+            .get("workflow_runs")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                failure(
+                    FailureKind::Other,
+                    format!("{newest}: the answer is no list"),
+                )
+            })?;
+        Ok(runs.iter().any(|newer| newer_push(run, newer, base)))
+    }
+
+    /// The failed steps and failure messages of a failed `job` whose failed
+    /// step is a gate's ([`github_gate_step`]). Its annotations are all read,
+    /// and only for such a step; a failed or cut read gives none.
+    async fn gate_report(
         &self,
         repository: &GitHubRepositoryRef,
         job: &Value,
-    ) -> Option<Vec<String>> {
+    ) -> Option<(Vec<String>, Vec<String>)> {
         let steps: Vec<String> = job
             .get("steps")
             .and_then(Value::as_array)
@@ -1722,12 +1851,12 @@ impl<'a> GitHubRunForge<'a> {
         let id = job.get("id").and_then(Value::as_u64).unwrap_or(0);
         let annotations = route(repository, &format!("check-runs/{id}/annotations"));
         let annotations = self.pages_complete(&annotations, None).await.ok()?;
-        let messages: Vec<String> = annotations
+        let messages = annotations
             .iter()
             .filter(|annotation| text(annotation, "annotation_level") == "failure")
             .map(|annotation| text(annotation, "message"))
             .collect();
-        github_reported_needs(&steps, &messages)
+        Some((steps, messages))
     }
 
     async fn durations(
@@ -2688,12 +2817,8 @@ impl GitHubRunForge<'_> {
         _branch: &str,
         _pipeline: Option<&str>,
     ) -> Result<Option<DefaultCi>, Failure> {
-        let (checks, retries) = self.default_branch_checks(project, commit).await?;
-        Ok((!checks.is_empty()).then(|| DefaultCi {
-            checks,
-            retries,
-            ..DefaultCi::default()
-        }))
+        let read = self.default_branch_checks(project, commit).await?;
+        Ok((!read.checks.is_empty() || !read.superseded.is_empty()).then_some(read))
     }
 
     async fn landed_files(

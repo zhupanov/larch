@@ -28,7 +28,9 @@ use larch_core::implement_epic::{
     installation::INSTALLATION_FILE,
     ledger::loop_key,
     limit::parse_count,
-    looping::{End, answer_entry, decide_end, end_lines, parse_session},
+    looping::{
+        End, SessionHandback, SessionVerdict, answer_entry, decide_end, end_lines, parse_session,
+    },
     origins::{Input, answering},
     panel_pins::ReviewerProbe,
     settings::{
@@ -623,14 +625,49 @@ pub fn take_answers(dir: &Path, session: u32) -> Result<String, String> {
 /// # Errors
 /// Fails on a file error.
 pub fn conclude(dir: &Path) -> Result<Vec<String>, String> {
+    conclude_checked(dir, None)
+}
+
+/// Refuse a `done` of a protocol-2 loop with no `sessions.tsv` whose run is
+/// not session `n`'s, or is not one `finish` completed (#9777), by what a run
+/// of that age has: its `epic` and `session` files, its state and its summary.
+fn check_old_done(epic: &str, n: u32, handback: &SessionHandback) -> Result<(), String> {
+    let run = Path::new(&handback.run);
+    let session = read(run, "session");
+    if read(run, "epic").trim() != epic
+        || session.split_whitespace().next() != Some(n.to_string().as_str())
+    {
+        return Err(format!("run {} is not session {n}'s", run.display()));
+    }
+    let summary = handback.summary.clone().unwrap_or_default();
+    ledger::check_finished(run, Path::new(&summary))
+}
+
+/// [`conclude`], a `done` checked as protocol 2 does when `epic_now`, which
+/// reads the epic, is given.
+fn conclude_checked(
+    dir: &Path,
+    epic_now: Option<ledger::EpicNow<'_>>,
+) -> Result<Vec<String>, String> {
     let epic = read(dir, "epic").trim().to_owned();
     let session = sessions(dir);
     let text = read(dir, &format!("session-{session}.md"));
-    let parsed = if text.trim().is_empty() {
+    let mut parsed = if text.trim().is_empty() {
         Err("the hand-back is missing".to_owned())
     } else {
         parse_session(&text, session)
     };
+    if let (Some(epic_now), Ok(handback)) = (epic_now, &parsed)
+        && handback.verdict == SessionVerdict::Done
+    {
+        let checked = match check_old_done(&epic, session, handback) {
+            Ok(()) => ledger::check_closed(Path::new(&handback.run), &epic_now(&epic)?),
+            refused => refused,
+        };
+        if let Err(why) = checked {
+            parsed = Err(why);
+        }
+    }
     let previous_broken = dir.join("broken").exists();
     let waiting = parsed.as_ref().ok().map_or_default(|handback| {
         let run = Path::new(&handback.run);
@@ -710,15 +747,14 @@ pub fn end_loop(
     // A trial loop of protocol 2 started before #9157 keeps no `sessions.tsv`.
     let lines = if dir.join(ledger::LEDGER).exists() {
         let root = lookup("CLAUDE_PLUGIN_ROOT");
-        ledger::conclude(dir, &ledger::read_body, pace, root.as_deref())?
+        ledger::conclude(dir, &ledger::read_epic, pace, root.as_deref())?
     } else {
-        conclude(dir)?
+        conclude_checked(dir, Some(&ledger::read_epic))?
     };
     // What `scripts/larch.sh`, which reads no ledger for it, tells an
     // operator to resume a refused run with.
-    let resume = lines.iter().find_map(|line| line.strip_prefix("resume\t"));
     let file = dir.join("resume");
-    let text = resume.map_or_default(|command| format!("{command}\n"));
+    let text = super::allowance::kept_command(&epic, &lines);
     // The verdict is in the ledger: the lines are printed and the lock is let
     // go of all the same, and no earlier stop's command stays.
     if let Err(why) = write_atomic(&file, &text) {

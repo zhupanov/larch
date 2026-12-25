@@ -618,19 +618,37 @@ pub fn default_job_reason(job: &GitLabJob, trace: Option<&str>) -> Option<String
         .map(|reason| gitlab_default_reason(reason.as_wire(), trace).to_owned())
 }
 
-/// A commit as read; one with no id or no committer time fails.
-fn branch_commit(commit: GitLabCommit) -> Result<BranchCommit, Failure> {
-    let time = commit.committed_date.as_deref().and_then(parse_utc);
-    let (Some(time), false) = (time, commit.id.is_empty()) else {
+/// A commit's id and parents; one with no id or no list of parents fails.
+fn commit_view(id: String, parents: Option<Vec<String>>) -> Result<Commit, Failure> {
+    if id.is_empty() {
         return Err(Failure::new(
             FailureKind::Other,
-            "a GitLab commit has no id or no committer time",
+            "the GitLab commit has no id",
+        ));
+    }
+    let Some(parents) = parents else {
+        return Err(Failure::new(
+            FailureKind::Other,
+            format!("GitLab commit {id} has no list of parents"),
+        ));
+    };
+    Ok(Commit { id, parents })
+}
+
+/// A commit as read: one with no id, no list of parents (which would read as
+/// a root) or no committer time fails.
+fn branch_commit(commit: GitLabCommit) -> Result<BranchCommit, Failure> {
+    let Commit { id, parents } = commit_view(commit.id, commit.parent_ids)?;
+    let Some(time) = commit.committed_date.as_deref().and_then(parse_utc) else {
+        return Err(Failure::new(
+            FailureKind::Other,
+            format!("GitLab commit {id} has no committer time"),
         ));
     };
     Ok(BranchCommit {
-        sha: commit.id,
+        sha: id,
         time,
-        parents: commit.parent_ids.unwrap_or_default(),
+        parents,
         message: commit.message.unwrap_or_default(),
     })
 }
@@ -2653,6 +2671,7 @@ impl GitLabRunForge<'_> {
             url: self.pipeline_url(&project, &pipeline),
             checks,
             retries,
+            ..DefaultCi::default()
         }))
     }
 
@@ -3071,16 +3090,7 @@ impl GitLabRunForge<'_> {
             .commit(&project(project_path)?, sha, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
-        if commit.id.is_empty() {
-            return Err(Failure::new(
-                FailureKind::Other,
-                "the GitLab commit has no id",
-            ));
-        }
-        Ok(Commit {
-            id: commit.id,
-            parents: commit.parent_ids.unwrap_or_default(),
-        })
+        commit_view(commit.id, commit.parent_ids)
     }
 
     async fn commits_between(

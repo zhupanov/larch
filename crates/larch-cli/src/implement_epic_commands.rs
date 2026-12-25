@@ -7,6 +7,7 @@
 //! never interpret issue text, comments, or hand-backs beyond their fixed
 //! grammars. Only the session agent writes the state tables.
 
+mod allowance;
 mod approvals;
 mod authorizing;
 pub mod binding;
@@ -39,6 +40,7 @@ mod origins;
 mod panel_briefs;
 mod record_session;
 mod recording;
+mod recovering;
 mod replying;
 mod reports;
 pub mod review_cli;
@@ -132,6 +134,8 @@ pub enum ImplementEpicCommand {
     /// or in every step directory of the run, by their registry entries.
     #[command(name = "stop-jobs")]
     StopJobs(StopJobsArgs),
+    /// Protocol 2: reconcile the steps a broken session left with what of it may still run (#9777)
+    Recover(RecoverArgs),
     /// Check a worker hand-back's counts against its file (section 5, Checks of fixes).
     #[command(name = "check-worker")]
     CheckWorker(CheckWorkerArgs),
@@ -580,6 +584,15 @@ pub struct RecordArgs {
     /// Protocol 2: check the reply's form alone, changing nothing.
     #[arg(long, requires = "reply")]
     check: bool,
+}
+
+#[derive(Args)]
+pub struct RecoverArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The question whose recorded answer says the agents it names stopped.
+    #[arg(long)]
+    confirmed: Option<String>,
 }
 
 #[derive(Args)]
@@ -1494,6 +1507,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
     if let Some(root) = installation::admit_verb(&command)? {
         return Err(installation::hand_over(&root));
     }
+    recovering::admit(&command)?;
     dispatch_verb(command)
 }
 
@@ -1545,6 +1559,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::Log(LogArgs { run, .. })
         | C::Deadline(DeadlineArgs { run, .. })
         | C::StopJobs(StopJobsArgs { run, .. })
+        | C::Recover(RecoverArgs { run, .. })
         | C::RoundPost(RoundPostArgs { run, .. })
         | C::RoundFetch(RoundFetchArgs { run, .. })
         | C::RoundReview(RoundFetchArgs { run, .. })
@@ -1635,6 +1650,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Deadline(args) => steps::deadline(&args),
         C::Record(args) => replying::record(&args),
         C::StopJobs(args) => replying::stop_jobs(&args),
+        C::Recover(args) => recovering::recover(&args),
         C::CheckWorker(args) => steps::check_worker(&args),
         C::Round(args) => round_files::round(&args),
         C::RoundPost(args) => round_files::round_post(&args),
@@ -1837,28 +1853,6 @@ impl Run {
         self.write("started", &render_list(&lists.started))?;
         self.write("finished", &render_list(&lists.finished))?;
         self.write("running", &render_list(&lists.running))
-    }
-
-    /// The run's limit (protocol 2, #9161): its `limit` file, `<n>/<since>`,
-    /// or `None` for a run with no limit.
-    ///
-    /// # Errors
-    /// Refuses a `limit` file of another form.
-    pub fn limit(&self) -> Result<Option<larch_core::implement_epic::limit::RunLimit>, String> {
-        let text = self.read(LIMIT_FILE);
-        let text = text.trim();
-        if text.is_empty() {
-            return Ok(None);
-        }
-        larch_core::implement_epic::limit::RunLimit::parse(text)
-            .map(Some)
-            .map_err(|why| format!("{}: {why}", self.dir.join(LIMIT_FILE).display()))
-    }
-
-    /// The steps a limited run has counted, in the order counted.
-    #[must_use]
-    pub fn counted(&self) -> Vec<String> {
-        parse_list(&self.read(COUNTED_FILE))
     }
 
     /// The step's directory, created on demand, as its real path: a step

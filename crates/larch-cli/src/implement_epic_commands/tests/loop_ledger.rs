@@ -7,7 +7,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     use super::super::{World, lines, names, panel};
     use crate::implement_epic_commands::{
         Run, StartRunArgs, WaitingSettleArgs,
-        binding::Pace,
+        binding::{Pace, with_forge},
         bindings::bindings_dir,
         checkpoint::start_run,
         ledger::{self, RUN_TSV, read_pairs, v2_loop_dir},
@@ -28,6 +28,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         operator_answers::{ANSWERED, ANSWERED_HEADER, ASKED_HEADER, BOUND, BOUND_HEADER},
         panel_pins::{Cli, ReviewerProbe},
         settings::{protocol_1_loop_removed, protocol_1_removed},
+        table::StepState,
     };
     use sha2::{Digest, Sha256};
     use std::{
@@ -57,7 +58,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     pub(in crate::implement_epic_commands::tests) struct Loop {
         pub(in crate::implement_epic_commands::tests) world: World,
         root: tempfile::TempDir,
-        transcript: PathBuf,
+        pub(in crate::implement_epic_commands::tests) transcript: PathBuf,
         pub(in crate::implement_epic_commands::tests) epic: &'static str,
     }
 
@@ -218,6 +219,12 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             .expect("hand-back");
         }
 
+        /// Reopen the epic, for a new loop or as if `finish` was refused.
+        pub(in crate::implement_epic_commands::tests) fn reopen(&self) {
+            let mut state = self.world.forge.state();
+            state.issues.get_mut(self.epic).expect("epic").open = true;
+        }
+
         fn ledger(&self) -> Vec<(String, String, String)> {
             parse_ledger(&fs::read_to_string(self.dir().join("sessions.tsv")).expect("ledger"))
                 .expect("ledger rows")
@@ -249,6 +256,32 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             .iter()
             .find_map(|line| line.strip_prefix(&format!("{key}\t")))
             .unwrap_or_else(|| panic!("no `{key}` line in {printed:?}"))
+    }
+
+    /// Finish `run` as `finish` leaves it: each step done, nothing waiting, the
+    /// epic closed, and the summary, whose path it gives.
+    pub(in crate::implement_epic_commands::tests) fn finished(run: &Path) -> PathBuf {
+        let open = Run {
+            dir: run.to_path_buf(),
+        };
+        let mut table = open.table().unwrap_or_default();
+        for step in &mut table.steps {
+            step.state = StepState::Done;
+        }
+        open.save_table(&table).expect("state");
+        open.save_waiting(&[]).expect("waiting");
+        let epic = read_pairs(&run.join("run.tsv"))
+            .remove("epic")
+            .expect("epic");
+        let url = with_forge(&epic, async |forge, _| {
+            forge.close_epic(&epic).await.expect("close");
+            Ok(forge.read_epic(&epic).await.expect("epic").url)
+        })
+        .expect("url");
+        let summary = run.join("summary.md");
+        let text = blocks::summary_two(&url, "Ship it", 1, &[], &[], "All done.");
+        fs::write(&summary, text).expect("summary");
+        summary
     }
 
     fn listing(dir: &Path) -> Vec<(String, String)> {
@@ -630,10 +663,8 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 let run = looped.run(n, &id);
                 let file = run.join("continue.md");
                 fs::write(&file, CONTINUATION).expect("continuation");
-                let summary = run.join("summary.md");
-                fs::write(&summary, "All done.\n").expect("summary");
                 let (continuation, summary) = if verdict == "done" {
-                    ("none".to_owned(), summary.display().to_string())
+                    ("none".to_owned(), finished(&run).display().to_string())
                 } else {
                     (file.display().to_string(), "none".to_owned())
                 };
@@ -649,6 +680,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 expected.push((n.to_string(), verdict.to_owned(), "a reason".to_owned()));
             }
             assert_eq!(looped.ledger(), expected);
+            looped.reopen();
 
             // A `next` whose file is missing, then a `done` with an empty summary.
             looped.start();
@@ -1048,7 +1080,8 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     }
 
     /// Acceptance 12: `ask` reads the questions of the session's own run,
-    /// never a run with the same number under another scratch root.
+    /// never a run with the same number under another scratch root, whose
+    /// hand-back is broken (#9777).
     #[test]
     fn ask_reads_the_sessions_own_run() {
         for kind in KINDS {
@@ -1070,8 +1103,9 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             let second = value(&looped.start(), "id").to_owned();
             let own = looped.run(2, &second);
             waiting(&own, "Which way now?");
-            // The hand-back names the older run; its own run is found beside the loop's.
-            looped.hand_back(2, "blocked", &older, &file.display().to_string(), "none");
+            let file = own.join("continue.md");
+            fs::write(&file, CONTINUATION).expect("continuation");
+            looped.hand_back(2, "blocked", &own, &file.display().to_string(), "none");
             let printed = looped.end();
             assert_eq!(printed[0], "ask\tblocked\ta reason");
             assert_eq!(printed[1], "question\tq3\t-\tWhich way now?");
@@ -1104,12 +1138,16 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 "none",
             );
             let printed = looped.end();
-            assert_eq!(printed[1], "question\tq3\t-\tWhich way now?", "{printed:?}");
             assert_eq!(
-                printed[2],
-                format!("resume\t/implement-epic {}", looped.epic),
-                "not the other run's file"
+                printed,
+                [format!(
+                    "start\tbroken\trun {} is not session 3's",
+                    elsewhere.display()
+                )]
             );
+            let asked = fs::read_to_string(looped.dir().join("asked.tsv")).expect("asked");
+            assert!(asked.contains("Which way now?"), "{asked}");
+            assert!(!asked.contains("Another"), "{asked}");
         }
     }
 
@@ -1490,8 +1528,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             let id = value(&looped.start(), "id").to_owned();
             let run = looped.run(4, &id);
             waiting(&run, &rows);
-            let summary = run.join("summary.md");
-            fs::write(&summary, "All done.\n").expect("summary");
+            let summary = finished(&run);
             looped.hand_back(4, "done", &run, "none", &summary.display().to_string());
             assert_eq!(looped.end()[0], "done");
             assert!(!looped.dir().join("asked.tsv").exists());
@@ -1881,11 +1918,11 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             let brief = fs::read_to_string(looped.dir().join("session-2-brief.md")).expect("brief");
             assert_eq!(brief, "Session 2. Tripwire: 40.00.\n");
             let run = looped.run(2, value(&printed, "id"));
-            let summary = run.join("summary.md");
-            fs::write(&summary, "All done.\n").expect("summary");
+            let summary = finished(&run);
             looped.hand_back(2, "done", &run, "none", &summary.display().to_string());
             assert_eq!(looped.end()[0], "done");
             assert!(!kept.exists());
+            looped.reopen();
             assert_eq!(value(&looped.start(), "tripwire"), "none");
         }
     }
@@ -1979,9 +2016,13 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 "none",
             );
             let printed = looped.end();
-            assert_eq!(printed[1], "tripped\t-\tunread: no run of session 2");
-            assert_eq!(printed.len(), 3, "{printed:?}");
-            assert!(printed[2].starts_with("resume\t"), "{printed:?}");
+            assert_eq!(
+                printed,
+                [format!(
+                    "start\tbroken\trun {} is not session 2's",
+                    elsewhere.display()
+                )]
+            );
         }
     }
 

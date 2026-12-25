@@ -8,21 +8,24 @@
 use super::{
     Outcome, Run, Verb,
     cleaning::CLONES,
+    file_names,
     ledger::{RUN_TSV, read_pairs},
     read_file,
     recording::RECORDED,
     round_files::{
         CARRIED, RoundLock, listable, lock_seconds, mend_carried, write_carried, write_durable,
     },
-    steps::check_continuation_for,
+    steps::{HANDBACK_RECORDED, check_continuation_for, skill_agent},
 };
 use larch_core::implement_epic::{
     continuation::{Named, never_carried, trim_recorded},
     handback::{
-        recording::{RecordLine, digest},
+        recording::{self, RecordLine, digest},
         v2::{parse_owner_v2, prepare},
     },
-    table::StepState,
+    reports::HANDBACK_LEDGER,
+    skill_step,
+    table::{StepKind, StepState},
 };
 use std::{
     collections::BTreeMap,
@@ -91,11 +94,14 @@ fn no_symlink_below(base: &Path, path: &Path) -> Result<(), String> {
 struct Plan<'a> {
     run: &'a Run,
     copies: Vec<Copy>,
+    /// Whether a newer file, and the hand-back, replaces the run's own.
+    newer: bool,
 }
 
 impl Plan<'_> {
-    /// Plan one file, unless it is never carried, the run has it already,
-    /// or an earlier directory gave it (a `conflict` when the bytes differ).
+    /// Plan one file, unless it is never carried, the run has it already
+    /// (with `newer`, as new a one), or an earlier directory gave it (a
+    /// `conflict` when the bytes differ).
     fn file(
         &mut self,
         source: &mut Source,
@@ -105,7 +111,8 @@ impl Plan<'_> {
         before: Option<jiff::Timestamp>,
     ) -> Result<(), String> {
         let name = rel.rsplit('/').next().unwrap_or(rel);
-        if never_carried(name) {
+        // A mark of a record the broken session's checkpoint may not hold.
+        if never_carried(name) || self.newer && name == HANDBACK_RECORDED {
             return Ok(());
         }
         let mut bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -130,7 +137,14 @@ impl Plan<'_> {
         }
         let own = self.run.dir.join("steps").join(step).join(rel);
         if fs::symlink_metadata(&own).is_ok() {
-            return Ok(());
+            // A recovery brings the hand-back whatever the age of the one it
+            // replaces, which is accounted for, and replaces none moved aside.
+            let replaces = self.newer
+                && !moved_aside(name)
+                && (rel == "handback.md" || modified(&own)? < modified(path)?);
+            if !replaces {
+                return Ok(());
+            }
         }
         if !listable(rel) {
             return Err(refused(path, "its name has a line break"));
@@ -344,6 +358,7 @@ pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
     let mut plan = Plan {
         run: &run,
         copies: Vec::new(),
+        newer: false,
     };
     let mut sources = Vec::new();
     for name in &dirs {
@@ -386,48 +401,223 @@ fn last_checkpoint(run: &Run) -> Option<jiff::Timestamp> {
 
 /// The `ahead` and `invalid` lines (rule 7).
 fn ahead(run: &Run, steps: &[&str]) -> Result<Vec<String>, String> {
-    let table = run.table()?;
-    let since = last_checkpoint(run);
     let mut lines = Vec::new();
     for step in steps {
         let dir = run.dir.join("steps").join(step);
-        let file = dir.join("handback.md");
-        let Ok(bytes) = fs::read(&file) else {
-            continue;
-        };
-        let written =
-            jiff::Timestamp::try_from(modified(&file)?).map_err(|error| error.to_string())?;
-        let digest = digest(&bytes);
         let recorded = fs::read_to_string(dir.join(RECORDED)).unwrap_or_default();
-        if recorded
-            .lines()
-            .filter_map(RecordLine::parse)
-            .any(|line| line.replays(&digest, written))
-        {
-            continue;
-        }
-        let Some(row) = table.get(step) else {
-            continue;
-        };
-        if matches!(
-            row.state,
-            StepState::Merged | StepState::Done | StepState::Dropped
-        ) || since.is_some_and(|time| written < time)
-        {
-            continue;
-        }
-        let checked = String::from_utf8(bytes)
-            .map_err(|_| "not UTF-8 text".to_owned())
-            .and_then(|text| prepare(&table, &parse_owner_v2(&text, step)?));
-        lines.push(match checked {
-            Ok(handback) => format!(
-                "ahead {step} {} {} {}",
-                row.state.as_str(),
-                handback.owner.verdict.as_str(),
-                file.display()
-            ),
-            Err(why) => format!("invalid {step} {why}"),
+        lines.extend(ahead_line(run, step, &dir.join("handback.md"), &recorded)?);
+    }
+    Ok(lines)
+}
+
+/// The `ahead` or `invalid` line of the hand-back `file` of `step`: none when
+/// `recorded` replays it, or the epic's state is past it.
+fn ahead_line(
+    run: &Run,
+    step: &str,
+    file: &Path,
+    recorded: &str,
+) -> Result<Option<String>, String> {
+    let Ok(bytes) = fs::read(file) else {
+        return Ok(None);
+    };
+    let written = stamp(file)?;
+    let digest = digest(&bytes);
+    if replayed(recorded, &digest, written) {
+        return Ok(None);
+    }
+    if last_checkpoint(run).is_some_and(|time| written < time) {
+        return Ok(None);
+    }
+    outstanding(run, step, file, bytes)
+}
+
+/// Whether a step in `state` hides every hand-back of it still to be recorded.
+pub const fn is_past(state: StepState) -> bool {
+    matches!(
+        state,
+        StepState::Merged | StepState::Done | StepState::Dropped
+    )
+}
+
+/// The `ahead` or `invalid` line of the hand-back `bytes` of `file`, which no
+/// record is known of: none when the state is past the step.
+fn outstanding(
+    run: &Run,
+    step: &str,
+    file: &Path,
+    bytes: Vec<u8>,
+) -> Result<Option<String>, String> {
+    let table = run.table()?;
+    let Some(row) = table.get(step) else {
+        return Ok(None);
+    };
+    if is_past(row.state) {
+        return Ok(None);
+    }
+    let checked = String::from_utf8(bytes)
+        .map_err(|_| "not UTF-8 text".to_owned())
+        .and_then(|text| {
+            if row.kind == StepKind::Skill {
+                return Ok(skill_step::parse_for(&text, step, 2)?.verdict());
+            }
+            let handback = prepare(&table, &parse_owner_v2(&text, step)?)?;
+            Ok(handback.owner.verdict.as_str())
         });
+    Ok(Some(match checked {
+        Ok(verdict) => format!(
+            "ahead {step} {} {verdict} {}",
+            row.state.as_str(),
+            file.display()
+        ),
+        Err(why) => format!("invalid {step} {why}"),
+    }))
+}
+
+fn stamp(path: &Path) -> Result<jiff::Timestamp, String> {
+    jiff::Timestamp::try_from(modified(path)?).map_err(|error| error.to_string())
+}
+
+/// Whether `name` is a hand-back moved aside: `handback-changed.md`, or the
+/// `handback-changed-<k>.md` of a recovery.
+fn moved_aside(name: &str) -> bool {
+    name.starts_with("handback-changed")
+}
+
+/// Whether the run `of` accounted for the hand-back of `digest`, last written
+/// at `written`: it recorded it, `kept` saying whether a checkpoint after the
+/// record must have kept that, or moved it aside.
+fn accounted(of: &Run, step: &str, digest: &str, written: jiff::Timestamp, kept: bool) -> bool {
+    let dir = of.dir.join("steps").join(step);
+    let mut recorded = fs::read_to_string(dir.join(RECORDED)).unwrap_or_default();
+    if kept {
+        recorded = stamp(&of.dir.join("epic.md"))
+            .ok()
+            .and_then(|time| trim_recorded(&recorded, time))
+            .unwrap_or_default();
+    }
+    // A move and a carry keep the file's time, so an equal one is this very
+    // hand-back, not another agent's with the same text.
+    replayed(&recorded, digest, written)
+        || file_names(&dir)
+            .iter()
+            .filter(|name| moved_aside(name))
+            .any(|name| is_file_of(&dir.join(name), digest, written))
+        || kept && skill_recorded(of, step, digest, written)
+}
+
+/// Whether the run `of` recorded the skill hand-back of `digest`, last written
+/// at `written`, and then checkpointed, by what a larch before #9777 left,
+/// which wrote no `recorded.tsv` line for it: the ledger's last row is its
+/// own, and the mark of its record is later than it and earlier than the
+/// checkpoint. The mark has whole seconds, so an equal second proves nothing,
+/// nor does a mark carried from another run, whose checkpoint this isn't.
+fn skill_recorded(of: &Run, step: &str, digest: &str, written: jiff::Timestamp) -> bool {
+    let dir = of.dir.join("steps").join(step);
+    let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_default();
+    let in_order = read(HANDBACK_RECORDED)
+        .trim()
+        .parse::<jiff::Timestamp>()
+        .is_ok_and(|marked| {
+            written < marked
+                && stamp(&of.dir.join("epic.md"))
+                    .is_ok_and(|time| marked.as_second() < time.as_second())
+        });
+    in_order
+        && !read(CARRIED).lines().any(|name| name == HANDBACK_RECORDED)
+        && is_file_of(&dir.join("handback.md"), digest, written)
+        && skill_step::parse_for(&read("handback.md"), step, 2).is_ok_and(|handback| {
+            let row = handback.row(&skill_agent(&dir, step));
+            read(HANDBACK_LEDGER).lines().last() == Some(row[1..].join("\t").as_str())
+        })
+}
+
+/// Whether a line of `recorded` replays the hand-back of `digest`, last
+/// written at `written`.
+fn replayed(recorded: &str, digest: &str, written: jiff::Timestamp) -> bool {
+    recorded
+        .lines()
+        .filter_map(RecordLine::parse)
+        .any(|line| line.replays(digest, written))
+}
+
+/// Whether `file` has the bytes of `digest` and was last written at `written`.
+fn is_file_of(file: &Path, digest: &str, written: jiff::Timestamp) -> bool {
+    stamp(file).is_ok_and(|time| time == written)
+        && fs::read(file).is_ok_and(|bytes| recording::digest(&bytes) == digest)
+}
+
+/// The `ahead` or `invalid` line of the hand-back a broken session's run `old`
+/// left for `step` (#9777), and whether [`carry_step`] has still to bring it
+/// into `run`. None once a run accounted for it: `old`, `run`, or one of the
+/// runs `between` them. A newer hand-back in `run` accounts for none.
+///
+/// The epic's last checkpoint accounts for none: it says when a session wrote
+/// the state, not that this hand-back is in it.
+///
+/// # Errors
+/// Names a file that can't be read.
+pub fn left_handback(
+    run: &Run,
+    old: &Run,
+    between: &[Run],
+    step: &str,
+) -> Result<Option<(String, bool)>, String> {
+    let theirs = old.dir.join("steps").join(step).join("handback.md");
+    if !theirs.is_file() {
+        return Ok(None);
+    }
+    let bytes = fs::read(&theirs).map_err(|error| format!("{}: {error}", theirs.display()))?;
+    let (digest, written) = (digest(&bytes), stamp(&theirs)?);
+    let kept = |of: &Run| accounted(of, step, &digest, written, true);
+    if kept(old) || between.iter().any(kept) || accounted(run, step, &digest, written, false) {
+        return Ok(None);
+    }
+    let own = run.dir.join("steps").join(step).join("handback.md");
+    let to_carry = !is_file_of(&own, &digest, written);
+    let file = if to_carry { &theirs } else { &own };
+    Ok(outstanding(run, step, file, bytes)?.map(|line| (line, to_carry)))
+}
+
+/// Whether the hand-back `run` has for `step` is still to be recorded, as
+/// `continuation-read` tells it.
+///
+/// # Errors
+/// Names a file that can't be read.
+pub fn own_waits(run: &Run, step: &str) -> Result<bool, String> {
+    Ok(!ahead(run, &[step])?.is_empty())
+}
+
+/// Carry the directory of `step` from a broken session's run `old` into `run`,
+/// each file newer there than here, and its hand-back: the one of `run` must
+/// be accounted for.
+///
+/// # Errors
+/// As [`read`], copying nothing.
+pub fn carry_step(run: &Run, old: &Run, step: &str) -> Result<Vec<String>, String> {
+    let no_root = || format!("{} has no run root", old.dir.display());
+    let root = old.dir.parent().ok_or_else(no_root)?;
+    let name = old.dir.file_name().ok_or_else(no_root)?.to_string_lossy();
+    let real_root =
+        fs::canonicalize(root).map_err(|error| format!("{}: {error}", root.display()))?;
+    let named = Named {
+        run_dir: name.to_string(),
+        step: step.to_owned(),
+        path: String::new(),
+    };
+    let mut plan = Plan {
+        run,
+        copies: Vec::new(),
+        newer: true,
+    };
+    let source = plan.source(root, &real_root, &name, &[&named])?;
+    let mut lines = plan.copy()?;
+    if let Some(source) = source {
+        lines.insert(
+            0,
+            format!("carried {} {}", source.copies, source.dir.display()),
+        );
+        lines.extend(source.notes);
     }
     Ok(lines)
 }
