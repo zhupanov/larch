@@ -557,6 +557,22 @@ pub fn refuse_hiding(run: &Run, step: &str, bytes: &[u8]) -> Result<(), String> 
     Ok(())
 }
 
+/// The run and the step of a command that would assign, land, close or clean
+/// a step.
+pub(super) fn acting(command: &super::ImplementEpicCommand) -> Option<(&PathBuf, &String)> {
+    use super::ImplementEpicCommand as C;
+    match command {
+        C::Step(args) if args.operation != "give-up" => Some((&args.run, &args.step)),
+        C::Brief(args) if args.work.is_none() => Some((&args.run, &args.step)),
+        C::Land(args) if !args.check => Some((&args.run, &args.step)),
+        C::Clean(args) => Some((&args.run, &args.step)),
+        C::Chore(args) | C::ReformatDo(args) | C::SkillRecord(args) => {
+            Some((&args.run, &args.step))
+        }
+        _ => None,
+    }
+}
+
 /// Refuse a command that would assign, record, land, close or clean a held
 /// step.
 ///
@@ -565,13 +581,11 @@ pub fn refuse_hiding(run: &Run, step: &str, bytes: &[u8]) -> Result<(), String> 
 pub fn admit(command: &super::ImplementEpicCommand) -> Result<(), String> {
     use super::ImplementEpicCommand as C;
     let (run, step) = match command {
-        C::Step(args) if args.operation != "give-up" => (&args.run, &args.step),
-        C::Brief(args) if args.work.is_none() => (&args.run, &args.step),
-        C::Land(args) if !args.check => (&args.run, &args.step),
-        C::Clean(args) => (&args.run, &args.step),
-        C::Chore(args) | C::ReformatDo(args) | C::SkillRecord(args) => (&args.run, &args.step),
         C::Record(args) if !args.check => (&args.run, &args.step),
-        _ => return Ok(()),
+        _ => match acting(command) {
+            Some(named) => named,
+            None => return Ok(()),
+        },
     };
     let clean = matches!(command, C::Clean(_));
     let record = matches!(command, C::Record(_) | C::SkillRecord(_));

@@ -360,18 +360,13 @@ fn refuse_but(run: &Run, step: &str, carried_is_free: bool) -> Result<(), String
 pub(super) fn admit(command: &super::ImplementEpicCommand) -> Result<(), String> {
     use super::ImplementEpicCommand as C;
     let (run, step) = match command {
-        C::Step(args) if args.operation != "give-up" => (&args.run, &args.step),
-        C::Brief(args) if args.work.is_none() => (&args.run, &args.step),
-        C::Land(args) if !args.check => (&args.run, &args.step),
         C::LandRecord(args) => (&args.run, &args.step),
         C::ReformatRecord(args) => (&args.run, &args.step),
-        C::Clean(args) => (&args.run, &args.step),
-        C::Chore(args)
-        | C::ReformatDo(args)
-        | C::ReformatCheck(args)
-        | C::SkillRecord(args)
-        | C::SplitStart(args) => (&args.run, &args.step),
-        _ => return Ok(()),
+        C::ReformatCheck(args) | C::SplitStart(args) => (&args.run, &args.step),
+        _ => match super::recovering::acting(command) {
+            Some(named) => named,
+            None => return Ok(()),
+        },
     };
     let review = matches!(command, C::Step(args) if args.operation == "review");
     // A path that is no run directory is left to the verb to refuse.
