@@ -1265,8 +1265,10 @@ fn a_target_leader_can_exit_while_a_term_resistant_descendant_remains_owned() {
 }
 
 /// A script's child in a process group of its own that ignores TERM, as a
-/// reviewer's CLI may: it writes its PID to `$2` once it does.
-const NESTED: &str = r#"perl -e 'setpgrp(0, 0); $SIG{TERM} = "IGNORE"; open(F, ">", $ARGV[0]); print F "$$\n"; close(F); sleep 120' "$2" & "#;
+/// reviewer's CLI may: it writes its PID to `$2` once it does. It lives as long
+/// as that file, so it ends with the sandbox, or after ten minutes should the
+/// test itself be killed.
+const NESTED: &str = r#"perl -e 'setpgrp(0, 0); $SIG{TERM} = "IGNORE"; open(F, ">", $ARGV[0]); print F "$$\n"; close(F); for (1 .. 600) { last unless -e $ARGV[0]; sleep 1 }' "$2" & "#;
 
 /// Start `script` as an epic landing with a stop grace of `grace_s`, and
 /// `$2` a file it may write: its registry row and that file. A stand-in for
@@ -1414,31 +1416,14 @@ fn kill_daemon(entry: &RegistryEntry) {
     assert!(!pid_is_live(entry.daemon.pid), "daemon did not exit");
 }
 
-/// Wait in chunks of a second until the job is reported dead. Each chunk that
-/// says `WAIT` ends near its limit and leaves the recovery to the next, and
-/// none reports the end while the group `nested` has a member.
-fn assert_recovered_in_chunks(sandbox: &Sandbox, step: &str, nested: i32) {
-    let tmpdir = sandbox.session(step);
-    let deadline = Instant::now() + DEADLINE;
-    let mut retries = 0;
-    loop {
-        let started = Instant::now();
-        let out = wait_once(sandbox, step, &tmpdir, "1");
-        let took = started.elapsed();
-        if out.contains("BGJOB_STATUS=DEAD") {
-            assert!(out.contains("daemon-dead-recovered"), "{out}");
-            assert!(!group_is_live(nested), "{step} ended with {nested} alive");
-            break;
-        }
-        assert!(out.contains("BGJOB_RECOVERY=retryable"), "{out}");
-        assert!(out.contains("stop-time-limit"), "{out}");
-        // Well below the grace, which one chunk would else have waited out.
-        assert!(took < Duration::from_secs(5), "a chunk took {took:?}");
-        assert!(group_is_live(nested), "a recovery took too long to end");
-        retries += 1;
-        assert!(Instant::now() < deadline, "{step} never ended");
-    }
-    assert!(retries > 0, "the grace ended within one chunk");
+/// Wait once, for `limit_s`, on a job whose grace is far from over: the chunk
+/// ends at its limit, leaves the recovery to the next and reports no end.
+fn assert_chunk_leaves_the_recovery(sandbox: &Sandbox, step: &str, limit_s: &str, nested: i32) {
+    let out = wait_once(sandbox, step, &sandbox.session(step), limit_s);
+    assert!(out.contains("BGJOB_STATUS=WAIT"), "{out}");
+    assert!(out.contains("BGJOB_RECOVERY=retryable"), "{out}");
+    assert!(out.contains("stop-time-limit"), "{out}");
+    assert!(group_is_live(nested), "{nested} ended within the grace");
 }
 
 #[test]
@@ -1446,14 +1431,31 @@ fn a_dead_daemons_epic_job_is_recovered_only_once_its_nested_child_is_gone() {
     let sandbox = Sandbox::new();
     let step = "epic-dead-daemon";
     let owner = std::process::id().try_into().expect("pid");
-    // The first chunk's TERM ends the wrapper and the worker, so a later one
-    // knows the child by what the first stored alone.
     let script = format!("{NESTED} wait");
-    let (row, file) = start_landing(&sandbox, step, "6", "60", owner, &script);
-    let entry = read_entry(&row).expect("registry entry");
+    // The grace outlasts every wait below, so the child lives until the test
+    // ends the grace.
+    let (row, file) = start_landing(&sandbox, step, "600", "60", owner, &script);
+    let mut entry = read_entry(&row).expect("registry entry");
     let nested = written_pid(&file);
     kill_daemon(&entry);
-    assert_recovered_in_chunks(&sandbox, step, nested);
+    // On a loaded machine a short chunk can end before it sent its TERM.
+    let ended = ["1", "4", "16", "64"].into_iter().any(|limit_s| {
+        assert_chunk_leaves_the_recovery(&sandbox, step, limit_s, nested);
+        !group_is_live(entry.child.pgid)
+    });
+    assert!(ended, "no chunk ended the worker");
+    // The TERM has ended the wrapper and the worker, so from here on a chunk
+    // knows the child by what an earlier one stored alone.
+    assert_chunk_leaves_the_recovery(&sandbox, step, "1", nested);
+
+    // With the grace over, the recovery itself kills the child, and only then
+    // reports the end.
+    entry.teardown_grace_ms = Some(0);
+    write_entry_at(&entry, Some(&sandbox.registry())).expect("row with no grace left");
+    let settled = wait_once(&sandbox, step, &sandbox.session(step), "64");
+    assert!(settled.contains("BGJOB_STATUS=DEAD"), "{settled}");
+    assert!(!group_is_live(nested), "{step} ended with {nested} alive");
+    assert!(settled.contains("daemon-dead-recovered"), "{settled}");
     // The kill can land in a heartbeat, whose temporary file then stays.
     let cut_short = format!(".tmp.{}.", entry.daemon.pid);
     let left: Vec<_> = fs::read_dir(sandbox.registry())
