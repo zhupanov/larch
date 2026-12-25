@@ -7,7 +7,9 @@
 //! ends `busy`, no attempt spent. Every call stages in directories of its
 //! own, which no other call removes.
 
-use super::{Request, Staged, Target, file_names, read_file};
+use super::{
+    BUSY_EXIT, FAILED_EXIT, Outcome, Request, Staged, Target, Verb, file_names, read_file,
+};
 use crate::implement_epic_commands::{Run, locks};
 use larch_core::{
     hex_lower,
@@ -28,10 +30,10 @@ use std::{
 };
 
 /// The budget the instructions give a call's job.
-const JOB_BUDGET: Duration = Duration::from_secs(7500);
+const JOB_BUDGET: Duration = Duration::from_mins(125);
 
 /// What a job keeps for its forge reads and posts.
-const FORGE_TIME: Duration = Duration::from_secs(300);
+const FORGE_TIME: Duration = Duration::from_mins(5);
 
 /// Between two looks at what another call holds.
 const POLL: Duration = Duration::from_millis(200);
@@ -41,6 +43,21 @@ pub(super) enum Unheld {
     /// Another call held it for the whole wait: the `busy` line.
     Busy(String),
     Failed(String),
+    /// The session is not confirmed as the PR's: the call earns its retry.
+    Unconfirmed(String),
+}
+
+impl Unheld {
+    /// How the call ends, past its lines so far.
+    pub(super) fn end(self, mut lines: Vec<String>) -> Verb {
+        let (line, code) = match self {
+            Self::Busy(line) => (line, BUSY_EXIT),
+            Self::Unconfirmed(why) => (format!("failed {why}"), FAILED_EXIT),
+            Self::Failed(why) => return Err(why),
+        };
+        lines.push(line);
+        Ok(Outcome::with_code(lines, code))
+    }
 }
 
 /// The waits of one call: where the locks are, who asks, and until when.

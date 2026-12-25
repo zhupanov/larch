@@ -437,40 +437,13 @@ pub async fn review_cli(
     round_inputs::held(forge, run, of, &request.prs, request.post.is_some()).await?;
     let apart = Apart::new(run, &request, setup.limits)?;
     let mut lines = Vec::new();
-    let unheld = |unheld, mut lines: Vec<String>| match unheld {
-        Unheld::Busy(line) => {
-            lines.push(line);
-            Ok(Outcome::with_code(lines, BUSY_EXIT))
-        }
-        Unheld::Failed(why) => Err(why),
+    // Held until the call ends, so no other call's answer, usage or total
+    // comes between (#9783).
+    let begun = begin(&apart, forge, &request, &target, &mut lines).await;
+    let (session, handle, held) = match begun {
+        Ok(begun) => begun,
+        Err(why) => return why.end(lines),
     };
-    // The conversation is held from before its session is read for good
-    // until the call ends, so no other call's answer, usage or total comes
-    // between (#9783).
-    let (mut session, mut held) = match hold_session(&apart, &target.dir, &request).await {
-        Ok(held) => held,
-        Err(why) => return unheld(why, lines),
-    };
-    let before = session.resume.clone();
-    let handle = match session.confirm(forge, &request, &target, &mut lines).await {
-        Ok(handle) => handle,
-        Err(why) => {
-            lines.push(format!("failed {why}"));
-            return Ok(Outcome::with_code(lines, FAILED_EXIT));
-        }
-    };
-    if let Some(id) = session
-        .resume
-        .as_deref()
-        .filter(|_| session.resume != before)
-    {
-        // Let go first: no call waits for one conversation holding another.
-        drop(held.take());
-        held = match apart.conversation(request.cli, id).await {
-            Ok(adopted) => Some(adopted),
-            Err(why) => return unheld(why, lines),
-        };
-    }
     match fs::symlink_metadata(target.path()) {
         Ok(meta) if meta.file_type().is_file() => {
             match target.post(forge, &request, &session, &mut lines).await {
@@ -499,7 +472,7 @@ pub async fn review_cli(
     }
     let _clone = match apart.clone(&request.clone).await {
         Ok(clone) => clone,
-        Err(why) => return unheld(why, lines),
+        Err(why) => return why.end(lines),
     };
     let read = read_step(forge, run, &request).await?;
     let source = start_check(&target.dir, &mut request, &read.changes)?;
@@ -539,6 +512,32 @@ pub async fn review_cli(
     let outcome = answer(forge, &request, &staged, &target, &ended, &mut stop, lines).await;
     drop((held, started));
     outcome
+}
+
+/// Hold the conversation the call resumes and confirm it against the PR:
+/// the session, its handle and the hold, which moves to the PR's session
+/// when that one is adopted.
+async fn begin(
+    apart: &Apart,
+    forge: &dyn RunForge,
+    request: &Request,
+    target: &Target,
+    lines: &mut Vec<String>,
+) -> Result<(Session, Option<VendorSessionHandle>, Option<Held>), Unheld> {
+    let (mut session, mut held) = hold_session(apart, &target.dir, request).await?;
+    let before = session.resume.clone();
+    let handle = session
+        .confirm(forge, request, target, lines)
+        .await
+        .map_err(Unheld::Unconfirmed)?;
+    if let Some(id) = session.resume.as_deref()
+        && session.resume != before
+    {
+        // Let go first: no call waits for one conversation holding another.
+        drop(held.take());
+        held = Some(apart.conversation(request.cli, id).await?);
+    }
+    Ok((session, handle, held))
 }
 
 /// Read the reviewer's session of the step and hold its conversation, once
