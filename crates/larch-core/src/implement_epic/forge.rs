@@ -1386,7 +1386,8 @@ pub trait RunForge: Send + Sync {
     /// answer that is no list, or an entry with no number, fails the call.
     fn commit_changes<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<String>>;
     /// A commit by a possibly short id: its full id and its parents. An
-    /// answer that is not exactly one object, or has no id, fails the call.
+    /// answer that is not exactly one object, or has no id or no list of
+    /// parents, fails the call; an empty list is a root commit's.
     fn commit<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Commit>;
     /// The ids of the commits between two refs: those of `to` not in its
     /// merge base with `from`, every page. An answer that is not exactly one

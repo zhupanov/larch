@@ -225,6 +225,7 @@ fn commit_pulls(project: &str, value: &Value) -> Result<Vec<String>, Failure> {
 }
 
 /// A commit answer: exactly one object with its `sha`, and its parents' ids.
+/// One with no list of parents fails, since it would read as a root.
 fn commit_view(value: &Value) -> Result<Commit, Failure> {
     let object = value
         .as_object()
@@ -234,19 +235,24 @@ fn commit_view(value: &Value) -> Result<Commit, Failure> {
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
         .ok_or_else(|| failure(FailureKind::Other, "a commit answer has no sha"))?;
-    let parents = match object.get("parents").and_then(Value::as_array) {
-        None => Vec::new(),
-        Some(parents) => parents
-            .iter()
-            .map(|parent| {
-                parent
-                    .get("sha")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .ok_or_else(|| failure(FailureKind::Other, "a commit's parent has no sha"))
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-    };
+    let parents = object
+        .get("parents")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            failure(
+                FailureKind::Other,
+                format!("commit {id} has no list of parents"),
+            )
+        })?
+        .iter()
+        .map(|parent| {
+            parent
+                .get("sha")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| failure(FailureKind::Other, "a commit's parent has no sha"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(Commit {
         id: id.to_owned(),
         parents,
@@ -267,12 +273,6 @@ fn tree(value: &Value) -> String {
 /// read as a root and end the walk early.
 fn branch_commit(value: &Value) -> Result<BranchCommit, Failure> {
     let Commit { id, parents } = commit_view(value)?;
-    if !value.get("parents").is_some_and(Value::is_array) {
-        return Err(failure(
-            FailureKind::Other,
-            format!("commit {id} has no list of parents"),
-        ));
-    }
     let time = value
         .pointer("/commit/committer")
         .and_then(|committer| time(committer, "date"))

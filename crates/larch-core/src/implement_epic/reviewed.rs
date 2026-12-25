@@ -965,7 +965,7 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
 
     /// The PR and full id of a finding's last fix: a commit of that PR past
     /// the head the finding was kept at, in the head to land and in the one
-    /// its check read.
+    /// its check read, and no merge of the target alone.
     async fn repair(&mut self, last: &LastFix) -> Result<Result<(usize, String), String>, Failure> {
         let prs = self.step.prs;
         let file = format!("answers-{}.md", last.round);
@@ -1019,6 +1019,11 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
                 "was in {pr} at {before} already, where the finding was kept"
             ));
         }
+        if self.merges_alone(pr, &project, &id).await? {
+            return fault(&format!(
+                "only merges the target of {pr} into it, which repairs nothing: name the commit that makes the fix"
+            ));
+        }
         if let Some(checked) = checked.map(|heads| &heads[index])
             && checked != "-"
             && !self.within(&project, &id, checked).await?
@@ -1027,6 +1032,25 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
             return fault(&format!("was not in {checked}, which its check read"));
         }
         Ok(Ok((index, id)))
+    }
+
+    /// Whether commit `id` only merges the PR's target into it: a merge whose
+    /// one parent that the target lacks, first or not, makes its change too, or
+    /// whose first parent does where the target holds them all.
+    async fn merges_alone(&mut self, pr: &str, project: &str, id: &str) -> Result<bool, Failure> {
+        let parents = self.forge.commit(project, id).await?.parents;
+        if parents.len() < 2 {
+            return Ok(false);
+        }
+        let from = self.base_of(pr).await?;
+        let commits = self.forge.commits_between(project, &from, id).await?;
+        let mut own = parents.iter().filter(|parent| commits.contains(parent));
+        let parent = match (own.next(), own.next()) {
+            (Some(parent), None) => parent,
+            (None, _) => &parents[0],
+            _ => return Ok(false),
+        };
+        same_change(self.forge, pr, parent, id).await
     }
 
     /// Whether commit `id` is `head` or in its history.
