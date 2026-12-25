@@ -245,13 +245,16 @@ pub fn missing_check(name: String) -> Check {
     }
 }
 
-/// The ids of the `checks` something gave, so not of the missing ones.
+/// The `checks` something gave, so not the missing ones: each one's id, and
+/// whether it still runs, since a status keeps its id when its result changes.
 #[must_use]
-pub fn given(checks: &[Check]) -> BTreeSet<String> {
+pub fn given(checks: &[Check]) -> BTreeSet<(String, bool)> {
     let given = checks
         .iter()
         .filter(|check| check.state != CheckState::Missing);
-    given.map(|check| check.job.clone()).collect()
+    given
+        .map(|check| (check.job.clone(), check.running()))
+        .collect()
 }
 
 /// Whether nothing at all was observed: at most requirements no one answered.

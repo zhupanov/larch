@@ -6456,7 +6456,10 @@ mod github_run_forge_tests {
         ];
         let read = evidence_of(first, "on: schedule\n").expect("evidence");
         assert_eq!(read.expected, Expected::Nothing);
-        let present = ["check-4".to_owned(), "status-ext".to_owned()];
+        let present = [
+            ("check-4".to_owned(), true),
+            ("status-ext".to_owned(), false),
+        ];
         assert_eq!(read.present, present.into());
         let read = evidence_of(vec![], "on: schedule\n").expect("evidence");
         assert!(read.present.is_empty(), "{read:?}");

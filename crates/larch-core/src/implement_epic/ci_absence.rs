@@ -494,8 +494,9 @@ pub struct Evidence {
     /// The branch the PR targets, whose requirements count.
     pub target: String,
     pub unshown: Unshown,
-    /// The ids of the checks there at the head, which `expected` leaves out.
-    pub present: BTreeSet<String>,
+    /// The checks there at the head, as [`super::ci::given`] names them, which
+    /// `expected` leaves out.
+    pub present: BTreeSet<(String, bool)>,
     pub expected: Expected,
 }
 
@@ -521,7 +522,7 @@ impl Evidence {
     /// Whether it saw what the latest read of its head did: `unshown` of the
     /// requirements, and the checks `present`, each one left out.
     #[must_use]
-    pub fn saw(&self, unshown: &Unshown, present: &BTreeSet<String>) -> bool {
+    pub fn saw(&self, unshown: &Unshown, present: &BTreeSet<(String, bool)>) -> bool {
         self.unshown == *unshown && self.present == *present
     }
 
@@ -554,6 +555,7 @@ impl Evidence {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::implement_epic::ci::{self, Check, CheckState, Conclusion};
 
     fn says(text: &str, event: Event, files: &[&str]) -> Applies {
         says_after(Activity::Unknown, text, event, files)
@@ -766,8 +768,28 @@ mod tests {
             let none = BTreeSet::new();
             assert!(evidence.saw(&evidence.unshown, &none));
             assert!(!evidence.saw(&shown, &none), "a rule was refused");
-            let scan = BTreeSet::from(["check-7".to_owned()]);
+            let scan = BTreeSet::from([("check-7".to_owned(), true)]);
             assert!(!evidence.saw(&evidence.unshown, &scan), "one registered");
+        }
+    }
+
+    #[test]
+    fn evidence_tells_an_ended_check_from_a_running_one() {
+        let given = |state| {
+            let scan = ci::missing_check("scan".to_owned());
+            ci::given(&[Check { state, ..scan }])
+        };
+        let evidence = Evidence {
+            head: "h".to_owned(),
+            target: "main".to_owned(),
+            unshown: Unshown::default(),
+            present: given(CheckState::Pending),
+            expected: Expected::Nothing,
+        };
+        let saw = |state| evidence.saw(&Unshown::default(), &given(state));
+        assert!(saw(CheckState::Pending) && saw(CheckState::Running));
+        for end in [Conclusion::Failure, Conclusion::Success] {
+            assert!(!saw(CheckState::Done(end)), "{end:?}");
         }
     }
 

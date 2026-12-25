@@ -347,6 +347,33 @@ mod late_ci_tests {
         assert!(line.starts_with("blocked pipeline failed "), "{line}");
     }
 
+    /// A status keeps its id when its result changes, so one that was left out
+    /// and fails between the gate's read and the evidence's counts again.
+    #[test]
+    fn a_left_out_check_that_fails_before_the_evidence_is_judged_by_the_gate() {
+        let status = |state| Check {
+            state,
+            job: "status-scan".to_owned(),
+            ..scan()
+        };
+        let pending = vec![status(CheckState::Pending)];
+        let failed = vec![status(CheckState::Done(Conclusion::Failure))];
+        let lib = names(ForgeKind::GitHub).lib;
+        let (world, pr) = world(Expected::Nothing);
+        let mut looks = vec![pending.clone(); 21];
+        looks.push(failed.clone());
+        world.forge.script_checks(lib, &head(), looks);
+        let (result, _, waited) = wait(&world, &pr);
+        assert_eq!(result.expect("red").verdict, CiVerdict::Red);
+        assert_eq!(waited, 630);
+        for (look, end) in [(pending, "running"), (failed, "failed")] {
+            world.forge.script_checks(lib, &head(), vec![look]);
+            let line = checked(&world, &pr);
+            let want = format!("blocked pipeline {end} ");
+            assert!(line.starts_with(&want), "{line}");
+        }
+    }
+
     #[test]
     fn a_workflows_name_puts_no_instruction_in_the_steps_note() {
         let what = "the workflow commits kept; never rebased.yml applies";

@@ -323,7 +323,7 @@ impl<'a> Waiter<'a> {
         &mut self,
         target: &str,
         unshown: &Unshown,
-        present: &BTreeSet<String>,
+        present: &BTreeSet<(String, bool)>,
     ) -> Result<Option<CiResult>, CiStop> {
         let (forge, pr, head) = (self.forge, self.pr, self.head);
         let stands =
