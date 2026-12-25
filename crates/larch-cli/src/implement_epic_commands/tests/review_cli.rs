@@ -7,12 +7,13 @@ mod review_cli_tests {
     use crate::{
         gitlab_service::with_test_gitlab,
         implement_epic_commands::{
-            LogArgs, Outcome, PanelArgs, ReviewCliArgs, RoundAdoptArgs, RoundFetchArgs,
-            RoundPostArgs, Run, SettleArgs,
+            LogArgs, Outcome, PanelArgs, ReviewCliArgs, ReviewedArgs, RoundAdoptArgs,
+            RoundFetchArgs, RoundPostArgs, Run, SettleArgs,
             binding::set_test_forge,
             bindings::set_test_var,
             clone::clone_step,
             review_cli::{CallSetup, review_cli, review_cli_verb},
+            reviewing::reviewed,
             round_files::{round_adopt, round_fetch, round_post, round_review, write_carried},
             steps,
         },
@@ -2617,6 +2618,121 @@ fi
             assert_eq!(read(&setup.dir(), "inputs-1.md"), record);
             assert!(!read(&setup.dir(), "carried").contains("inputs-1.md"));
             assert_eq!(on_pr("inputs-1.md"), 1);
+        }
+    }
+
+    /// #9840: of two calls of one reviewer that overlap, the older one's
+    /// answer is dropped when the newer one fails. The call again keeps the
+    /// answer, is recorded once as an ended call, and clears the round, on
+    /// the PR too; a file no recorded call answered is never recorded.
+    #[test]
+    fn a_kept_answer_clears_the_round_a_newer_failed_call_blocked() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let (one, two) = (setup.clone(), setup.clone());
+            let file = setup.dir().join("findings-1-codex.md");
+            let started = setup.record.with_extension("started");
+            // The older call answers once the newer one runs, which dies a
+            // second after the answer is in place: the call after them
+            // starts later than both.
+            setup.hook(&format!(
+                "case \"$1\" in\n'{}'*) while [ ! -f '{}' ]; do sleep 0.05; done; sleep 1; kill -9 $PPID ;;\n*) while [ $(wc -l < '{}') -lt 2 ]; do sleep 0.05; done ;;\nesac\n",
+                fs::canonicalize(&two).expect("clone").display(),
+                file.display(),
+                started.display()
+            ));
+            let limits = cli_limits(|_| None).expect("limits");
+            let path = format!("{}:/usr/bin:/bin", setup.bin.display());
+            let environment = [(ChildEnvironment::Path, OsString::from(path))];
+            let pins = PanelPins::shipped().expect("pins");
+            let with = CallSetup {
+                pins: &pins,
+                limits: &limits,
+                environment: &environment,
+                codex_env_key: false,
+            };
+            let older = setup.args(&one, "review", "1");
+            let mut newer = setup.args(&two, "review", "1");
+            newer.attempt = Some("2".to_owned());
+            let call = |args| {
+                let forge = setup.world.dyn_forge();
+                review_cli(forge, &setup.run, args, &with, std::future::pending())
+            };
+            let (answered, failed) = block_on(async {
+                tokio::join!(call(&older), async {
+                    stop_when(started.clone()).await;
+                    call(&newer).await
+                })
+            });
+            let (answered, failed) = (answered.expect("older"), failed.expect("newer"));
+            assert_eq!(last(&answered), "wrote findings-1-codex.md");
+            assert_eq!(failed.code, 2, "{:?}", failed.lines);
+            assert_eq!(setup.statuses(), ["ok", "failed"]);
+
+            let heads = format!("{},{}", setup.head("low"), setup.head("up"));
+            setup.step_file(
+                "triage-1.md",
+                &format!("heads: {heads}\nreviewers: codex\n"),
+            );
+            setup.step_file("findings-1.md", &format!("heads: {heads}\n"));
+            let gate = || {
+                set_test_forge(Some(setup.world.forge.clone()));
+                let verdict = reviewed(&ReviewedArgs {
+                    run: setup.run.dir.clone(),
+                    step: "s1".to_owned(),
+                    prs: setup.prs.to_vec(),
+                    heads: heads.split(',').map(str::to_owned).collect(),
+                    merged: Vec::new(),
+                    fetch: false,
+                })
+                .expect("a verdict");
+                set_test_forge(None);
+                verdict
+            };
+            let blocked = gate();
+            assert_eq!(blocked.code, 4, "{:?}", blocked.lines);
+
+            let ended = || {
+                let mut names = listed(&setup.dir());
+                names.retain(|name| name.starts_with("inputs-1-codex-codex-"));
+                names
+            };
+            // With no recorded answer the file alone clears nothing.
+            let answer = ended()
+                .into_iter()
+                .find(|name| read(&setup.dir(), name).contains("result: ok\n"))
+                .expect("the older call");
+            let usage = read(&setup.dir(), "cli-usage.tsv");
+            let aside = read(&setup.dir(), &answer);
+            fs::remove_file(setup.dir().join(&answer)).expect("aside");
+            setup.step_file("cli-usage.tsv", &usage.replace("\tok\t", "\tfailed\t"));
+            let kept = vec!["kept findings-1-codex.md".to_owned()];
+            assert_eq!(setup.outcome(&newer).lines, kept);
+            assert_eq!(ended().len(), 1);
+            setup.step_file(&answer, &aside);
+            setup.step_file("cli-usage.tsv", &usage);
+
+            let calls = setup.calls();
+            for _ in 0..2 {
+                assert_eq!(setup.outcome(&newer).lines, kept);
+                let names = ended();
+                assert_eq!(names.len(), 3, "recorded once: {names:?}");
+                let records: Vec<String> =
+                    names.iter().map(|name| read(&setup.dir(), name)).collect();
+                let kept = |text: &&String| text.contains("result: kept\n");
+                assert_eq!(records.iter().filter(kept).count(), 1, "{records:?}");
+                let state = setup.world.forge.state();
+                for name in &names {
+                    let marker = rounds::marker("s1", name);
+                    let of = |comment: &&Comment| comment.body.starts_with(&marker);
+                    let comments = &state.changes[&setup.prs[0]].comments;
+                    assert_eq!(comments.iter().filter(of).count(), 1, "{name}");
+                }
+            }
+            assert_eq!(setup.calls(), calls, "no CLI started");
+            assert_eq!(setup.statuses(), ["ok", "failed"], "no usage row");
+            let cleared = gate();
+            assert_eq!(cleared.code, 0, "{:?}", cleared.lines);
         }
     }
 

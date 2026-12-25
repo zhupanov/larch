@@ -87,6 +87,13 @@ impl<'a> Calls<'a> {
         self.answered(reviewer, reviewer) != Some(false)
     }
 
+    /// Whether `by` answered `reviewer`'s part, and a newer call of it that
+    /// did not answer drops that answer.
+    #[must_use]
+    pub fn dropped(&self, reviewer: &str, by: &str) -> bool {
+        self.answered(reviewer, by) == Some(false) && self.of(reviewer, by).any(Call::answered)
+    }
+
     /// When `by`'s newest call for `reviewer`'s part started.
     #[must_use]
     pub fn started(&self, reviewer: &str, by: &str) -> Option<&'a str> {
