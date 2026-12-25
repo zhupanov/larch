@@ -117,6 +117,36 @@ pub fn counts_at_start(step: &Step) -> bool {
     step.state == StepState::Todo && !matches!(step.kind, StepKind::Chore | StepKind::Person)
 }
 
+/// The first step the run started from `todo` that `counted` lacks.
+///
+/// That is a step on the run's `started` list, under way or past it in
+/// `table`, and still `todo` in, or not yet in, the `saved` table of the
+/// epic's description.
+#[must_use]
+pub fn uncounted_start<'a>(
+    table: &'a StateTable,
+    saved: Option<&StateTable>,
+    started: &[String],
+    counted: &[String],
+) -> Option<&'a str> {
+    let saved = saved?;
+    table
+        .steps
+        .iter()
+        .filter(|step| {
+            step.state != StepState::Todo
+                && !matches!(step.kind, StepKind::Chore | StepKind::Person)
+                && started.contains(&step.name)
+                && !counted.contains(&step.name)
+        })
+        .find(|step| {
+            saved
+                .get(&step.name)
+                .is_none_or(|kept| kept.state == StepState::Todo)
+        })
+        .map(|step| step.name.as_str())
+}
+
 /// One `next` pass's room under a limit: what is left of `n`, and the steps
 /// already paid for, counted or reserved.
 pub struct Room<'a> {

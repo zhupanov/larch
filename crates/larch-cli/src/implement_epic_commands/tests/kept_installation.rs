@@ -951,6 +951,7 @@ mod kept_installation_tests {
             let pairs = format!("{pairs}limit\t{}\nagent\tsession 1\n", limit.trim());
             fs::write(run.join("run.tsv"), pairs).expect("run.tsv");
             fs::write(run.join("counted"), "s1\n").expect("counted");
+            fs::write(run.join("limit"), &limit).expect("limit");
             put(&kept.root, BRIEF, "changed");
             // The session is not concluded.
             let why = kept.refused(&kept.root);

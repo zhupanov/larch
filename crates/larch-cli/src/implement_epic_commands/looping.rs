@@ -753,9 +753,8 @@ pub fn end_loop(
     };
     // What `scripts/larch.sh`, which reads no ledger for it, tells an
     // operator to resume a refused run with.
-    let resume = lines.iter().find_map(|line| line.strip_prefix("resume\t"));
     let file = dir.join("resume");
-    let text = resume.map_or_default(|command| format!("{command}\n"));
+    let text = super::allowance::kept_command(&epic, &lines);
     // The verdict is in the ledger: the lines are printed and the lock is let
     // go of all the same, and no earlier stop's command stays.
     if let Err(why) = write_atomic(&file, &text) {

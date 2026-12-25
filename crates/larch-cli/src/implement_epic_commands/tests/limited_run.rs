@@ -7,14 +7,17 @@ mod limited_run_tests {
     use super::super::loop_ledger::loop_ledger_tests::{Loop, value};
     use super::super::{World, lines, names};
     use crate::implement_epic_commands::{
-        COUNTED_FILE, LIMIT_FILE, RunArgs, StepArgs,
+        COUNTED_FILE, LIMIT_FILE, Run, RunArgs, StepArgs,
+        allowance::check_issued,
         ledger::{FIRST, RUN_TSV, read_pairs},
+        recording::StateLock,
         steps,
     };
     use larch_core::implement_epic::{
         blocks::{self, DurableState},
         forge::ForgeKind,
         limit::{LIMIT_NOTE, RunLimit, StateLimit},
+        ops::Op,
         table::{StateTable, Step, StepKind, StepState, parse_list},
     };
     use std::{fs, path::Path};
@@ -76,7 +79,7 @@ mod limited_run_tests {
             assert!(brief.contains(&format!("limit {limit};")), "{brief}");
 
             // A `next`, then a first break: the loop goes on, its limit kept.
-            let run = looped.run(1, &id);
+            let (run, _) = looped.run_limited(1, &id, Some(&limit));
             let file = run.join("continue.md");
             fs::write(&file, CONTINUATION).expect("continuation");
             looped.hand_back(1, "next", &run, &file.display().to_string(), "none");
@@ -91,7 +94,7 @@ mod limited_run_tests {
 
             // The loop ends at its limit; a start without one has none.
             let id = value(&third, "id").to_owned();
-            let run = looped.run(3, &id);
+            let (run, _) = looped.run_limited(3, &id, Some(&limit));
             let file = run.join("continue.md");
             fs::write(&file, CONTINUATION).expect("continuation");
             looped.hand_back(3, "limit", &run, &file.display().to_string(), "none");
@@ -183,6 +186,10 @@ mod limited_run_tests {
             );
 
             // Another `<since>` counts nothing.
+            let looped = Loop::new(kind);
+            let printed = start_limited(&looped, "1").expect("loop-start");
+            let id = value(&printed, "id").to_owned();
+            let limit = value(&printed, "limit").to_owned();
             looped
                 .world
                 .forge
@@ -199,6 +206,8 @@ mod limited_run_tests {
             assert_eq!(parse_list(&read(&run, COUNTED_FILE)), Vec::<String>::new());
 
             // A run with no limit writes none of it.
+            let looped = Loop::new(kind);
+            let id = value(&looped.start(), "id").to_owned();
             let (run, printed) = looped.run_limited(1, &id, None);
             assert!(!printed.iter().any(|line| line.starts_with("limit")));
             assert!(!run.join(LIMIT_FILE).exists());
@@ -246,7 +255,13 @@ mod limited_run_tests {
             .run
             .write(LIMIT_FILE, "9/20260102T030405Z\n")
             .expect("limit");
+        world.run.write(COUNTED_FILE, "").expect("counted");
         world
+    }
+
+    fn counted(world: &World) -> Vec<String> {
+        let kept = world.run.allowance().expect("allowance");
+        kept.expect("limited").counted
     }
 
     fn show(world: &World) -> Vec<String> {
@@ -264,12 +279,12 @@ mod limited_run_tests {
             for name in ["a", "d", "ch", "rf", "sk"] {
                 op(&world, "start", name);
             }
-            assert_eq!(world.run.counted(), ["a", "rf", "sk"]);
+            assert_eq!(counted(&world), ["a", "rf", "sk"]);
             op(&world, "give-up", "a");
             op(&world, "give-up", "sk");
-            assert_eq!(world.run.counted(), ["a", "rf", "sk"], "the count stays");
+            assert_eq!(counted(&world), ["a", "rf", "sk"], "the count stays");
             op(&world, "start", "a");
-            assert_eq!(world.run.counted(), ["a", "rf", "sk"], "counted once");
+            assert_eq!(counted(&world), ["a", "rf", "sk"], "counted once");
 
             let shown = show(&world);
             let at = shown
@@ -292,7 +307,7 @@ mod limited_run_tests {
             assert!(!show(&world).iter().any(|line| line.starts_with("Limit: ")));
             world.run.write(COUNTED_FILE, "").expect("counted");
             op(&world, "start", "sk");
-            assert_eq!(world.run.counted(), Vec::<String>::new());
+            assert_eq!(read(&world.run.dir, COUNTED_FILE), "");
         }
     }
 
@@ -404,9 +419,34 @@ mod limited_run_tests {
         .expect("hand-back");
     }
 
+    /// The stop's one line for a limit that can't be established: its reason,
+    /// and no command.
+    fn assert_unknown(ended: &[String], why: &str) {
+        let line = ended.last().expect("a line");
+        assert!(
+            line.starts_with("unknown\tremaining limit unknown: "),
+            "{ended:?}"
+        );
+        assert!(line.contains(why), "{ended:?}");
+        assert!(
+            !ended.iter().any(|line| line.contains("/implement-epic ")),
+            "{ended:?}"
+        );
+    }
+
+    fn assert_exhausted(ended: &[String], n: usize) {
+        let line = ended.last().expect("a line");
+        let wanted = format!("exhausted\tthe allowance of {n} steps is exhausted: ");
+        assert!(line.starts_with(&wanted), "{ended:?}");
+        assert!(
+            !ended.iter().any(|line| line.contains("/implement-epic ")),
+            "{ended:?}"
+        );
+    }
+
     /// Acceptance 11: `--limit <left>` on a stop and on a second break that
-    /// names its own run; none for another limit's run, an earlier
-    /// session's, or none left.
+    /// finds its session's own run, whatever the hand-back names (#9781); no
+    /// command for another limit's run or none left.
     #[test]
     fn a_stop_before_the_limit_names_what_is_left() {
         for kind in KINDS {
@@ -431,7 +471,7 @@ mod limited_run_tests {
             broken_naming(&looped, 3, &own);
             assert_eq!(looped.end()[1], format!("{resume} --limit 1"));
 
-            // Naming an earlier session's run: no `--limit`.
+            // Naming an earlier session's run: its own is found.
             let printed = start_limited(&looped, "2").expect("loop-start");
             let (earlier, _) = limited_session(&looped, 4, &printed, &["a"]);
             broken_naming(&looped, 4, &earlier);
@@ -439,9 +479,9 @@ mod limited_run_tests {
             let printed = looped.start();
             limited_session(&looped, 5, &printed, &["a"]);
             broken_naming(&looped, 5, &earlier);
-            assert_eq!(looped.end()[1], resume);
+            assert_eq!(looped.end()[1], format!("{resume} --limit 1"));
 
-            // Its own run, but of another limit: no `--limit`.
+            // Its own run, but of another limit: what is left is unknown.
             let printed = start_limited(&looped, "2").expect("loop-start");
             let (run, _) = limited_session(&looped, 6, &printed, &["a"]);
             broken_naming(&looped, 6, &run);
@@ -451,19 +491,249 @@ mod limited_run_tests {
             let tsv = read(&own, RUN_TSV).replace(value(&printed, "limit"), "2/20250101T000000Z");
             fs::write(own.join(RUN_TSV), tsv).expect("another limit");
             broken_naming(&looped, 7, &own);
-            assert_eq!(looped.end()[1], resume);
+            assert_unknown(&looped.end(), "run.tsv does not say 2/");
 
-            // None left: no `--limit`.
+            // None left: no command.
             let printed = start_limited(&looped, "2").expect("loop-start");
             let (run, file) = limited_session(&looped, 8, &printed, &["a", "b"]);
             looped.hand_back(8, "tripwire", &run, &file, "none");
             let ended = looped.end();
+            assert_exhausted(&ended, 2);
+        }
+    }
+
+    // ---- what is left, through read failures and breaks (#9781) ---------
+
+    /// The epic's description with `names` still to do, and no limit line.
+    fn plan(kind: ForgeKind, looped: &Loop, names: &[&str]) {
+        let steps = (4..)
+            .zip(names)
+            .map(|(number, name)| issue_step(kind, name, number, StepState::Todo))
+            .collect();
+        looped
+            .world
+            .forge
+            .state()
+            .issues
+            .get_mut(looped.epic)
+            .expect("epic")
+            .body = state_body(steps, None);
+    }
+
+    /// Session `n`'s run, by the `limit` and `id` its `loop-start` printed.
+    fn begin(looped: &Loop, n: u32, printed: &[String]) -> (Run, Vec<String>) {
+        let limit = value(printed, "limit");
+        let limit = (limit != "none").then_some(limit);
+        let (dir, printed) = looped.run_limited(n, value(printed, "id"), limit);
+        (Run { dir }, printed)
+    }
+
+    fn start(run: &Run, name: &str) -> Result<(), String> {
+        let lock = StateLock::take(run, name)?;
+        steps::step_local(run, &lock, name, &Op::Start).map(drop)
+    }
+
+    fn next(run: &Run) -> Vec<String> {
+        lines(steps::next(run))
+    }
+
+    /// Neither `next` nor a direct start admits `b`, for a reason that names
+    /// `why`; `a`, under way, still goes on.
+    fn assert_closed(run: &Run, why: &str) {
+        let pass = next(run);
+        let said = pass
+            .iter()
+            .find(|line| line.starts_with("remaining limit unknown: "));
+        assert!(
+            said.is_some_and(|line| line.contains(why)),
+            "{why}: {pass:?}"
+        );
+        assert!(
+            !pass.iter().any(|line| line.starts_with("start b")),
+            "{pass:?}"
+        );
+        let refused = start(run, "b").expect_err("refused");
+        assert!(refused.contains("remaining limit unknown: "), "{refused}");
+        start(run, "a").expect("a goes on");
+    }
+
+    /// Acceptance 1: with one start spent, a `limit` or `counted` that is
+    /// missing, empty, malformed, unreadable or contradicted admits nothing.
+    #[test]
+    fn a_limit_or_count_that_cannot_be_read_admits_no_start() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            plan(kind, &looped, &["a", "b", "c"]);
+            let printed = start_limited(&looped, "1").expect("loop-start");
+            let limit = value(&printed, "limit").to_owned();
+            let (run, _) = begin(&looped, 1, &printed);
+            start(&run, "a").expect("a");
+            let full = start(&run, "b").expect_err("no room");
+            assert!(full.contains("the limit of 1 steps has no room"), "{full}");
+            assert_eq!(next(&run), ["start a issue", "go"]);
+
+            for (dir, name) in [
+                (run.dir.clone(), LIMIT_FILE),
+                (run.dir.clone(), COUNTED_FILE),
+                (looped.dir(), LIMIT_FILE),
+            ] {
+                let path = dir.join(name);
+                let kept = fs::read(&path).expect("kept");
+                fs::remove_file(&path).expect("missing");
+                assert_closed(&run, name);
+                fs::create_dir(&path).expect("unreadable");
+                assert_closed(&run, name);
+                fs::remove_dir(&path).expect("restored");
+                for text in [&b""[..], b"no / step\n", b"\xff\n"] {
+                    fs::write(&path, text).expect("damaged");
+                    assert_closed(&run, name);
+                }
+                fs::write(&path, kept).expect("restored");
+                assert_eq!(next(&run), ["start a issue", "go"], "{name} restored");
+            }
+
+            // Both of the run's files gone: its `run.tsv` still says it is limited.
+            fs::remove_file(run.dir.join(LIMIT_FILE)).expect("limit");
+            fs::remove_file(run.dir.join(COUNTED_FILE)).expect("counted");
+            assert_closed(&run, RUN_TSV);
+
+            // The loop's next start refuses, and a new allowance goes on.
+            fs::write(looped.dir().join("session-1.md"), "junk\n").expect("junk");
+            looped.end();
+            fs::write(looped.dir().join(LIMIT_FILE), "2\n").expect("invalid");
+            let refused = looped.start_limited(&looped.scratch(), Some("2"), &[], None, None);
+            let refused = refused.expect_err("invalid limit");
+            assert!(refused.contains("remaining limit unknown: "), "{refused}");
+            let again = start_limited(&looped, "4").expect("a new allowance");
+            assert_ne!(value(&again, "limit"), limit);
+            let (run, _) = begin(&looped, 2, &again);
+            start(&run, "b").expect("room under the new allowance");
+        }
+    }
+
+    /// Acceptance 2 and 3: starts no checkpoint saved are found again by the
+    /// next session, count once, and two missing hand-backs keep the rest.
+    #[test]
+    fn two_missing_hand_backs_keep_what_is_left() {
+        for kind in KINDS {
+            for (n, tail) in [("5", Some(3)), ("2", None)] {
+                let looped = Loop::new(kind);
+                plan(kind, &looped, &["a", "b", "c"]);
+                let printed = start_limited(&looped, n).expect("loop-start");
+                let (first, _) = begin(&looped, 1, &printed);
+                start(&first, "a").expect("a");
+                start(&first, "a").expect("a again");
+                start(&first, "b").expect("b");
+                assert!(looped.end()[0].starts_with("start\tbroken\t"));
+
+                let printed = looped.start();
+                let (second, said) = begin(&looped, 2, &printed);
+                assert!(
+                    said.contains(&format!("limit\t{n} steps, 2 started")),
+                    "{said:?}"
+                );
+                // The epic still has `a` to do: it is counted already.
+                start(&second, "a").expect("a");
+                assert_eq!(read(&second.dir, COUNTED_FILE), "a\nb\n");
+                let ended = looped.end();
+                assert!(ended[0].starts_with("stop\tbroken\t"), "{ended:?}");
+                if let Some(left) = tail {
+                    let resume = format!("resume\t/implement-epic {} --limit {left}", looped.epic);
+                    assert_eq!(ended[1], resume);
+                } else {
+                    assert_exhausted(&ended, 2);
+                }
+            }
+        }
+    }
+
+    /// Acceptance 2: with the evidence gone, no command is offered, a session
+    /// starts nothing fresh, and the evidence restored gives the count back.
+    #[test]
+    fn a_run_that_is_gone_leaves_the_limit_unknown() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            plan(kind, &looped, &["a", "b"]);
+            let printed = start_limited(&looped, "5").expect("loop-start");
+            let (first, _) = begin(&looped, 1, &printed);
+            start(&first, "a").expect("a");
+            looped.end();
+            let away = first.dir.with_file_name("away");
+            fs::rename(&first.dir, &away).expect("gone");
+
+            let printed = looped.start();
+            let (second, said) = begin(&looped, 2, &printed);
             assert!(
-                ended
-                    .iter()
-                    .any(|line| line.starts_with(&resume) && !line.contains("--limit")),
-                "{ended:?}"
+                said.iter()
+                    .any(|line| line.starts_with("remaining limit unknown: ")),
+                "{said:?}"
             );
+            let pass = next(&second);
+            assert!(
+                !pass.iter().any(|line| line.starts_with("start ")),
+                "{pass:?}"
+            );
+            start(&second, "b").expect_err("nothing fresh starts");
+            assert_unknown(&looped.end(), "is gone");
+            let kept = read(&looped.dir(), "resume");
+            assert!(kept.ends_with(" --limit <a new allowance>\n"), "{kept}");
+
+            fs::rename(&away, &first.dir).expect("restored");
+            assert!(looped.end()[1].ends_with(" --limit 4"));
+        }
+    }
+
+    /// A session that broke before its `start-run` spent nothing, and a loop
+    /// an earlier release began, with no `issued-<n>`, goes by its runs.
+    #[test]
+    fn a_session_with_no_run_and_an_older_loop_keep_their_count() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            plan(kind, &looped, &["a", "b"]);
+            let printed = start_limited(&looped, "5").expect("loop-start");
+            looped.end();
+            let second = looped.start();
+            assert_eq!(value(&second, "limit"), value(&printed, "limit"));
+            let (run, said) = begin(&looped, 2, &second);
+            assert!(
+                said.contains(&"limit\t5 steps, 0 started".to_owned()),
+                "{said:?}"
+            );
+            start(&run, "a").expect("a");
+            assert!(looped.end()[1].ends_with(" --limit 4"));
+
+            for n in [1, 2] {
+                fs::remove_file(looped.dir().join(format!("issued-{n}"))).expect("older");
+            }
+            // Session 1 left neither a run nor a record of whether it had one.
+            assert_unknown(&looped.end(), "session 1 left no run");
+            assert!(run.allowance().expect("allowance").is_some());
+        }
+    }
+
+    /// Acceptance 3: a deliberately unlimited loop stays so through breaks,
+    /// and `start-run` takes only the limit its session was issued.
+    #[test]
+    fn an_unlimited_run_stays_unlimited() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            plan(kind, &looped, &["a", "b"]);
+            let printed = looped.start();
+            let (run, _) = begin(&looped, 1, &printed);
+            assert_eq!(next(&run), ["start a issue", "start b issue", "go"]);
+            start(&run, "a").expect("a");
+            looped.end();
+            begin(&looped, 2, &looped.start());
+            assert_eq!(
+                looped.end()[1],
+                format!("resume\t/implement-epic {}", looped.epic)
+            );
+            let refused = check_issued(
+                &looped.dir(),
+                2,
+                RunLimit::parse("1/20260102T030405Z").ok().as_ref(),
+            );
+            assert!(refused.expect_err("not issued").contains("the limit none"));
         }
     }
 }

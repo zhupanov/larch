@@ -639,6 +639,11 @@ run_loop_end() {
     printf '%s' "${output%x}" || true
     [ "$status" -eq 0 ] || exit "$status"
     kept="$(printf '%s' "${output%x}" | awk -F '\t' '$1 == "resume" && !found++ { print $2 }')" || kept=""
+    # No command is left to a limit that is exhausted or unknown: that
+    # `loop-end` kept the epic and its continuation itself.
+    if [ -z "$kept" ] && printf '%s' "${output%x}" | awk -F '\t' '$1 == "exhausted" || $1 == "unknown" { found = 1 } END { exit !found }'; then
+        exit 0
+    fi
     if [ -d "$file" ] || ! { printf '%s' "${kept:+$kept
 }" > "$file.$$" && mv -f -- "$file.$$" "$file"; } 2>/dev/null; then
         rm -f -- "$file.$$" "$file" 2>/dev/null || true

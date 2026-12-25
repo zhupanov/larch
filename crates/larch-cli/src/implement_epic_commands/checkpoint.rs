@@ -2,7 +2,7 @@
 //! finishing the epic (section 3, Checkpoints, Child issue sync and The waiting list; section 1, The session agent).
 
 use super::{
-    CheckpointArgs, FileArgs, Outcome, ReopenArgs, Run, RunArgs, StartRunArgs, Verb,
+    CheckpointArgs, FileArgs, Outcome, ReopenArgs, Run, RunArgs, StartRunArgs, Verb, allowance,
     binding::{Pace, epic_host, normalize_epic, with_forge},
     bindings::record_agents,
     carrying,
@@ -39,7 +39,7 @@ use larch_core::implement_epic::{
     is_token,
     landing::lock_pid,
     ledger,
-    limit::{RunLimit, StateLimit},
+    limit::{RunLimit, StateLimit, read_state_line},
     ops::{Op, shared_status},
     reports::{
         HANDBACK_COLUMNS, HANDBACK_LEDGER, REPORT_COLUMNS, REPORT_LEDGER, SkillSteps, parse_ledger,
@@ -61,6 +61,9 @@ fn compact(now: &str) -> String {
 pub fn start_run(args: &StartRunArgs) -> Verb {
     let epic = normalize_epic(&args.epic)?;
     let limit = run_limit(args)?;
+    if let Some(dir) = &args.loop_dir {
+        allowance::check_issued(dir, args.session, limit.as_ref())?;
+    }
     // Protocol 2 (#9200): put back what a killed or failed lift left, before
     // the session does anything.
     let restored = if args.protocol == 2 {
@@ -155,7 +158,6 @@ fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> 
             format!("run {}", dir.display()),
             format!("epic {epic} {}", forge.kind().as_str()),
         ];
-        let kept = loaded.as_ref().and_then(|read| read.state.limit.clone());
         match loaded {
             Some(read) => {
                 let state = read.state;
@@ -166,7 +168,7 @@ fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> 
             None => lines.push("state none".to_owned()),
         }
         if let Some(limit) = limit {
-            lines.push(keep_limit(&run, limit, kept)?);
+            lines.push(allowance::keep(&run, limit, args, &body)?);
         }
         if args.protocol == 2 {
             lines.extend(carry_costs(forge, &epic, &run, &key).await);
@@ -357,26 +359,8 @@ fn write_run_tsv(
     ];
     pairs.extend(limit.map(|limit| ("limit", limit.render())));
     super::installation::keep_in_run(loop_dir, &run.dir)?;
-    run.write(RUN_TSV, &render_pairs(&pairs))
-}
-
-/// Keep a limited run's limit in `run` (#9161): its `limit` file, and its
-/// `counted` list from the state block's limit line of the same `<since>`;
-/// a line of another `<since>` counts nothing. The `limit` line it prints.
-fn keep_limit(run: &Run, limit: &RunLimit, kept: Option<StateLimit>) -> Result<String, String> {
-    let counted = kept
-        .filter(|kept| kept.limit.since == limit.since)
-        .map_or_else(Vec::new, |kept| kept.started);
-    run.write(super::LIMIT_FILE, &format!("{}\n", limit.render()))?;
-    run.write(
-        super::COUNTED_FILE,
-        &larch_core::implement_epic::table::render_list(&counted),
-    )?;
-    Ok(format!(
-        "limit\t{} steps, {} started",
-        limit.n,
-        counted.len()
-    ))
+    run.write(RUN_TSV, &render_pairs(&pairs))?;
+    allowance::note_run(loop_dir, args.session, &run.dir)
 }
 
 fn or_dash(text: &str) -> String {
@@ -460,14 +444,20 @@ pub(super) fn migrated(run: &Run, step: &str) -> bool {
 }
 
 pub(super) fn durable(run: &Run) -> Result<DurableState, String> {
-    let limit = if run.protocol()? == 2 {
-        run.limit()?.map(|limit| StateLimit {
-            limit,
-            started: run.counted(),
-        })
-    } else {
-        None
-    };
+    // A count that can't be established leaves the limit line as last saved:
+    // counted work still checkpoints, and no evidence is overwritten.
+    let limit = run.allowance().map_or_else(
+        |_| {
+            blocks::read_block(&run.read("epic.md"), "state")
+                .and_then(|state| read_state_line(&state))
+        },
+        |kept| {
+            kept.map(|kept| StateLimit {
+                limit: kept.limit,
+                started: kept.counted,
+            })
+        },
+    );
     Ok(DurableState {
         table: run.table()?,
         waiting: run.waiting()?,

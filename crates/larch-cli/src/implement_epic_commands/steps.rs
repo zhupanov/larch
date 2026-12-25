@@ -278,11 +278,11 @@ pub(super) fn step_local(
 ) -> Result<(String, Effect), String> {
     let mut table = run.table()?;
     let mut lists = run.lists();
-    // A limited run counts a step started from `todo` (#9161), once.
-    let counts = *op == Op::Start
-        && table.protocol == 2
-        && table.get(name).is_some_and(limit::counts_at_start)
-        && run.limit()?.is_some();
+    let counted = if *op == Op::Start {
+        count_start(run, &table, &lists.running, name)?
+    } else {
+        None
+    };
     let effect = if *op == Op::GiveUp {
         let called = skill_agent_called(&run.dir.join("steps").join(name));
         give_up(&mut table, &mut lists, name, called)?
@@ -292,15 +292,74 @@ pub(super) fn step_local(
     if *op == Op::Start {
         run.step_dir(name)?;
     }
-    if counts {
-        let mut counted = run.counted();
-        larch_core::implement_epic::ops::add(&mut counted, name);
+    if let Some(counted) = counted {
         run.write(super::COUNTED_FILE, &render_list(&counted))?;
     }
     run.save_table(&table)?;
     run.save_lists(&lists)?;
     let state = table.get(name).map_or(StepState::Todo, |step| step.state);
     Ok((format!("step {name} {state}"), effect))
+}
+
+/// The count of a limited run once `name` starts, read under the state lock:
+/// a step started from `todo` counts (#9161), once. `None` for a start that
+/// counts nothing.
+///
+/// # Errors
+/// Refuses a step not counted yet when the limit has no room for it and what
+/// it must merge after, or when what is left can't be established.
+fn count_start(
+    run: &Run,
+    table: &StateTable,
+    running: &[String],
+    name: &str,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(step) = table
+        .get(name)
+        .filter(|step| table.protocol == 2 && limit::counts_at_start(step))
+    else {
+        return Ok(None);
+    };
+    let Some(allowance) = run
+        .allowance()
+        .map_err(|why| format!("step {name} is not started: {why}"))?
+    else {
+        return Ok(None);
+    };
+    let mut counted = allowance.counted;
+    if !counted.iter().any(|kept| kept == name) {
+        let scripted = scripted_steps(run, table);
+        let running = running
+            .iter()
+            .chain(&scripted)
+            .map(String::as_str)
+            .filter(|other| *other != name)
+            .collect();
+        if !limit::Room::new(table, allowance.limit.n, &counted, &running).affords(step) {
+            return Err(format!(
+                "step {name} is not started: the limit of {} steps has no room for it ({} started)",
+                allowance.limit.n,
+                counted.len()
+            ));
+        }
+        counted.push(name.to_owned());
+    }
+    Ok(Some(counted))
+}
+
+/// The steps a scripted job of a live process holds, without an agent.
+fn scripted_steps(run: &Run, table: &StateTable) -> Vec<String> {
+    table
+        .steps
+        .iter()
+        .filter(|step| {
+            let lock = run.dir.join("steps").join(&step.name);
+            let holder =
+                fs::read_to_string(lock.join(super::scripted::SCRIPT_LOCK)).unwrap_or_default();
+            larch_core::implement_epic::landing::lock_pid(&holder).is_some_and(super::locks::alive)
+        })
+        .map(|step| step.name.clone())
+        .collect()
 }
 
 /// Protocol 2's `done`: a step whose issue's Done-when holds with no PR.
@@ -492,16 +551,13 @@ pub fn next(run: &Run) -> Verb {
     let table = run.table()?;
     let waiting = run.waiting()?;
     let mut running = run.lists().running;
-    let mut scripted = Vec::new();
+    let scripted = scripted_steps(run, &table);
+    for name in &scripted {
+        larch_core::implement_epic::ops::add(&mut running, name);
+    }
     let mut handed_back = Vec::new();
     for step in &table.steps {
         let dir = run.dir.join("steps").join(&step.name);
-        let holder = fs::read_to_string(dir.join(super::scripted::SCRIPT_LOCK)).unwrap_or_default();
-        // A scripted job of a live process holds its step without an agent.
-        if larch_core::implement_epic::landing::lock_pid(&holder).is_some_and(super::locks::alive) {
-            larch_core::implement_epic::ops::add(&mut running, &step.name);
-            scripted.push(step.name.clone());
-        }
         if table.protocol == 2 && dir.join(HANDBACK_RECORDED).exists() {
             handed_back.push(step.name.clone());
         }
@@ -516,12 +572,12 @@ pub fn next(run: &Run) -> Verb {
     } else {
         BTreeMap::new()
     };
-    let limit = if table.protocol == 2 {
-        run.limit()?
-    } else {
-        None
+    // With what is left unknown, nothing fresh has room: the steps under way
+    // go on, and the pass says why.
+    let (limit, unknown) = match run.allowance() {
+        Ok(kept) => (kept.map(|kept| (kept.limit.n, kept.counted)), None),
+        Err(why) => (Some((0, Vec::new())), Some(why)),
     };
-    let counted = run.counted();
     let (recovering, held) = super::recovering::held(run)?;
     let recovering: Vec<String> = recovering.into_iter().collect();
     let mut lines = scheduler::next(scheduler::Inputs {
@@ -535,14 +591,18 @@ pub fn next(run: &Run) -> Verb {
         handed_back: &handed_back,
         scripted: &scripted,
         caps: &caps,
-        limit: limit.as_ref().map(|limit| scheduler::Limit {
-            n: limit.n,
-            counted: &counted,
-        }),
+        limit: limit
+            .as_ref()
+            .map(|(n, counted)| scheduler::Limit { n: *n, counted }),
     })?;
     // The verdict stays last.
     let verdict = lines.len().saturating_sub(1);
-    lines.splice(verdict..verdict, held);
+    if unknown.is_some()
+        && let Some(line) = lines.last_mut().filter(|line| *line == "limit 0")
+    {
+        "blocked".clone_into(line);
+    }
+    lines.splice(verdict..verdict, held.into_iter().chain(unknown));
     Ok(Outcome::ok(lines))
 }
 

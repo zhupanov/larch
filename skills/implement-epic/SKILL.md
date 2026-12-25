@@ -75,11 +75,18 @@ Act on its first line:
 - `start broken <why>`: say the hand-back was missing or malformed, and why, then go to Step 1's later pass (`loop-start` with the epic alone). The next session holds the broken one's steps until its agents and jobs have ended, and may ask the operator to confirm that an agent stopped.
 - `stop broken <why>`: two broken hand-backs in a row. Relay why and the `resume` line; the loop ends.
 - `ask blocked <why>`, then `question <ref> <holds> <question>` lines, then the `resume` line: relay the report and why, then put each question to the operator (*Questions*, below). With one answer or grant recorded, go to Step 1's later pass (`loop-start` with the epic alone). With none, relay the `resume` line; the loop ends.
-- `stop <blocked|tripwire|denied> <why>`: relay the report, the verdict, why, and the `resume` line; the loop ends. A `tripwire` stop has a `tripped <limit> <which average and figure>` line and a `raise <command>` line before `resume`. Relay both, and say that a new session's averages start from nothing, so an operator who wants a higher limit runs the `raise` command, with dollars above that average in place of `<dollars>`, before resuming; every later session of the loop starts at that limit.
+- `stop <blocked|tripwire|denied|limit> <why>`: relay the report, the verdict, why, and the `resume` line; the loop ends. A `tripwire` stop has a `tripped <limit> <which average and figure>` line and a `raise <command>` line before `resume`. Relay both, and say that a new session's averages start from nothing, so an operator who wants a higher limit runs the `raise` command, with dollars above that average in place of `<dollars>`, before resuming; every later session of the loop starts at that limit.
 - `limit <n> <why>`: the run started its `n` steps and finished them. Relay the report, that the limit ended the run (no block, no trip), the `resume` line, which never carries `--limit` since none is left, and the per-step cost table after it, as printed; the loop ends.
 - `done`: relay the report, then print the lines after it as they are, the summary for the team's channel and the per-step cost table of every session of the epic, for the operator to post; the loop ends.
 
 A `resume` line that ends with `--limit <left>` (after a `stop`, an `ask`, or a second break of a limited run) is relayed whole: the operator resumes the limited run with what is left of it.
+
+In its place a limited run's stop may print one of two lines. Relay it whole, name the continuation file it gives, and offer no command without `--limit`:
+
+- `exhausted <why> continuation <file|epic>`: the run has started all its steps. Only the operator can allow more.
+- `unknown <why> continuation <file|epic>`: how many steps are left can't be established, and why. The record it names must be restored, or the operator gives a new `--limit`.
+
+Only a run the operator starts without `--limit` is unlimited.
 
 When the loop ends, go to Step 4.
 
