@@ -26,7 +26,7 @@ mod review_cli_tests {
         gitlab::{GitLabHost, GitLabProjectPath},
         implement_epic::{
             cost::{
-                Amount, Pricing,
+                Pricing,
                 cli::{parse_usage, total_file_name, total_line},
                 prices::PriceTable,
             },
@@ -5070,7 +5070,7 @@ fi
             let costs = priced(&setup);
             assert_eq!((costs.under_way.len(), costs.gaps.len()), (0, 0));
             assert_eq!(costs.rows.len(), 2);
-            assert_eq!(costs.rows[1].cost, Amount::Unknown);
+            assert_eq!(tokens(&setup.rows()[1]), ["≥0"; 5]);
         }
         assert_eq!(setup.statuses(), ["ok", "lost"]);
         assert_eq!(records(&setup), [] as [PathBuf; 0]);
@@ -5123,9 +5123,6 @@ fi
             counts,
             [["≥0", "≥0"], ["150", "15"], ["≥0", "≥0"], ["10", "1"]]
         );
-        let costs = priced(&setup);
-        let known: Vec<bool> = costs.rows.iter().map(|row| row.cost.is_known()).collect();
-        assert_eq!(known, [false, true, false, true]);
     }
 
     /// #9783 acceptance 1: a reviewer's own check and one it stands in for

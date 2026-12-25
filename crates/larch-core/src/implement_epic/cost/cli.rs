@@ -43,7 +43,7 @@ pub const LOST: &str = "lost";
 
 /// What a token cell of a call whose charge is incomplete begins with: the
 /// call used at least that many.
-const AT_LEAST: &str = "≥";
+const AT_LEAST: &str = "\u{2265}";
 
 /// The prefix of a CLI call's key in the agents table.
 pub const KEY_PREFIX: &str = "cli:";
@@ -371,7 +371,12 @@ fn price_row(row: &UsageRow, table: &PriceTable) -> Result<AgentRow, String> {
         starts: 1,
         first: row.start.clone(),
         last: row.end.clone(),
-        cost: if row.whole { cost } else { cost.lacking() },
+        // A subscription's call adds nothing to the run, whatever it used.
+        cost: if row.whole || row.billing == Billing::Subscription {
+            cost
+        } else {
+            cost.lacking()
+        },
         models: BTreeSet::from([row.model.clone()]),
         ..AgentRow::default()
     })
