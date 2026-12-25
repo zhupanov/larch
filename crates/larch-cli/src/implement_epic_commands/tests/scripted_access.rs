@@ -63,7 +63,7 @@ mod scripted_access_tests {
         world.forge.state().branches.insert(
             format!("{lib}:old"),
             Branch {
-                head: String::new(),
+                head: "a11ce".repeat(8),
                 protected: false,
                 default: false,
             },
@@ -203,7 +203,7 @@ mod scripted_access_tests {
                 author: "mel".to_owned(),
                 author_id: "id-mel".to_owned(),
                 trusted: true,
-                body: chore::done_comment(1, &actions[0]),
+                body: chore::done_marker("s1", 1, &actions[0]),
                 created_at: String::new(),
                 system: false,
             };
