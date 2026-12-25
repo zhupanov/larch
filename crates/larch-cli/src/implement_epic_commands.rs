@@ -41,6 +41,7 @@ mod operator_answers;
 mod origins;
 mod outstanding;
 mod panel_briefs;
+mod posting;
 mod publishing;
 mod record_session;
 mod recording;
@@ -909,6 +910,15 @@ pub struct RoundPostArgs {
     /// first PR, before the state records it or as recorded.
     #[arg(long)]
     pr: Option<String>,
+    /// Protocol 2: the question about this pending post the operator answered.
+    #[arg(long)]
+    answered: Option<String>,
+    /// With `--answered`: the id of the comment the operator named.
+    #[arg(long, requires = "answered", conflicts_with = "again")]
+    comment: Option<String>,
+    /// With `--answered`: the operator allowed one more post.
+    #[arg(long, requires = "answered")]
+    again: bool,
 }
 
 #[derive(Args)]

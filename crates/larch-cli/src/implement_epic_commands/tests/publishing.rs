@@ -77,6 +77,9 @@ mod publishing_tests {
             file: file.to_owned(),
             what: Some("a round file".to_owned()),
             pr: Some(pr.to_owned()),
+            answered: None,
+            comment: None,
+            again: false,
         })
     }
 

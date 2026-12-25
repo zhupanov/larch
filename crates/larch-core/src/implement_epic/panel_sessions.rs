@@ -121,6 +121,16 @@ pub fn writer_file(name: &str) -> String {
     format!(".{name}.writer")
 }
 
+/// The answer whose writer record is named `record`, if it is one's name.
+#[must_use]
+pub fn written_answer(record: &str) -> Option<&str> {
+    record.strip_prefix('.')?.strip_suffix(".writer")
+}
+
+/// The second line of a writer record that says its answer is still to be
+/// posted (#9525).
+const OWED: &str = "owed";
+
 /// Who wrote an answer: a reviewer's CLI and its session.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Writer {
@@ -143,11 +153,24 @@ impl Writer {
         format!("{} {}\n", self.cli, self.session)
     }
 
+    /// The record's text when it also says that the answer is owed.
+    #[must_use]
+    pub fn owing_text(&self) -> String {
+        format!("{}{OWED}\n", self.text())
+    }
+
+    /// The writer in a record that also says that the answer is owed.
+    #[must_use]
+    pub fn parse_owing(text: &str) -> Option<Self> {
+        Self::parse(text).filter(|_| text.lines().nth(1) == Some(OWED))
+    }
+
     /// A record's text read back; `None` for one in no valid form.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
-        let mut lines = text.lines();
+        let mut lines = text.lines().peekable();
         let line = lines.next()?;
+        lines.next_if_eq(&OWED);
         if lines.any(|rest| !rest.trim().is_empty()) {
             return None;
         }
