@@ -220,7 +220,7 @@ mod publishing_tests {
                     assert!(why.contains(&format!("is stacked on {lower}")), "{why}");
                 }
                 assert_eq!(comments(&world), usize::from(first));
-                fs::remove_file(dir(&world).join("round-1")).expect("reservation");
+                fs::remove_file(dir(&world).join("round-2")).expect("reservation");
             }
         }
     }

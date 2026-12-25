@@ -1462,7 +1462,11 @@ fi
 
             fs::remove_file(&file).expect("remove");
             std::os::unix::fs::symlink(setup.dir().join("nowhere"), &file).expect("link");
-            let error = setup.refusal(&args);
+            // `call` would remove the link first.
+            let error = setup
+                .outcome_with(&args, &PanelPins::shipped().expect("pins"))
+                .err()
+                .expect("refused");
             assert!(error.contains("is no regular file"), "{error}");
             fs::remove_file(&file).expect("remove");
             setup.hook(&format!(
