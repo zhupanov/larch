@@ -13,7 +13,7 @@ use super::{
 use larch_core::implement_epic::{
     blocks, is_token,
     ledger::LedgerRow,
-    limit::{RunLimit, read_state_line, uncounted_start},
+    limit::{LIMIT_NOTE, RunLimit, is_since, state_line, uncounted_start},
     read_optional,
     table::{one_line, parse_list, render_list},
 };
@@ -25,6 +25,11 @@ use std::{
 /// How every report of an allowance that can't be established starts. A run's
 /// `counted` file that starts so is one `start-run` could not fill.
 pub const UNKNOWN: &str = "remaining limit unknown";
+
+/// The run's second record of its count, written whole just after
+/// [`COUNTED_FILE`]: a step in it that `counted` lacks was lost. A run of an
+/// earlier release has none.
+pub const COUNTED_COPY: &str = "counted-copy";
 
 /// A limited run's limit and the steps counted against it.
 #[derive(Debug)]
@@ -141,34 +146,45 @@ pub fn note_run(dir: &Path, n: u32, run: &Path) -> Result<(), String> {
 
 /// The limit of the loop in `dir`, whose ledger holds `rows`; `None` for one
 /// deliberately unlimited. The `limit` file must say what the last session
-/// was issued, or, in a loop of an earlier release, what its run recorded.
+/// was issued, or, in a loop of an earlier release, what the run of its
+/// newest session that began one recorded, unless a later session's own
+/// start made the limit.
 ///
 /// # Errors
 /// Names a record that can't be read, is malformed or says otherwise.
 pub fn loop_limit(dir: &Path, epic: &str, rows: &[LedgerRow]) -> Result<Option<RunLimit>, String> {
     let read = || {
         let kept = limit_file(dir)?;
-        let Some(last) = rows.last() else {
-            return Ok(kept);
-        };
-        let last_issued = match issued(dir, last.session)? {
-            Some(record) => record.limit,
-            None => match session_runs(dir, epic, last.session, &last.id)?.pop() {
-                Some(run) => recorded(&run)?,
-                None => return Ok(kept),
-            },
-        };
-        if kept == last_issued {
-            Ok(kept)
-        } else {
-            Err(format!(
-                "{} is {}, and session {} was issued {}",
-                dir.join(LIMIT_FILE).display(),
-                shown(kept.as_ref()),
-                last.session,
-                shown(last_issued.as_ref())
-            ))
+        let last = rows.last().map(|row| row.loop_id.as_str());
+        for row in rows
+            .iter()
+            .rev()
+            .take_while(|row| Some(row.loop_id.as_str()) == last)
+        {
+            let was_issued = match issued(dir, row.session)? {
+                Some(record) => record.limit,
+                None => match session_runs(dir, epic, row.session, &row.id)?.pop() {
+                    Some(run) => recorded(&run)?,
+                    None if kept.as_ref().map(|limit| limit.since.as_str())
+                        == Some(row.id.get(..16).unwrap_or_default()) =>
+                    {
+                        break;
+                    }
+                    None => continue,
+                },
+            };
+            if kept != was_issued {
+                return Err(format!(
+                    "{} is {}, and session {} was issued {}",
+                    dir.join(LIMIT_FILE).display(),
+                    shown(kept.as_ref()),
+                    row.session,
+                    shown(was_issued.as_ref())
+                ));
+            }
+            break;
         }
+        Ok(kept)
     };
     read().map_err(|why: String| unknown(&why))
 }
@@ -186,10 +202,15 @@ fn recorded(run: &Path) -> Result<Option<RunLimit>, String> {
 pub fn counted_in(dir: &Path) -> Result<Vec<String>, String> {
     let path = dir.join(COUNTED_FILE);
     let text = read_optional(&path)?.ok_or_else(|| format!("{} is missing", path.display()))?;
+    step_names(&path, &text)
+}
+
+/// The steps `text`, the count `path` holds, lists.
+fn step_names(path: &Path, text: &str) -> Result<Vec<String>, String> {
     if text.starts_with(UNKNOWN) {
         return Err(text.trim().to_owned());
     }
-    let counted = parse_list(&text);
+    let counted = parse_list(text);
     counted
         .iter()
         .find(|name| !is_token(name))
@@ -218,15 +239,17 @@ impl Run {
         let limit = limit_file(&self.dir)?;
         self.check_limit(limit.as_ref())?;
         let Some(limit) = limit else {
-            let counted = self.dir.join(COUNTED_FILE);
-            return match read_optional(&counted)? {
-                Some(text) if !text.trim().is_empty() => Err(format!(
-                    "{} is there, and {} is missing",
-                    counted.display(),
-                    self.dir.join(LIMIT_FILE).display()
-                )),
-                _ => Ok(None),
-            };
+            for name in [COUNTED_FILE, COUNTED_COPY] {
+                let counted = self.dir.join(name);
+                if read_optional(&counted)?.is_some_and(|text| !text.trim().is_empty()) {
+                    return Err(format!(
+                        "{} is there, and {} is missing",
+                        counted.display(),
+                        self.dir.join(LIMIT_FILE).display()
+                    ));
+                }
+            }
+            return Ok(None);
         };
         let counted = counted_in(&self.dir)?;
         let lacks = |name: &str, whose: &str| {
@@ -235,17 +258,20 @@ impl Run {
                 self.dir.join(COUNTED_FILE).display()
             )
         };
-        let saved = blocks::read_state(
-            &read_optional(&self.dir.join("epic.md"))?.unwrap_or_default(),
-            2,
-        )?
-        .map(|read| read.state);
-        if let Some(name) = saved
-            .as_ref()
-            .and_then(|state| state.limit.as_ref())
-            .filter(|kept| kept.limit.since == limit.since)
-            .and_then(|kept| kept.started.iter().find(|name| !counted.contains(name)))
-        {
+        let copy = self.dir.join(COUNTED_COPY);
+        let copied = read_optional(&copy)?
+            .map(|text| step_names(&copy, &text))
+            .transpose()?
+            .unwrap_or_default();
+        if let Some(name) = copied.iter().find(|name| !counted.contains(name)) {
+            return Err(lacks(name, &format!("{COUNTED_COPY} holds")));
+        }
+        let epic = self.dir.join("epic.md");
+        let body = read_optional(&epic)?.unwrap_or_default();
+        let saved = blocks::read_state(&body, 2)?.map(|read| read.state);
+        let kept =
+            saved_count(&limit, &body).map_err(|why| format!("{}: {why}", epic.display()))?;
+        if let Some(name) = kept.iter().find(|name| !counted.contains(name)) {
             return Err(lacks(name, "the state block counts"));
         }
         if let Some(name) = uncounted_start(
@@ -257,6 +283,58 @@ impl Run {
             return Err(lacks(name, "this run started"));
         }
         Ok(Some(Allowance { limit, counted }))
+    }
+
+    /// [`Self::allowance`] for a fresh start, which a limited run admits only
+    /// while it is the newest run of the loop's last session: an older one's
+    /// starts may be counted already without what it starts now.
+    ///
+    /// # Errors
+    /// As [`Self::allowance`], and names the run or session that is newer.
+    pub fn startable(&self) -> Result<Option<Allowance>, String> {
+        let kept = self.allowance()?;
+        if kept.is_some() {
+            self.check_newest().map_err(|why| unknown(&why))?;
+        }
+        Ok(kept)
+    }
+
+    fn check_newest(&self) -> Result<(), String> {
+        let text = read_optional(&self.dir.join(RUN_TSV))?.unwrap_or_default();
+        let Some(dir) = pair(&text, "loop").map(Path::new) else {
+            return Ok(());
+        };
+        let (n, key) = self.session();
+        let own = self.dir.display();
+        let rows = ledger(dir)?;
+        if rows.last().is_none_or(|row| row.id != key) {
+            return Err(format!(
+                "{own} is a run of session {n}, which is not the loop's last"
+            ));
+        }
+        let newest = match issued(dir, n)? {
+            Some(record) => record.runs.last().cloned(),
+            None => session_runs(dir, &self.epic(), n, &key)?.pop(),
+        };
+        if newest.as_deref().and_then(Path::file_name) == self.dir.file_name() {
+            Ok(())
+        } else {
+            let newest = newest.map_or_else(|| "none".to_owned(), |run| run.display().to_string());
+            Err(format!(
+                "{own} is not session {n}'s newest run, which is {newest}"
+            ))
+        }
+    }
+
+    /// Write the run's count, `text`, to both of its records: `counted`
+    /// first, so a write cut short between them loses nothing, and the same
+    /// start made again completes it.
+    ///
+    /// # Errors
+    /// Names a file that can't be written.
+    pub fn write_counted(&self, text: &str) -> Result<(), String> {
+        self.write(COUNTED_FILE, text)?;
+        self.write(COUNTED_COPY, text)
     }
 
     /// Refuse a `limit` file that `run.tsv` or the loop contradicts.
@@ -301,12 +379,30 @@ impl Run {
     }
 }
 
-/// The steps the state block of `body` counts against `limit`.
-fn saved_count(limit: &RunLimit, body: &str) -> Vec<String> {
-    blocks::read_block(body, "state")
-        .and_then(|state| read_state_line(&state))
-        .filter(|kept| kept.limit.since == limit.since)
-        .map_or_default(|kept| kept.started)
+/// The steps the state block of `body` counts against `limit`; none when its
+/// limit line is another run's, or there is none.
+///
+/// # Errors
+/// Names a malformed limit line, and one of the same start and another count.
+fn saved_count(limit: &RunLimit, body: &str) -> Result<Vec<String>, String> {
+    let state = blocks::read_block(body, "state").unwrap_or_default();
+    let kept = state_line(&state).map_err(|line| {
+        format!(
+            "the state block's limit line is malformed: `{}`",
+            line.lines()
+                .find(|line| *line != LIMIT_NOTE)
+                .unwrap_or_default()
+        )
+    })?;
+    match kept {
+        Some(kept) if kept.limit == *limit => Ok(kept.started),
+        Some(kept) if kept.limit.since == limit.since => Err(format!(
+            "the state block's limit is {}, and the run's is {}",
+            kept.limit.render(),
+            limit.render()
+        )),
+        _ => Ok(Vec::new()),
+    }
 }
 
 /// The steps every session of the limited run `limit` has counted, over the
@@ -323,14 +419,19 @@ fn spent(
     body: &str,
     starting: Option<u32>,
 ) -> Result<Vec<String>, String> {
-    let mut counted = saved_count(limit, body);
+    let mut counted = saved_count(limit, body)?;
     for row in ledger(dir)? {
-        // A session id starts with its start time.
-        if row
+        let start = row
             .id
             .get(..16)
-            .is_none_or(|start| start < limit.since.as_str())
-        {
+            .filter(|start| is_since(start))
+            .ok_or_else(|| {
+                format!(
+                    "session {}'s id `{}` does not start with a start time",
+                    row.session, row.id
+                )
+            })?;
+        if start < limit.since.as_str() {
             continue;
         }
         let n = row.session;
@@ -377,7 +478,7 @@ fn spent(
     Ok(counted)
 }
 
-/// Write a limited run's `limit` and `counted` files at its start. A count
+/// Write a limited run's `limit` file and its count at its start. A count
 /// that can't be established is kept as the reason, so the run can finish
 /// what is under way and start nothing fresh. The line `start-run` prints.
 /// `body` is the epic's description.
@@ -392,12 +493,12 @@ pub fn keep(
 ) -> Result<String, String> {
     run.write(LIMIT_FILE, &format!("{}\n", limit.render()))?;
     let counted = args.loop_dir.as_deref().map_or_else(
-        || Ok(saved_count(limit, body)),
+        || saved_count(limit, body),
         |dir| spent(dir, &run.epic(), limit, body, Some(args.session)),
     );
     match counted {
         Ok(counted) => {
-            run.write(COUNTED_FILE, &render_list(&counted))?;
+            run.write_counted(&render_list(&counted))?;
             Ok(format!(
                 "limit\t{} steps, {} started",
                 limit.n,
@@ -406,7 +507,7 @@ pub fn keep(
         }
         Err(why) => {
             let why = unknown(&why);
-            run.write(COUNTED_FILE, &format!("{why}\n"))?;
+            run.write_counted(&format!("{why}\n"))?;
             Ok(why)
         }
     }

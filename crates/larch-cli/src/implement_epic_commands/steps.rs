@@ -293,7 +293,7 @@ pub(super) fn step_local(
         run.step_dir(name)?;
     }
     if let Some(counted) = counted {
-        run.write(super::COUNTED_FILE, &render_list(&counted))?;
+        run.write_counted(&render_list(&counted))?;
     }
     run.save_table(&table)?;
     run.save_lists(&lists)?;
@@ -321,7 +321,7 @@ fn count_start(
         return Ok(None);
     };
     let Some(allowance) = run
-        .allowance()
+        .startable()
         .map_err(|why| format!("step {name} is not started: {why}"))?
     else {
         return Ok(None);
@@ -574,7 +574,7 @@ pub fn next(run: &Run) -> Verb {
     };
     // With what is left unknown, nothing fresh has room: the steps under way
     // go on, and the pass says why.
-    let (limit, unknown) = match run.allowance() {
+    let (limit, unknown) = match run.startable() {
         Ok(kept) => (kept.map(|kept| (kept.limit.n, kept.counted)), None),
         Err(why) => (Some((0, Vec::new())), Some(why)),
     };

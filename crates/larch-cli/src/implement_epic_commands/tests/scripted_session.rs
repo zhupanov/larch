@@ -14,16 +14,17 @@ mod scripted_session_tests {
     use super::super::approvals_restore::approvals_restore_tests::killed_lift;
     use super::super::{World, block_on, names, reviewed_for};
     use crate::implement_epic_commands::{
-        COUNTED_FILE, ImplementEpicCommand, LIMIT_FILE, Outcome, Run,
+        COUNTED_FILE, ImplementEpicCommand, LIMIT_FILE, Outcome, Run, allowance,
         binding::Pace,
         dispatch,
-        ledger::RUN_TSV,
+        ledger::{RUN_TSV, read_pairs},
         steps,
         watching::{EXIT_LATE, watch_once},
     };
     use clap::Parser;
     use larch_core::implement_epic::{
         forge::ForgeKind,
+        limit::RunLimit,
         settings::Settings,
         table::{StateTable, Step, StepKind, StepState},
     };
@@ -866,13 +867,26 @@ mod scripted_session_tests {
         );
     }
 
-    /// Make `run` the limited run `limit`, as `start-run --limit` does.
+    /// Make `run` the limited run `limit`, as `loop-start --limit` and
+    /// `start-run --limit` do.
     fn limited(run: &Run, limit: &str) {
         run.write(LIMIT_FILE, &format!("{limit}\n")).expect("limit");
         run.write(COUNTED_FILE, "").expect("counted");
         let pairs = run.read(RUN_TSV);
         run.write(RUN_TSV, &format!("{pairs}limit\t{limit}\n"))
             .expect("run.tsv");
+        let looped = read_pairs(&run.dir.join(RUN_TSV))
+            .remove("loop")
+            .expect("loop");
+        let looped = Path::new(&looped);
+        let (n, id) = run.session();
+        let row = format!(
+            "session\tid\tloop\tlaunched\tcontinuation\tverdict\twhy\n{n}\t{id}\tl\tt\tepic\t-\t-\n"
+        );
+        fs::write(looped.join("sessions.tsv"), row).expect("ledger");
+        fs::write(looped.join(LIMIT_FILE), format!("{limit}\n")).expect("limit");
+        allowance::issue(looped, n, RunLimit::parse(limit).ok().as_ref()).expect("issued");
+        allowance::note_run(looped, n, &run.dir).expect("noted");
     }
 
     #[test]

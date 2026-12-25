@@ -961,6 +961,13 @@ mod kept_installation_tests {
             );
             assert!(why.contains(&end), "{why}");
             assert!(why.contains("session 1 is not concluded"), "{why}");
+            assert!(
+                why.contains(&format!(
+                    "`resume` line; after an `exhausted` or `unknown` line going on takes a new `--limit <n>` from the operator, and only when it prints none of the three, `/implement-epic {}`",
+                    kept.epic
+                )),
+                "{why}"
+            );
             // It stopped, its continuation never on the epic: both are kept.
             kept.hand_back(&run, "tripwire");
             let why = kept.refused(&kept.root);

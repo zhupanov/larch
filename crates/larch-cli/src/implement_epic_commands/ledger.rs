@@ -187,10 +187,13 @@ pub fn resume_tail(dir: &Path, epic: &str, body: Option<&str>) -> [String; 2] {
         .ok()
         .filter(|file| file != "epic")
         .map_or_default(|file| format!(" {file}"));
-    let left = if matches!(last.verdict.as_str(), "done" | "limit") {
-        String::new()
-    } else {
-        allowance::left(dir, epic, &rows, &body).suffix()
+    let left = match last.verdict.as_str() {
+        "done" => String::new(),
+        verdict => match allowance::left(dir, epic, &rows, &body) {
+            // The end at the limit names none.
+            Left::Steps(_) | Left::Exhausted(_) if verdict == "limit" => String::new(),
+            left => left.suffix(),
+        },
     };
     [file, left]
 }
@@ -1126,7 +1129,7 @@ pub fn conclude(
             // A stop before the limit names what is left of it; the end at
             // the limit names none. Built before `keep` writes, so an epic
             // that can't be read refuses the end with nothing written.
-            let resume_line = |limit: bool| -> Result<String, String> {
+            let resume_line = |left: Left| -> Result<String, String> {
                 let named = match &file {
                     Some(file) => {
                         unwritten(run, &epic, n, &id, Path::new(file), &epic_now(&epic)?.body)
@@ -1134,7 +1137,6 @@ pub fn conclude(
                     }
                     None => None,
                 };
-                let left = if limit { left()? } else { Left::Unlimited };
                 Ok(left.line(&epic, &named.unwrap_or_default()))
             };
             let mut lines = Vec::new();
@@ -1148,7 +1150,7 @@ pub fn conclude(
                     lines.extend(done_output(&handback));
                 }
                 SessionVerdict::Blocked => {
-                    let resumed = resume_line(true)?;
+                    let resumed = resume_line(left()?)?;
                     let asked = keep(Some(Path::new(&handback.run)))?;
                     if asked.is_empty() {
                         lines.push(format!("stop\tblocked\t{why}"));
@@ -1159,14 +1161,16 @@ pub fn conclude(
                     lines.push(resumed);
                 }
                 SessionVerdict::Limit => {
-                    let resumed = resume_line(limited.is_err())?;
+                    // The limit ended the run only when the count shows it.
+                    let left = left()?;
+                    let known = !matches!(left, Left::Unknown(_));
+                    let resumed = resume_line(if known { Left::Unlimited } else { left })?;
                     keep(Some(run))?;
-                    lines.push(limit_line(limited.as_ref().ok(), &why));
-                    lines.push(resumed);
-                    lines.extend(limit_table(dir, &rows, &handback.run));
+                    let table = || limit_table(dir, &rows, &handback.run);
+                    lines.extend(limit_end(known, &limited, &why, resumed, table));
                 }
                 verdict => {
-                    let resumed = resume_line(true)?;
+                    let resumed = resume_line(left()?)?;
                     keep(Some(Path::new(&handback.run)))?;
                     lines.push(format!("stop\t{}\t{why}", verdict.as_str()));
                     if verdict == SessionVerdict::Tripwire {
@@ -1201,16 +1205,22 @@ fn goes_on(lines: &[String]) -> bool {
         .is_some_and(|word| word == "start" || word == "ask")
 }
 
-/// The first line of a `limit` hand-back's end: a stop when the loop's limit
-/// can't be established (`None`).
-fn limit_line(limit: Option<&Option<RunLimit>>, why: &str) -> String {
-    limit.map_or_else(
-        || format!("stop\tlimit\t{why}"),
-        |limit| {
-            let n = limit.as_ref().map_or(0, |limit| limit.n);
-            format!("limit\t{n}\t{why}")
-        },
-    )
+/// The lines of a `limit` hand-back's end, with the run's cost `table`: a
+/// stop and no table unless what is left of the `limit` is `known`.
+fn limit_end(
+    known: bool,
+    limit: &Result<Option<RunLimit>, String>,
+    why: &str,
+    resumed: String,
+    table: impl FnOnce() -> Vec<String>,
+) -> Vec<String> {
+    let (true, Ok(limit)) = (known, limit) else {
+        return vec![format!("stop\tlimit\t{why}"), resumed];
+    };
+    let n = limit.as_ref().map_or(0, |limit| limit.n);
+    let mut lines = vec![format!("limit\t{n}\t{why}"), resumed];
+    lines.extend(table());
+    lines
 }
 
 /// The per-step cost table at a `limit` end (#9161): the sessions from the

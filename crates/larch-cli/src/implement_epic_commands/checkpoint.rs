@@ -39,7 +39,7 @@ use larch_core::implement_epic::{
     is_token,
     landing::lock_pid,
     ledger,
-    limit::{RunLimit, StateLimit, read_state_line},
+    limit::{RunLimit, StateLimit, state_line},
     ops::{Op, shared_status},
     reports::{
         HANDBACK_COLUMNS, HANDBACK_LEDGER, REPORT_COLUMNS, REPORT_LEDGER, SkillSteps, parse_ledger,
@@ -444,18 +444,20 @@ pub(super) fn migrated(run: &Run, step: &str) -> bool {
 }
 
 pub(super) fn durable(run: &Run) -> Result<DurableState, String> {
-    // A count that can't be established leaves the limit line as last saved:
-    // counted work still checkpoints, and no evidence is overwritten.
-    let limit = run.allowance().map_or_else(
+    // A count that can't be established leaves the limit line as last saved,
+    // a malformed one too: counted work still checkpoints, and no evidence is
+    // overwritten.
+    let (limit, broken_limit) = run.allowance().map_or_else(
         |_| {
-            blocks::read_block(&run.read("epic.md"), "state")
-                .and_then(|state| read_state_line(&state))
+            let state = blocks::read_block(&run.read("epic.md"), "state").unwrap_or_default();
+            state_line(&state).map_or_else(|line| (None, Some(line)), |kept| (kept, None))
         },
         |kept| {
-            kept.map(|kept| StateLimit {
+            let kept = kept.map(|kept| StateLimit {
                 limit: kept.limit,
                 started: kept.counted,
-            })
+            });
+            (kept, None)
         },
     );
     Ok(DurableState {
@@ -465,6 +467,7 @@ pub(super) fn durable(run: &Run) -> Result<DurableState, String> {
         moved: run.moved()?,
         no_skill_steps: run.exists("no-skill-steps"),
         limit,
+        broken_limit,
         migrated: Some(run.read(MIGRATED_FILE).trim().to_owned()).filter(|line| !line.is_empty()),
     })
 }
@@ -488,11 +491,19 @@ async fn compose_body(
     epic_closed: bool,
     writer: Option<&str>,
 ) -> Result<(String, Vec<String>, String), String> {
-    let state = durable(run)?;
+    let mut state = durable(run)?;
     let protocol = run.protocol()?;
     if protocol == 2 {
         // The one state-block reader: marks that pair, records it can read.
-        blocks::read_state(body, protocol)?;
+        let written = blocks::read_state(body, protocol)?.map(|read| read.state);
+        // With the count unknown, the description's own limit line stays.
+        if let Some(written) =
+            written.filter(|state| state.limit.is_some() || state.broken_limit.is_some())
+            && run.allowance().is_err()
+        {
+            state.limit = written.limit;
+            state.broken_limit = written.broken_limit;
+        }
     }
     let first =
         blocks::read_block(body, "plan").is_none() && blocks::read_block(body, "state").is_none();

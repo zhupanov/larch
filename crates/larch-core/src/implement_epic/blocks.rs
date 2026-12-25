@@ -133,6 +133,8 @@ pub struct DurableState {
     pub no_skill_steps: bool,
     /// A limited run's limit and counted steps (protocol 2, #9161).
     pub limit: Option<StateLimit>,
+    /// A malformed limit line and its note, kept as they stand (#9781).
+    pub broken_limit: Option<String>,
     /// The line naming the steps a migration from protocol 1 moved
     /// (protocol 2, #9141): `Migrated from protocol 1 at <UTC>: <steps>`.
     pub migrated: Option<String>,
@@ -165,6 +167,9 @@ fn render_tables(state: &DurableState, protocol: u8) -> String {
     if let Some(kept) = state.limit.as_ref().filter(|_| protocol == 2) {
         text.push_str(&super::limit::render_state_lines(kept));
         text.push('\n');
+    } else if let Some(line) = state.broken_limit.as_ref().filter(|_| protocol == 2) {
+        text.push_str(line);
+        text.push_str("\n\n");
     }
     if let Some(line) = state.migrated.as_ref().filter(|_| protocol == 2) {
         text.push_str(line);
@@ -207,6 +212,11 @@ pub fn parse_state_for(content: &str, protocol: u8) -> Result<DurableState, Stri
             .next()
             .unwrap_or_default()
     };
+    let limit = if protocol == 2 {
+        super::limit::state_line(content)
+    } else {
+        Ok(None)
+    };
     Ok(DurableState {
         table: StateTable::parse_for(&one("state.tsv"), protocol)?,
         waiting: parse_waiting_for(&one("waiting.tsv"), protocol)?,
@@ -215,11 +225,8 @@ pub fn parse_state_for(content: &str, protocol: u8) -> Result<DurableState, Stri
         no_skill_steps: content
             .lines()
             .any(|line| line.trim() == NO_SKILL_STEPS_LINE),
-        limit: if protocol == 2 {
-            super::limit::read_state_line(content)
-        } else {
-            None
-        },
+        broken_limit: limit.as_ref().err().cloned(),
+        limit: limit.ok().flatten(),
         migrated: if protocol == 2 {
             super::migrate::read_migrated_line(content)
         } else {
