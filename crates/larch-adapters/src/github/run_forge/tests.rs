@@ -2624,6 +2624,7 @@ mod github_run_forge_tests {
         let new = || run_of(2, "completed", "success");
         let left = |runs: Vec<Value>| -> Vec<u64> {
             newest_runs(runs)
+                .0
                 .iter()
                 .filter_map(|run| run["id"].as_u64())
                 .collect()
@@ -2658,12 +2659,103 @@ mod github_run_forge_tests {
             "whose run it is can't be told"
         );
         let fork = json!({"pull_requests": [], "display_title": "Fix"});
-        assert_eq!(left(vec![with(old(), &fork), with(new(), &fork)]), [2]);
+        assert_eq!(
+            left(vec![with(old(), &fork), with(new(), &fork)]),
+            [1, 2],
+            "no PR is known, and a title is none"
+        );
         let again = with(old(), &json!({"run_attempt": 2}));
         assert_eq!(
             newest_runs(vec![old(), again.clone(), again.clone()]),
-            [again]
+            (vec![again], vec![]),
+            "one run listed again replaces none"
         );
+        assert_eq!(newest_runs(vec![old(), new()]), (vec![new()], vec![old()]));
+    }
+
+    #[test]
+    fn a_forks_runs_are_told_apart_by_the_only_pr_of_their_head() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(fork_reads());
+    }
+
+    async fn fork_reads() {
+        const PULLS: &str = "/repos/o/r/pulls?state=all&head=fork%3Af";
+        let cancellation = crate::runtime::Cancellation::new();
+        let fork = |title: &str| {
+            json!({"pull_requests": [], "display_title": title,
+                "head_repository": {"id": 7, "owner": {"login": "fork"}}})
+        };
+        let pull = |number: u64, id: u64| json!({"number": number, "head": {"repo": {"id": id}}});
+        for (status, pulls, failed, why) in [
+            (200, json!([pull(8, 7)]), false, "one PR, its title changed"),
+            (200, json!([pull(8, 7), pull(9, 7)]), true, "two PRs"),
+            (200, json!([pull(8, 6)]), true, "another repository's PR"),
+            (200, json!([]), true, "no PR"),
+            (404, json!({}), true, "a failed read"),
+        ] {
+            let runs = [
+                with(run_of(2, "completed", "success"), &fork("New title")),
+                with(run_of(1, "completed", "failure"), &fork("Title")),
+            ];
+            let mut answers = head_answers(
+                &runs,
+                vec![
+                    (JOBS_1, json!([job_of(10, "a", "failure")])),
+                    (JOBS_2, json!([job_of(20, "a", "success")])),
+                ],
+            );
+            answers.push(("GET", PULLS, status, pulls));
+            let (service, _) = scripted(answers);
+            let read = GitHubRunForge::new(&service, &cancellation)
+                .all_checks("o/r", "h1")
+                .await
+                .expect("checks");
+            assert_eq!(read.iter().any(Check::failed), failed, "{why}");
+        }
+        let alone = [with(run_of(2, "completed", "success"), &fork("Title"))];
+        let (service, log) = scripted(head_answers(&alone, vec![(JOBS_2, json!([]))]));
+        GitHubRunForge::new(&service, &cancellation)
+            .all_checks("o/r", "h1")
+            .await
+            .expect("checks");
+        let sent = log.lock().expect("log").clone();
+        assert!(!sent.iter().any(|line| line.contains("/pulls")), "{sent:?}");
+    }
+
+    #[test]
+    fn a_waiting_run_keeps_its_jobs_beside_the_approval() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(waiting_reads());
+    }
+
+    async fn waiting_reads() {
+        use larch_core::implement_epic::ci::{CiVerdict, Decision, decide};
+        let cancellation = crate::runtime::Cancellation::new();
+        let open = |status: &str| json!({"id": 21, "name": "b", "status": status});
+        let manual = Decision::Final(CiVerdict::Manual);
+        for (jobs, checks, decision) in [
+            (json!([]), 1, manual.clone()),
+            (json!([job_of(20, "a", "success")]), 2, manual.clone()),
+            (json!([open("waiting")]), 1, manual),
+            (json!([open("in_progress")]), 2, Decision::Wait),
+            (
+                json!([job_of(20, "a", "failure")]),
+                2,
+                Decision::Final(CiVerdict::Red),
+            ),
+        ] {
+            let runs = [run_of(2, "waiting", "")];
+            let (service, _) = scripted(head_answers(&runs, vec![(JOBS_2, jobs.clone())]));
+            let read = GitHubRunForge::new(&service, &cancellation)
+                .all_checks("o/r", "h1")
+                .await
+                .expect("checks");
+            assert_eq!(read.len(), checks, "{jobs}");
+            assert_eq!(decide(&read, &BTreeMap::new(), 100, false), decision);
+        }
     }
 
     #[test]
@@ -2745,9 +2837,10 @@ mod github_run_forge_tests {
         );
     }
 
-    /// The default branch's CI of h1, whose run 1 with `jobs` was cancelled,
+    /// The default branch's CI of h1, whose `run` 1 with `jobs` was cancelled,
     /// when the lookup of later pushes answers `later`.
     async fn cancelled_push(
+        run: Value,
         jobs: Value,
         later: Option<(u16, Value)>,
     ) -> Result<DefaultCi, Failure> {
@@ -2760,7 +2853,7 @@ mod github_run_forge_tests {
             failure("Process completed with exit code 1."),
             failure("publish result=cancelled")
         ]);
-        let mut answers = head_answers(&[push_run(1, "cancelled")], vec![(JOBS_1, jobs)]);
+        let mut answers = head_answers(&[run], vec![(JOBS_1, jobs)]);
         // Read once for the runner's messages and once whole, for the gate.
         answers.extend([
             ("GET", GATE, 200, messages.clone()),
@@ -2795,13 +2888,17 @@ mod github_run_forge_tests {
         let none = json!([]);
         let stopped = json!([publish, job_of(12, "build", "success")]);
         let infra = json!([publish, step(12, "build", "Set up job")]);
+        let infra_only = json!([step(12, "build", "Set up job")]);
+        let ended = || push_run(1, "cancelled");
         let gate = json!([publish, step(11, "gate", "Require publish to pass")]);
         let next = json!({"head_sha": "h2"});
         for (jobs, change, gone, left, why) in [
             (&stopped, next.clone(), 1, 1, "the next push"),
             (&none, next.clone(), 1, 0, "before a job started"),
             (&gate, next.clone(), 2, 0, "a gate of the cancelled job"),
-            (&infra, next, 1, 1, "an infrastructure failure"),
+            (&infra, next.clone(), 1, 1, "an infrastructure failure"),
+            (&infra_only, next.clone(), 0, 1, "no cancelled job"),
+            (&infra_only, json!({}), 0, 1, "a retry with no newer push"),
             (
                 &stopped,
                 json!({"head_sha": "h0", "run_number": 0}),
@@ -2833,21 +2930,65 @@ mod github_run_forge_tests {
             (&stopped, json!({}), 0, 2, "the same commit"),
         ] {
             let later = json!({"workflow_runs": [with(push_run(3, "success"), &change)]});
-            let read = cancelled_push(jobs.clone(), Some((200, later)))
+            let read = cancelled_push(ended(), jobs.clone(), Some((200, later)))
                 .await
                 .expect("read");
             let sizes = (read.superseded.len(), read.checks.len());
             assert_eq!(sizes, (gone, left), "{why}");
             assert!(read.superseded.iter().all(|check| check.url == "run/1"));
-            assert!(read.checks.iter().all(|check| check.infra.is_none()));
+            let superseded = change == next;
+            for check in &read.checks {
+                assert_eq!(read.no_rerun.contains(&check.job), superseded, "{why}");
+                let failed = check.failed() && check.name == "build";
+                assert_eq!(check.infra.is_some(), failed, "{why}");
+            }
+        }
+        // A run still going may list another job: it stays open by itself.
+        let going = with(
+            push_run(1, ""),
+            &json!({"status": "in_progress", "conclusion": null}),
+        );
+        for (jobs, left) in [(json!([publish]), 1), (stopped.clone(), 2)] {
+            let later = json!({"workflow_runs": [with(push_run(3, "success"), &next)]});
+            let read = cancelled_push(going.clone(), jobs, Some((200, later)))
+                .await
+                .expect("read");
+            assert_eq!((read.superseded.len(), read.checks.len()), (1, left));
+            let open = |check: &Check| check.state == CheckState::Running;
+            assert!(read.checks.iter().any(open));
         }
         let code = json!([publish, job_of(12, "build", "failure")]);
-        let read = cancelled_push(code, None).await.expect("decided unasked");
+        let read = cancelled_push(ended(), code, None)
+            .await
+            .expect("decided unasked");
         assert_eq!((read.superseded.len(), read.checks.len()), (0, 2));
         for status in [500, 200] {
-            let read = cancelled_push(stopped.clone(), Some((status, json!({})))).await;
+            let read = cancelled_push(ended(), stopped.clone(), Some((status, json!({})))).await;
             assert!(read.is_err(), "an unread lookup settles nothing");
         }
+    }
+
+    #[test]
+    fn the_jobs_of_a_replaced_push_run_are_named_apart() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(async {
+                let cancellation = crate::runtime::Cancellation::new();
+                let runs = [push_run(2, "success"), push_run(1, "failure")];
+                let jobs = vec![
+                    (JOBS_1, json!([job_of(10, "a", "failure")])),
+                    (JOBS_2, json!([job_of(20, "a", "success")])),
+                ];
+                let (service, _) = scripted(head_answers(&runs, jobs));
+                let read = GitHubRunForge::new(&service, &cancellation)
+                    .default_ci("o/r", "h1", "main", None)
+                    .await
+                    .expect("read")
+                    .expect("CI");
+                assert_eq!(read.replaced, BTreeSet::from(["10".to_owned()]));
+                let jobs: Vec<&str> = read.checks.iter().map(|check| check.job.as_str()).collect();
+                assert_eq!(jobs, ["20"]);
+            });
     }
 
     #[test]

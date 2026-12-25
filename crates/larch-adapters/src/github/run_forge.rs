@@ -55,7 +55,9 @@ use std::{
 };
 
 mod workflow_runs;
-use workflow_runs::{RunChecks, newer_push, newest_runs, run_check};
+use workflow_runs::{
+    RunChecks, newer_push, newest_runs, only_pull, run_check, unlisted_head, unlisted_heads,
+};
 
 /// What the edit history of an issue or a comment is read from.
 macro_rules! edit_fields {
@@ -1637,9 +1639,18 @@ impl<'a> GitHubRunForge<'a> {
         if default_branch {
             runs.retain(|run| default_branch_run(run, &base));
         }
+        self.name_pulls(&repository, &mut runs).await;
         let mut read = DefaultCi::default();
         let mut groups = Vec::new();
-        for run in newest_runs(runs) {
+        let (newest, replaced) = newest_runs(runs);
+        if default_branch {
+            for run in &replaced {
+                let jobs = self.run_jobs(&repository, run).await?;
+                read.replaced
+                    .extend(jobs.iter().map(|job| job_check("", job, &[]).job));
+            }
+        }
+        for run in newest {
             let group = self.run_checks(&repository, run, default_branch).await?;
             if default_branch {
                 for check in &group.checks {
@@ -1668,6 +1679,8 @@ impl<'a> GitHubRunForge<'a> {
                 && self.superseded(&repository, &group.run, &base).await?
             {
                 read.superseded.extend(group.supersede());
+                let left = group.checks.iter().map(|check| check.job.clone());
+                read.no_rerun.extend(left);
             }
             read.checks.extend(group.checks);
         }
@@ -1686,25 +1699,10 @@ impl<'a> GitHubRunForge<'a> {
         default_branch: bool,
     ) -> Result<RunChecks, Failure> {
         let workflow = text(&run, "name");
-        let id = run.get("id").and_then(Value::as_u64).unwrap_or(0);
         let mut checks = Vec::new();
         let mut cancelled = BTreeSet::new();
-        if text(&run, "status") == "waiting" {
-            checks.push(job_check(&workflow, &json!({"id": id, "name": "approval", "status": "waiting", "html_url": text(&run, "html_url")}), &[]));
-            return Ok(RunChecks {
-                run,
-                checks,
-                cancelled,
-            });
-        }
         let mut gates = BTreeMap::new();
-        for job in self
-            .pages(
-                &route(repository, &format!("actions/runs/{id}/jobs")),
-                Some("jobs"),
-            )
-            .await?
-        {
+        for job in self.run_jobs(repository, &run).await? {
             let failed = text(&job, "conclusion") == "failure";
             let messages = if failed {
                 let job_id = job.get("id").and_then(Value::as_u64).unwrap_or(0);
@@ -1740,10 +1738,16 @@ impl<'a> GitHubRunForge<'a> {
             checks.push(check);
         }
         inherit_infra(&mut checks, &gates);
-        if let Some(own) = run_check(&workflow, &run)
+        let own = run_check(&workflow, &run);
+        if text(&run, "status") == "waiting" {
+            let waits = |check: &Check| check.state == CheckState::WaitingApproval;
+            if !checks.iter().any(waits) {
+                checks.push(job_check(&workflow, &json!({"id": run.get("id"), "name": "approval", "status": "waiting", "html_url": text(&run, "html_url")}), &[]));
+            }
+        } else if let Some(own) = &own
             && unexplained(&checks, own.state)
         {
-            checks.push(own);
+            checks.push(own.clone());
         }
         cancelled.extend(
             checks
@@ -1755,7 +1759,44 @@ impl<'a> GitHubRunForge<'a> {
             run,
             checks,
             cancelled,
+            own,
         })
+    }
+
+    /// The jobs of the latest attempt of a workflow `run`.
+    async fn run_jobs(
+        &self,
+        repository: &GitHubRepositoryRef,
+        run: &Value,
+    ) -> Result<Vec<Value>, Failure> {
+        let id = run.get("id").and_then(Value::as_u64).unwrap_or(0);
+        let jobs = route(repository, &format!("actions/runs/{id}/jobs"));
+        self.pages(&jobs, Some("jobs")).await
+    }
+
+    /// Name the pull request of the runs that list none, where telling them
+    /// apart needs it ([`unlisted_heads`]) and only one has their head. After
+    /// a failed read they stay as they are, each judged for itself.
+    async fn name_pulls(&self, repository: &GitHubRepositoryRef, runs: &mut [Value]) {
+        for head in unlisted_heads(runs) {
+            let pulls = route(
+                repository,
+                &format!("pulls?state=all&head={}", encode_path_segment(&head.1)),
+            );
+            let Some(number) = self
+                .get(&pulls)
+                .await
+                .ok()
+                .and_then(|pulls| only_pull(&pulls, head.0))
+            else {
+                continue;
+            };
+            for run in runs.iter_mut() {
+                if unlisted_head(run).as_ref() == Some(&head) {
+                    run["pull_requests"] = json!([{"number": number}]);
+                }
+            }
+        }
     }
 
     /// Whether a later push to the default branch `base` started `run`'s

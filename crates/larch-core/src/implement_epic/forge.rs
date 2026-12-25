@@ -12,7 +12,13 @@ use super::identity::ObjectSource;
 pub use super::landing::Change;
 pub use super::ops::ChildStatus;
 pub use super::settings::MergeMethod;
-use std::{collections::BTreeMap, fmt, future::Future, pin::Pin, sync::OnceLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    future::Future,
+    pin::Pin,
+    sync::OnceLock,
+};
 
 /// Which forge's semantics apply.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -923,6 +929,12 @@ pub struct DefaultCi {
     /// The jobs a newer push of the same workflow cancelled (GitHub), kept
     /// out of `checks`, each `url` its workflow run's page.
     pub superseded: Vec<Check>,
+    /// The ids of the `checks` whose workflow run a newer push replaced
+    /// (GitHub): a rerun could cancel the newer run, so none is retried.
+    pub no_rerun: BTreeSet<String>,
+    /// The ids of the jobs of runs a newer run of the same commit replaced
+    /// (GitHub), which `checks` no longer lists.
+    pub replaced: BTreeSet<String>,
 }
 
 /// A commit as read by a possibly short id: its full id and its parents,

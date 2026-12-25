@@ -1234,6 +1234,23 @@ impl Look {
             look => look,
         }
     }
+
+    /// This look at `checks` when the jobs `no_rerun` must not be retried: a
+    /// retry of one is a wait while a job still runs, else a red.
+    #[must_use]
+    pub fn sparing(self, checks: &[Check], no_rerun: &BTreeSet<String>) -> Self {
+        let runs = |check: &Check| matches!(check.state, CheckState::Pending | CheckState::Running);
+        match self {
+            Self::Retry(jobs) if jobs.iter().any(|check| no_rerun.contains(&check.job)) => {
+                if checks.iter().any(runs) {
+                    Self::Wait(Unsettled::Running)
+                } else {
+                    Self::Final(CiVerdict::Red)
+                }
+            }
+            look => look,
+        }
+    }
 }
 
 /// The `pipeline` line of a commit whose CI a newer push cancelled: `url` is
@@ -2153,6 +2170,23 @@ mod tests {
             Look::Final(CiVerdict::Manual),
         ] {
             assert_eq!(beside(look.clone(), &build), look);
+        }
+        let mut again = done("build", Conclusion::Failure);
+        again.infra = Some("source-fetch".to_owned());
+        let other = Check {
+            job: "other".to_owned(),
+            state: CheckState::Running,
+            ..again.clone()
+        };
+        let retry = Look::Retry(vec![again.clone()]);
+        let held = BTreeSet::from([again.job.clone()]);
+        let checks = [again, other];
+        for (listed, no_rerun, look) in [
+            (&checks[..], &BTreeSet::new(), retry.clone()),
+            (&checks[..], &held, Look::Wait(Unsettled::Running)),
+            (&checks[..1], &held, Look::Final(CiVerdict::Red)),
+        ] {
+            assert_eq!(retry.clone().sparing(listed, no_rerun), look);
         }
         assert_eq!(superseded_line("u/r"), "pipeline superseded cancelled u/r");
         assert_eq!(superseded_line(""), "pipeline superseded cancelled -");

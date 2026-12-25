@@ -2653,7 +2653,7 @@ impl GitLabRunForge<'_> {
             url: self.pipeline_url(&project, &pipeline),
             checks,
             retries,
-            superseded: Vec::new(),
+            ..DefaultCi::default()
         }))
     }
 

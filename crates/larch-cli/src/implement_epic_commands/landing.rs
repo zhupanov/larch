@@ -2886,8 +2886,11 @@ pub async fn post_merge_v2(
         }
         let after_retry = !own.is_empty() || retries.values().any(|count| *count > 0);
         let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
-        // A retried job a newer push then cancelled has ended.
-        let ended = |job: &String| read.superseded.iter().any(|check| &check.job == job);
+        // A retried job has ended once a newer push cancelled it, or a newer
+        // run of the same commit replaced its run.
+        let ended = |job: &String| {
+            read.replaced.contains(job) || read.superseded.iter().any(|check| &check.job == job)
+        };
         let latest: Vec<String> = new_jobs
             .values()
             .filter(|job| !ended(job))
@@ -2901,7 +2904,8 @@ pub async fn post_merge_v2(
             after_retry,
             elapsed,
             requires_checks,
-        );
+        )
+        .sparing(&read.checks, &read.no_rerun);
         if !read.superseded.is_empty() {
             look = look.beside_superseded(&read.checks);
         }

@@ -2,31 +2,73 @@
 //! newer push of the default branch superseded (#9768).
 
 use super::{default_branch_run, job_check, text};
-use larch_core::implement_epic::ci::{Check, Conclusion};
+use larch_core::implement_epic::ci::{Check, CheckState, Conclusion};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+fn listed_pulls(run: &Value) -> &[Value] {
+    let pulls = run.get("pull_requests").and_then(Value::as_array);
+    pulls.map_or(&[], Vec::as_slice)
+}
+
+/// The head of a run whose pull request GitHub doesn't list, as it does for a
+/// fork's: its repository's id, and `<owner>:<branch>`. `None` for any other
+/// run.
+#[must_use]
+pub fn unlisted_head(run: &Value) -> Option<(u64, String)> {
+    let word = |value: String| (!value.is_empty()).then_some(value);
+    if !text(run, "event").starts_with("pull_request") || !listed_pulls(run).is_empty() {
+        return None;
+    }
+    let repository = run.get("head_repository")?;
+    let owner = word(text(repository.get("owner")?, "login"))?;
+    let branch = word(text(run, "head_branch"))?;
+    let id = repository.get("id").and_then(Value::as_u64)?;
+    Some((id, format!("{owner}:{branch}")))
+}
+
+/// The heads whose pull request has to be looked up: two or more runs of one
+/// workflow and event share the head, and list no pull request.
+#[must_use]
+pub fn unlisted_heads(runs: &[Value]) -> BTreeSet<(u64, String)> {
+    let mut seen = BTreeSet::new();
+    runs.iter()
+        .filter_map(|run| {
+            let head = unlisted_head(run)?;
+            let workflow = run.get("workflow_id").and_then(Value::as_u64)?;
+            (!seen.insert((head.clone(), workflow, text(run, "event")))).then_some(head)
+        })
+        .collect()
+}
+
+/// The pull request of a head of the repository `id`, when `pulls`, the
+/// answer to a search for that head, holds it alone.
+#[must_use]
+pub fn only_pull(pulls: &Value, id: u64) -> Option<u64> {
+    let [pull] = pulls.as_array()?.as_slice() else {
+        return None;
+    };
+    let head = pull.pointer("/head/repo/id").and_then(Value::as_u64);
+    let number = pull.get("number").and_then(Value::as_u64)?;
+    (head == Some(id)).then_some(number)
+}
+
 /// What two runs share when the newer one replaces the older: the head's
 /// repository, the workflow by its id, the triggering event, and the pull
-/// request or ref. A run of a pull request's event that lists no pull request
-/// (a fork's, or a merged one's) is told by its branch and title. `None` for
-/// a run that says too little, or that several pull requests share: it stands
-/// for itself.
+/// request or ref. `None` for a run that says too little, or that lists no
+/// pull request or several: it stands for itself.
 fn replaced_by_newer(run: &Value) -> Option<(u64, u64, String, String)> {
     let id = |pointer: &str| run.pointer(pointer).and_then(Value::as_u64);
     let event = text(run, "event");
-    let branch = text(run, "head_branch");
     let target = if event.starts_with("pull_request") {
-        let pulls = run.get("pull_requests").and_then(Value::as_array);
-        match pulls.map_or(&[][..], Vec::as_slice) {
-            [] => format!("{branch} {}", text(run, "display_title")),
-            [pull] => pull.get("number").and_then(Value::as_u64)?.to_string(),
-            _ => return None,
-        }
+        let [pull] = listed_pulls(run) else {
+            return None;
+        };
+        pull.get("number").and_then(Value::as_u64)?.to_string()
     } else {
-        branch
+        text(run, "head_branch")
     };
-    (!event.is_empty() && !target.trim().is_empty()).then_some((
+    (!event.is_empty() && !target.is_empty()).then_some((
         id("/head_repository/id")?,
         id("/workflow_id")?,
         event,
@@ -42,9 +84,9 @@ fn order(run: &Value) -> Option<(u64, u64)> {
 
 /// The runs that decide a commit's CI: of the runs of one workflow, event and
 /// pull request or ref, the newest by the forge's own order. A run that lacks
-/// what tells it apart stays.
+/// what tells it apart stays. Beside them, the runs they replace.
 #[must_use]
-pub fn newest_runs(runs: Vec<Value>) -> Vec<Value> {
+pub fn newest_runs(runs: Vec<Value>) -> (Vec<Value>, Vec<Value>) {
     let key = |run: &Value| Some((replaced_by_newer(run)?, order(run)?));
     let mut newest = BTreeMap::new();
     for (place, order) in runs.iter().filter_map(key) {
@@ -53,13 +95,12 @@ pub fn newest_runs(runs: Vec<Value>) -> Vec<Value> {
     }
     // A page that moved under the reads lists the same run twice.
     let mut kept = BTreeSet::new();
-    runs.into_iter()
-        .filter(|run| {
-            key(run).is_none_or(|(place, order)| {
-                newest.get(&place) == Some(&order) && kept.insert(place)
-            })
-        })
-        .collect()
+    let (current, mut replaced): (Vec<Value>, Vec<Value>) = runs.into_iter().partition(|run| {
+        key(run)
+            .is_none_or(|(place, order)| newest.get(&place) == Some(&order) && kept.insert(place))
+    });
+    replaced.retain(|old| current.iter().all(|run| run.get("id") != old.get("id")));
+    (current, replaced)
 }
 
 /// The run itself as a check, for what its jobs don't show: work left before
@@ -84,10 +125,8 @@ pub fn run_check(workflow: &str, run: &Value) -> Option<Check> {
     Some(job_check(workflow, &own, &[]))
 }
 
-/// Whether `run` was cancelled, or may be in the middle of it.
-#[must_use]
-pub fn cancelled_run(run: &Value) -> bool {
-    text(run, "status") != "completed" || text(run, "conclusion") == "cancelled"
+fn completed(run: &Value) -> bool {
+    text(run, "status") == "completed"
 }
 
 /// Whether `newer` is a later push of `run`'s workflow to the default branch
@@ -113,6 +152,8 @@ pub struct RunChecks {
     /// The checks a cancellation alone ended, by id: the cancelled ones, and
     /// the gates that name only cancelled jobs.
     pub cancelled: BTreeSet<String>,
+    /// The run itself ([`run_check`]).
+    pub own: Option<Check>,
 }
 
 impl RunChecks {
@@ -125,23 +166,29 @@ impl RunChecks {
         })
     }
 
-    /// Whether a newer push may have cancelled this run.
+    /// Whether a newer push may have cancelled this run: it ended cancelled,
+    /// or a job of it did while it goes on.
     #[must_use]
     pub fn may_be_superseded(&self) -> bool {
-        !self.cancelled.is_empty() && cancelled_run(&self.run)
+        if completed(&self.run) {
+            text(&self.run, "conclusion") == "cancelled"
+        } else {
+            !self.cancelled.is_empty()
+        }
     }
 
     /// Take out the checks the cancellation ended, each with the run's page.
-    /// A failure left is not retried: a rerun of a superseded run could cancel
-    /// the newer one.
+    /// A run not yet completed stays open as a check of its own where no job
+    /// left is: GitHub may still list one.
     pub fn supersede(&mut self) -> Vec<Check> {
         let page = text(&self.run, "html_url");
         let (mut gone, left): (Vec<Check>, Vec<Check>) = std::mem::take(&mut self.checks)
             .into_iter()
             .partition(|check| self.cancelled.contains(&check.job));
         self.checks = left;
-        for check in &mut self.checks {
-            check.cause = check.infra.take().or_else(|| check.cause.take());
+        let done = |check: &Check| matches!(check.state, CheckState::Done(_));
+        if !completed(&self.run) && self.checks.iter().all(done) {
+            self.checks.extend(self.own.take());
         }
         for check in &mut gone {
             check.url.clone_from(&page);

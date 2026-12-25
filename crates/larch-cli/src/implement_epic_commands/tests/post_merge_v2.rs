@@ -36,7 +36,7 @@ mod post_merge_v2_tests {
                 .iter()
                 .map(|(label, count)| ((*label).to_owned(), *count))
                 .collect::<BTreeMap<_, _>>(),
-            superseded: Vec::new(),
+            ..DefaultCi::default()
         }
     }
 
@@ -452,12 +452,48 @@ mod post_merge_v2_tests {
             result.expect("post-merge").lines,
             ["pipeline superseded cancelled https://ci/runs/1"]
         );
-        // Asked again, the forge lists both retries: none is left.
-        let spent = superseded(vec![infra("build", "system-failure")], &[("ci/build", 2)]);
-        script(&world, names.lib, vec![spent]);
+        // A failure left in the superseded run is a red, not a rerun.
+        let mut left = superseded(vec![infra("build", "system-failure")], &[]);
+        left.no_rerun.insert(left.checks[0].job.clone());
+        script(&world, names.lib, vec![left]);
         let (result, emitted) = wait(&world, names.lib);
         assert_eq!(emitted, [""; 0]);
         assert!(result.expect("post-merge").lines[0].starts_with("pipeline red failed "));
+        // Asked again, the forge lists both retries: none is left.
+        let mut spent = superseded(vec![infra("build", "source-fetch")], &[("ci/build", 2)]);
+        spent.no_rerun.insert(spent.checks[0].job.clone());
+        script(&world, names.lib, vec![spent]);
+        let (result, emitted) = wait(&world, names.lib);
+        assert_eq!(emitted, [""; 0]);
+        let lines = result.expect("post-merge").lines;
+        assert!(lines[0].starts_with("pipeline red failed "));
+        let fetch = |line: &String| line.starts_with("diagnosed build-1 ci/build ");
+        assert!(lines.iter().any(fetch), "{lines:?}");
+    }
+
+    #[test]
+    fn a_retried_job_whose_run_was_replaced_is_no_longer_waited_for() {
+        let names = names(ForgeKind::GitHub);
+        for (replaced, code) in [(true, 0), (false, 3)] {
+            let world = World::new(ForgeKind::GitHub, names.epic);
+            world.forge.add_project(names.lib);
+            let github = |checks| DefaultCi {
+                superseded: Vec::new(),
+                ..superseded(checks, &[])
+            };
+            let mut green = github(vec![check("build", Conclusion::Success)]);
+            if replaced {
+                green.replaced.insert("build-1-retried".to_owned());
+            }
+            let failed = github(vec![infra("build", "system-failure")]);
+            script(&world, names.lib, vec![failed, green]);
+            let (result, emitted) = wait(&world, names.lib);
+            assert_eq!(emitted.len(), 1);
+            let outcome = result.expect("post-merge");
+            assert_eq!(outcome.code, code, "only not listed yet: {}", !replaced);
+            let line = "pipeline green success https://ci/build".to_owned();
+            assert_eq!(outcome.lines.first(), replaced.then_some(&line));
+        }
     }
 
     fn exhausted_fetch(world: &World, project: &str) {
