@@ -510,6 +510,40 @@ fn a_cursor_call_failing_with_no_output_keeps_its_session() {
     assert_eq!(resumed.outcome, first.outcome, "{resumed:?}");
 }
 
+/// #9783: a JSON error result says its session is lost, an answer of the
+/// same text does not.
+#[test]
+fn only_an_error_result_loses_its_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    let limits = limits("30", "0.2");
+    for (cli, name, vendor, id) in [
+        (Cli::Cursor, "cursor", "cursor", "chat-123"),
+        (Cli::Opus, "claude", "claude", CLAUDE_SESSION),
+    ] {
+        let session = VendorSessionHandle::create(vendor, id).expect("session");
+        for (is_error, exit, lost) in [(true, 0, true), (true, 1, true), (false, 1, false)] {
+            let body = format!(
+                r#"cat >/dev/null
+echo '{{"type":"result","is_error":{is_error},"result":"chat not found","session_id":"{id}"}}'
+exit {exit}"#
+            );
+            fake(&dir.join("bin"), name, &body);
+            let (result, _elapsed) = call_with(
+                &dir,
+                cli,
+                None,
+                Some(&session),
+                &limits,
+                &Cancellation::new(),
+            );
+            let outcome = &result.outcome;
+            assert_eq!(*outcome == Outcome::SessionLost, lost, "{name}: {result:?}");
+            assert_ne!(*outcome, Outcome::Answered, "{name}: {result:?}");
+        }
+    }
+}
+
 const CLAUDE_SESSION: &str = "4f1c2a3b-5d6e-4f70-8a9b-0c1d2e3f4a5b";
 
 /// A fake `claude` that records its argv, standard input and working

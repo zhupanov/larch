@@ -216,6 +216,15 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         }
 
         fn call(&self, args: &ReviewCliArgs) -> Result<Outcome, String> {
+            self.call_until(args, std::future::pending())
+        }
+
+        /// The call's outcome, stopped by `stop`.
+        fn call_until(
+            &self,
+            args: &ReviewCliArgs,
+            stop: impl Future<Output = ()> + Send,
+        ) -> Result<Outcome, String> {
             let pins = PanelPins::shipped().expect("pins");
             let limits = cli_limits(|_| None).expect("limits");
             let path = format!("{}:/usr/bin:/bin", self.bin.display());
@@ -231,7 +240,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 &self.world.run,
                 args,
                 &setup,
-                std::future::pending(),
+                stop,
             ))
         }
 
@@ -694,6 +703,45 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let prompt = fs::read_to_string(setup.record.with_extension("stdin")).expect("prompt");
             assert_eq!(prompt.contains("refused the form"), !changed, "{prompt}");
         }
+    }
+
+    /// #9783: a failed retry stopped only once its row is written leaves the
+    /// correction for the call that runs again.
+    #[test]
+    fn a_correction_outlives_a_failed_retry_stopped_at_its_row() {
+        let setup = setup(ForgeKind::GitHub, 2);
+        setup.codex_says("no position");
+        let refused = setup.call(&setup.args("codex", 1, 1)).expect("a call");
+        assert_eq!(refused.code, 2, "{:?}", refused.lines);
+        setup.checkpoint();
+        fs::write(
+            setup.bin.join("codex"),
+            "#!/bin/sh\ncat >/dev/null\necho 'connection reset by peer' >&2\nexit 1\n",
+        )
+        .expect("failing codex");
+        let at_the_row = std::future::poll_fn(|_| {
+            if setup.statuses().len() == 2 {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        });
+        let retry = setup.args("codex", 1, 2);
+        let stopped = setup.call_until(&retry, at_the_row).expect("a call");
+        assert_eq!(stopped.code, 143, "{:?}", stopped.lines);
+        assert_eq!(setup.statuses(), ["failed", "failed"]);
+        setup.checkpoint();
+        setup.fake_codex();
+        let outcome = setup.call(&retry).expect("the retry");
+        assert_eq!(last(&outcome), "wrote answer-1-codex.md");
+        let prompt = fs::read_to_string(setup.record.with_extension("stdin")).expect("prompt");
+        assert!(prompt.contains("refused the form"), "{prompt}");
+        assert!(
+            !setup
+                .dir()
+                .join(".answer-1-codex.md.refused-codex")
+                .exists()
+        );
     }
 
     /// Acceptance 7: a second call waits for the first's row and a

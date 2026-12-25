@@ -272,8 +272,9 @@ async fn answer<F: Future<Output = ()>>(
         calling,
     } = *answered;
     let session = ended.session;
-    let end = end_of(request, staged, ended, target, &mut lines, |id| {
-        write(request, answered, id)
+    let mut refused = false;
+    let end = end_of(request, ended, target, &mut lines, |id| {
+        write(request, answered, id, &mut refused)
     });
     let status = end.status(staged);
     let recorded = unrecorded(&target.dir, request, ended, status).is_none_or(|line| {
@@ -281,31 +282,39 @@ async fn answer<F: Future<Output = ()>>(
         lines.push(line);
         kept
     });
-    // A call neither its row nor its line names keeps the work held.
-    if recorded {
-        calling.release();
-    }
     if let End::Written(_, id) = &end {
         note_replaced(request, target, session, id, &mut lines);
     }
     let stopped = matches!(end, End::Stopped) || stop.arrived().await;
+    if end.settles_fault(stopped, refused) {
+        apart::forget_fault(staged, target, request, session.resume.as_deref());
+    }
+    // A call neither its row nor its line names keeps the work held.
+    if recorded {
+        calling.release();
+    }
     end.outcome(stopped, Posted::Done, &target.file, lines)
 }
 
 /// Link a first call's session file into place, so a retry resumes it
 /// even after a malformed answer, then check the answer's grammar and
 /// write the answer file: written, or kept when another call's was there
-/// first.
+/// first. `refused` says whether a refusal's correction was kept.
 ///
 /// # Errors
 /// A malformed answer, or a file that could not be written.
-fn write(request: &super::Request, end: &Answered<'_>, id: &str) -> Result<Written, String> {
+fn write(
+    request: &super::Request,
+    end: &Answered<'_>,
+    id: &str,
+    refused: &mut bool,
+) -> Result<Written, String> {
     let (target, session) = (end.target, end.ended.session);
     if session.resume.is_none() {
         target.link_session(&session.file, id)?;
     }
     let position = work::parse_answer(&end.ended.called.result.answer).map_err(|fault| {
-        apart::keep_fault(end.staged, target, request, id, &fault.correction());
+        *refused = apart::keep_fault(end.staged, target, request, id, &fault.correction());
         format!("malformed answer: {fault}")
     })?;
     let made = locks::create(&target.path(), &work::answer_text(&position))

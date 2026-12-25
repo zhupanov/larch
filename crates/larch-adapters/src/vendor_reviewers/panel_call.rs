@@ -126,7 +126,7 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
             .flatten()
             .and_then(|id| VendorSessionHandle::create("cursor", &id).ok());
         let Some(created) = created else {
-            result.outcome = end_without_answer(call, &ran, false);
+            result.outcome = end_without_answer(call, &ran);
             return Ok(result);
         };
         result.session_id = Some(created.session_id().to_owned());
@@ -153,9 +153,12 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         result.outcome = Outcome::Stopped;
         return Ok(result);
     }
-    // In `--json` mode Codex writes its turn errors to standard output.
+    // In `--json` mode Codex writes its turn errors to standard output, and
+    // Cursor and Claude say theirs in the text of an error result.
     let error_text = if call.cli == Cli::Codex {
         format!("{}\n{}", ran.stderr, codex_error_text(&ran.stdout))
+    } else if error_result {
+        format!("{}\n{answer}", ran.stderr)
     } else {
         ran.stderr.clone()
     };
@@ -164,7 +167,7 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         timed_out: ran.timed_out,
         seconds: &call.limits.probe.text,
         // Cursor's first call asks in the chat it just made: no session to lose.
-        resumed: call.session.is_some(),
+        resumed: call.session.map(VendorSessionHandle::session_id),
         error_result,
         answer: &answer,
         error_text: &error_text,
@@ -265,7 +268,7 @@ fn read_output(
 
 /// Classify a `create-chat` that gave no chat id. One that exited 0 reported
 /// no session (rule 3), not a failure of status 1.
-fn end_without_answer(call: &PanelCall<'_>, ran: &Ran, resumed: bool) -> Outcome {
+fn end_without_answer(call: &PanelCall<'_>, ran: &Ran) -> Outcome {
     if ran.stopped {
         return Outcome::Stopped;
     }
@@ -276,7 +279,7 @@ fn end_without_answer(call: &PanelCall<'_>, ran: &Ran, resumed: bool) -> Outcome
         status: ran.status.filter(|code| *code != 0).or(Some(1)),
         timed_out: ran.timed_out,
         seconds: &call.limits.probe.text,
-        resumed,
+        resumed: None,
         error_result: true,
         answer: "",
         error_text: &ran.stderr,

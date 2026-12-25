@@ -1413,9 +1413,19 @@ async fn answer<F: Future<Output = ()>>(
     let session = ended.session;
     lines.push(format!("staged {}", staged.stage_dir.display()));
     let result = &called.result;
-    let end = end_of(request, staged, ended, target, &mut lines, |id| {
+    let mut refused = false;
+    let end = end_of(request, ended, target, &mut lines, |id| {
         let writer = Writer::new(request.cli.as_str(), id);
-        write_answer(request, staged, target, session, &writer, &result.answer)
+        let answer = &result.answer;
+        write_answer(
+            request,
+            staged,
+            target,
+            session,
+            &writer,
+            answer,
+            &mut refused,
+        )
     });
     let status = end.status(staged);
     lines.extend(unrecorded(&target.dir, request, ended, status));
@@ -1462,6 +1472,9 @@ async fn answer<F: Future<Output = ()>>(
             stopped = stop.arrived().await;
         }
     }
+    if end.settles_fault(stopped, refused) {
+        apart::forget_fault(staged, target, request, session.resume.as_deref());
+    }
     Ok(end.outcome(stopped, posted, &target.file, lines))
 }
 
@@ -1471,7 +1484,6 @@ async fn answer<F: Future<Output = ()>>(
 /// line.
 fn end_of(
     request: &Request,
-    staged: &Staged,
     ended: &Ended<'_>,
     target: &Target,
     lines: &mut Vec<String>,
@@ -1479,10 +1491,6 @@ fn end_of(
 ) -> End {
     let called = ended.called;
     let result = &called.result;
-    // A stopped call is run again, and its session was told nothing new.
-    if result.outcome != CallOutcome::Stopped {
-        apart::forget_fault(staged, target, request, ended.session.resume.as_deref());
-    }
     match &result.outcome {
         CallOutcome::Answered => {
             lines.push(format!(
@@ -1522,6 +1530,13 @@ impl End {
             }
             Self::Stopped => "stopped",
         }
+    }
+
+    /// Whether the call is done with the correction it was told: not when it
+    /// ends stopped with no answer, for it is run again, nor when its own
+    /// answer was `refused`, whose correction took the place of that one.
+    const fn settles_fault(&self, stopped: bool, refused: bool) -> bool {
+        !refused && (!stopped || matches!(self, Self::Written(..)))
     }
 
     /// The call's last line and exit, once posted as `posted` says.
@@ -1613,7 +1628,7 @@ async fn post_codex_total(
 }
 
 /// Check the answer by its role's grammar and write it under the round
-/// lock.
+/// lock. `refused` says whether a refusal's correction was kept.
 fn write_answer(
     request: &Request,
     staged: &Staged,
@@ -1621,6 +1636,7 @@ fn write_answer(
     session: &Session,
     writer: &Writer,
     answer: &str,
+    refused: &mut bool,
 ) -> Result<Written, String> {
     let read_vote = |j: u32, party: &str| {
         fs::read_to_string(
@@ -1652,7 +1668,7 @@ fn write_answer(
         && *why == fault.to_string()
     {
         let correction = fault.correction();
-        apart::keep_fault(staged, target, request, &writer.session, &correction);
+        *refused = apart::keep_fault(staged, target, request, &writer.session, &correction);
     }
     written
 }

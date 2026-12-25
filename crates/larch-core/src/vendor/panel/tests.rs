@@ -318,10 +318,12 @@ mod panel_tests {
         assert_eq!(check_session(Some("a"), Some("a")), None);
     }
 
+    const RESUMED: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
+
     fn ended<'a>(status: i32, resumed: bool, answer: &'a str, error_text: &'a str) -> CallEnd<'a> {
         CallEnd {
             status: Some(status),
-            resumed,
+            resumed: resumed.then_some(RESUMED),
             answer,
             error_text,
             seconds: "0.5",
@@ -406,6 +408,8 @@ mod panel_tests {
             ("", "thread 'main' panicked: configuration file not found"),
             ("", "resuming the session\nerror: host not found"),
             ("", "session\nnot found"),
+            ("", "chat 'chat-123' not found"),
+            ("", "thread 0199a213-81c0-7800-8aa1-000000000000 not found"),
             ("The chat not found error; no conversation found.", ""),
         ] {
             let kept = classify(&ended(1, true, answer, error));
@@ -422,6 +426,19 @@ mod panel_tests {
         ] {
             let lost = classify(&ended(1, true, "", error));
             assert_eq!(lost, Outcome::SessionLost, "{error}");
+        }
+        // A Cursor chat's id need be no UUID.
+        for (error, is_lost) in [
+            ("chat 'chat-123' not found", true),
+            ("Chat chat-123 does not exist", true),
+            ("chat 'chat-1234' not found", false),
+            ("chat host not found", false),
+        ] {
+            let cursor = CallEnd {
+                resumed: Some("chat-123"),
+                ..ended(1, true, "", error)
+            };
+            assert_eq!(classify(&cursor).starts_new_session(), is_lost, "{error}");
         }
     }
 

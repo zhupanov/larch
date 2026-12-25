@@ -5452,4 +5452,31 @@ fi
             assert!(!record.exists(), "answered in form");
         }
     }
+
+    /// #9783: a failed retry stopped only once its row is written leaves the
+    /// correction for the call that runs again.
+    #[test]
+    fn a_correction_outlives_a_failed_retry_stopped_at_its_row() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let mut args = setup.args(&clone, "review", "1");
+            setup.malformed();
+            assert_eq!(setup.outcome(&args).code, 2);
+            args.attempt = Some("2".to_owned());
+            setup.hook("echo 'connection reset by peer' >&2\nkill -9 $PPID\n");
+            let stopped = setup
+                .outcome_in(&setup.run, &args, stop_once(|| setup.rows().len() == 2))
+                .expect("a call");
+            assert_eq!(stopped.code, 143, "{:?}", stopped.lines);
+            assert_eq!(setup.statuses(), ["failed", "failed"]);
+            for file in ["stdin", "hook", "answer"] {
+                fs::remove_file(setup.record.with_extension(file)).expect("removed");
+            }
+            assert_eq!(last(&setup.outcome(&args)), "wrote findings-1-codex.md");
+            assert!(setup.prompt().contains("refused the form"));
+            let record = setup.dir().join(".findings-1-codex.md.refused-codex");
+            assert!(!record.exists(), "answered in form");
+        }
+    }
 }

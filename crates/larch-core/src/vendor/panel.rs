@@ -362,21 +362,23 @@ static CAPACITY: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("capacity pattern")
 });
-/// The CLI saying the session itself is not there: only the session's id may
-/// stand between the word and the verdict, on one line, since `thread resume
-/// failed: host not found` says nothing of the session.
-static SESSION_LOST: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
+/// Whether the CLI says the session `id` itself is not there: only that id,
+/// quoted or not, may stand between the word and the verdict, on one line,
+/// since `thread resume failed: host not found` says nothing of the session.
+fn session_lost(text: &str, id: &str) -> bool {
+    let id = regex::escape(id);
+    Regex::new(&format!(
         r#"(?ix)
         \bno\x20(such|matching)\x20(session|conversation|thread|chat|rollout)\b
         | \bno\x20(session|conversation|thread|chat|rollout)s?\x20(was\x20|were\x20)?found\b
         | \b(session|conversation|thread|chat|rollout)
           (\x20(with\x20)?id)? :? \x20?
-          (["'`]?[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}["'`]?\x20)?
-          (not\x20found|does\x20not\x20exist|doesn.t\x20exist|no\x20longer\x20exists)\b"#,
-    )
+          (["'`]?(?-x:{id})["'`]?\x20)?
+          (not\x20found|does\x20not\x20exist|doesn.t\x20exist|no\x20longer\x20exists)\b"#
+    ))
     .expect("session-lost pattern")
-});
+    .is_match(text)
+}
 
 /// What the adapter saw of one finished call.
 #[derive(Clone, Debug, Default)]
@@ -387,8 +389,8 @@ pub struct CallEnd<'a> {
     pub timed_out: bool,
     /// The time limit as given, for the reason.
     pub seconds: &'a str,
-    /// The call resumed a session.
-    pub resumed: bool,
+    /// The session the call resumed, if any.
+    pub resumed: Option<&'a str>,
     /// The CLI reported an error result (Cursor or Claude).
     pub error_result: bool,
     /// The answer text, empty when none.
@@ -441,7 +443,10 @@ pub fn classify(end: &CallEnd<'_>) -> Outcome {
     }
     // Only the CLI's own error saying so: neither a silent failure nor an
     // answer that mentions a missing session loses it (#9783).
-    if end.resumed && SESSION_LOST.is_match(end.error_text) {
+    if end
+        .resumed
+        .is_some_and(|id| session_lost(end.error_text, id))
+    {
         return Outcome::SessionLost;
     }
     let detail = first_line(text);

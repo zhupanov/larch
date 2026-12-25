@@ -288,15 +288,15 @@ pub(super) fn forget_fault(
     }
 }
 
-/// Keep why the answer `session` gave was refused, for its retry. Without
-/// the record the retry only loses its explanation.
+/// Keep why the answer `session` gave was refused, for its retry: whether
+/// it was kept. Without the record the retry only loses its explanation.
 pub(super) fn keep_fault(
     staged: &Staged,
     target: &Target,
     request: &Request,
     session: &str,
     correction: &str,
-) {
+) -> bool {
     let text = panel_sessions::refused_text(session, &staged.assignment, correction);
-    let _ = fs::write(refused_path(target, request), text);
+    fs::write(refused_path(target, request), text).is_ok()
 }
