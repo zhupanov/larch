@@ -9,6 +9,7 @@ use super::{
     BodyError, GitHubEpicForge, IssueMutationOwner, LiveMutationRequest, OctocrabGitHubService,
     collect_capped_response,
 };
+use crate::approval_lift::{Stops, lift_holder};
 use crate::github_actions::encode_path_segment;
 use larch_core::{
     CreatedIssue, DONE_PREFIX, GitHubActionsError, GitHubActionsErrorKind, GitHubCloseReason,
@@ -34,13 +35,13 @@ use larch_core::{
             BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
             CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
             IssueClosure, IssueText, LastEditor, LiftReport, LiftRequest, MergeResult,
-            Mergeability, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, RepoSettings,
-            Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult,
-            UpdateResult, base64_content, cached_account, is_github_login,
+            Mergeability, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, Recovery,
+            RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy,
+            StartResult, UpdateResult, base64_content, cached_account, is_github_login,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
-        lift::{self, LiftPlace},
+        lift::{self, LiftPlace, LiftSettings},
         ops::ChildStatus,
         settings::MergeMethod,
         table::project_of,
@@ -229,6 +230,15 @@ fn ref_path(name: &str) -> String {
 /// The path of the compare of two refs or commits.
 fn compare_path(base: &str, head: &str) -> String {
     format!("compare/{}...{}", ref_path(base), ref_path(head))
+}
+
+/// The list of `project`'s open PRs from its own `branch`.
+fn pulls_from(project: &str, branch: &str) -> String {
+    let owner = project.split('/').next().unwrap_or("");
+    format!(
+        "/repos/{project}/pulls?state=open&head={owner}:{}",
+        encode_path_segment(branch)
+    )
 }
 
 /// The PRs of one page of a commit's pull requests, as references in their
@@ -2882,13 +2892,7 @@ impl GitHubRunForge<'_> {
         project: &str,
         branch: &str,
     ) -> Result<Option<ChangeRequest>, Failure> {
-        let owner = project.split('/').next().unwrap_or("");
-        let pulls = self
-            .get(&format!(
-                "/repos/{project}/pulls?state=open&head={owner}:{}",
-                encode_path_segment(branch)
-            ))
-            .await?;
+        let pulls = self.get(&pulls_from(project, branch)).await?;
         let number = pulls
             .as_array()
             .and_then(|pulls| pulls.first())
@@ -2901,6 +2905,24 @@ impl GitHubRunForge<'_> {
                 .map(|(change, _)| Some(change)),
             None => Ok(None),
         }
+    }
+
+    async fn changes_from(&self, project: &str, branch: &str) -> Result<Vec<String>, Failure> {
+        let route = pulls_from(project, branch);
+        let pulls = self.pages_complete(&route, None).await?;
+        pulls
+            .iter()
+            .map(|pull| {
+                let number = pull.get("number").and_then(Value::as_u64);
+                let number = number.ok_or_else(|| {
+                    failure(
+                        FailureKind::Other,
+                        format!("{route}: an entry has no number"),
+                    )
+                })?;
+                Ok(format!("{project}#{number}"))
+            })
+            .collect()
     }
 
     async fn create_change(
@@ -3271,7 +3293,20 @@ impl GitHubRunForge<'_> {
             host: GITHUB_HOST.to_owned(),
             project_id,
         };
-        lift::admin_merge(self, &place, &request).await
+        let Some(stops) = Stops::catch() else {
+            return Ok(LiftReport::none("the stop signals can't be caught"));
+        };
+        lift::admin_merge(self, &place, &request, &lift_holder, &|| stops.seen()).await
+    }
+
+    /// GitHub's lift changes no setting, so none is ever left to restore.
+    #[allow(clippy::unused_self)] // `impl_run_forge!` calls it on `self`
+    fn recover_approvals(
+        &self,
+        _change: &str,
+        _settings: &LiftSettings,
+    ) -> Ready<Result<Recovery, Failure>> {
+        ready(Ok(Recovery::Clear(Vec::new())))
     }
 
     /// Whether a review is still owed: the PR's review decision.

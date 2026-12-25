@@ -13,6 +13,7 @@ use super::{
     GitLabIssueUpdate, GitLabMergeOptions, GitLabMergeRequestCreate, GitLabPipelineStart,
     GitLabPoll, GitLabRebaseOutcome,
 };
+use crate::approval_lift::{Stops, lift_holder};
 use crate::github::{LiveMutationRequest, settled_read, tried};
 use larch_core::{
     ProcessCancellation,
@@ -46,13 +47,14 @@ use larch_core::{
             BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
             CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
             IssueClosure, IssueText, Kept, LastEditor, LiftReport, LiftRequest, MergeResult,
-            Mergeability, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, RepoSettings,
-            Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult,
-            UpdateResult, base64_content, cached_account,
+            Mergeability, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, Recovery,
+            RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy,
+            StartResult, UpdateResult, base64_content, cached_account,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
         lift::{
+            LiftSettings,
             binding::{self, LiftRun},
             live::{self, LiftWatch, LiveLift},
         },
@@ -2641,6 +2643,18 @@ impl GitLabRunForge<'_> {
         Ok(Some(view))
     }
 
+    async fn changes_from(&self, project_path: &str, branch: &str) -> Result<Vec<String>, Failure> {
+        let requests = self
+            .client
+            .open_merge_requests_from(&project(project_path)?, branch, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        Ok(requests
+            .iter()
+            .map(|request| format!("{project_path}!{}", request.iid))
+            .collect())
+    }
+
     async fn create_change(
         &self,
         project_path: &str,
@@ -3007,7 +3021,7 @@ impl GitLabRunForge<'_> {
         &self,
         request: LiftRequest<'_>,
     ) -> Result<LiftReport, Failure> {
-        let Some(stops) = lift::Stops::catch() else {
+        let Some(stops) = Stops::catch() else {
             return Ok(LiftReport::none("the stop signals can't be caught"));
         };
         let signalled = || stops.seen();
@@ -3016,11 +3030,30 @@ impl GitLabRunForge<'_> {
             lift: self,
             settings: request.settings,
             pid: std::process::id(),
-            alive: &larch_core::implement_epic::lift::alive,
+            alive: &lift_holder,
             clock: &LiftWallClock,
             signalled: &signalled,
         };
         Ok(binding::merge_lifting_approval(&run, &request).await)
+    }
+
+    /// Restore what earlier lifts left in the project
+    /// ([`binding::recover`]). A stop signal doesn't cut a restore short.
+    async fn recover_approvals(
+        &self,
+        change: &str,
+        settings: &LiftSettings,
+    ) -> Result<Recovery, Failure> {
+        let run = LiftRun {
+            forge: self,
+            lift: self,
+            settings,
+            pid: std::process::id(),
+            alive: &lift_holder,
+            clock: &LiftWallClock,
+            signalled: &|| false,
+        };
+        Ok(binding::recover(&run, change).await)
     }
 
     /// Whether an approval is still owed: the merge request's

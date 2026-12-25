@@ -738,6 +738,18 @@ pub struct AutoMerge {
     pub force_remove_source_branch: bool,
 }
 
+/// One write of an approval setting's field.
+#[derive(Clone, Copy)]
+pub struct ApprovalWrite<'a> {
+    /// The setting's name ([`ApprovalSetting::name`]).
+    pub name: &'a str,
+    pub value: &'a str,
+    /// Whether a stop signal has come. It is asked just before the write is
+    /// sent, after any read the write needs: once it says so, nothing is sent
+    /// and the write fails.
+    pub stopped: &'a (dyn Fn() -> bool + Sync),
+}
+
 /// The GitLab-only primitives behind an approval lift (#9198).
 ///
 /// A refused call's [`FailureKind`] is [`FailureKind::Denied`] for a 401 or 403 and
@@ -750,12 +762,8 @@ pub trait ApprovalLift: Send + Sync {
     /// rules, each read whole.
     fn approval_settings<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<ApprovalSetting>>;
     /// Write one setting's field, sending that one field.
-    fn write_approval<'a>(
-        &'a self,
-        change: &'a str,
-        name: &'a str,
-        value: &'a str,
-    ) -> RunFuture<'a, ()>;
+    fn write_approval<'a>(&'a self, change: &'a str, write: ApprovalWrite<'a>)
+    -> RunFuture<'a, ()>;
     /// The project's open MRs set to auto-merge, the change itself left out.
     fn auto_merging<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<AutoMerge>>;
     /// One MR of the change's project, by iid.
@@ -819,12 +827,11 @@ impl Authorization {
 
 /// The landing's own merge choice for a lift.
 ///
-/// The methods are in the order it tries them (`MERGE_METHOD`'s order among those the repository allows, or
-/// a merge commit alone for a step that keeps its commits), and the squash
-/// flag it sends.
+/// The one method the lift is checked for and sends, and its squash flag. A
+/// refusal of that method ends the lift.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LiftMerge {
-    pub methods: Vec<MergeMethod>,
+    pub method: MergeMethod,
     pub squash: Option<bool>,
 }
 
@@ -846,6 +853,18 @@ pub struct LiftRequest<'a> {
     pub still_authorized: &'a StillAuthorized<'a>,
     pub merge: &'a LiftMerge,
     pub settings: &'a super::lift::LiftSettings,
+}
+
+/// What a landing's recovery of its project's earlier lifts found (#9774).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Recovery {
+    /// Nothing is outstanding now: the restores' report lines.
+    Clear(Vec<String>),
+    /// The restore of the lift of `change` didn't finish.
+    Left { change: String, report: LiftReport },
+    /// The project isn't known to be clean: why, and the report lines of the
+    /// restores that finished before that.
+    Unknown { lines: Vec<String>, why: String },
 }
 
 /// What a lift did (#9198, #9199).
@@ -1260,6 +1279,10 @@ pub trait RunForge: Send + Sync {
         project: &'a str,
         branch: &'a str,
     ) -> RunFuture<'a, Option<ChangeRequest>>;
+    /// The references of `project`'s open changes from `branch`, every page,
+    /// of which [`RunForge::find_change`] takes the first; a list a page limit
+    /// cuts fails the call. It never asks for those that target the branch.
+    fn changes_from<'a>(&'a self, project: &'a str, branch: &'a str) -> RunFuture<'a, Vec<String>>;
     #[allow(clippy::too_many_arguments)] // one change request's fields
     fn create_change<'a>(
         &'a self,
@@ -1413,6 +1436,16 @@ pub trait RunForge: Send + Sync {
     /// Anything that stops the lift before a merge is sent, a failed forge
     /// read included, is a report of `lifted none`, never an error.
     fn merge_lifting_approval<'a>(&'a self, request: LiftRequest<'a>) -> RunFuture<'a, LiftReport>;
+    /// Restore what earlier lifts left in `change`'s project
+    /// ([`super::lift::binding::recover`]), before a landing there. GitHub's
+    /// lift changes no setting, so it leaves nothing to restore.
+    ///
+    /// Any failure means the project is not known to be clean.
+    fn recover_approvals<'a>(
+        &'a self,
+        change: &'a str,
+        settings: &'a super::lift::LiftSettings,
+    ) -> RunFuture<'a, Recovery>;
     /// The clone URL and default branch of the project a change's branch
     /// lives in.
     fn source_clone<'a>(&'a self, change: &'a str) -> RunFuture<'a, SourceClone>;
@@ -1628,6 +1661,10 @@ macro_rules! impl_run_forge {
                 Box::pin(self.find_change(project, branch))
             }
 
+            fn changes_from<'a>(&'a self, project: &'a str, branch: &'a str,) -> $crate::implement_epic::forge::RunFuture<'a, Vec<String>> {
+                Box::pin(self.changes_from(project, branch))
+            }
+
             fn create_change<'a>(&'a self, project: &'a str, branch: &'a str, title: &'a str, body: &'a str, draft: bool, labels: &'a [String],) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::ChangeRequest> {
                 Box::pin(self.create_change(project, branch, title, body, draft, labels))
             }
@@ -1740,6 +1777,9 @@ macro_rules! impl_run_forge {
             }
             fn merge_lifting_approval<'a>(&'a self, request: $crate::implement_epic::forge::LiftRequest<'a>) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::LiftReport> {
                 Box::pin(self.merge_lifting_approval(request))
+            }
+            fn recover_approvals<'a>(&'a self, change: &'a str, settings: &'a $crate::implement_epic::lift::LiftSettings) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Recovery> {
+                Box::pin(self.recover_approvals(change, settings))
             }
 
             fn source_clone<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::SourceClone> {

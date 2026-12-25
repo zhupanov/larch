@@ -6,7 +6,10 @@
 //! Restoring keeps only comments by accounts with write access, a safe file
 //! name, the latest comment of each name, and never overwrites a file.
 
-use super::is_token;
+use super::{
+    is_token,
+    publishing::{self, Kind},
+};
 use std::{borrow::Cow, collections::BTreeMap};
 
 /// Whether `name` is a round file's safe name: `[A-Za-z0-9][A-Za-z0-9._-]*\.md`.
@@ -339,33 +342,6 @@ pub fn reviewer_findings_in_form(text: &str) -> bool {
             && (text.lines().any(|line| line.trim() == "result: none") || is_check(text)))
 }
 
-/// Whether `name` is one reviewer's findings, `findings-<n>-<reviewer>.md`.
-fn is_reviewer_findings(name: &str) -> bool {
-    name.strip_suffix(".md")
-        .and_then(|stem| stem.strip_prefix("findings-"))
-        .and_then(|rest| rest.split_once('-'))
-        .is_some_and(|(number, reviewer)| {
-            !number.is_empty()
-                && number.bytes().all(|byte| byte.is_ascii_digit())
-                && !reviewer.is_empty()
-        })
-}
-
-/// Whether a session file is in its form: a first line holding a session id.
-///
-/// The id is a run of 8 or more letters, digits, `-` and `_` with a digit in
-/// it, so an error text such as "Reviewer session unavailable" is not taken
-/// for one.
-#[must_use]
-pub fn session_in_form(text: &str) -> bool {
-    text.lines().next().is_some_and(|line| {
-        line.split(|character: char| {
-            !(character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
-        })
-        .any(|word| word.len() >= 8 && word.bytes().any(|byte| byte.is_ascii_digit()))
-    })
-}
-
 /// A compiled `findings-<n>.md` that is a check's: a `settled:` and a `later:`
 /// line before its first numbered heading.
 #[must_use]
@@ -486,10 +462,10 @@ pub fn is_codex_total(name: &str) -> bool {
 /// settles: `findings-<n>-<reviewer>.md`, `vote-*.md`, or `session-*.md`.
 #[must_use]
 pub fn is_adoptable(name: &str) -> bool {
-    if !is_round_file_name(name) {
-        return false;
-    }
-    is_reviewer_findings(name) || is_vote(name) || name.starts_with("session-")
+    matches!(
+        Kind::of(name),
+        Some(Kind::Reviewer(..) | Kind::Vote(..) | Kind::Session)
+    )
 }
 
 /// Whether a round after `round` was reserved or written among `names`: a
@@ -861,6 +837,13 @@ pub fn select_by(step: &str, comments: &[IdComment], accounts: &[&str]) -> Selec
             ));
             continue;
         }
+        if Kind::of(&file).is_none() {
+            selection.skipped.push(format!(
+                "skipped {file} comment {}: no public round file has its name",
+                comment.id
+            ));
+            continue;
+        }
         own.push((index, comment, file, content));
     }
     let mut names: Vec<&String> = own.iter().map(|(_, _, file, _)| file).collect();
@@ -885,25 +868,21 @@ pub fn select_by(step: &str, comments: &[IdComment], accounts: &[&str]) -> Selec
             continue;
         }
         if latest_counts(name) {
-            if let Some((last, earlier)) = of_name.split_last() {
-                for entry in earlier {
+            let last = of_name
+                .iter()
+                .rposition(|entry| publishing::in_form(name, &entry.3));
+            for (at, entry) in of_name.iter().enumerate() {
+                if !publishing::in_form(name, &entry.3) {
+                    skip(&mut selection, entry.1, "not in its file's form");
+                } else if last != Some(at) {
                     skip(&mut selection, entry.1, "a later post of the file counts");
                 }
-                selection.choose(name, last);
+            }
+            if let Some(last) = last {
+                selection.choose(name, of_name[last]);
             }
             continue;
         }
-        let form: fn(&str) -> bool = if is_reviewer_findings(name) {
-            reviewer_findings_in_form
-        } else if name.starts_with("findings-") {
-            findings_in_form
-        } else if name.starts_with("session-") {
-            session_in_form
-        } else if name.starts_with("answers-") {
-            super::answers::answers_in_form
-        } else {
-            |_| true
-        };
         let mut chosen = false;
         for entry in of_name {
             if let Some(why) = super::inputs::fault(step, name, &entry.3, &selection.files) {
@@ -914,7 +893,7 @@ pub fn select_by(step: &str, comments: &[IdComment], accounts: &[&str]) -> Selec
                     entry.1,
                     "an earlier comment of the name counts",
                 );
-            } else if form(&entry.3) {
+            } else if publishing::in_form(name, &entry.3) {
                 selection.choose(name, entry);
                 chosen = true;
             } else {
@@ -1098,11 +1077,6 @@ mod tests {
         assert!(!findings_in_form("## 2. blocking: a\n## 1. blocking: b\n"));
         assert!(!findings_in_form("## 2. blocking: a\n## 2. blocking: b\n"));
         assert!(!findings_in_form("## Findings\n"));
-        assert!(session_in_form("019ae1c2-session\n"));
-        assert!(!session_in_form("none\n"));
-        assert!(!session_in_form("Reviewer session unavailable\n"));
-        assert!(!session_in_form("Codex failed: timeout exceeded\n"));
-        assert!(session_in_form("3f2c9a1e-7d4b-4c1a-9e2f-0b6d8a5c4e21\n"));
         assert!(is_marker_vote("heads: abc\nnone: codex timed out\n"));
         assert!(!is_marker_vote("none: x\n1 yes\n"));
     }
@@ -1116,16 +1090,17 @@ mod tests {
             own(2, "findings-2-codex.md", "free text\n"),
             own(3, "findings-2-codex.md", "## 1. blocking: real\n"),
             own(4, "findings-2-codex.md", "## 1. blocking: late twin\n"),
-            own(5, "discuss-2-1.md", "a\n"),
-            own(6, "discuss-2-1.md", "a\nb\n"),
-            own(7, "discuss-2-1.md", "a\nb\nc\n"),
+            own(5, "discuss-2-1.md", "## 1. a\n"),
+            own(6, "discuss-2-1.md", "## 1. a\nb\n"),
+            own(7, "discuss-2-1.md", "## 1. a\nb\nc\n"),
+            own(8, "discuss-2-1.md", "no item\n"),
         ];
         let chosen = select("7b", &comments, "bot");
         assert_eq!(
             chosen.files["findings-2-codex.md"],
             "## 1. blocking: real\n"
         );
-        assert_eq!(chosen.files["discuss-2-1.md"], "a\nb\nc\n");
+        assert_eq!(chosen.files["discuss-2-1.md"], "## 1. a\nb\nc\n");
         assert_eq!(
             chosen.skipped[0],
             "skipped findings-2-codex.md comment 1: by mallory, not the run's own account bot"
@@ -1206,7 +1181,7 @@ mod tests {
         let bad = "reviewers: codex,opus\n";
         let (a, b, c) = (good("a"), good("b"), good("c"));
         let uses = [
-            ("discuss-2-1.md", "a\n"),
+            ("discuss-2-1.md", "## 1. a\n"),
             ("vote-2-1-owner.md", "none: x\n"),
             ("findings-2.md", "## 1. blocking: a\n"),
         ];

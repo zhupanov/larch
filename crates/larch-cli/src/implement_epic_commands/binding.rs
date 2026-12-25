@@ -70,6 +70,8 @@ impl Pace {
         match &self.fake {
             Some(clock) => {
                 clock.fetch_add(i64::try_from(seconds).unwrap_or(i64::MAX), Ordering::SeqCst);
+                // As a real sleep does, let the rest of the task look around.
+                tokio::task::yield_now().await;
             }
             None => tokio::time::sleep(std::time::Duration::from_secs(seconds)).await,
         }
@@ -204,7 +206,7 @@ pub fn with_github_forge<T>(
 pub(super) fn lift_watch() -> Result<LiftWatch, String> {
     Ok(LiftWatch {
         dir: lift_settings(|name| env::var(name).ok())?.state_dir,
-        alive: larch_core::implement_epic::lift::alive,
+        alive: larch_adapters::lift_holder,
     })
 }
 

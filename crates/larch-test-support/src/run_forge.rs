@@ -28,14 +28,14 @@ use larch_core::implement_epic::{
         ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, CommitRead, DefaultCi,
         EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, IssueText, Kept,
         LastEditor, LiftReport, LiftRequest, MergeResult, Mergeability, OpenChanges, Parent,
-        Pipeline, RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, RunForge,
-        RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
+        Pipeline, RebaseResult, RebaseWait, Recovery, RepoSettings, Requirement, Resolution,
+        RunForge, RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
     },
-    forge::{ApprovalLift, ApprovalSetting, AutoMerge, Review, ReviewKind},
+    forge::{ApprovalLift, ApprovalSetting, ApprovalWrite, AutoMerge, Review, ReviewKind},
     identity::{ObjectSource, TreeJudge},
     landing::Change,
     lift::{
-        self, LiftPlace,
+        self, LiftPlace, LiftSettings,
         binding::{self, LiftClock, LiftRun, Pause},
         live::{LiftWatch, LiveLift},
     },
@@ -214,6 +214,9 @@ pub struct FakeLiftEnv {
     pub clock: Arc<AtomicU64>,
     /// Set to stand for a stop signal.
     pub signalled: Arc<AtomicBool>,
+    /// Whether a settings read and write answer only on a second poll, as a
+    /// real forge's do, so what waits beside the lift gets its turn.
+    pub waits: bool,
 }
 
 impl Default for FakeLiftEnv {
@@ -223,6 +226,7 @@ impl Default for FakeLiftEnv {
             alive: lift::alive,
             clock: Arc::new(AtomicU64::new(1_800_000_000)),
             signalled: Arc::new(AtomicBool::new(false)),
+            waits: false,
         }
     }
 }
@@ -1083,6 +1087,17 @@ impl FakeRunForge {
             && state.owed.get(change).copied().unwrap_or(false)
     }
 
+    /// A lift call's `answer`, as [`FakeLiftEnv::waits`] says.
+    fn lift_answer<'a, T: Send + 'a>(&self, answer: Result<T, Failure>) -> RunFuture<'a, T> {
+        let waits = self.state().lift_env.waits;
+        Box::pin(async move {
+            if waits {
+                tokio::task::yield_now().await;
+            }
+            answer
+        })
+    }
+
     fn lift_project<'s>(
         state: &'s mut FakeState,
         change: &str,
@@ -1733,6 +1748,21 @@ impl RunForge for FakeRunForge {
             .map(|(reference, item)| Self::change_view(reference, item))))
     }
 
+    fn changes_from<'a>(&'a self, project: &'a str, branch: &'a str) -> RunFuture<'a, Vec<String>> {
+        boxed(self.check("changes_from").map(|()| {
+            self.state()
+                .changes
+                .iter()
+                .filter(|(_, item)| {
+                    item.project == project
+                        && item.branch == branch
+                        && item.state == ChangeState::Open
+                })
+                .map(|(reference, _)| reference.clone())
+                .collect()
+        }))
+    }
+
     fn create_change<'a>(
         &'a self,
         project: &'a str,
@@ -2176,7 +2206,36 @@ impl RunForge for FakeRunForge {
                 host: "forge.test".to_owned(),
                 project_id: self.project_id(project),
             };
-            lift::admin_merge(self, &place, &request).await
+            let env = self.state().lift_env.clone();
+            let signalled = || env.signalled.load(Ordering::SeqCst);
+            lift::admin_merge(self, &place, &request, &env.alive, &signalled).await
+        })
+    }
+
+    /// As the adapters do: GitHub's lift leaves nothing to restore.
+    fn recover_approvals<'a>(
+        &'a self,
+        change: &'a str,
+        settings: &'a LiftSettings,
+    ) -> RunFuture<'a, Recovery> {
+        // A project with no lift facts was never lifted.
+        let known = project_of(change)
+            .is_some_and(|project| self.state().lift_projects.contains_key(project));
+        if self.kind == ForgeKind::GitHub || !known {
+            return boxed(Ok(Recovery::Clear(Vec::new())));
+        }
+        Box::pin(async move {
+            let env = self.state().lift_env.clone();
+            let run = LiftRun {
+                forge: self,
+                lift: self,
+                settings,
+                pid: env.pid,
+                alive: &env.alive,
+                clock: &FakeLiftClock(Arc::clone(&env.clock)),
+                signalled: &|| false,
+            };
+            Ok(binding::recover(&run, change).await)
         })
     }
 
@@ -2652,7 +2711,7 @@ impl ApprovalLift for FakeRunForge {
     }
 
     fn approval_settings<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<ApprovalSetting>> {
-        boxed(self.check("approval_settings").and_then(|()| {
+        self.lift_answer(self.check("approval_settings").and_then(|()| {
             let mut state = self.state();
             let project = Self::lift_project(&mut state, change)?;
             let mut settings = project.settings.clone();
@@ -2661,13 +2720,24 @@ impl ApprovalLift for FakeRunForge {
         }))
     }
 
+    /// As GitLab's: the rule's lookup (`rule_id`), the stop, then the write.
     fn write_approval<'a>(
         &'a self,
         change: &'a str,
-        name: &'a str,
-        value: &'a str,
+        write: ApprovalWrite<'a>,
     ) -> RunFuture<'a, ()> {
-        boxed(self.check("write_approval").and_then(|()| {
+        let ApprovalWrite {
+            name,
+            value,
+            stopped,
+        } = write;
+        let ready = self.check("rule_id").and_then(|()| {
+            if stopped() {
+                return Err(Failure::new(FailureKind::Other, lift::INTERRUPTED));
+            }
+            self.check("write_approval")
+        });
+        self.lift_answer(ready.and_then(|()| {
             let mut state = self.state();
             let merged = state
                 .changes

@@ -1239,6 +1239,10 @@ caps lifts at `APPROVALS_LIFTS` per PR (3 by default) and asks the caller's
 authorization once more. It sends the agreed head as the merge's expected
 `sha` and changes no repository, protection, or ruleset setting. Its PR notes
 name only the authorization's kind and reference, never the operator's words.
+A lift on either forge sends only the merge method its requirement and its
+authorization were checked for (#9774). A refusal of that method ends the
+lift, and another method is another lift, checked, authorized and counted
+afresh.
 
 The run's GitHub calls name a branch in a URL only percent-encoded (#9755), so
 a `#`, `?` or `%` in its name cannot make them read the protection, rulesets
@@ -1261,8 +1265,27 @@ outside every run directory. Every exit, including HUP, INT and TERM, writes
 back each setting that still holds the lifted value and sets the paused MRs
 again. A setting a person changed meanwhile is left as it is. A lift left
 unfinished keeps the lock, and every approval read of the project reports it
-until `approvals restore` puts it back. Its notes, like GitHub's, never carry
+until a restore puts it back. Its notes, like GitHub's, never carry
 the operator's words.
+
+A stop signal ends a landing at once at an ordinary wait. From the moment a
+lift may change a setting until its restore has ended, and while an earlier
+lift is being recovered, the landing keeps its project's lock and ends only
+afterwards (#9774). It looks for a signal just before each privileged change.
+
+A protocol-2 landing first recovers its project (#9774). Holding the project's
+landing lock, and before it trusts or changes anything there, it restores each
+state file of that host and numeric project id not marked restored, and of no
+other project. It writes only after the recorded MR's path is shown to belong
+to that host and id still, since a renamed project's old path can be given to
+another one. A state
+directory, lock or state file it can't read, or a live process that holds the
+approvals lock, ends the landing with nothing changed; only a state directory
+that was never made counts as clean. An approvals lock is abandoned when its
+process has ended or runs a program other than larch, and a process whose
+program can't be read still holds it. A landing killed in the window thus
+leaves its record, and no later landing on that machine merges under its
+lowered settings.
 
 Under protocol 2, every session's start and every checkpoint run that restore
 over every leftover state file on the machine (#9200). A restore that leaves
@@ -1270,7 +1293,9 @@ anything lifted, or can't run, stops the run for the operator, and so does a
 landing whose lift was left behind. That landing also files an issue in the
 MR's project naming each setting still lifted and the call that restores it,
 so the project's maintainers learn of it even when the operator isn't
-watching. The issue names no operator words and no other project.
+watching. It does so before any log or file write that could fail, and reports
+such a failure beside the incident, never in its place. The issue names no
+operator words and no other project.
 
 The active Rust `ship pr` path reads repository state through `gix`,
 executes fetch, rebase, and push only through the closed Git CLI adapter, and
@@ -1449,7 +1474,9 @@ Under protocol 2 `split-start` works an issue it finds only as a part of its own
 
 ## Implement-epic round files
 
-Under protocol 2 (#9178), a step's review files on its PRs (findings, triage, discussions, votes, answers, decisions, marks, and reviewers' sessions) feed the gate before a landing and an approval lift. So only comments by the run's own account count: the login the forge's current-user call names for the run's token, read once per command. A marked comment by anyone else, write access or not, is skipped and named. When that call fails, the command fails and writes nothing. File names are checked against the safe round-file form before any file is written into the step directory, and fetched text is written only there, its fence dropped, never run. Of one name the first comment in its file's form counts, so a late twin cannot replace an answer a round already used. Of a triage, the latest in its form posted before the round's first thread, vote or compiled list counts, so a correction replaces a mistaken one only until the round has used it (#9851). When triages were posted before that use and none is in its form, a later one counts only if its text from its first `##` heading on equals that of the latest earlier one: it can correct the lines before the items, never what a vote was cast on. When none was posted before the use, the first in its form counts. A vote of a counted round reads only comments posted before the round's first counting comment. Posted files are fenced in a backtick run longer than any inside them, so no line runs as a slash command or quick action. See [Round files on a PR](../implement-epic.md#round-files-on-a-pr).
+Under protocol 2 (#9178), a step's review files on its PRs (findings, triage, discussions, votes, answers, decisions, marks, and reviewers' sessions) feed the gate before a landing and an approval lift. So only comments by the run's own account count: the login the forge's current-user call names for the run's token, read once per command. A marked comment by anyone else, write access or not, is skipped and named. When that call fails, the command fails and writes nothing. A file name must be exactly one of the public round files' and its text in that file's form before it is written into the step directory, and fetched text is written only there, its fence dropped, never run. Of one name the first comment in its file's form counts, so a late twin cannot replace an answer a round already used. Of a triage, the latest in its form posted before the round's first thread, vote or compiled list counts, so a correction replaces a mistaken one only until the round has used it (#9851). When triages were posted before that use and none is in its form, a later one counts only if its text from its first `##` heading on equals that of the latest earlier one: it can correct the lines before the items, never what a vote was cast on. When none was posted before the use, the first in its form counts. A vote of a counted round reads only comments posted before the round's first counting comment. Posted files are fenced in a backtick run longer than any inside them, so no line runs as a slash command or quick action. See [Round files on a PR](../implement-epic.md#round-files-on-a-pr).
+
+A round file goes only on the step's first PR (#9786), whichever command posts it. Every post takes a destination that one function makes: the state table's first PR, or before the first hand-back the one the step's records and reservations agree on, once it is shown to be the step's as **Whose PR** below says and is stacked on no other PR of the step. A reservation holds what its call was given: it orders only PRs that are independent of one another. A round's record read from a PR would show its PRs to be the step's from then on, so one that names a PR nothing else shows is skipped, and the record a call is bound to is compared with the call before it is written here. A caller that changes both `--prs` and `--post`, or that reserved a round with a foreign PR, redirects nothing. Sources that differ, a PR of another step and a PR nothing shows are each refused before any write, and a `--prs` entry nothing shows is refused before its comments are read as evidence. See [Round files on a PR](../implement-epic.md#round-files-on-a-pr).
 
 A round's inputs (#9764), `inputs-<n>.md` and its additions, say what a round's paid calls were asked to read, and they are evidence at the landing under the same rules:
 

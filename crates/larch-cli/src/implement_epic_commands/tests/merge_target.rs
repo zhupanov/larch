@@ -605,6 +605,15 @@ mod merge_target_tests {
             step.mr = Vec::new();
             step.head = Vec::new();
             world.run.save_table(&table).expect("table");
+            // The reservation takes a PR named for the step's issue.
+            let named = |branch: &str| {
+                let mut state = world.forge.state();
+                let change = state.changes.get_mut(&pr).expect("pr");
+                branch.clone_into(&mut change.branch);
+                "part of #2".clone_into(&mut change.description);
+                drop(state);
+            };
+            named("2-feature");
             let reserved = lines(round(&RoundArgs {
                 dir: None,
                 run: Some(world.run.dir.clone()),
@@ -612,6 +621,7 @@ mod merge_target_tests {
                 prs: vec![pr.clone()],
             }));
             assert_eq!(reserved.last(), Some(&"round 1".to_owned()), "{reserved:?}");
+            named("feature");
             assert_eq!(lines(merge(&world, &repos, &pr, 1)).len(), 2);
             assert_eq!(
                 step_file(&world, "findings-1.md"),

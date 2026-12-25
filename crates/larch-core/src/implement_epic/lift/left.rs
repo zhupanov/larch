@@ -199,43 +199,54 @@ impl LeftBehind {
 ///
 /// It files the issue in the MR's project, or comments on an open issue
 /// there with the same title. `None` when the lift's restore finished. A
-/// filing that fails leaves `issue not filed`; the run stops all the same.
+/// filing that fails leaves `issue not filed`, its why beside the line; the
+/// run stops all the same.
 pub async fn end_left_lifted(
     forge: &dyn RunForge,
     step: &str,
     pr: &str,
     report: &LiftReport,
-) -> Option<String> {
+) -> Option<(String, Option<String>)> {
     let left = LeftBehind::of(report)?;
     let issue = match project_of(pr) {
         Some(project) => file(forge, project, left.title(), &left.body(pr, step)).await,
-        None => None,
+        None => Err(format!("{pr} is no PR reference")),
     };
-    Some(left.blocked_line(pr, issue.as_deref()))
+    let line = left.blocked_line(pr, issue.as_deref().ok());
+    Some((line, issue.err()))
 }
 
 /// File `body` in `project` as an issue titled `title`, or as a comment on
-/// an open one with that title. The issue's URL, else its reference; `None`
-/// when the filing failed.
-async fn file(forge: &dyn RunForge, project: &str, title: &str, body: &str) -> Option<String> {
+/// an open one with that title. The issue's URL, else its reference; `Err`
+/// says why the filing failed.
+async fn file(
+    forge: &dyn RunForge,
+    project: &str,
+    title: &str,
+    body: &str,
+) -> Result<String, String> {
     let issue = match forge.find_open_issue(project, title).await {
         Ok(Some(issue)) => {
-            forge.post_comment(&issue, body).await.ok()?;
+            forge
+                .post_comment(&issue, body)
+                .await
+                .map_err(|failure| failure.to_string())?;
             issue
         }
         // A lookup that fails files a new issue: the project's maintainers
         // are told either way.
-        Ok(None) | Err(_) => forge.create_issue(project, title, body, &[]).await.ok()?,
-    };
-    Some(
-        forge
-            .read_issue(&issue)
+        Ok(None) | Err(_) => forge
+            .create_issue(project, title, body, &[])
             .await
-            .ok()
-            .map(|read| read.url)
-            .filter(|url| !url.is_empty())
-            .unwrap_or(issue),
-    )
+            .map_err(|failure| failure.to_string())?,
+    };
+    Ok(forge
+        .read_issue(&issue)
+        .await
+        .ok()
+        .map(|read| read.url)
+        .filter(|url| !url.is_empty())
+        .unwrap_or(issue))
 }
 
 /// The step note a restored lift leaves: `approvals restored <what>,
