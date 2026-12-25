@@ -56,8 +56,8 @@ use std::{
 
 mod ci_pages;
 use ci_pages::{
-    CiList, EntryCheck, default_run_entry, first_entries, job_entry, later_run_entry, run_entry,
-    status_entry,
+    CiList, EntryCheck, annotation_entry, default_run_entry, first_entries, job_entry,
+    later_run_entry, run_entry, status_entry,
 };
 mod workflow_runs;
 use workflow_runs::{
@@ -1901,7 +1901,7 @@ impl<'a> GitHubRunForge<'a> {
 
     /// Every annotation of a failed `job`. A refused read is the forge's
     /// answer that there is none to see; any other failed read, or one that
-    /// is no list or is cut short, is a failure.
+    /// is no list, is cut short or holds an unusable entry, is a failure.
     async fn annotations(
         &self,
         repository: &GitHubRepositoryRef,
@@ -1909,12 +1909,19 @@ impl<'a> GitHubRunForge<'a> {
     ) -> Result<Vec<Value>, Failure> {
         let id = job.get("id").and_then(Value::as_u64).unwrap_or(0);
         let annotations = route(repository, &format!("check-runs/{id}/annotations"));
-        match self.pages_complete(&annotations, None).await {
+        let read = match self.pages_complete(&annotations, None).await {
             Err(error) if matches!(error.kind, FailureKind::Denied | FailureKind::NotFound) => {
-                Ok(Vec::new())
+                return Ok(Vec::new());
             }
-            read => read,
-        }
+            read => read?,
+        };
+        read.iter()
+            .try_for_each(annotation_entry)
+            .map_err(|field| {
+                let why = format!("{annotations}: an annotation has no usable `{field}`");
+                failure(FailureKind::Other, why)
+            })?;
+        Ok(read)
     }
 
     async fn durations(

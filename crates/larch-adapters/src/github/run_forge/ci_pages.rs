@@ -94,6 +94,19 @@ pub fn status_entry(status: &Value) -> Result<(), &'static str> {
     }
 }
 
+/// An annotation's level and message, which may be empty but not missing.
+///
+/// # Errors
+/// `annotation_level` or `message`.
+pub fn annotation_entry(annotation: &Value) -> Result<(), &'static str> {
+    match text(annotation, "annotation_level").as_str() {
+        "notice" | "warning" | "failure" => {}
+        _ => return Err("annotation_level"),
+    }
+    let message = annotation.get("message").and_then(Value::as_str);
+    message.map(|_| ()).ok_or("message")
+}
+
 /// The entries a `page` lists under `key`, each one usable, and the size
 /// GitHub gives the whole list.
 fn entries<'a>(

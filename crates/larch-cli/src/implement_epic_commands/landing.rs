@@ -2868,9 +2868,8 @@ pub async fn post_merge_v2(
     // branch may run none.
     let requires_checks = settings.requires_checks && forge.kind() == ForgeKind::GitHub;
     let mut own: BTreeMap<String, u32> = BTreeMap::new();
-    // The latest retry's new job id of each label: a later retry of the same
-    // job replaces it, since the forge lists only the latest jobs.
-    let mut new_jobs: BTreeMap<String, RetriedJob> = BTreeMap::new();
+    // The latest retry of each job.
+    let mut new_jobs: Vec<RetriedJob> = Vec::new();
     // After a retry the wait follows the retried pipeline by its id (rule 2).
     let mut followed: Option<String> = None;
     let (verdict, read, retries) = loop {
@@ -2894,12 +2893,12 @@ pub async fn post_merge_v2(
                 || read.superseded.iter().any(|check| check.job == retried.job)
         };
         let latest: Vec<String> = new_jobs
-            .values()
+            .iter()
             .filter(|retried| retried.known && !ended(retried))
             .map(|retried| retried.job.clone())
             .collect();
         // The rerun of a job whose new id is not known has not shown yet.
-        let stale = new_jobs.values().any(|retried| {
+        let stale = new_jobs.iter().any(|retried| {
             !retried.known
                 && !ended(retried)
                 && read.checks.iter().any(|check| check.job == retried.job)
@@ -2984,16 +2983,27 @@ async fn with_tags(
 /// not `known`, and the workflow run it belongs to (GitHub), kept since a
 /// later attempt of the run no longer lists the job.
 pub(super) struct RetriedJob {
+    label: String,
     job: String,
     known: bool,
     run: Option<String>,
 }
 
-/// Post-merge's own retries, each label's count and latest new job, and the
+impl RetriedJob {
+    /// Whether the retry `next` replaces this one: it retried this very job,
+    /// or this one's new job is of the same label and run, since the forge
+    /// lists only a run's latest jobs. Two workflows can share a label, and a
+    /// job whose new id is not known is waited for by its own.
+    fn replaced_by(&self, next: &Self, old: &str) -> bool {
+        self.job == old || (self.known && self.label == next.label && self.run == next.run)
+    }
+}
+
+/// Post-merge's own retries, each label's count and each job's latest, and the
 /// pipeline the wait follows after a retry.
 type OwnRetries<'a> = (
     &'a mut BTreeMap<String, u32>,
-    &'a mut BTreeMap<String, RetriedJob>,
+    &'a mut Vec<RetriedJob>,
     &'a mut Option<String>,
 );
 
@@ -3021,11 +3031,13 @@ pub(super) async fn post_merge_retry(
                     *followed = Some(read.pipeline.clone());
                 }
                 let retried = RetriedJob {
+                    label: job.label(),
                     known: new_job.is_some(),
                     run: read.runs.get(&job.job).cloned(),
                     job: new_job.unwrap_or_else(|| job.job.clone()),
                 };
-                new_jobs.insert(job.label(), retried);
+                new_jobs.retain(|earlier| !earlier.replaced_by(&retried, &job.job));
+                new_jobs.push(retried);
             }
             Err(error) if error.kind == FailureKind::StillRunning => {
                 eprintln!(
