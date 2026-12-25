@@ -1871,7 +1871,7 @@ impl StepInputs {
     fn counts(&self, item: &str, role: &str) -> bool {
         may_count(item, role)
             && !is_skill_role(role)
-            && (self.steps.iter().any(|s| s == item) || super::work::is_key(item))
+            && (self.steps.iter().any(|s| s == item) || super::work::is_item(item))
     }
 }
 

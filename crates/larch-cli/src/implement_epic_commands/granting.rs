@@ -17,7 +17,7 @@ use super::{
 use larch_core::implement_epic::{
     evidence::{Evidence, Record, Rewrite},
     grants::{
-        Grant, grant_entry, grant_refusal, hold_ended, hold_entry, hold_head, loop_ended,
+        Grant, grant_entry, grant_refusal, hold_by, hold_ended, hold_entry, hold_head, loop_ended,
         loop_ended_cell, split_projects,
     },
     ledger::cell_text,
@@ -93,6 +93,16 @@ fn under_way(dir: &Path) -> Result<String, String> {
         return Err("no loop is under way: the loop's ledger records its end".to_owned());
     }
     Ok(id)
+}
+
+/// What tells whether an `answers.md` entry is a grant or hold that
+/// `grants.tsv` in `dir` records, word for word.
+///
+/// # Errors
+/// Says why `grants.tsv` proves nothing.
+pub(super) fn given_entries(dir: &Path) -> Result<impl Fn(&str) -> bool, String> {
+    let grants = Evidence::<Grant>::read(dir)?;
+    Ok(move |entry: &str| grants.gave(entry))
 }
 
 /// Append `entry` to the loop's `answers.md`; when it can't be read or
@@ -260,7 +270,7 @@ pub fn end_all_from(
         put_hold(&mut taken, input, Some(&listed));
         write_inputs(dir, &taken).map_err(refused)?;
     }
-    let by = cell_text(&format!("loop-hold {}", input.id));
+    let by = cell_text(&hold_by(&input.id));
     let ending = grants.ending(
         |grant| listed.contains(&grant.grant),
         &hold_ended(&utc_now(), words),

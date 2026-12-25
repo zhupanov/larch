@@ -2191,7 +2191,7 @@ pub fn settle_two(
         super::waitlist::park_new(run, &mut parked, &row.holds)?;
         used()?;
         run.save_waiting(&rows)?;
-        if asks {
+        if asks && answer.is_none() {
             super::operator_answers::drop_marks(run, reference)?;
         }
         Ok(row)
@@ -2209,7 +2209,13 @@ pub fn settle_two(
     let settled = if answerable(row.kind) {
         let pairs = super::ledger::read_pairs(&run.dir.join(super::ledger::RUN_TSV));
         let dir = pairs.get("loop").map(Path::new);
-        super::operator_answers::settle_question(pace, dir, &row, &now, settle)?
+        super::operator_answers::settle_question(
+            pace,
+            dir.map(|dir| (dir, run.dir.as_path())),
+            &row,
+            &now,
+            settle,
+        )?
     } else {
         settle(None, &|| Ok(()))?
     };

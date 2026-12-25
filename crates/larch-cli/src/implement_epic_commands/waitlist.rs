@@ -5,12 +5,16 @@
 use super::{
     Outcome, Run, RunArgs, Verb, WaitingAddArgs,
     binding::Pace,
-    operator_answers::{drop_marks, settling},
+    issuing::Numbering,
+    lifting::loop_dir,
+    operator_answers::{consume, drop_marks, hold_run_ledger, settling},
     recording::StateLock,
     steps::{dashed, keep_count, park, parked, questions_given, step_local, step_status},
 };
 use larch_core::implement_epic::{
+    evidence::Evidence,
     forge::{ChangeState, Mergeability, RunForge},
+    operator_answers::Answered,
     ops::Op,
     scheduler::waiting_line,
     table::{
@@ -24,10 +28,13 @@ use std::{fs, io::ErrorKind};
 
 /// The run file recording each question ref an add gave, written before
 /// its row, so a retry knows the ref is its own.
-const ADDS: &str = "adds";
+pub(super) const ADDS: &str = "adds";
 
-/// Record a new question's ref in `adds` and the run's question counter.
-fn record_add(run: &Run, reference: &str) -> Result<(), String> {
+/// Record the new question `row`: in the loop's `questions.tsv`, in `adds`
+/// and in the run's question counter.
+fn record_add(run: &Run, numbering: &Numbering, row: &WaitingRow) -> Result<(), String> {
+    numbering.issue(run, row)?;
+    let reference = row.reference.as_str();
     let mut recorded = parse_list(&run.read_kept(ADDS)?);
     if !recorded.iter().any(|item| item == reference) {
         recorded.push(reference.to_owned());
@@ -258,14 +265,25 @@ pub(super) fn add_row_locked(
     let mut rows = run.waiting()?;
     let recorded = parse_list(&run.read_kept(ADDS)?);
     let mut already = parked(run)?;
-    let now = utc_now();
+    let numbering = if kind == WaitingKind::Question {
+        Some(Numbering::take(run)?)
+    } else {
+        None
+    };
+    let mut now = utc_now();
+    if kind == WaitingKind::Person
+        && !rows.iter().any(|row| row.reference == reference)
+        && let Some(dir) = loop_dir(run)
+    {
+        now = Evidence::<Answered>::read(&dir)?.past(reference, &now);
+    }
     let request = Request {
         kind,
         reference,
         holds,
         why,
         now: &now,
-        given: questions_given(run)?,
+        given: numbering.as_ref().map_or(0, |held| held.given),
         recorded: &recorded,
     };
     let added = waiting::add_two(&mut rows, &request, &|step| table.get(step).is_some())?;
@@ -290,10 +308,13 @@ pub(super) fn add_row_locked(
         Change::Kept | Change::Retried => {}
         Change::Added | Change::Changed => {
             if added.change == Change::Added {
+                if let Some(numbering) = &numbering {
+                    numbering.known()?;
+                }
                 drop_marks(run, &added.reference)?;
             }
-            if added.change == Change::Added && kind == WaitingKind::Question {
-                record_add(run, &added.reference)?;
+            if let (Change::Added, Some(numbering)) = (added.change, &numbering) {
+                record_add(run, numbering, &added.row)?;
             }
             run.save_waiting(&rows)?;
         }
@@ -500,6 +521,7 @@ fn author_closed(run: &Run, rows: &mut Vec<WaitingRow>, index: usize) -> Result<
     let row = rows.remove(index);
     let table = run.table()?;
     let recorded = parse_list(&run.read_kept(ADDS)?);
+    let numbering = Numbering::take(run)?;
     let now = utc_now();
     let why = format!(
         "{} was closed unmerged by its author: drop {}, or what?",
@@ -512,15 +534,16 @@ fn author_closed(run: &Run, rows: &mut Vec<WaitingRow>, index: usize) -> Result<
         holds: &row.holds,
         why: &why,
         now: &now,
-        given: questions_given(run)?,
+        given: numbering.given,
         recorded: &recorded,
     };
     let added = waiting::add_two(rows, &request, &|step| table.get(step).is_some())?;
     if let Some(question) = rows.pop() {
         rows.insert(index, question);
     }
+    numbering.known()?;
     drop_marks(run, &added.reference)?;
-    record_add(run, &added.reference)?;
+    record_add(run, &numbering, &added.row)?;
     run.save_waiting(rows)?;
     for log in &added.logs {
         run.log(&log.step, &log.line)?;
@@ -602,6 +625,7 @@ pub async fn check(forge: &dyn RunForge, run: &Run) -> Result<Vec<String>, Strin
         // The ledger lock comes before the state lock.
         let ledger = match &found {
             Checked::Retire(obsolete) => Some(obsolete.hold(&Pace::real()).await?),
+            Checked::Settle(_) if row.kind == WaitingKind::Person => hold_run_ledger(run).await?,
             _ => None,
         };
         let lock = StateLock::take(run, "waiting-check")?;
@@ -623,6 +647,10 @@ pub async fn check(forge: &dyn RunForge, run: &Run) -> Result<Vec<String>, Strin
                 lines.push(format!("released {} {}", row.reference, released.join(",")));
             }
             Checked::Settle(how) => {
+                // The closed issue does what the operator's answer would.
+                if row.kind == WaitingKind::Person {
+                    consume(run, &row)?;
+                }
                 // Closed before its row leaves, under one lock: a retry that
                 // comes between finds the step finished and holds nothing.
                 if row.kind == WaitingKind::Person

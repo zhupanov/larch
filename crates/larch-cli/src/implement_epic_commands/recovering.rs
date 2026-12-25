@@ -619,9 +619,8 @@ fn confirm(run: &Run, dir: &Path, reference: &str) -> Result<(), String> {
         .find(|row| row.reference == reference && row.kind == WaitingKind::Question)
         .ok_or_else(|| format!("`{reference}` is no question on the waiting list"))?;
     let answered = Evidence::<Answered>::read(dir)?;
-    if answered.to(reference, &row.why).is_none()
-        && pending(dir, &answered, reference, &row.why)?.is_none()
-    {
+    let asked = super::issuing::occurrence(dir, Some(&run.dir), &row)?;
+    if answered.to(&asked).is_none() && pending(dir, &answered, &asked)?.is_none() {
         return Err(format!(
             "the operator's answer to {reference} is not recorded"
         ));

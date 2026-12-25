@@ -1,7 +1,10 @@
 #[cfg(test)]
 mod github_run_forge_tests {
     use super::super::*;
-    use larch_core::implement_epic::authority::session_comments;
+    use larch_core::implement_epic::{
+        authority::session_comments,
+        ci::{self, CiVerdict, Decision},
+    };
 
     #[test]
     fn titles_carry_the_status() {
@@ -557,11 +560,19 @@ mod github_run_forge_tests {
             CheckState::Pending
         );
         let mut checks = vec![check, status];
-        mark_required(
-            &mut checks,
-            &BTreeSet::from(["deploy".to_owned(), "ci/test".to_owned()]),
+        let rule = |context: &str| RequiredCheck {
+            context: context.to_owned(),
+            app: None,
+        };
+        // A context is the check's own name, never larch's label for it.
+        mark_required(&mut checks, &[rule("deploy"), rule("ci/test")]);
+        assert_eq!(
+            checks
+                .iter()
+                .map(|check| check.required)
+                .collect::<Vec<_>>(),
+            [false, true]
         );
-        assert!(checks.iter().all(|check| check.required));
     }
 
     #[test]
@@ -2545,6 +2556,12 @@ mod github_run_forge_tests {
             ("GET", "/repos/o/r/actions/runs/1/jobs", 200, jobs),
             (
                 "GET",
+                "/repos/o/r/commits/c1/check-runs",
+                200,
+                json!({"total_count": 0, "check_runs": []}),
+            ),
+            (
+                "GET",
                 "/repos/o/r/commits/c1/status",
                 200,
                 listed("statuses", &json!([])),
@@ -2611,6 +2628,18 @@ mod github_run_forge_tests {
                 "/repos/o/r/commits/h1/status",
                 200,
                 listed("statuses", &json!([])),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/h1/check-runs",
+                200,
+                listed("check_runs", &json!([])),
+            ),
+            (
+                "GET",
+                "/repos/o/r/pulls/5",
+                200,
+                json!({"base": {"ref": "main"}}),
             ),
         ];
         answers.extend(
@@ -3292,9 +3321,10 @@ mod github_run_forge_tests {
             panic!("1000 of 1000 is whole: {gate:?}");
         };
         assert_eq!(checks.len(), 1000);
-        // The repository, its runs, ten pages, the statuses, and the two
-        // reads of the required checks.
-        assert_eq!(sent, 15);
+        // The PR, three reads of the required checks (the protection refused,
+        // then the branch, then its rules), the check runs, the workflow
+        // runs, ten pages, and the statuses.
+        assert_eq!(sent, 17);
     }
 
     #[test]
@@ -3325,6 +3355,12 @@ mod github_run_forge_tests {
             ("GET", "/repos/o/r", 200, json!({"default_branch": "main"})),
             ("GET", "/repos/o/r/actions/runs", 200, runs),
             ("GET", "/repos/o/r/actions/runs/1/jobs", 200, jobs),
+            (
+                "GET",
+                "/repos/o/r/commits/h1/check-runs",
+                200,
+                listed("check_runs", &json!([])),
+            ),
             (
                 "GET",
                 "/repos/o/r/commits/h1/status",
@@ -3644,6 +3680,30 @@ mod github_run_forge_tests {
             ("GET", "/repos/o/r", 200, repo),
             ("GET", "/repos/o/r/actions/runs", 200, runs),
             ("GET", "/repos/o/r/commits/h1/status", 200, status),
+            (
+                "GET",
+                "/repos/o/r/commits/h1/check-runs",
+                200,
+                json!({"total_count": 0, "check_runs": []}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/h1/check-runs",
+                200,
+                json!({"total_count": 0, "check_runs": []}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/pulls/5",
+                200,
+                json!({"base": {"ref": "main"}}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/pulls/5",
+                200,
+                json!({"base": {"ref": "main"}}),
+            ),
         ]);
         let forge = GitHubRunForge::new(&service, &cancellation);
         assert_eq!(
@@ -4033,8 +4093,15 @@ mod github_run_forge_tests {
         let forge = GitHubRunForge::new(&service, &cancellation);
         let repository = repository("o/r").expect("repository");
         assert_eq!(
-            forge.required_checks(&repository, ODD_REF).await,
-            BTreeSet::from(["classic".to_owned(), "rule".to_owned()])
+            forge
+                .required_checks(&repository, ODD_REF)
+                .await
+                .expect("required")
+                .checks
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["classic", "rule"]
         );
         let rulesets = forge.rulesets_of(&repository, ODD_REF).await;
         assert_eq!(rulesets.expect("rulesets"), []);
@@ -5019,7 +5086,12 @@ mod github_run_forge_tests {
                 enforce_admins: true,
                 bypass: true,
                 conversations: true,
-                checks: vec!["ci".to_owned(), "lint".to_owned()],
+                checks: ["ci", "lint"]
+                    .map(|context| RequiredCheck {
+                        context: context.to_owned(),
+                        app: None,
+                    })
+                    .to_vec(),
                 strict: false,
                 gates: Vec::new(),
             }
@@ -5045,7 +5117,8 @@ mod github_run_forge_tests {
         assert_eq!(rulesets.len(), 1, "one ruleset, its rules joined");
         assert!(rulesets[0].pull_request && rulesets[0].code_owners && rulesets[0].conversations);
         assert!(!rulesets[0].can_bypass);
-        assert_eq!(rulesets[0].checks, ["ci"]);
+        assert_eq!(rulesets[0].checks.len(), 1);
+        assert_eq!(rulesets[0].checks[0].to_string(), "ci");
         assert!(!rulesets[0].strict);
         assert_eq!(
             branch_rulesets(&[json!({"type": "deletion", "ruleset_id": 6})], &details),
@@ -5316,6 +5389,543 @@ mod github_run_forge_tests {
             Some(json!([{"url": "c0"}])),
         ] {
             assert!(row(parents.clone()).is_err(), "{parents:?}");
+        }
+    }
+
+    const CHECKS: &str = "/repos/o/r/commits/h1/check-runs";
+    const STATUSES: &str = "/repos/o/r/commits/h1/status";
+    const CLASSIC: &str = "/repos/o/r/branches/main/protection/required_status_checks";
+    const RULES: &str = "/repos/o/r/rules/branches/main";
+
+    /// The check run `id` that `app` made.
+    fn app_check(id: u64, app: u64, name: &str, status: &str, conclusion: Option<&str>) -> Value {
+        json!({"id": id, "name": name, "status": status, "conclusion": conclusion,
+            "html_url": format!("https://ci/{id}"), "check_suite": {"id": 900 + app},
+            "app": {"id": app, "slug": format!("app{app}")}})
+    }
+
+    /// The check run GitHub gives the Actions job `id` of `run`.
+    fn actions_check(run: u64, id: u64, name: &str, conclusion: &str) -> Value {
+        with(
+            app_check(id, ACTIONS_APP, name, "completed", Some(conclusion)),
+            &json!({"html_url": format!("https://github.com/o/r/actions/runs/{run}/job/{id}")}),
+        )
+    }
+
+    /// No classic protection, and rulesets that require no check.
+    fn unprotected() -> Vec<Answer> {
+        let none = json!({"message": "Branch not protected"});
+        vec![("GET", CLASSIC, 404, none), ("GET", RULES, 200, json!([]))]
+    }
+
+    /// The gate of `o/r#5` at `h1`, `first` answered before the usual reads
+    /// of `runs` and `jobs`: its checks and its notes.
+    fn gate_of(
+        mut first: Vec<Answer>,
+        runs: &[Value],
+        jobs: Vec<(&'static str, Value)>,
+    ) -> Result<(Vec<Check>, Vec<String>), Failure> {
+        first.extend(head_answers(runs, jobs));
+        let read = async {
+            let (service, _) = scripted(first);
+            let cancellation = crate::runtime::Cancellation::new();
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            forge.gating_ci("o/r#5", "h1").await
+        };
+        let gate = crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(read)?;
+        Ok(match gate {
+            Gate::Ours { checks, notes, .. } => (checks, notes),
+            _ => (Vec::new(), Vec::new()),
+        })
+    }
+
+    fn decided(checks: &[Check]) -> Decision {
+        ci::decide(checks, &BTreeMap::new(), 0, true)
+    }
+
+    #[test]
+    fn a_failed_check_of_another_app_is_red_beside_a_green_job() {
+        for conclusion in ["failure", "success"] {
+            let mut first = unprotected();
+            let check = app_check(90, 9, "scan", "completed", Some(conclusion));
+            first.push(("GET", CHECKS, 200, listed("check_runs", &json!([check]))));
+            let runs = [run_of(1, "completed", "success")];
+            let jobs = vec![(JOBS_1, json!([job_of(10, "a", "success")]))];
+            let (checks, _) = gate_of(first, &runs, jobs).expect("gate");
+            assert_eq!(checks.len(), 2, "{checks:?}");
+            let verdict = if conclusion == "failure" {
+                CiVerdict::Red
+            } else {
+                CiVerdict::Green
+            };
+            assert_eq!(decided(&checks), Decision::Final(verdict));
+            assert_eq!(
+                (checks[1].label().as_str(), checks[1].producer),
+                ("app9/scan", Producer::App(9))
+            );
+            assert!(checks[1].job.parse::<u64>().is_err(), "no job to retry");
+        }
+    }
+
+    #[test]
+    fn a_workflow_with_no_jobs_keeps_its_own_state() {
+        let other = with(
+            run_of(2, "completed", "success"),
+            &json!({"workflow_id": 6}),
+        );
+        let gate = |status: &str, conclusion: &str| {
+            let runs = [run_of(1, status, conclusion), other.clone()];
+            let jobs = vec![
+                (JOBS_1, json!([])),
+                (JOBS_2, json!([job_of(20, "b", "success")])),
+            ];
+            gate_of(unprotected(), &runs, jobs).expect("gate").0
+        };
+        assert_eq!(decided(&gate("queued", "")), Decision::Wait);
+        let checks = gate("completed", "failure");
+        assert_eq!(
+            decided(&checks),
+            Decision::Final(CiVerdict::Red),
+            "no retry"
+        );
+        let failed: Vec<&Check> = checks.iter().filter(|check| check.failed()).collect();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(
+            (failed[0].label().as_str(), failed[0].url.as_str()),
+            ("ci/run", "run/1")
+        );
+        let lines = ci::render(
+            CiVerdict::Red,
+            &checks,
+            &[],
+            &BTreeMap::new(),
+            "https://pr",
+            false,
+        );
+        let named = lines.iter().filter(|line| line.starts_with("failed "));
+        let named: Vec<&String> = named.collect();
+        assert_eq!(named.len(), 1, "one finding for `checks red`: {lines:?}");
+        assert!(named[0].contains("run/1"), "{named:?}");
+    }
+
+    #[test]
+    fn an_actions_job_given_by_both_routes_is_one_check_and_a_discarded_run_none() {
+        let lost = json!({"id": 20, "name": "a", "status": "completed", "conclusion": "failure",
+            "steps": [{"name": "Set up job", "conclusion": "failure"}]});
+        let runs = [
+            run_of(2, "completed", "failure"),
+            run_of(1, "completed", "cancelled"),
+        ];
+        let mut first = unprotected();
+        let rows = json!([
+            actions_check(2, 20, "a", "failure"),
+            actions_check(2, 19, "a", "failure"),
+            actions_check(1, 10, "a", "failure"),
+            actions_check(1, 11, "only-in-the-old-run", "failure"),
+        ]);
+        first.push(("GET", CHECKS, 200, listed("check_runs", &rows)));
+        let (checks, _) = gate_of(first, &runs, vec![(JOBS_2, json!([lost]))]).expect("gate");
+        let Decision::Retry(retried) = decided(&checks) else {
+            panic!("a lost runner is retried: {checks:?}");
+        };
+        let retried: Vec<&str> = retried.iter().map(|check| check.job.as_str()).collect();
+        assert_eq!((checks.len(), retried), (1, vec!["20"]));
+    }
+
+    /// The answers that require `rows`, each a context and its app, by
+    /// classic protection or by a ruleset.
+    fn requiring(classic: bool, rows: &[(&str, Option<i64>)]) -> Vec<Answer> {
+        let key = if classic { "app_id" } else { "integration_id" };
+        let checks: Vec<Value> = rows
+            .iter()
+            .map(|(context, app)| json!({"context": context, key: app}))
+            .collect();
+        let contexts: Vec<&str> = rows.iter().map(|(context, _)| *context).collect();
+        let mut answers = unprotected();
+        if classic {
+            answers[0] = (
+                "GET",
+                CLASSIC,
+                200,
+                json!({"contexts": contexts, "checks": checks}),
+            );
+        } else {
+            answers[1].3 = json!([{"type": "required_status_checks", "ruleset_id": 1,
+                "parameters": {"required_status_checks": checks}}]);
+        }
+        answers
+    }
+
+    #[test]
+    fn a_required_check_is_answered_only_by_the_app_it_is_bound_to() {
+        let given = |id: u64, app: u64| app_check(id, app, "ci", "completed", Some("success"));
+        let nobody = with(given(70, 7), &json!({"app": null}));
+        let green = Decision::Final(CiVerdict::Green);
+        let bound: &[(&str, Option<i64>)] = &[("ci", Some(7))];
+        let two: &[(&str, Option<i64>)] = &[("ci", Some(7)), ("ci", Some(8))];
+        for classic in [true, false] {
+            for (required, rows, expected, missing) in [
+                (bound, vec![given(70, 7)], &green, vec![]),
+                (
+                    bound,
+                    vec![given(80, 8)],
+                    &Decision::Wait,
+                    vec!["ci (app 7)"],
+                ),
+                (
+                    bound,
+                    vec![nobody.clone()],
+                    &Decision::Wait,
+                    vec!["ci (app 7)"],
+                ),
+                (bound, vec![], &Decision::Wait, vec!["ci (app 7)"]),
+                (two, vec![given(70, 7)], &Decision::Wait, vec!["ci (app 8)"]),
+                (two, vec![given(70, 7), given(80, 8)], &green, vec![]),
+                (&[("ci", None)], vec![given(80, 8)], &green, vec![]),
+                (&[("ci", Some(-1))], vec![given(80, 8)], &green, vec![]),
+            ] {
+                let mut first = requiring(classic, required);
+                first.push(("GET", CHECKS, 200, listed("check_runs", &json!(rows))));
+                let (checks, _) = gate_of(first, &[], vec![]).expect("gate");
+                assert_eq!(&decided(&checks), expected, "{classic} {required:?}");
+                let unanswered = checks
+                    .iter()
+                    .filter(|check| check.state == CheckState::Missing);
+                let unanswered: Vec<&str> = unanswered.map(|check| check.name.as_str()).collect();
+                assert_eq!(unanswered, missing, "{classic} {required:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_status_answers_a_bound_requirement_through_its_creators_app() {
+        let status = json!({"id": 3, "context": "ci", "state": "success"});
+        for (kind, login, green) in [
+            ("Bot", "app7", true),
+            ("Bot", "app8", false),
+            ("User", "app7", false),
+        ] {
+            let contexts = json!([{"context": "ci", "state": "SUCCESS",
+                "creator": {"__typename": kind, "login": login}}]);
+            let mut first = requiring(true, &[("ci", Some(7))]);
+            first.extend([
+                ("GET", STATUSES, 200, listed("statuses", &json!([status]))),
+                (
+                    "POST",
+                    "/graphql",
+                    200,
+                    json!({"data": {"repository": {"object": {"status": {"contexts": contexts}}}}}),
+                ),
+                ("GET", "/apps/app7", 200, json!({"id": 7})),
+                ("GET", "/apps/app8", 200, json!({"id": 8})),
+            ]);
+            let (checks, _) = gate_of(first, &[], vec![]).expect("gate");
+            let expected = if green {
+                Decision::Final(CiVerdict::Green)
+            } else {
+                Decision::Wait
+            };
+            assert_eq!(decided(&checks), expected, "{kind} {login}");
+        }
+    }
+
+    #[test]
+    fn only_a_pending_check_shown_not_to_be_required_is_optional() {
+        let rows = json!([app_check(90, 9, "scan", "in_progress", None)]);
+        let gate = |mut first: Vec<Answer>| {
+            first.push(("GET", CHECKS, 200, listed("check_runs", &rows)));
+            let runs = [run_of(1, "in_progress", "")];
+            let job = json!({"id": 10, "name": "a", "status": "in_progress"});
+            gate_of(first, &runs, vec![(JOBS_1, json!([job]))])
+        };
+        let (checks, notes) = gate(unprotected()).expect("gate");
+        let shown: Vec<Optional> = checks.iter().map(|check| check.optional).collect();
+        assert_eq!(shown, [Optional::No, Optional::Proven], "never a job");
+        assert!(notes.is_empty(), "{notes:?}");
+
+        // An account refused the protection route goes by the branch's
+        // summary, the rules and the check's own answer.
+        let refused = |answer: Option<bool>| {
+            let summary =
+                json!({"protection": {"required_status_checks": {"contexts": [], "checks": []}}});
+            let row = json!([{"databaseId": 90, "isRequired": answer}]);
+            vec![
+                (
+                    "GET",
+                    CLASSIC,
+                    403,
+                    json!({"message": "Resource not accessible"}),
+                ),
+                ("GET", "/repos/o/r/branches/main", 200, summary),
+                ("GET", RULES, 200, json!([])),
+                (
+                    "POST",
+                    "/graphql",
+                    200,
+                    json!({"data": {"repository": {"object": {"statusCheckRollup": {"contexts": {
+                        "pageInfo": {"hasNextPage": false}, "nodes": row}}}}}}),
+                ),
+            ]
+        };
+        for (answer, optional, required) in [
+            (Some(false), Optional::Ordinary, false),
+            (Some(true), Optional::No, true),
+            (None, Optional::No, false),
+        ] {
+            let (checks, _) = gate(refused(answer)).expect("gate");
+            let scan = checks.last().expect("scan");
+            assert_eq!((scan.optional, scan.required), (optional, required));
+        }
+        let mut unread = refused(None);
+        unread.pop();
+        let (checks, notes) = gate(unread).expect("gate");
+        assert_eq!(checks.last().expect("scan").optional, Optional::No);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+
+        // A requirement that can't be read judges nothing.
+        let mut garbled = requiring(true, &[("ci", Some(-7))]);
+        assert!(gate(std::mem::take(&mut garbled)).is_err());
+        let mut failing = unprotected();
+        failing[0] = ("GET", CLASSIC, 200, json!({"checks": [{"app_id": 7}]}));
+        assert!(gate(failing).is_err());
+    }
+
+    #[test]
+    fn protection_and_rulesets_keep_the_app_a_check_is_bound_to() {
+        let rows = json!([{"context": "ci", "app_id": 7}, {"context": "ci", "app_id": 8},
+            {"context": "lint", "app_id": -1}]);
+        let classic = |rows: &Value| {
+            let value = json!({"enforce_admins": {"enabled": false},
+                "required_status_checks": {"contexts": ["ci", "lint", "old"], "checks": rows}});
+            classic_protection(&value, "").map(|read| read.checks)
+        };
+        let named = |checks: &[RequiredCheck]| -> Vec<String> {
+            checks.iter().map(ToString::to_string).collect()
+        };
+        assert_eq!(
+            named(&classic(&rows).expect("read")),
+            ["ci (app 7)", "ci (app 8)", "lint", "old"]
+        );
+        assert_eq!(classic(&json!([{"context": "ci", "app_id": "x"}])), None);
+        let details = BTreeMap::from([(5, json!({"name": "r"}))]);
+        let ruleset = |app: Value| {
+            let rule = json!({"type": "required_status_checks", "ruleset_id": 5, "parameters": {
+                "required_status_checks": [{"context": "ci", "integration_id": app}]}});
+            branch_rulesets(&[rule], &details)
+        };
+        let read = ruleset(json!(7)).expect("read");
+        assert_eq!(named(&read[0].checks), ["ci (app 7)"]);
+        assert_eq!(ruleset(json!("x")), None);
+    }
+
+    #[test]
+    fn a_malformed_protection_answer_is_unreadable() {
+        for value in [
+            Value::Null,
+            json!({}),
+            json!("none"),
+            json!(7),
+            json!([]),
+            json!({"checks": null, "contexts": null}),
+            json!({"checks": {}}),
+            json!({"contexts": "ci"}),
+        ] {
+            // The dedicated route.
+            let mut first = unprotected();
+            first[0] = ("GET", CLASSIC, 200, value.clone());
+            assert!(gate_of(first, &[], vec![]).is_err(), "{value}");
+            // The branch's summary and the whole protection, where null says
+            // that no check is required.
+            let unset = value.is_null();
+            let summary = json!({"protection": {"required_status_checks": value}});
+            let first = summarized(200, summary);
+            assert_eq!(gate_of(first, &[], vec![]).is_ok(), unset, "{value}");
+            let whole =
+                json!({"enforce_admins": {"enabled": false}, "required_status_checks": value});
+            let read = classic_protection(&whole, "");
+            assert_eq!(read.is_some(), unset, "{value}");
+        }
+        for (summary, read) in [
+            (json!({"name": "main"}), true),
+            (json!({"protection": "off"}), false),
+            (json!([]), false),
+        ] {
+            let gate = gate_of(summarized(200, summary.clone()), &[], vec![]);
+            assert_eq!(gate.is_ok(), read, "{summary}");
+        }
+        let none = json!({"enforce_admins": {"enabled": false}});
+        assert_eq!(classic_protection(&none, "").expect("read").checks, []);
+        assert_eq!(classic_checks(Some(&json!({"contexts": []}))), Some(vec![]));
+    }
+
+    /// The protection route refused, the branch's summary answered `status`
+    /// and `summary`, and rulesets that require no check.
+    fn summarized(status: u16, summary: Value) -> Vec<Answer> {
+        let refusal = json!({"message": "Resource not accessible"});
+        vec![
+            ("GET", CLASSIC, 403, refusal),
+            ("GET", "/repos/o/r/branches/main", status, summary),
+            ("GET", RULES, 200, json!([])),
+        ]
+    }
+
+    #[test]
+    fn a_check_run_with_no_app_is_told_by_its_job_url_or_its_suite() {
+        let runs = [
+            run_of(2, "completed", "success"),
+            with(
+                run_of(1, "completed", "cancelled"),
+                &json!({"check_suite_id": 901}),
+            ),
+        ];
+        let nobody = |row: Value| with(row, &json!({"app": null}));
+        let in_suite = |id: u64| {
+            json!({"html_url": format!("https://github.com/o/r/runs/{id}"),
+                "check_suite": {"id": 901}})
+        };
+        for (row, counted) in [
+            (nobody(actions_check(1, 10, "old", "failure")), false),
+            (nobody(actions_check(2, 19, "gate", "failure")), false),
+            (
+                with(
+                    nobody(actions_check(1, 11, "old", "failure")),
+                    &in_suite(11),
+                ),
+                false,
+            ),
+            (nobody(actions_check(3, 30, "other", "failure")), true),
+            // Another app's is never an Actions run's.
+            (
+                with(
+                    actions_check(1, 12, "old", "failure"),
+                    &json!({"app": {"id": 9, "slug": "app9"}}),
+                ),
+                true,
+            ),
+            (
+                with(
+                    app_check(13, 9, "old", "completed", Some("failure")),
+                    &in_suite(13),
+                ),
+                true,
+            ),
+        ] {
+            let mut first = unprotected();
+            let rows = listed("check_runs", &json!([row]));
+            first.push(("GET", CHECKS, 200, rows));
+            let jobs = vec![(JOBS_2, json!([job_of(20, "a", "success")]))];
+            let (checks, _) = gate_of(first, &runs, jobs).expect("gate");
+            let red = decided(&checks) == Decision::Final(CiVerdict::Red);
+            assert_eq!((checks.len() == 2, red), (counted, counted), "{row}");
+        }
+    }
+
+    #[test]
+    fn an_earlier_attempt_s_gate_is_no_failure_while_the_rerun_goes_on() {
+        let rerun = |status: &str| with(run_of(1, status, ""), &json!({"run_attempt": 2}));
+        let retried = json!([{"id": 20, "name": "x", "status": "in_progress"}]);
+        for (run, jobs) in [
+            (rerun("in_progress"), retried),
+            (rerun("queued"), json!([])),
+        ] {
+            let mut first = unprotected();
+            let rows = json!([actions_check(1, 11, "gate", "failure")]);
+            first.push(("GET", CHECKS, 200, listed("check_runs", &rows)));
+            let (checks, _) = gate_of(first, &[run], vec![(JOBS_1, jobs)]).expect("gate");
+            assert_eq!(checks.len(), 1, "{checks:?}");
+            assert_eq!(decided(&checks), Decision::Wait);
+        }
+    }
+
+    #[test]
+    fn a_pending_check_of_an_app_no_requirement_takes_is_optional() {
+        let scan = |id: u64, app: u64, status: &str, end: Option<&str>| {
+            app_check(id, app, "scan", status, end)
+        };
+        let passed = scan(70, 7, "completed", Some("success"));
+        let other = scan(80, 8, "in_progress", None);
+        let nobody = with(other.clone(), &json!({"app": null}));
+        for (required, pending, optional) in [
+            (Some(7), other.clone(), Optional::Proven),
+            (Some(7), nobody, Optional::No),
+            (Some(8), other.clone(), Optional::No),
+            (None, other, Optional::No),
+        ] {
+            let mut first = requiring(true, &[("scan", required)]);
+            let rows = listed("check_runs", &json!([passed, pending]));
+            first.push(("GET", CHECKS, 200, rows));
+            let (checks, _) = gate_of(first, &[], vec![]).expect("gate");
+            assert_eq!(checks[1].optional, optional, "{required:?} {pending}");
+        }
+    }
+
+    #[test]
+    fn a_status_named_like_a_check_run_s_id_keeps_its_own_answer() {
+        let status = json!({"id": 3, "context": "check-90", "state": "pending"});
+        let run = json!({"databaseId": 90, "isRequired": true});
+        let context = json!({"context": "check-90", "isRequired": false});
+        for nodes in [json!([run, context]), json!([context, run])] {
+            let mut first = summarized(200, json!({"name": "main"}));
+            let check = app_check(90, 9, "scan", "in_progress", None);
+            let contexts = json!({"pageInfo": {"hasNextPage": false}, "nodes": nodes});
+            first.extend([
+                ("GET", CHECKS, 200, listed("check_runs", &json!([check]))),
+                ("GET", STATUSES, 200, listed("statuses", &json!([status]))),
+                (
+                    "POST",
+                    "/graphql",
+                    200,
+                    json!({"data": {"repository": {"object": {"statusCheckRollup":
+                        {"contexts": contexts}}}}}),
+                ),
+            ]);
+            let (checks, _) = gate_of(first, &[], vec![]).expect("gate");
+            let read: Vec<(&str, bool, Optional)> = checks
+                .iter()
+                .map(|check| (check.job.as_str(), check.required, check.optional))
+                .collect();
+            assert_eq!(
+                read,
+                [
+                    ("check-90", true, Optional::No),
+                    ("status-check-90", false, Optional::Ordinary),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn post_merge_waives_a_check_only_where_something_shows_it_optional() {
+        let summary = || json!({"protection": {"required_status_checks": {"contexts": []}}});
+        let refusal = || json!({"message": "Resource not accessible"});
+        let mut no_rules = summarized(200, summary());
+        no_rules[2] = ("GET", RULES, 403, refusal());
+        let mut nothing = summarized(403, refusal());
+        nothing[2] = no_rules[2].clone();
+        for (mut answers, optional) in [
+            (unprotected(), Optional::Proven),
+            (summarized(200, summary()), Optional::Ordinary),
+            (summarized(403, refusal()), Optional::No),
+            (no_rules, Optional::No),
+            (nothing, Optional::No),
+        ] {
+            let rows = json!([app_check(90, 9, "scan", "in_progress", None)]);
+            answers.push(("GET", CHECKS, 200, listed("check_runs", &rows)));
+            answers.extend(head_answers(&[], vec![]));
+            let read = async {
+                let (service, _) = scripted(answers);
+                let cancellation = crate::runtime::Cancellation::new();
+                let forge = GitHubRunForge::new(&service, &cancellation);
+                forge.default_branch_checks("o/r", "h1").await
+            };
+            let read = crate::runtime::LarchRuntime::new()
+                .expect("runtime")
+                .block_on(read)
+                .expect("read");
+            assert_eq!(read.checks.len(), 1);
+            assert_eq!(read.checks[0].optional, optional);
         }
     }
 }

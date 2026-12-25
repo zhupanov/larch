@@ -8,6 +8,7 @@ use super::{
     Run,
     binding::Pace,
     granting::{put_back, read_ledger, rewrite},
+    issuing::{occurrence, occurrence_asked},
     ledger::{self, questions, session_run},
     lifting::loop_dir,
     locks::{try_lock, unlock},
@@ -17,14 +18,18 @@ use super::{
 };
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::implement_epic::{
-    evidence::Evidence,
+    blocks::{self, parts},
+    evidence::{Checked, Evidence},
     grants::answer_by,
+    ledger::cell_text,
     looping::recorded_entry,
     operator_answers::{
-        ASKED, Answered, Bound, LEDGER_LOCK, grant_of, in_answers_md, lift_suffix, parse_asked,
+        ASKED, Answered, Bound, LEDGER_LOCK, Occurrence, grant_of, in_answers_md, lift_suffix,
+        parse_asked,
     },
     origins::Input,
     table::WaitingRow,
+    utc_now,
 };
 use std::{
     fs,
@@ -34,16 +39,25 @@ use std::{
 /// How long a writer waits for the ledger lock, in seconds.
 const LEDGER_LOCK_WAIT_SECONDS: u64 = 30;
 
-/// The loop directory's marks of settles under way: `<ref>\t<since>\t<why>`
-/// of the row and the time its answer was used, a line each. It is written
-/// under [`SETTLING_LOCK`]. A line outlives only a settle cut short after
-/// it used the answer, and never the next add of its ref.
+/// The loop directory's marks of settles no checkpoint has published:
+/// `<ref>\t<since>\t<why>` of the row, the time its answer was used, the run
+/// that settles it (`-` when a start took it up again), and `lift` for one
+/// that lifts, a line each. It is written under [`SETTLING_LOCK`]. A line
+/// goes once a checkpoint of its run published the list without the row, or
+/// with the next add of its ref.
 const SETTLING: &str = "settling";
 
 /// The lock around each read and rewrite of `settling`, which the loop's runs
 /// share while each holds only its own state lock. It is taken last, after
 /// the ledger lock and the state lock, and held for that one change.
 const SETTLING_LOCK: &str = "settling.lock";
+
+/// The run's record of the settles its checkpoint is about to publish.
+const PUBLISHING: &str = "publishing";
+
+/// How a line of [`PUBLISHING`] with a description's hash starts; no mark's
+/// ref holds a space.
+const BODY: &str = "body ";
 
 fn read(dir: &Path, name: &str) -> String {
     fs::read_to_string(dir.join(name)).unwrap_or_default()
@@ -62,9 +76,9 @@ pub(super) fn settling(run: &Run) -> Result<Option<(PathBuf, String)>, String> {
     Ok(Some((path, text)))
 }
 
-/// Drop every mark of `reference`: its row left the list, or a new row is
-/// about to take the ref, which must not go on from an earlier asking's
-/// settle. The caller holds the run's state lock.
+/// Drop every mark of `reference`: its row is settled with no answer, or a
+/// new row is about to take the ref, which must not go on from an earlier
+/// asking's settle. The caller holds the run's state lock.
 ///
 /// # Errors
 /// Names `settling` or its lock when it can't be read, written or taken.
@@ -98,37 +112,302 @@ fn without(text: &str, reference: &str) -> String {
     others
 }
 
-/// When the settle that `text` marks for `reference` asking `question`, asked
-/// at `since` when that is given, used its answer.
-fn marked<'a>(
-    text: &'a str,
-    reference: &str,
-    since: Option<&str>,
-    question: &str,
-) -> Option<&'a str> {
-    text.lines().find_map(|line| {
-        let row = line.strip_prefix(reference)?.strip_prefix('\t')?;
-        let (asked, rest) = row.split_once('\t')?;
-        let used = rest.strip_prefix(question)?.strip_prefix('\t')?;
-        since.is_none_or(|since| since == asked).then_some(used)
-    })
+/// One line of `settling`.
+struct Mark<'a> {
+    reference: &'a str,
+    since: &'a str,
+    question: &'a str,
+    used: &'a str,
+    run: &'a str,
+    lifts: bool,
 }
 
-/// The answer that a settle of `reference` asking `question`, cut short in
-/// the loop directory `dir`, used and must still finish with.
+impl<'a> Mark<'a> {
+    /// Read `line`; an earlier larch's names no run.
+    fn read(line: &'a str) -> Option<Self> {
+        let cells: Vec<&str> = line.split('\t').collect();
+        let [reference, since, question, used, ref rest @ ..] = cells[..] else {
+            return None;
+        };
+        Some(Self {
+            reference,
+            since,
+            question,
+            used,
+            run: rest.first().copied().unwrap_or("-"),
+            lifts: rest.get(1) == Some(&"lift"),
+        })
+    }
+
+    /// The mark of `asked` in `text`.
+    fn of(text: &'a str, asked: &Occurrence) -> Option<Self> {
+        text.lines().filter_map(Self::read).find(|mark| {
+            mark.reference == asked.reference
+                && mark.question == asked.question
+                && (asked.since == "-" || mark.since == asked.since)
+        })
+    }
+}
+
+/// Mark in the loop directory `dir` that `run` settles `row` with the answer
+/// used at `used`; `lifts` when the settle lifts a PR's approval.
+///
+/// # Errors
+/// As [`drop_marks`].
+pub(super) fn mark_settle(
+    dir: &Path,
+    run: &str,
+    row: &WaitingRow,
+    used: &str,
+    lifts: bool,
+) -> Result<(), String> {
+    let (reference, since, question) = (&row.reference, &row.since, cell_text(&row.why));
+    let how = if lifts { "\tlift" } else { "" };
+    let mark = format!("{reference}\t{since}\t{question}\t{used}\t{run}{how}\n");
+    replace_marks(dir, reference, &mark)
+}
+
+/// Whether a settle of `asked` that lifts was cut short: in `run`, or in any
+/// run with `None`.
+///
+/// # Errors
+/// Names `settling` when it is there but can't be read.
+pub(super) fn lift_begun(
+    dir: &Path,
+    run: Option<&Path>,
+    asked: &Occurrence,
+) -> Result<bool, String> {
+    let text = read_ledger(&dir.join(SETTLING))?;
+    let run = run.map(|run| run.display().to_string());
+    Ok(Mark::of(&text, asked)
+        .is_some_and(|mark| mark.lifts && run.is_none_or(|run| mark.run == run)))
+}
+
+/// Whether a settle of `row` that lifts, by any run, is still marked.
+///
+/// # Errors
+/// Names `settling` when it is there but can't be read.
+pub(super) fn lift_marked(dir: &Path, row: &WaitingRow) -> Result<bool, String> {
+    let text = read_ledger(&dir.join(SETTLING))?;
+    let question = cell_text(&row.why);
+    Ok(text.lines().filter_map(Mark::read).any(|mark| {
+        let marked = (mark.reference, mark.since, mark.question);
+        mark.lifts && marked == (&row.reference, &row.since, &question)
+    }))
+}
+
+/// The binding of `asked`: the open one, or the newest, used or not, when a
+/// lift's settle was cut short, since that settle may have used it.
+///
+/// # Errors
+/// As [`lift_begun`].
+pub(super) fn binding_of<'a>(
+    dir: &Path,
+    bound: &'a Evidence<Bound>,
+    asked: &Occurrence,
+) -> Result<Option<Checked<'a, Bound>>, String> {
+    if let Some(open) = bound.to(asked) {
+        return Ok(Some(open));
+    }
+    let begun = lift_begun(dir, None, asked)?;
+    Ok(begun.then(|| bound.asked(asked)).flatten())
+}
+
+/// Record in `run`, before a checkpoint writes the epic, what it publishes:
+/// the marks of the run's settles in `before`, the text of `settling` before
+/// the checkpoint read the list, and the hashes of `bodies`, the description
+/// folded and unfolded. A checkpoint cut short after that write is told by
+/// them ([`reconcile`]).
+///
+/// # Errors
+/// Names the file when it can't be written.
+pub(super) fn publishing(run: &Run, before: &str, bodies: [&str; 2]) -> Result<(), String> {
+    let own = run.dir.display().to_string();
+    let mut text = String::new();
+    for line in before.lines() {
+        if Mark::read(line).is_some_and(|mark| mark.run == own) {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    if text.is_empty() {
+        return Ok(());
+    }
+    for body in bodies {
+        let hash = parts::payload_hash(body);
+        text.push_str(BODY);
+        text.push_str(&hash);
+        text.push('\n');
+    }
+    run.write(PUBLISHING, &text)
+}
+
+/// Drop the marks of the settles that a checkpoint of `run` published, once
+/// the run's `epic.md` holds the description that was confirmed (#9782).
+///
+/// # Errors
+/// Names a file that can't be read or written, or the lock.
+pub(super) fn published(run: &Run) -> Result<(), String> {
+    loop_dir(run).map_or(Ok(()), |dir| finish_publishing(&dir, run, ""))
+}
+
+/// Finish what a checkpoint of any of `runs` published but, cut short, left
+/// marked: its write is confirmed when `body`, the epic's description as it
+/// is read now, or the run's own confirmed `epic.md` is the one it wrote.
+///
+/// # Errors
+/// As [`published`].
+pub(super) fn reconcile(dir: &Path, runs: &[PathBuf], body: &str) -> Result<(), String> {
+    for path in runs {
+        finish_publishing(dir, &Run { dir: path.clone() }, body)?;
+    }
+    Ok(())
+}
+
+/// Drop the marks in `run`'s [`PUBLISHING`] whose row the description it
+/// wrote no longer lists, when `body` or its `epic.md` shows that write.
+fn finish_publishing(dir: &Path, run: &Run, body: &str) -> Result<(), String> {
+    let before = run.read_kept(PUBLISHING)?;
+    if before.is_empty() {
+        return Ok(());
+    }
+    let kept = run.read_kept("epic.md")?;
+    let wrote = |body: &&str| {
+        let line = format!("{BODY}{}", parts::payload_hash(body));
+        !body.is_empty() && before.lines().any(|own| own == line)
+    };
+    let Some(confirmed) = [body, &kept].into_iter().find(wrote) else {
+        return Ok(());
+    };
+    let listed = blocks::read_state(confirmed, 2)?.map_or_default(|read| read.state.waiting);
+    let own = run.dir.display().to_string();
+    let gone = |line: &str| {
+        before.lines().any(|kept| kept == line)
+            && Mark::read(line).is_some_and(|mark| {
+                mark.run == own
+                    && !listed
+                        .iter()
+                        .any(|row| row.reference == mark.reference && row.since == mark.since)
+            })
+    };
+    let _lock = RecordLock::take(dir.join(SETTLING_LOCK), "settling", "-")?;
+    let path = dir.join(SETTLING);
+    let text = read_ledger(&path)?;
+    let mut next = String::new();
+    for line in text.lines().filter(|line| !gone(line)) {
+        next.push_str(line);
+        next.push('\n');
+    }
+    if next != text {
+        write_atomic(&path, &next)?;
+    }
+    run.write(PUBLISHING, "")
+}
+
+/// The answer that an unpublished settle of `asked` used, by the marks
+/// `text`.
+fn taken<'a>(
+    text: &str,
+    answered: &'a Evidence<Answered>,
+    asked: &Occurrence,
+) -> Option<Checked<'a, Answered>> {
+    Mark::of(text, asked).and_then(|mark| answered.behind(asked, mark.used))
+}
+
+/// The answer that a settle of `asked`, cut short or never published, used
+/// in the loop directory `dir` and must still finish with.
 ///
 /// # Errors
 /// Names `settling` when it is there but can't be read.
 pub(super) fn pending(
     dir: &Path,
     answered: &Evidence<Answered>,
-    reference: &str,
-    question: &str,
+    asked: &Occurrence,
 ) -> Result<Option<String>, String> {
     let text = read_ledger(&dir.join(SETTLING))?;
-    Ok(marked(&text, reference, None, question)
-        .and_then(|used| answered.behind(reference, question, used))
-        .map(|answer| answer.answer.clone()))
+    Ok(taken(&text, answered, asked).map(|answer| answer.words()))
+}
+
+/// Use `answer` for `run`'s settle of `row`: its mark first, so that one cut
+/// short in between goes on with the same answer.
+fn use_answer(
+    dir: &Path,
+    run: &Path,
+    row: &WaitingRow,
+    answered: &Evidence<Answered>,
+    answer: &Checked<Answered>,
+    now: &str,
+) -> Result<(), String> {
+    let used = if answer.open() { now } else { &answer.used };
+    mark_settle(dir, &run.display().to_string(), row, used, false)?;
+    if answer.open() {
+        rewrite(&answered.using(answer, now))?;
+    }
+    Ok(())
+}
+
+/// Use the answer recorded for `row`, if any, for a settle that something
+/// else brought about: its issue closed (#9782). The caller holds the ledger
+/// lock and then `run`'s state lock, and removes the row.
+///
+/// # Errors
+/// Names a ledger that can't be read or written, or a lock.
+pub(super) fn consume(run: &Run, row: &WaitingRow) -> Result<(), String> {
+    let Some(dir) = loop_dir(run) else {
+        return Ok(());
+    };
+    let answered = Evidence::<Answered>::read(&dir)?;
+    if !answered.mentions(&row.reference, &row.why) {
+        return Ok(());
+    }
+    let asked = occurrence(&dir, Some(&run.dir), row)?;
+    let text = read_ledger(&dir.join(SETTLING))?;
+    taken(&text, &answered, &asked)
+        .or_else(|| answered.to(&asked))
+        .map_or(Ok(()), |answer| {
+            use_answer(&dir, &run.dir, row, &answered, &answer, &utc_now())
+        })
+}
+
+/// The `answers.md` entries of the answers no settle has finished with, for
+/// each of `asked` that `answers`, the file's text, has not: an open
+/// answer, or the one an unpublished settle used. What was delivered before
+/// makes no difference, for only a settle consumes an answer (#9782).
+///
+/// # Errors
+/// Names a ledger that can't be read.
+pub(super) fn owed(dir: &Path, asked: &[Occurrence], answers: &str) -> Result<String, String> {
+    let answered = Evidence::<Answered>::read(dir)?;
+    let mut entries = String::new();
+    for question in asked {
+        let answer = pending(dir, &answered, question)?
+            .or_else(|| answered.to(question).map(|answer| answer.words()));
+        if let Some(answer) = answer {
+            let entry = recorded_entry(&question.reference, &question.question, &answer);
+            if !answers.contains(&entry) && !entries.contains(&entry) {
+                entries.push_str(&entry);
+            }
+        }
+    }
+    Ok(entries)
+}
+
+/// Take up again each answer a settle used while the epic still lists its
+/// question `open`: that settle was never published, so its effects may be
+/// lost with its session, and it must finish again (#9782). It is marked in
+/// `settling` as one cut short. The caller holds the ledger lock.
+///
+/// # Errors
+/// Names a ledger that can't be read or written.
+pub(super) fn reopen(dir: &Path, open: &[(&WaitingRow, Occurrence)]) -> Result<(), String> {
+    let answered = Evidence::<Answered>::read(dir)?;
+    for (row, asked) in open {
+        let Some(answer) = answered.last(asked).filter(|answer| !answer.open()) else {
+            continue;
+        };
+        mark_settle(dir, "-", row, &answer.used, false)?;
+    }
+    Ok(())
 }
 
 /// The loop directory's ledger lock, held until dropped.
@@ -182,12 +461,24 @@ pub async fn hold_ledger_async(pace: &Pace, dir: &Path) -> Result<LedgerLock, St
     }
 }
 
-/// The question a protocol-2 `loop-answer` answers: the run that asked it
-/// and its text, and whether a session runs.
+/// The ledger lock of `run`'s loop, if it has one, for a command that takes
+/// its state lock next.
+///
+/// # Errors
+/// As [`hold_ledger`].
+pub(super) async fn hold_run_ledger(run: &Run) -> Result<Option<LedgerLock>, String> {
+    match loop_dir(run) {
+        Some(dir) => hold_ledger_async(&Pace::real(), &dir).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The question a protocol-2 `loop-answer` answers: its occurrence and its
+/// text, and the run of the session under way.
 struct Found {
-    run: String,
+    asked: Occurrence,
     question: String,
-    running: bool,
+    run: Option<PathBuf>,
 }
 
 /// Find `reference`'s question in the loop directory `dir`: in `asked.tsv`
@@ -217,9 +508,9 @@ fn find_question(dir: &Path, reference: &str) -> Result<Found, String> {
                     )
                 })?;
             Ok(Found {
-                run: run.display().to_string(),
+                asked: occurrence(dir, Some(&run), &row)?,
                 question: row.why,
-                running: true,
+                run: Some(run),
             })
         }
         _ => {
@@ -229,9 +520,9 @@ fn find_question(dir: &Path, reference: &str) -> Result<Found, String> {
                 .find(|row| row.reference == reference)
                 .ok_or_else(|| format!("the last end asked no {reference}"))?;
             Ok(Found {
-                run: row.run,
+                asked: occurrence_asked(dir, &row)?,
                 question: row.question,
-                running: false,
+                run: None,
             })
         }
     }
@@ -270,30 +561,41 @@ pub fn record(
     let found = find_question(dir, reference)?;
     let answered = Evidence::<Answered>::read(dir)?;
     let answers = read_ledger(&dir.join("answers.md"))?;
-    if answered.already(&found.run, reference)
-        || (!found.running && in_answers_md(&answers, reference))
+    if answered.already(&found.asked) || (found.run.is_none() && in_answers_md(&answers, reference))
     {
         return Err(format!("{reference} is answered already"));
     }
-    if pending(dir, &answered, reference, &found.question)?.is_some() {
+    if pending(dir, &answered, &found.asked)?.is_some() {
         return Err(format!(
             "{reference} is answered already: its settle was cut short, and run again it finishes with that answer"
         ));
     }
+    if lift_begun(dir, found.run.as_deref(), &found.asked)? {
+        return Err(format!(
+            "{reference} is answered already: its lift was cut short, and `waiting-settle --lift` run again{} finishes it",
+            if found.run.is_none() {
+                " in the next session"
+            } else {
+                ""
+            }
+        ));
+    }
     let bindings = Evidence::<Bound>::read(dir)?;
-    let mut row = Answered::new(&found.run, reference, answer, &found.question);
+    let mut row = Answered::new(found.asked.origin(), reference, answer, &found.question);
+    row.since.clone_from(&found.asked.since);
+    row.scope.clone_from(&found.asked.scope);
     let mut lines = vec![format!("answered\t{reference}")];
     let mut ended = Vec::new();
-    let binding = bindings.to(reference, &found.question);
+    let binding = binding_of(dir, &bindings, &found.asked)?;
     if binding.is_some() == grant.is_some() {
         let bound = binding
             .as_ref()
             .map(|bound| lift_suffix(&bound.pr, &bound.head));
-        let recorded = answered.count(&found.run, reference) > 0;
+        let recorded = answered.count(&found.asked) > 0;
         take_input(
             dir,
             inputs,
-            (&found.run, reference, answer),
+            (found.asked.origin(), reference, answer),
             bound.as_deref().map(str::trim),
             recorded,
         )
@@ -308,9 +610,9 @@ pub fn record(
             if row.grant == "hold" {
                 // A hold first ends the standing grants naming the PR's
                 // project (#9203); `n` makes a retry find the same ones.
-                let asked = bindings.count(&found.run, reference);
-                let given = answered.count(&found.run, reference);
-                let by = answer_by(reference, &found.run, &bound.pr, asked + given);
+                let asked = bindings.count(&found.asked);
+                let given = answered.count(&found.asked);
+                let by = answer_by(reference, found.asked.origin(), &bound.pr, asked + given);
                 ended = super::granting::end_for_hold(dir, &bound.pr, answer, &by)?;
             }
         }
@@ -328,7 +630,7 @@ pub fn record(
         (None, None) => {}
     }
     rewrite(&answered.with(row))?;
-    if !found.running {
+    if found.run.is_none() {
         let entry = recorded_entry(reference, &found.question, answer);
         if let Err(why) = write_atomic(&dir.join("answers.md"), &format!("{answers}{entry}")) {
             put_back(&answered);
@@ -339,14 +641,16 @@ pub fn record(
     Ok(lines)
 }
 
-/// Settle the question or person `row` of protocol 2: under the loop
-/// directory `dir`'s ledger lock, `settle` is given the recorded answer (the
+/// Settle the question or person `row` of protocol 2, given its loop
+/// directory and its run: under the loop's ledger lock, `settle` is given the recorded answer (the
 /// one an earlier settle of the row used before it was cut short, else the
-/// newest open one with that ref and question, whatever run asked it), or
+/// newest open one given to this asking of the question, in whatever
+/// session), or
 /// none, and what marks it used at `now`, which it calls under the run's
-/// state lock right before the row leaves the list; it then drops the mark.
-/// So no answer is open once its row is gone, and a settle cut short in
-/// between is given the same answer again. With no loop directory there is
+/// state lock right before the row leaves the list. The mark stays until a
+/// checkpoint publishes the list without the row. So no answer is open once
+/// its row is gone, and a settle cut short, or lost with its session, is
+/// given the same answer again. With no loop directory there is
 /// no recorded answer.
 ///
 /// # Errors
@@ -354,30 +658,21 @@ pub fn record(
 /// `answered.tsv`, an unreadable `settling`, or `settle`'s error.
 pub fn settle_question<T>(
     pace: &Pace,
-    dir: Option<&Path>,
+    loop_and_run: Option<(&Path, &Path)>,
     row: &WaitingRow,
     now: &str,
     settle: impl FnOnce(Option<&str>, &dyn Fn() -> Result<(), String>) -> Result<T, String>,
 ) -> Result<T, String> {
-    let Some(dir) = dir else {
+    let Some((dir, run)) = loop_and_run else {
         return settle(None, &|| Ok(()));
     };
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing settled"))?;
     let answered = Evidence::<Answered>::read(dir)?;
-    let (reference, question) = (row.reference.as_str(), row.why.as_str());
+    let asked = occurrence(dir, Some(run), row)?;
     let text = read_ledger(&dir.join(SETTLING))?;
-    let cut_short = marked(&text, reference, Some(&row.since), question)
-        .and_then(|used| answered.behind(reference, question, used));
-    let Some(answer) = cut_short.or_else(|| answered.to(reference, question)) else {
+    let Some(answer) = taken(&text, &answered, &asked).or_else(|| answered.to(&asked)) else {
         return settle(None, &|| Ok(()));
     };
-    let using = || {
-        if !answer.open() {
-            return Ok(());
-        }
-        let mark = format!("{reference}\t{}\t{question}\t{now}\n", row.since);
-        replace_marks(dir, reference, &mark)?;
-        rewrite(&answered.using(&answer, now))
-    };
+    let using = || use_answer(dir, run, row, &answered, &answer, now);
     settle(Some(&answer.answer), &using)
 }

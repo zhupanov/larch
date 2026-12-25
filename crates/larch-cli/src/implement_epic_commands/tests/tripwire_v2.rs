@@ -6,11 +6,12 @@
 mod tripwire_v2_tests {
     use super::super::{World, block_on, names};
     use crate::implement_epic_commands::{
-        Outcome, Run, StartRunArgs, TripwireArgs,
+        Outcome, Run, StartRunArgs, TripwireArgs, WaitingAddArgs,
         bindings::{env, from_process, set_test_var},
         checkpoint::{carry_costs, checkpoint, start_run},
         cost_table::table_lines,
         ledger::{RUN_TSV, render_pairs},
+        steps::waiting_add,
         watching::{EXIT_TRIPWIRE, EXIT_UNPRICED, PRICINGS, keep_trip, tripwire_verb, watch_once},
     };
     use larch_core::implement_epic::{
@@ -680,6 +681,7 @@ mod tripwire_v2_tests {
                 first.epic,
                 first.run(),
                 &key,
+                None,
             ));
             assert_eq!(own, ["carried 0 rows of 0 sessions"]);
             // Session 2 carries session 1's step rows, not its session
@@ -696,6 +698,87 @@ mod tripwire_v2_tests {
             assert_eq!(tripped.code, EXIT_TRIPWIRE, "{:?}", tripped.lines);
             assert!(has(&tripped, "steps 1 s2 21.00"), "{:?}", tripped.lines);
             assert!(has(&tripped, "tripwire 20.00 tripped s2 21.00"));
+        }
+    }
+
+    /// Session `run`'s paid work of 12.00 on `@q1`, begun at `at`.
+    fn work_on_q1(run: &Run, at: &str) {
+        let dir = run.dir.join("steps/@q1");
+        fs::create_dir_all(&dir).expect("work dir");
+        let row = format!(
+            "@q1\treview\t1\topus\t1\tclaude-opus-5-5\t0\t0\t0\t600000\t0\t9\t{at}:00Z\t{at}:30Z\tok\t0\tmetered\n"
+        );
+        let usage = format!("{}\n{row}", cli::USAGE_HEADER);
+        fs::write(dir.join(cli::USAGE_FILE), usage).expect("usage rows");
+    }
+
+    /// #9782 acceptance 2: work of 12.00 in each of two sessions on `q1` is
+    /// one item of 24.00, over the limit of 20.00, while the question is the
+    /// same one, and two items under it when an earlier larch gave a second
+    /// question that ref. A new question of the second session takes neither.
+    /// It is so too when the first session's row lacks its first request's
+    /// time: that session tells whose work it is.
+    #[test]
+    fn work_on_two_questions_of_one_ref_is_two_items() {
+        let cases = [(true, true), (true, false), (false, true), (false, false)];
+        for (kind, (continued, timed)) in KINDS
+            .into_iter()
+            .flat_map(|kind| cases.map(|case| (kind, case)))
+        {
+            let first = Session::new(kind, Some(2), DOLLARS_25 / 50);
+            first.run().write("tripwire", "100.00\n").expect("limit");
+            let ask = |run: &Run| {
+                waiting_add(&WaitingAddArgs {
+                    run: run.dir.clone(),
+                    kind: "question".to_owned(),
+                    reference: "-".to_owned(),
+                    holds: "s2".to_owned(),
+                    why: "Go on?".to_owned(),
+                    lift: None,
+                })
+                .expect("asked")
+                .lines
+            };
+            assert_eq!(ask(first.run()), ["waiting q1 added"]);
+            work_on_q1(first.run(), "2027-01-01T00:03");
+            let priced = first.checkpoint();
+            assert_eq!(priced.code, 0, "{:?}", priced.lines);
+            if !timed {
+                let mut state = first.world.forge.state();
+                let epic = state.issues.get_mut(first.epic).expect("epic");
+                let row = "\t2027-01-01T00:03:00Z\t2027-01-01T00:03:30Z\t";
+                let costs = epic.comments.iter_mut();
+                let costs = costs.filter(|comment| comment.body.contains(row));
+                let mut lacking = 0;
+                for comment in costs {
+                    comment.body = comment.body.replace(row, "\t-\t2027-01-01T00:03:30Z\t");
+                    lacking += 1;
+                }
+                drop(state);
+                assert_eq!(lacking, 1, "the row of @q1");
+            }
+            let (_, second, transcripts) = second_session(&first);
+            let mut rows = second.waiting().expect("rows");
+            assert_eq!(rows.len(), 1, "the epic lists q1");
+            if !continued {
+                // As version 60 numbered it in the second session.
+                rows[0].since = "2027-02-01T00:00:00Z".to_owned();
+                second.save_waiting(&rows).expect("asked again");
+                block_on(carry_costs(
+                    first.world.dyn_forge(),
+                    first.epic,
+                    &second,
+                    &second.session().1,
+                    None,
+                ));
+            }
+            work_on_q1(&second, "2027-02-01T00:03");
+            let priced = price_second(&first, &second, &transcripts);
+            let tripped = has(&priced, "tripwire 20.00 tripped @q1 24.00");
+            assert_eq!(tripped, continued, "{:?}", priced.lines);
+            assert_eq!(priced.code == EXIT_TRIPWIRE, continued);
+            second.save_waiting(&[]).expect("settled");
+            assert_eq!(ask(&second), ["waiting q2 added"]);
         }
     }
 
@@ -738,6 +821,7 @@ mod tripwire_v2_tests {
                 first.epic,
                 &second,
                 "20261231T000000Z",
+                None,
             ));
             let rejected = "carried unread session 20251230T000000Z: 1 lines rejected";
             assert!(carried.contains(&rejected.to_owned()), "{carried:?}");
@@ -758,6 +842,7 @@ mod tripwire_v2_tests {
                 first.epic,
                 &second,
                 "20261231T000000Z",
+                None,
             ));
             assert_eq!(unread.len(), 1, "{unread:?}");
             assert!(unread[0].starts_with("carried unread "), "{unread:?}");
@@ -808,6 +893,7 @@ mod tripwire_v2_tests {
                 first.epic,
                 &second,
                 "20261231T000000Z",
+                None,
             ));
             let missing = "carried unread session 20251229T000000Z: no costs comment";
             assert_eq!(
@@ -879,6 +965,7 @@ mod tripwire_v2_tests {
                 first.epic,
                 &third,
                 "20261231T000000Z",
+                None,
             ));
             assert!(
                 carried.len() == 1 && carried[0].ends_with(" of 2 sessions"),

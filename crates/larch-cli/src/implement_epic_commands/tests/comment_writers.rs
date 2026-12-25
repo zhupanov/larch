@@ -125,7 +125,7 @@ mod comment_writers_tests {
         // A timeline with no costs comment is named, once its author counts.
         let timeline = publication(OTHER);
         let carried = |world: &World| {
-            block_on(carry_costs(world.dyn_forge(), epic, &world.run, KEY)).join("\n")
+            block_on(carry_costs(world.dyn_forge(), epic, &world.run, KEY, None)).join("\n")
         };
         let of = |tier| carried(&world(tier, &timeline));
         assert!(!of(AccessTier::Read).contains(OTHER));

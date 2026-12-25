@@ -6,10 +6,13 @@ use super::{
     binding::{Pace, epic_host, normalize_epic, with_forge},
     bindings::record_agents,
     carrying,
+    issuing::UNCOUNTED,
     ledger::{RUN_TSV, render_pairs},
+    lifting::loop_dir,
     locks::{EpicLocks, alive, hold, lock_dir, unlock, write_line},
     loop_driver::{LoopRow, at_checkpoint},
     looping::loop_skill,
+    operator_answers::{consume, hold_run_ledger, published, publishing, settling},
     read_file,
     steps::{
         add_question, epic_and_children, park, parked, post_comment_once, question_reads, step_op,
@@ -172,12 +175,13 @@ fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> 
             }
             None => lines.push("state none".to_owned()),
         }
+        relist(&run, args, &view.body)?;
         let limit_at = lines.len();
         if let Some(limit) = limit {
             allowance::open(&run, limit)?;
         }
         if args.protocol == 2 {
-            lines.extend(carry_costs(forge, &epic, &run, &key).await);
+            lines.extend(carry_costs(forge, &epic, &run, &key, args.loop_dir.as_deref()).await);
         }
         lines.push(keep_continuation(&run, &view.body)?);
         // Written once the run is whole but for a limited run's count: a
@@ -194,6 +198,26 @@ fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> 
         }
         Ok(Outcome::ok(lines))
     })
+}
+
+/// Protocol 2: list again in `run` each answered question of an earlier
+/// session of the loop that ended before it published it, so that a settle
+/// finds it.
+fn relist(run: &Run, args: &StartRunArgs, body: &str) -> Result<(), String> {
+    let Some(dir) = args.loop_dir.as_deref().filter(|dir| dir.is_dir()) else {
+        return Ok(());
+    };
+    if args.protocol != 2 {
+        return Ok(());
+    }
+    let (table, mut rows) = (run.table()?, run.waiting()?);
+    let unfinished = |step: &str| table.unfinished(step);
+    let more = super::issuing::unpublished(dir, Some(&run.dir), (&rows, body), &unfinished)?;
+    if more.is_empty() {
+        return Ok(());
+    }
+    rows.extend(more);
+    run.save_waiting(&rows)
 }
 
 /// Keep the description's continuation in the run, and the line that says so.
@@ -214,12 +238,15 @@ fn keep_continuation(run: &Run, body: &str) -> Result<String, String> {
 /// named, and a failed read keeps nothing. Its lines: `carried
 /// <rows> rows of <sessions> sessions`, then one `carried unread <why>`
 /// line for each fault. The run's `carried-partial` mark holds the faults,
-/// and is empty only when every row was carried.
+/// and is empty only when every row was carried. The questions the comments
+/// show raise the run's counter; while a failed read keeps them unknown, the
+/// run's `questions-uncounted` mark says why. `loop_dir` is the run's loop.
 pub(super) async fn carry_costs(
     forge: &dyn RunForge,
     epic: &str,
     run: &Run,
     key: &str,
+    loop_dir: Option<&std::path::Path>,
 ) -> Vec<String> {
     // Marked partial before reading, so a carry cut short stays marked.
     if let Err(why) = run.write(CARRIED_PARTIAL_FILE, "carrying\n") {
@@ -228,13 +255,16 @@ pub(super) async fn carry_costs(
     let comments = match session_comments(forge, epic).await {
         Ok(comments) => comments,
         Err(why) => {
-            let lines = vec![format!("carried unread {}", one_line_of(&why))];
+            let mut lines = vec![format!("carried unread {}", one_line_of(&why))];
+            lines.extend(mark_uncounted(run, Err(why)));
             return mark_partial(run, lines);
         }
     };
     let gathered = larch_core::implement_epic::records::gather(&comments);
     let mut lines = Vec::new();
     let mut rows = Vec::new();
+    // The session of each of `rows`.
+    let mut origins = Vec::new();
     let mut sessions = 0;
     for fault in gathered
         .faults
@@ -307,7 +337,13 @@ pub(super) async fn carry_costs(
                     cost: row.cost.map(|cost| cost * 100_000_000),
                 }),
         );
+        origins.resize(rows.len(), session.as_str());
     }
+    let parted = part_questions(run, &mut rows, &origins, &gathered, loop_dir);
+    if let Err(why) = &parted {
+        lines.push(format!("carried unread {}", one_line_of(why)));
+    }
+    lines.extend(mark_uncounted(run, parted));
     let text = render_carried(&rows);
     let count = text.lines().count().saturating_sub(1);
     if let Err(why) = run.write(CARRIED_FILE, &text) {
@@ -317,6 +353,81 @@ pub(super) async fn carry_costs(
     let mut lines = mark_partial(run, lines);
     lines.insert(0, format!("carried {count} rows of {sessions} sessions"));
     lines
+}
+
+/// Keep in the run whether the epic's comments were `counted`, or why not: a
+/// mark that can't be written gives a line.
+fn mark_uncounted(run: &Run, counted: Result<(), String>) -> Option<String> {
+    let text = counted
+        .err()
+        .map_or_else(String::new, |why| format!("{}\n", one_line_of(&why)));
+    let kept = run.write(UNCOUNTED, &text).err()?;
+    Some(format!("carried unread {}", one_line_of(&kept)))
+}
+
+/// Read the epic's comments again when the start could not: a new question
+/// waits for the numbers they show. The carry's lines.
+///
+/// # Errors
+/// Names the run's mark when it can't be read.
+async fn count_again(
+    forge: &dyn RunForge,
+    epic: &str,
+    run: &Run,
+    key: &str,
+) -> Result<Vec<String>, String> {
+    if run.read_kept(UNCOUNTED)?.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(carry_costs(forge, epic, run, key, loop_dir(run).as_deref()).await)
+}
+
+/// Raise the run's question counter past every question the epic's
+/// timelines and carried `rows`, those of the sessions `origins`, show, and
+/// give the work on an earlier question whose ref was used again an item of
+/// its own (#9782).
+///
+/// # Errors
+/// Names a run file that can't be read or written.
+fn part_questions(
+    run: &Run,
+    rows: &mut [CarriedRow],
+    origins: &[&str],
+    gathered: &larch_core::implement_epic::records::Gathered,
+    loop_dir: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let asks: Vec<super::issuing::Ask> = gathered
+        .sessions
+        .iter()
+        .filter_map(|(session, blocks)| Some((session, blocks.get("timeline")?)))
+        .flat_map(|(session, joined)| super::issuing::asks(session, &joined.text))
+        .collect();
+    let mut open = Vec::new();
+    for row in run.waiting()? {
+        let sessions = match loop_dir.filter(|dir| dir.is_dir()) {
+            Some(dir) => super::issuing::sessions_of(dir, &row)?,
+            None => super::issuing::Sessions::default(),
+        };
+        open.push((row, sessions));
+    }
+    for (row, session) in rows.iter_mut().zip(origins) {
+        let qref = larch_core::implement_epic::work::qref_of(&row.item);
+        if let Some(qref) = qref {
+            super::steps::keep_count(run, qref)?;
+        }
+        let since = open
+            .iter()
+            .find(|(one, _)| qref == Some(one.reference.as_str()))
+            .map(|(one, sessions)| (one.since.as_str(), sessions));
+        let origin = (*session, row.first.as_str());
+        row.item = super::issuing::carried_item(&row.item, origin, &asks, since);
+    }
+    asks.iter()
+        .map(|ask| ask.number)
+        .max()
+        .map_or(Ok(()), |number| {
+            super::steps::keep_count(run, &format!("q{number}"))
+        })
 }
 
 /// Keep the carry's fault `lines` as the run's `carried-partial` mark,
@@ -1199,8 +1310,8 @@ async fn write_locked(
     );
     let line = write_line("checkpoint", &epic, &key);
     hold(pace, &locks.write, &line).await?;
-    let writer = blocks::writer_line(&key, &started);
-    let result = match write_tries(forge, run, &epic, epic_closed, &key, &started, &writer).await {
+    let result = write_tries(forge, run, &epic, epic_closed, &key, &started).await;
+    let result = match result.and_then(|written| published(run).map(|()| written)) {
         Ok((changes, notes, written)) => {
             let mut lines = vec![written.line(forge.kind())];
             lines.extend(clean_parts(forge, &epic, &written.body).await);
@@ -1322,8 +1433,10 @@ async fn write_tries(
     epic_closed: bool,
     key: &str,
     started: &str,
-    writer: &str,
 ) -> Result<(Vec<String>, String, Written), String> {
+    let writer = blocks::writer_line(key, started);
+    // The settles whose rows left the list before the body is composed.
+    let settles = settling(run)?.map_or_default(|(_, text)| text);
     let read = async || {
         forge
             .read_epic(epic)
@@ -1342,7 +1455,7 @@ async fn write_tries(
         let unfolded = parts::unfold(forge, epic, &before).await?;
         // Under protocol 2 a closed epic's run has ended, flag or not.
         let (composed, changes, notes) =
-            compose_body(forge, run, &unfolded, epic_closed || !open, Some(writer)).await?;
+            compose_body(forge, run, &unfolded, epic_closed || !open, Some(&writer)).await?;
         // Made public first: the parts' hashes and the body's size are those
         // of the text the forge keeps.
         let composed = blocks::public_body(&composed)?;
@@ -1353,6 +1466,7 @@ async fn write_tries(
             body,
             fold: plan.fold,
         };
+        publishing(run, &settles, [&body, &composed])?;
         if body == before {
             keep_body(run, &composed)?;
             return Ok((changes, notes, written(body)));
@@ -1459,6 +1573,7 @@ pub async fn checkpoint_with(
     let settings = Run::settings()?;
     let epic = run.epic();
     let (_, key) = run.session();
+    let counted = count_again(forge, &epic, run, &key).await?;
     let (costs_text, price_lines, mut exit, loop_row) =
         costs(run, &settings, transcripts, late, note, pace.now_millis());
     // Read before the body is written, so a malformed ledger writes nothing.
@@ -1484,6 +1599,7 @@ pub async fn checkpoint_with(
     };
     let mut lines = vec![format!("checkpoint {} {epic}", utc_now())];
     lines.extend(written);
+    lines.extend(counted);
     lines.push(blocks::steps_line(&run.table()?));
     let rows = notes
         .lines()
@@ -1937,6 +2053,7 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
         .set_status(&issue, wanted)
         .await
         .map_err(|error| error.to_string())?;
+    let _ledger = hold_run_ledger(run).await?;
     let _lock = super::recording::StateLock::take(run, step)?;
     let mut rows = run.waiting()?;
     let mut parked = parked(run)?;
@@ -1946,8 +2063,11 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
             row.kind == WaitingKind::Question
                 && sync::is_closed_early_question(&row.why, &issue, step)
         })
-        .map(|row| row.reference.clone());
-    if let Some(reference) = asked {
+        .cloned();
+    if let Some(row) = asked {
+        // Its answer, if any, goes to no later session.
+        consume(run, &row)?;
+        let reference = row.reference;
         let has = |step: &str| table.get(step).is_some();
         let (row, logs) = if run.protocol()? == 2 {
             waiting::settle_recorded(&mut rows, &reference, Some("reopened"), &utc_now(), &has)?

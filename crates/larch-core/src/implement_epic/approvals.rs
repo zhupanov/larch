@@ -17,7 +17,7 @@
 //! beyond this branch, and at least one item that owes the approval. Last, a
 //! stale base, told only of a PR that nothing else keeps.
 
-use super::ci::{Check, CheckState};
+use super::ci::{Check, CheckState, RequiredCheck};
 use super::forge::{AccessTier, Kept, MergeMethod, Owed, Requirement};
 
 /// How many times a binding tries a read before it counts as unreadable.
@@ -279,7 +279,7 @@ pub struct ClassicProtection {
     /// The run's account is in the protection's bypass list.
     pub bypass: bool,
     pub conversations: bool,
-    pub checks: Vec<String>,
+    pub checks: Vec<RequiredCheck>,
     /// A PR must be up to date with the branch before it merges.
     pub strict: bool,
     /// Its other settings a merge must meet (`required_signatures`,
@@ -304,7 +304,7 @@ pub struct Ruleset {
     pub merge_queue: bool,
     /// The current user may bypass it `always` or for `pull_requests_only`.
     pub can_bypass: bool,
-    pub checks: Vec<String>,
+    pub checks: Vec<RequiredCheck>,
     /// Its `required_status_checks` rule wants the PR up to date.
     pub strict: bool,
     /// Its other rules that may gate a merge, each by its type.
@@ -665,18 +665,18 @@ fn github_gates(
             Kept::UnresolvedConversations,
         )?;
     }
-    let required: Vec<&String> = protection
+    let required: Vec<&RequiredCheck> = protection
         .map_or(&[][..], |protection| protection.checks.as_slice())
         .iter()
         .chain(rulesets.iter().flat_map(|ruleset| &ruleset.checks))
         .collect();
     if !required.is_empty() {
         let checks = got(change.checks.as_ref(), "checks")?;
-        for name in required {
-            let state = required_state(checks, name);
+        for rule in required {
+            let state = required_state(checks, rule);
             if state != "success" {
                 return Err(Kept::RequiredCheck {
-                    name: name.clone(),
+                    name: rule.to_string(),
                     state: state.to_owned(),
                 });
             }
@@ -704,12 +704,9 @@ fn github_behind(branch: &GitHubBranch, change: &GitHubChange) -> Result<(), Kep
 }
 
 /// A required check's state at the head: `success`, `pending`, `failed`,
-/// or `missing`. Any failed run of the name fails it.
-fn required_state(checks: &[Check], name: &str) -> &'static str {
-    let mut runs = checks
-        .iter()
-        .filter(|check| check.name == name || check.label() == name)
-        .peekable();
+/// or `missing`. Any failed run of it from a producer it takes fails it.
+fn required_state(checks: &[Check], rule: &RequiredCheck) -> &'static str {
+    let mut runs = checks.iter().filter(|check| rule.takes(check)).peekable();
     if runs.peek().is_none() {
         return "missing";
     }

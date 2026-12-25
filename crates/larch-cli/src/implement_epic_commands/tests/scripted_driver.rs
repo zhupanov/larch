@@ -933,7 +933,9 @@ mod scripted_driver_tests {
             let inputs = typed(Some(asked));
             record_answer_from(&dir, "q1", "lift", Some("lift"), &inputs, &pace).expect("lift");
             assert_eq!(inbox(&[])[0], "answer\tq1\tlift");
-            // The next session's run: the failure is another session's.
+            // The next session's run: the answered question, which the epic
+            // never listed, is listed again, and the failure is another
+            // session's.
             let file = continuation(&run);
             looped.hand_back(1, "next", &run, &file, "none");
             looped.end();
@@ -941,7 +943,8 @@ mod scripted_driver_tests {
             fs::create_dir_all(next.join("steps/s1")).expect("step");
             fs::write(next.join("steps/s1/brief-fix-1.md"), "x").expect("brief");
             let shown = read_inbox(&Run::open(&next).expect("run"), &[], &pace).expect("inbox");
-            assert_eq!(shown[0], "late\tr1\tanother session's fixer", "{shown:?}");
+            assert_eq!(shown[0], "answer\tq1\tlift", "{shown:?}");
+            assert_eq!(shown[1], "late\tr1\tanother session's fixer", "{shown:?}");
         }
     }
 }

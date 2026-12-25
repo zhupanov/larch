@@ -10,9 +10,11 @@ use super::{
     allowance::{self, Left, loop_limit},
     binding::{Pace, with_forge},
     bindings::{bindings_dir, state_dir, write_binding},
+    issuing::{occurrence, occurrence_asked, unpublished},
     locks::{EpicLocks, hold_blocking, unlock, write_line},
-    looping::{loop_dir, take_answers},
-    operator_answers::{hold_ledger, pending},
+    looping::loop_dir,
+    operator_answers::{hold_ledger, lift_begun, owed, reopen},
+    origins::UNMATCHED,
     read_file,
     steps::check_continuation_file,
     write_atomic,
@@ -34,9 +36,12 @@ use larch_core::implement_epic::{
     limit::RunLimit,
     looping::{
         SessionHandback, SessionVerdict, no_run_line, parse_session_for, raise_line,
-        recorded_entry, tab_question_line, tripped_line,
+        tab_question_line, tripped_line,
     },
-    operator_answers::{ASKED, Answered, answerable, asked_rows, in_answers_md, render_asked},
+    operator_answers::{
+        ASKED, Answered, Occurrence, answerable, asked_rows, in_answers_md, parse_asked,
+        render_asked,
+    },
     panel_pins::{Cli, ReviewerProbe},
     records::{gather, parse_costs, to_cents},
     settings::{ENV_PREFIX, dollars, parse_dollars, parse_protocol},
@@ -609,11 +614,35 @@ fn transcript_id_of(path: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("{} is no `<id>.jsonl` transcript", path.display()))
 }
 
+/// Fill the session's brief with `values` and what `start` gives, at `path`.
+fn write_brief(
+    start: &SessionStart,
+    path: &Path,
+    mut values: Vec<(&str, String)>,
+) -> Result<(), String> {
+    values.extend([
+        ("epic", start.epic.to_owned()),
+        ("loop", start.dir.display().to_string()),
+        ("scratch", start.scratch.display().to_string()),
+        ("protocol", "2".to_owned()),
+        ("transcript", start.transcript.display().to_string()),
+        ("panel", start.panel.1.clone()),
+    ]);
+    let values: BTreeMap<String, String> = values
+        .into_iter()
+        .filter(|(key, _)| start.template.contains(&format!("{{{{{key}}}}}")))
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect();
+    let filled = larch_core::implement_epic::brief::fill(start.template, &values, &[])?;
+    write_atomic(path, &filled)
+}
+
 /// Start the next protocol-2 session in `start.dir`: issue it, bind it,
 /// record it, and print its lines. Everything that can be refused is read
-/// before the operator's answers move; a start that fails or is stopped
-/// after that puts them back and removes the session's binding and brief,
-/// and the ledger's new line, written last, is never left behind.
+/// before the first write; a start that fails or is stopped after that
+/// removes the session's answers file, binding and brief, and the ledger's
+/// new line, written last, is never left behind. Only then does `answers.md`
+/// go: what it held, and each answer still owed, is in the session's file.
 ///
 /// # Errors
 /// Fails on a file error, a malformed ledger, a refused continuation, an
@@ -625,12 +654,15 @@ pub fn start_session(
 ) -> Result<Vec<String>, String> {
     let dir = start.dir;
     open_dir(start)?;
+    let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing started"))?;
     let mut rows = ledger(dir)?;
     let continuation = choose_continuation(dir, start.epic, start.given, &rows, start.body)?;
-    let steps = blocks::read_state(start.body, 2)?.map_or_else(
+    let state = blocks::read_state(start.body, 2)?.map(|read| read.state);
+    let steps = state.as_ref().map_or_else(
         || "steps\tnone".to_owned(),
-        |read| tabbed(&blocks::steps_line(&read.state.table)),
+        |state| tabbed(&blocks::steps_line(&state.table)),
     );
+    let given = delivery(dir, state.as_ref(), start.body)?;
     let spend = spend_line(start.comments);
     let transcript = start.transcript.display().to_string();
     let transcript_id = transcript_id_of(start.transcript)?;
@@ -642,11 +674,14 @@ pub fn start_session(
         .limit
         .as_ref()
         .map_or_else(|| "none".to_owned(), RunLimit::render);
-    let answers = take_answers(dir, session)?;
+    let answers = answers_file(dir, session, &given);
     let launched = now_millis();
     let handback = dir.join(format!("session-{session}.md"));
     let brief_path = dir.join(format!("session-{session}-brief.md"));
     let recorded = (|| {
+        if !given.is_empty() {
+            write_atomic(Path::new(&answers), &given)?;
+        }
         write_binding(&Binding {
             epic: start.epic.to_owned(),
             loop_dir: dir.display().to_string(),
@@ -658,28 +693,20 @@ pub fn start_session(
             launched: Some(launched.clone()),
             agents: Vec::new(),
         })?;
-        let values: BTreeMap<String, String> = [
-            ("epic", start.epic.to_owned()),
-            ("session", session.to_string()),
-            ("id", issued.id.clone()),
-            ("loop_id", issued.loop_id.clone()),
-            ("loop", dir.display().to_string()),
-            ("scratch", start.scratch.display().to_string()),
-            ("continuation", continuation.clone()),
-            ("answers", answers.clone()),
-            ("handback", handback.display().to_string()),
-            ("protocol", "2".to_owned()),
-            ("transcript", transcript.clone()),
-            ("limit", limit.clone()),
-            ("tripwire", tripwire.clone()),
-            ("panel", start.panel.1.clone()),
-        ]
-        .into_iter()
-        .filter(|(key, _)| start.template.contains(&format!("{{{{{key}}}}}")))
-        .map(|(key, value)| (key.to_owned(), value))
-        .collect();
-        let filled = larch_core::implement_epic::brief::fill(start.template, &values, &[])?;
-        write_atomic(&brief_path, &filled)?;
+        write_brief(
+            start,
+            &brief_path,
+            vec![
+                ("session", session.to_string()),
+                ("id", issued.id.clone()),
+                ("loop_id", issued.loop_id.clone()),
+                ("continuation", continuation.clone()),
+                ("answers", answers.clone()),
+                ("handback", handback.display().to_string()),
+                ("limit", limit.clone()),
+                ("tripwire", tripwire.clone()),
+            ],
+        )?;
         if (start.stopped)() {
             return Err(
                 "stopped before printing the prompt: the loop's lock is put back".to_owned(),
@@ -702,6 +729,9 @@ pub fn start_session(
         unstart(dir, &answers, &issued, &brief_path);
         return Err(why);
     }
+    // The session is issued and its file holds these. Left behind, they are
+    // only given again.
+    let _ = remove_file(&dir.join("answers.md"));
     // The session is issued: the last end's questions are its to settle now.
     // A file that can't be removed is no reason to refuse an issued session.
     let _ = remove_asked(dir);
@@ -785,12 +815,69 @@ fn kept_limit(dir: &Path) -> String {
         .map_or_else(|| "none".to_owned(), dollars)
 }
 
-/// Undo a start that failed or was stopped after the operator's answers
-/// moved: put `answers.md` back, remove the session's binding and brief, and
+/// What the next session is told of the operator's words: `answers.md`, and
+/// each answer no published settle has finished with, whoever it was given to
+/// before (#9782): to a question of the epic's `state`, to one whose session
+/// ended before it published it, or to one of the last end's `asked.tsv`. The
+/// question entries of `answers.md` are given only so, from the ledger: one
+/// that no such question owns is withheld, and says so. Empty when there is
+/// nothing.
+fn delivery(
+    dir: &Path,
+    state: Option<&blocks::DurableState>,
+    body: &str,
+) -> Result<String, String> {
+    let answers = super::granting::read_ledger(&dir.join("answers.md"))?;
+    let open = state.map_or(&[][..], |state| &state.waiting);
+    let mut listed = Vec::new();
+    for row in open.iter().filter(|row| answerable(row.kind)) {
+        listed.push((row, occurrence(dir, None, row)?));
+    }
+    reopen(dir, &listed)?;
+    let mut asked: Vec<Occurrence> = listed.into_iter().map(|(_, asked)| asked).collect();
+    let unfinished = |step: &str| state.is_some_and(|state| state.table.unfinished(step));
+    for row in unpublished(dir, None, (open, body), &unfinished)? {
+        asked.push(occurrence(dir, None, &row)?);
+    }
+    for row in parse_asked(&super::granting::read_ledger(&dir.join(ASKED))?)? {
+        // The session lists the asking found above, not this one.
+        if !asked.iter().any(|own| own.reference == row.reference) {
+            asked.push(occurrence_asked(dir, &row)?);
+        }
+    }
+    let (mut given, untold) = {
+        let genuine = super::granting::given_entries(dir)?;
+        Evidence::<Answered>::read(dir)?.parted(&answers, &genuine)
+    };
+    let owed = owed(dir, &asked, "")?;
+    for reference in untold {
+        // A lift cut short takes no answer: the session finishes it.
+        let own = asked.iter().find(|own| own.reference == reference);
+        if own.map_or(Ok(false), |own| lift_begun(dir, None, own))? {
+            continue;
+        }
+        if !in_answers_md(&owed, &reference) && !in_answers_md(&given, &reference) {
+            let _ = write!(given, "#### {reference}\n\nUnmatched: {UNMATCHED}\n\n");
+        }
+    }
+    Ok(given + &owed)
+}
+
+/// Where session `session` reads what it is `given`: a path, or `none`.
+fn answers_file(dir: &Path, session: u32, given: &str) -> String {
+    if given.is_empty() {
+        return "none".to_owned();
+    }
+    let path = dir.join(format!("answers-{session}.md"));
+    path.display().to_string()
+}
+
+/// Undo a start that failed or was stopped after its first write: remove
+/// the session's answers file, binding and brief, and
 /// put the loop's `limit` and `first` files back as they were.
 fn unstart(dir: &Path, answers: &str, issued: &Issued, brief: &Path) {
     if answers != "none" {
-        let _ = fs::rename(answers, dir.join("answers.md"));
+        let _ = fs::remove_file(answers);
     }
     if let Ok(bindings) = bindings_dir() {
         let _ = fs::remove_file(bindings.join(&issued.id));
@@ -980,23 +1067,17 @@ fn keep_questions(
     let run = session_run(dir, own, epic, n, id);
     let asked = questions(run.as_deref());
     if let (Some(run), false) = (&run, asked.is_empty()) {
-        let kept = asked_rows(&asked, &run.display().to_string());
+        let mut kept = asked_rows(&asked, &run.display().to_string());
+        let mut occurrences = Vec::new();
+        for (row, kept) in asked.iter().zip(&mut kept) {
+            let occurrence = occurrence(dir, Some(run), row)?;
+            occurrence.origin().clone_into(&mut kept.run);
+            occurrences.push(occurrence);
+        }
         let answers = super::granting::read_ledger(&dir.join("answers.md"))?;
-        let answered = Evidence::<Answered>::read(dir)?;
-        // A settle cut short used its answer, and the operator can give no
-        // other: the next start names those words too.
-        let mut used = Vec::new();
-        for asked in &kept {
-            let answer = pending(dir, &answered, &asked.reference, &asked.question)?;
-            used.extend(answer.map(|answer| (asked, answer)));
-        }
+        // Read before the first write, so that a fault leaves none.
+        let carried = owed(dir, &occurrences, &answers)?;
         write_atomic(&dir.join(ASKED), &render_asked(&kept))?;
-        let mut carried = answered.carried(&kept, &answers);
-        for (asked, answer) in used {
-            if !in_answers_md(&format!("{answers}{carried}"), &asked.reference) {
-                carried.push_str(&recorded_entry(&asked.reference, &asked.question, &answer));
-            }
-        }
         if !carried.is_empty() {
             write_atomic(&dir.join("answers.md"), &format!("{answers}{carried}"))?;
         }
@@ -1021,20 +1102,35 @@ pub fn session_run(
     session_runs(dir, epic, n, id).ok()?.pop()
 }
 
+/// Every directory of the run root that holds the loop directory `dir`,
+/// `dir` among them, in no order.
+///
+/// # Errors
+/// Names a run root that can't be read.
+pub(super) fn run_root_dirs(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let beside = dir
+        .parent()
+        .ok_or_else(|| format!("{} has no run root", dir.display()))?;
+    let unread = |error: std::io::Error| format!("{}: {error}", beside.display());
+    let mut found = Vec::new();
+    for entry in fs::read_dir(beside).map_err(unread)? {
+        let path = entry.map_err(unread)?.path();
+        if path.is_dir() {
+            found.push(path);
+        }
+    }
+    Ok(found)
+}
+
 /// Every run directory beside the loop's that is session `n`'s, oldest first:
 /// a `start-run` run again makes a further one.
 ///
 /// # Errors
 /// Names a run root that can't be read.
 pub fn session_runs(dir: &Path, epic: &str, n: u32, id: &str) -> Result<Vec<PathBuf>, String> {
-    let beside = dir
-        .parent()
-        .ok_or_else(|| format!("{} has no run root", dir.display()))?;
-    let unread = |error: std::io::Error| format!("{}: {error}", beside.display());
     let mut runs = Vec::new();
-    for entry in fs::read_dir(beside).map_err(unread)? {
-        let path = entry.map_err(unread)?.path();
-        if path.is_dir() && run_is(&path, epic, n, id) {
+    for path in run_root_dirs(dir)? {
+        if run_is(&path, epic, n, id) {
             let started = read_pairs(&path.join(RUN_TSV)).remove("started");
             runs.push((started.unwrap_or_default(), path));
         }

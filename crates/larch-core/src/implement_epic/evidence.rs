@@ -50,16 +50,18 @@
 //! ```
 
 use super::grants::{
-    GRANTED, GRANTS, Grant, Granted, end_grants, next_grant, parse_granted, parse_grants,
-    render_granted, render_grants, unconfirmed,
+    GRANTED, GRANTS, Grant, Granted, end_grants, grant_entry, held, hold_entry, next_grant,
+    parse_granted, parse_grants, render_granted, render_grants, unconfirmed,
 };
 use super::ledger::cell_text;
+use super::looping::recorded_entry;
 use super::operator_answers::{
-    ANSWERED, Answered, Asked, BOUND, Bound, LIFTS, Lift, answer_for, answered_already, binding_of,
-    carried_entries, parse_answered, parse_bound, parse_lifts, put_lift, render_answered,
-    render_bound, render_lifts,
+    ANSWERED, Answered, BOUND, Bound, LIFTS, Lift, Occurrence, parse_answered, parse_bound,
+    parse_lifts, put_lift, render_answered, render_bound, render_lifts,
 };
 use super::table::project_of;
+use super::utc_past;
+use super::waiting::question_number;
 use std::{
     fmt, fs, io,
     ops::Deref,
@@ -262,6 +264,19 @@ pub struct Ending {
 }
 
 impl Evidence<Grant> {
+    /// Whether `entry`, of `answers.md`, is whole that of a grant recorded
+    /// here, or of a hold that ended one, its words included.
+    #[must_use]
+    pub fn gave(&self, entry: &str) -> bool {
+        let entry = cell_text(entry);
+        self.rows().iter().any(|row| {
+            let given = grant_entry(&row.grant, &row.projects, &row.words);
+            let hold = held(row).map(|(input, words)| hold_entry(input, words));
+            let mut own = [Some(given), hold].into_iter().flatten();
+            own.any(|own| cell_text(&own).trim_end() == entry.trim_end())
+        })
+    }
+
     #[must_use]
     pub fn next_id(&self) -> String {
         next_grant(self.rows())
@@ -379,56 +394,154 @@ impl Evidence<Lift> {
 }
 
 impl Evidence<Answered> {
-    /// Whether `reference`, asked by `run`, has an answer still open.
+    /// Whether `asked` has an answer still open.
     #[must_use]
-    pub fn already(&self, run: &str, reference: &str) -> bool {
-        answered_already(self.rows(), run, reference)
+    pub fn already(&self, asked: &Occurrence) -> bool {
+        self.to(asked).is_some()
     }
 
-    /// How many answers to `reference`, asked by `run`, are recorded.
+    /// How many answers to `asked` are recorded.
     #[must_use]
-    pub fn count(&self, run: &str, reference: &str) -> usize {
-        let theirs = |row: &&Answered| row.run == run && row.reference == reference;
+    pub fn count(&self, asked: &Occurrence) -> usize {
+        let theirs = |row: &&Answered| asked.answered(row);
         self.rows().iter().filter(theirs).count()
     }
 
-    /// The newest open answer to `reference` asking `question`, whatever run
-    /// asked it.
+    /// The newest open answer to `asked`.
     #[must_use]
-    pub fn to(&self, reference: &str, question: &str) -> Option<Checked<'_, Answered>> {
-        answer_for(self.rows(), reference, question).map(|index| self.checked(index))
+    pub fn to(&self, asked: &Occurrence) -> Option<Checked<'_, Answered>> {
+        self.rows()
+            .iter()
+            .rposition(|row| row.open() && asked.answered(row))
+            .map(|index| self.checked(index))
     }
 
-    /// The newest answer to `reference` asking `question` that a settle used
-    /// at `used`: what the retry of one cut short goes on from.
+    /// The newest answer to `asked`, used or not.
     #[must_use]
-    pub fn behind(
-        &self,
-        reference: &str,
-        question: &str,
-        used: &str,
-    ) -> Option<Checked<'_, Answered>> {
+    pub fn last(&self, asked: &Occurrence) -> Option<Checked<'_, Answered>> {
+        self.rows()
+            .iter()
+            .rposition(|row| asked.answered(row))
+            .map(|index| self.checked(index))
+    }
+
+    /// Whether an answer has this ref and wording, whichever asking it was to.
+    #[must_use]
+    pub fn mentions(&self, reference: &str, question: &str) -> bool {
         let question = cell_text(question);
         self.rows()
             .iter()
-            .rposition(|row| {
-                !row.open()
-                    && row.used == used
-                    && row.reference == reference
-                    && row.question == question
+            .any(|row| row.reference == reference && row.question == question)
+    }
+
+    /// Whether an open answer has the ref and wording of `asked`, and nothing
+    /// shows which asking it was given to.
+    #[must_use]
+    pub fn unmatched(&self, asked: &Occurrence) -> bool {
+        self.rows().iter().any(|row| {
+            row.open() && asked.asks(&row.reference, &row.question) && !asked.answered(row)
+        })
+    }
+
+    /// `answers.md`'s `text` without its question entries, which the ledger
+    /// gives again, and the refs of those the ledger has no used answer for.
+    /// An entry ends where the next heading begins, save that one of these
+    /// words is taken whole, whatever headings the words hold. After a
+    /// question entry the ledger does not hold whole, a heading may be of its
+    /// words: only an entry that is `genuine`, one of the operator's own
+    /// records, is kept until the next entry taken whole.
+    #[must_use]
+    pub fn parted(&self, text: &str, genuine: &dyn Fn(&str) -> bool) -> (String, Vec<String>) {
+        let known: Vec<(String, &Answered)> = self
+            .rows()
+            .iter()
+            .map(|row| {
+                let entry = recorded_entry(&row.reference, &row.question, &row.words());
+                (entry, row)
             })
+            .collect();
+        let (mut others, mut untold) = (String::new(), Vec::new());
+        let mut rest = text;
+        let mut unclear = false;
+        while !rest.is_empty() {
+            let whole = known
+                .iter()
+                .filter(|(entry, _)| rest.starts_with(entry.as_str()))
+                .max_by_key(|(entry, row)| (entry.len(), !row.open()));
+            let next = rest.match_indices("\n#### ").next();
+            let end = whole.map_or_else(
+                || next.map_or(rest.len(), |(at, _)| at + 1),
+                |(entry, _)| entry.len(),
+            );
+            let (entry, after) = rest.split_at(end);
+            rest = after;
+            let Some((reference, question, answer)) = told(entry) else {
+                if !unclear || genuine(entry) {
+                    others.push_str(entry);
+                }
+                continue;
+            };
+            unclear = whole.is_none();
+            let used = self.rows().iter().any(|row| {
+                !row.open()
+                    && row.reference == reference
+                    && row.question == cell_text(question)
+                    && row.answer.trim_end() == cell_text(answer).trim_end()
+            });
+            if !used {
+                untold.push(reference.to_owned());
+            }
+        }
+        (others, untold)
+    }
+
+    /// `now`, or a second past the last answer to `reference`: when a person
+    /// row asked at `now` is asked, so that no two askings share a time.
+    #[must_use]
+    pub fn past(&self, reference: &str, now: &str) -> String {
+        let theirs = self.rows().iter().filter(|row| row.reference == reference);
+        let last = theirs.flat_map(|row| [row.since.as_str(), row.used.as_str()]);
+        last.max()
+            .map_or_else(|| now.to_owned(), |last| utc_past(now, last))
+    }
+
+    /// The largest question number of the ledger.
+    #[must_use]
+    pub fn highest(&self) -> u32 {
+        highest(self.rows().iter().map(|row| row.reference.as_str()))
+    }
+
+    /// The newest answer to `asked` that a settle used at `used`: what the
+    /// retry of one cut short goes on from.
+    #[must_use]
+    pub fn behind(&self, asked: &Occurrence, used: &str) -> Option<Checked<'_, Answered>> {
+        self.rows()
+            .iter()
+            .rposition(|row| !row.open() && row.used == used && asked.answered(row))
             .map(|index| self.checked(index))
+    }
+
+    /// The newest answer to `asked` that `lift` was taken on, used or not:
+    /// what the retry of a lift's settle cut short goes on from.
+    #[must_use]
+    pub fn lifting(
+        &self,
+        asked: &Occurrence,
+        lift: &Checked<Lift>,
+    ) -> Option<Checked<'_, Answered>> {
+        let theirs = |row: &Answered| {
+            lift.grant.is_none()
+                && lift.question == asked.reference
+                && asked.answered(row)
+                && (&row.pr, &row.head) == (&lift.pr, &lift.head)
+        };
+        let at = self.rows().iter().rposition(theirs)?;
+        Some(self.checked(at))
     }
 
     /// The ledger with `answer` used at `now`.
     pub fn using(&self, answer: &Checked<Answered>, now: &str) -> Rewrite {
         self.rewrite(|rows| now.clone_into(&mut rows[answer.index].used))
-    }
-
-    /// The entries `answers`, `answers.md`'s text, lacks for `kept`.
-    #[must_use]
-    pub fn carried(&self, kept: &[Asked], answers: &str) -> String {
-        carried_entries(self.rows(), kept, answers)
     }
 
     /// Whether the operator's answer behind `lift` still holds (#9204).
@@ -441,21 +554,29 @@ impl Evidence<Answered> {
 }
 
 impl Evidence<Bound> {
-    /// The open binding of `reference` asking `question`, whatever run asked.
+    /// The open binding of `asked`.
     #[must_use]
-    pub fn to(&self, reference: &str, question: &str) -> Option<Checked<'_, Bound>> {
-        binding_of(self.rows(), reference, question).map(|index| self.checked(index))
-    }
-
-    /// The newest binding of `reference` asking `question`, used or not: what
-    /// a retirement cut short after it used the binding goes on from.
-    #[must_use]
-    pub fn asked(&self, reference: &str, question: &str) -> Option<Checked<'_, Bound>> {
-        let question = cell_text(question);
+    pub fn to(&self, asked: &Occurrence) -> Option<Checked<'_, Bound>> {
         self.rows()
             .iter()
-            .rposition(|row| row.reference == reference && row.why == question)
+            .rposition(|row| row.open() && asked.is(&row.run, &row.reference, &row.why))
             .map(|index| self.checked(index))
+    }
+
+    /// The newest binding of `asked`, used or not: what a retirement cut
+    /// short after it used the binding goes on from.
+    #[must_use]
+    pub fn asked(&self, asked: &Occurrence) -> Option<Checked<'_, Bound>> {
+        self.rows()
+            .iter()
+            .rposition(|row| asked.is(&row.run, &row.reference, &row.why))
+            .map(|index| self.checked(index))
+    }
+
+    /// The largest question number of the ledger.
+    #[must_use]
+    pub fn highest(&self) -> u32 {
+        highest(self.rows().iter().map(|row| row.reference.as_str()))
     }
 
     /// The newest binding, used or not, that `lift` was taken on: what the
@@ -474,10 +595,10 @@ impl Evidence<Bound> {
             .map(|index| self.checked(index))
     }
 
-    /// How often `run` asked `reference` bound.
+    /// How often `asked` was bound.
     #[must_use]
-    pub fn count(&self, run: &str, reference: &str) -> usize {
-        let theirs = |row: &&Bound| row.run == run && row.reference == reference;
+    pub fn count(&self, asked: &Occurrence) -> usize {
+        let theirs = |row: &&Bound| asked.is(&row.run, &row.reference, &row.why);
         self.rows().iter().filter(theirs).count()
     }
 
@@ -504,6 +625,17 @@ impl Evidence<Bound> {
             })
         })
     }
+}
+
+/// The ref, question and answer of a question's `answers.md` entry.
+fn told(entry: &str) -> Option<(&str, &str, &str)> {
+    let (reference, rest) = entry.strip_prefix("#### ")?.split_once("\n\nQuestion: ")?;
+    let (question, answer) = rest.split_once("\n\nAnswer: ")?;
+    (!reference.contains('\n') && !question.contains('\n')).then_some((reference, question, answer))
+}
+
+fn highest<'a>(references: impl Iterator<Item = &'a str>) -> u32 {
+    references.filter_map(question_number).max().unwrap_or(0)
 }
 
 /// Whether the standing grant behind `lift` still holds for the run `run` of
@@ -633,7 +765,8 @@ fn lift_refusal(answer: &Answered, bound: &Bound, pr: &str) -> Option<String> {
 mod tests {
     use super::super::{
         grants::{GRANTED_HEADER, GRANTS_HEADER},
-        operator_answers::{ANSWERED_HEADER, BOUND_HEADER},
+        operator_answers::{ANSWERED_HEADER_60, BOUND_HEADER, Issued},
+        table::{WaitingKind, WaitingRow},
     };
     use super::*;
 
@@ -689,7 +822,7 @@ mod tests {
         let grants = format!("{GRANTS_HEADER}\ng1\tL\to/r\tt\t-\tlift approvals for o/r\t-\n");
         let granted = format!("{GRANTED_HEADER}\ng1\t/run\tq1\to/r#7\t{head}\n");
         let answered =
-            format!("{ANSWERED_HEADER}\n/run\tq1\tlift\to/r#7\t{head}\tt\tlift\tLift it?\n");
+            format!("{ANSWERED_HEADER_60}\n/run\tq1\tlift\to/r#7\t{head}\tt\tlift\tLift it?\n");
         let on_answer: Evidence<Lift> = evidence(&format!("o/r#7\t{head}\tq1\n"));
         let on_grant: Evidence<Lift> = evidence(&format!("o/r#7\t{head}\tq1\tg1\n"));
         let (answer, grant) = (on_answer.of("o/r#7"), on_grant.of("o/r#7"));
@@ -708,7 +841,46 @@ mod tests {
             read.of("o/r#7").is_ok()
         });
         let bound = format!("{BOUND_HEADER}\n/run\tq1\to/r#7\t{head}\tLift it?\t-\n");
-        states::<Bound>(&bound, |read| read.to("q1", "Lift it?").is_some());
+        let row = WaitingRow {
+            kind: WaitingKind::Question,
+            reference: "q1".to_owned(),
+            holds: Vec::new(),
+            since: "t".to_owned(),
+            why: "Lift it?".to_owned(),
+        };
+        let asked = Occurrence::of(&[Issued::new("/run", &row)], &row).expect("issued");
+        states::<Bound>(&bound, |read| read.to(&asked).is_some());
+    }
+
+    /// Question entries leave `answers.md`'s text whole, words with headings
+    /// of their own too; the ones no used answer accounts for are named.
+    #[test]
+    fn question_entries_are_parted_from_the_others() {
+        let words = "Yes:\n#### q9\n\nQuestion: x\n\nAnswer: y";
+        let mut used = Answered::new("/r", "q1", words, "Go?");
+        used.used = "t".to_owned();
+        let open = Answered::new("/r", "q2", "No", "Wait?");
+        let text = super::super::operator_answers::render_answered(&[used, open]);
+        let read: Evidence<Answered> = evidence(&text);
+        let others = "#### hold\n\nInput: 1\n\nWords: stop\n\n## q1\ngo\n";
+        let entry = recorded_entry;
+        let told = [
+            entry("q1", "Go?", words),
+            entry("q2", "Wait?", "No"),
+            entry("q3", "Unknown?", "No"),
+        ]
+        .concat();
+        let untold = ["q2", "q3"].map(str::to_owned).to_vec();
+        let hold = |entry: &str| entry.starts_with("#### hold\n\nInput: 1\n\n");
+        // After an entry the ledger does not have, only a recorded one is kept.
+        assert_eq!(
+            read.parted(&format!("{told}#### hold\n\nInput: 2\n\n{others}"), &hold),
+            (others.to_owned(), untold.clone())
+        );
+        assert_eq!(
+            read.parted(&format!("{others}{told}{others}"), &|_| false),
+            (others.to_owned(), untold)
+        );
     }
 
     /// An earlier grant in other words lifts nothing; a new one beside it does.
@@ -813,7 +985,7 @@ mod tests {
         );
         check(
             refuses::<Answered>,
-            &format!("{ANSWERED_HEADER}\n"),
+            &format!("{ANSWERED_HEADER_60}\n"),
             &[
                 "/run\tq1\tlift\to/r#7\tHEAD\tt\tLift.\tLift it?",
                 // A hold, or an ordinary answer, recorded as a lift.
