@@ -332,7 +332,7 @@ mod land_check_tests {
                 let review = Review::new(ReviewKind::Other, "changes");
                 set(&world, &pr, Mergeability::ReviewRequired(review), false);
             }
-            require_check(&world, &format!("{lib}:main"), "ci");
+            require_check(&world, &format!("{lib}:main"), "ci", None);
             let mut checks = vec![check("test", Conclusion::Success)];
             checks.extend(state.map(|state| {
                 let mut ci = check("ci", Conclusion::Success);
