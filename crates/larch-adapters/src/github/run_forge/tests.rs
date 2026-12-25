@@ -3418,6 +3418,24 @@ mod github_run_forge_tests {
                 200,
                 json!({"sha": "root00", "parents": []}),
             ),
+            (
+                "GET",
+                "/repos/o/r/commits/bare",
+                200,
+                json!({"sha": "bare00"}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/null",
+                200,
+                json!({"sha": "null00", "parents": null}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/text",
+                200,
+                json!({"sha": "text00", "parents": "p1"}),
+            ),
             ("GET", "/repos/o/r/commits/list", 200, json!([{"sha": "x"}])),
             (
                 "GET",
@@ -3447,6 +3465,10 @@ mod github_run_forge_tests {
             forge.commit("o/r", "root").await.expect("root").parents,
             Vec::<String>::new()
         );
+        for sha in ["bare", "null", "text"] {
+            let read = forge.commit("o/r", sha).await;
+            assert!(read.is_err(), "{sha}: no list of parents");
+        }
         assert!(forge.commit("o/r", "list").await.is_err(), "not one object");
         assert!(forge.commit("o/r", "none").await.is_err(), "no id");
         assert_eq!(

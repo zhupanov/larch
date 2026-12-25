@@ -3831,6 +3831,20 @@ mod gitlab_tests {
                     200,
                     r#"{"id":"abc1234ff","parent_ids":["p1","p2"]}"#,
                 ),
+                Exchange::new("GET", &commit, 200, r#"{"id":"abc1234ff","parent_ids":[]}"#),
+                Exchange::new("GET", &commit, 200, r#"{"id":"abc1234ff"}"#),
+                Exchange::new(
+                    "GET",
+                    &commit,
+                    200,
+                    r#"{"id":"abc1234ff","parent_ids":null}"#,
+                ),
+                Exchange::new(
+                    "GET",
+                    &commit,
+                    200,
+                    r#"{"id":"abc1234ff","parent_ids":"p1"}"#,
+                ),
                 Exchange::new("GET", &commit, 200, r#"[{"id":"abc1234ff"}]"#),
                 Exchange::new(
                     "GET",
@@ -3875,6 +3889,12 @@ mod gitlab_tests {
                 parents: vec!["p1".to_owned(), "p2".to_owned()],
             }
         );
+        let root = harness.run(RunForge::commit(&forge, project, "abc1234"));
+        assert_eq!(root.expect("root").parents, Vec::<String>::new());
+        for parents in ["missing", "null", "text"] {
+            let read = harness.run(RunForge::commit(&forge, project, "abc1234"));
+            assert!(read.is_err(), "{parents}: no list of parents");
+        }
         assert!(
             harness
                 .run(RunForge::commit(&forge, project, "abc1234"))
