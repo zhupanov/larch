@@ -90,7 +90,9 @@ pub fn draft(args: &DraftArgs) -> Verb {
         for step in &mut table.steps {
             step.decided_alone.get_or_insert(0);
         }
+        let lock = StateLock::take(&run, "draft")?;
         run.save_table(&table)?;
+        drop(lock);
         if no_skill_steps {
             run.write("no-skill-steps", "\n")?;
         }
@@ -151,16 +153,18 @@ pub fn split(args: &SplitArgs) -> Verb {
     let body = read_file(&args.body_file)?;
     let epic = run.epic();
     with_forge(&epic, async |forge, _| {
-        let mut table = run.table()?;
-        table.get_mut(&args.step)?;
+        run.table()?.get_mut(&args.step)?;
         let issue = forge
             .create_issue(&args.project, &args.title, &body, &[])
             .await
             .map_err(|error| error.to_string())?;
         // The issue is recorded first, so a failed add leaves no orphan for
         // a rerun to file again; child sync tries the add again.
+        let lock = StateLock::take(&run, &args.step)?;
+        let mut table = run.table()?;
         set_field(&mut table, &args.step, "issue", &issue, false)?;
         run.save_table(&table)?;
+        drop(lock);
         let mut lines = vec![format!("split {} {issue}", args.step)];
         if let Err(error) = forge.add_child(&epic, &issue).await {
             let Some(why) = NotChild::of(error.kind) else {
@@ -517,7 +521,6 @@ fn keep_person_holds(table: &mut StateTable, name: &str, earlier: &str) {
 
 pub fn add(args: &AddArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    let mut table = run.table()?;
     let kind =
         StepKind::parse(&args.kind).ok_or_else(|| format!("unknown kind `{}`", args.kind))?;
     let mut step = Step::new(&args.step, kind, args.issue.as_deref());
@@ -533,6 +536,9 @@ pub fn add(args: &AddArgs) -> Verb {
     {
         chore_guard(&run, &args.step, kind, issue)?;
     }
+    // Read once the forge has answered: a recording may have ended meanwhile.
+    let _lock = StateLock::take(&run, &args.step)?;
+    let mut table = run.table()?;
     add_step(&mut table, step, args.first)?;
     run.save_table(&table)?;
     Ok(Outcome::ok(vec![format!("added {}", args.step)]))
@@ -1346,12 +1352,6 @@ async fn record_handback(
     handback: &OwnerHandback,
     dir: &Path,
 ) -> Verb {
-    let mut table = run.table()?;
-    let mut lists = run.lists();
-    let mut rows = run.waiting()?;
-    let issue = table
-        .get(&handback.step)
-        .and_then(|step| step.issue.clone());
     if let Some(pr) = &handback.done_by {
         let change = forge
             .read_change(pr)
@@ -1361,6 +1361,13 @@ async fn record_handback(
             return Err(format!("{pr} is not merged"));
         }
     }
+    let lock = StateLock::take(run, &handback.step)?;
+    let mut table = run.table()?;
+    let mut lists = run.lists();
+    let mut rows = run.waiting()?;
+    let issue = table
+        .get(&handback.step)
+        .and_then(|step| step.issue.clone());
     let recorded = record_owner(&mut table, &mut lists, handback, &utc_now())?;
     if let Some(row) = &recorded.approval {
         let added = waiting::add(
@@ -1377,6 +1384,7 @@ async fn record_handback(
     run.save_table(&table)?;
     run.save_lists(&lists)?;
     run.save_waiting(&rows)?;
+    drop(lock);
     mark_handed_back(run, dir)?;
     let _ = fs::remove_file(dir.join("deadline"));
     let _ = fs::remove_file(dir.join("fix-round"));
@@ -1934,7 +1942,7 @@ async fn file_found(
     body: &str,
 ) -> Verb {
     let epic = run.epic();
-    let mut table = run.table()?;
+    run.table()?;
     // A person row or a refused add's question is written after the issue.
     question_reads(run)?;
     let mut lines = Vec::new();
@@ -1969,6 +1977,8 @@ async fn file_found(
     if let Some(error) = refused {
         lines.extend(refused_add(forge, run, &args.step, &issue, &error).await?);
     }
+    let _lock = StateLock::take(run, "found")?;
+    let mut table = run.table()?;
     if !table.sharing(&issue).is_empty() {
         lines.push(format!("found {} {issue} -", args.kind));
         return Ok(Outcome::ok(lines));
@@ -2058,6 +2068,7 @@ pub fn move_out(args: &MoveArgs) -> Verb {
                 .await
                 .map_err(|error| error.to_string())?;
         }
+        let _lock = StateLock::take(&run, &args.step)?;
         let mut table = run.table()?;
         table.steps.retain(|step| step.name != args.step);
         run.save_table(&table)?;
@@ -2464,7 +2475,7 @@ fn held_to_run(
             ));
         }
         if !under_way(&step.name)
-            && super::unfinished::own(run, &step.name)?.is_some()
+            && super::unfinished::stands(run, &dir, step)?
             && !is_named(&step.name, true)
         {
             faults.push(format!(

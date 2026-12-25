@@ -59,8 +59,8 @@ pub const RECORDED: &str = "recorded.tsv";
 /// A step's mark of a `record` a forge failure stopped: its line.
 pub const UNRECORDED: &str = "unrecorded";
 const RECORD_LOCK: &str = "record.lock";
-/// The run's lock around each read, change and save of its state by `record`,
-/// and of its waiting list by every command (#9773).
+/// The run's lock around each read, change and save of its state (#9790) and
+/// of its waiting list (#9773), by every command.
 const STATE_LOCK: &str = "state.lock";
 /// How long a `record` waits for another `record` of the same step, or of
 /// any step for the run's state.
@@ -196,9 +196,9 @@ fn record_anew(
         digest,
         text: &text,
     };
-    let begun = unfinished::resumed(run, step, dir, digest)?;
+    unfinished::adopt(run, step)?;
+    let going_on = unfinished::resumed(run, step, dir, digest)?.is_some();
     let given = parse_owner_v2(&text, step)?;
-    let going_on = begun.is_some() || unfinished::adopt(run, dir, step)?;
     // With a recording begun, the state as it was before it.
     let table = run.table()?;
     let handback = prepare(&table, &given)?;
@@ -523,9 +523,20 @@ impl Walk<'_> {
         if let Some(text) = landed_left(&self.handback) {
             let path = self.dir.join(LEFT_TSV);
             let tsv = fs::read_to_string(&path).unwrap_or_default();
-            let recorded = remainder::recorded(&tsv, text);
-            let (line, steps) =
-                remainder::link(&mut table, name, text, recorded.as_deref()).map_err(refused)?;
+            let kept = unfinished::own(self.run, name).map_err(Stop::Failed)?;
+            let chosen = kept.as_ref().map_or(&[][..], |kept| &kept.rest);
+            let (line, steps) = if chosen.is_empty() {
+                let recorded = remainder::recorded(&tsv, text);
+                remainder::link(&mut table, name, text, recorded.as_deref()).map_err(refused)?
+            } else {
+                // The state may be saved with this link: a refusal ends nothing.
+                let line =
+                    remainder::link_again(&mut table, name, text, chosen).map_err(Stop::Failed)?;
+                (line, chosen.to_vec())
+            };
+            if let Some(kept) = kept {
+                unfinished::choose(self.dir, kept, &steps).map_err(Stop::Failed)?;
+            }
             lines.push(line);
             write_atomic(&path, &remainder::keep(&tsv, text, &steps)).map_err(Stop::Failed)?;
         }

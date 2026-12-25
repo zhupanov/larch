@@ -24,13 +24,21 @@ mod unfinished_tests {
             "already-done" => ("-", "-", "-"),
             _ => ("-", "o/r#10", HEAD),
         };
+        let (merged, landing) = match verdict {
+            "merged" => ("c0ffee1c0ffee1c0ffee1c0ffee1c0ffee1c0ffe", "merged"),
+            _ => ("-", landing),
+        };
+        let escalate = match verdict {
+            "escalate" => "infra ci down",
+            _ => "none",
+        };
         let done = if verdict == "already-done" {
             "o/r#9"
         } else {
             "-"
         };
         let text = format!(
-            "step: a\nverdict: {verdict}\nmr: {mr}\nhead: {head}\nmerged: -\nlanding: {landing}\napprovals: none\ndone_by: {done}\nred_after: {red}\nrisk: easy a word\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 2\nblocking: {blocking}\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: {next}\nleft: none\n"
+            "step: a\nverdict: {verdict}\nmr: {mr}\nhead: {head}\nmerged: {merged}\nlanding: {landing}\napprovals: none\ndone_by: {done}\nred_after: {red}\nrisk: easy a word\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 2\nblocking: {blocking}\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: {escalate}\nfound: none\nnext: {next}\nleft: none\n"
         );
         parse_owner_v2(&text, "a").expect("valid")
     }
@@ -61,12 +69,19 @@ mod unfinished_tests {
             moves: moves.iter().map(Move::describe).collect(),
             whole,
             rows,
+            unclear: None,
+            question: None,
+            rest: Vec::new(),
         }
     }
 
     #[test]
     fn a_file_reads_back_and_another_version_is_refused() {
-        let kept = begun(StepState::Review, &parsed("agreed", 1, "-"));
+        let mut kept = begun(StepState::Review, &parsed("agreed", 1, "-"));
+        assert_eq!(Unfinished::parse(&kept.render()), Ok(kept.clone()));
+        kept.unclear = Some("why".to_owned());
+        kept.question = Some("q1".to_owned());
+        kept.rest = vec!["a-rest".to_owned()];
         let text = kept.render();
         assert_eq!(Unfinished::parse(&text), Ok(kept));
         let later = text.replace("\"version\": 1", "\"version\": 2");
@@ -161,10 +176,28 @@ mod unfinished_tests {
         assert_eq!(read(review, 1, &more, false), Earlier::Nothing);
         assert_eq!(read(StepState::Merged, 2, &more, false), Earlier::Nothing);
         let owed = parsed("review-required", 0, "-");
-        assert_eq!(start(read(agreed, 0, &owed, false)), ("moved", review, 0));
+        // Only its own mark proves that a `blocking: -` was admitted.
+        assert_eq!(start(read(agreed, 0, &owed, false)), ("unclear", review, 0));
+        assert_eq!(start(read(agreed, 0, &owed, true)), ("saved", review, 0));
+        // The agreement a `merged` was saved with first has none of its reds.
+        let merged = parsed("merged", 1, "1");
+        assert_eq!(start(read(agreed, 1, &merged, false)), ("moved", review, 1));
+        assert_eq!(read(review, 1, &merged, false), Earlier::Nothing);
         let mut elsewhere = table(agreed, 0).steps.remove(0);
         elsewhere.head = vec!["f".repeat(40)];
         assert_eq!(earlier(&elsewhere, &owed, false), Earlier::Nothing);
+    }
+
+    #[test]
+    fn a_field_the_hand_back_leaves_out_keeps_the_rows() {
+        for verdict in ["more", "escalate"] {
+            let mut handback = parsed(verdict, 1, "-");
+            handback.owner.mr.clear();
+            handback.owner.head.clear();
+            let found = |red| earlier(&table(StepState::Doing, red).steps[0], &handback, false);
+            assert!(matches!(found(1), Earlier::Unclear(..)), "{verdict}");
+            assert_eq!(found(0), Earlier::Nothing);
+        }
     }
 
     #[test]

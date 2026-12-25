@@ -16,7 +16,7 @@ use super::{
         CARRIED, RoundLock, listable, lock_seconds, mend_carried, write_carried, write_durable,
     },
     steps::{HANDBACK_RECORDED, check_continuation_for, skill_agent},
-    unfinished::KEPT_HERE,
+    unfinished::{KEPT_HERE, stands},
 };
 use larch_core::implement_epic::{
     continuation::{Named, never_carried, trim_recorded},
@@ -456,7 +456,11 @@ fn outstanding(
     let Some(row) = table.get(step) else {
         return Ok(None);
     };
-    if is_past(row.state) {
+    // A step past it already when its recording began waits for the rest (#9790).
+    let begun = file
+        .parent()
+        .map_or(Ok(false), |dir| stands(run, dir, row))?;
+    if is_past(row.state) && !begun {
         return Ok(None);
     }
     let checked = String::from_utf8(bytes)

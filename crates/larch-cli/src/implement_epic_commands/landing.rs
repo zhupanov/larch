@@ -9,6 +9,7 @@ use super::{
     land_check::{check_one, ci_line},
     locks::{self, Taken, lock_dir, started, take, try_lock, unlock},
     read_file,
+    recording::StateLock,
     scripted::{GitWorkspace, MergeInFailure, Workspace, await_head, merge_target_in},
     steps::{question_reads, step_op},
 };
@@ -2910,12 +2911,14 @@ pub async fn record_landing(
     if matches!(landing, Landing::ReviewRequired { .. }) {
         question_reads(run)?;
     }
-    let mut table = run.table()?;
-    let step = table
+    let step = run
+        .table()?
         .get(name)
         .ok_or_else(|| format!("no step `{name}`"))?
         .clone();
     let heads = same_change_heads(forge, run.protocol()?, &step, output).await?;
+    let lock = StateLock::take(run, name)?;
+    let mut table = run.table()?;
     if let Ok(step) = table.get_mut(name) {
         write_heads(step, &heads)?;
         // A lift that bypassed the review rules says so in the note (#9199),
@@ -2930,6 +2933,7 @@ pub async fn record_landing(
         }
     }
     run.save_table(&table)?;
+    drop(lock);
     let mut lines = Vec::new();
     // The MRs that merged while a project's approval rules were down go
     // into the session's report (#9200).
@@ -2953,6 +2957,7 @@ pub async fn record_landing(
             lines.push(format!("approval {pr}"));
         }
         Landing::Conflict { .. } | Landing::Red { .. } => {
+            let lock = StateLock::take(run, name)?;
             let mut table = run.table()?;
             if let Ok(step) = table.get_mut(name) {
                 if matches!(landing, Landing::Red { .. }) {
@@ -2966,6 +2971,7 @@ pub async fn record_landing(
                 }
             }
             run.save_table(&table)?;
+            drop(lock);
             lines.extend(step_op(forge, run, name, &Op::Review).await?.lines);
             let why = if matches!(landing, Landing::Conflict { .. }) {
                 "conflict"
@@ -3007,15 +3013,18 @@ async fn never_started(
     // Its names are the PR's own, and the note holds instructions.
     let digest = hex_lower(&Sha256::digest(shown));
     let asked = format!("owner asked: CI {digest}");
+    let lock = StateLock::take(run, name)?;
     let mut table = run.table()?;
     let step = table.get_mut(name)?;
     if step.note.split("; ").any(|part| part == asked) {
+        drop(lock);
         let why = format!("{why}: nothing changed since an owner was asked to correct it");
         let question = super::waitlist::ask_once(run, &[name.to_owned()], &why)?;
         return Ok(vec![format!("question {name} {question}")]);
     }
     step.note = lift::with_note(&step.note, &asked);
     run.save_table(&table)?;
+    drop(lock);
     let mut lines = step_op(forge, run, name, &Op::Review).await?.lines;
     lines.push(format!("owner {name} why=other"));
     Ok(lines)

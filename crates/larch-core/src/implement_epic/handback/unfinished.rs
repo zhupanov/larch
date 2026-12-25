@@ -32,6 +32,12 @@ struct Form {
     whole: bool,
     /// A protocol-2 state table of the rows, the first being the start.
     rows: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unclear: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    question: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rest: Vec<String>,
 }
 
 /// One unfinished recording.
@@ -51,6 +57,12 @@ pub struct Unfinished {
     pub whole: bool,
     /// The step's row at the start, after each move, and at the end.
     pub rows: Vec<Step>,
+    /// Why only the operator can tell how far an earlier larch got.
+    pub unclear: Option<String>,
+    /// The question that asks it.
+    pub question: Option<String>,
+    /// The steps the recording leaves the rest of the issue to, once chosen.
+    pub rest: Vec<String>,
 }
 
 /// Put the cells a recording sets from `from` into `to`; the plan's cells and
@@ -92,6 +104,9 @@ impl Unfinished {
             moves: self.moves.clone(),
             whole: self.whole,
             rows: table.render(),
+            unclear: self.unclear.clone(),
+            question: self.question.clone(),
+            rest: self.rest.clone(),
         };
         // Strings, a number and a flag always serialize.
         serde_json::to_string_pretty(&form).unwrap_or_default() + "\n"
@@ -120,6 +135,9 @@ impl Unfinished {
             moves: form.moves,
             whole: form.whole,
             rows,
+            unclear: form.unclear,
+            question: form.question,
+            rest: form.rest,
         })
     }
 
@@ -247,9 +265,11 @@ pub enum Earlier {
     Nothing,
     /// The state is saved, its reds counted.
     Saved(Box<Step>),
-    /// The step is at the hand-back's end, and its reds are not counted.
+    /// The step is on the hand-back's way or at its end, and its reds are not
+    /// counted.
     Moved(Box<Step>),
-    /// Whether its reds are counted can't be told: why.
+    /// Whether its reds are counted, or whether it began in review as its
+    /// `blocking: -` needs, can't be told: why.
     Unclear(Box<Step>, String),
 }
 
@@ -267,23 +287,40 @@ pub fn earlier(row: &Step, handback: &OwnerHandbackV2, marked: bool) -> Earlier 
     };
     let reds = owner.red_after;
     let kept = |(given, kept): (&String, &String)| given == "-" || given == kept;
-    let heads = row.head.len() == owner.head.len() && owner.head.iter().zip(&row.head).all(kept);
+    // A field the hand-back leaves out keeps the row's; an `already-done` is
+    // for a step with no PR.
+    let omits = |given: &[String]| given.is_empty() && owner.verdict != Verdict::AlreadyDone;
+    let prs = omits(&owner.mr) || row.mr == owner.mr;
+    let heads = omits(&owner.head)
+        || row.head.len() == owner.head.len() && owner.head.iter().zip(&row.head).all(kept);
     let past = row.state.is_finished() || row.state == StepState::Merged;
-    let there = row.mr == owner.mr && heads && end.map_or(!past, |(end, _)| row.state == end);
+    // That larch saved the agreement of a `merged` before its merge.
+    let between = owner.verdict == Verdict::Merged && row.state == StepState::Agreed;
+    let there = prs && heads && end.map_or(!past, |(end, _)| row.state == end || between);
     let mut start = Box::new(row.clone());
     if let Some((_, before)) = end.filter(|_| there) {
         start.state = before;
         start.review = Review::None;
     }
-    // Fewer reds than the hand-back's prove its own are not among them.
-    let counted = there && row.red_after >= reds;
-    if reds > 0 && marked && counted {
+    // The reds were added last, and fewer than the hand-back's prove its own
+    // are not among them.
+    let counted = there && !between && row.red_after >= reds;
+    if marked && counted && (reds > 0 || end.is_some()) {
         start.red_after -= reds;
         return Earlier::Saved(start);
     }
-    if reds > 0 && (marked || counted) {
+    // A later owner's hand-back may be at the heads of an agreement recorded
+    // whole before it, and must not pass for one begun in review.
+    let excepted =
+        there && end.is_some() && owner.verdict != Verdict::AlreadyDone && owner.blocking.is_none();
+    if reds > 0 && (marked || counted) || excepted {
+        let tail = if reds > 0 {
+            format!("begun to record it, its {reds} red(s) counted")
+        } else {
+            "begun to record it, the step in review".to_owned()
+        };
         let why = format!(
-            "`{}` is {} at this hand-back's heads with red_after {}, and nothing says whether an earlier larch had begun to record it, its {reds} red(s) counted",
+            "`{}` is {} at this hand-back's heads with red_after {}, and nothing says whether an earlier larch had {tail}",
             row.name, row.state, row.red_after
         );
         return Earlier::Unclear(start, why);

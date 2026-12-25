@@ -221,6 +221,43 @@ pub fn link(
     Ok((line(&found, &issue, name, text), steps))
 }
 
+/// [`link`] again for a recording that has chosen `steps` already, whatever
+/// the state holds by now: the steps on the issue or its split parts, or the
+/// one still to add.
+///
+/// # Errors
+/// Refuses when a chosen step is gone or now on another issue, or as [`link`].
+pub fn link_again(
+    table: &mut StateTable,
+    name: &str,
+    text: &str,
+    steps: &[String],
+) -> Result<String, String> {
+    let issue = issue_of(table, name)?.to_owned();
+    let proposed = |step: &str| step.starts_with(&format!("{name}-rest"));
+    let parts = split_parts(table.get(name).map_or("", |step| step.note.as_str()));
+    let found = match steps {
+        [new] if table.get(new).is_none() && proposed(new) => Holders::Add(new.clone()),
+        _ => {
+            if let Some(lost) = steps.iter().find(|kept| {
+                !table
+                    .get(kept)
+                    .is_some_and(|step| on_issue(step, &issue) || parts.contains(kept))
+            }) {
+                return Err(format!(
+                    "the recording left the rest of {issue} to step {lost}, which does not hold it now: undo that change, then run record again"
+                ));
+            }
+            Holders::Linked(steps.to_vec())
+        }
+    };
+    let row = table.get_mut(name)?;
+    if let Some(note) = noted(&row.note, text, steps) {
+        row.note = note;
+    }
+    Ok(line(&found, &issue, name, text))
+}
+
 /// On a replay: the `remainder add` line again, while nothing holds the rest.
 ///
 /// That is while no issue step on the issue is the recorded target, no other

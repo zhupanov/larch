@@ -5,6 +5,7 @@ use super::{
     Outcome, ReformatRecordArgs, Run, StepOnlyArgs, Verb,
     binding::{Pace, with_forge},
     landing::ci_wait_for,
+    recording::StateLock,
     round_files::write_durable,
     steps::{add_question, step_op},
 };
@@ -1049,6 +1050,7 @@ pub async fn reformat_settle(
         .lines()
         .find_map(|line| line.strip_prefix("mr "))
         .map(|rest| rest.split(' ').collect::<Vec<_>>());
+    let lock = StateLock::take(run, name)?;
     let mut table = run.table()?;
     let step = table.get_mut(name)?;
     if let Some([pr, _, head]) = mr.as_deref() {
@@ -1058,6 +1060,7 @@ pub async fn reformat_settle(
     match verdict {
         Verdict::Match { .. } if green => {
             run.save_table(&table)?;
+            drop(lock);
             let mut lines = Vec::new();
             for op in [Op::Start, Op::Review, Op::Agreed] {
                 lines = step_op(forge, run, name, &op).await?.lines;
@@ -1067,6 +1070,7 @@ pub async fn reformat_settle(
         }
         Verdict::Agreed { .. } => {
             run.save_table(&table)?;
+            drop(lock);
             Ok(vec![format!("next check {name}")])
         }
         other => {
@@ -1079,6 +1083,7 @@ pub async fn reformat_settle(
             step.note = reformat::fallback_note(&why);
             let has_pr = !step.mr.is_empty();
             run.save_table(&table)?;
+            drop(lock);
             let mut lines = Vec::new();
             if has_pr {
                 lines.extend(step_op(forge, run, name, &Op::Start).await?.lines);

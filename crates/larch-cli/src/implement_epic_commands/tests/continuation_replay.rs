@@ -157,6 +157,12 @@ mod continuation_replay_tests {
     /// Session 1 stops between the state and the receipt of `s3`'s
     /// hand-back; session 2 carries its directory.
     fn carried_in_part(kind: ForgeKind) -> (Loop, Run, Run) {
+        carried_after(kind, |_, _| {})
+    }
+
+    /// [`carried_in_part`], with `change` made to session 1's run between the
+    /// stop and its checkpoint.
+    fn carried_after(kind: ForgeKind, change: impl FnOnce(&Loop, &Run)) -> (Loop, Run, Run) {
         let looped = Loop::new(kind);
         let r1 = session_one(&looped, kind);
         hand_back(kind, &r1, "s2", 50);
@@ -176,6 +182,7 @@ mod continuation_replay_tests {
         .map(drop)
         .expect_err("no receipt");
         fs::remove_dir(&receipt).expect("receipt");
+        change(&looped, &r1);
         let checkpoint = checkpoint(&looped, &r1).expect("checkpoint");
         assert!(
             checkpoint.contains(&"unrecorded s3".to_owned()),
@@ -197,7 +204,9 @@ mod continuation_replay_tests {
         let carried = lines(carrying::read(&r2.dir, Some(file.as_ref())));
         let own = r2.dir.join("steps/s3/handback.md");
         assert!(
-            carried.contains(&format!("ahead s3 review agreed {}", own.display())),
+            ["review agreed", "merged merged"]
+                .iter()
+                .any(|at| carried.contains(&format!("ahead s3 {at} {}", own.display()))),
             "{carried:?}"
         );
         (looped, r1, r2)
@@ -259,6 +268,113 @@ mod continuation_replay_tests {
             assert!(record(&run, "s3")[0].starts_with("replay s3: "));
             assert_eq!(row().red_after, 1);
         }
+    }
+
+    /// What an earlier larch left unclear stays so through this larch's
+    /// checkpoint and into a new session, its question asked or not.
+    #[test]
+    fn an_earlier_larchs_unclear_agreement_is_asked_about_in_the_next_session() {
+        for asked in [false, true] {
+            let (_looped, _r1, run) = carried_after(ForgeKind::GitHub, |_, r1| {
+                let dir = r1.step_dir("s3").expect("dir");
+                fs::remove_file(dir.join("recording.json")).expect("recording");
+                let _ = fs::remove_file(dir.join("handback-recorded"));
+                fs::remove_file(r1.dir.join("recordings-kept")).expect("earlier larch");
+                if asked {
+                    recorded(r1).expect_err("unclear");
+                }
+            });
+            let row = || run.table().expect("table").get("s3").expect("s3").clone();
+            assert_eq!((row().state, row().red_after), (StepState::Review, 1));
+            for _ in 0..2 {
+                let why = recorded(&run).expect_err("unclear");
+                assert!(why.contains("question q1 holds the step"), "{why}");
+                assert_eq!((row().state, row().red_after), (StepState::Review, 1));
+            }
+            let dir = run.step_dir("s3").expect("dir");
+            run.write("waiting.tsv", "").expect("waiting");
+            run.log("s3", "- 2026-12-25T00:00:00Z answer: q1 holds s3: counted")
+                .expect("log");
+            recorded(&run).expect_err("not applied");
+            let handback = dir.join("handback.md");
+            let text = fs::read_to_string(&handback).expect("text");
+            fs::write(&handback, text.replace("red_after: 1", "red_after: 0")).expect("applied");
+            super::super::reviewed_at(&dir, HEAD);
+            fs::remove_file(dir.join("carried")).expect("carried");
+            assert_eq!(record(&run, "s3"), ["next agreed"]);
+            assert_eq!((row().state, row().red_after), (StepState::Agreed, 1));
+        }
+    }
+
+    fn recorded(run: &Run) -> Result<(), String> {
+        steps::record(&StepOnlyArgs {
+            run: run.dir.clone(),
+            step: "s3".to_owned(),
+        })
+        .map(drop)
+    }
+
+    /// A recording that began on a merged row, as a later owner's of a merged
+    /// step does, is held and checked in the next session too.
+    #[test]
+    fn a_carried_recording_begun_on_a_merged_row_is_checked_and_held() {
+        let (_looped, _r1, run) = carried_after(ForgeKind::GitHub, |_, r1| {
+            let dir = r1.step_dir("s3").expect("dir");
+            let handback = dir.join("handback.md");
+            let text = fs::read_to_string(&handback)
+                .expect("text")
+                .replace("verdict: agreed", "verdict: merged");
+            let text = text
+                .replace(
+                    "merged: -",
+                    &format!("merged: {}", "c0ffee1".repeat(6)[..40].to_owned()),
+                )
+                .replace("landing: -", "landing: merged");
+            fs::remove_file(dir.join("recording.json")).expect("given up");
+            fs::write(&handback, &text).expect("merged");
+            recorded(r1).expect("merged");
+            // Another owner's, of the same text.
+            fs::write(&handback, &text).expect("again");
+            fs::File::options()
+                .write(true)
+                .open(&handback)
+                .and_then(|file| file.set_modified(SystemTime::now()))
+                .expect("mtime");
+            let receipt = dir.join("recorded.tsv");
+            let earlier = fs::read(&receipt).expect("receipt");
+            fs::remove_file(&receipt).expect("receipt");
+            fs::create_dir(&receipt).expect("no receipt");
+            recorded(r1).expect_err("no receipt");
+            fs::remove_dir(&receipt).expect("receipt");
+            fs::write(&receipt, earlier).expect("receipt");
+        });
+        let dir = run.step_dir("s3").expect("dir");
+        let row = || run.table().expect("table").get("s3").expect("s3").clone();
+        let reds = row().red_after;
+        let held = || {
+            lines(steps::next(&run))
+                .iter()
+                .any(|line| line.starts_with("recording s3 merged: an earlier session's"))
+        };
+        assert_eq!(row().state, StepState::Merged);
+        assert!(held());
+        let handback = dir.join("handback.md");
+        let text = fs::read_to_string(&handback).expect("text");
+        fs::write(&handback, text.replace("red_after: 1", "red_after: 2")).expect("edited");
+        let why = recorded(&run).expect_err("edited");
+        assert!(
+            why.contains("not the hand-back whose recording began"),
+            "{why}"
+        );
+        fs::write(&handback, &text).expect("text");
+        fs::write(dir.join("brief-own-2.md"), "x").expect("brief");
+        let why = recorded(&run).expect_err("later owner");
+        assert!(why.contains("`s3 own 2`"), "{why}");
+        fs::remove_file(dir.join("brief-own-2.md")).expect("brief");
+        assert!(held());
+        recorded(&run).expect("recorded");
+        assert_eq!(row().red_after, reds + 1);
+        assert!(!held());
     }
 
     /// A carried hand-back at the step's state is asked about only when an
