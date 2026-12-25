@@ -66,6 +66,21 @@ impl SystemProcessIdentityHost {
         }
     }
 
+    /// The program process `process_id` runs, as `ps` names it; `None` when it
+    /// can't be read.
+    #[must_use]
+    pub fn program(&self, process_id: i32) -> Option<String> {
+        let (_, stdout) = self
+            .run_host_utility(
+                HostUtilityProgram::Ps,
+                &["-p", &process_id.to_string(), "-o", "comm="],
+                PROCESS_IDENTITY_PS_TIMEOUT,
+            )
+            .ok()
+            .filter(|(code, _)| *code == 0)?;
+        Some(stdout.trim().to_owned()).filter(|program| !program.is_empty())
+    }
+
     fn run_host_utility(
         &self,
         program: HostUtilityProgram,

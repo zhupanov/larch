@@ -2,7 +2,7 @@
 //! project take its lock in the order they asked, through tickets beside
 //! the lock, and each request, wait, take-over and end leaves a note.
 #[cfg(test)]
-mod landing_queue_tests {
+pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
     use super::super::{FakeWorkspace, World, block_on, check, names};
     use crate::implement_epic_commands::{
         Run,
@@ -32,10 +32,10 @@ mod landing_queue_tests {
     const START: i64 = 1_000_000;
 
     /// A live process whose pid stands for a landing's.
-    struct Sleeper(Child);
+    pub(in crate::implement_epic_commands::tests) struct Sleeper(Child);
 
     impl Sleeper {
-        fn new() -> Self {
+        pub(in crate::implement_epic_commands::tests) fn new() -> Self {
             Self(
                 std::process::Command::new("sleep") // lint-subprocess-via-runner: ok test-only stand-in for a landing's live process
                     .arg("120")
@@ -44,7 +44,7 @@ mod landing_queue_tests {
             )
         }
 
-        fn pid(&self) -> u32 {
+        pub(in crate::implement_epic_commands::tests) fn pid(&self) -> u32 {
             self.0.id()
         }
     }
@@ -57,7 +57,7 @@ mod landing_queue_tests {
     }
 
     /// The pid of a process that is gone.
-    fn gone_pid() -> u32 {
+    pub(in crate::implement_epic_commands::tests) fn gone_pid() -> u32 {
         let mut child = std::process::Command::new("true") // lint-subprocess-via-runner: ok test-only process that ends at once
             .spawn()
             .expect("true");

@@ -1,5 +1,6 @@
 //! Concrete adapters for filesystem, process, Git, time, and service boundaries.
 
+mod approval_lift;
 pub mod clock;
 pub mod codex_home;
 pub mod cursor_config;
@@ -39,6 +40,7 @@ mod session_lifecycle;
 pub mod stall_recovery;
 pub mod statusline;
 
+pub use approval_lift::lift_holder;
 pub use codex_home::{CodexHomeContext, CodexHomeError, CodexHomePreparer};
 pub use cursor_config::CursorConfigContext;
 pub use file_io::{
