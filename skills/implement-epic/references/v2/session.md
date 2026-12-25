@@ -145,7 +145,7 @@ By `next <verdict>`:
 
 ### A split
 
-On `stuck split <file>`, run `split-start --run $RUN --step <step>`. On `split refused <why>` the split goes back to a successor (`--why "stuck split"`, the refusal in its context) to write again. Otherwise it has posted the split, filed parts two onward once each, re-pointed the step's dependents in both dependency columns, and set the note (`split: part 1 of the split posted on <issue>; parts <steps>; left: parts <steps>`): start a successor `--why "stuck split"` on part 1, the step itself. `close <step>` closes the issue only once every part has merged.
+On `stuck split <file>`, run `split-start --run $RUN --step <step>`. On `split refused <why>` the split goes back to a successor (`--why "stuck split"`, the refusal in its context) to write again. `split unsettled <why>` means that which issue is a part, or whose, is not certain, and nothing changed: a question row holding the step, the line in it; once the operator has settled the issues it names, run `split-start` again. Never edit or close them yourself. Otherwise it has posted the split, filed parts two onward once each, re-pointed the step's dependents in both dependency columns, and set the note (`split: part 1 of the split posted on <issue>; parts <steps>; left: parts <steps>`): start a successor `--why "stuck split"` on part 1, the step itself. `close <step>` closes the issue only once every part has merged.
 
 ### An owner's call that returned with no hand-back
 

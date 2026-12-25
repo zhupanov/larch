@@ -5,8 +5,11 @@
 //! Everything here is pure: `split-start` reads the files and the forge, and
 //! checks the whole split with [`plan`] before it posts or files anything.
 
+use super::forge::{Issue, Parent};
 use super::is_token;
-use super::table::{AGREED_SUFFIX, StateTable, Step, StepKind, StepState, reference_parts};
+use super::table::{
+    AGREED_SUFFIX, StateTable, Step, StepKind, StepState, project_of, reference_parts,
+};
 use crate::{DONE_PREFIX, IMPLEMENTING_PREFIX};
 
 /// The header of a step directory's `split.tsv`.
@@ -176,7 +179,21 @@ pub fn check_body(part: u32, number: u64, body: &str) -> Result<(), String> {
             "part-{part}.md's first line is not `{start}<estimate> against <size>)`"
         ));
     }
+    if body.lines().any(|line| PartMarker::parse(line).is_some()) {
+        return Err(format!(
+            "part-{part}.md holds a split's marker line, which `split-start` alone writes"
+        ));
+    }
     Ok(())
+}
+
+/// The part and the issue number a body's first line names, in the form
+/// [`check_body`] asks for.
+fn first_line_names(body: &str) -> Option<(u32, u64)> {
+    let first = body.lines().next()?.trim_end_matches('\r');
+    let (part, rest) = first.strip_prefix("Part ")?.split_once(" of #")?;
+    let (number, _) = rest.split_once(", split at its start (over the plan's size: ")?;
+    Some((part.parse().ok()?, number.parse().ok()?))
 }
 
 /// The step name of part `part` of a split of `step`: `<step>-p<part>`.
@@ -191,23 +208,138 @@ pub fn split_marker(step: &str) -> String {
     format!("<!-- implement-epic:split:{step} -->")
 }
 
-/// The hidden marker line under the body of part `part`'s issue.
+/// The identity of one part of a split: the epic, the split step and its
+/// issue, and the part's number. Two epics may share all but the epic.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PartId<'a> {
+    pub epic: &'a str,
+    /// The split step's issue.
+    pub source: &'a str,
+    pub step: &'a str,
+    pub part: u32,
+}
+
+impl PartId<'_> {
+    /// The hidden marker line under the body of the part's issue.
+    #[must_use]
+    pub fn marker(&self) -> String {
+        let Self {
+            epic,
+            source,
+            step,
+            part,
+        } = self;
+        format!("<!-- implement-epic:split:{step}:part-{part} of {source} in {epic} -->")
+    }
+
+    /// Whose part `body` says it is.
+    #[must_use]
+    pub fn judge(&self, body: &str) -> Claim {
+        let number = reference_parts(self.source, '#').map(|(_, number)| number);
+        let names = first_line_names(body);
+        let first_line = names.is_some() && names == number.map(|number| (self.part, number));
+        let (mut ours, mut old, mut other) = (false, false, false);
+        for marker in body.lines().filter_map(PartMarker::parse) {
+            let same = marker.step == self.step && marker.part == self.part;
+            match marker.home {
+                Some((source, epic)) => {
+                    // Both forges take a path in any case.
+                    let here = same
+                        && source.eq_ignore_ascii_case(self.source)
+                        && epic.eq_ignore_ascii_case(self.epic);
+                    ours |= here;
+                    other |= !here;
+                }
+                None => {
+                    old |= same;
+                    other |= !same;
+                }
+            }
+        }
+        match (ours, other) {
+            (true, true) => Claim::Unclear("its marker lines name more than one part"),
+            (true, false) if first_line => Claim::Ours,
+            (true, false) => {
+                Claim::Unclear("its marker names this part and its first line does not")
+            }
+            (false, true) => Claim::Other,
+            (false, false) if old && first_line => Claim::Old,
+            (false, false) if old && names.is_none() => {
+                Claim::Unclear("its marker names no epic and its first line names no part")
+            }
+            (false, false) if first_line => {
+                Claim::Unclear("its first line names this part and it has no marker")
+            }
+            (false, false) => Claim::Other,
+        }
+    }
+}
+
+/// Whose part an issue's body says it is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Claim {
+    /// This split's: its marker and its first line name this part.
+    Ours,
+    /// Its first line names this part, and its marker, written before the
+    /// marker named the epic, this step and part: [`old_part`] settles it.
+    Old,
+    /// It may be this part, and the body cannot settle it: why.
+    Unclear(&'static str),
+    /// Another part's, or no part's.
+    Other,
+}
+
+/// Settle a [`Claim::Old`] by the parents of the part's issue and of the
+/// split step's issue: why it cannot be this epic's for certain, else `None`.
 #[must_use]
-pub fn part_marker(step: &str, part: u32) -> String {
-    format!("<!-- implement-epic:split:{step}:part-{part} -->")
+pub const fn old_part(part: Parent, source: Parent) -> Option<&'static str> {
+    match (part, source) {
+        (Parent::This, _) | (Parent::None, Parent::This) => None,
+        (Parent::Other, _) => Some("its marker names no epic, and it is another epic's child"),
+        (Parent::None, _) => Some(
+            "its marker names no epic, and neither it nor the split's issue is this epic's child",
+        ),
+    }
+}
+
+/// Whether `issue` is of `project`, by the reference the forge gave it.
+#[must_use]
+pub fn in_project(issue: &Issue, project: &str) -> bool {
+    project_of(&issue.reference).is_some_and(|actual| actual.eq_ignore_ascii_case(project))
+}
+
+/// One marker line of a part's issue.
+struct PartMarker<'a> {
+    step: &'a str,
+    part: u32,
+    /// The split step's issue and the epic; `None` in a marker written
+    /// before it named them (#9793).
+    home: Option<(&'a str, &'a str)>,
+}
+
+impl<'a> PartMarker<'a> {
+    fn parse(line: &'a str) -> Option<Self> {
+        let text = line
+            .trim_end_matches('\r')
+            .strip_prefix("<!-- implement-epic:split:")?
+            .strip_suffix(" -->")?;
+        let (step, rest) = text.split_once(":part-")?;
+        let (part, home) = match rest.split_once(" of ") {
+            Some((part, home)) => (part, Some(home.split_once(" in ")?)),
+            None => (rest, None),
+        };
+        Some(Self {
+            step,
+            part: part.parse().ok()?,
+            home,
+        })
+    }
 }
 
 /// `text` with `marker` as its own last line.
 #[must_use]
 pub fn marked(text: &str, marker: &str) -> String {
     format!("{}\n{marker}\n", text.trim_end())
-}
-
-/// Whether `body` holds `marker` as a line of its own.
-#[must_use]
-pub fn carries(body: &str, marker: &str) -> bool {
-    body.lines()
-        .any(|line| line.trim_end_matches('\r') == marker)
 }
 
 /// An issue's title without the status prefix GitHub's binding writes.

@@ -44,7 +44,7 @@ use larch_core::{
             BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
             CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
             IssueClosure, IssueText, Kept, LastEditor, LiftReport, LiftRequest, MergeResult,
-            Mergeability, OpenChanges, Pipeline, RebaseResult, RebaseWait, RepoSettings,
+            Mergeability, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, RepoSettings,
             Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult,
             UpdateResult, base64_content, cached_account,
         },
@@ -2469,6 +2469,52 @@ impl GitLabRunForge<'_> {
             .iter()
             .find(|issue| issue.title == title)
             .map(|issue| format!("{project_path}#{}", issue.iid)))
+    }
+
+    async fn open_issues(&self, project_path: &str) -> Result<Vec<Issue>, Failure> {
+        let page = self
+            .client
+            .all_open_issues(&project(project_path)?, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        if page.truncated {
+            return Err(other(format!(
+                "{project_path} has more open issues than the {} read",
+                page.issues.len()
+            )));
+        }
+        // An issue filed during the walk moves the rows, so one can come twice.
+        let mut seen = BTreeSet::new();
+        Ok(page
+            .issues
+            .into_iter()
+            .filter(|issue| seen.insert(issue.iid))
+            .map(|issue| Issue {
+                reference: format!("{project_path}#{}", issue.iid),
+                title: issue.title,
+                body: issue.description.unwrap_or_default(),
+                open: issue.state != GitLabState::Closed,
+                status: None,
+                labels: issue.labels,
+                url: issue.web_url,
+                author: issue.author.as_ref().map(account),
+                resolution: None,
+            })
+            .collect())
+    }
+
+    async fn parent_of(&self, issue: &str, epic: &str) -> Result<Parent, Failure> {
+        let (project, iid) = issue_parts(issue)?;
+        let item = self
+            .client
+            .work_item(&namespace(&project)?, iid, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        Ok(match item.parent {
+            None => Parent::None,
+            Some(parent) if parent == self.epic_id(epic).await? => Parent::This,
+            Some(_) => Parent::Other,
+        })
     }
 
     async fn comments(&self, target: &str) -> Result<Vec<Comment>, Failure> {

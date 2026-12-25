@@ -7,7 +7,7 @@ mod split_start_tests {
     use super::super::{World, lines, names};
     use crate::implement_epic_commands::{Outcome, StepArgs, StepOnlyArgs, splitting, steps};
     use larch_core::implement_epic::{
-        forge::{FailureKind, ForgeKind},
+        forge::{Account, FailureKind, ForgeKind},
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::CallHook;
@@ -139,7 +139,7 @@ mod split_start_tests {
             assert!(
                 filed
                     .body
-                    .ends_with(&format!("\n<!-- implement-epic:split:s4:part-{part} -->\n"))
+                    .ends_with(&format!("\n{}\n", marker(names(kind).epic, &four, part)))
             );
         }
         assert_eq!(state.issues[&parts[0]].title, "The verb");
@@ -230,6 +230,10 @@ mod split_start_tests {
                 vec![("part-2.md", body(3))],
                 "part-2.md's first line is not `Part 2 of #4, split at its start",
             ),
+            (
+                vec![("part-2.md", format!("{}{}\n", body(2), old_marker(2)))],
+                "part-2.md holds a split's marker line",
+            ),
             (split("## 1. One\nneeds: -\n- a\n"), "split.md has 1 part"),
             (
                 split("## 1. One\nneeds: -\n- a\n## 3. Three\nneeds: 1\n- c\n"),
@@ -277,7 +281,8 @@ mod split_start_tests {
     }
 
     /// Acceptance 3: a stop after part 2's issue is filed and before its row
-    /// is written; the run again finds it by title and marker.
+    /// is written; the run again finds it by its marker and first line, past
+    /// another epic's part that comes first.
     fn finds_a_part_filed_before_a_stop(kind: ForgeKind) {
         let world = world(kind, 2);
         let rows = world.run.dir.join("steps/s4/split.tsv");
@@ -291,6 +296,8 @@ mod split_start_tests {
         assert!(split_start(&world).is_err());
         assert_eq!(created(&world).len(), 1);
         std::fs::remove_dir(&rows).expect("unblock");
+        let other = format!("{}\n", marked_part(OTHER, &issue(kind, 4), 2));
+        world.forge.add_issue(&issue(kind, 3), "The verb", &other);
         let printed = lines(split_start(&world));
         assert_eq!(printed[0], format!("posted already {}", issue(kind, 4)));
         let parts = part_issues(&world);
@@ -338,6 +345,255 @@ mod split_start_tests {
         let found = world.run.found().expect("found");
         assert!(found[0].child_limit);
         assert!(!found[1].child_limit);
+    }
+
+    /// The epic of another run, on either forge.
+    const OTHER: &str = "z/other#99";
+
+    fn marker(epic: &str, source: &str, part: u32) -> String {
+        format!("<!-- implement-epic:split:s4:part-{part} of {source} in {epic} -->")
+    }
+
+    fn old_marker(part: u32) -> String {
+        format!("<!-- implement-epic:split:s4:part-{part} -->")
+    }
+
+    fn marked_part(epic: &str, source: &str, part: u32) -> String {
+        format!("{}{}", body(part), marker(epic, source, part))
+    }
+
+    fn set_parent(world: &World, reference: &str, parent: Option<&str>) {
+        let mut state = world.forge.state();
+        let issue = state.issues.get_mut(reference).expect("issue");
+        issue.parent = parent.map(str::to_owned);
+    }
+
+    /// `split-start` stops `unsettled`, naming each of `named`, with
+    /// nothing posted, filed, adopted or changed.
+    fn unsettled(world: &World, kind: ForgeKind, named: &[&str]) {
+        let files =
+            ["state.tsv", "found.tsv", "steps/s4/split.tsv"].map(|file| world.run.read(file));
+        let calls = world.forge.state().calls.len();
+        let stopped = split_start(world).expect("stopped");
+        assert_eq!(
+            (stopped.code, stopped.lines.len()),
+            (1, 1),
+            "{:?}",
+            stopped.lines
+        );
+        assert!(
+            stopped.lines[0].starts_with("split unsettled part 2: "),
+            "{:?}",
+            stopped.lines
+        );
+        for name in named {
+            assert!(
+                stopped.lines[0].contains(name),
+                "{name}: {:?}",
+                stopped.lines
+            );
+        }
+        assert!(stopped.lines[0].contains(&marker(names(kind).epic, &issue(kind, 4), 2)));
+        assert_eq!(world.forge.state().calls.len(), calls);
+        assert_eq!(
+            ["state.tsv", "found.tsv", "steps/s4/split.tsv"].map(|file| world.run.read(file)),
+            files
+        );
+    }
+
+    /// #9793, acceptance 1: another epic splits a step of the same name in
+    /// the same project into parts of the same titles, of another issue and
+    /// then of the same one. Neither takes the other's parts.
+    fn two_epics_keep_their_own_parts(kind: ForgeKind) {
+        for source in [14, 4] {
+            let world = world(kind, 2);
+            let table = world.run.table().expect("table");
+            lines(split_start(&world));
+            let first = part_issues(&world);
+
+            world
+                .run
+                .write("epic", &format!("{OTHER}\n"))
+                .expect("epic");
+            world.forge.add_issue(OTHER, "[EPIC] Another", "Plan.\n");
+            std::fs::remove_file(world.run.dir.join("steps/s4/split.tsv")).expect("rows");
+            if source != 4 {
+                world
+                    .forge
+                    .add_issue(&issue(kind, source), "Leaf", "A leaf.\n");
+            }
+            let mut table = table;
+            table.get_mut("s4").expect("s4").issue = Some(issue(kind, source));
+            world.run.save_table(&table).expect("table");
+            for part in [2, 3] {
+                let text = body(part).replace("#4,", &format!("#{source},"));
+                write(&world, &format!("part-{part}.md"), &text);
+            }
+            lines(split_start(&world));
+            let second = part_issues(&world);
+            assert_eq!(created(&world).len(), 4);
+            let table = world.run.table().expect("table");
+            assert_eq!(
+                table.get("s4-p2").expect("p2").issue.as_ref(),
+                Some(&second[0])
+            );
+            for (parts, epic) in [(&first, names(kind).epic), (&second, OTHER)] {
+                for part in parts {
+                    assert_eq!(
+                        world.forge.state().issues[part].parent.as_deref(),
+                        Some(epic)
+                    );
+                }
+            }
+
+            // A row that names the other epic's part changes nothing.
+            let rows = world.run.dir.join("steps/s4/split.tsv");
+            let text = std::fs::read_to_string(&rows).expect("rows");
+            std::fs::write(&rows, text.replace(&second[0], &first[0])).expect("rows");
+            let mut table = table;
+            table.steps.retain(|step| !step.name.starts_with("s4-p"));
+            for step in &mut table.steps {
+                step.blocked_by.retain(|item| !item.starts_with("s4-p"));
+                step.merge_after.retain(|item| !item.starts_with("s4-p"));
+            }
+            world.run.save_table(&table).expect("table");
+            let state = world.run.read("state.tsv");
+            let stopped = split_start(&world).expect("stopped");
+            assert_eq!(stopped.code, 1);
+            assert!(
+                stopped.lines[0].starts_with(&format!(
+                    "split unsettled part 2: its split.tsv row names {}: ",
+                    first[0]
+                )),
+                "{:?}",
+                stopped.lines
+            );
+            assert_eq!(world.run.read("state.tsv"), state);
+            assert_eq!(created(&world).len(), 4);
+        }
+    }
+
+    /// #9793, acceptance 3: a marker with no epic counts once a parent ties
+    /// it to this epic, for a found part and for a row's.
+    fn an_old_marker_needs_this_epic(kind: ForgeKind) {
+        let epic = names(kind).epic;
+        let (four, old) = (issue(kind, 4), issue(kind, 50));
+        let text = format!("{}{}\n", body(2), old_marker(2));
+        // The part's parent, its source's, and whether that settles it.
+        for (part, source, settled) in [
+            (None, Some(epic), true),
+            (Some(epic), None, true),
+            (None, None, false),
+            (None, Some(OTHER), false),
+            (Some(OTHER), Some(epic), false),
+        ] {
+            for row in [false, true] {
+                let world = world(kind, 2);
+                world.forge.add_issue(&old, "The verb", &text);
+                set_parent(&world, &old, part);
+                set_parent(&world, &four, source);
+                if row {
+                    write(
+                        &world,
+                        "split.tsv",
+                        &format!("part\tissue\tstep\n2\t{old}\ts4-p2\n"),
+                    );
+                }
+                if settled {
+                    let printed = lines(split_start(&world));
+                    let how = if row { "kept" } else { "found" };
+                    assert_eq!(printed[1], format!("part 2 {old} s4-p2 {how}"));
+                    assert_eq!(created(&world).len(), 1);
+                } else {
+                    unsettled(&world, kind, &[&old, "names no epic"]);
+                }
+            }
+        }
+
+        // The old marker of another issue's part is no candidate.
+        let world = world(kind, 2);
+        world
+            .forge
+            .add_issue(&old, "The verb", &text.replace("#4,", "#40,"));
+        lines(split_start(&world));
+        assert_eq!(created(&world).len(), 2);
+    }
+
+    /// #9793, acceptance 3: what may be the part and is not the only one, or
+    /// disagrees with itself, and a list not read whole, change nothing.
+    fn an_unclear_part_changes_nothing(kind: ForgeKind) {
+        let epic = names(kind).epic;
+        let (four, one, two) = (issue(kind, 4), issue(kind, 50), issue(kind, 51));
+        let ours = marked_part(epic, &four, 2);
+
+        let world = world(kind, 2);
+        world.forge.add_issue(&one, "The verb", &ours);
+        world.forge.add_issue(&two, "Renamed since", &ours);
+        unsettled(&world, kind, &[&one, &two]);
+        // A person closes one, and the other is the part.
+        world.forge.state().issues.get_mut(&two).expect("two").open = false;
+        let printed = lines(split_start(&world));
+        assert_eq!(printed[1], format!("part 2 {one} s4-p2 found"));
+        // A row's issue may be closed; two rows of a part may not stand.
+        world.forge.state().issues.get_mut(&one).expect("one").open = false;
+        assert_eq!(
+            lines(split_start(&world))[1],
+            format!("part 2 {one} s4-p2 kept")
+        );
+        let rows = world.run.dir.join("steps/s4/split.tsv");
+        let text = std::fs::read_to_string(&rows).expect("rows");
+        std::fs::write(&rows, format!("{text}2\t{two}\ts4-p2\n")).expect("rows");
+        let stopped = split_start(&world).expect("stopped");
+        assert_eq!(
+            stopped.lines,
+            [format!(
+                "split unsettled part 2: split.tsv has 2 rows of it, {one}, {two}: remove the wrong ones"
+            )]
+        );
+
+        for (body, why) in [
+            (marker(epic, &four, 2), "its first line does not"),
+            (body(2), "it has no marker"),
+            (
+                format!("{ours}\n{}", marker(OTHER, &four, 2)),
+                "more than one part",
+            ),
+            (old_marker(2), "its first line names no part"),
+        ] {
+            let world = self::world(kind, 2);
+            world.forge.add_issue(&one, "The verb", &body);
+            unsettled(&world, kind, &[&one, why]);
+        }
+
+        // An account that can't write filed it: it is no part.
+        let world = self::world(kind, 2);
+        world.forge.add_issue(&one, "The verb", &ours);
+        world
+            .forge
+            .state()
+            .issues
+            .get_mut(&one)
+            .expect("one")
+            .author = Some(Account {
+            id: "77".to_owned(),
+            login: "stranger".to_owned(),
+        });
+        let printed = lines(split_start(&world));
+        assert!(printed[1].ends_with(" filed"), "{printed:?}");
+        assert!(!printed[1].contains(&format!("{one} ")), "{printed:?}");
+
+        // A list the forge can't give whole.
+        let world = self::world(kind, 2);
+        world
+            .forge
+            .script_refusal("open_issues", FailureKind::Other, "more than 5000 rows");
+        let error = split_start(&world)
+            .map(|outcome| outcome.lines)
+            .expect_err("cut");
+        assert!(error.contains("more than 5000 rows"), "{error}");
+        assert!(world.forge.state().calls.is_empty());
+        assert_eq!(split_comments(&world, kind), 0);
+        assert!(!world.run.dir.join("steps/s4/split.tsv").exists());
     }
 
     /// Acceptance 8: an open issue with a part's title but no marker is not
@@ -408,6 +664,9 @@ mod split_start_tests {
         finds_a_part_filed_before_a_stop(kind);
         keeps_a_part_written_before_a_stop(kind);
         an_unmarked_issue_is_no_part(kind);
+        two_epics_keep_their_own_parts(kind);
+        an_old_marker_needs_this_epic(kind);
+        an_unclear_part_changes_nothing(kind);
         close_waits_for_the_parts(kind);
     }
 

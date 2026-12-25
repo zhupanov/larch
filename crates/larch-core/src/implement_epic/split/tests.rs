@@ -238,6 +238,40 @@ mod split_tests {
     }
 
     #[test]
+    fn a_part_is_known_by_its_marker_and_first_line() {
+        let id = PartId {
+            epic: "acme/widgets#1",
+            source: "acme/widgets#4",
+            step: "s4",
+            part: 2,
+        };
+        let of = |marker: &str| id.judge(&format!("{}\n{marker}\r\n\nadded\n", body(2)));
+        assert_eq!(of(&id.marker()), Claim::Ours);
+        assert_eq!(
+            of("<!-- implement-epic:split:s4:part-2 of Acme/Widgets#4 in ACME/widgets#1 -->"),
+            Claim::Ours
+        );
+        assert_eq!(of("<!-- implement-epic:split:s4:part-2 -->"), Claim::Old);
+        for other in [
+            "<!-- implement-epic:split:s4:part-2 of acme/widgets#4 in acme/widgets#2 -->",
+            "<!-- implement-epic:split:s4:part-2 of acme/gears#4 in acme/widgets#1 -->",
+            "<!-- implement-epic:split:s4:part-3 of acme/widgets#4 in acme/widgets#1 -->",
+            "<!-- implement-epic:split:s5:part-2 of acme/widgets#4 in acme/widgets#1 -->",
+            "<!-- implement-epic:split:s5:part-2 -->",
+        ] {
+            assert_eq!(of(other), Claim::Other, "{other}");
+            let both = of(&format!("{other}\n{}", id.marker()));
+            assert!(matches!(both, Claim::Unclear(_)), "{other}: {both:?}");
+        }
+        // A marker line that reads as none leaves only the first line.
+        let broken = of("<!-- implement-epic:split:s4:part-2 of acme/widgets#4 -->");
+        assert!(matches!(broken, Claim::Unclear(_)), "{broken:?}");
+        assert_eq!(id.judge("Someone's verb.\n"), Claim::Other);
+        let old = "<!-- implement-epic:split:s4:part-2 -->";
+        assert_eq!(id.judge(&format!("{}{old}\n", body(3))), Claim::Other);
+    }
+
+    #[test]
     fn rows_round_trip() {
         let rows = vec![Row {
             part: 2,
