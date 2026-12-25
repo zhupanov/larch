@@ -12,7 +12,8 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         checkpoint::start_run,
         ledger::{self, RUN_TSV, read_pairs, v2_loop_dir},
         looping::{
-            ENDED_FILE, LoopPlace, Stops, end_loop, epic_locks, loop_dir, record_answer, start_loop,
+            ENDED_FILE, LoopPlace, Stops, end_loop, end_printed, epic_locks, loop_dir,
+            record_answer, start_loop,
         },
         steps::{settle_two, waiting_settle},
     };
@@ -171,6 +172,33 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 &Pace::fake(0),
             )
             .expect("loop-end")
+        }
+
+        /// `loop-end` as the driver runs it, `cancel` the operator's
+        /// cancellation: its lines, the `terminal` line among them.
+        pub(in crate::implement_epic_commands::tests) fn end_as(
+            &self,
+            cancel: bool,
+        ) -> Result<Vec<String>, String> {
+            let pid = std::process::id().to_string();
+            let lookup = |name: &str| match name {
+                "LARCH_IMPLEMENT_EPIC_LOOP_PID" => Some(pid.clone()),
+                "CLAUDE_PLUGIN_ROOT" => Some("/p".to_owned()),
+                _ => None,
+            };
+            end_printed(&self.dir(), &lookup, &Pace::fake(0), cancel)
+        }
+
+        /// A directory of approval state that can't be read, a file: each
+        /// restore fails until the file is removed.
+        pub(in crate::implement_epic_commands::tests) fn break_restore(&self) -> PathBuf {
+            let state = self
+                .world
+                .scratch()
+                .join("home/.local/state/larch-implement-epic-approvals");
+            fs::create_dir_all(state.parent().expect("parent")).expect("parent");
+            fs::write(&state, "").expect("file");
+            state
         }
 
         /// Session `n`'s run, as `start-run` makes it for the id `id`.
@@ -1411,6 +1439,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                     &|_| Err("the forge is down".to_owned()),
                     &Pace::fake(0),
                     None,
+                    false,
                 )
                 .expect_err(verdict);
                 assert!(error.contains("the forge is down"), "{verdict}: {error}");
@@ -1966,8 +1995,8 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             let printed = end_at(&looped, root.path());
             assert_eq!(printed[0], "stop\ttripwire\ta reason");
             assert_eq!(printed[1], "tripped\t20.00\tfinished\t25.00");
-            assert!(printed[3].starts_with("resume\t"), "{printed:?}");
-            let command = printed[2]
+            assert!(printed[4].starts_with("resume\t"), "{printed:?}");
+            let command = printed[3]
                 .strip_prefix("raise\t")
                 .expect("raise line")
                 .replace("<dollars>", "25");
@@ -1987,10 +2016,10 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         }
     }
 
-    /// Acceptance 8: with no kept trip the run's last lines are read; with
+    /// Acceptance 8: with no kept trip the run's last lines are only named; with
     /// no run of the session, no `raise` line.
     #[test]
-    fn a_tripwire_stop_without_a_kept_trip_reads_the_last_lines() {
+    fn a_tripwire_stop_without_a_kept_trip_only_names_the_last_lines() {
         for kind in KINDS {
             let looped = Loop::new(kind);
             let id = value(&looped.start(), "id").to_owned();
@@ -2006,9 +2035,9 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             let printed = looped.end();
             assert_eq!(
                 printed[1],
-                "tripped\t20.00\tunread: its figures are under the limit, as last priced"
+                "tripped\t-\tunread: the session kept no trip; its last pricing, which may be later, says `tripwire 20.00 ok`"
             );
-            assert!(printed[2].starts_with("raise\t"), "{printed:?}");
+            assert!(printed[3].starts_with("resume\t"), "{printed:?}");
 
             looped.start();
             let elsewhere = looped.scratch().join("not-a-run");

@@ -1,5 +1,5 @@
-//! The stderr of `loop-start` and `start-run` when they refuse `--limit`,
-//! and of `migrate` when it refuses (#9393): `emit` prints `refused` once,
+//! The stderr of `loop-start` and `start-run` when they refuse `--limit`, of
+//! `loop-end` when it refuses (#9795), and of `migrate` when it refuses (#9393): `emit` prints `refused` once,
 //! before the reason.
 
 use assert_cmd::Command as AssertCommand;
@@ -16,6 +16,13 @@ fn run(args: &[&str]) -> (Option<i32>, String, String) {
 /// Run `larch implement-epic <args>` in `sandbox`, its scratch directory.
 fn run_in(sandbox: &TempDir, args: &[&str]) -> (Option<i32>, String, String) {
     let root = sandbox.path().display().to_string();
+    let args = [args, &["--scratch", &root, "--epic", EPIC]].concat();
+    run_alone(sandbox, &args)
+}
+
+/// Run `larch implement-epic <args>` in `sandbox`, with no other argument.
+fn run_alone(sandbox: &TempDir, args: &[&str]) -> (Option<i32>, String, String) {
+    let root = sandbox.path().display().to_string();
     let output = AssertCommand::cargo_bin("larch")
         .expect("larch binary")
         .env_clear()
@@ -26,7 +33,6 @@ fn run_in(sandbox: &TempDir, args: &[&str]) -> (Option<i32>, String, String) {
         .current_dir(sandbox.path())
         .arg("implement-epic")
         .args(args)
-        .args(["--scratch", &root, "--epic", EPIC])
         .output()
         .expect("run larch");
     (
@@ -42,9 +48,35 @@ fn loop_start_refuses_a_limit_that_is_no_count_once() {
         run(&["loop-start", "--limit", "two"]),
         (
             Some(1),
-            String::new(),
+            "terminal\tlifecycle-failure\n".to_owned(),
             "refused --limit is two: want a number of steps, 1 or more\n".to_owned()
         )
+    );
+}
+
+/// #9795: a refused `loop-end` ends the driver's invocation, so it names the
+/// terminal command on stdout and says why on stderr.
+#[test]
+fn loop_end_refused_names_the_terminal_command() {
+    let sandbox = TempDir::new().expect("sandbox");
+    let looped = sandbox.path().join("loop");
+    std::fs::create_dir(&looped).expect("loop");
+    for (name, text) in [
+        ("epic", "a/app#1\n"),
+        ("protocol", "2\n"),
+        ("sessions.tsv", "junk\n"),
+    ] {
+        std::fs::write(looped.join(name), text).expect("loop file");
+    }
+    let dir = looped.display().to_string();
+    let (code, stdout, stderr) = run_alone(&sandbox, &["loop-end", "--loop", &dir]);
+    assert_eq!(
+        (code, stdout.as_str()),
+        (Some(1), "terminal\tlifecycle-failure\n")
+    );
+    assert!(
+        stderr.starts_with("refused ") && stderr.lines().count() == 1,
+        "{stderr}"
     );
 }
 
