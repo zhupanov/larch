@@ -13,7 +13,7 @@ use super::{
     issuing::occurrence,
     ledger::{RUN_TSV, read_pairs},
     operator_answers::{
-        LedgerLock, hold_ledger, hold_ledger_async, lift_begun, mark_settle, pending,
+        LedgerLock, binding_of, hold_ledger, hold_ledger_async, lift_begun, mark_settle, pending,
     },
     recording::StateLock,
     steps::{dashed, keep_count, park, settle_reads},
@@ -235,7 +235,7 @@ pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
     let answered = Evidence::<Answered>::read(&dir)?;
     let asked = occurrence(&dir, Some(&run.dir), &row).map_err(refused)?;
     if pending(&dir, &answered, &asked).map_err(refused)?.is_some()
-        && !lift_begun(&dir, &run.dir, &asked).map_err(refused)?
+        && !lift_begun(&dir, Some(&run.dir), &asked).map_err(refused)?
     {
         return Err(refused(format!(
             "a settle of {reference} was cut short after it used the answer: finish it without --lift"
@@ -257,8 +257,8 @@ pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
         return settle_on_grant(&settling, &lock, rows, &row).map_err(refused);
     };
     let bound = Evidence::<Bound>::read(&dir)?;
-    let binding = bound
-        .to(&asked)
+    let binding = binding_of(&dir, &bound, &asked)
+        .map_err(refused)?
         .or_else(|| bound.behind(earlier.as_ref()?, &row.why))
         .ok_or_else(|| refused(format!("{reference} is bound to no PR")))?;
     let lift = lifts.by_answer(&answer, &binding, pr).map_err(refused)?;
@@ -570,8 +570,7 @@ fn settle_on_grant(
         .of(pr)
         .ok()
         .filter(|lift| lift.head == head && lift.question == reference && lift.grant.is_some());
-    let binding = bound
-        .to(&occurrence(dir, Some(&run.dir), row)?)
+    let binding = binding_of(dir, &bound, &occurrence(dir, Some(&run.dir), row)?)?
         .or_else(|| bound.behind(earlier.as_ref()?, &row.why))
         .ok_or_else(|| format!("{no_answer}, and {reference} is bound to no PR"))?;
     check_binding(place, &binding, &no_answer)?;

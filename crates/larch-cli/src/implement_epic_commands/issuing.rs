@@ -3,8 +3,14 @@
 //! keeps an open one's identity when another session takes it over.
 
 use super::{
-    Run, granting::read_ledger, ledger::run_root_dirs, lifting::loop_dir,
-    operator_answers::pending, recording::RecordLock, write_atomic,
+    Run,
+    granting::read_ledger,
+    ledger::run_root_dirs,
+    lifting::loop_dir,
+    operator_answers::{pending, reconcile},
+    recording::RecordLock,
+    waitlist::ADDS,
+    write_atomic,
 };
 use larch_core::implement_epic::{
     blocks::key_started,
@@ -12,7 +18,7 @@ use larch_core::implement_epic::{
     operator_answers::{
         Answered, Asked, Bound, ISSUED, Issued, Occurrence, answerable, parse_issued, render_issued,
     },
-    table::{WaitingKind, WaitingRow, parse_waiting_for},
+    table::{WaitingKind, WaitingRow, parse_list, parse_waiting_for},
     timeline::parse_timeline,
     waiting::question_number,
     work,
@@ -90,43 +96,56 @@ pub(super) struct Numbering {
     held: Option<(PathBuf, RecordLock)>,
     /// The largest number given so far.
     pub(super) given: u32,
+    /// Why the epic's earlier questions are unknown; empty when they are not.
+    unknown: String,
 }
 
 impl Numbering {
     /// Take it for `run`, whose state lock the caller holds.
     ///
     /// # Errors
-    /// Names a record that can't be read, or the lock. Refuses while the
-    /// epic's comments are unread and nothing on this machine shows its
-    /// earlier questions.
+    /// Names a record that can't be read, or the lock.
     pub(super) fn take(run: &Run) -> Result<Self, String> {
         let own = super::steps::questions_given(run)?;
-        let uncounted = run.read_kept(UNCOUNTED)?;
-        let known = |earlier: bool| {
-            if earlier || uncounted.trim().is_empty() {
-                return Ok(());
-            }
-            Err(format!(
-                "no question can be numbered: the epic's earlier ones are unknown ({}): run `checkpoint`, which reads them again",
-                uncounted.trim()
-            ))
-        };
+        let mut unknown = run.read_kept(UNCOUNTED)?.trim().to_owned();
         let Some(dir) = loop_dir(run) else {
-            known(false)?;
             return Ok(Self {
                 held: None,
                 given: own,
+                unknown,
             });
         };
         let lock = RecordLock::take(dir.join(ISSUED_LOCK), "questions", "-")?;
         let issued = read_issued(&dir)?;
-        let another = |path: &PathBuf| path.file_name() != run.dir.file_name();
-        known(!issued.is_empty() || runs(&dir)?.iter().any(another))?;
+        // An earlier run that counted the comments left its mark empty.
+        let counted = |path: &PathBuf| {
+            read_ledger(&path.join(UNCOUNTED)).is_ok_and(|why| why.trim().is_empty())
+                && path.join(UNCOUNTED).exists()
+        };
+        if !unknown.is_empty() && runs(&dir)?.iter().any(counted) {
+            unknown.clear();
+        }
         let given = highest(&dir, &issued)?.max(own);
         Ok(Self {
             held: Some((dir, lock)),
             given,
+            unknown,
         })
+    }
+
+    /// Check that a new question can have a number.
+    ///
+    /// # Errors
+    /// Refuses while the epic's comments are unread by this run and by every
+    /// earlier one on this machine.
+    pub(super) fn known(&self) -> Result<(), String> {
+        if self.unknown.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "no question can be numbered: the epic's earlier ones are unknown ({}): run `checkpoint`, which reads them again",
+            self.unknown
+        ))
     }
 
     /// Record the question `row` as issued by `run`, before it is listed.
@@ -143,16 +162,23 @@ impl Numbering {
     }
 }
 
-/// Whether `run` read a row asked at `since` from the epic: it started later,
-/// and a run reads the epic's rows only as it starts. A row it lists that was
+/// Whether `run` read `row` from the epic: it started after the row was
+/// asked, as a run reads the epic's rows only as it starts, and its `adds`
+/// don't name the ref as one it gave. Two starts in one second have ids a
+/// second apart, so a later id alone shows nothing. A row it lists that was
 /// asked later, or at an unknown time, may be one it asked itself.
-fn took_over(run: &Path, since: &str) -> bool {
+fn took_over(run: &Path, row: &WaitingRow) -> Result<bool, String> {
     let own = Run {
         dir: run.to_path_buf(),
     };
-    key_started(since.replace(['-', ':'], "").as_str())
+    if parse_list(&own.read_kept(ADDS)?).contains(&row.reference) {
+        return Ok(false);
+    }
+    let since = &row.since;
+    let later = key_started(since.replace(['-', ':'], "").as_str())
         .zip(key_started(&own.session().1))
-        .is_some_and(|(asked, started)| started > asked)
+        .is_some_and(|(asked, started)| started > asked);
+    Ok(later)
 }
 
 /// The occurrence of the question or person `row` that `run`, when there is
@@ -174,13 +200,14 @@ pub(super) fn occurrence(
         return Ok(known);
     }
     let mut listing = Vec::new();
+    let mut asking = 0;
     for path in runs(dir)? {
         if listed(&path)?.contains(row) || run == Some(path.as_path()) {
+            asking += u32::from(!took_over(&path, row)?);
             listing.push(path);
         }
     }
-    let asking = |path: &&PathBuf| !took_over(path, &row.since);
-    if listing.iter().filter(asking).count() > 1 {
+    if asking > 1 {
         listing = vec![dir.to_path_buf()];
     } else if listing.is_empty() {
         listing.push(run.unwrap_or(dir).to_path_buf());
@@ -198,35 +225,46 @@ pub(super) fn occurrence(
 /// the answer and lists the row again as it was. So is a row the last run
 /// before `own` was left with, when an answer to the same words may be its
 /// own: it is held until the operator answers it again. A row whose ref
-/// `open` has, or a person row whose step is not `unfinished`, is left out.
+/// `open` has, or a person row whose step is not `unfinished`, is left out,
+/// and so is each asking of a ref but the last: a later one, of other steps
+/// too, supersedes it, and its answer with it. `body` is the epic's
+/// description as read now, which shows what a checkpoint cut short
+/// published.
 ///
 /// # Errors
 /// Names a record that can't be read or written.
 pub(super) fn unpublished(
     dir: &Path,
     own: Option<&Path>,
-    open: &[WaitingRow],
+    (open, body): (&[WaitingRow], &str),
     unfinished: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<WaitingRow>, String> {
     let answered = Evidence::<Answered>::read(dir)?;
-    let mut rows: Vec<WaitingRow> = read_issued(dir)?.iter().map(Issued::row).collect();
+    let (runs, mut rows) = (runs(dir)?, Vec::new());
+    reconcile(dir, &runs, body)?;
     let mut last = Vec::new();
-    for run in runs(dir)? {
+    for run in runs {
         if own.is_some_and(|own| own.file_name() == run.file_name()) {
             continue;
         }
         last = listed(&run)?;
         rows.extend(last.iter().cloned());
     }
-    // The last asking of a ref comes first, and is the one taken.
+    // The last asking of a ref comes first, of two at one time the one issued
+    // last, and is the only one considered.
+    rows.extend(read_issued(dir)?.iter().map(Issued::row));
+    rows.reverse();
     rows.sort_by(|one, other| other.since.cmp(&one.since));
+    let mut seen: Vec<String> = open.iter().map(|row| row.reference.clone()).collect();
     let mut found: Vec<WaitingRow> = Vec::new();
     for row in rows {
-        let taken = |other: &WaitingRow| other.reference == row.reference;
+        if seen.contains(&row.reference) {
+            continue;
+        }
+        seen.push(row.reference.clone());
         if !answerable(row.kind)
             || !answered.mentions(&row.reference, &row.why)
             || (row.kind == WaitingKind::Person && !unfinished(&row.reference))
-            || open.iter().chain(&found).any(taken)
         {
             continue;
         }
@@ -278,18 +316,17 @@ pub(super) fn asks(session: &str, timeline: &str) -> Vec<Ask> {
 }
 
 /// The keys of the sessions recorded in the loop directory `dir` as listing
-/// the question `row`.
+/// the question `row`, with its words and steps.
 ///
 /// # Errors
 /// Names `questions.tsv` when it can't be read.
 pub(super) fn sessions_of(dir: &Path, row: &WaitingRow) -> Result<Vec<String>, String> {
     let issued = read_issued(dir)?;
-    let theirs = issued
-        .iter()
-        .filter(|own| own.reference == row.reference && own.since == row.since);
+    let theirs = Occurrence::of(&issued, row).map_or_default(|asked| asked.runs().to_vec());
     Ok(theirs
-        .map(|own| Run {
-            dir: PathBuf::from(&own.run),
+        .iter()
+        .map(|run| Run {
+            dir: PathBuf::from(run),
         })
         .filter(|run| run.exists("session"))
         .map(|run| run.session().1)

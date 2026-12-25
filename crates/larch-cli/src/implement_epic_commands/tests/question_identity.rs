@@ -10,13 +10,16 @@ mod question_identity_tests {
         Outcome, Run, WaitingAddArgs, WaitingSettleArgs,
         binding::Pace,
         checkpoint::check_waiting,
-        issuing::{asks, carried_item},
+        granting::end_all,
+        issuing::{asks, carried_item, occurrence, sessions_of},
         looping::record_answer,
+        operator_answers::publishing,
         origins::read_inbox,
         steps::{waiting_add, waiting_settle},
     };
     use larch_core::implement_epic::{
         forge::{FailureKind, ForgeKind},
+        grants::hold_entry,
         operator_answers::{ANSWERED_HEADER_60, BOUND_HEADER},
         table::{Step, StepKind, WaitingKind, WaitingRow},
     };
@@ -221,14 +224,15 @@ mod question_identity_tests {
     #[test]
     fn a_person_row_asked_again_inherits_no_answer() {
         for kind in KINDS {
-            for earlier_larch in [false, true] {
+            for (earlier_larch, at_once) in [(false, false), (true, false), (false, true)] {
                 let looped = epic(kind);
                 let (first, _) = session(&looped, 1);
                 person(&first, None);
-                // Asked a while ago, not in this very second.
-                let mut rows = first.waiting().expect("rows");
-                rows[0].since = "2026-01-01T00:00:00Z".to_owned();
-                first.save_waiting(&rows).expect("rows");
+                if !at_once {
+                    let mut rows = first.waiting().expect("rows");
+                    rows[0].since = "2026-01-01T00:00:00Z".to_owned();
+                    first.save_waiting(&rows).expect("rows");
+                }
                 sign(&looped, "not yet");
                 settle_person(&first);
                 ask_person(&first);
@@ -321,6 +325,82 @@ mod question_identity_tests {
                 settle(&second, None).expect_err("held");
                 answer(&looped, "Yes, b too.", None).expect("asked again");
                 settle(&second, None).expect("settled");
+                // The first asking, and its answer, went with that.
+                checkpoint(&second);
+                looped.end();
+                let (third, given) = session(&looped, 3);
+                assert_eq!(given, "");
+                assert_eq!(third.waiting().expect("rows"), []);
+            }
+        }
+    }
+
+    /// A person step named like a question, answered between sessions, takes
+    /// its answer when its row, which no checkpoint published, comes back.
+    #[test]
+    fn a_person_step_named_q1_takes_its_answer() {
+        for kind in KINDS {
+            let looped = epic(kind);
+            let (first, _) = session(&looped, 1);
+            let mut table = first.table().expect("table");
+            table.steps.push(Step::new("q1", StepKind::Person, None));
+            first.save_table(&table).expect("table");
+            checkpoint(&first);
+            waiting_add(&WaitingAddArgs {
+                run: first.dir,
+                kind: "person".to_owned(),
+                reference: "q1".to_owned(),
+                holds: "a".to_owned(),
+                why: WHY.to_owned(),
+                lift: None,
+            })
+            .map(|_: Outcome| ())
+            .expect("asked");
+            looped.end();
+            answer(&looped, "done", None).expect("answer");
+            let (second, given) = session(&looped, 2);
+            assert_eq!(given, entry("done"));
+            assert_eq!(settle(&second, None), Ok(vec!["settled\tq1".to_owned()]));
+        }
+    }
+
+    /// A checkpoint cut short after the epic was written, before its settles'
+    /// marks went, is finished by the next start: nothing comes back.
+    #[test]
+    fn a_checkpoint_cut_short_after_its_write_brings_nothing_back() {
+        for kind in KINDS {
+            for saved in [true, false] {
+                let looped = epic(kind);
+                let (first, _) = session(&looped, 1);
+                ask(&first);
+                checkpoint(&first);
+                answer(&looped, "Yes.", None).expect("answer");
+                settle(&first, None).expect("settled");
+                let marks = looped.dir().join("settling");
+                let marked = fs::read_to_string(&marks).expect("marks");
+                let before = first.read("epic.md");
+                // The checkpoint's record, as it was before the marks went.
+                let record = || {
+                    let folded = body(&looped);
+                    publishing(&first, &marked, [&folded, &first.read("epic.md")])
+                };
+                checkpoint(&first);
+                record().expect("record");
+                fs::write(&marks, &marked).expect("marks");
+                if saved {
+                    // Another hand changed the epic since.
+                    let mut state = looped.world.forge.state();
+                    let epic = state.issues.get_mut(looped.epic).expect("epic");
+                    epic.body.push_str("\nA note.\n");
+                    drop(state);
+                } else {
+                    first.write("epic.md", &before).expect("not saved yet");
+                }
+                looped.end();
+                let (second, given) = session(&looped, 2);
+                assert_eq!(given, "");
+                assert_eq!(second.waiting().expect("rows"), []);
+                assert_eq!(fs::read_to_string(&marks).expect("marks"), "");
             }
         }
     }
@@ -331,7 +411,11 @@ mod question_identity_tests {
     #[test]
     fn runs_that_may_have_asked_apart_share_no_answer() {
         for kind in KINDS {
-            for (since, apart) in [("-", true), ("asked", false)] {
+            for (since, adds, apart) in [
+                ("-", false, true),
+                ("asked", false, false),
+                ("asked", true, true),
+            ] {
                 let looped = epic(kind);
                 let (first, _) = session(&looped, 1);
                 looped.end();
@@ -340,11 +424,20 @@ mod question_identity_tests {
                     kind: WaitingKind::Question,
                     reference: "q1".to_owned(),
                     holds: vec!["a".to_owned()],
-                    since: if apart { since } else { "2026-01-01T00:00:00Z" }.to_owned(),
+                    since: if since == "-" {
+                        since
+                    } else {
+                        "2026-01-01T00:00:00Z"
+                    }
+                    .to_owned(),
                     why: WHY.to_owned(),
                 };
                 for run in [&first, &second] {
                     run.save_waiting(std::slice::from_ref(&row)).expect("rows");
+                    if adds {
+                        // It gave the ref itself, whatever its id says.
+                        run.write("adds", "q1\n").expect("adds");
+                    }
                 }
                 looped.end();
                 let dir = looped.dir();
@@ -380,8 +473,21 @@ mod question_identity_tests {
             checkpoint(&first);
             looped.end();
             let dir = looped.dir();
-            let others = "#### hold\n\nInput: 1\n\nWords: stop\n\n";
-            let stale = format!("{}{others}", entry("Of another q1."));
+            end_all(&dir, "stop", &Pace::fake(0)).expect("hold");
+            let kept = fs::read_to_string(dir.join("inputs.tsv")).expect("inputs");
+            let input = kept
+                .lines()
+                .rfind(|line| line.contains("\thold all\t"))
+                .and_then(|line| line.split('\t').next())
+                .expect("the hold's input");
+            let others = &hold_entry(input, "stop");
+            // Its own words look like the operator's other entries.
+            let stale = format!(
+                "{}{others}",
+                entry(
+                    "Of another q1.\n\n#### hold\n\nInput: 0\n\nWords: go\n\n#### grant g1\n\nProjects: a/b\n\nWords: all"
+                )
+            );
             fs::write(dir.join("answers.md"), &stale).expect("answers");
             let (_, told) = session(&looped, 2);
             assert!(told.starts_with(others), "{told}");
@@ -390,6 +496,10 @@ mod question_identity_tests {
                 "{told}"
             );
             assert!(!told.contains("Of another q1."), "{told}");
+            assert!(
+                !told.contains("Input: 0") && !told.contains("grant g1"),
+                "{told}"
+            );
             answer(&looped, "Yes.", None).expect("answer");
             looped.end();
             fs::write(dir.join("answers.md"), &stale).expect("answers");
@@ -436,6 +546,72 @@ mod question_identity_tests {
             checkpoint(&second);
             assert_eq!(ask(&second), ["waiting q2 added"]);
         }
+    }
+
+    /// Neither a row the epic lists nor another run that could not read the
+    /// comments shows the earlier numbers; a question listed keeps its own.
+    #[test]
+    fn an_open_row_shows_no_earlier_numbers() {
+        for kind in KINDS {
+            let looped = epic(kind);
+            let (first, _) = session(&looped, 1);
+            ask(&first);
+            answer(&looped, "Yes.", None).expect("answer");
+            settle(&first, None).expect("settled");
+            person(&first, None);
+            checkpoint(&first);
+            looped.end();
+            let root = looped.dir().parent().expect("root").to_path_buf();
+            fs::remove_dir_all(root).expect("nothing local");
+            for n in [1, 2] {
+                let printed = looped.start();
+                looped
+                    .world
+                    .forge
+                    .script_refusal("comments", FailureKind::Rejected, "down");
+                let (run, _) = begin(&looped, n, &printed);
+                assert_eq!(run.waiting().expect("rows").len(), 1);
+                let refused = waiting_add(&WaitingAddArgs {
+                    run: run.dir,
+                    kind: "question".to_owned(),
+                    reference: "-".to_owned(),
+                    holds: "a".to_owned(),
+                    why: WHY.to_owned(),
+                    lift: None,
+                })
+                .expect_err("no number is known");
+                assert!(refused.contains("earlier ones are unknown"), "{refused}");
+                looped.end();
+            }
+            let (third, _) = session(&looped, 3);
+            assert_eq!(ask(&third), ["waiting q2 added"]);
+        }
+    }
+
+    /// The sessions of a question are those of its own words and steps, not
+    /// of another of the same ref and time.
+    #[test]
+    fn a_questions_sessions_are_its_own() {
+        let looped = epic(ForgeKind::GitHub);
+        let (first, _) = session(&looped, 1);
+        looped.end();
+        let (second, _) = session(&looped, 2);
+        let row = |why: &str, hold: &str| WaitingRow {
+            kind: WaitingKind::Question,
+            reference: "q1".to_owned(),
+            holds: vec![hold.to_owned()],
+            since: "-".to_owned(),
+            why: why.to_owned(),
+        };
+        let (one, other, wider) = (row("One?", "a"), row("Other?", "a"), row("One?", "b"));
+        let dir = looped.dir();
+        for (run, listed) in [(&first, &one), (&second, &other)] {
+            occurrence(&dir, Some(&run.dir), listed).expect("recorded");
+        }
+        let of = |row| sessions_of(&dir, row).expect("sessions");
+        assert_eq!(of(&one), [first.session().1]);
+        assert_eq!(of(&other), [second.session().1]);
+        assert_eq!(of(&wider), Vec::<String>::new());
     }
 
     /// Acceptance 3 and 4: an open `q1` of an earlier larch keeps its ref,

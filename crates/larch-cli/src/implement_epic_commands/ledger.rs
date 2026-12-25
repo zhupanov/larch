@@ -662,7 +662,7 @@ pub fn start_session(
         || "steps\tnone".to_owned(),
         |state| tabbed(&blocks::steps_line(&state.table)),
     );
-    let given = delivery(dir, state.as_ref())?;
+    let given = delivery(dir, state.as_ref(), start.body)?;
     let spend = spend_line(start.comments);
     let transcript = start.transcript.display().to_string();
     let transcript_id = transcript_id_of(start.transcript)?;
@@ -822,7 +822,11 @@ fn kept_limit(dir: &Path) -> String {
 /// question entries of `answers.md` are given only so, from the ledger: one
 /// that no such question owns is withheld, and says so. Empty when there is
 /// nothing.
-fn delivery(dir: &Path, state: Option<&blocks::DurableState>) -> Result<String, String> {
+fn delivery(
+    dir: &Path,
+    state: Option<&blocks::DurableState>,
+    body: &str,
+) -> Result<String, String> {
     let answers = super::granting::read_ledger(&dir.join("answers.md"))?;
     let open = state.map_or(&[][..], |state| &state.waiting);
     let mut listed = Vec::new();
@@ -832,7 +836,7 @@ fn delivery(dir: &Path, state: Option<&blocks::DurableState>) -> Result<String, 
     reopen(dir, &listed)?;
     let mut asked: Vec<Occurrence> = listed.into_iter().map(|(_, asked)| asked).collect();
     let unfinished = |step: &str| state.is_some_and(|state| state.table.unfinished(step));
-    for row in unpublished(dir, None, open, &unfinished)? {
+    for row in unpublished(dir, None, (open, body), &unfinished)? {
         asked.push(occurrence(dir, None, &row)?);
     }
     for row in parse_asked(&super::granting::read_ledger(&dir.join(ASKED))?)? {
@@ -841,7 +845,10 @@ fn delivery(dir: &Path, state: Option<&blocks::DurableState>) -> Result<String, 
             asked.push(occurrence_asked(dir, &row)?);
         }
     }
-    let (mut given, untold) = Evidence::<Answered>::read(dir)?.parted(&answers);
+    let (mut given, untold) = {
+        let genuine = super::granting::given_entries(dir)?;
+        Evidence::<Answered>::read(dir)?.parted(&answers, &genuine)
+    };
     let owed = owed(dir, &asked, "")?;
     for reference in untold {
         if !in_answers_md(&owed, &reference) && !in_answers_md(&given, &reference) {

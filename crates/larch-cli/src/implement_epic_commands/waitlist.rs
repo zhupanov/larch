@@ -6,12 +6,15 @@ use super::{
     Outcome, Run, RunArgs, Verb, WaitingAddArgs,
     binding::Pace,
     issuing::Numbering,
+    lifting::loop_dir,
     operator_answers::{consume, drop_marks, hold_run_ledger, settling},
     recording::StateLock,
     steps::{dashed, keep_count, park, parked, questions_given, step_local, step_status},
 };
 use larch_core::implement_epic::{
+    evidence::Evidence,
     forge::{ChangeState, Mergeability, RunForge},
+    operator_answers::Answered,
     ops::Op,
     scheduler::waiting_line,
     table::{
@@ -25,7 +28,7 @@ use std::{fs, io::ErrorKind};
 
 /// The run file recording each question ref an add gave, written before
 /// its row, so a retry knows the ref is its own.
-const ADDS: &str = "adds";
+pub(super) const ADDS: &str = "adds";
 
 /// Record the new question `row`: in the loop's `questions.tsv`, in `adds`
 /// and in the run's question counter.
@@ -267,7 +270,13 @@ pub(super) fn add_row_locked(
     } else {
         None
     };
-    let now = utc_now();
+    let mut now = utc_now();
+    if kind == WaitingKind::Person
+        && !rows.iter().any(|row| row.reference == reference)
+        && let Some(dir) = loop_dir(run)
+    {
+        now = Evidence::<Answered>::read(&dir)?.past(reference, &now);
+    }
     let request = Request {
         kind,
         reference,
@@ -299,6 +308,9 @@ pub(super) fn add_row_locked(
         Change::Kept | Change::Retried => {}
         Change::Added | Change::Changed => {
             if added.change == Change::Added {
+                if let Some(numbering) = &numbering {
+                    numbering.known()?;
+                }
                 drop_marks(run, &added.reference)?;
             }
             if let (Change::Added, Some(numbering)) = (added.change, &numbering) {
@@ -529,6 +541,7 @@ fn author_closed(run: &Run, rows: &mut Vec<WaitingRow>, index: usize) -> Result<
     if let Some(question) = rows.pop() {
         rows.insert(index, question);
     }
+    numbering.known()?;
     drop_marks(run, &added.reference)?;
     record_add(run, &numbering, &added.row)?;
     run.save_waiting(rows)?;

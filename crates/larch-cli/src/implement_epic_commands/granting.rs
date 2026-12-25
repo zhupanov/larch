@@ -22,7 +22,7 @@ use larch_core::implement_epic::{
     },
     ledger::cell_text,
     operator_answers::{ASKED, parse_asked},
-    origins::{Input, WORDS, Word, cut_hold, parse_words, put_hold, said, take_grant},
+    origins::{Input, WORDS, Word, cut_hold, hold_inputs, parse_words, put_hold, said, take_grant},
     table::project_of,
     utc_now,
 };
@@ -93,6 +93,17 @@ fn under_way(dir: &Path) -> Result<String, String> {
         return Err("no loop is under way: the loop's ledger records its end".to_owned());
     }
     Ok(id)
+}
+
+/// What tells whether an `answers.md` entry is a grant or hold the ledgers of
+/// `dir` record.
+///
+/// # Errors
+/// Names a ledger that can't be read.
+pub(super) fn given_entries(dir: &Path) -> Result<impl Fn(&str) -> bool, String> {
+    let grants = Evidence::<Grant>::read(dir)?;
+    let holds: Vec<String> = hold_inputs(&read_inputs(dir)?).map(hold_head).collect();
+    Ok(move |entry: &str| grants.gave(entry) || holds.iter().any(|head| entry.starts_with(head)))
 }
 
 /// Append `entry` to the loop's `answers.md`; when it can't be read or

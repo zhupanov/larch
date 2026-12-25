@@ -18,7 +18,7 @@ use super::{
 };
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::implement_epic::{
-    blocks,
+    blocks::{self, parts},
     evidence::{Checked, Evidence},
     grants::answer_by,
     ledger::cell_text,
@@ -51,6 +51,13 @@ const SETTLING: &str = "settling";
 /// share while each holds only its own state lock. It is taken last, after
 /// the ledger lock and the state lock, and held for that one change.
 const SETTLING_LOCK: &str = "settling.lock";
+
+/// The run's record of the settles its checkpoint is about to publish.
+const PUBLISHING: &str = "publishing";
+
+/// How a line of [`PUBLISHING`] with a description's hash starts; no mark's
+/// ref holds a space.
+const BODY: &str = "body ";
 
 fn read(dir: &Path, name: &str) -> String {
     fs::read_to_string(dir.join(name)).unwrap_or_default()
@@ -160,30 +167,106 @@ pub(super) fn mark_settle(
     replace_marks(dir, reference, &mark)
 }
 
-/// Whether `run` was cut short in a settle of `asked` that lifts, which it
-/// alone can finish.
+/// Whether a settle of `asked` that lifts was cut short: in `run`, or in any
+/// run with `None`.
 ///
 /// # Errors
 /// Names `settling` when it is there but can't be read.
-pub(super) fn lift_begun(dir: &Path, run: &Path, asked: &Occurrence) -> Result<bool, String> {
+pub(super) fn lift_begun(
+    dir: &Path,
+    run: Option<&Path>,
+    asked: &Occurrence,
+) -> Result<bool, String> {
     let text = read_ledger(&dir.join(SETTLING))?;
-    let run = run.display().to_string();
-    Ok(Mark::of(&text, asked).is_some_and(|mark| mark.lifts && mark.run == run))
+    let run = run.map(|run| run.display().to_string());
+    Ok(Mark::of(&text, asked)
+        .is_some_and(|mark| mark.lifts && run.is_none_or(|run| mark.run == run)))
 }
 
-/// Drop the marks in `before`, the text of `settling` before a checkpoint of
-/// `run` wrote the epic, of the run's settles whose row the description it
-/// confirmed no longer lists: those are published, and their answers
-/// finished with (#9782).
+/// The binding of `asked`: the open one, or the newest, used or not, when a
+/// lift's settle was cut short, since that settle may have used it.
+///
+/// # Errors
+/// As [`lift_begun`].
+pub(super) fn binding_of<'a>(
+    dir: &Path,
+    bound: &'a Evidence<Bound>,
+    asked: &Occurrence,
+) -> Result<Option<Checked<'a, Bound>>, String> {
+    if let Some(open) = bound.to(asked) {
+        return Ok(Some(open));
+    }
+    let begun = lift_begun(dir, None, asked)?;
+    Ok(begun.then(|| bound.asked(asked)).flatten())
+}
+
+/// Record in `run`, before a checkpoint writes the epic, what it publishes:
+/// the marks of the run's settles in `before`, the text of `settling` before
+/// the checkpoint read the list, and the hashes of `bodies`, the description
+/// folded and unfolded. A checkpoint cut short after that write is told by
+/// them ([`reconcile`]).
+///
+/// # Errors
+/// Names the file when it can't be written.
+pub(super) fn publishing(run: &Run, before: &str, bodies: [&str; 2]) -> Result<(), String> {
+    let own = run.dir.display().to_string();
+    let mut text = String::new();
+    for line in before.lines() {
+        if Mark::read(line).is_some_and(|mark| mark.run == own) {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    if text.is_empty() {
+        return Ok(());
+    }
+    for body in bodies {
+        let hash = parts::payload_hash(body);
+        text.push_str(BODY);
+        text.push_str(&hash);
+        text.push('\n');
+    }
+    run.write(PUBLISHING, &text)
+}
+
+/// Drop the marks of the settles that a checkpoint of `run` published, once
+/// the run's `epic.md` holds the description that was confirmed (#9782).
 ///
 /// # Errors
 /// Names a file that can't be read or written, or the lock.
-pub(super) fn published(run: &Run, before: &str) -> Result<(), String> {
-    let Some(dir) = loop_dir(run).filter(|_| !before.is_empty()) else {
+pub(super) fn published(run: &Run) -> Result<(), String> {
+    loop_dir(run).map_or(Ok(()), |dir| finish_publishing(&dir, run, ""))
+}
+
+/// Finish what a checkpoint of any of `runs` published but, cut short, left
+/// marked: its write is confirmed when `body`, the epic's description as it
+/// is read now, or the run's own confirmed `epic.md` is the one it wrote.
+///
+/// # Errors
+/// As [`published`].
+pub(super) fn reconcile(dir: &Path, runs: &[PathBuf], body: &str) -> Result<(), String> {
+    for path in runs {
+        finish_publishing(dir, &Run { dir: path.clone() }, body)?;
+    }
+    Ok(())
+}
+
+/// Drop the marks in `run`'s [`PUBLISHING`] whose row the description it
+/// wrote no longer lists, when `body` or its `epic.md` shows that write.
+fn finish_publishing(dir: &Path, run: &Run, body: &str) -> Result<(), String> {
+    let before = run.read_kept(PUBLISHING)?;
+    if before.is_empty() {
+        return Ok(());
+    }
+    let kept = run.read_kept("epic.md")?;
+    let wrote = |body: &&str| {
+        let line = format!("{BODY}{}", parts::payload_hash(body));
+        !body.is_empty() && before.lines().any(|own| own == line)
+    };
+    let Some(confirmed) = [body, &kept].into_iter().find(wrote) else {
         return Ok(());
     };
-    let listed = blocks::read_state(&run.read_kept("epic.md")?, 2)?
-        .map_or_default(|read| read.state.waiting);
+    let listed = blocks::read_state(confirmed, 2)?.map_or_default(|read| read.state.waiting);
     let own = run.dir.display().to_string();
     let gone = |line: &str| {
         before.lines().any(|kept| kept == line)
@@ -202,10 +285,10 @@ pub(super) fn published(run: &Run, before: &str) -> Result<(), String> {
         next.push_str(line);
         next.push('\n');
     }
-    if next == text {
-        return Ok(());
+    if next != text {
+        write_atomic(&path, &next)?;
     }
-    write_atomic(&path, &next)
+    run.write(PUBLISHING, "")
 }
 
 /// The answer that an unpublished settle of `asked` used, by the marks
@@ -474,11 +557,14 @@ pub fn record(
             "{reference} is answered already: its settle was cut short, and run again it finishes with that answer"
         ));
     }
-    if let Some(run) = &found.run
-        && lift_begun(dir, run, &found.asked)?
-    {
+    if lift_begun(dir, found.run.as_deref(), &found.asked)? {
         return Err(format!(
-            "{reference} is answered already: its lift was cut short, and `waiting-settle --lift` run again finishes it"
+            "{reference} is answered already: its lift was cut short, and `waiting-settle --lift` run again{} finishes it",
+            if found.run.is_none() {
+                " in the next session"
+            } else {
+                ""
+            }
         ));
     }
     let bindings = Evidence::<Bound>::read(dir)?;
@@ -487,7 +573,7 @@ pub fn record(
     row.scope.clone_from(&found.asked.scope);
     let mut lines = vec![format!("answered\t{reference}")];
     let mut ended = Vec::new();
-    let binding = bindings.to(&found.asked);
+    let binding = binding_of(dir, &bindings, &found.asked)?;
     if binding.is_some() == grant.is_some() {
         let bound = binding
             .as_ref()

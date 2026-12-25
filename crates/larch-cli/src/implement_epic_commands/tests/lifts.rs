@@ -921,6 +921,61 @@ mod lifts_tests {
         }
     }
 
+    /// #9782: a settle on a standing grant stopped after any of its writes
+    /// takes no answer once its session ended, and the next session finishes
+    /// it.
+    #[test]
+    fn a_grant_lift_cut_short_is_finished_by_the_next_session() {
+        for kind in KINDS {
+            for written in 1..=6 {
+                let (looped, run) = running(kind);
+                let (dir, five) = (looped.dir(), pr(kind, 5));
+                add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
+                let app = names(kind).app;
+                let words = format!("lift approvals for {app}");
+                give(&dir, app, &words, &Pace::fake(0)).expect("grant");
+                let asked = Run::open(&run).expect("run").waiting().expect("rows");
+                let kept = [
+                    dir.join("settling"),
+                    run.join("lifts"),
+                    dir.join(BOUND),
+                    dir.join("granted.tsv"),
+                    run.join("steps/s1/log.md"),
+                    run.join("parked"),
+                    run.join("waiting.tsv"),
+                ];
+                let before = kept.each_ref().map(|path| fs::read_to_string(path).ok());
+                settle(&run, "q1", Some(&five)).expect("lifted");
+                for (path, text) in kept.iter().zip(&before).skip(written) {
+                    match text {
+                        Some(text) => fs::write(path, text).expect("as before"),
+                        None => fs::remove_file(path).expect("not there"),
+                    }
+                }
+                let next = run.join("continuation.md");
+                fs::write(&next, CONTINUATION).expect("continuation");
+                looped.hand_back(1, "next", &run, &next.display().to_string(), "-");
+                looped.end();
+                for given in [None, Some("lift"), Some("hold")] {
+                    let why = record_answer(&dir, "q1", "hold", given, &Pace::fake(0))
+                        .expect_err("a second answer");
+                    assert!(why.contains("answered already"), "{written}: {why}");
+                }
+                let id = value(&looped.start(), "id").to_owned();
+                let second = looped.run(2, &id);
+                table(&second, kind, &head('a'));
+                let opened = Run::open(&second).expect("run");
+                opened.save_waiting(&asked).expect("read from the epic");
+                let why = record_answer(&dir, "q1", "hold", None, &Pace::fake(0))
+                    .expect_err("still a lift question");
+                assert!(why.contains("is bound to"), "{written}: {why}");
+                settle(&second, "q1", Some(&five)).unwrap_or_else(|why| panic!("{written}: {why}"));
+                assert_eq!(opened.waiting().expect("rows"), []);
+                assert_eq!(file(&second.join("lifts")).lines().count(), 1);
+            }
+        }
+    }
+
     /// #9773: larch asking its question again while a settle that logged the
     /// answer is unfinished logs no second ask, and an ask its add left out is
     /// logged before the answer.

@@ -12,7 +12,7 @@ use super::{
     locks::{EpicLocks, alive, hold, lock_dir, unlock, write_line},
     loop_driver::{LoopRow, at_checkpoint},
     looping::loop_skill,
-    operator_answers::{consume, hold_run_ledger, published, settling},
+    operator_answers::{consume, hold_run_ledger, published, publishing, settling},
     read_file,
     steps::{
         add_question, epic_and_children, park, parked, post_comment_once, question_reads, step_op,
@@ -175,7 +175,7 @@ fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> 
             }
             None => lines.push("state none".to_owned()),
         }
-        relist(&run, args)?;
+        relist(&run, args, &view.body)?;
         let limit_at = lines.len();
         if let Some(limit) = limit {
             allowance::open(&run, limit)?;
@@ -203,7 +203,7 @@ fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> 
 /// Protocol 2: list again in `run` each answered question of an earlier
 /// session of the loop that ended before it published it, so that a settle
 /// finds it.
-fn relist(run: &Run, args: &StartRunArgs) -> Result<(), String> {
+fn relist(run: &Run, args: &StartRunArgs, body: &str) -> Result<(), String> {
     let Some(dir) = args.loop_dir.as_deref().filter(|dir| dir.is_dir()) else {
         return Ok(());
     };
@@ -212,7 +212,7 @@ fn relist(run: &Run, args: &StartRunArgs) -> Result<(), String> {
     }
     let (table, mut rows) = (run.table()?, run.waiting()?);
     let unfinished = |step: &str| table.unfinished(step);
-    let more = super::issuing::unpublished(dir, Some(&run.dir), &rows, &unfinished)?;
+    let more = super::issuing::unpublished(dir, Some(&run.dir), (&rows, body), &unfinished)?;
     if more.is_empty() {
         return Ok(());
     }
@@ -1263,8 +1263,8 @@ async fn write_locked(
     );
     let line = write_line("checkpoint", &epic, &key);
     hold(pace, &locks.write, &line).await?;
-    let writer = blocks::writer_line(&key, &started);
-    let result = match write_tries(forge, run, &epic, epic_closed, &key, &started, &writer).await {
+    let result = write_tries(forge, run, &epic, epic_closed, &key, &started).await;
+    let result = match result.and_then(|written| published(run).map(|()| written)) {
         Ok((changes, notes, written)) => {
             let mut lines = vec![written.line(forge.kind())];
             lines.extend(clean_parts(forge, &epic, &written.body).await);
@@ -1386,8 +1386,10 @@ async fn write_tries(
     epic_closed: bool,
     key: &str,
     started: &str,
-    writer: &str,
 ) -> Result<(Vec<String>, String, Written), String> {
+    let writer = blocks::writer_line(key, started);
+    // The settles whose rows left the list before the body is composed.
+    let settles = settling(run)?.map_or_default(|(_, text)| text);
     let read = async || {
         forge
             .read_epic(epic)
@@ -1406,7 +1408,7 @@ async fn write_tries(
         let unfolded = parts::unfold(forge, epic, &before).await?;
         // Under protocol 2 a closed epic's run has ended, flag or not.
         let (composed, changes, notes) =
-            compose_body(forge, run, &unfolded, epic_closed || !open, Some(writer)).await?;
+            compose_body(forge, run, &unfolded, epic_closed || !open, Some(&writer)).await?;
         let plan = parts::plan_fold(&composed, forge.kind())?;
         let ids = post_parts(forge, epic, &plan, &parts::listings(&before)?, &mut posted).await?;
         let body = plan.render(&ids)?;
@@ -1414,6 +1416,7 @@ async fn write_tries(
             body,
             fold: plan.fold,
         };
+        publishing(run, &settles, [&body, &composed])?;
         if body == before {
             keep_body(run, &composed)?;
             return Ok((changes, notes, written(body)));
@@ -1521,15 +1524,12 @@ pub async fn checkpoint_with(
     let epic = run.epic();
     let (_, key) = run.session();
     let counted = count_again(forge, &epic, run, &key).await?;
-    let settles = settling(run)?.map_or_default(|(_, text)| text);
     let (costs_text, price_lines, mut exit, loop_row) =
         costs(run, &settings, transcripts, late, note, pace.now_millis());
     // Read before the body is written, so a malformed ledger writes nothing.
     let timeline_text = timeline(run)?;
     let (changes, notes, written) = if run.protocol()? == 2 {
-        let written = write_locked(forge, pace, run, &settings, epic_closed).await?;
-        published(run, &settles)?;
-        written
+        write_locked(forge, pace, run, &settings, epic_closed).await?
     } else {
         let view = forge
             .read_epic(&epic)

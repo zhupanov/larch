@@ -1462,7 +1462,9 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             let shown = run.display().to_string();
             assert_eq!(
                 file(&looped.dir(), "asked.tsv"),
-                format!("{ASKED_HEADER}\nq1\t-\tWhich way?\t{shown}\nq2\t-\t{MERGE}\t{shown}\n")
+                format!(
+                    "{ASKED_HEADER}\nq1\t-\tWhich way?\t{shown}\tquestion\nq2\t-\t{MERGE}\t{shown}\tquestion\n"
+                )
             );
             assert_eq!(
                 answer(&looped, "q2", "Go ahead: merge it first."),

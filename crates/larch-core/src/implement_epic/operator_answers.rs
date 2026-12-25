@@ -18,7 +18,9 @@ pub const ASKED: &str = "asked.tsv";
 pub const ANSWERED: &str = "answered.tsv";
 /// The loop's ledger lock, in the loop directory.
 pub const LEDGER_LOCK: &str = "ledger.lock";
-pub const ASKED_HEADER: &str = "ref\tholds\tquestion\trun";
+pub const ASKED_HEADER: &str = "ref\tholds\tquestion\trun\tkind";
+/// The header an earlier larch wrote: its rows name no kind.
+pub const ASKED_HEADER_60: &str = "ref\tholds\tquestion\trun";
 pub const ANSWERED_HEADER: &str =
     "run\tref\tgrant\tpr\thead\tused\tanswer\tquestion\tsince\tscope\twords";
 /// The header an earlier larch wrote: its rows name no asking and no words.
@@ -34,6 +36,8 @@ pub struct Asked {
     pub question: String,
     /// The run directory that asked it.
     pub run: String,
+    /// The row's kind; `None` in an earlier larch's file.
+    pub kind: Option<WaitingKind>,
 }
 
 /// Whether the operator answers a waiting row of `kind`: a question, or a
@@ -54,6 +58,7 @@ pub fn asked_rows(rows: &[WaitingRow], run: &str) -> Vec<Asked> {
             holds: holds_text(&row.holds),
             question: row.why.clone(),
             run: run.to_owned(),
+            kind: Some(row.kind),
         })
         .collect()
 }
@@ -110,26 +115,47 @@ fn from_cell(cell: &str) -> String {
 /// Render `asked.tsv`.
 #[must_use]
 pub fn render_asked(rows: &[Asked]) -> String {
+    let kinds: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            row.kind
+                .map_or_else(|| "-".to_owned(), |kind| kind.as_str().to_owned())
+        })
+        .collect();
     render(
         ASKED_HEADER,
         rows.iter()
-            .map(|row| vec![&row.reference, &row.holds, &row.question, &row.run]),
+            .zip(&kinds)
+            .map(|(row, kind)| vec![&row.reference, &row.holds, &row.question, &row.run, kind]),
     )
 }
 
 /// Read `asked.tsv`; empty text holds no row.
 ///
 /// # Errors
-/// Refuses another header or a row of another width.
+/// Refuses another header, a row of another width, or a kind the operator
+/// doesn't answer.
 pub fn parse_asked(text: &str) -> Result<Vec<Asked>, String> {
-    parsed(text, ASKED, ASKED_HEADER, |cells| match cells {
+    let row = |cells: &[String], kind: Option<WaitingKind>| match cells {
         [reference, holds, question, run] => Some(Asked {
             reference: reference.clone(),
             holds: holds.clone(),
             question: question.clone(),
             run: run.clone(),
+            kind,
         }),
         _ => None,
+    };
+    if text.lines().next() == Some(ASKED_HEADER_60) {
+        return parsed(text, ASKED, ASKED_HEADER_60, |cells| row(cells, None));
+    }
+    parsed(text, ASKED, ASKED_HEADER, |cells| match cells {
+        [first @ .., kind] if kind == "-" => row(first, None),
+        [first @ .., kind] => {
+            let kind = WaitingKind::parse(kind).filter(|kind| answerable(*kind))?;
+            row(first, Some(kind))
+        }
+        [] => None,
     })
 }
 
@@ -658,21 +684,28 @@ impl Occurrence {
     /// The occurrence that `asked` names by its run. Without one in `issued`
     /// only what that very run was told is its own, and when `issued` has the
     /// question with another scope, not even that: its run is then `unknown`.
+    /// A kind that `asked` lacks is the issued one's, else what its ref says.
     #[must_use]
     pub fn asked(issued: &[Issued], asked: &Asked, unknown: &str) -> Self {
         let question = cell_text(&asked.question);
-        let kind = if question_number(&asked.reference).is_some() {
-            WaitingKind::Question
-        } else {
-            WaitingKind::Person
-        };
-        let scope = scope(kind, &list(&asked.holds));
         let theirs: Vec<&Issued> = issued
             .iter()
             .filter(|own| {
-                own.reference == asked.reference && own.run == asked.run && own.question == question
+                own.reference == asked.reference
+                    && own.run == asked.run
+                    && own.question == question
+                    && asked.kind.is_none_or(|kind| own.kind == kind)
             })
             .collect();
+        let issued_as = theirs.last().map(|own| own.kind);
+        let kind = asked.kind.or(issued_as).unwrap_or_else(|| {
+            if question_number(&asked.reference).is_some() {
+                WaitingKind::Question
+            } else {
+                WaitingKind::Person
+            }
+        });
+        let scope = scope(kind, &list(&asked.holds));
         theirs
             .iter()
             .rfind(|own| self::scope(own.kind, &own.holds) == scope)
@@ -694,6 +727,12 @@ impl Occurrence {
     #[must_use]
     pub fn origin(&self) -> &str {
         &self.runs[0]
+    }
+
+    /// The runs that listed it, the issuing one first.
+    #[must_use]
+    pub fn runs(&self) -> &[String] {
+        &self.runs
     }
 
     /// Whether a ledger row of `run`, `reference` and `question` is of this
@@ -905,7 +944,7 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "{ASKED_HEADER}\nq1\t-\tWhich  way?\t/r/1\nq2\ts4,s5\tMerge it? go ahead or hold\t/r/1\np1\ts6\tSign it.\t/r/1\n"
+                "{ASKED_HEADER}\nq1\t-\tWhich  way?\t/r/1\tquestion\nq2\ts4,s5\tMerge it? go ahead or hold\t/r/1\tquestion\np1\ts6\tSign it.\t/r/1\tperson\n"
             )
         );
         assert_eq!(parse_asked(&text), Ok(asked));
@@ -978,6 +1017,7 @@ mod tests {
                 holds: holds.to_owned(),
                 question: "Go on?".to_owned(),
                 run: run.to_owned(),
+                kind: None,
             };
             Occurrence::asked(&rows, &asked, "/loop")
         };

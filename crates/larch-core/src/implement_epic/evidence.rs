@@ -50,8 +50,8 @@
 //! ```
 
 use super::grants::{
-    GRANTED, GRANTS, Grant, Granted, end_grants, next_grant, parse_granted, parse_grants,
-    render_granted, render_grants, unconfirmed,
+    GRANTED, GRANTS, Grant, Granted, end_grants, grant_entry, next_grant, parse_granted,
+    parse_grants, render_granted, render_grants, unconfirmed,
 };
 use super::ledger::cell_text;
 use super::looping::recorded_entry;
@@ -60,6 +60,7 @@ use super::operator_answers::{
     parse_lifts, put_lift, render_answered, render_bound, render_lifts,
 };
 use super::table::project_of;
+use super::utc_past;
 use super::waiting::question_number;
 use std::{
     fmt, fs, io,
@@ -263,6 +264,16 @@ pub struct Ending {
 }
 
 impl Evidence<Grant> {
+    /// Whether `entry`, of `answers.md`, is that of a grant recorded here.
+    #[must_use]
+    pub fn gave(&self, entry: &str) -> bool {
+        let entry = cell_text(entry);
+        self.rows().iter().any(|row| {
+            let own = grant_entry(&row.grant, &row.projects, &row.words);
+            cell_text(&own).trim_end() == entry.trim_end()
+        })
+    }
+
     #[must_use]
     pub fn next_id(&self) -> String {
         next_grant(self.rows())
@@ -432,9 +443,12 @@ impl Evidence<Answered> {
     /// `answers.md`'s `text` without its question entries, which the ledger
     /// gives again, and the refs of those the ledger has no used answer for.
     /// An entry ends where the next heading begins, save that one of these
-    /// words is taken whole, whatever headings the words hold.
+    /// words is taken whole, whatever headings the words hold. After a
+    /// question entry the ledger does not hold whole, a heading may be of its
+    /// words: only an entry that is `genuine`, one of the operator's own
+    /// records, is kept until the next entry taken whole.
     #[must_use]
-    pub fn parted(&self, text: &str) -> (String, Vec<String>) {
+    pub fn parted(&self, text: &str, genuine: &dyn Fn(&str) -> bool) -> (String, Vec<String>) {
         let known: Vec<(String, &Answered)> = self
             .rows()
             .iter()
@@ -445,6 +459,7 @@ impl Evidence<Answered> {
             .collect();
         let (mut others, mut untold) = (String::new(), Vec::new());
         let mut rest = text;
+        let mut unclear = false;
         while !rest.is_empty() {
             let whole = known
                 .iter()
@@ -458,9 +473,12 @@ impl Evidence<Answered> {
             let (entry, after) = rest.split_at(end);
             rest = after;
             let Some((reference, question, answer)) = told(entry) else {
-                others.push_str(entry);
+                if !unclear || genuine(entry) {
+                    others.push_str(entry);
+                }
                 continue;
             };
+            unclear = whole.is_none();
             let used = self.rows().iter().any(|row| {
                 !row.open()
                     && row.reference == reference
@@ -472,6 +490,16 @@ impl Evidence<Answered> {
             }
         }
         (others, untold)
+    }
+
+    /// `now`, or a second past the last answer to `reference`: when a person
+    /// row asked at `now` is asked, so that no two askings share a time.
+    #[must_use]
+    pub fn past(&self, reference: &str, now: &str) -> String {
+        let theirs = self.rows().iter().filter(|row| row.reference == reference);
+        let last = theirs.flat_map(|row| [row.since.as_str(), row.used.as_str()]);
+        last.max()
+            .map_or_else(|| now.to_owned(), |last| utc_past(now, last))
     }
 
     /// The largest question number of the ledger.
@@ -839,9 +867,16 @@ mod tests {
             entry("q3", "Unknown?", "No"),
         ]
         .concat();
+        let untold = ["q2", "q3"].map(str::to_owned).to_vec();
+        let hold = |entry: &str| entry.starts_with("#### hold\n\nInput: 1\n\n");
+        // After an entry the ledger does not have, only a recorded one is kept.
         assert_eq!(
-            read.parted(&format!("{told}{others}")),
-            (others.to_owned(), ["q2", "q3"].map(str::to_owned).to_vec())
+            read.parted(&format!("{told}#### hold\n\nInput: 2\n\n{others}"), &hold),
+            (others.to_owned(), untold.clone())
+        );
+        assert_eq!(
+            read.parted(&format!("{others}{told}{others}"), &|_| false),
+            (others.to_owned(), untold)
         );
     }
 
