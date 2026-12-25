@@ -658,8 +658,7 @@ pub(super) fn update_from(run: &Run, name: &str) -> Update {
     {
         return Ok(None);
     }
-    let text =
-        std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let text = std::fs::read_to_string(&path).map_err(|error| format!("{name}: {error}"))?;
     Ok(Some(if text.trim().is_empty() {
         String::new()
     } else {

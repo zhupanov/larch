@@ -744,7 +744,7 @@ public form.
 
 A state field that redaction would change is refused by its table, row and
 column, an operator's rule by `rule needs public wording`, and a note that
-`set` writes, which can hold a rule, by `note needs public wording`: a changed
+`set` or `add` writes, which can hold a rule, by `note needs public wording`: a changed
 instruction or identifier is never published. No refusal repeats the text that
 caused it.
 

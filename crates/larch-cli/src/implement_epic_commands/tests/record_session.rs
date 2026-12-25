@@ -490,6 +490,8 @@ mod record_session_tests {
             let refused = record_session(&args(n.epic, Some(world.run.dir.clone()), None))
                 .expect_err("unreadable anomalies");
             assert!(refused.contains("anomalies.md"), "{refused}");
+            let dir = world.run.dir.to_string_lossy();
+            assert!(!refused.contains(&*dir), "{refused}");
             let refused =
                 record_session(&args(n.epic, None, Some("later"))).expect_err("not a key");
             assert!(refused.contains("no session key"), "{refused}");

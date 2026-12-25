@@ -472,6 +472,15 @@ pub fn add_question(run: &Run, holds: &[String], why: &str) -> Result<String, St
 /// it would reach the next session in other words than the operator's.
 pub const NOTE_NEEDS_PUBLIC_WORDING: &str = "note needs public wording: the epic can't show this note as it is written, since a local path or a secret in it would be redacted; nothing was written, and the same text is refused again: where it quotes the operator, ask the operator for wording that can be published";
 
+/// Refuse a note the description's redaction would change.
+fn check_note(note: &str) -> Result<(), String> {
+    if redact_issue_description_outbound(note).is_ok_and(|text| text == note) {
+        Ok(())
+    } else {
+        Err(NOTE_NEEDS_PUBLIC_WORDING.to_owned())
+    }
+}
+
 pub fn set(args: &SetArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let lock = StateLock::take(&run, &args.step)?;
@@ -480,8 +489,8 @@ pub fn set(args: &SetArgs) -> Verb {
         let (column, value) = pair(field)?;
         let note = table.get(&args.step).map(|step| step.note.clone());
         set_field(&mut table, &args.step, &column, &value, args.force)?;
-        if column == "note" && redact_issue_description_outbound(&value).as_ref() != Ok(&value) {
-            return Err(NOTE_NEEDS_PUBLIC_WORDING.to_owned());
+        if column == "note" {
+            check_note(&value)?;
         }
         if table.protocol == 2 && column == "note" {
             keep_person_holds(&mut table, &args.step, &note.unwrap_or_default());
@@ -515,6 +524,7 @@ pub fn add(args: &AddArgs) -> Verb {
     step.blocked_by = list(args.blocked_by.as_deref().unwrap_or("-"));
     step.merge_after = list(args.merge_after.as_deref().unwrap_or("-"));
     step.note = args.note.as_deref().map_or_default(one_line);
+    check_note(&step.note)?;
     if kind == StepKind::Skill && run.exists("no-skill-steps") {
         return Err("the run is marked as having no skill steps".to_owned());
     }
