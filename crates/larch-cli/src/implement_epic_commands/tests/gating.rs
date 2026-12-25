@@ -1135,12 +1135,13 @@ mod gating_tests {
             .save_table(&StateTable::new(vec![step]))
             .expect("table");
         super::super::reviewed_at(&world.run.step_dir("s1").expect("dir"), HEAD);
-        // The landing reads the PR clean twice, then its CI wait reads a
-        // conflict.
+        // The landing reads the PR clean three times (its target, a merge
+        // already made, its pass), then its CI wait reads a conflict.
         reads(
             &world,
             &pr,
             &[
+                Mergeability::Clean,
                 Mergeability::Clean,
                 Mergeability::Clean,
                 Mergeability::Conflict,

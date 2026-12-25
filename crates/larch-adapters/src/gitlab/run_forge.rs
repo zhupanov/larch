@@ -946,31 +946,67 @@ impl<'a> GitLabRunForge<'a> {
         if view.state == ChangeState::Merged {
             view.merge_commit = self.landed_revision(&project, &request).await;
         }
-        // Only a merge-commit project merges a head that lacks the target's
-        // tip untested; larch reads no merged-results setting, so it treats
-        // every merge-commit project as having none.
-        let merge_commits = view.state == ChangeState::Open
-            && self
-                .client
-                .project(&project, self.cancellation)
-                .await
-                .map_err(|error| failure(&error))?
-                .merge_method
-                == GitLabMergeMethod::Merge;
-        if merge_commits {
-            let tip = self
-                .client
-                .branch(&project, &request.target_branch, self.cancellation)
-                .await
-                .map_err(|error| failure(&error))?
-                .commit
-                .id;
-            let stale = request.base_sha().is_some_and(|base| base != tip);
-            view.stale_base = stale && view.mergeable == Mergeability::Clean;
+        if view.state == ChangeState::Open {
+            view.behind = self.behind(&project, &request).await?;
+            // Only a merge-commit project merges a head that lacks the target's
+            // tip untested; larch reads no merged-results setting, so it treats
+            // every merge-commit project as having none.
+            view.stale_base = view.behind
+                && self
+                    .client
+                    .project(&project, self.cancellation)
+                    .await
+                    .map_err(|error| failure(&error))?
+                    .merge_method
+                    == GitLabMergeMethod::Merge;
             view.mergeable =
-                larch_core::implement_epic::forge::with_stale_base(view.mergeable, stale);
+                larch_core::implement_epic::forge::with_stale_base(view.mergeable, view.behind);
         }
         Ok(view)
+    }
+
+    /// Whether an open merge request's head lacks its target's tip. Its diff
+    /// refs answer only for the head they name; without them GitLab is asked
+    /// for the merge base. A head GitLab doesn't give holds nothing.
+    async fn behind(
+        &self,
+        project: &GitLabProjectPath,
+        request: &GitLabMergeRequest,
+    ) -> Result<bool, Failure> {
+        let Some(head) = request.sha.as_deref() else {
+            return Ok(true);
+        };
+        let tip = self
+            .client
+            .branch(project, &request.target_branch, self.cancellation)
+            .await
+            .map_err(|error| {
+                let failure = failure(&error);
+                let target = &request.target_branch;
+                Failure::new(failure.kind, format!("target {target}: {}", failure.detail))
+            })?
+            .commit
+            .id;
+        let of_head = request
+            .diff_refs
+            .as_ref()
+            .and_then(|refs| refs.head_sha.as_deref())
+            == Some(head);
+        if of_head && let Some(base) = request.base_sha() {
+            return Ok(base != tip);
+        }
+        let base = self
+            .client
+            .merge_base(project, &tip, head, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?
+            .ok_or_else(|| {
+                Failure::new(
+                    FailureKind::Other,
+                    format!("GitLab gives no merge base of {tip} and {head}"),
+                )
+            })?;
+        Ok(base != tip)
     }
 
     /// The path of the project a merge request's branch lives in; `None`
@@ -1881,6 +1917,7 @@ pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeReque
         global_id: Some(larch_core::gitlab::merge_request_global_id(request.id)),
         mergeable: mergeability(&request.detailed_merge_status),
         stale_base: false,
+        behind: false,
         queue: false,
         merge_base: request.base_sha().map(str::to_owned),
         merge_base_head: request
@@ -2862,7 +2899,7 @@ impl GitLabRunForge<'_> {
             clock: &LiftWallClock,
             signalled: &signalled,
         };
-        binding::merge_lifting_approval(&run, &request).await
+        Ok(binding::merge_lifting_approval(&run, &request).await)
     }
 
     /// Whether an approval is still owed: the merge request's

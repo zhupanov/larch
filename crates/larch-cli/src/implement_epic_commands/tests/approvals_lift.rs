@@ -102,11 +102,18 @@ mod approvals_lift_tests {
         authorization: &Authorization,
         withdrawn: Option<&'static str>,
     ) -> LiftReport {
-        let still: &StillAuthorized<'_> = &move || {
-            Box::pin(std::future::ready(
-                withdrawn.map_or(Ok(()), |why| Err(why.to_owned())),
-            ))
-        };
+        lift_asking(world, authorization, &|| {
+            withdrawn.map_or(Ok(()), |why| Err(why.to_owned()))
+        })
+    }
+
+    /// Lift PR 12 at [`head`], squashed or else by a merge commit.
+    fn lift_asking(
+        world: &World,
+        authorization: &Authorization,
+        still: &(dyn Fn() -> Result<(), String> + Sync),
+    ) -> LiftReport {
+        let still: &StillAuthorized<'_> = &|| Box::pin(std::future::ready(still()));
         let merge = LiftMerge {
             methods: vec![MergeMethod::Squash, MergeMethod::Merge],
             squash: None,
@@ -297,6 +304,109 @@ mod approvals_lift_tests {
             .forge
             .script_refusal("read_change", FailureKind::Other, "502");
         lifted_none(&world, &lift(&world), "a read failed: failed: 502");
+    }
+
+    /// A target that advances while the requirement is read, whichever of the
+    /// two reads says so first, goes back to the landing.
+    #[test]
+    fn a_target_that_advances_during_the_requirement_read_lifts_nothing() {
+        for (operation, says) in [
+            ("approval_requirement", true),
+            ("approval_requirement", false),
+            ("approval_owed", false),
+        ] {
+            let world = owed_world();
+            let forge = std::sync::Arc::clone(&world.forge);
+            world.forge.state().before.insert(
+                operation.to_owned(),
+                CallHook(Box::new(move || {
+                    let mut state = forge.state();
+                    let item = state.changes.get_mut(PR).expect("pr");
+                    item.behind = true;
+                    if says {
+                        item.mergeable = Mergeability::Behind;
+                    }
+                    drop(state);
+                })),
+            );
+            let report = lift(&world);
+            lifted_none(&world, &report, "the target advanced past the head's base");
+            assert!(report.again, "{operation} {says}: {report:?}");
+        }
+    }
+
+    /// The first method's answer takes time: before the next one the PR and
+    /// the authorization are asked again.
+    #[test]
+    fn a_further_method_is_sent_only_on_reads_of_its_own() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        for (what, why, again) in [
+            ("nothing", None, false),
+            (
+                "base",
+                Some("the target advanced past the head's base"),
+                true,
+            ),
+            ("reviews", Some("what owes the approval changed"), true),
+            ("hold", Some("no longer authorized: a hold on q4"), false),
+            // The rule leaves only the further method out.
+            (
+                "rule",
+                Some("protection on main: required_linear_history"),
+                false,
+            ),
+        ] {
+            let world = owed_world();
+            let forge = std::sync::Arc::clone(&world.forge);
+            let mut state = world.forge.state();
+            state.settings.get_mut(PROJECT).expect("settings").methods = vec![MergeMethod::Merge];
+            state.before.insert(
+                "merge".to_owned(),
+                CallHook(Box::new(move || {
+                    let mut state = forge.state();
+                    state.changes.get_mut(PR).expect("pr").behind = what == "base";
+                    let branch = state.approval_branches.get_mut(&format!("{PROJECT}:main"));
+                    if let Some(FakeApprovalBranch::GitHub(branch)) = branch
+                        && let Some(Some(protection)) = branch.protection.as_mut()
+                        && what == "reviews"
+                    {
+                        protection.reviews = 2;
+                    }
+                    drop(state);
+                })),
+            );
+            drop(state);
+            if what == "rule" {
+                branch(&world, |branch| {
+                    if let Some(Some(protection)) = branch.protection.as_mut() {
+                        protection.gates = vec!["required_linear_history".to_owned()];
+                    }
+                });
+            }
+            let asked = AtomicU32::new(0);
+            let report = lift_asking(&world, &answer(), &|| {
+                let held = asked.fetch_add(1, Ordering::SeqCst) > 0 && what == "hold";
+                if held {
+                    Err("a hold on q4".to_owned())
+                } else {
+                    Ok(())
+                }
+            });
+            let Some(why) = why else {
+                assert!(
+                    matches!(report.result, MergeResult::Merged { .. }),
+                    "{report:?}"
+                );
+                assert_eq!(asked.load(Ordering::SeqCst), 2);
+                assert_eq!(used(&world), 2);
+                continue;
+            };
+            assert_eq!(report.lines, [format!("lifted none\t{why}")]);
+            assert_eq!(report.again, again, "{what}");
+            assert!(world.forge.state().changes[PR].merge_commit.is_none());
+            assert_eq!(used(&world), 1, "{what}: only the first was sent");
+            assert!(comments(&world)[1].contains("did not merge it"));
+        }
     }
 
     fn refuse_bypass(world: &World) {
