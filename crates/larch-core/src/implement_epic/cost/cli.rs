@@ -14,7 +14,7 @@
 //!
 //! Every function here is pure; the CLI owns the files and the forge.
 
-use super::{AgentRow, TEN_THOUSANDTH, prices::Billing, prices::PriceTable};
+use super::{AgentRow, Amount, TEN_THOUSANDTH, prices::Billing, prices::PriceTable};
 use crate::implement_epic::{
     is_token,
     panel_pins::{Cli, Role},
@@ -35,7 +35,19 @@ pub const USAGE_HEADER: &str = "step\trole\tround\treviewer\tattempt\tmodel\tinp
 const OLD_HEADER: &str = "step\trole\tround\treviewer\tattempt\tmodel\tinput\tcache_read\tcache_write\toutput\treasoning\tseconds\tstart\tend\tstatus\tcache_write_1h";
 
 /// The statuses a call ends with.
-pub const STATUSES: [&str; 5] = ["ok", "failed", "late", "kept", "stopped"];
+pub const STATUSES: [&str; 6] = ["ok", "failed", "late", "kept", "stopped", LOST];
+
+/// The status of a call whose process ended without saying how the call did,
+/// or whether its CLI ran (#9794).
+pub const LOST: &str = "lost";
+
+/// What a token cell of a call whose charge is incomplete begins with: the
+/// call used at least that many.
+const AT_LEAST: &str = "≥";
+
+/// What a gap in the charges of the panel's calls begins with, so that it is
+/// told from every other gap of a session (#9794).
+pub const CALLS_GAP: &str = "the panel's calls";
 
 /// The prefix of a CLI call's key in the agents table.
 pub const KEY_PREFIX: &str = "cli:";
@@ -50,6 +62,8 @@ pub struct UsageRow {
     pub attempt: String,
     pub model: String,
     pub usage: PanelUsage,
+    /// Whether `usage` is all the call spent.
+    pub whole: bool,
     pub start: String,
     pub end: String,
     pub status: String,
@@ -168,6 +182,21 @@ pub const fn input_cell(cli: Cli, usage: &PanelUsage) -> u64 {
     }
 }
 
+/// A usage row's six token cells, `input` to `reasoning` and then
+/// `cache_write_1h`; each begins `≥` unless `whole`.
+#[must_use]
+pub fn token_cells(cli: Cli, usage: &PanelUsage, whole: bool) -> [String; 6] {
+    [
+        input_cell(cli, usage),
+        usage.cache_read,
+        usage.cache_write,
+        usage.output,
+        usage.reasoning,
+        usage.cache_write_1h,
+    ]
+    .map(|count| format!("{}{count}", if whole { "" } else { AT_LEAST }))
+}
+
 const fn codex_input_on_disk(usage: &PanelUsage) -> u64 {
     usage.input.saturating_add(usage.cache_write)
 }
@@ -179,22 +208,40 @@ const fn codex_input_on_disk(usage: &PanelUsage) -> u64 {
 /// Names the file and line of a first line that is no known header, a row
 /// it cannot read, and a `cache_write_1h` above its `cache_write`.
 pub fn parse_usage(name: &str, text: &str) -> Result<Vec<UsageRow>, String> {
+    let (rows, faults) = read_usage(name, text);
+    faults.into_iter().next().map_or(Ok(rows), Err)
+}
+
+/// The rows of a step's `cli-usage.tsv` that can be read, and each fault
+/// [`parse_usage`] names.
+#[must_use]
+pub fn read_usage(name: &str, text: &str) -> (Vec<UsageRow>, Vec<String>) {
     let mut lines = text.lines().enumerate();
     let header = lines.next().map_or("", |(_, line)| line);
     if header != USAGE_HEADER && header != OLD_HEADER {
-        return Err(format!(
+        let fault = format!(
             "{name} line 1: no usage header (`{}`)",
             header.chars().take(80).collect::<String>()
-        ));
+        );
+        return (Vec::new(), vec![fault]);
     }
     let columns: Vec<&str> = header.split('\t').collect();
-    let mut rows = Vec::new();
+    let (mut rows, mut faults) = (Vec::new(), Vec::new());
     for (index, line) in lines {
-        let row =
-            parse_row(&columns, line).map_err(|why| format!("{name} line {}: {why}", index + 1))?;
-        rows.push(row);
+        match parse_row(&columns, line) {
+            Ok(row) => rows.push(row),
+            Err(why) => faults.push(format!("{name} line {}: {why}", index + 1)),
+        }
     }
-    Ok(rows)
+    (rows, faults)
+}
+
+/// Read one row as [`USAGE_HEADER`] names its cells.
+///
+/// # Errors
+/// As [`parse_usage`].
+pub fn parse_usage_row(line: &str) -> Result<UsageRow, String> {
+    parse_row(&USAGE_HEADER.split('\t').collect::<Vec<_>>(), line)
 }
 
 fn parse_row(columns: &[&str], line: &str) -> Result<UsageRow, String> {
@@ -210,6 +257,7 @@ fn parse_row(columns: &[&str], line: &str) -> Result<UsageRow, String> {
     let get = |name: &str| cell.get(name).copied().unwrap_or("");
     let number = |name: &str| {
         get(name)
+            .trim_start_matches(AT_LEAST)
             .parse::<u64>()
             .map_err(|_| format!("{name} `{}` is no whole number", get(name)))
     };
@@ -277,6 +325,9 @@ fn parse_row(columns: &[&str], line: &str) -> Result<UsageRow, String> {
         attempt: attempt.to_owned(),
         model: model.to_owned(),
         usage,
+        whole: !["input", "cache_read", "cache_write", "output"]
+            .iter()
+            .any(|name| get(name).starts_with(AT_LEAST)),
         start: get("start").to_owned(),
         end: get("end").to_owned(),
         status: status.to_owned(),
@@ -307,7 +358,7 @@ fn price_row(row: &UsageRow, table: &PriceTable) -> Result<AgentRow, String> {
         write_1h: usage.cache_write_1h,
         split_unread: false,
     };
-    let cost = table.lookup(&row.model, row.billing)?.cost(&request);
+    let cost = Amount::from(table.lookup(&row.model, row.billing)?.cost(&request));
     Ok(AgentRow {
         id: "-".to_owned(),
         cli_key: Some(row.key()),
@@ -324,7 +375,12 @@ fn price_row(row: &UsageRow, table: &PriceTable) -> Result<AgentRow, String> {
         starts: 1,
         first: row.start.clone(),
         last: row.end.clone(),
-        cost: cost.into(),
+        // A subscription's call adds nothing to the run, whatever it used.
+        cost: if row.whole || row.billing == Billing::Subscription {
+            cost
+        } else {
+            cost.lacking()
+        },
         models: BTreeSet::from([row.model.clone()]),
         ..AgentRow::default()
     })

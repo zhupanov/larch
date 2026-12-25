@@ -739,3 +739,37 @@ fn a_number_never_chooses_an_installation() {
         assert!(ran(&sandbox).starts_with("61.0.0 "), "{url}: {why}");
     }
 }
+
+/// #9795: a `loop-end` that succeeds prints the `terminal` line last, once,
+/// when it ends the invocation, and none when the loop goes on.
+#[test]
+fn loop_end_prints_the_terminal_command_of_the_end() {
+    let row = |n: u32, verdict: &str| {
+        let first = "20260102T030405Z-0001";
+        format!("{n}\t20260102T03040{n}Z-0001\t{first}\t2026-01-02T03:04:05.678Z\tepic\t{verdict}\t-\n")
+    };
+    let head = "session\tid\tloop\tlaunched\tcontinuation\tverdict\twhy\n";
+    for (rows, first, terminal) in [
+        (row(5, "-"), "start\tbroken\t", None),
+        (
+            row(5, "broken") + &row(6, "-"),
+            "stop\tbroken\t",
+            Some("terminal\tlifecycle-failure"),
+        ),
+    ] {
+        let temp = TempDir::new().expect("sandbox");
+        let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
+        make_run(&sandbox);
+        hold_run(&sandbox, "a/app#1");
+        put(&sandbox.join("loop/sessions.tsv"), format!("{head}{rows}").as_bytes());
+        let looped = sandbox.join("loop").display().to_string();
+        let end = ["loop-end", "--loop", &looped];
+        let ended = output(&sandbox, &cargo_bin("larch"), &sandbox.join("plugin"), &end);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let printed = String::from_utf8(ended.stdout).expect("text");
+        assert!(printed.starts_with(first), "{printed}");
+        let named = printed.lines().filter(|line| line.starts_with("terminal\t"));
+        assert_eq!(Vec::from_iter(named), Vec::from_iter(terminal), "{printed}");
+        assert!(terminal.is_none_or(|line| printed.lines().last() == Some(line)), "{printed}");
+    }
+}

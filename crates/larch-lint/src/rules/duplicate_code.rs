@@ -14,7 +14,7 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::spanned::Spanned;
 use syn::{Attribute, Item};
 
-use crate::syntax::RustSyntax;
+use crate::syntax::{RustSyntax, SpanSource};
 use crate::{
     Finding, LintError, Repository, Rule, RuleDispatchPriority, RuleMetadata, RuleOutput,
 };
@@ -104,14 +104,14 @@ fn production_token_sequences(
     source: &str,
 ) -> Result<Vec<FileSequence>, LintError> {
     let syntax = RustSyntax::parse(path, source)?;
-    let line_starts = line_start_offsets(source);
+    let spans = SpanSource::new(source);
     let mut sequences = Vec::new();
     for item in &syntax.file().items {
         if should_skip_item(item) {
             continue;
         }
         let span = item.span();
-        let slice = source_slice_for_span(source, &line_starts, span)?;
+        let slice = spans.text(span)?;
         let stream = parse_token_stream(path, slice)?;
         let line_offset = span.start().line.saturating_sub(1);
         let mut tokens = Vec::new();
@@ -237,42 +237,6 @@ const fn delimiter_tokens(delimiter: Delimiter) -> (&'static str, &'static str) 
         Delimiter::Bracket => ("[", "]"),
         Delimiter::None => ("⟨", "⟩"),
     }
-}
-
-fn line_start_offsets(source: &str) -> Vec<usize> {
-    let mut starts = vec![0];
-    for (index, byte) in source.bytes().enumerate() {
-        if byte == b'\n' {
-            starts.push(index + 1);
-        }
-    }
-    starts
-}
-
-fn source_slice_for_span<'source>(
-    source: &'source str,
-    line_starts: &[usize],
-    span: proc_macro2::Span,
-) -> Result<&'source str, LintError> {
-    let start = byte_offset(line_starts, span.start())?;
-    let end = byte_offset(line_starts, span.end())?;
-    if start > end || end > source.len() {
-        return Err(LintError::new("token span escaped source bounds"));
-    }
-    Ok(&source[start..end])
-}
-
-fn byte_offset(
-    line_starts: &[usize],
-    location: proc_macro2::LineColumn,
-) -> Result<usize, LintError> {
-    let line_index = location.line.checked_sub(1).ok_or_else(|| {
-        LintError::new(format!("invalid token line {}", location.line))
-    })?;
-    let line_start = line_starts.get(line_index).copied().ok_or_else(|| {
-        LintError::new(format!("token line {} exceeds source", location.line))
-    })?;
-    Ok(line_start.saturating_add(location.column))
 }
 
 fn find_cross_module_clones(sequences: &[FileSequence], min_tokens: usize) -> Vec<Finding> {
@@ -627,5 +591,40 @@ mod tests {
         let right: Vec<&str> = (0..MIN_TOKENS).map(|index| if index == 0 { "b" } else { "x" }).collect();
         let sequences = [sequence("a.rs", &left), sequence("b.rs", &right)];
         assert_eq!(find_cross_module_clones(&sequences, MIN_TOKENS), [] as [crate::runner::Finding; 0]);
+    }
+
+    /// A one-line item above the token threshold that ends right after `≥`.
+    fn non_ascii_item() -> String {
+        format!("const SIGNS: &[&str] = &[{}\"≥\"];", "\"é\", ".repeat(MIN_TOKENS))
+    }
+
+    fn token_values(source: &str) -> Vec<String> {
+        let sequences = production_token_sequences("src/lib.rs", source).expect("scan");
+        assert_eq!(sequences.len(), 1, "{source}");
+        sequences[0].tokens.iter().map(|token| token.token.0.clone()).collect()
+    }
+
+    #[test]
+    fn items_with_non_ascii_characters_are_read_whole() {
+        let item = non_ascii_item();
+        let mut expected = Vec::new();
+        flatten_stream(&parse_token_stream("a.rs", &item).expect("parse"), &mut expected, 0);
+        let expected: Vec<_> = expected.into_iter().map(|token| token.token.0).collect();
+
+        assert_eq!(token_values(&item), expected, "before the span's end");
+        for before in ["/* ≥ é 𝄞 */ ", "const S: &str = \"≥\"; ", "\u{feff}", "// ≥\r\n"] {
+            assert_eq!(token_values(&format!("{before}{item}\n")), expected, "{before:?}");
+        }
+    }
+
+    #[test]
+    fn clones_with_non_ascii_characters_are_found() {
+        let item = non_ascii_item();
+        let mut sequences = production_token_sequences("a.rs", &item).expect("scan");
+        let other = format!("/* ≥ */ {item}\n");
+        sequences.extend(production_token_sequences("b.rs", &other).expect("scan"));
+        let findings = find_cross_module_clones(&sequences, MIN_TOKENS);
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].to_string().contains("b.rs:1"));
     }
 }

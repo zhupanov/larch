@@ -1662,6 +1662,11 @@ fn verdict(over: Option<(&str, u64)>, limit: u64, missing: &[String]) -> String 
     if missing.is_empty() {
         return format!("tripwire {limit} ok");
     }
+    format!("tripwire {limit} can't tell: {}", shown_missing(missing))
+}
+
+/// The first gaps the `missing` lines name, and how many more there are.
+pub(super) fn shown_missing(missing: &[String]) -> String {
     let shown: Vec<String> = missing
         .iter()
         .take(MISSING_SHOWN)
@@ -1671,7 +1676,7 @@ fn verdict(over: Option<(&str, u64)>, limit: u64, missing: &[String]) -> String 
         0 => String::new(),
         more => format!("; {more} more"),
     };
-    format!("tripwire {limit} can't tell: {}{more}", shown.join("; "))
+    format!("{}{more}", shown.join("; "))
 }
 
 /// Compute the three averages and check them against `limit` cents.
@@ -2017,6 +2022,75 @@ pub fn kept_trip_line(lines: &[String]) -> Option<String> {
             _ => None,
         },
     )
+}
+
+/// A [`kept_trip_record`]'s second line when its pricing lacked nothing.
+pub const KEPT_WHOLE: &str = "whole";
+
+/// The words before the cause's kind in a [`kept_trip_record`]'s second line.
+pub const KEPT_KIND: &str = "kind ";
+
+/// What passed the limit in the figures `lines`, whose [`kept_trip_line`] is
+/// `kept`: a `step`, a `work`, the `skills` average, or an earlier release's
+/// other `average`. A step may be named as an average is, so the `steps` line
+/// tells them apart as the judging did: the costliest step comes first.
+fn trip_kind(lines: &[String], kept: &str) -> Option<&'static str> {
+    let [limit, which, _] = kept_trip(kept)?;
+    if super::work::is_item(which) {
+        return Some("work");
+    }
+    let Some(steps) = lines.iter().find(|line| line.starts_with("steps ")) else {
+        return Some(if which == "skills" {
+            "skills"
+        } else {
+            "average"
+        });
+    };
+    let dollars = super::settings::parse_dollars;
+    let words = figure_words(steps);
+    let over = || {
+        let floor = Amount::parse(words.get(3)?, dollars)?.floor()?;
+        Some(u64::try_from(floor).ok()? > dollars(limit)?)
+    };
+    if words.get(2).is_some_and(|step| step == which) && over() == Some(true) {
+        return Some("step");
+    }
+    (which == "skills").then_some("skills")
+}
+
+/// The kept trip whole.
+///
+/// It is its [`kept_trip_line`], the cause's kind after [`KEPT_KIND`], then what the pricing that tripped lacked, a
+/// [`missing_line`] each, or [`KEPT_WHOLE`]. A record of an earlier release
+/// holds the first line alone (#9795).
+#[must_use]
+pub fn kept_trip_record(lines: &[String]) -> Option<String> {
+    let first = kept_trip_line(lines)?;
+    let kind = trip_kind(lines, &first).map(|kind| format!("{KEPT_KIND}{kind}"));
+    let mut lacked: Vec<String> = lines
+        .iter()
+        .filter(|line| parse_missing_line(line).is_some())
+        .cloned()
+        .collect();
+    if lacked.is_empty() {
+        lacked.push(KEPT_WHOLE.to_owned());
+    }
+    let record: Vec<String> = std::iter::once(first).chain(kind).chain(lacked).collect();
+    Some(record.join("\n"))
+}
+
+/// The limit, the cause and the figure of a [`kept_trip_line`]; `None` for a
+/// session that could not be priced, and for a line that shows no trip: the
+/// figure must be above a positive limit.
+#[must_use]
+pub fn kept_trip(line: &str) -> Option<[&str; 3]> {
+    let words: Vec<&str> = line.split(' ').collect();
+    let &["tripped", limit, which, figure] = words.as_slice() else {
+        return None;
+    };
+    let limit_cents = super::settings::parse_dollars(limit).filter(|cents| *cents > 0)?;
+    let above = super::settings::parse_dollars(figure)? > limit_cents;
+    (above && !which.is_empty()).then_some([limit, which, figure])
 }
 
 /// The figure in cents a [`kept_trip_line`] names; `None` for a session that

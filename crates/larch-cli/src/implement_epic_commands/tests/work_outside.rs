@@ -19,10 +19,11 @@ mod work_outside_tests {
         implement_epic::{
             cost::{AGENTS_HEADER, cli},
             forge::ForgeKind,
-            panel_pins::PanelPins,
+            panel_pins::{PanelPins, Role},
             settings::cli_limits,
             table::{StateTable, Step, StepKind, WaitingKind, WaitingRow},
         },
+        reviewer_panel::PanelUsage,
     };
     use serde_json::json;
     use std::{
@@ -926,6 +927,46 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 ["answer codex out", "answer cursor agreed", "agreed 1"]
             );
         }
+    }
+
+    /// #9794: a Codex total that can't be written leaves the answer, and the
+    /// work's pricing stops on a charge that is unknown.
+    #[test]
+    fn a_total_that_cannot_be_written_leaves_the_answer_and_stops_the_work() {
+        let setup = setup(ForgeKind::GitHub, 2);
+        let line = cli::total_line(
+            THREAD,
+            &PanelUsage {
+                input: 6,
+                cache_read: 4,
+                output: 3,
+                ..PanelUsage::default()
+            },
+        );
+        let total = cli::total_file_name(Role::Review, "1", 1, None, &line);
+        let codex = setup.bin.join("codex");
+        let script = fs::read_to_string(&codex).expect("codex");
+        let blocked = format!(
+            "#!/bin/sh\nmkdir '{}'\n",
+            setup.dir().join(&total).display()
+        );
+        fs::write(&codex, script.replacen("#!/bin/sh\n", &blocked, 1)).expect("blocked codex");
+        let outcome = setup.call(&setup.args("codex", 1, 1)).expect("a call");
+        assert_eq!(last(&outcome), "wrote answer-1-codex.md");
+        let unrecorded = format!("unrecorded the Codex total {total} could not be written: ");
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|line| line.starts_with(&unrecorded)),
+            "{:?}",
+            outcome.lines
+        );
+        assert_eq!(setup.statuses(), ["ok"]);
+        assert!(!setup.dir().join("calling").exists(), "the hold given back");
+        assert!(read(&setup.dir(), "unrecorded-calls").contains(&unrecorded));
+        let (lines, code) = setup.checkpoint();
+        assert_eq!(code, EXIT_UNPRICED, "{lines:?}");
     }
 
     /// A call that has no usage row stops the pricing as unpriced.
