@@ -5,7 +5,7 @@ use super::super::{
     review_cli::{CallSetup, call_environment, review_cli},
 };
 use super::{World, block_on};
-use crate::implement_epic_commands::{Outcome, ReviewCliArgs};
+use crate::implement_epic_commands::{Outcome, ReviewCliArgs, Verb};
 use larch_core::implement_epic::{panel_pins::PanelPins, settings::cli_limits};
 use std::{env, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
@@ -26,6 +26,11 @@ const AMBIENT: [(&str, &str); 7] = [
 /// Call through [`call_environment`], with both keys set, the first to
 /// `openai`.
 pub fn call(world: &World, bin: &Path, openai: &str, args: &ReviewCliArgs) -> Outcome {
+    try_call(world, bin, openai, args).expect("a call")
+}
+
+/// [`call`], which may be refused.
+pub fn try_call(world: &World, bin: &Path, openai: &str, args: &ReviewCliArgs) -> Verb {
     set_test_var("PATH", &format!("{}:/usr/bin:/bin", bin.display()));
     set_test_var("OPENAI_API_KEY", openai);
     set_test_var("CURSOR_API_KEY", CURSOR);
@@ -37,14 +42,13 @@ pub fn call(world: &World, bin: &Path, openai: &str, args: &ReviewCliArgs) -> Ou
         codex_env_key,
     };
     let stop = std::future::pending();
-    let outcome = block_on(review_cli(
+    block_on(review_cli(
         world.dyn_forge(),
         &world.run,
         args,
         &setup,
         stop,
-    ));
-    outcome.expect("a call")
+    ))
 }
 
 /// Have the fake `name` record its arguments and environment, and say its

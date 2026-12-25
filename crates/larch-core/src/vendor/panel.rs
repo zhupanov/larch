@@ -236,6 +236,12 @@ impl PanelEnvironment {
         &self.entries
     }
 
+    /// Whether `text` holds the process's key, JSON-escaped or not.
+    #[must_use]
+    pub fn holds_key(&self, text: &str) -> bool {
+        self.key_text.as_ref().is_some_and(|key| key.is_match(text))
+    }
+
     /// `text` with the process's key replaced, wherever the CLI repeated it,
     /// JSON-escaped or not. A protocol stream is parsed before it is masked:
     /// decoding a string can give the key back, and a key may equal a

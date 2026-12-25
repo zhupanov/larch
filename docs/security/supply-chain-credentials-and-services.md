@@ -769,8 +769,10 @@ and answer before either is kept or posted. The CLI's result is parsed first,
 then the decoded answer and error text are masked, so neither a JSON-escaped
 key nor one that equals a protocol word escapes or breaks the call. A Codex
 thread id or a new Cursor chat id that holds the key is dropped, never kept or
-posted. A Codex answer file that can be neither written over nor removed fails
-its call, which names the file.
+posted, and a resume that reports one ends as another session. A call that
+would resume a session whose id holds the key is refused before it starts. A
+Codex answer file that can be neither written over nor removed fails its call,
+which names the file.
 
 The panel's probe (`implement-epic reviewers` and run admission) gives each
 login and model-list command the same variables, plus what its login takes: a

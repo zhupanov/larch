@@ -857,6 +857,16 @@ echo "$OPENAI_API_KEY" >&2"#;
 
 /// One call of the fake `cli` in `dir/bin` that logs in by `key`.
 fn call_keyed(dir: &Path, cli: Cli, key: &str) -> PanelCallResult {
+    resume_keyed(dir, cli, key, None).expect("call runs")
+}
+
+/// [`call_keyed`], resuming `session`; a refused call says why.
+fn resume_keyed(
+    dir: &Path,
+    cli: Cli,
+    key: &str,
+    session: Option<&VendorSessionHandle>,
+) -> Result<PanelCallResult, String> {
     let limits = limits("30", "0.2");
     let path = format!("{}:/usr/bin:/bin", dir.join("bin").display());
     let environment = [
@@ -864,13 +874,22 @@ fn call_keyed(dir: &Path, cli: Cli, key: &str) -> PanelCallResult {
         (ChildEnvironment::OpenAiApiKey, OsString::from(key)),
         (ChildEnvironment::CursorApiKey, OsString::from(key)),
     ];
-    call_by(dir, cli, None, None, &limits, |request| {
+    call_by(dir, cli, None, session, &limits, |request| {
         let request = PanelCall {
             environment: &environment,
             codex_env_key: true,
+            codex_baseline: PanelUsage {
+                input: 5,
+                ..PanelUsage::default()
+            },
             ..*request
         };
-        run(&request, &Cancellation::new()).0
+        let runtime = LarchRuntime::current_thread().expect("runtime");
+        let runner = TokioProcessRunner::default();
+        let cancellation = Cancellation::new();
+        runtime
+            .block_on(run_panel_call(&runner, &request, &cancellation))
+            .map_err(|refused| refused.0)
     })
 }
 
@@ -929,7 +948,9 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"
 }
 
 /// #9785: a thread id is kept, printed and posted, so one that holds the key
-/// is no session, whether or not the CLI escaped it.
+/// is no session, whether or not the CLI escaped it. A resume that reports
+/// one ran in another session and counts against no thread, and one of a
+/// session whose id holds the key never starts.
 #[test]
 fn a_codex_thread_id_that_holds_the_key_is_no_session() {
     let temp = tempfile::tempdir().expect("temp");
@@ -951,6 +972,22 @@ printf '%s\n' '{TURN}'"#
         assert!(!format!("{result:?}").contains(&THREAD[1..]), "{result:?}");
         let kept = fs::read_to_string(dir.join("out/call.stdout")).expect("raw output");
         assert!(!kept.contains(&THREAD[1..]), "{kept}");
+
+        let other = VendorSessionHandle::create("codex", CHAT).expect("handle");
+        let resumed = resume_keyed(&dir, Cli::Codex, THREAD, Some(&other)).expect("call runs");
+        assert_eq!(resumed.outcome, Outcome::OtherSession, "{resumed:?}");
+        assert_eq!(resumed.session_id.as_deref(), Some(CHAT));
+        assert_eq!((&resumed.codex_thread, resumed.codex_total), (&None, None));
+        assert_eq!(resumed.usage, result.usage);
+        assert!(!format!("{resumed:?}").contains(&THREAD[1..]), "{resumed:?}");
+    }
+
+    for (cli, name) in [(Cli::Codex, "codex"), (Cli::Cursor, "cursor")] {
+        fake(&dir.join("bin"), name, &format!("touch '{}'", dir.join("ran").display()));
+        let keyed = VendorSessionHandle::create(name, THREAD).expect("handle");
+        let refused = resume_keyed(&dir, cli, THREAD, Some(&keyed)).expect_err("refused");
+        assert_eq!(refused, "the id of the session to resume holds the call's key");
+        assert!(!dir.join("ran").exists(), "{name} ran");
     }
 }
 

@@ -89,9 +89,10 @@ struct Ran {
 /// Run one reviewer call and classify it.
 ///
 /// # Errors
-/// Refuses a `-fast` model, a session of another CLI, an unbuildable
-/// command line, a Codex key that is not given, or a Codex `last-message.txt` left in the output directory
-/// that cannot be removed, before any process starts.
+/// Refuses a `-fast` model, a session of another CLI or one whose id holds the
+/// call's key, an unbuildable command line, a Codex key that is not given, or a
+/// Codex `last-message.txt` left in the output directory that cannot be
+/// removed, before any process starts.
 pub async fn run_panel_call<R: ExternalProcessRunner>(
     runner: &R,
     call: &PanelCall<'_>,
@@ -101,6 +102,15 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         .map_err(|error| PanelCallRefused(error.to_string()))?;
     let environment = PanelEnvironment::new(call.cli, call.codex_env_key, call.environment)
         .map_err(|error| PanelCallRefused(error.to_string()))?;
+    // The id of a session is kept, printed and posted.
+    if call
+        .session
+        .is_some_and(|handle| environment.holds_key(handle.session_id()))
+    {
+        return Err(PanelCallRefused(
+            "the id of the session to resume holds the call's key".to_owned(),
+        ));
+    }
     let workdir = call.workdir.to_string_lossy().into_owned();
     let last_message = call.output_dir.join("last-message.txt");
     if call.cli == Cli::Codex {
@@ -185,7 +195,12 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         } else {
             resumed_id
         };
-        session_outcome(call.cli, expected.as_deref(), reported.as_deref())
+        if read.id_holds_key {
+            // No session to resume holds the key, so this one is another.
+            expected.map_or(Outcome::NoSession, |_| Outcome::OtherSession)
+        } else {
+            session_outcome(call.cli, expected.as_deref(), reported.as_deref())
+        }
     } else {
         outcome
     };
@@ -238,7 +253,7 @@ async fn create_chat<R: ExternalProcessRunner>(
         .then(|| parse_cursor_create_chat_id(&ran.stdout).ok())
         .flatten()
         // The id is kept and posted, so one that holds the key is none.
-        .filter(|id| environment.masked(id) == *id)
+        .filter(|id| !environment.holds_key(id))
         .and_then(|id| VendorSessionHandle::create("cursor", &id).ok());
     Ok(created.ok_or_else(|| end_without_answer(call, &ran)))
 }
@@ -301,6 +316,8 @@ fn session_outcome(cli: Cli, expected: Option<&str>, reported: Option<&str>) -> 
 struct Read {
     answer: String,
     reported: Option<String>,
+    /// Codex reported a thread whose id holds the key, so `reported` is none.
+    id_holds_key: bool,
     usage: PanelUsage,
     codex_total: Option<PanelUsage>,
     error_result: bool,
@@ -323,6 +340,7 @@ fn read_output(
             || Read {
                 answer: String::new(),
                 reported: None,
+                id_holds_key: false,
                 usage: PanelUsage::default(),
                 codex_total: None,
                 error_result: ran.status == Some(0),
@@ -331,6 +349,7 @@ fn read_output(
             |parsed| Read {
                 answer: environment.masked(&parsed.answer),
                 reported: parsed.session_id,
+                id_holds_key: false,
                 usage: parsed.usage,
                 codex_total: None,
                 error_result: parsed.is_error,
@@ -345,17 +364,24 @@ fn read_output(
     let total = codex_usage(&ran.stdout);
     // A resumed thread reports its running total: the call's own tokens are
     // that total less the caller's baseline. Its id is the one its
-    // `thread.started` event reports, else the one given. An id is kept and
-    // posted, so one that holds the key is none.
+    // `thread.started` event reports, else the one given. An id that holds the
+    // key is not kept: it is another thread than the one resumed, whose
+    // baseline is not its own.
+    let started = codex_thread_id(&ran.stdout);
+    let id_holds_key = started
+        .as_deref()
+        .is_some_and(|id| environment.holds_key(id));
+    let resumed_id = resumed_id.filter(|_| !id_holds_key);
     let (usage, codex_total) = resumed_id.map_or((total, None), |_| {
         (total.less_baseline(&call.codex_baseline), Some(total))
     });
-    let reported = codex_thread_id(&ran.stdout)
-        .filter(|id| environment.masked(id) == *id)
+    let reported = started
+        .filter(|_| !id_holds_key)
         .or_else(|| resumed_id.map(str::to_owned));
     Read {
         answer: answer.trim().to_owned(),
         reported,
+        id_holds_key,
         usage,
         codex_total,
         error_result: false,

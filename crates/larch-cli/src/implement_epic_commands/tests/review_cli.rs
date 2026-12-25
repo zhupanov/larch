@@ -5487,7 +5487,7 @@ fi
     /// CLI repeats is in no file, comment or line.
     #[test]
     fn each_call_has_only_its_own_clis_key() {
-        use super::super::spied_clis::{CURSOR, OPENAI, call, no_sentinel, spied, spy};
+        use super::super::spied_clis::{CURSOR, OPENAI, call, no_sentinel, spied, spy, try_call};
         let (openai, cursor) = (("OPENAI_API_KEY", OPENAI), ("CURSOR_API_KEY", CURSOR));
         for kind in KINDS {
             let setup = setup(kind);
@@ -5519,7 +5519,17 @@ fi
             assert!(calls[0].starts_with(&format!("codex exec resume {THREAD} ")));
             assert!(!calls[0].contains("openai-larch-env"), "{calls:?}");
 
+            // A key that is the session's own id: no call, no row, no post.
             args.round = Some("3".to_owned());
+            let state = || (setup.rows(), setup.bodies(&setup.prs[0]));
+            let before = state();
+            let refused = try_call(&setup.world, &setup.bin, THREAD, &args);
+            assert_eq!(
+                refused.expect_err("refused"),
+                "the id of the session to resume holds the call's key"
+            );
+            assert_eq!(state(), before);
+
             let real = setup.bin.join("codex-real");
             let working = fs::read_to_string(&real).expect("fake codex");
             for (error, key, why) in [
