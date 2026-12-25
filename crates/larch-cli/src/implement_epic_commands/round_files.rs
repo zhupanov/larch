@@ -10,7 +10,9 @@
 use super::{
     Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs, Run, Verb, all_file_names,
     binding::{is_gitlab, with_forge},
-    bindings, checkpoint, file_names, locks, read_file, write_atomic,
+    bindings, checkpoint, file_names, locks, read_file,
+    steps::settle_files,
+    write_atomic,
 };
 use larch_adapters::atomic_write_in_with;
 use larch_core::implement_epic::{
@@ -19,6 +21,7 @@ use larch_core::implement_epic::{
     forge::{ForgeKind, RunForge},
     inputs, read_evidence, read_optional, reviewed, rounds,
     settings::round_lock_seconds_setting,
+    settle,
     table::reference_parts,
     utc_now,
 };
@@ -638,9 +641,13 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
         .as_deref()
         .ok_or_else(|| "round-post needs --pr under protocol 2".to_owned())?;
     check_pr(&run, pr)?;
-    let dir = Context::new(&run, &args.step, &[])?.dir;
+    let Context { dir, migrated, .. } = Context::new(&run, &args.step, &[])?;
     if !rounds::is_round_file_name(&args.file) {
         return Err(format!("`{}` is not a round file name", args.file));
+    }
+    if let Some(round) = rounds::triage_round(&args.file) {
+        settle::check_triage(round, &settle_files(&dir)?, migrated)
+            .map_err(|faults| format!("{} was not posted: {}", args.file, faults.join("; ")))?;
     }
     with_forge(&run.epic(), async |forge, _| {
         let what = args.what.as_deref();
@@ -656,7 +663,8 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
 /// refused all the same is not posted twice (#9465).
 ///
 /// # Errors
-/// A file that cannot be read, a forge read or post that fails.
+/// A file that cannot be read, a triage that would not count, a forge read or
+/// post that fails.
 pub(super) async fn post_once(
     forge: &dyn RunForge,
     step: &str,
@@ -678,6 +686,10 @@ pub(super) async fn post_once(
     let comments = comments_of(forge, &[pr.to_owned()]).await?;
     let there = rounds::posted_already(step, &kept, &comments, &account);
     if !there {
+        if rounds::triage_round(file).is_some() {
+            rounds::triage_would_count(step, &kept, &comments, &account)
+                .map_err(|why| format!("{file} was not posted: {why}"))?;
+        }
         forge
             .post_comment(pr, &body)
             .await

@@ -1005,6 +1005,46 @@ pub fn settle(
     tally(round, files, migrated).map(|tallied| tallied.lines)
 }
 
+/// Round `round`'s triage, checked against the findings it triages, and
+/// whether the round is a panel round.
+fn read_triage(
+    round: u32,
+    files: &BTreeMap<String, String>,
+    migrated: bool,
+) -> Result<(Triage, bool), Vec<String>> {
+    let Some(text) = files.get(&format!("triage-{round}.md")) else {
+        return Err(vec![format!("no triage-{round}.md")]);
+    };
+    let mut faults = Vec::new();
+    let triage = parse_triage(round, text, &mut faults);
+    let panel = check_findings(round, &triage, files, migrated, &mut faults);
+    if faults.is_empty() {
+        Ok((triage, panel))
+    } else {
+        Err(faults)
+    }
+}
+
+/// What [`settle`] refuses round `round`'s triage for, its votes unread:
+/// `round-post` asks before it posts one (#9851).
+///
+/// # Errors
+/// Every fault found, one per entry.
+pub fn check_triage(
+    round: u32,
+    files: &BTreeMap<String, String>,
+    migrated: bool,
+) -> Result<(), Vec<String>> {
+    read_triage(round, files, migrated).map(drop)
+}
+
+/// Whether `text` alone, no other file read, is a triage in its form.
+pub(crate) fn triage_in_form(round: u32, text: &str) -> bool {
+    let mut faults = Vec::new();
+    parse_triage(round, text, &mut faults);
+    faults.is_empty()
+}
+
 /// [`settle`]'s tally, item by item, with the lines it prints.
 ///
 /// # Errors
@@ -1014,15 +1054,8 @@ pub fn tally(
     files: &BTreeMap<String, String>,
     migrated: bool,
 ) -> Result<Round, Vec<String>> {
-    let Some(text) = files.get(&format!("triage-{round}.md")) else {
-        return Err(vec![format!("no triage-{round}.md")]);
-    };
+    let (triage, panel) = read_triage(round, files, migrated)?;
     let mut faults = Vec::new();
-    let triage = parse_triage(round, text, &mut faults);
-    let panel = check_findings(round, &triage, files, migrated, &mut faults);
-    if !faults.is_empty() {
-        return Err(faults);
-    }
     let contested: BTreeSet<u32> = triage
         .items
         .iter()
