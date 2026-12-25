@@ -611,6 +611,7 @@ mod merge_target_tests {
                 let change = state.changes.get_mut(&pr).expect("pr");
                 branch.clone_into(&mut change.branch);
                 "part of #2".clone_into(&mut change.description);
+                drop(state);
             };
             named("2-feature");
             let reserved = lines(round(&RoundArgs {

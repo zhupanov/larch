@@ -59,6 +59,7 @@ mod round_files_tests {
         let change = state.changes.get_mut(pr).expect("pr");
         "2-more".clone_into(&mut change.branch);
         "part of #2".clone_into(&mut change.description);
+        drop(state);
     }
 
     fn dir(world: &World) -> PathBuf {

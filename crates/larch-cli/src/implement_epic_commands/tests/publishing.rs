@@ -40,6 +40,7 @@ mod publishing_tests {
             let change = state.changes.get_mut(pr).expect("pr");
             base.clone_into(&mut change.base);
             "part of #2".clone_into(&mut change.description);
+            drop(state);
         }
         let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{}#2", n.lib)));
         step.state = StepState::Review;
@@ -388,6 +389,7 @@ mod publishing_tests {
                     created_at: String::new(),
                     system: false,
                 });
+                drop(state);
             };
             place(&prs[2], "s1", "findings-1-codex.md");
             place(&prs[0], "s3", "findings-1-codex.md");

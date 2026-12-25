@@ -2243,7 +2243,7 @@ fi
                 assert!(error.contains("is not shown to be step s1's"), "{error}");
             }
             assert!(!setup.started());
-            assert!(setup.bodies(&foreign).is_empty());
+            assert_eq!(setup.bodies(&foreign), [""; 0]);
         }
     }
 
