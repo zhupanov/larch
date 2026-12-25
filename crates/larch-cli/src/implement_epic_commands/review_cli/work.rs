@@ -12,8 +12,8 @@
 
 use super::{
     CallSetup, End, Ended, FAILED_EXIT, Outcome, Posted, ReviewCliArgs, Run, STOPPED_EXIT, Session,
-    Staged, Stop, Target, USAGE_FILE, Verb, Written, apart, call_cli, count_call, end_of,
-    kept_totals, note_replaced, read_file, unrecorded,
+    Staged, Stop, Target, Verb, Written, apart, end_of, note_replaced, read_file, run_cli,
+    unrecorded,
 };
 use crate::implement_epic_commands::{
     locks,
@@ -130,8 +130,8 @@ fn check(run: &Run, args: &ReviewCliArgs, pins: &PanelPins) -> Result<WorkCall, 
 /// # Errors
 /// Refuses, before anything is staged or started: every case [`check`]
 /// refuses, an ended work, a call of the work under way, a call or row of
-/// the work not priced yet, and a session the transport cannot resume.
-/// Fails, the call unpriced, when its CLI ran and its count was not kept.
+/// the work not priced yet, a session the transport cannot resume, a start
+/// that cannot be recorded, and a kept Codex total that cannot be read.
 pub(super) async fn review_cli(
     run: &Run,
     args: &ReviewCliArgs,
@@ -203,32 +203,23 @@ pub(super) async fn review_cli(
         lines.push("stopped".to_owned());
         return Ok(Outcome::with_code(lines, STOPPED_EXIT));
     }
-    let totals = kept_totals(&dir, request.cli).map_err(refused)?;
-    let started = super::start(&dir, &request, setup).map_err(refused)?;
-    let called = call_cli(
-        &totals,
-        &request,
-        setup,
-        &staged,
-        handle.as_ref(),
-        &mut stop,
-    )
-    .await
-    .inspect_err(|_| started.withdraw())
-    .map_err(refused)?;
-    let counting = count_call(&dir, &totals, &request, &called, &staged);
-    let (counted, total) = counting.inspect_err(|why| {
-        // The CLI ran: a call with no row is unpriced, and the hold stays
-        // unless that is written down.
-        if keep_unrecorded(&dir, &request, &format!("unrecorded {USAGE_FILE} {why}")) {
-            calling.release();
-        }
-    })?;
+    let from = (handle.as_ref(), &[][..]);
+    let ran = run_cli(&dir, &request, setup, &staged, from, &mut stop).await;
+    let (called, counted, total, started) =
+        ran.inspect_err(|_| staged.remove()).map_err(refused)?;
+    // The answer stays, and the work's next pricing stops: its charge is
+    // unknown.
+    let total_kept = total.as_ref().err().is_none_or(|why| {
+        let line = format!("unrecorded {why}");
+        let kept = keep_unrecorded(&dir, &request, &line);
+        lines.push(line);
+        kept
+    });
     let ended = Ended {
         session: &session,
         called: &called,
         counted,
-        total,
+        total: total.ok().flatten(),
         started,
     };
     let end = Answered {
@@ -236,6 +227,7 @@ pub(super) async fn review_cli(
         target: &target,
         ended: &ended,
         calling: &calling,
+        total_kept,
     };
     Ok(answer(&request, &end, &mut stop, lines).await)
 }
@@ -251,12 +243,14 @@ fn call_line(request: &super::Request) -> String {
 }
 
 /// What a call that ran ends with: its stage, its answer's file, the call,
-/// and its hold on the work.
+/// its hold on the work, and whether a total it could not keep, if any, is
+/// written down.
 struct Answered<'a> {
     staged: &'a Staged,
     target: &'a Target,
     ended: &'a Ended<'a>,
     calling: &'a Calling,
+    total_kept: bool,
 }
 
 /// Check the answer, write it, and record the call's usage row, then give
@@ -273,6 +267,7 @@ async fn answer<F: Future<Output = ()>>(
         target,
         ended,
         calling,
+        total_kept,
     } = *answered;
     let session = ended.session;
     let mut refused = false;
@@ -293,7 +288,7 @@ async fn answer<F: Future<Output = ()>>(
         apart::forget_fault(staged, target, request, session.resume.as_deref());
     }
     // A call neither its row nor its line names keeps the work held.
-    if recorded {
+    if recorded && total_kept {
         calling.release();
     }
     end.outcome(stopped, Posted::Done, &target.file, lines)

@@ -545,7 +545,8 @@ mod panel_tests {
 
     #[test]
     fn a_codex_stream_reports_its_spending_or_does_not() {
-        let turn = r#"{"type":"turn.completed","usage":{"input_tokens":0}}"#;
+        let turn = r#"{"type":"turn.completed","usage":{"input_tokens":0,"output_tokens":0}}"#;
+        let started = r#"{"type":"turn.started"}"#;
         let item = r#"{"type":"item.completed","item":{"type":"agent_message"}}"#;
         let warning = r#"{"type":"item.completed","item":{"type":"error"}}"#;
         let failed = r#"{"type":"turn.failed","error":{"message":"x"}}"#;
@@ -556,8 +557,64 @@ mod panel_tests {
             (vec![item, failed], Spending::Unreported),
             (vec![item, bare], Spending::Unreported),
             (vec![warning, failed], Spending::NoneSeen),
+            (vec![started, warning, failed], Spending::Started),
+            (vec![started, item, turn], Spending::Reported),
+            (vec![turn, started, failed], Spending::Unreported),
         ] {
             assert_eq!(codex_spending(&stream.join("\n")), spending, "{stream:?}");
+        }
+    }
+
+    /// #9794: a usage with a counter missing or no whole number is not
+    /// reported; explicit zeros are.
+    #[test]
+    fn a_usage_is_reported_only_with_whole_counters() {
+        let codex = |usage: &str| {
+            codex_spending(&format!(
+                "{{\"type\":\"turn.completed\",\"usage\":{usage}}}"
+            ))
+        };
+        for usage in [
+            "{}",
+            r#"{"input_tokens":5}"#,
+            r#"{"input_tokens":5,"output_tokens":"1"}"#,
+            r#"{"input_tokens":5,"output_tokens":1,"cached_input_tokens":1.5}"#,
+            r#"{"input_tokens":5,"output_tokens":1,"reasoning_output_tokens":-1}"#,
+        ] {
+            assert_eq!(codex(usage), Spending::Unreported, "{usage}");
+        }
+        let seen = |cli, usage: &str| {
+            parse_json_result(cli, &format!("{{\"result\":\"ok\",\"usage\":{usage}}}"))
+                .expect("a result")
+                .usage_seen
+        };
+        for (cli, usage, whole) in [
+            (Cli::Opus, r#"{"input_tokens":0,"output_tokens":0}"#, true),
+            (
+                Cli::Opus,
+                r#"{"input_tokens":1,"output_tokens":2,"service_tier":"standard","cache_creation":{"ephemeral_1h_input_tokens":0}}"#,
+                true,
+            ),
+            (Cli::Opus, "{}", false),
+            (
+                Cli::Opus,
+                r#"{"input_tokens":1,"output_tokens":"2"}"#,
+                false,
+            ),
+            (
+                Cli::Opus,
+                r#"{"input_tokens":1,"output_tokens":2,"cache_creation":{"ephemeral_1h_input_tokens":"3"}}"#,
+                false,
+            ),
+            (Cli::Cursor, r#"{"inputTokens":0,"outputTokens":0}"#, true),
+            (Cli::Cursor, r#"{"outputTokens":3}"#, false),
+            (
+                Cli::Cursor,
+                r#"{"inputTokens":1,"outputTokens":3,"cacheReadTokens":"x"}"#,
+                false,
+            ),
+        ] {
+            assert_eq!(seen(cli, usage), whole, "{usage}");
         }
     }
 }

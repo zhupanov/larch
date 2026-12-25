@@ -21,7 +21,7 @@
 //! run counts only its own tokens.
 
 use super::{
-    Outcome, ReviewCliArgs, Run, Verb,
+    Outcome, ReviewCliArgs, Run, Verb, all_file_names,
     binding::with_forge,
     bindings,
     clone::{Git, failed, git_ref},
@@ -409,7 +409,8 @@ fn check_args(
 ///
 /// # Errors
 /// Refuses, before anything is written or started, every case of the
-/// command's refusal list; and a Codex total that cannot be written.
+/// command's refusal list, a start that cannot be recorded and a kept Codex
+/// total that cannot be read. No CLI ran.
 pub async fn review_cli(
     forge: &dyn RunForge,
     run: &Run,
@@ -460,7 +461,8 @@ pub async fn review_cli(
         lines.push("stopped".to_owned());
         return Ok(Outcome::with_code(lines, STOPPED_EXIT));
     }
-    let ran = run_cli(&target.dir, &request, setup, &staged, &taken, &mut stop).await;
+    let from = (taken.handle.as_ref(), taken.posted.as_slice());
+    let ran = run_cli(&target.dir, &request, setup, &staged, from, &mut stop).await;
     let (called, counted, total, started) = ran.inspect_err(|_| staged.remove())?;
     if let Err(why) = &total {
         lines.push(format!("unrecorded {why}"));
@@ -633,12 +635,12 @@ async fn hold_session(
     }
 }
 
-/// A step's call that ran: the call, its count, its total file, and its
+/// A call that ran: the call, its count, its total file, and its
 /// record as started.
 type Ran = (Called, Counted, Result<Option<String>, String>, Started);
 
-/// Call the CLI, resuming the session taken from a Codex thread's baseline
-/// kept in `dir` or posted, count its tokens and keep a Codex total. A count
+/// Call the CLI, resuming `handle` from a Codex thread's baseline kept in `dir`
+/// or `posted`, count its tokens and keep a Codex total. A count
 /// whose total can't be kept is incomplete: the next call of the thread
 /// counts those tokens.
 ///
@@ -650,13 +652,12 @@ async fn run_cli<F: Future<Output = ()>>(
     request: &Request,
     setup: &CallSetup<'_>,
     staged: &Staged,
-    taken: &Taken,
+    (handle, posted): (Option<&VendorSessionHandle>, &[String]),
     stop: &mut Stop<F>,
 ) -> Result<Ran, String> {
     let mut totals = kept_totals(dir, request.cli)?;
-    totals.extend_from_slice(&taken.posted);
-    let handle = taken.handle.as_ref();
-    let started = start(dir, request, setup)?;
+    totals.extend_from_slice(posted);
+    let started = start(dir, request, setup, staged)?;
     let called = call_cli(&totals, request, setup, staged, handle, stop)
         .await
         .inspect_err(|_| started.withdraw())?;
@@ -692,35 +693,27 @@ async fn call_cli<F: Future<Output = ()>>(
     call(request, setup, staged, &call_with, stop).await
 }
 
-/// Count a call's tokens and keep a Codex total: its count and its total
-/// file.
-///
-/// # Errors
-/// A Codex total that cannot be written, the staging directory then
-/// removed: the CLI ran, and the call has no row.
-fn count_call(
-    dir: &Path,
-    totals: &[String],
-    request: &Request,
-    called: &Called,
-    staged: &Staged,
-) -> Result<(Counted, Option<String>), String> {
-    let counted = count(totals, request, called);
-    let total = keep_total(dir, request, &counted).inspect_err(|_| staged.remove())?;
-    Ok((counted, total))
-}
-
-/// Write the call down as started, by the row it leaves if nothing more is
-/// ever known of it.
+/// Write the call down as started, by its assignment and the row it leaves if
+/// nothing more is ever known of it.
 ///
 /// # Errors
 /// The record could not be written: no CLI may start.
-fn start(dir: &Path, request: &Request, setup: &CallSetup<'_>) -> Result<Started, String> {
+fn start(
+    dir: &Path,
+    request: &Request,
+    setup: &CallSetup<'_>,
+    staged: &Staged,
+) -> Result<Started, String> {
     let billing = request.cli.billing(setup.codex_env_key);
     let now = utc_now();
     let counted = Counted::unknown();
     let row = usage_row(request, &counted, (0, &now, &now), LOST, billing);
-    Started::begin(dir, &row)
+    // The row names the CLI that runs, not whom a substitute checks for.
+    let whose = request
+        .for_cli
+        .map_or_default(|cli| format!(" for {}", cli.as_str()));
+    let digest = staged.assignment.get(..12).unwrap_or(&staged.assignment);
+    Started::begin(dir, &row, &format!("assignment {digest}{whose}"))
         .map_err(|why| format!("the call's start could not be recorded, so no CLI ran: {why}"))
 }
 
@@ -734,12 +727,14 @@ struct CallWith<'a> {
 /// call is counted from, whatever another call keeps meanwhile (#9783).
 ///
 /// # Errors
-/// Names one that cannot be read: no CLI is called on an unknown baseline.
+/// Names one, or the directory, that cannot be read: no CLI is called on an
+/// unknown baseline.
 fn kept_totals(dir: &Path, cli: Cli) -> Result<Vec<String>, String> {
     if cli != Cli::Codex {
         return Ok(Vec::new());
     }
-    file_names(dir)
+    all_file_names(dir)
+        .map_err(|error| format!("{}: {error}", dir.display()))?
         .into_iter()
         .filter(|name| rounds::is_codex_total(name))
         .map(|name| read_file(&dir.join(name)))
@@ -779,8 +774,14 @@ impl Counted {
 /// thread counts those tokens once (#9794).
 fn count(totals: &[String], request: &Request, called: &Called) -> Counted {
     let result = &called.result;
-    if request.cli == Cli::Codex && !result.usage_whole {
-        return Counted::unknown();
+    if request.cli == Cli::Codex {
+        // A total of zero too may be below the baseline.
+        let resumed = result.codex_total.zip(result.codex_thread.as_deref());
+        let fell = resumed
+            .is_some_and(|(total, thread)| total.fell_below(&thread_baseline(totals, thread)));
+        if fell || !result.usage_whole {
+            return Counted::unknown();
+        }
     }
     let total = result.codex_total.unwrap_or(result.usage);
     let thread = result
@@ -795,11 +796,7 @@ fn count(totals: &[String], request: &Request, called: &Called) -> Counted {
         };
     };
     let usage = if result.codex_total.is_some() {
-        let baseline = thread_baseline(totals, &thread);
-        if total.fell_below(&baseline) {
-            return Counted::unknown();
-        }
-        total.less_baseline(&baseline)
+        total.less_baseline(&thread_baseline(totals, &thread))
     } else {
         total
     };

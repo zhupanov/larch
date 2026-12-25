@@ -825,13 +825,18 @@ fn addition_in_form(words: &[&str], text: &str) -> bool {
 
 /// Each ended call of round `round`.
 pub fn ended(files: &Files, round: u32) -> impl Iterator<Item = Call<'_>> {
-    files.iter().filter_map(move |(name, text)| {
-        let (of, words) = named(name)?;
-        if of != round || words.len() != 4 || !addition_in_form(&words, text) {
+    all_ended(files).filter_map(move |(of, call)| (of == round).then_some(call))
+}
+
+/// Each ended call of any round, with its round.
+pub fn all_ended(files: &Files) -> impl Iterator<Item = (u32, Call<'_>)> {
+    files.iter().filter_map(|(name, text)| {
+        let (round, words) = named(name)?;
+        if words.len() != 4 || !addition_in_form(&words, text) {
             return None;
         }
         let start = value(text, "start")?;
-        Some(Call {
+        let call = Call {
             reviewer: value(text, "reviewer")?,
             by: value(text, "by")?,
             attempt: value(text, "attempt")?,
@@ -840,7 +845,8 @@ pub fn ended(files: &Files, round: u32) -> impl Iterator<Item = Call<'_>> {
             end: value(text, "end").unwrap_or(start),
             status: value(text, "result")?,
             ran_none: value(text, "cli") == Some("none"),
-        })
+        };
+        Some((round, call))
     })
 }
 

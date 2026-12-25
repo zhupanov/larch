@@ -45,6 +45,10 @@ pub const LOST: &str = "lost";
 /// call used at least that many.
 const AT_LEAST: &str = "\u{2265}";
 
+/// What a gap in the charges of the panel's calls begins with, so that it is
+/// told from every other gap of a session (#9794).
+pub const CALLS_GAP: &str = "the panel's calls";
+
 /// The prefix of a CLI call's key in the agents table.
 pub const KEY_PREFIX: &str = "cli:";
 

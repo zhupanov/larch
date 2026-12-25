@@ -19,9 +19,9 @@ use larch_core::implement_epic::{
     blocks::{self, parts},
     cost::{
         AgentFile, Amount, CheckpointLine, Members, Pricing, Skills, StepFigures, check_note,
-        check_priced, loop_missing_line, missing_lines, parse_context_line, parse_drain,
-        parse_trip_line, prices_read_line, read_agents_in, recorded_late_line, render_agents,
-        render_checkpoints, render_drains, render_session, session_kept, show_cents,
+        check_priced, cli::CALLS_GAP, loop_missing_line, missing_lines, parse_context_line,
+        parse_drain, parse_trip_line, prices_read_line, read_agents_in, recorded_late_line,
+        render_agents, render_checkpoints, render_drains, render_session, session_kept, show_cents,
         transcript_line,
     },
     forge::{Comment, RunForge},
@@ -249,7 +249,8 @@ async fn epic_step_names(forge: &dyn RunForge, epic: &str) -> Result<Vec<String>
 ///
 /// `earlier`, the session's last costs comment, shows that the session
 /// started and keeps what it recorded, and with no run directory the panel's
-/// `cli:` rows, which can't be read again (#9526).
+/// `cli:` rows and what it says is missing of them, which can't be read again
+/// (#9526, #9794).
 ///
 /// # Errors
 /// Fails on a state table that cannot be read, and when no agent is
@@ -294,11 +295,19 @@ async fn price_session(
                 members.rows.extend(cli.rows);
                 members.gaps.extend(cli.gaps);
                 // The session is over: what the call spends is not in it yet.
-                let running = |call| format!("a reviewer's call is under way: {call}");
+                let running = |call| format!("{CALLS_GAP}: under way {call}");
                 members.gaps.extend(cli.under_way.into_iter().map(running));
             }
             Err(why) => return Ok(Err(why)),
         }
+    }
+    if run.is_none() {
+        let missing = earlier.into_iter().flat_map(|costs| &costs.missing);
+        members.gaps.extend(
+            missing
+                .filter(|(item, what)| item == "-" && what.starts_with(CALLS_GAP))
+                .map(|(_, what)| what.clone()),
+        );
     }
     Ok(Ok(members))
 }

@@ -60,7 +60,8 @@ pub struct PanelCallResult {
     /// Whether `usage` is all the call spent, a proven zero included, and not
     /// what an output cut short or without its usage happens to show (#9794).
     pub usage_whole: bool,
-    /// A resumed Codex thread's raw running total.
+    /// A resumed Codex thread's raw running total; none for a call proven to
+    /// have spent nothing, which reported none.
     pub codex_total: Option<PanelUsage>,
     /// The Codex thread the call's tokens count against, whatever its
     /// outcome: the one its stream reported, else the one it resumed (#9183).
@@ -178,7 +179,10 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         error_text: &error_text,
         runner_error: ran.failed.as_deref(),
     });
-    result.usage_whole |= spent_nothing(call.cli, &ran, read.spending, &outcome);
+    if spent_nothing(call.cli, &ran, read.spending, &outcome) {
+        result.usage_whole = true;
+        result.codex_total = None;
+    }
     result.outcome = if outcome == Outcome::Answered {
         let expected = if call.cli == Cli::Cursor {
             result.session_id.clone()
@@ -218,18 +222,21 @@ fn before_output(call: &PanelCall<'_>, auth: PanelAuth) -> PanelCallResult {
 }
 
 /// Whether a call that reported no usage is proven to have spent nothing: its
-/// process never ran, it was turned away before its turn, or its whole Codex
-/// stream ends in a failure with no item of a turn.
+/// process never ran, the vendor turned it away before the turn's work, or its
+/// Codex exited with a failure before any turn started. A process ended by a
+/// signal proves nothing.
 fn spent_nothing(cli: Cli, ran: &Ran, spending: Spending, outcome: &Outcome) -> bool {
     let turned_away = match outcome {
         Outcome::NotLoggedIn | Outcome::RateLimited | Outcome::Capacity | Outcome::SessionLost => {
-            true
+            matches!(spending, Spending::NoneSeen | Spending::Started)
         }
-        Outcome::Failed { status, .. } => cli == Cli::Codex && *status != Some(0),
+        Outcome::Failed { .. } => {
+            cli == Cli::Codex && ran.status != Some(0) && spending == Spending::NoneSeen
+        }
         _ => false,
     };
     ran.error == Some(ProcessErrorKind::Spawn)
-        || (turned_away && spending == Spending::NoneSeen && !ran.stdout_truncated)
+        || (turned_away && ran.status.is_some() && !ran.stdout_truncated)
 }
 
 /// Check a call's request and give its CLI's environment.
