@@ -570,16 +570,23 @@ mod prices_tests {
                 .join(cli::USAGE_FILE);
             std::fs::write(&path, format!("{}\ns1\treview\n", cli::USAGE_HEADER))
                 .expect("short row");
+            // A step's row that can't be read makes the charge incomplete.
             let priced = price_now();
+            assert_eq!(priced.code, 0, "{:?}", priced.lines);
+            let costs = crate::implement_epic_commands::watching::cli_costs(
+                &world.run,
+                &larch_core::implement_epic::cost::Pricing::Table(
+                    larch_core::implement_epic::cost::prices::PriceTable::shipped()
+                        .expect("prices"),
+                ),
+            )
+            .expect("priced");
             assert_eq!(
-                (priced.lines, priced.code),
-                (
-                    vec![format!(
-                        "unpriced {} line 2: 2 fields where the header has 17",
-                        path.display()
-                    )],
-                    1
-                )
+                costs.gaps,
+                [format!(
+                    "{} line 2: 2 fields where the header has 17",
+                    path.display()
+                )]
             );
         }
     }

@@ -19,7 +19,7 @@ use super::{
 use crate::{
     audit_epic_run::read::{AGENTS_FILE, SESSIONS_FILE},
     implement_epic::{
-        cost::cli::{CallKey, is_cli_role},
+        cost::cli::{CallKey, LOST, is_cli_role},
         panel_pins::{Cli, Role},
         timeline::{CheckState, CheckedEntry, Disposition, FindingsNote, Text, parse},
     },
@@ -309,7 +309,7 @@ impl<'a> Call<'a> {
     }
 
     fn failed(&self) -> bool {
-        ["failed", "stopped"].contains(&self.key.status)
+        ["failed", "stopped", LOST].contains(&self.key.status)
     }
 
     /// Its seconds; `None` without its start or its end.

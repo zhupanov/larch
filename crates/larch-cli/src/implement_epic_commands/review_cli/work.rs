@@ -203,7 +203,8 @@ pub(super) async fn review_cli(
         lines.push("stopped".to_owned());
         return Ok(Outcome::with_code(lines, STOPPED_EXIT));
     }
-    let totals = kept_totals(&dir, request.cli);
+    let totals = kept_totals(&dir, request.cli).map_err(refused)?;
+    let started = super::start(&dir, &request, setup).map_err(refused)?;
     let called = call_cli(
         &totals,
         &request,
@@ -213,6 +214,7 @@ pub(super) async fn review_cli(
         &mut stop,
     )
     .await
+    .inspect_err(|_| started.withdraw())
     .map_err(refused)?;
     let counting = count_call(&dir, &totals, &request, &called, &staged);
     let (counted, total) = counting.inspect_err(|why| {
@@ -227,6 +229,7 @@ pub(super) async fn review_cli(
         called: &called,
         counted,
         total,
+        started,
     };
     let end = Answered {
         staged: &staged,

@@ -6,7 +6,7 @@
 //! missing, so both are read as one list, a reviewer's newest attempt last.
 
 use super::checks::Files;
-use super::cost::cli::UsageRow;
+use super::cost::cli::{LOST, UsageRow};
 use super::inputs;
 use super::panel_pins::Role;
 use std::collections::BTreeSet;
@@ -44,11 +44,13 @@ impl<'a> Calls<'a> {
         Self(inputs::ended(files, round).collect())
     }
 
-    /// These and the review calls of round `round` in the usage table.
+    /// These and the review calls of round `round` in the usage table, but
+    /// none that was lost: its row is a charge and says nothing of the review.
     #[must_use]
     pub fn with_reviews(mut self, rows: &'a [UsageRow], round: u32) -> Self {
         let named = round.to_string();
-        let ran = |row: &&UsageRow| row.role == Role::Review && row.round == named;
+        let ran =
+            |row: &&UsageRow| row.role == Role::Review && row.round == named && row.status != LOST;
         self.0.extend(rows.iter().filter(ran).map(|row| Call {
             reviewer: row.reviewer.as_str(),
             by: row.reviewer.as_str(),
@@ -179,6 +181,7 @@ mod tests {
             attempt: attempt.to_owned(),
             model: "m".to_owned(),
             usage: PanelUsage::default(),
+            whole: true,
             start: AT.to_owned(),
             end: LATER.to_owned(),
             status: status.to_owned(),

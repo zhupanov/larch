@@ -284,7 +284,8 @@ mod panel_tests {
             output: 99,
             ..first
         };
-        assert_eq!(second.less_baseline(&above).output, 10);
+        assert_eq!(second.less_baseline(&above).output, 0);
+        assert!(second.fell_below(&above) && !second.fell_below(&first));
     }
 
     #[test]
@@ -540,5 +541,23 @@ mod panel_tests {
             assert_eq!(made.masked(&format!("<{text}>")), "<<REDACTED-TOKEN>>");
         }
         assert_eq!(made.masked(r"atb\b\fz"), r"atb\b\fz");
+    }
+
+    #[test]
+    fn a_codex_stream_reports_its_spending_or_does_not() {
+        let turn = r#"{"type":"turn.completed","usage":{"input_tokens":0}}"#;
+        let item = r#"{"type":"item.completed","item":{"type":"agent_message"}}"#;
+        let warning = r#"{"type":"item.completed","item":{"type":"error"}}"#;
+        let failed = r#"{"type":"turn.failed","error":{"message":"x"}}"#;
+        let bare = r#"{"type":"turn.completed"}"#;
+        for (stream, spending) in [
+            (vec![item, turn], Spending::Reported),
+            (vec![turn, item], Spending::Unreported),
+            (vec![item, failed], Spending::Unreported),
+            (vec![item, bare], Spending::Unreported),
+            (vec![warning, failed], Spending::NoneSeen),
+        ] {
+            assert_eq!(codex_spending(&stream.join("\n")), spending, "{stream:?}");
+        }
     }
 }

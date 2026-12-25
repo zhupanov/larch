@@ -290,9 +290,12 @@ async fn price_session(
     }
     if let Some(run) = run.filter(|run| run.protocol() == Ok(2)) {
         match cli_costs(run, pricing) {
-            Ok((cli, unread)) => {
-                members.rows.extend(cli);
-                members.gaps.extend(unread);
+            Ok(cli) => {
+                members.rows.extend(cli.rows);
+                members.gaps.extend(cli.gaps);
+                // The session is over: what the call spends is not in it yet.
+                let running = |call| format!("a reviewer's call is under way: {call}");
+                members.gaps.extend(cli.under_way.into_iter().map(running));
             }
             Err(why) => return Ok(Err(why)),
         }
