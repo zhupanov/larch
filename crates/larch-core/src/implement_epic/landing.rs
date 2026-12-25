@@ -3,10 +3,12 @@
 //! line, and the landing's last line.
 
 use super::approvals;
+use super::attempt::shown;
 use super::forge::{
     Approvals, ChangeRequest, ChangeState, Failure, FailureKind, ForgeKind, MergeResult,
     Mergeability, RebaseResult, Review, ReviewKind, RunForge, SquashPolicy,
 };
+use super::lift;
 use super::settings::MergeMethod;
 use super::table::{StepKind, StepState, project_of};
 use super::timeline::is_full_sha;
@@ -603,6 +605,100 @@ impl Outcome {
     }
 }
 
+/// Check the lines of the landing of `step` on `prs` against each other and
+/// against its last line (#9780), and return its `head` lines, each as `(PR,
+/// head, merge commit or -)`.
+///
+/// The `head` lines are the PRs' ordered prefix the landing processed, and
+/// all of them for a success. A conflict, a red or an owed review names the
+/// PR of the last one, and so does the one `unstarted` line, which only a
+/// blocked landing has.
+///
+/// # Errors
+/// Names the line's kind and the PR or step expected.
+pub fn check_output<'a>(
+    step: &str,
+    prs: &[String],
+    output: &'a str,
+) -> Result<Vec<(&'a str, &'a str, &'a str)>, String> {
+    let lines: Vec<&str> = output.lines().collect();
+    let last = super::last_line(output);
+    let end = Outcome::parse(last).ok_or("the output ends in no landing line")?;
+    let ends = |line: &&&str| Outcome::parse(line).is_some();
+    if lines.iter().filter(ends).count() > 1 {
+        return Err("the output has more than one landing line".to_owned());
+    }
+    let mut heads = Vec::new();
+    for rest in lines.iter().filter_map(|line| line.strip_prefix("head ")) {
+        let words: Vec<&str> = rest.split(' ').collect();
+        let [pr, head, commit] = words[..] else {
+            return Err("a head line is not `<PR> <head> <merge commit>`".to_owned());
+        };
+        match prs.get(heads.len()) {
+            Some(due) if due == pr => heads.push((pr, head, commit)),
+            due => {
+                return Err(format!(
+                    "a head line names {}, not {}",
+                    shown(pr),
+                    due.map_or("no more PRs", String::as_str)
+                ));
+            }
+        }
+    }
+    let processed = heads.last().map(|(pr, ..)| *pr);
+    let mut unstarted = lines
+        .iter()
+        .filter_map(|line| line.strip_prefix("unstarted "));
+    if let Some(rest) = unstarted.next() {
+        let blocked = matches!(end, Outcome::Blocked(_));
+        if !blocked || rest.split(' ').next() != processed || unstarted.next().is_some() {
+            return Err(
+                "an unstarted line is not the one line of a blocked landing's last PR".to_owned(),
+            );
+        }
+    }
+    for (_, url) in lines.iter().filter_map(|line| lift::bypassed(line)) {
+        let named = url
+            .replace("/-/merge_requests/", "!")
+            .replace("/pull/", "#");
+        let own = prs.iter().any(|pr| named.ends_with(&format!("/{pr}")));
+        if !own {
+            return Err("an approvals line names another step's PR".to_owned());
+        }
+    }
+    match &end {
+        Outcome::Merged | Outcome::AlreadyMerged => {
+            if last != end.line(step) {
+                return Err(format!(
+                    "its last line is `{}`, not `{}`",
+                    shown(last),
+                    end.line(step)
+                ));
+            }
+            if heads.is_empty() || heads.len() != prs.len() {
+                return Err(format!(
+                    "a success with {} head lines for {} PRs",
+                    heads.len(),
+                    prs.len()
+                ));
+            }
+        }
+        Outcome::ReviewRequired { pr, .. }
+        | Outcome::Conflict { pr, .. }
+        | Outcome::Red { pr, .. } => {
+            if processed != Some(pr.as_str()) {
+                return Err(format!(
+                    "its last line names {}, not the last PR it processed, {}",
+                    shown(pr),
+                    processed.unwrap_or("none")
+                ));
+            }
+        }
+        Outcome::Blocked(_) => {}
+    }
+    Ok(heads)
+}
+
 /// The machine-wide lock's file name: `<host>_<repo>.lock`, with `/` as `_`.
 #[must_use]
 pub fn lock_name(host: &str, repo: &str) -> String {
@@ -861,6 +957,52 @@ mod tests {
     use super::*;
 
     const DIFF: &str = "diff --git a/x b/x\nindex 1..2\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-old\n--- not a header\n+new\n context\n+two\n";
+
+    #[test]
+    fn an_output_describes_the_stack_in_order() {
+        let prs = ["o/r#1".to_owned(), "o/r#2".to_owned()];
+        let (one, two) = ("head o/r#1 aa c1", "head o/r#2 bb -");
+        let good = [
+            format!("{one}\n{two}\nmerged s1"),
+            format!("{one}\n{two}\nalready-merged s1\n"),
+            format!("{one}\n{two}\nred o/r#2 failed u"),
+            format!("{one}\nconflict o/r#1 why"),
+            "blocked merge_after s0".to_owned(),
+            "unstarted o/r#1 aa main x\nhead o/r#1 aa -\nblocked CI never started o/r#1".to_owned(),
+            format!(
+                "approvals\tbypassed\tcode_owner\thttps://h/o/r/pull/1\n{one}\n{two}\nmerged s1"
+            ),
+        ];
+        for output in good {
+            assert!(check_output("s1", &prs, &output).is_ok(), "{output}");
+        }
+        for output in [
+            format!("{one}\n{two}\nmerged s2"),
+            format!("{one}\nmerged s1"),
+            "merged s1".to_owned(),
+            format!("{two}\n{one}\nmerged s1"),
+            format!("{one}\n{one}\nmerged s1"),
+            format!("{one}\n{two}\nhead o/r#3 cc -\nmerged s1"),
+            "head x/y#1 aa -\nblocked why".to_owned(),
+            format!("{one}\n{two}\nred o/r#1 failed u"),
+            "review-required o/r#1 why".to_owned(),
+            format!("merged s1\n{one}\n{two}\nmerged s1"),
+            "unstarted x/y#1 aa main x\nblocked CI never started x/y#1".to_owned(),
+            format!("unstarted o/r#1 aa main x\n{one}\n{two}\nblocked CI never started o/r#1"),
+            format!("unstarted o/r#1 a\nunstarted o/r#1 b\n{one}\nblocked CI never started o/r#1"),
+            format!("unstarted o/r#2 bb main x\n{one}\n{two}\nred o/r#2 failed u"),
+            format!("approvals|bypassed|owner|https://h/x/y/pull/1\n{one}\n{two}\nmerged s1"),
+            format!("  approvals\tbypassed\to\thttps://h/x/y/pull/1 \n{one}\n{two}\nmerged s1"),
+            format!("{one} \n{two}\nmerged s1"),
+            format!(
+                "approvals\tbypassed\tcode_owner\thttps://h/o/r/pull/11\n{one}\n{two}\nmerged s1"
+            ),
+            one.to_owned(),
+        ] {
+            assert!(check_output("s1", &prs, &output).is_err(), "{output}");
+        }
+        assert!(check_output("s1", &[], "merged s1").is_err());
+    }
 
     #[test]
     fn same_change_ignores_positions() {

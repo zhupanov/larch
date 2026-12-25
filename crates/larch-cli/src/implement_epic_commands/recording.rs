@@ -117,6 +117,40 @@ impl StateLock {
     }
 }
 
+/// A result checked against the step as it was read, `step`, and ready to
+/// change it.
+pub struct CheckedResult<'a> {
+    pub step: &'a Step,
+    pub output: &'a str,
+    /// Keeps that the result was taken.
+    pub accept: &'a (dyn Fn() -> Result<(), String> + Sync),
+}
+
+impl CheckedResult<'_> {
+    /// Take `run`'s state lock and give the table under it, once the step is
+    /// still of the kind, state, issue, PRs and heads it was checked with.
+    ///
+    /// # Errors
+    /// A step that changed meanwhile, or a file that can't be read or written.
+    pub(super) fn take(&self, run: &Run) -> Result<(StateLock, StateTable), String> {
+        let name = &self.step.name;
+        let lock = StateLock::take(run, name)?;
+        let table = run.table()?;
+        let same = |now: &Step| {
+            let seen = self.step;
+            (now.kind, now.state) == (seen.kind, seen.state)
+                && (&now.issue, &now.mr, &now.head) == (&seen.issue, &seen.mr, &seen.head)
+        };
+        if !table.get(name).is_some_and(same) {
+            return Err(format!(
+                "step {name} changed while its result was checked: record it again"
+            ));
+        }
+        (self.accept)()?;
+        Ok((lock, table))
+    }
+}
+
 /// Why the walk stopped.
 enum Stop {
     /// A refusal: exit 1, the deadline kept.

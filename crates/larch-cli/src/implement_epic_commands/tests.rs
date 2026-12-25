@@ -6,6 +6,7 @@ mod answers_check;
 mod approvals_lift;
 mod approvals_read;
 mod approvals_restore;
+mod attempts;
 mod caps;
 mod checks;
 mod checks_after;
@@ -100,7 +101,7 @@ use super::{
     Outcome, Run,
     binding::{Pace, set_test_forge},
     bindings::{set_test_env, set_test_var},
-    scripted::{Formatted, LocalFuture, MergedTarget, Workspace},
+    scripted::{Formatted, LocalFuture, MergedTarget, Workspace, reformat_recheck},
 };
 use larch_core::implement_epic::{
     ci::{Check, CheckState, Conclusion, Optional, Producer},
@@ -190,6 +191,20 @@ pub fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
     larch_adapters::runtime::LarchRuntime::new()
         .expect("runtime")
         .block_on(future)
+}
+
+/// `reformat_recheck` on the step's PR as the fake forge gives it now.
+pub fn rechecked(
+    world: &World,
+    workspace: &FakeWorkspace,
+    step: &str,
+) -> Result<Vec<String>, String> {
+    let (forge, pace, run) = (world.dyn_forge(), &world.pace, &world.run);
+    let table = run.table()?;
+    let pr = table.get(step).and_then(|step| step.mr.first());
+    let change = block_on(forge.read_change(pr.ok_or("the step has no PR")?));
+    let change = change.map_err(|error| error.to_string())?;
+    block_on(reformat_recheck(forge, pace, run, workspace, step, change))
 }
 
 /// One test world: a fake forge of one kind and a run directory.

@@ -106,9 +106,10 @@ pub fn live_loaded(harness: &Harness, kind: ForgeKind) {
     load_into(&harness.world, kind, &fixture_dir(kind, "live"));
     serve(harness, n.app);
     serve(harness, n.lib);
-    // A forge gives a merge commit's full SHA: the fixture's short ones are
-    // its fake forge's placeholders.
+    // A forge gives a head's and a merge commit's full SHA: the fixture's
+    // short ones are its fake forge's placeholders.
     for change in harness.world.forge.state().changes.values_mut() {
+        change.head = format!("{:0<40}", change.head);
         if let Some(commit) = change
             .merge_commit
             .as_mut()
