@@ -24,6 +24,7 @@ use larch_core::implement_epic::{
     brief::{Role, description},
     cost::owner_step,
     evidence::Evidence,
+    holder,
     ledger::{BROKEN, LedgerRow},
     operator_answers::Answered,
     table::{StateTable, StepKind, WaitingKind, one_line},
@@ -372,10 +373,12 @@ impl<'a> Broken<'a> {
         let lock = dir.join(super::scripted::SCRIPT_LOCK);
         let text = fs::read_to_string(&lock).unwrap_or_default();
         if let Some(pid) = larch_core::implement_epic::landing::lock_pid(&text)
-            .filter(|pid| super::locks::alive(*pid))
+            .filter(|_| super::locks::held(&text))
         {
             let what = format!("process {pid} of {}", dir.display());
-            match took(pid, &lock) {
+            let proven = holder::split_start(&text).1.is_some()
+                && larch_adapters::process_start(pid).is_some();
+            match if proven { Some(true) } else { took(pid, &lock) } {
                 Some(true) => holds.push(hold(Kind::Job, "script", &what)),
                 Some(false) => {}
                 None => holds.push(hold(

@@ -21,6 +21,7 @@ mod continuation_read;
 mod continuation_replay;
 mod continuation_v2;
 mod cost_table;
+mod deadlines;
 mod dry_run;
 mod epic_homes;
 mod epic_locks;

@@ -5,6 +5,7 @@
 )]
 
 use larch_core::implement_epic::{
+    holder,
     approvals::{GitLabBranch, ProjectRule, RuleKind},
     forge::{
         AccessTier, ApprovalSetting, Authorization, AutoMerge, ChangeState, Failure, FailureKind,
@@ -47,11 +48,11 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-const fn alive(pid: u32) -> bool {
-    pid == PID
+fn holds(line: &str) -> bool {
+    holder::pid(line).is_some_and(|pid| pid == PID)
 }
 
-const fn nobody_alive(_: u32) -> bool {
+const fn nobody_holds(_: &str) -> bool {
     false
 }
 
@@ -126,7 +127,7 @@ fn world() -> World {
         state.owed.insert(PR.to_owned(), true);
         state.lift_env = FakeLiftEnv {
             pid: PID,
-            alive,
+            holds,
             clock: Arc::clone(&clock),
             signalled: Arc::clone(&term),
             waits: false,
@@ -175,14 +176,14 @@ impl World {
     }
 
     /// Lift PR 12 through the fake GitLab's `merge_lifting_approval`, its
-    /// lift running as [`PID`] with `alive` saying which pids live.
+    /// lift running as [`PID`] with `holds` saying which locks are held.
     fn lift_with(
         &self,
         authorization: &Authorization,
         still: &Result<(), String>,
-        alive: fn(u32) -> bool,
+        holds: fn(&str) -> bool,
     ) -> LiftReport {
-        self.forge.state().lift_env.alive = alive;
+        self.forge.state().lift_env.holds = holds;
         self.lift_asking(authorization, MergeMethod::Merge, &|| still.clone())
     }
 
@@ -211,18 +212,18 @@ impl World {
     }
 
     fn lift(&self) -> LiftReport {
-        self.lift_with(&answer(), &Ok(()), alive)
+        self.lift_with(&answer(), &Ok(()), holds)
     }
 
-    /// `approvals restore` of one state file, as `pid` with `alive`.
+    /// `approvals restore` of one state file, as `pid` with `holds`.
     fn restore_as(
         &self,
         path: &std::path::Path,
         pid: u32,
-        alive: &(dyn Fn(u32) -> bool + Sync),
+        holds: &(dyn Fn(&str) -> bool + Sync),
     ) -> (RestoreWord, Vec<ReportLine>) {
         let restored = self
-            .run_as(pid, alive, |run| block_on(restore_state(run, path)))
+            .run_as(pid, holds, |run| block_on(restore_state(run, path)))
             .expect("restore");
         (restored.word, restored.lines)
     }
@@ -230,7 +231,7 @@ impl World {
     fn run_as<T>(
         &self,
         pid: u32,
-        alive: &(dyn Fn(u32) -> bool + Sync),
+        holds: &(dyn Fn(&str) -> bool + Sync),
         act: impl FnOnce(&LiftRun<'_>) -> T,
     ) -> T {
         let clock = FakeLiftClock(Arc::clone(&self.clock));
@@ -239,7 +240,8 @@ impl World {
             lift: &*self.forge,
             settings: &self.settings,
             pid,
-            alive,
+            start: None,
+            holds,
             clock: &clock,
             signalled: &|| false,
         })
@@ -247,7 +249,7 @@ impl World {
 
     /// A later landing's recovery of the project, the lifting process gone.
     fn recover(&self) -> Recovery {
-        self.run_as(PID + 1, &nobody_alive, |run| block_on(recover(run, PR)))
+        self.run_as(PID + 1, &nobody_holds, |run| block_on(recover(run, PR)))
     }
 
     /// Lift with the restore's write refused: the state file left behind.
@@ -267,7 +269,7 @@ impl World {
     }
 
     fn restore(&self, path: &std::path::Path) -> (RestoreWord, Vec<ReportLine>) {
-        self.restore_as(path, PID, &alive)
+        self.restore_as(path, PID, &holds)
     }
 
     fn value(&self, name: &str) -> String {
@@ -523,7 +525,7 @@ fn a_failed_restore_is_left_lifted_and_approvals_restore_finishes_it() {
     // No second note claims a restore while a setting is still lifted.
     assert_eq!(world.notes(PR).len(), 1, "{:?}", world.notes(PR));
     // A later process: the lifting one is gone.
-    let (restored, _) = world.restore_as(&left[0], PID + 1, &nobody_alive);
+    let (restored, _) = world.restore_as(&left[0], PID + 1, &nobody_holds);
     assert_eq!(restored, RestoreWord::Restored);
     assert_eq!(world.value("rule Security"), "2");
     assert!(world.calls().iter().any(|call| call.starts_with("set auto-merge !13")));
@@ -535,7 +537,7 @@ fn a_failed_restore_is_left_lifted_and_approvals_restore_finishes_it() {
     assert!(notes[1].starts_with("larch restored the approval settings"));
     assert!(notes[1].contains("Auto-merge paused meanwhile: !13."), "{notes:?}");
     assert_eq!(
-        world.restore_as(&left[0], PID + 1, &nobody_alive).0,
+        world.restore_as(&left[0], PID + 1, &nobody_holds).0,
         RestoreWord::AlreadyRestored
     );
     assert_eq!(world.notes(PR).len(), 2);
@@ -585,7 +587,7 @@ fn a_lift_killed_in_the_window_is_put_back_by_approvals_restore() {
     };
     let before = sets(&world);
     // The killed pid is dead.
-    let (restored, _) = world.restore_as(&left[0], PID + 1, &nobody_alive);
+    let (restored, _) = world.restore_as(&left[0], PID + 1, &nobody_holds);
     assert_eq!(restored, RestoreWord::Restored);
     assert_eq!(world.value("rule Security"), "2");
     assert_eq!(sets(&world), before + 1);
@@ -871,7 +873,7 @@ fn a_recovery_writes_nothing_to_another_project_at_the_recorded_path() {
     world.forge.state().lift_projects.insert("g/new".to_owned(), project);
     world.project(|project| project.id = 43);
     let calls = world.calls().len();
-    let recovery = world.run_as(PID + 1, &nobody_alive, |run| block_on(recover(run, new)));
+    let recovery = world.run_as(PID + 1, &nobody_holds, |run| block_on(recover(run, new)));
     let Recovery::Unknown { lines, why } = recovery else {
         panic!("{recovery:?}");
     };
@@ -1005,7 +1007,7 @@ fn the_mr_s_own_rules_are_left_on_a_merged_mr_and_a_satisfied_one_is_never_writt
 fn not_authorized_after_the_lock_writes_nothing() {
     let world = world();
     world.add_other(13, "main");
-    let report = world.lift_with(&answer(), &Err("a hold".to_owned()), alive);
+    let report = world.lift_with(&answer(), &Err("a hold".to_owned()), holds);
     assert_eq!(lines(&report), ["lifted none\tno longer authorized: a hold"]);
     assert_eq!(world.calls(), ["lift g/p!12"]);
     assert!(!world.lock().exists());
@@ -1043,7 +1045,7 @@ fn a_grant_s_words_never_appear_in_any_note() {
         reference: "g1".to_owned(),
         words: "lift anything in private/secret-project".to_owned(),
     };
-    let report = world.lift_with(&grant, &Ok(()), alive);
+    let report = world.lift_with(&grant, &Ok(()), holds);
     assert!(merged(&report), "{report:?}");
     let notes: Vec<String> = [PR, "g/p!13"]
         .iter()
@@ -1075,7 +1077,9 @@ fn an_earlier_run_s_leftover_lifts_nothing() {
     world.forge.state().changes.get_mut(PR).expect("pr").state = ChangeState::Open;
     world.forge.state().owed.insert(PR.to_owned(), true);
     // The earlier process died, so its lock is taken over.
-    let report = world.lift_with(&answer(), &Ok(()), |pid| pid == PID + 100);
+    let report = world.lift_with(&answer(), &Ok(()), |line| {
+        holder::pid(line) == Some(PID + 100)
+    });
     assert_eq!(
         lines(&report),
         [format!(

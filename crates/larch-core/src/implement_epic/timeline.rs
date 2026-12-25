@@ -1045,7 +1045,7 @@ impl Holder {
     /// The holder a lock file's line `<pid> <step> of <epic>` names.
     #[must_use]
     pub fn of_lock_line(line: &str) -> Option<Self> {
-        let (_, rest) = line.trim().split_once(' ')?;
+        let (_, rest) = super::holder::shown(line).split_once(' ')?;
         Self::parse(rest)
     }
 
@@ -1082,6 +1082,8 @@ pub enum Stop {
     Signal(String),
     /// `exit <status>`.
     Exit(i32),
+    /// `queue timeout`: the wait's limit ran out.
+    Timeout,
 }
 
 impl fmt::Display for Stop {
@@ -1089,6 +1091,7 @@ impl fmt::Display for Stop {
         match self {
             Self::Signal(signal) => write!(out, "stopped by {signal}"),
             Self::Exit(status) => write!(out, "exit {status}"),
+            Self::Timeout => out.write_str("queue timeout"),
         }
     }
 }
@@ -1099,6 +1102,9 @@ impl Stop {
             return ["HUP", "INT", "TERM"]
                 .contains(&signal)
                 .then(|| Self::Signal(signal.to_owned()));
+        }
+        if text == "queue timeout" {
+            return Some(Self::Timeout);
         }
         let status = text.strip_prefix("exit ")?;
         let digits = status.strip_prefix('-').unwrap_or(status);
@@ -1404,7 +1410,7 @@ fn parse_landing_end(rest: &str) -> Option<LandingNote> {
 }
 
 impl Form for LandingNote {
-    const FORM: &'static str = "landing: asks for the lock of <project> as <owner|reformat|driver>, asked <time>, process <pid> | landing: waits for the lock of <project>, held by <step> of <epic>[, behind the ticket of <step> of <epic>] | landing: still waits for the lock of <project>, held by <step> of <epic>[, behind the ticket of <step> of <epic>], after <n>s | landing: takes the lock of <project> as <waiter>, asked <time>, process <pid>, after <n>s | landing: gives up the lock of <project> as <waiter>, asked <time>, process <pid>, after <n>s: <stopped by HUP|INT|TERM or exit <status>> | landing: takes over the lock of <project> from <step> of <epic>, whose process <pid> is gone | landing: passes over the ticket of <step> of <epic> for the lock of <project>, whose process <pid> is gone | landing: finds its ticket for the lock of <project> gone, and takes another | landing: ends conflict <PR>: <why>";
+    const FORM: &'static str = "landing: asks for the lock of <project> as <owner|reformat|driver>, asked <time>, process <pid> | landing: waits for the lock of <project>, held by <step> of <epic>[, behind the ticket of <step> of <epic>] | landing: still waits for the lock of <project>, held by <step> of <epic>[, behind the ticket of <step> of <epic>], after <n>s | landing: takes the lock of <project> as <waiter>, asked <time>, process <pid>, after <n>s | landing: gives up the lock of <project> as <waiter>, asked <time>, process <pid>, after <n>s: <stopped by HUP|INT|TERM, exit <status> or queue timeout> | landing: takes over the lock of <project> from <step> of <epic>, whose process <pid> is gone | landing: passes over the ticket of <step> of <epic> for the lock of <project>, whose process <pid> is gone | landing: finds its ticket for the lock of <project> gone, and takes another | landing: ends conflict <PR>: <why>";
 
     fn parse(text: &str) -> Option<Self> {
         parse_landing(text)

@@ -13,7 +13,7 @@ use super::{
     GitLabIssueUpdate, GitLabMergeOptions, GitLabMergeRequestCreate, GitLabPipelineStart,
     GitLabPoll, GitLabRebaseOutcome,
 };
-use crate::approval_lift::{Stops, lift_holder};
+use crate::approval_lift::{Stops, lift_holder, process_start};
 use crate::github::{LiveMutationRequest, settled_read, tried};
 use larch_core::{
     ProcessCancellation,
@@ -3025,12 +3025,14 @@ impl GitLabRunForge<'_> {
             return Ok(LiftReport::none("the stop signals can't be caught"));
         };
         let signalled = || stops.seen();
+        let start = process_start(std::process::id());
         let run = LiftRun {
             forge: self,
             lift: self,
             settings: request.settings,
             pid: std::process::id(),
-            alive: &lift_holder,
+            start: start.as_deref(),
+            holds: &lift_holder,
             clock: &LiftWallClock,
             signalled: &signalled,
         };
@@ -3044,12 +3046,14 @@ impl GitLabRunForge<'_> {
         change: &str,
         settings: &LiftSettings,
     ) -> Result<Recovery, Failure> {
+        let start = process_start(std::process::id());
         let run = LiftRun {
             forge: self,
             lift: self,
             settings,
             pid: std::process::id(),
-            alive: &lift_holder,
+            start: start.as_deref(),
+            holds: &lift_holder,
             clock: &LiftWallClock,
             signalled: &|| false,
         };

@@ -5,7 +5,11 @@
 mod timeline_tests {
     use super::super::{FakeWorkspace, World, block_on, check, names};
     use crate::implement_epic_commands::{
-        LogArgs, Run, checkpoint::checkpoint, landing::land, locks::lock_dir, steps,
+        LogArgs, Run,
+        checkpoint::checkpoint,
+        landing::{land, set_test_endless_queue},
+        locks::lock_dir,
+        steps,
     };
     use larch_core::implement_epic::{
         blocks::parse_comment,
@@ -144,6 +148,7 @@ mod timeline_tests {
             }
             let _ = fs::remove_file(&lock);
         });
+        set_test_endless_queue(true);
         let lines = block_on(land(
             world.dyn_forge(),
             &world.pace,

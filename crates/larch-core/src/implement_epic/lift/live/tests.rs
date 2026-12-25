@@ -80,41 +80,41 @@ pub(super) mod implement_epic_lift_live_tests {
     #[test]
     fn a_live_holder_s_own_file_is_the_live_lift_and_any_other_is_left() {
         let dir = tempfile::tempdir().expect("dir");
-        let alive = |pid: u32| pid == 7 || pid == 9;
-        assert_eq!(live_lift(dir.path(), "h", 4, &alive), None);
+        let holds = |line: &str| line.starts_with("7 ") || line.starts_with("9 ");
+        assert_eq!(live_lift(dir.path(), "h", 4, &holds), None);
         let path = state_path(dir.path(), "h", 4, "20261217T000000Z", 7);
         let lock = LiftPlace {
             host: "h".to_owned(),
             project_id: 4,
         }
         .lock(dir.path());
-        let held_by = |pid| lock_line(pid, &path.display().to_string());
+        let held_by = |pid| lock_line(pid, &path.display().to_string(), None);
         // The lock is taken before the state file is written: nothing is lifted.
         fs::write(&lock, held_by(7)).expect("lock");
-        assert_eq!(live_lift(dir.path(), "h", 4, &alive), None);
+        assert_eq!(live_lift(dir.path(), "h", 4, &holds), None);
         let live = state(7, vec![recorded("rule r", "2", "0")]);
         disk::write_state(&path, &live).expect("state");
         assert_eq!(
-            live_lift(dir.path(), "h", 4, &alive),
+            live_lift(dir.path(), "h", 4, &holds),
             Some(LiveLift::Lifted(live.clone()))
         );
         // Another project's lock and files are not this project's.
-        assert_eq!(live_lift(dir.path(), "h", 5, &alive), None);
+        assert_eq!(live_lift(dir.path(), "h", 5, &holds), None);
         // Its holder died: the file is left.
         assert_eq!(
-            live_lift(dir.path(), "h", 4, &|pid| pid == 9),
+            live_lift(dir.path(), "h", 4, &|line| line.starts_with("9 ")),
             Some(LiveLift::Left(path.clone()))
         );
         // A restore of it holds the lock now: still left until it succeeds.
         fs::write(&lock, held_by(9)).expect("restore lock");
         assert_eq!(
-            live_lift(dir.path(), "h", 4, &alive),
+            live_lift(dir.path(), "h", 4, &holds),
             Some(LiveLift::Left(path.clone()))
         );
         let mut done = live;
         done.restored = true;
         disk::write_state(&path, &done).expect("restored");
-        assert_eq!(live_lift(dir.path(), "h", 4, &alive), None);
+        assert_eq!(live_lift(dir.path(), "h", 4, &holds), None);
     }
 
     #[test]

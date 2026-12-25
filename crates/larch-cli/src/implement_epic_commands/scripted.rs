@@ -752,8 +752,9 @@ async fn step_text(
 /// Names the file that could not be written.
 pub fn claim_script(run: &Run, name: &str) -> Result<Option<ScriptClaim>, String> {
     let path = run.step_dir(name)?.join(SCRIPT_LOCK);
-    let line =
-        larch_core::implement_epic::landing::lock_line(std::process::id(), name, &run.epic());
+    let pid = std::process::id();
+    let line = larch_core::implement_epic::landing::lock_line(pid, name, &run.epic());
+    let line = super::locks::started(pid, &line);
     if super::locks::try_lock(&path, &line)? {
         Ok(Some(ScriptClaim { path, line }))
     } else {

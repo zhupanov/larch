@@ -20,7 +20,7 @@ use super::{
     Outcome, Run, Verb,
     binding::with_forge,
     checkpoint::marked_by_run,
-    locks::{try_lock, unlock},
+    locks::{started, try_lock, unlock},
     recovering::refuse_hiding,
     replying::{HANDBACK_STOP_REASON, stop_step_jobs},
     reviewing, round_files,
@@ -35,6 +35,7 @@ use larch_core::implement_epic::{
         remainder::{self, LEFT_TSV},
         v2::{OwnerHandbackV2, parse_owner_v2, prepare},
     },
+    holder,
     ops::{Effect, RunLists},
     reviewed::Verdict as Gate,
     table::{StateTable, Step, StepKind, StepState},
@@ -74,11 +75,9 @@ impl RecordLock {
     /// # Errors
     /// Names the lock and its holder when it can't be had.
     pub(super) fn take(path: PathBuf, kind: &str, step: &str) -> Result<Self, String> {
-        let line = format!(
-            "{} {kind} {step} {}\n",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        );
+        let pid = std::process::id();
+        let mark = uuid::Uuid::new_v4().simple();
+        let line = started(pid, &format!("{pid} {kind} {step} {mark}"));
         let deadline = Instant::now() + Duration::from_secs(RECORD_LOCK_SECONDS);
         while !try_lock(&path, &line)? {
             if Instant::now() >= deadline {
@@ -86,7 +85,7 @@ impl RecordLock {
                 return Err(format!(
                     "the {kind} lock {} is held by {}: nothing more was recorded",
                     path.display(),
-                    holder.trim()
+                    holder::shown(&holder)
                 ));
             }
             std::thread::sleep(Duration::from_millis(50));

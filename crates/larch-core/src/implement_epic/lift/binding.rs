@@ -24,6 +24,7 @@ use crate::implement_epic::forge::{
     ChangeState, Failure, FailureKind, Kept, LiftReport, LiftRequest, MergeResult, Owed, Recovery,
     Requirement, Review, ReviewKind, RunForge,
 };
+use crate::implement_epic::holder;
 use crate::implement_epic::landing::{MergeCall, settle_merge};
 
 /// A pause the clock makes.
@@ -48,8 +49,10 @@ pub struct LiftRun<'a> {
     pub lift: &'a dyn ApprovalLift,
     pub settings: &'a LiftSettings,
     pub pid: u32,
-    /// Whether a pid's process lives.
-    pub alive: &'a (dyn Fn(u32) -> bool + Sync),
+    /// When that process started, for the lock's line.
+    pub start: Option<&'a str>,
+    /// Whether the process a lock's line names still holds it.
+    pub holds: &'a (dyn Fn(&str) -> bool + Sync),
     pub clock: &'a dyn LiftClock,
     /// Whether HUP, INT or TERM arrived: the binding stops and restores.
     pub signalled: &'a (dyn Fn() -> bool + Sync),
@@ -764,8 +767,8 @@ async fn start<'r, 'a>(
     std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let path = state_path(dir, &host, project_id, &utc(run.clock.now()), run.pid);
     let place = LiftPlace { host, project_id };
-    let line = lock_line(run.pid, &path.display().to_string());
-    let Some(lock) = ApprovalsLock::take(&place.lock(dir), &line, run.alive)? else {
+    let line = lock_line(run.pid, &path.display().to_string(), run.start);
+    let Some(lock) = ApprovalsLock::take(&place.lock(dir), &line, run.holds)? else {
         return Err("another lift holds the project's lock".to_owned());
     };
     if lifts_used(&place.count(dir, iid))? >= run.settings.lifts {
@@ -924,14 +927,14 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
         project_id: state.project_id,
     };
     let lock_path = place.lock(&run.settings.state_dir);
-    if disk::live_holder(&lock_path, run.alive)?.is_some() {
+    if disk::live_holder(&lock_path, run.holds)?.is_some() {
         return Ok(under_way);
     }
     let Some((project, iid)) = split_change(&state.change) else {
         return Err(format!("{}: no MR is recorded", path.display()));
     };
-    let line = lock_line(run.pid, &path.display().to_string());
-    let Some(lock) = ApprovalsLock::take(&lock_path, &line, run.alive)? else {
+    let line = lock_line(run.pid, &path.display().to_string(), run.start);
+    let Some(lock) = ApprovalsLock::take(&lock_path, &line, run.holds)? else {
         return Ok(under_way);
     };
     // Read again under the lock: another restore may have finished meanwhile.
@@ -1036,9 +1039,9 @@ async fn restore_project(
         .project_key(change)
         .await
         .map_err(|failure| format!("the project can't be read: {failure}"))?;
-    let alive = |pid| pid != run.pid && (run.alive)(pid);
+    let holds = |line: &str| holder::pid(line) != Some(run.pid) && (run.holds)(line);
     let run = LiftRun {
-        alive: &alive,
+        holds: &holds,
         ..*run
     };
     let dir = &run.settings.state_dir;
@@ -1061,7 +1064,7 @@ async fn restore_project(
         project_id,
     }
     .lock(dir);
-    if disk::live_holder(&lock, run.alive)?.is_some() {
+    if disk::live_holder(&lock, run.holds)?.is_some() {
         return Err(under_way(&lock));
     }
     Ok(None)
