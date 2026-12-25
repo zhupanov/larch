@@ -14,6 +14,7 @@ use larch_core::{
     },
     reviewer_panel::{NO_ANSWER_TEXT, Outcome, PanelUsage},
 };
+use larch_test_support::run_to_limit;
 use std::{
     ffi::OsString,
     fs,
@@ -42,11 +43,17 @@ fn limits(seconds: &str, grace: &str) -> ProbeLimits {
     .expect("limits")
 }
 
+/// The process id a fake wrote to `pid_file`, once its whole line is there.
+fn recorded(pid_file: &Path) -> Option<i32> {
+    let text = fs::read_to_string(pid_file).ok()?;
+    text.strip_suffix('\n')?.parse().ok()
+}
+
+/// Whether the process recorded in `pid_file` runs. A process that was never
+/// recorded is no dead one.
 fn alive(pid_file: &Path) -> bool {
-    let Ok(text) = fs::read_to_string(pid_file) else {
-        return false;
-    };
-    let pid: i32 = text.trim().parse().expect("pid");
+    let pid = recorded(pid_file)
+        .unwrap_or_else(|| panic!("no process recorded in {}", pid_file.display()));
     nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok()
 }
 
@@ -70,6 +77,20 @@ fn call_with(
     limits: &ProbeLimits,
     cancellation: &Cancellation,
 ) -> (PanelCallResult, Duration) {
+    call_by(dir, cli, effort, session, limits, |request| {
+        run(request, cancellation)
+    })
+}
+
+/// [`call_with`], its request made by `make`.
+fn call_by<T>(
+    dir: &Path,
+    cli: Cli,
+    effort: Option<&str>,
+    session: Option<&VendorSessionHandle>,
+    limits: &ProbeLimits,
+    make: impl FnOnce(&PanelCall<'_>) -> T,
+) -> T {
     let (name, model, pinned) = match cli {
         Cli::Codex => ("codex", "gpt-5.5", "high"),
         Cli::Cursor => ("cursor", "composer-2.5", "-"),
@@ -95,7 +116,7 @@ fn call_with(
         codex_env_key: false,
         codex_baseline: PanelUsage::default(),
     };
-    run(&request, cancellation)
+    make(&request)
 }
 
 fn run(request: &PanelCall<'_>, cancellation: &Cancellation) -> (PanelCallResult, Duration) {
@@ -286,14 +307,29 @@ fn timed_out_call_kills_its_tree() {
     let temp = tempfile::tempdir().expect("temp");
     let dir = temp.path().canonicalize().expect("canonical");
     let body = format!(
-        "trap '' TERM\nsh -c 'trap \"\" TERM; sleep 30' &\necho $! > {child}\necho $$ > {parent}\nsleep 30",
+        "trap '' TERM\nsh -c 'trap \"\" TERM; sleep 600' &\necho $! > {child}\necho $$ > {parent}\nsleep 600",
         child = dir.join("child.pid").display(),
         parent = dir.join("parent.pid").display(),
     );
     fake(&dir.join("bin"), "codex", &body);
-    let (result, elapsed) = call(&dir, Cli::Codex, &limits("0.5", "0.2"), &Cancellation::new());
+    let limits = limits("0.5", "0.2");
+    let runner = TokioProcessRunner::default();
+    let cancellation = Cancellation::new();
+    let pids = ["parent.pid", "child.pid"].map(|name| dir.join(name));
+    let started = Instant::now();
+    // The limit passes once both processes are recorded, and not before.
+    let result = call_by(&dir, Cli::Codex, None, None, &limits, |request| {
+        run_to_limit(
+            Duration::from_millis(500),
+            move || pids.iter().all(|pid| recorded(pid).is_some()),
+            run_panel_call(&runner, request, &cancellation),
+        )
+    })
+    .expect("call runs");
     assert_eq!(result.outcome.reason(), "timed out after 0.5s");
-    assert!(elapsed < Duration::from_secs(10), "took {elapsed:?}");
+    // Well before the sleeps end on their own.
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(300), "took {elapsed:?}");
     assert!(wait_gone(&dir.join("parent.pid")), "the CLI lives");
     assert!(wait_gone(&dir.join("child.pid")), "its child lives");
 }
