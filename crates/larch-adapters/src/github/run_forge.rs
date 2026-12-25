@@ -3021,13 +3021,21 @@ impl GitHubRunForge<'_> {
         }
         let (_, repo) = self.repo(project).await?;
         let head = value.pointer("/commit/sha").and_then(Value::as_str);
+        let untold = |what: &str| {
+            failure(
+                FailureKind::Other,
+                format!("the answer for `{name}` in {project} does not say {what}"),
+            )
+        };
+        let protected = value.get("protected").and_then(Value::as_bool);
+        let default = repo.get("default_branch").and_then(Value::as_str);
         Ok(Some(Branch {
             head: head.unwrap_or_default().to_owned(),
-            protected: value
-                .get("protected")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            default: text(&repo, "default_branch") == name,
+            protected: protected.ok_or_else(|| untold("whether it is protected"))?,
+            default: default
+                .filter(|default| !default.is_empty())
+                .ok_or_else(|| untold("which branch is the default"))?
+                == name,
         }))
     }
 
@@ -3053,11 +3061,16 @@ impl GitHubRunForge<'_> {
         let (owner, repository) = project.split_once('/').unwrap_or((project, ""));
         let query = "query($o:String!,$r:String!,$b:String!,$c:String){repository(owner:$o,name:$r){ref(qualifiedName:$b){associatedPullRequests(states:OPEN,first:100,after:$c){nodes{number repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}";
         let mut cursor = Value::Null;
+        open.exists = Some(true);
         for _ in 0..PAGES {
             let variables = json!({"o": owner, "r": repository, "b": format!("refs/heads/{name}"), "c": cursor});
             let data = self.graphql(query, variables).await?;
             let list = match data.pointer("/repository/ref") {
-                Some(Value::Null) => return Ok(open),
+                Some(Value::Null) if cursor.is_null() => {
+                    open.exists = Some(false);
+                    return Ok(open);
+                }
+                Some(Value::Null) => return Err(unread("the branch went missing between pages")),
                 Some(found) => found.get("associatedPullRequests"),
                 None => None,
             };
@@ -3095,7 +3108,8 @@ impl GitHubRunForge<'_> {
     }
 
     /// REST deletes a ref wherever it points, so this is GraphQL's ref update
-    /// with the tip it must still have.
+    /// with the tip it must still have. An answer without the update's result
+    /// confirms nothing.
     async fn delete_branch(&self, project: &str, name: &str, tip: &str) -> Result<(), Failure> {
         let (_, repository) = self.repo(project).await?;
         let mutation = "mutation($i:UpdateRefsInput!){updateRefs(input:$i){clientMutationId}}";
@@ -3105,9 +3119,14 @@ impl GitHubRunForge<'_> {
             "afterOid": "0".repeat(tip.len()),
         });
         let input = json!({"repositoryId": text(&repository, "node_id"), "refUpdates": [update]});
-        self.graphql(mutation, json!({"i": input}))
-            .await
-            .map(|_| ())
+        let data = self.graphql(mutation, json!({"i": input})).await?;
+        if data.pointer("/updateRefs/clientMutationId").is_none() {
+            return Err(failure(
+                FailureKind::Other,
+                format!("the answer does not confirm the deletion of `{name}` in {project}"),
+            ));
+        }
+        Ok(())
     }
 
     async fn commit_tags(&self, project: &str, sha: &str) -> Result<Vec<String>, Failure> {

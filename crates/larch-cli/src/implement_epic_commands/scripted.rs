@@ -21,7 +21,7 @@ use larch_core::{
     implement_epic::{
         agreement::RECHECK_FILE,
         authority,
-        chore::{self, Action, BranchFact, Fact},
+        chore::{self, Action, Attempt, BranchFact, Fact},
         ci::CiVerdict,
         forge::{AccessTier, Account, ChangeState, Comment, Failure, IssueText, RunForge},
         ops::{ChildStatus, Op},
@@ -1141,6 +1141,11 @@ async fn fact(forge: &dyn RunForge, action: &Action) -> Result<Fact, String> {
                 .open_changes(repo, branch)
                 .await
                 .map_err(|error| error.to_string())?;
+            if open.exists.is_some_and(|exists| exists != found.is_some()) {
+                return Err(format!(
+                    "the forge says both that `{branch}` of {repo} exists and that it is missing"
+                ));
+            }
             Fact::Branch(BranchFact {
                 protected: found.as_ref().is_some_and(|found| found.protected),
                 default: found.as_ref().is_some_and(|found| found.default),
@@ -1159,45 +1164,53 @@ async fn fact(forge: &dyn RunForge, action: &Action) -> Result<Fact, String> {
     })
 }
 
-/// Of the marked comments `found`, each with its action's number, the first
-/// of each action by an account with write access to the issue's project. An
+/// What a marked comment records of a chore: its action's number, 0 when it
+/// does not tell, and for an attempt what it says.
+type Record = (usize, Attempt);
+
+/// Of the marked comments `found`, each with what it records, the first of
+/// each record by an account with write access to the issue's project. An
 /// author the forge does not name, or an access that can't be read, is an
-/// error, unless another comment records the same action: what the comment
-/// says of that action may hold or not. `what` names the kind of comment.
+/// error, unless another comment records the same: what the comment says may
+/// hold or not. `what` names the kind of comment.
 async fn vouched<'c>(
     preflight: &mut Preflight<'_>,
     project: &str,
     what: &str,
-    found: Vec<(usize, &'c Comment)>,
-) -> Result<BTreeMap<usize, &'c Comment>, Vec<String>> {
+    found: Vec<(Record, &'c Comment)>,
+) -> Result<BTreeMap<Record, &'c Comment>, Vec<String>> {
     let mut counted = BTreeMap::new();
     let mut unread = Vec::new();
-    for (number, comment) in found {
-        if counted.contains_key(&number) {
+    for (record, comment) in found {
+        if counted.contains_key(&record) {
             continue;
         }
+        let whose = match record.0 {
+            0 => "an unknown action".to_owned(),
+            number => format!("action {number}"),
+        };
         if comment.author_id.is_empty() {
             let why = format!(
-                "the forge names no account for the author of action {number}'s {what} comment {}",
+                "the forge names no account for the author of {whose}'s {what} comment {}",
                 comment.id
             );
-            unread.push((number, why));
+            unread.push((record, why));
             continue;
         }
         let author = Account {
             id: comment.author_id.clone(),
             login: comment.author.clone(),
         };
-        let role = format!("action {number}'s {what} comment {}, by", comment.id);
+        let role = format!("{whose}'s {what} comment {}, by", comment.id);
         match preflight.lacks(&role, &author, project).await {
             None => {
-                counted.insert(number, comment);
+                counted.insert(record, comment);
             }
-            Some(why) if preflight.unread(&author, project) => unread.push((number, why)),
+            Some(why) if preflight.unread(&author, project) => unread.push((record, why)),
             Some(_) => {}
         }
     }
-    unread.retain(|(number, _)| !counted.contains_key(number));
+    unread.retain(|(record, _)| !counted.contains_key(record));
     if unread.is_empty() {
         Ok(counted)
     } else {
@@ -1224,21 +1237,22 @@ struct ChoreRun<'a> {
 
 impl ChoreRun<'_> {
     /// Whether the account that runs the chore, or `earlier`, the one that
-    /// recorded an earlier attempt, left a comment on `target` that ends with
-    /// `mark`. One by any other account proves nothing.
+    /// recorded an earlier attempt, left a comment on `target` whose first
+    /// line is `mark`. One by any other account proves nothing.
     async fn left(&self, target: &str, mark: &str, earlier: Option<&str>) -> Result<bool, Failure> {
         let me = self.forge.current_user().await?;
         let comments = self.forge.unjudged_comments(target).await?;
         Ok(comments.iter().any(|comment| {
             (comment.author_id == me.id || Some(comment.author_id.as_str()) == earlier)
-                && comment.body.trim_end().ends_with(mark.trim_end())
+                && chore::first_line(&comment.body) == mark
         }))
     }
 
-    /// Post `lead` and `mark` on `target`. A post whose answer is an error
-    /// counts only once the comment is read back.
-    async fn post(&self, target: &str, lead: &str, mark: &str) -> Result<(), String> {
-        let body = format!("{lead}{mark}");
+    /// Post `mark` and under it `text` on `target`. A post whose answer is an
+    /// error counts only once the comment is read back by its mark, since the
+    /// forge may keep the text redacted.
+    async fn post(&self, target: &str, mark: &str, text: &str) -> Result<(), String> {
+        let body = format!("{mark}\n{text}");
         let Err(why) = self.forge.post_comment(target, &body).await else {
             return Ok(());
         };
@@ -1291,9 +1305,10 @@ impl ChoreRun<'_> {
     /// record it as done, each only when an earlier attempt did not. The
     /// error says how far it came.
     async fn carry_out(&self, number: usize, action: &Action, plan: &Plan) -> Result<(), String> {
+        let text = chore::record_text(self.step, number, action);
         if plan.attempted.is_none() {
-            let record = chore::attempt_comment(self.step, number, action, plan.tip.as_deref());
-            self.post(self.issue, "", &record)
+            let mark = chore::attempt_marker(self.step, number, action, plan.tip.as_deref());
+            self.post(self.issue, &mark, &text)
                 .await
                 .map_err(|why| format!("not tried: its attempt could not be recorded: {why}"))?;
         }
@@ -1311,7 +1326,8 @@ impl ChoreRun<'_> {
         if !plan.effect {
             self.act(action, plan).await?;
         }
-        self.post(self.issue, "", &chore::done_comment(number, action))
+        let mark = chore::done_marker(self.step, number, action);
+        self.post(self.issue, &mark, &text)
             .await
             .map_err(|why| format!("it took effect, but its done comment is missing: {why}"))
     }
@@ -1334,7 +1350,7 @@ impl ChoreRun<'_> {
         {
             return Ok(());
         }
-        self.post(target, &format!("{note}\n\n"), &mark)
+        self.post(target, &mark, &format!("\n{note}\n"))
             .await
             .map_err(|why| format!("{state}: its note could not be left: {why}"))
     }
@@ -1374,43 +1390,137 @@ impl ChoreRun<'_> {
     }
 }
 
-/// How to go on with the action at `index`, or why it is refused.
-/// `attempt` is the comment that records an earlier attempt at it.
+/// Why an action does not run.
+enum Halt {
+    Refused(String),
+    /// What the forge shows of its target could not be read.
+    Unread(String),
+}
+
+/// How to go on with the action at `index`, or why not. `attempt` is the
+/// comment that records an earlier attempt at it, and the tip it names.
 async fn plan(
     forge: &dyn RunForge,
     actions: &[Action],
     index: usize,
     issue: &str,
     done: &[usize],
-    attempt: Option<&Comment>,
-) -> Result<Result<Plan, String>, String> {
+    attempt: Option<&(Option<String>, &Comment)>,
+) -> Result<Plan, Halt> {
     let action = &actions[index];
-    let fact = fact(forge, action).await?;
+    let fact = fact(forge, action).await.map_err(|why| {
+        Halt::Unread(attempt.map_or_else(
+            || format!("its target could not be read: {why}"),
+            |(_, comment)| {
+                format!(
+                    "whether the attempt in comment {} took effect is uncertain: its target could not be read: {why}",
+                    comment.id
+                )
+            },
+        ))
+    })?;
     let effect = attempt.is_some() && chore::took_effect(action, &fact);
     if !effect {
-        let refusal = chore::guard(actions, index, &fact, issue, done)
-            .or_else(|| attempt.and_then(|attempt| chore::attempt_guard(attempt, &fact)));
+        let refusal = chore::guard(actions, index, &fact, issue, done).or_else(|| {
+            let (tip, comment) = attempt?;
+            chore::attempt_guard(&comment.id, tip.as_deref()?, &fact)
+        });
         if let Some(why) = refusal {
-            return Ok(Err(why));
+            return Err(Halt::Refused(why));
         }
     }
-    Ok(Ok(Plan {
-        attempted: attempt.map(|attempt| attempt.author_id.clone()),
+    Ok(Plan {
+        attempted: attempt.map(|(_, comment)| comment.author_id.clone()),
         effect,
         tip: match fact {
             Fact::Branch(found) => found.tip,
             _ => None,
         },
-    }))
+    })
+}
+
+/// Plan every action not in `done`, and say in a line for each how far it
+/// came: the plans, the lines, and whether any action may not run.
+///
+/// # Errors
+/// Fails on a failed read when no earlier run left a record.
+async fn plan_all(
+    forge: &dyn RunForge,
+    actions: &[Action],
+    issue: &str,
+    done: &[usize],
+    attempts: &BTreeMap<Record, &Comment>,
+) -> Result<(BTreeMap<usize, Plan>, Vec<String>, bool), String> {
+    let fresh = done.is_empty() && attempts.is_empty();
+    let mut plans = BTreeMap::new();
+    let mut lines = Vec::new();
+    let mut halted = false;
+    for (index, action) in actions.iter().enumerate() {
+        let number = index + 1;
+        let line = action.line();
+        if done.contains(&number) {
+            lines.push(format!("already {number} {line}"));
+            continue;
+        }
+        let planned = match chore::attempt_of(attempts, number) {
+            Ok(attempt) => plan(forge, actions, index, issue, done, attempt.as_ref()).await,
+            Err(why) => Err(Halt::Refused(why)),
+        };
+        lines.push(match planned {
+            Ok(plan) => {
+                let line = match (plan.effect, plan.attempted.is_some()) {
+                    (true, _) => format!(
+                        "unmarked {number} {line} (an earlier run did it; its done comment is missing)"
+                    ),
+                    (false, true) => format!(
+                        "left {number} {line} (tried before; the forge shows no effect of it)"
+                    ),
+                    (false, false) => format!("left {number} {line}"),
+                };
+                plans.insert(number, plan);
+                line
+            }
+            Err(Halt::Unread(why)) if fresh => return Err(why),
+            Err(Halt::Unread(why)) => {
+                halted = true;
+                format!("uncertain {number} {line} ({why})")
+            }
+            Err(Halt::Refused(why)) => {
+                halted = true;
+                format!("refused {number} {line} ({why})")
+            }
+        });
+    }
+    Ok((plans, lines, halted))
+}
+
+/// Hold a chore step that did nothing this run: a question with `why` and a
+/// line for each action.
+fn hold_chore(
+    run: &Run,
+    name: &str,
+    why: &str,
+    mut lines: Vec<String>,
+    done: usize,
+) -> Result<Outcome, String> {
+    let why = format!(
+        "chore refused, this run did nothing{why}: {}",
+        lines.join("; ")
+    );
+    add_question(run, &[name.to_owned()], &why)?;
+    lines.push(format!("chore {name} 0 {done}"));
+    Ok(Outcome::with_code(lines, 1))
 }
 
 /// Run a chore step (section 3, Chore steps): every guard first, then the actions not
 /// already done, each with its attempt recorded before it and a done comment
 /// after it. The first action that can't be confirmed stops the run and holds
-/// the step with a question.
+/// the step with a question. So does a refusal, and, once an earlier run may
+/// have done something, a read that fails; the lines then say how far every
+/// action came.
 ///
 /// # Errors
-/// Fails on a forge or file error before the first action.
+/// Fails on a file error, and on a forge error before any action was tried.
 pub async fn run_chore(forge: &dyn RunForge, run: &Run, name: &str) -> Result<Outcome, String> {
     let (issue, source, text) = match step_text(forge, run, name).await? {
         Ok(found) => found,
@@ -1430,20 +1540,32 @@ pub async fn run_chore(forge: &dyn RunForge, run: &Run, name: &str) -> Result<Ou
         return Ok(Outcome::with_code(vec![held], 1));
     }
     let actions = parsed?;
-    let comments = forge
-        .unjudged_comments(&issue)
-        .await
-        .map_err(|error| error.to_string())?;
-    let found = chore::done_markers(&comments, &actions);
-    let done: Vec<usize> = match vouched(&mut preflight, &source, "done", found).await {
-        Ok(done) => done.into_keys().collect(),
+    let comments = match forge.unjudged_comments(&issue).await {
+        Ok(comments) => comments,
+        Err(why) => {
+            let why = format!(
+                "; the comments of {issue}, which record what an earlier run did, could not be read ({why})"
+            );
+            let lines = (1..).zip(&actions).map(|(number, action)| {
+                format!(
+                    "uncertain {number} {} (whether an earlier run did it is not known)",
+                    action.line()
+                )
+            });
+            return hold_chore(run, name, &why, lines.collect(), 0);
+        }
+    };
+    let found = chore::done_markers(&comments, name, &actions).into_iter();
+    let found = found.map(|(number, comment)| ((number, Attempt::Whole(None)), comment));
+    let done: Vec<usize> = match vouched(&mut preflight, &source, "done", found.collect()).await {
+        Ok(done) => done.into_keys().map(|(number, _)| number).collect(),
         Err(lacking) => {
             let held = held(run, name, &issue, &[source], &lacking)?;
             return Ok(Outcome::with_code(vec![held], 1));
         }
     };
     let mut found = chore::attempts(&comments, name, &actions);
-    found.retain(|(number, _)| !done.contains(number));
+    found.retain(|((number, _), _)| !done.contains(number) && done.len() < actions.len());
     let attempts = match vouched(&mut preflight, &source, "attempt", found).await {
         Ok(attempts) => attempts,
         Err(lacking) => {
@@ -1451,32 +1573,9 @@ pub async fn run_chore(forge: &dyn RunForge, run: &Run, name: &str) -> Result<Ou
             return Ok(Outcome::with_code(vec![held], 1));
         }
     };
-    let mut plans = BTreeMap::new();
-    let mut refusals = Vec::new();
-    for (index, action) in actions.iter().enumerate() {
-        let number = index + 1;
-        if done.contains(&number) {
-            continue;
-        }
-        let attempt = attempts.get(&number).copied();
-        match plan(forge, &actions, index, &issue, &done, attempt).await? {
-            Ok(plan) => {
-                plans.insert(number, plan);
-            }
-            Err(why) => refusals.push(format!("refused {number} {} ({why})", action.line())),
-        }
-    }
-    let already = |number: &usize| format!("already {number} {}", actions[number - 1].line());
-    if !refusals.is_empty() {
-        let mut why = format!("chore refused: {}", refusals.join("; "));
-        let mut lines: Vec<String> = done.iter().map(already).collect();
-        if !lines.is_empty() {
-            why = format!("{why}; done before: {}", lines.join("; "));
-        }
-        add_question(run, &[name.to_owned()], &why)?;
-        lines.append(&mut refusals);
-        lines.push(format!("chore {name} 0 {}", done.len()));
-        return Ok(Outcome::with_code(lines, 1));
+    let (plans, lines, halted) = plan_all(forge, &actions, &issue, &done, &attempts).await?;
+    if halted {
+        return hold_chore(run, name, "", lines, done.len());
     }
     let chores = ChoreRun {
         forge,

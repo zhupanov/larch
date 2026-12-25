@@ -932,7 +932,8 @@ fi
             let has = |pair: &str| query.split('&').any(|given| given == pair);
             match path.strip_prefix(GITLAB_PROJECT).unwrap_or(path) {
                 "" => json_answer(
-                    &json!({"id": 42, "path_with_namespace": "g/app", "merge_method": "ff"}),
+                    &json!({"id": 42, "path_with_namespace": "g/app", "merge_method": "ff",
+                        "default_branch": "main"}),
                     None,
                 ),
                 "/issues/5" => json_answer(

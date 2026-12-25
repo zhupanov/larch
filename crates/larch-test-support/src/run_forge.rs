@@ -317,6 +317,9 @@ pub struct FakeState {
     /// Comment posts and filed items that land and are refused all the same, as after a
     /// read-back that failed, this many more times.
     pub landed_refusals: u32,
+    /// Closes, status writes and branch deletions, by operation name, whose
+    /// next call lands and then fails: its answer is lost.
+    pub lost_answers: BTreeSet<String>,
     /// Scripted refusals per operation name, of any kind (a child limit, a
     /// timeout, a refusal whose text names a limit): each call pops one
     /// before anything else is checked.
@@ -608,7 +611,16 @@ impl FakeRunForge {
         Ok(())
     }
 
-    /// Lose the answer of a write that landed, when one is scripted.
+    /// Lose the answer of `operation`, which landed, when that is scripted.
+    fn answered(&self, operation: &str) -> Result<(), Failure> {
+        if self.state().lost_answers.remove(operation) {
+            let why = format!("{operation}'s answer was lost");
+            return Err(Failure::new(FailureKind::Other, why));
+        }
+        Ok(())
+    }
+
+    /// Lose the answer of a comment or item that landed, when one is scripted.
     fn landed(&self) -> Result<(), Failure> {
         let mut state = self.state();
         if state.landed_refusals == 0 {
@@ -1466,7 +1478,7 @@ impl RunForge for FakeRunForge {
                 .calls
                 .push(format!("status {issue} {}", status.as_str()));
             drop(state);
-            Ok(())
+            self.answered("set_status")
         }))
     }
 
@@ -2126,7 +2138,7 @@ impl RunForge for FakeRunForge {
                 .state = ChangeState::Closed;
             state.calls.push(format!("close-change {change}"));
             drop(state);
-            Ok(())
+            self.answered("close_change")
         }))
     }
 
@@ -2155,6 +2167,8 @@ impl RunForge for FakeRunForge {
                     item.source_project.as_deref() == Some(project) && item.branch == name
                 }),
                 onto: open(&|item| item.project == project && item.base == name),
+                exists: (self.kind == ForgeKind::GitHub)
+                    .then(|| state.branches.contains_key(&format!("{project}:{name}"))),
             }
         }))
     }
@@ -2176,7 +2190,7 @@ impl RunForge for FakeRunForge {
             state.branches.remove(&key);
             state.calls.push(format!("delete-branch {project} {name}"));
             drop(state);
-            Ok(())
+            self.answered("delete_branch")
         }))
     }
 

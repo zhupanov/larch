@@ -3076,6 +3076,7 @@ mod gitlab_tests {
                 .run(client.branches(&project(), cancel))
                 .expect("branches")[0]
                 .protected
+                .expect("told")
         );
         assert_eq!(
             harness
@@ -3807,6 +3808,43 @@ mod gitlab_tests {
     }
 
     #[test]
+    fn a_branch_read_that_leaves_out_a_fact_fails() {
+        use larch_core::implement_epic::forge::RunForge;
+        let route = format!("{P}/repository/branches/old");
+        let whole = r#"{"name":"old","protected":false,"commit":{"id":"abc"}}"#;
+        let named = project_json(r#","default_branch":"main""#);
+        let harness = Harness::new(
+            vec![
+                Exchange::new("GET", &route, 200, whole),
+                Exchange::new("GET", P, 200, &named),
+                Exchange::new(
+                    "GET",
+                    &route,
+                    200,
+                    r#"{"name":"old","commit":{"id":"abc"}}"#,
+                ),
+                Exchange::new("GET", P, 200, &named),
+                Exchange::new("GET", &route, 200, whole),
+                Exchange::new("GET", P, 200, &project_json("")),
+            ],
+            &["glpat-one"],
+        );
+        let forge = GitLabRunForge::new(
+            &harness.client,
+            larch_core::gitlab::GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let read = || harness.run(RunForge::branch(&forge, "group/sub/project", "old"));
+        let branch = read().expect("whole").expect("branch");
+        assert!(!branch.protected && !branch.default);
+        for part in ["whether it is protected", "which branch is the default"] {
+            let why = read().expect_err(part);
+            assert!(why.detail.contains(part), "{why}");
+        }
+        harness.finish();
+    }
+
+    #[test]
     fn every_open_mr_that_needs_a_branch_is_listed_or_the_read_fails() {
         use larch_core::implement_epic::forge::RunForge;
         let request = |iid: u64, project: u64, source: u64| {
@@ -3817,14 +3855,28 @@ mod gitlab_tests {
                     &format!("\"project_id\":{project},\"source_project_id\":{source}"),
                 )
         };
-        let onto = format!("{P}/merge_requests?state=opened&target_branch=old&per_page=100");
-        let from = "/api/v4/merge_requests?scope=all&state=opened&source_branch=old&source_project_id=42&per_page=100";
+        let at = |iid: u64, state: &str| {
+            request(iid, 42, 42).replace("\"state\":\"opened\"", &format!("\"state\":\"{state}\""))
+        };
+        let onto = format!("{P}/merge_requests?state=all&target_branch=old&per_page=100");
+        let from = "/api/v4/merge_requests?scope=all&state=all&source_branch=old&source_project_id=42&per_page=100";
         let second = format!("{from}&page=2");
         let home = || Exchange::new("GET", P, 200, &project_json(""));
         let harness = Harness::new(
             vec![
                 home(),
-                Exchange::new("GET", &onto, 200, &format!("[{}]", request(5, 42, 42))),
+                Exchange::new(
+                    "GET",
+                    &onto,
+                    200,
+                    &format!(
+                        "[{},{},{},{}]",
+                        request(5, 42, 42),
+                        at(9, "locked"),
+                        at(10, "merged"),
+                        at(11, "closed")
+                    ),
+                ),
                 // An instance that ignores the source filter: another
                 // project's branch of the same name is none of ours.
                 Exchange::new("GET", from, 200, &format!("[{}]", request(6, 42, 99)))
@@ -3833,7 +3885,14 @@ mod gitlab_tests {
                     "GET",
                     &second,
                     200,
-                    &format!("[{},{}]", request(7, 42, 42), request(8, 43, 42)),
+                    &format!(
+                        "[{},{},{},{},{}]",
+                        request(7, 42, 42),
+                        request(8, 43, 42),
+                        at(12, "locked"),
+                        at(13, "merged"),
+                        at(14, "closed")
+                    ),
                 ),
                 Exchange::new(
                     "GET",
@@ -3854,8 +3913,16 @@ mod gitlab_tests {
         );
         let read = || harness.run(RunForge::open_changes(&forge, "group/sub/project", "old"));
         let open = read().expect("open");
-        assert_eq!(open.onto, ["group/sub/project!5"]);
-        assert_eq!(open.from, ["group/sub/project!7", "up/project!8"]);
+        // One whose merge is under way still needs the branch.
+        assert_eq!(open.onto, ["group/sub/project!5", "group/sub/project!9"]);
+        assert_eq!(
+            open.from,
+            [
+                "group/sub/project!7",
+                "up/project!8",
+                "group/sub/project!12"
+            ]
+        );
         read().expect_err("a list that can't be read");
         harness.finish();
     }

@@ -14,7 +14,21 @@ mod chore_recovery_tests {
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     /// The tip of the branch `old`.
-    const TIP: &str = "a11ce";
+    const TIP: &str = "a11cea11cea11cea11cea11cea11cea11cea11ce";
+    /// Another commit.
+    const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    /// The writes that act, each with the read that shows its effect and the
+    /// number of its action.
+    const EFFECTS: [(&str, &str, usize); 3] = [
+        ("close_change", "read_change", 1),
+        ("delete_branch", "branch", 2),
+        ("set_status", "read_issue", 3),
+    ];
+
+    /// A note the outbound redaction changes.
+    fn leaked() -> String {
+        format!("leaked ghp_{}", "a1".repeat(20))
+    }
 
     /// Step `s1`: a chore that closes PR 5 on the branch `old`, deletes the
     /// branch and closes issue 9.
@@ -84,17 +98,42 @@ mod chore_recovery_tests {
             state.issues.get_mut(&self.issue).expect("issue").body = body;
         }
 
+        /// Leave a comment by the run's own account on the step's issue.
+        fn record(&self, id: &str, body: String) {
+            let mut state = self.world.forge.state();
+            let issue = state.issues.get_mut(&self.issue).expect("issue");
+            issue.comments.push(Comment {
+                id: id.to_owned(),
+                author: "run-bot".to_owned(),
+                author_id: "1".to_owned(),
+                trusted: true,
+                body,
+                created_at: String::new(),
+                system: false,
+            });
+            drop(state);
+        }
+
         /// Its output lines, each cut to its first two words, and all of it.
+        /// A run that stopped or was refused holds the step with a question
+        /// that says how far every action came.
         fn run(&self) -> (Vec<String>, String) {
             let outcome =
                 block_on(run_chore(self.world.dyn_forge(), &self.world.run, "s1")).expect("chore");
-            let stopped = outcome
-                .lines
-                .iter()
-                .any(|line| line.starts_with("stopped ") || line.starts_with("refused "));
+            let stopped = outcome.lines.iter().any(|line| {
+                ["stopped ", "refused ", "uncertain "]
+                    .iter()
+                    .any(|word| line.starts_with(word))
+            });
             assert_eq!(outcome.code, u8::from(stopped), "{:?}", outcome.lines);
             let questions = self.world.run.waiting().expect("waiting");
             assert_eq!(!questions.is_empty(), stopped, "{:?}", outcome.lines);
+            for row in &questions {
+                assert_eq!(row.holds, ["s1"]);
+                for line in &outcome.lines[..outcome.lines.len() - 1] {
+                    assert!(row.why.contains(line.as_str()), "{line}: {}", row.why);
+                }
+            }
             self.world.run.save_waiting(&[]).expect("waiting");
             let short = |line: &String| {
                 let words: Vec<&str> = line.split(' ').take(2).collect();
@@ -104,6 +143,11 @@ mod chore_recovery_tests {
                 outcome.lines.iter().map(short).collect(),
                 outcome.lines.join("\n"),
             )
+        }
+
+        fn set_pr(&self, to: ChangeState) {
+            let mut state = self.world.forge.state();
+            state.changes.get_mut(&self.pr).expect("pr").state = to;
         }
 
         fn calls(&self, prefix: &str) -> usize {
@@ -174,7 +218,7 @@ mod chore_recovery_tests {
                 chore.world.forge.add_change(other, "old", TIP);
             }),
             ("6 is open onto the branch", |chore, other| {
-                chore.world.forge.add_change(other, "stacked", "bbb");
+                chore.world.forge.add_change(other, "stacked", OTHER);
                 let mut state = chore.world.forge.state();
                 state.changes.get_mut(other).expect("change").base = "old".to_owned();
             }),
@@ -192,6 +236,20 @@ mod chore_recovery_tests {
                 assert!(chore.has_branch());
                 assert_eq!(chore.world.forge.state().calls, Vec::<String>::new());
             }
+            // Nor when the branch goes missing between its read and the lists:
+            // GitHub's lists tell, and on GitLab the last read does.
+            let chore = Chore::new(kind);
+            chore.block(&[&chore.delete()]);
+            chore.set_pr(ChangeState::Closed);
+            chore.before("open_changes", |forge| forge.state().branches.clear());
+            if kind == ForgeKind::GitHub {
+                let read = run_chore(chore.world.dyn_forge(), &chore.world.run, "s1");
+                let why = block_on(read).expect_err("contradiction");
+                assert!(why.contains("exists and that it is missing"), "{why}");
+            } else {
+                assert_eq!(chore.run().0, ["stopped 1", "chore s1"]);
+            }
+            assert_eq!(chore.calls("delete-branch "), 0);
             // A list that can't be read whole deletes nothing either.
             let chore = Chore::new(kind);
             chore.fail("open_changes", 0);
@@ -205,8 +263,8 @@ mod chore_recovery_tests {
     fn a_branch_that_changed_after_the_guards_stays() {
         type Change = fn(&FakeRunForge, &str, &str);
         let cases: [(&str, Change); 4] = [
-            ("tip is bbb now, no longer a11ce", |forge, app, _| {
-                branch_at(forge, app, "bbb");
+            ("bbbb now, no longer a11ce", |forge, app, _| {
+                branch_at(forge, app, OTHER);
             }),
             ("protected or the default", |forge, app, _| {
                 branch(forge, app, TIP, true, false);
@@ -242,7 +300,11 @@ mod chore_recovery_tests {
                 assert!(text.ends_with("chore s1 1 0"), "{text}");
                 // Nor does a rerun delete it.
                 let (short, text) = chore.run();
-                assert_eq!(short, ["already 1", "refused 2", "chore s1"], "{text}");
+                assert_eq!(
+                    short,
+                    ["already 1", "refused 2", "left 3", "chore s1"],
+                    "{text}"
+                );
                 assert!(chore.has_branch());
                 assert_eq!(chore.calls("delete-branch "), 0);
             }
@@ -281,19 +343,33 @@ mod chore_recovery_tests {
                 ("set_status", 0, "stopped 3"),
                 ("post_comment", 7, "stopped 3"),
             ] {
-                let chore = Chore::new(kind);
-                chore.fail(operation, after);
-                let (short, text) = chore.run();
-                assert!(
-                    short.contains(&first.to_owned()),
-                    "{operation} {after}: {text}"
-                );
-                let (short, text) = chore.run();
-                assert!(
-                    !short.iter().any(|line| line.starts_with("stopped")),
-                    "{operation} {after}: {text}"
-                );
-                chore.assert_whole();
+                for note in ["superseded".to_owned(), leaked()] {
+                    let chore = Chore::new(kind);
+                    let close = chore.close().replace("superseded", &note);
+                    let issue = chore.close_issue().replace("stale", &note);
+                    chore.block(&[&close, &chore.delete(), &issue]);
+                    chore.fail(operation, after);
+                    let (short, text) = chore.run();
+                    assert!(
+                        short.contains(&first.to_owned()),
+                        "{operation} {after}: {text}"
+                    );
+                    let (short, text) = chore.run();
+                    assert_eq!(
+                        short.last().map(String::as_str),
+                        Some("chore s1"),
+                        "{operation} {after}: {text}"
+                    );
+                    assert!(
+                        !short.iter().any(|line| line.starts_with("stopped")),
+                        "{operation} {after}: {text}"
+                    );
+                    chore.assert_whole();
+                    let state = chore.world.forge.state();
+                    let records = &state.issues[&chore.issue].comments;
+                    assert!(!records.iter().any(|record| record.body.contains("ghp_")));
+                    drop(state);
+                }
             }
         }
     }
@@ -316,9 +392,21 @@ mod chore_recovery_tests {
     #[test]
     fn a_lost_answer_is_read_back() {
         for kind in KINDS {
+            // Read back by the mark, whatever the redaction did to the text.
             let chore = Chore::new(kind);
+            let close = chore.close().replace("superseded", &leaked());
+            chore.block(&[&close, &chore.delete(), &chore.close_issue()]);
             chore.world.forge.state().landed_refusals = 8;
             assert_eq!(chore.run().0, ["done 1", "done 2", "done 3", "chore s1"]);
+            chore.assert_whole();
+            // So is each action's own effect.
+            let chore = Chore::new(kind);
+            for (operation, ..) in EFFECTS {
+                let mut state = chore.world.forge.state();
+                state.lost_answers.insert(operation.to_owned());
+            }
+            assert_eq!(chore.run().0, ["done 1", "done 2", "done 3", "chore s1"]);
+            assert_eq!(chore.world.forge.state().lost_answers.len(), 0);
             chore.assert_whole();
             // Unread, neither the comment nor the effect counts.
             let chore = Chore::new(kind);
@@ -327,6 +415,124 @@ mod chore_recovery_tests {
             let (_, text) = chore.run();
             assert!(text.contains("is uncertain"), "{text}");
             assert_eq!(chore.calls("close-change "), 0);
+        }
+    }
+
+    #[test]
+    fn a_lost_answer_whose_effect_can_t_be_read_holds_the_step() {
+        for kind in KINDS {
+            for (operation, read, number) in EFFECTS {
+                let chore = Chore::new(kind);
+                let lost = operation.to_owned();
+                chore.world.forge.state().lost_answers.insert(lost);
+                // Only the read after the write fails.
+                chore.before(operation, |forge| {
+                    forge.state().fail_times.insert(read.to_owned(), 1);
+                });
+                let (short, text) = chore.run();
+                assert_eq!(short[number - 1], format!("stopped {number}"), "{text}");
+                assert!(
+                    text.contains("whether it took effect is uncertain"),
+                    "{text}"
+                );
+                let (short, text) = chore.run();
+                assert_eq!(short[number - 1], format!("adopted {number}"), "{text}");
+                chore.assert_whole();
+            }
+        }
+    }
+
+    #[test]
+    fn a_rerun_that_can_t_read_what_happened_holds_the_step() {
+        for kind in KINDS {
+            // The close went through and its done comment did not.
+            let chore = Chore::new(kind);
+            chore.fail("post_comment", 2);
+            assert_eq!(chore.run().0[0], "stopped 1");
+            let written = chore.calls("");
+            chore.fail("read_change", 0);
+            let (short, text) = chore.run();
+            assert_eq!(
+                short,
+                ["uncertain 1", "left 2", "left 3", "chore s1"],
+                "{text}"
+            );
+            assert!(text.contains("took effect is uncertain"), "{text}");
+            // A later action's unread target hides no earlier effect.
+            chore.fail("open_changes", 0);
+            let (short, text) = chore.run();
+            assert_eq!(
+                short,
+                ["unmarked 1", "uncertain 2", "left 3", "chore s1"],
+                "{text}"
+            );
+            // Nor can it go on without the records.
+            chore.fail("comments", 0);
+            let (short, text) = chore.run();
+            assert_eq!(
+                short,
+                ["uncertain 1", "uncertain 2", "uncertain 3", "chore s1"],
+                "{text}"
+            );
+            assert_eq!(chore.calls(""), written);
+            assert_eq!(chore.run().0[0], "adopted 1");
+            chore.assert_whole();
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_every_effect_and_every_action_left() {
+        for kind in KINDS {
+            let chore = Chore::new(kind);
+            chore.fail("post_comment", 2);
+            assert_eq!(chore.run().0[0], "stopped 1");
+            let written = chore.calls("");
+            branch(&chore.world.forge, chore.app, TIP, true, false);
+            let (short, text) = chore.run();
+            assert_eq!(
+                short,
+                ["unmarked 1", "refused 2", "left 3", "chore s1"],
+                "{text}"
+            );
+            assert_eq!(chore.calls(""), written);
+        }
+    }
+
+    #[test]
+    fn a_record_that_is_not_whole_or_not_this_step_s_proves_nothing() {
+        for kind in KINDS {
+            let delete = |chore: &Chore| {
+                chore.block(&[&chore.delete()]);
+                let body = chore.world.forge.state().issues[&chore.issue].body.clone();
+                chore::parse_block(&body).expect("actions").remove(0)
+            };
+            // The branch is gone, and the attempt names no tip.
+            let chore = Chore::new(kind);
+            let action = delete(&chore);
+            chore.world.forge.state().branches.clear();
+            chore.record("91", chore::attempt_marker("s1", 1, &action, None));
+            let (short, text) = chore.run();
+            assert_eq!(short, ["refused 1", "chore s1"], "{text}");
+            assert!(text.contains("comment 91 is a malformed"), "{text}");
+
+            // Two attempts at different tips.
+            let chore = Chore::new(kind);
+            let action = delete(&chore);
+            for (id, tip) in [("91", TIP), ("92", OTHER)] {
+                chore.record(id, chore::attempt_marker("s1", 1, &action, Some(tip)));
+            }
+            let (short, text) = chore.run();
+            assert_eq!(short, ["refused 1", "chore s1"], "{text}");
+            assert!(text.contains("different tips"), "{text}");
+            assert!(chore.has_branch());
+
+            // Another step's done comment on the same issue and action.
+            let chore = Chore::new(kind);
+            let action = delete(&chore);
+            chore.set_pr(ChangeState::Closed);
+            chore.record("91", chore::done_marker("s2", 1, &action));
+            assert_eq!(chore.run().0, ["done 1", "chore s1"]);
+            assert!(!chore.has_branch());
         }
     }
 
@@ -354,7 +560,7 @@ mod chore_recovery_tests {
             let chore = Chore::new(kind);
             chore.fail("post_comment", 4);
             assert_eq!(chore.run().0[1], "stopped 2");
-            branch_at(&chore.world.forge, chore.app, "bbb");
+            branch_at(&chore.world.forge, chore.app, OTHER);
             let (_, text) = chore.run();
             assert!(text.contains("made again since"), "{text}");
             assert!(chore.has_branch());
@@ -369,19 +575,11 @@ mod chore_recovery_tests {
             let mut state = chore.world.forge.state();
             state.changes.get_mut(&chore.pr).expect("pr").state = ChangeState::Closed;
             state.branches.clear();
-            let issue = state.issues.get_mut(&chore.issue).expect("issue");
-            for (number, line) in [(1, chore.close()), (2, chore.delete())] {
-                issue.comments.push(Comment {
-                    id: format!("9{number}"),
-                    author: "run-bot".to_owned(),
-                    author_id: "1".to_owned(),
-                    trusted: true,
-                    body: format!("<!-- implement-epic:chore:done -->\n{number} {line}\n"),
-                    created_at: String::new(),
-                    system: false,
-                });
-            }
             drop(state);
+            for (number, line) in [(1, chore.close()), (2, chore.delete())] {
+                let body = format!("<!-- implement-epic:chore:done -->\n{number} {line}\n");
+                chore.record(&format!("9{number}"), body);
+            }
             assert_eq!(
                 chore.run().0,
                 ["already 1", "already 2", "done 3", "chore s1"]

@@ -11,14 +11,20 @@
 use super::forge::Comment;
 use super::handback::recording::digest;
 use super::reformat::fenced_blocks;
+use super::staging::is_full_id;
 use super::table::{is_issue_ref, project_of, reference_parts};
+use crate::SafeText;
+use std::collections::BTreeMap;
 
 /// The line that marks an issue as a chore.
 pub const CHORE_MARKER: &str = "<!-- implement-epic:chore -->";
-/// The first line of a done marker comment.
-pub const DONE_MARKER: &str = "<!-- implement-epic:chore:done -->";
-/// The first line of an attempt comment.
-pub const ATTEMPT_MARKER: &str = "<!-- implement-epic:chore:attempt -->";
+/// The first line of a done comment of an earlier version, whose second line
+/// is the action's number and line.
+const OLD_DONE_MARKER: &str = "<!-- implement-epic:chore:done -->";
+/// How the first line of an attempt comment starts.
+const ATTEMPT_PREFIX: &str = "<!-- implement-epic:chore:attempt";
+/// The hex digits of a SHA-256.
+const DIGEST: usize = 64;
 
 /// One chore action.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -168,7 +174,7 @@ impl BranchFact {
     fn refusal(&self) -> Option<String> {
         match self.tip.as_deref() {
             None => Some("the branch is missing".to_owned()),
-            Some("") => Some("the branch's tip could not be told".to_owned()),
+            Some(tip) if !is_full_id(tip) => Some("the branch's tip could not be told".to_owned()),
             Some(_) if self.protected || self.default => {
                 Some("the branch is protected or the default".to_owned())
             }
@@ -325,48 +331,62 @@ pub fn target_projects(actions: &[Action]) -> Vec<String> {
     projects
 }
 
-/// The done-marker comment for action `number`.
-#[must_use]
-pub fn done_comment(number: usize, action: &Action) -> String {
-    format!("{DONE_MARKER}\n{number} {}\n", action.line())
-}
-
-/// The comments in a done marker's form that record one of the actions, each
-/// with the action's number. Whether its author may record it is the
-/// caller's to check.
-#[must_use]
-pub fn done_markers<'a>(comments: &'a [Comment], actions: &[Action]) -> Vec<(usize, &'a Comment)> {
-    comments
-        .iter()
-        .filter_map(|comment| {
-            let mut lines = comment.body.lines();
-            if lines.next().map(str::trim) != Some(DONE_MARKER) {
-                return None;
-            }
-            let (number, line) = lines.next()?.split_once(' ')?;
-            let number = number.parse::<usize>().ok()?;
-            let action = actions.get(number.wrapping_sub(1))?;
-            (action.line() == line.trim()).then_some((number, comment))
-        })
-        .collect()
-}
-
-/// The comment that records an attempt at action `number` of `step` before
-/// it runs; a branch's `tip` is the one the attempt may delete.
-#[must_use]
-pub fn attempt_comment(step: &str, number: usize, action: &Action, tip: Option<&str>) -> String {
-    let at = tip.map_or_else(String::new, |tip| format!("at {tip}\n"));
-    format!("{ATTEMPT_MARKER}\n{step} {number} {}\n{at}", action.line())
-}
-
-/// The comments in an attempt's form that record one at an action of `step`,
-/// each with the action's number.
+/// The first line of a comment of `kind` about action `number`.
 ///
-/// The step, the number and the whole action
-/// line are the attempt's, so a changed line has none. Whether its author may
-/// record it is the caller's to check.
+/// It names the action by a digest of `scope`, the number and the whole block
+/// line, which is all a rerun matches. The digest is not the line itself, so
+/// the outbound redaction, which may change the line's note, leaves it alone.
+fn marker(kind: &str, scope: &str, number: usize, action: &Action, at: &str) -> String {
+    let whole = digest(format!("{scope}\n{number}\n{}", action.line()).as_bytes());
+    format!(
+        "<!-- implement-epic:chore:{kind} {number} {}{at} -->",
+        &whole[..DIGEST]
+    )
+}
+
+/// The first line of the comment that records action `number` of `step` as
+/// done.
 #[must_use]
-pub fn attempts<'a>(
+pub fn done_marker(step: &str, number: usize, action: &Action) -> String {
+    marker("done", step, number, action, "")
+}
+
+/// The first line of the comment that records an attempt at action `number`
+/// of `step` before it runs; a branch's `tip` is the one the attempt may
+/// delete.
+#[must_use]
+pub fn attempt_marker(step: &str, number: usize, action: &Action, tip: Option<&str>) -> String {
+    let at = tip.map_or_else(String::new, |tip| format!(" at {tip}"));
+    marker("attempt", step, number, action, &at)
+}
+
+/// The first line of the note an action leaves on what it closes. It names
+/// the step's issue too, so a rerun finds the note of this very action.
+#[must_use]
+pub fn note_marker(issue: &str, step: &str, number: usize, action: &Action) -> String {
+    marker("note", &format!("{issue} {step}"), number, action, "")
+}
+
+/// What a record says under its marker, for a reader: secrets and local paths
+/// in the action's line are redacted, and nothing matches it.
+#[must_use]
+pub fn record_text(step: &str, number: usize, action: &Action) -> String {
+    let line = SafeText::from_untrusted(action.line());
+    format!("{step} {number} {line}\n")
+}
+
+/// The first line of a comment's body.
+#[must_use]
+pub fn first_line(body: &str) -> &str {
+    body.lines().next().unwrap_or_default().trim()
+}
+
+/// The comments that record one of the actions of `step` as done, each with
+/// the action's number.
+///
+/// One of an earlier version names no step and holds the exact line. Whether its author may record it is the caller's to check.
+#[must_use]
+pub fn done_markers<'a>(
     comments: &'a [Comment],
     step: &str,
     actions: &[Action],
@@ -374,53 +394,122 @@ pub fn attempts<'a>(
     comments
         .iter()
         .filter_map(|comment| {
-            let mut lines = comment.body.lines().map(str::trim);
-            if lines.next() != Some(ATTEMPT_MARKER) {
-                return None;
+            let first = first_line(&comment.body);
+            if first == OLD_DONE_MARKER {
+                let (number, line) = comment.body.lines().nth(1)?.split_once(' ')?;
+                let number = number.parse::<usize>().ok()?;
+                let action = actions.get(number.wrapping_sub(1))?;
+                return (action.line() == line.trim()).then_some((number, comment));
             }
-            let (number, line) = lines
-                .next()?
-                .strip_prefix(step)?
-                .strip_prefix(' ')?
-                .split_once(' ')?;
-            let number = number.parse::<usize>().ok()?;
-            let action = actions.get(number.wrapping_sub(1))?;
-            (action.line() == line).then_some((number, comment))
+            (1..)
+                .zip(actions)
+                .find(|(number, action)| done_marker(step, *number, action) == first)
+                .map(|(number, _)| (number, comment))
         })
         .collect()
 }
 
-/// Check a branch against the attempt `comment` that recorded its deletion:
-/// one at another tip may have been made again since, so it is not deleted.
+/// What an attempt comment records.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Attempt {
+    /// A whole record: the tip a deletion may delete, none for another action.
+    Whole(Option<String>),
+    /// A record that is not whole: it proves nothing, and the action may have
+    /// been tried.
+    Malformed,
+}
+
+/// The comments in an attempt's form that may record one at an action of
+/// `step`, each with the action's number, or 0 for a malformed one that does
+/// not tell its action.
+///
+/// A whole record of another step or of a changed line is left out. Whether
+/// its author may record it is the caller's to check.
 #[must_use]
-pub fn attempt_guard(comment: &Comment, fact: &Fact) -> Option<String> {
+pub fn attempts<'a>(
+    comments: &'a [Comment],
+    step: &str,
+    actions: &[Action],
+) -> Vec<((usize, Attempt), &'a Comment)> {
+    comments
+        .iter()
+        .filter_map(|comment| {
+            let first = first_line(&comment.body);
+            let rest = first.strip_prefix(ATTEMPT_PREFIX)?;
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            let own = (1..).zip(actions).find(|(number, action)| {
+                let whole = attempt_marker(step, *number, action, None);
+                whole
+                    .split(' ')
+                    .nth(3)
+                    .is_some_and(|key| words.contains(&key))
+            });
+            let (key, tip) = match words.as_slice() {
+                [_, key, "-->"] => (*key, None),
+                [_, key, "at", tip, "-->"] if is_full_id(tip) => (*key, Some(*tip)),
+                _ => ("", None),
+            };
+            let Some((number, action)) = own else {
+                return (!is_full_id(key)).then_some(((0, Attempt::Malformed), comment));
+            };
+            let whole = tip.is_some() == matches!(action, Action::DeleteBranch { .. })
+                && attempt_marker(step, number, action, tip) == first;
+            let attempt = if whole {
+                Attempt::Whole(tip.map(str::to_owned))
+            } else {
+                Attempt::Malformed
+            };
+            Some(((number, attempt), comment))
+        })
+        .collect()
+}
+
+/// The attempt at action `number` among those that count, with the tip it
+/// recorded.
+///
+/// # Errors
+/// Why the records don't tell: one is malformed, or two differ.
+pub fn attempt_of<'a>(
+    counted: &BTreeMap<(usize, Attempt), &'a Comment>,
+    number: usize,
+) -> Result<Option<(Option<String>, &'a Comment)>, String> {
+    let malformed = |number| counted.get(&(number, Attempt::Malformed));
+    if let Some(comment) = malformed(number).or_else(|| malformed(0)) {
+        return Err(format!(
+            "comment {} is a malformed record of an attempt: whether an earlier run did this action is uncertain; delete that comment once it is known",
+            comment.id
+        ));
+    }
+    let mut own = counted.iter().filter_map(|((of, attempt), comment)| {
+        let Attempt::Whole(tip) = attempt else {
+            return None;
+        };
+        (*of == number).then(|| (tip.clone(), *comment))
+    });
+    let first = own.next();
+    if let (Some((_, one)), Some((_, other))) = (&first, own.next()) {
+        return Err(format!(
+            "comments {} and {} record attempts at different tips of the branch: delete the one that is wrong",
+            one.id, other.id
+        ));
+    }
+    Ok(first)
+}
+
+/// Check a branch against the attempt, recorded at `tip` in comment `id`, to
+/// delete it: at another tip it may have been made again since, so it is not
+/// deleted.
+#[must_use]
+pub fn attempt_guard(id: &str, tip: &str, fact: &Fact) -> Option<String> {
     let Fact::Branch(found) = fact else {
         return None;
     };
-    let tip = comment
-        .body
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("at "))
-        .unwrap_or("unrecorded");
     (found.tip.as_deref() != Some(tip)).then(|| {
         format!(
-            "{}; the branch may have been deleted and made again since the attempt in comment {}: delete that comment to have the branch deleted where it is",
-            moved(found, tip),
-            comment.id
+            "{}; the branch may have been deleted and made again since the attempt in comment {id}: delete that comment to have the branch deleted where it is",
+            moved(found, tip)
         )
     })
-}
-
-/// The last line of the note an action leaves on what it closes. It names the
-/// step's issue, the step and the action, whole line included, so a rerun
-/// finds the note of this very action and no other.
-#[must_use]
-pub fn note_marker(issue: &str, step: &str, number: usize, action: &Action) -> String {
-    let whole = digest(action.line().as_bytes());
-    format!(
-        "<!-- implement-epic:chore:note {issue} {step} {number} {} -->",
-        &whole[..16]
-    )
 }
 
 #[cfg(test)]
@@ -465,10 +554,14 @@ mod tests {
         }
     }
 
+    /// A branch's tip, and another commit.
+    const TIP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
     fn branch(open_from: &[&str], open_onto: &[&str]) -> BranchFact {
         let owned = |prs: &[&str]| prs.iter().map(|pr| (*pr).to_owned()).collect();
         BranchFact {
-            tip: Some("aaa".to_owned()),
+            tip: Some(TIP.to_owned()),
             open_from: owned(open_from),
             open_onto: owned(open_onto),
             ..BranchFact::default()
@@ -522,14 +615,14 @@ mod tests {
         ] {
             let mut found = branch(&[], &[]);
             set(&mut found);
-            assert!(deletion_guard(&found, "aaa").is_some());
+            assert!(deletion_guard(&found, TIP).is_some());
             assert!(check(found, &[]).is_some());
         }
-        assert_eq!(deletion_guard(&branch(&[], &[]), "aaa"), None);
+        assert_eq!(deletion_guard(&branch(&[], &[]), TIP), None);
         for (found, tip) in [
-            (branch(&[], &[]), "bbb"),
-            (branch(&["o/r#5"], &[]), "aaa"),
-            (branch(&[], &["o/r#5"]), "aaa"),
+            (branch(&[], &[]), OTHER),
+            (branch(&["o/r#5"], &[]), TIP),
+            (branch(&[], &["o/r#5"]), TIP),
         ] {
             assert!(deletion_guard(&found, tip).is_some(), "{found:?}");
         }
@@ -559,18 +652,47 @@ mod tests {
         assert!(took_effect(&actions[2], &Fact::Issue { closed: true }));
     }
 
+    fn done(step: &str, number: usize, action: &Action) -> String {
+        let text = record_text(step, number, action);
+        format!("{}\n{text}", done_marker(step, number, action))
+    }
+
     #[test]
     fn only_matching_markers_record_an_action() {
         let actions = parse_block(BODY).expect("actions");
+        let old = |text: &str| format!("{OLD_DONE_MARKER}\n{text}\n");
         let comments = comments(&[
-            done_comment(1, &actions[0]),
-            done_comment(3, &actions[1]),
+            done("s1", 1, &actions[0]),
+            done("s1", 3, &actions[1]),
             "other".to_owned(),
-            format!("{DONE_MARKER}\nx y\n"),
-            format!("{DONE_MARKER}\n"),
-            done_comment(2, &actions[1]),
+            old("x y"),
+            old(""),
+            done("s1", 2, &actions[1]),
+            done("s2", 3, &actions[2]),
+            // An earlier version's: no step, and the exact line.
+            old("3 close-issue o/r#9 duplicate of #3"),
+            old("3 close-issue o/r#9 duplicate"),
+            old("2 close-issue o/r#9 duplicate of #3"),
         ]);
-        assert_eq!(ids(done_markers(&comments, &actions)), [(1, "1"), (2, "6")]);
+        assert_eq!(
+            ids(done_markers(&comments, "s1", &actions)),
+            [(1, "1"), (2, "6"), (3, "8")]
+        );
+    }
+
+    #[test]
+    fn a_record_shows_no_secret_and_its_marker_survives_the_redaction() {
+        let secret = format!("ghp_{}", "a1".repeat(20));
+        let body = BODY.replace("superseded", &format!("leaked {secret}"));
+        let actions = parse_block(&body).expect("actions");
+        let text = done("s1", 1, &actions[0]);
+        assert!(!text.contains(&secret), "{text}");
+        let kept = crate::redact_issue_text_outbound(&text).expect("redacted");
+        let comments = comments(&[kept]);
+        assert_eq!(ids(done_markers(&comments, "s1", &actions)), [(1, "1")]);
+        // Two notes that are redacted alike are still two actions.
+        let other = parse_block(&body.replace("a1a1", "b2b2")).expect("actions");
+        assert_eq!(ids(done_markers(&comments, "s1", &other)), Vec::new());
     }
 
     fn comments(bodies: &[String]) -> Vec<Comment> {
@@ -599,18 +721,28 @@ mod tests {
     fn an_attempt_is_bound_to_its_step_number_and_whole_line() {
         let actions = parse_block(BODY).expect("actions");
         let comments = comments(&[
-            attempt_comment("s1", 1, &actions[0], None),
-            attempt_comment("s1", 2, &actions[1], Some("aaa")),
-            attempt_comment("s11", 3, &actions[2], None),
-            attempt_comment("s1", 2, &actions[2], None),
-            done_comment(3, &actions[2]),
+            attempt_marker("s1", 1, &actions[0], None),
+            attempt_marker("s1", 2, &actions[1], Some(TIP)),
+            attempt_marker("s11", 3, &actions[2], None),
+            attempt_marker("s1", 2, &actions[2], None),
+            done("s1", 3, &actions[2]),
         ]);
+        let tip = || Attempt::Whole(Some(TIP.to_owned()));
+        let found = |actions: &[Action]| -> Vec<((usize, Attempt), String)> {
+            let found = attempts(&comments, "s1", actions).into_iter();
+            found
+                .map(|(key, comment)| (key, comment.id.clone()))
+                .collect()
+        };
         assert_eq!(
-            ids(attempts(&comments, "s1", &actions)),
-            [(1, "1"), (2, "2")]
+            found(&actions),
+            [
+                ((1, Attempt::Whole(None)), "1".to_owned()),
+                ((2, tip()), "2".to_owned())
+            ]
         );
         let changed = parse_block(&BODY.replace("superseded", "stale")).expect("actions");
-        assert_eq!(ids(attempts(&comments, "s1", &changed)), [(2, "2")]);
+        assert_eq!(found(&changed), [((2, tip()), "2".to_owned())]);
         assert_ne!(
             note_marker("o/r#1", "s1", 1, &actions[0]),
             note_marker("o/r#1", "s1", 1, &changed[0])
@@ -619,10 +751,42 @@ mod tests {
         let at = |tip: &str| {
             let mut found = branch(&[], &[]);
             found.tip = Some(tip.to_owned());
-            attempt_guard(&comments[1], &Fact::Branch(found))
+            attempt_guard("2", TIP, &Fact::Branch(found))
         };
-        assert_eq!(at("aaa"), None);
-        assert!(at("bbb").expect("moved").contains("comment 2"));
+        assert_eq!(at(TIP), None);
+        assert!(at(OTHER).expect("moved").contains("comment 2"));
+    }
+
+    #[test]
+    fn an_attempt_that_is_not_whole_or_not_the_only_one_proves_nothing() {
+        let actions = parse_block(BODY).expect("actions");
+        let of = |bodies: &[String], number: usize| {
+            let comments = comments(bodies);
+            let counted = attempts(&comments, "s1", &actions).into_iter().collect();
+            attempt_of(&counted, number).map(|found| found.map(|(tip, _)| tip))
+        };
+        let whole = attempt_marker("s1", 2, &actions[1], Some(TIP));
+        let twice = [whole.clone(), whole.clone()];
+        assert_eq!(of(&twice, 2), Ok(Some(Some(TIP.to_owned()))));
+        assert_eq!(of(&twice, 1), Ok(None));
+        for bad in [
+            attempt_marker("s1", 2, &actions[1], None),
+            attempt_marker("s1", 2, &actions[1], Some("aaa")),
+            whole.replace(" -->", ""),
+            whole.replace("attempt 2 ", "attempt 3 "),
+        ] {
+            let why = of(std::slice::from_ref(&bad), 2).expect_err(&bad);
+            assert!(why.contains("comment 1 is a malformed record"), "{why}");
+            assert_eq!(of(&[bad], 1), Ok(None));
+        }
+        // One that names no action may be any action's.
+        let bare = format!("{ATTEMPT_PREFIX} -->\ns1 2 delete-branch o/r old-branch");
+        for number in [1, 2, 3] {
+            of(std::slice::from_ref(&bare), number).expect_err("bare");
+        }
+        let other = attempt_marker("s1", 2, &actions[1], Some(OTHER));
+        let why = of(&[whole, other], 2).expect_err("conflict");
+        assert!(why.contains("different tips"), "{why}");
     }
 
     #[test]

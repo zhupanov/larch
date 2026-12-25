@@ -2973,10 +2973,19 @@ impl GitLabRunForge<'_> {
                     .project(&path, self.cancellation)
                     .await
                     .map_err(|error| failure(&error))?;
+                let untold = |what: &str| {
+                    Failure::new(
+                        FailureKind::Other,
+                        format!("the answer for `{name}` in {project_path} does not say {what}"),
+                    )
+                };
+                let default = settings.default_branch.filter(|name| !name.is_empty());
                 Ok(Some(Branch {
                     head: branch.commit.id,
-                    protected: branch.protected,
-                    default: settings.default_branch.as_deref() == Some(name),
+                    protected: branch
+                        .protected
+                        .ok_or_else(|| untold("whether it is protected"))?,
+                    default: default.ok_or_else(|| untold("which branch is the default"))? == name,
                 }))
             }
             Err(error) if error.kind() == GitLabErrorKind::NotFoundOrNoAccess => Ok(None),
@@ -3002,6 +3011,7 @@ impl GitLabRunForge<'_> {
                 .iter()
                 .map(|request| format!("{project_path}!{}", request.iid))
                 .collect(),
+            exists: None,
         };
         for request in self
             .client

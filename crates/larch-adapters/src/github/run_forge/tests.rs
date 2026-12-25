@@ -2810,6 +2810,16 @@ mod github_run_forge_tests {
                     200,
                     json!({"data": {"updateRefs": null}, "errors": [{"message": "moved"}]}),
                 ),
+                // Without the update's result nothing is confirmed.
+                ("GET", "/repos/o/r", 200, json!({"node_id": "R_1"})),
+                ("POST", "/graphql", 200, Value::Null),
+                ("GET", "/repos/o/r", 200, json!({"node_id": "R_1"})),
+                (
+                    "POST",
+                    "/graphql",
+                    200,
+                    json!({"data": {"updateRefs": null}}),
+                ),
             ]);
             let forge = GitHubRunForge::new(&service, &cancellation);
             let branch = forge.branch("o/r", name).await.expect(name).expect(name);
@@ -2818,6 +2828,10 @@ mod github_run_forge_tests {
             forge.delete_branch("o/r", name, "abc").await.expect(name);
             let moved = forge.delete_branch("o/r", name, "abc").await;
             assert_eq!(moved.expect_err(name).kind, FailureKind::Rejected);
+            for _ in 0..2 {
+                let unconfirmed = forge.delete_branch("o/r", name, "abc").await;
+                assert_eq!(unconfirmed.expect_err(name).kind, FailureKind::Other);
+            }
             let log = log.lock().expect("log").clone();
             assert!(log[0].starts_with(&format!("GET {read} ")), "{log:?}");
             // The deletion names the tip the ref must still have.
@@ -2829,6 +2843,36 @@ mod github_run_forge_tests {
                     "name": format!("refs/heads/{name}"), "beforeOid": "abc", "afterOid": "000"}]})
             );
         }
+    }
+
+    #[test]
+    fn a_branch_read_that_leaves_out_a_fact_fails() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(async {
+                let cancellation = crate::runtime::Cancellation::new();
+                let commit = json!({"sha": "abc"});
+                for (branch, repository) in [
+                    (json!({"commit": commit}), json!({"default_branch": "main"})),
+                    (
+                        json!({"commit": commit, "protected": null}),
+                        json!({"default_branch": "main"}),
+                    ),
+                    (json!({"commit": commit, "protected": false}), json!({})),
+                    (
+                        json!({"commit": commit, "protected": false}),
+                        json!({"default_branch": ""}),
+                    ),
+                ] {
+                    let (service, _) = scripted(vec![
+                        ("GET", "/repos/o/r/branches/b", 200, branch),
+                        ("GET", "/repos/o/r", 200, repository),
+                    ]);
+                    let forge = GitHubRunForge::new(&service, &cancellation);
+                    let why = forge.branch("o/r", "b").await.expect_err("untold");
+                    assert!(why.detail.contains("does not say"), "{}", why.detail);
+                }
+            });
     }
 
     #[test]
@@ -2869,6 +2913,7 @@ mod github_run_forge_tests {
         let open = forge.open_changes("o/r", "a/b").await.expect("open");
         assert_eq!((open.onto.len(), open.onto[100].as_str()), (101, "o/r#101"));
         assert_eq!(open.from, ["o/r#5", "up/r#6"], "a fork's PR upstream too");
+        assert_eq!(open.exists, Some(true));
         let sent = log.lock().expect("log").clone();
         assert!(sent[2].contains("refs/heads/a/b"), "{sent:?}");
         assert!(sent[3].contains(r#""c":"next""#), "{sent:?}");
@@ -2876,7 +2921,11 @@ mod github_run_forge_tests {
         let missing = scripted(vec![onto(1, json!([])), from(Value::Null)]).0;
         let forge = GitHubRunForge::new(&missing, &cancellation);
         let open = forge.open_changes("o/r", "a/b").await.expect("missing");
-        assert_eq!(open, OpenChanges::default());
+        let none = OpenChanges {
+            exists: Some(false),
+            ..OpenChanges::default()
+        };
+        assert_eq!(open, none);
 
         let whole = json!({"hasNextPage": false});
         for answers in [
@@ -2896,6 +2945,12 @@ mod github_run_forge_tests {
             vec![
                 onto(1, json!([])),
                 listed(json!([]), json!({"hasNextPage": true, "endCursor": null})),
+            ],
+            // The branch goes missing between two pages.
+            vec![
+                onto(1, json!([])),
+                listed(json!([]), json!({"hasNextPage": true, "endCursor": "next"})),
+                from(Value::Null),
             ],
         ] {
             let (service, _) = scripted(answers);

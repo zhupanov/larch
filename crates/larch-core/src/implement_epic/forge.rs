@@ -981,6 +981,9 @@ pub struct OpenChanges {
     pub from: Vec<String>,
     /// Those of the branch's project that target it.
     pub onto: Vec<String>,
+    /// Whether the lists found the branch itself; `None` when the forge's
+    /// lists don't tell.
+    pub exists: Option<bool>,
 }
 
 /// What closed an issue.
@@ -1371,8 +1374,8 @@ pub trait RunForge: Send + Sync {
     fn close_change<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()>;
     fn branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, Option<Branch>>;
     /// The open changes that need branch `name` of `project`, every page; a
-    /// list the forge or a page limit cuts fails the call. A missing branch
-    /// has none from it.
+    /// list the forge or a page limit cuts fails the call, and so does a branch
+    /// that goes missing between two pages. A missing branch has none from it.
     fn open_changes<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, OpenChanges>;
     /// Delete a branch whose tip the caller just read as `tip`. GitHub deletes
     /// it only while it is there; GitLab has no such condition.
