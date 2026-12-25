@@ -1465,8 +1465,7 @@ fi
             // `call` would remove the link first.
             let error = setup
                 .outcome_with(&args, &PanelPins::shipped().expect("pins"))
-                .err()
-                .expect("refused");
+                .expect_err("refused");
             assert!(error.contains("is no regular file"), "{error}");
             fs::remove_file(&file).expect("remove");
             setup.hook(&format!(
