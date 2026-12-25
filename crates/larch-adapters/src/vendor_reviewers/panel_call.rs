@@ -14,8 +14,8 @@ use larch_core::{
     implement_epic::{cost::prices::Billing, panel_pins::Cli, settings::ProbeLimits},
     parse_cursor_create_chat_id,
     reviewer_panel::{
-        CallEnd, Outcome, PanelUsage, billing, check_request, check_session, classify,
-        codex_error_text, codex_thread_id, codex_usage, parse_json_result,
+        CallEnd, Outcome, PanelAuth, PanelEnvironment, PanelUsage, billing, check_request,
+        check_session, classify, codex_error_text, codex_thread_id, codex_usage, parse_json_result,
     },
 };
 use std::{ffi::OsString, fs, io, num::NonZeroUsize, path::Path};
@@ -38,7 +38,8 @@ pub struct PanelCall<'a> {
     pub limits: &'a ProbeLimits,
     /// Where the raw output files go (absolute, existing).
     pub output_dir: &'a Path,
-    /// The child's environment: `PATH`, homes and credentials, explicit.
+    /// What the caller has for a child's environment. The child gets of it
+    /// only what [`PanelEnvironment`] allows its CLI.
     pub environment: &'a [(ChildEnvironment, OsString)],
     /// Codex goes through the `OPENAI_API_KEY` override.
     pub codex_env_key: bool,
@@ -61,6 +62,8 @@ pub struct PanelCallResult {
     /// outcome: the one its stream reported, else the one it resumed (#9183).
     pub codex_thread: Option<String>,
     pub billing: Billing,
+    /// How the CLI was to log in.
+    pub auth: PanelAuth,
     /// The call's standard output passed the runner's bound and was cut.
     /// Codex's usage is read from it and its `turn.completed` events come
     /// last, so its tokens may then be short or zero.
@@ -86,7 +89,7 @@ struct Ran {
 ///
 /// # Errors
 /// Refuses a `-fast` model, a session of another CLI, an unbuildable
-/// command line or a Codex `last-message.txt` left in the output directory
+/// command line, a Codex key that is not given, or a Codex `last-message.txt` left in the output directory
 /// that cannot be removed, before any process starts.
 pub async fn run_panel_call<R: ExternalProcessRunner>(
     runner: &R,
@@ -94,6 +97,8 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
     cancellation: &dyn ProcessCancellation,
 ) -> Result<PanelCallResult, PanelCallRefused> {
     check_request(call.cli, call.model, call.session)
+        .map_err(|error| PanelCallRefused(error.to_string()))?;
+    let environment = PanelEnvironment::new(call.cli, call.codex_env_key, call.environment)
         .map_err(|error| PanelCallRefused(error.to_string()))?;
     let workdir = call.workdir.to_string_lossy().into_owned();
     let last_message = call.output_dir.join("last-message.txt");
@@ -108,26 +113,17 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         codex_total: None,
         codex_thread: None,
         billing: billing(call.cli, call.codex_env_key),
+        auth: environment.auth(),
         stdout_truncated: false,
     };
     let mut session = call.session.cloned();
     if call.cli == Cli::Cursor && session.is_none() {
-        let ran = run(
-            runner,
-            call,
-            &build_cursor_create_chat_argv(),
-            "create-chat",
-            false,
-            cancellation,
-        )
-        .await?;
-        let created = (ran.status == Some(0) && !ran.timed_out && !ran.stopped)
-            .then(|| parse_cursor_create_chat_id(&ran.stdout).ok())
-            .flatten()
-            .and_then(|id| VendorSessionHandle::create("cursor", &id).ok());
-        let Some(created) = created else {
-            result.outcome = end_without_answer(call, &ran);
-            return Ok(result);
+        let created = match create_chat(runner, call, &environment, cancellation).await? {
+            Ok(created) => created,
+            Err(outcome) => {
+                result.outcome = outcome;
+                return Ok(result);
+            }
         };
         result.session_id = Some(created.session_id().to_owned());
         session = Some(created);
@@ -139,7 +135,19 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
     };
     let argv = build_argv(call, &workdir, &last_message, session.as_ref())?;
     let stdin = call.cli != Cli::Cursor;
-    let ran = run(runner, call, &argv, "call", stdin, cancellation).await?;
+    let ran = run(
+        runner,
+        call,
+        &environment,
+        &argv,
+        "call",
+        stdin,
+        cancellation,
+    )
+    .await?;
+    if call.cli == Cli::Codex {
+        mask_last_message(&last_message, &environment);
+    }
     let read = read_output(call, &ran, &last_message, resumed_id.as_deref());
     let (answer, reported, usage, error_result) =
         (read.answer, read.reported, read.usage, read.error_result);
@@ -190,6 +198,31 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
     Ok(result)
 }
 
+/// Create the chat a first Cursor call asks in, or say how that ended.
+async fn create_chat<R: ExternalProcessRunner>(
+    runner: &R,
+    call: &PanelCall<'_>,
+    environment: &PanelEnvironment,
+    cancellation: &dyn ProcessCancellation,
+) -> Result<Result<VendorSessionHandle, Outcome>, PanelCallRefused> {
+    let argv = build_cursor_create_chat_argv();
+    let ran = run(
+        runner,
+        call,
+        environment,
+        &argv,
+        "create-chat",
+        false,
+        cancellation,
+    )
+    .await?;
+    let created = (ran.status == Some(0) && !ran.timed_out && !ran.stopped)
+        .then(|| parse_cursor_create_chat_id(&ran.stdout).ok())
+        .flatten()
+        .and_then(|id| VendorSessionHandle::create("cursor", &id).ok());
+    Ok(created.ok_or_else(|| end_without_answer(call, &ran)))
+}
+
 /// Remove a Codex `last-message.txt` an earlier call left, so its answer can
 /// never read as this call's.
 fn clear_last_message(last_message: &Path) -> Result<(), PanelCallRefused> {
@@ -199,6 +232,18 @@ fn clear_last_message(last_message: &Path) -> Result<(), PanelCallRefused> {
             last_message.display()
         ))),
         _ => Ok(()),
+    }
+}
+
+/// Take the call's key out of the answer Codex wrote itself. A file that
+/// cannot be written over is removed, and the call then has no answer.
+fn mask_last_message(last_message: &Path, environment: &PanelEnvironment) {
+    let Ok(text) = fs::read_to_string(last_message) else {
+        return;
+    };
+    let masked = environment.masked(&text);
+    if masked != text && fs::write(last_message, masked).is_err() {
+        let _removed = fs::remove_file(last_message);
     }
 }
 
@@ -329,6 +374,7 @@ fn build_argv(
 async fn run<R: ExternalProcessRunner>(
     runner: &R,
     call: &PanelCall<'_>,
+    environment: &PanelEnvironment,
     argv: &VendorArgv,
     name: &str,
     stdin: bool,
@@ -344,8 +390,9 @@ async fn run<R: ExternalProcessRunner>(
     )
     .map_err(|error| PanelCallRefused(error.to_string()))?
     // Cursor leaves a worker-server behind in its group after a normal exit.
-    .with_group_reaped_on_exit();
-    for (key, value) in call.environment {
+    .with_group_reaped_on_exit()
+    .with_given_environment_only();
+    for (key, value) in environment.entries() {
         request = request.with_environment(*key, value.clone());
     }
     if stdin {
@@ -380,6 +427,8 @@ async fn run<R: ExternalProcessRunner>(
             }
         }
     }
+    ran.stdout = environment.masked(&ran.stdout);
+    ran.stderr = environment.masked(&ran.stderr);
     // The raw output, kept so a failed call can be read afterwards.
     let _stdout = fs::write(call.output_dir.join(format!("{name}.stdout")), &ran.stdout);
     let _stderr = fs::write(call.output_dir.join(format!("{name}.stderr")), &ran.stderr);

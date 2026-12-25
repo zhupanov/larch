@@ -742,6 +742,35 @@ The model-list child receives the same typed credential overlay as a reviewer
 probe. It never inherits a Cursor credential through the broad child
 environment allowlist.
 
+### Reviewer panel credentials
+
+The review panel's transport, which `implement-epic review-cli` and
+`audit-epic-run panel` call, inherits nothing from the common allowlist. It
+builds each process's whole environment itself, right before the spawn:
+
+- `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL` and `TMPDIR`, when set.
+- `NO_OPEN_BROWSER=1`.
+- At most one key, by the CLI that runs:
+
+| CLI | Key | Without it |
+| --- | --- | --- |
+| Codex | `OPENAI_API_KEY`, when not blank | `codex login` under the home directory |
+| Cursor, `create-chat` included | `CURSOR_API_KEY`, when not blank and on one line | Cursor's own login |
+| Opus, Fable | none | Claude's own login |
+
+So no reviewer gets another service's key, `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, a
+forge token or a shell's startup variables. A resume, a retry and a stand-in
+follow the same table, and a missing or refused key never switches the
+provider or the method. A failed login is reported by its method's name. The
+process's own key is replaced by `<REDACTED-TOKEN>` in its captured output and
+answer before either is kept or posted. Other larch commands, Git and the
+forge CLIs keep their own environments.
+
+The limits: the home directory is not isolated. A reviewer can still reach what
+its sandbox lets it read there, other CLIs' stored logins and SSH key files
+included, and a CLI may pass its own key on to the commands it runs. The mask
+matches the key's exact text, not an encoded or split copy.
+
 ### Slack issue-announce webhook transport
 
 `slack issue-announce` runs in Rust through

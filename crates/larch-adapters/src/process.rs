@@ -769,6 +769,15 @@ fn open_output_file(path: &ConfinedPath) -> io::Result<File> {
 }
 
 fn copy_allowed_environment(command: &mut Command, request: &ProcessRequest) {
+    if !request.has_given_environment_only() {
+        inherit_environment(command, request);
+    }
+    for (key, value) in request.environment() {
+        command.env(key.name(), value);
+    }
+}
+
+fn inherit_environment(command: &mut Command, request: &ProcessRequest) {
     for key in ChildEnvironment::production() {
         if let Some(value) = env::var_os(key.name()) {
             command.env(key.name(), value);
@@ -792,9 +801,6 @@ fn copy_allowed_environment(command: &mut Command, request: &ProcessRequest) {
         if let Some(value) = env::var_os(name) {
             command.env(key.name(), value);
         }
-    }
-    for (key, value) in request.environment() {
-        command.env(key.name(), value);
     }
 }
 

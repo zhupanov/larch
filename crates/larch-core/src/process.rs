@@ -894,6 +894,7 @@ pub struct ProcessRequest {
     shutdown_grace: Duration,
     output_limit: NonZeroUsize,
     reap_group_on_exit: bool,
+    given_environment_only: bool,
 }
 
 impl fmt::Debug for ProcessRequest {
@@ -915,6 +916,7 @@ impl fmt::Debug for ProcessRequest {
             .field("shutdown_grace", &self.shutdown_grace)
             .field("output_limit", &self.output_limit)
             .field("reap_group_on_exit", &self.reap_group_on_exit)
+            .field("given_environment_only", &self.given_environment_only)
             .finish_non_exhaustive()
     }
 }
@@ -960,6 +962,7 @@ impl ProcessRequest {
             shutdown_grace,
             output_limit,
             reap_group_on_exit: false,
+            given_environment_only: false,
         })
     }
 
@@ -984,6 +987,14 @@ impl ProcessRequest {
     #[must_use]
     pub const fn with_group_reaped_on_exit(mut self) -> Self {
         self.reap_group_on_exit = true;
+        self
+    }
+
+    /// Give the child the request's own environment alone: nothing of
+    /// [`ChildEnvironment::production`] is inherited, so no SSH agent.
+    #[must_use]
+    pub const fn with_given_environment_only(mut self) -> Self {
+        self.given_environment_only = true;
         self
     }
 
@@ -1030,6 +1041,11 @@ impl ProcessRequest {
     #[must_use]
     pub const fn reaps_group_on_exit(&self) -> bool {
         self.reap_group_on_exit
+    }
+
+    #[must_use]
+    pub const fn has_given_environment_only(&self) -> bool {
+        self.given_environment_only
     }
 }
 

@@ -3,11 +3,18 @@
 //! The request checks, the output parsers, the usage arithmetic and the
 //! outcome classes. Pure: the adapter runs the CLI and hands its output here.
 
-use super::{VendorSessionHandle, VendorSessionVendor, parse_codex_session_id};
-use crate::implement_epic::{cost::prices::Billing, panel_pins::Cli};
+use super::{
+    CodexEnvAuth, CursorCredential, VendorSessionHandle, VendorSessionVendor,
+    auth::NO_OPEN_BROWSER_ON, codex_env_auth_from_key, parse_codex_session_id,
+};
+use crate::{
+    ChildEnvironment,
+    implement_epic::{cost::prices::Billing, panel_pins::Cli},
+    redaction::REDACTED_TOKEN,
+};
 use regex::Regex;
 use serde_json::Value;
-use std::sync::LazyLock;
+use std::{ffi::OsString, sync::LazyLock};
 
 /// Most characters of a failed call's first error line kept in its reason.
 pub const FAILED_DETAIL_CHARS: usize = 200;
@@ -22,6 +29,8 @@ pub enum RequestError {
     FastModel(String),
     /// The session handle belongs to another CLI.
     WrongSession,
+    /// Codex is to log in by `OPENAI_API_KEY`, and the caller gives none.
+    MissingKey,
 }
 
 impl std::fmt::Display for RequestError {
@@ -34,6 +43,9 @@ impl std::fmt::Display for RequestError {
                 )
             }
             Self::WrongSession => formatter.write_str("the session belongs to another CLI"),
+            Self::MissingKey => {
+                formatter.write_str("codex is to log in by OPENAI_API_KEY, which is not set")
+            }
         }
     }
 }
@@ -75,6 +87,123 @@ pub fn check_request(
 #[must_use]
 pub const fn billing(cli: Cli, codex_env_key: bool) -> Billing {
     cli.billing(codex_env_key)
+}
+
+/// How one reviewer's process logs in.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PanelAuth {
+    /// The CLI's own login under the home directory; no key goes along.
+    Login,
+    OpenAiKey,
+    CursorKey,
+}
+
+impl PanelAuth {
+    /// The one key variable the process gets, if any.
+    const fn key(self) -> Option<ChildEnvironment> {
+        match self {
+            Self::Login => None,
+            Self::OpenAiKey => Some(ChildEnvironment::OpenAiApiKey),
+            Self::CursorKey => Some(ChildEnvironment::CursorApiKey),
+        }
+    }
+
+    /// The method as a `not logged in` reason names it, never a value.
+    #[must_use]
+    pub fn method(self) -> &'static str {
+        self.key().map_or("its own login", ChildEnvironment::name)
+    }
+}
+
+/// The variables every reviewer's process may have; its key comes on top.
+const PANEL_VARIABLES: [ChildEnvironment; 7] = [
+    ChildEnvironment::Path,
+    ChildEnvironment::Home,
+    ChildEnvironment::User,
+    ChildEnvironment::LogName,
+    ChildEnvironment::Lang,
+    ChildEnvironment::LcAll,
+    ChildEnvironment::TempDir,
+];
+
+/// The whole environment of one reviewer's process (#9785). It has no
+/// `Debug`, since it holds the key.
+pub struct PanelEnvironment {
+    auth: PanelAuth,
+    entries: Vec<(ChildEnvironment, OsString)>,
+    secret: Option<String>,
+}
+
+impl PanelEnvironment {
+    /// Of what the caller has `given`, what `cli` may have: [`PANEL_VARIABLES`]
+    /// and the key it logs in by. Codex takes `OPENAI_API_KEY` only with
+    /// `codex_env_key`, and Cursor a usable `CURSOR_API_KEY`; each other
+    /// call uses the CLI's own login.
+    ///
+    /// # Errors
+    /// Refuses `codex_env_key` with no usable key given.
+    pub fn new(
+        cli: Cli,
+        codex_env_key: bool,
+        given: &[(ChildEnvironment, OsString)],
+    ) -> Result<Self, RequestError> {
+        let value = |wanted: ChildEnvironment| {
+            given
+                .iter()
+                .rfind(|(key, _)| *key == wanted)
+                .and_then(|(_, value)| value.to_str())
+        };
+        let (auth, secret) = match cli {
+            Cli::Codex if codex_env_key => {
+                let key = value(ChildEnvironment::OpenAiApiKey)
+                    .filter(|key| codex_env_auth_from_key(Some(key)) == CodexEnvAuth::Include)
+                    .ok_or(RequestError::MissingKey)?;
+                (PanelAuth::OpenAiKey, Some(key.to_owned()))
+            }
+            Cli::Cursor => value(ChildEnvironment::CursorApiKey)
+                .and_then(CursorCredential::parse)
+                .map_or((PanelAuth::Login, None), |key| {
+                    (PanelAuth::CursorKey, Some(key.expose().to_owned()))
+                }),
+            Cli::Codex | Cli::Opus | Cli::Fable => (PanelAuth::Login, None),
+        };
+        let mut entries: Vec<_> = given
+            .iter()
+            .filter(|(key, _)| PANEL_VARIABLES.contains(key))
+            .cloned()
+            .collect();
+        entries.push((
+            ChildEnvironment::NoOpenBrowser,
+            OsString::from(NO_OPEN_BROWSER_ON),
+        ));
+        if let (Some(key), Some(secret)) = (auth.key(), &secret) {
+            entries.push((key, OsString::from(secret)));
+        }
+        Ok(Self {
+            auth,
+            entries,
+            secret,
+        })
+    }
+
+    #[must_use]
+    pub const fn auth(&self) -> PanelAuth {
+        self.auth
+    }
+
+    #[must_use]
+    pub fn entries(&self) -> &[(ChildEnvironment, OsString)] {
+        &self.entries
+    }
+
+    /// `text` with the process's key replaced, wherever the CLI repeated it.
+    #[must_use]
+    pub fn masked(&self, text: &str) -> String {
+        self.secret.as_deref().map(str::trim).map_or_else(
+            || text.to_owned(),
+            |secret| text.replace(secret, REDACTED_TOKEN),
+        )
+    }
 }
 
 /// Tokens one call used. Reasoning is a part of output, never added to it;

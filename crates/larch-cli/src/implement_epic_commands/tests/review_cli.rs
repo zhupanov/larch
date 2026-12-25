@@ -5480,4 +5480,117 @@ fi
             assert!(!record.exists(), "answered in form");
         }
     }
+
+    /// #9785 acceptance 1 to 3: a new session, a resumed one, a lost one
+    /// and its retry, a substitute and Cursor's `create-chat` each get their
+    /// own CLI's key alone, and Codex with no usable key gets none. A key a
+    /// CLI repeats is in no file, comment or line.
+    #[test]
+    fn each_call_has_only_its_own_clis_key() {
+        use super::super::spied_clis::{CURSOR, OPENAI, call, no_sentinel, spied, spy};
+        let (openai, cursor) = (("OPENAI_API_KEY", OPENAI), ("CURSOR_API_KEY", CURSOR));
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let mut said = Vec::new();
+            let mut run = |key: &str, args: &ReviewCliArgs| {
+                let outcome = call(&setup.world, &setup.bin, key, args);
+                said.extend(outcome.lines.clone());
+                last(&outcome).to_owned()
+            };
+            let mut args = setup.args(&clone, "review", "1");
+            args.post = Some(setup.prs[0].clone());
+            setup.answer(&format!(
+                "{}\n## 1. not blocking: the key is {OPENAI}\nblocking: 0   not blocking: 1",
+                setup.heads_line()
+            ));
+            spy(&setup.bin, "codex");
+            assert_eq!(run(OPENAI, &args), "wrote findings-1-codex.md");
+            let calls = spied(&setup.bin, Some(openai));
+            assert!(calls[0].contains("openai-larch-env"), "{calls:?}");
+            let written = read(&setup.dir(), "findings-1-codex.md");
+            assert!(written.contains("the key is <REDACTED-TOKEN>"), "{written}");
+
+            // The same session by the home login: no key at all.
+            fs::remove_file(setup.record.with_extension("answer")).expect("answer");
+            args.round = Some("2".to_owned());
+            assert_eq!(run(" ", &args), "wrote findings-2-codex.md");
+            let calls = spied(&setup.bin, None);
+            assert!(calls[0].starts_with(&format!("codex exec resume {THREAD} ")));
+            assert!(!calls[0].contains("openai-larch-env"), "{calls:?}");
+
+            args.round = Some("3".to_owned());
+            let real = setup.bin.join("codex-real");
+            let working = fs::read_to_string(&real).expect("fake codex");
+            for (error, key, why) in [
+                (
+                    "Not logged in",
+                    OPENAI,
+                    "failed not logged in (codex): OPENAI_API_KEY",
+                ),
+                (
+                    "Not logged in",
+                    "",
+                    "failed not logged in (codex): its own login",
+                ),
+                (
+                    "no conversation found",
+                    OPENAI,
+                    "failed session-lost (codex)",
+                ),
+            ] {
+                let script = format!("#!/bin/sh\ncat >/dev/null\necho '{error}' >&2\nexit 1\n");
+                fs::write(&real, script).expect("failing codex");
+                let ended = run(key, &args);
+                assert!(ended.starts_with(why), "{ended}");
+                spied(&setup.bin, (!key.is_empty()).then_some(openai));
+            }
+            fs::write(&real, working).expect("fake codex");
+            args.attempt = Some("2".to_owned());
+            assert_eq!(run(OPENAI, &args), "wrote findings-3-codex.md");
+            let calls = spied(&setup.bin, Some(openai));
+            assert!(!calls[0].contains(" resume "), "{calls:?}");
+
+            setup.fake_cursor(&format!(
+                "{}\nresult: none\nblocking: 0   not blocking: 0",
+                setup.heads_line()
+            ));
+            spy(&setup.bin, "cursor");
+            for (round, count) in [("3", 2), ("4", 1)] {
+                let args = ReviewCliArgs {
+                    cli: Some("cursor".to_owned()),
+                    ..setup.args(&clone, "review", round)
+                };
+                assert_eq!(
+                    run(OPENAI, &args),
+                    format!("wrote findings-{round}-cursor.md")
+                );
+                let calls = spied(&setup.bin, Some(cursor));
+                assert_eq!(calls.len(), count, "{calls:?}");
+                assert_eq!(calls[0].contains("create-chat"), round == "3");
+            }
+
+            // Codex for Cursor gets Codex's key.
+            setup.step_file("triage-1.md", "## 4. accepted: a\n");
+            let mut args = setup.args(&clone, "check", "5");
+            args.findings = Some(setup.raised_by_both(&["## 1. blocking: one"]));
+            args.before = Some(format!("{},{}", setup.head("low"), setup.head("up")));
+            args.for_cli = Some("cursor".to_owned());
+            setup.answer(&format!(
+                "{}\nsettled: 1\nlater: none\nblocking: 0   not blocking: 0",
+                setup.heads_line()
+            ));
+            assert_eq!(run(OPENAI, &args), "wrote findings-5-cursor.md");
+            assert_eq!(spied(&setup.bin, Some(openai)).len(), 1);
+            no_sentinel(&setup.world, &said);
+        }
+    }
+
+    #[test]
+    fn no_call_has_the_operators_agent_or_forge_credentials() {
+        super::super::spied_clis::again_with_ambient(
+            module_path!(),
+            "each_call_has_only_its_own_clis_key",
+        );
+    }
 }

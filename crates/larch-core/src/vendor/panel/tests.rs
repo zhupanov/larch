@@ -468,4 +468,42 @@ mod panel_tests {
         };
         assert_eq!(classify(&limited), Outcome::RateLimited);
     }
+
+    /// #9785: a key goes only to the CLI that logs in by it, and an unusable
+    /// Cursor key to none.
+    #[test]
+    fn a_process_gets_the_key_its_login_takes_or_none() {
+        let given = |cursor: &str| {
+            [
+                (ChildEnvironment::TempDir, OsString::from("/t")),
+                (ChildEnvironment::Shell, OsString::from("/bin/sh")),
+                (ChildEnvironment::OpenAiApiKey, OsString::from("a-key")),
+                (ChildEnvironment::CursorApiKey, OsString::from(cursor)),
+            ]
+        };
+        for (cli, env_key, cursor, key) in [
+            (Cli::Codex, true, "c-key", Some("OPENAI_API_KEY=a-key")),
+            (Cli::Codex, false, "c-key", None),
+            (Cli::Cursor, true, "c-key", Some("CURSOR_API_KEY=c-key")),
+            (Cli::Cursor, true, " ", None),
+            (Cli::Cursor, true, "c\nX=1", None),
+            (Cli::Opus, true, "c-key", None),
+            (Cli::Fable, true, "c-key", None),
+        ] {
+            let made = PanelEnvironment::new(cli, env_key, &given(cursor)).expect("environment");
+            let had: Vec<_> = made
+                .entries()
+                .iter()
+                .map(|(name, value)| format!("{}={}", name.name(), value.to_string_lossy()))
+                .collect();
+            let want: Vec<_> = ["TMPDIR=/t", "NO_OPEN_BROWSER=1"]
+                .into_iter()
+                .chain(key)
+                .collect();
+            assert_eq!(had, want, "{cli:?} {cursor:?}");
+        }
+        let blank = [(ChildEnvironment::OpenAiApiKey, OsString::from(" "))];
+        let refused = PanelEnvironment::new(Cli::Codex, true, &blank).err();
+        assert_eq!(refused, Some(RequestError::MissingKey));
+    }
 }

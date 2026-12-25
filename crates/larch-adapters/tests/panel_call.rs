@@ -7,7 +7,8 @@ use larch_adapters::{
     vendor_reviewers::{PanelCall, PanelCallResult, run_panel_call},
 };
 use larch_core::{
-    ChildEnvironment, CursorCredential, VendorSessionHandle, cursor_child_environment,
+    ChildEnvironment, CursorCredential, ExternalProcessRunner, ExternalProgram, GitCliOperation,
+    ProcessRequest, VendorSessionHandle, cursor_child_environment,
     implement_epic::{
         panel_pins::Cli,
         settings::{ProbeLimits, cli_limits},
@@ -18,6 +19,7 @@ use larch_test_support::run_to_limit;
 use std::{
     ffi::OsString,
     fs,
+    num::NonZeroUsize,
     os::unix::fs::PermissionsExt,
     path::Path,
     time::{Duration, Instant},
@@ -743,6 +745,134 @@ fn a_cli_that_cannot_start_fails_and_keeps_its_session() {
     assert!(!result.outcome.starts_new_session());
     let reason = result.outcome.reason();
     assert!(reason.contains("spawn") && !reason.contains("signal"), "{reason}");
+}
+
+/// #9785: whatever the caller gives, each CLI's process gets the allowed
+/// variables and its own key alone, while an unrelated Git call keeps the
+/// SSH agent of this process. A key a CLI repeats is masked in its answer
+/// and raw output.
+#[test]
+fn a_reviewers_process_has_only_its_own_key() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    let (bin, out) = (dir.join("bin"), dir.join("out"));
+    fs::create_dir_all(&out).expect("out");
+    let dump = format!("env >> '{}'\n", dir.join("env").display());
+    let echo = r#"cat >/dev/null
+while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out="$2"; shift; done
+echo "it is $OPENAI_API_KEY" > "$out"
+echo "$OPENAI_API_KEY" >&2"#;
+    fake(&bin, "codex", &format!("{dump}{echo}\necho '{TURN}'"));
+    fake(&bin, "claude", &format!("{dump}{}", claude_result(CLAUDE_SESSION)));
+    fake_cursor(&dir, CHAT, "none");
+    let cursor = fs::read_to_string(bin.join("cursor")).expect("cursor");
+    fake(&bin, "cursor", &format!("{dump}{cursor}"));
+    fake(&bin, "git", &dump);
+    let path = OsString::from(format!("{}:/usr/bin:/bin", bin.display()));
+    let environment = [
+        (ChildEnvironment::Path, path.clone()),
+        (ChildEnvironment::Home, dir.clone().into_os_string()),
+        (ChildEnvironment::OpenAiApiKey, OsString::from("sentinel-openai")),
+        (ChildEnvironment::CursorApiKey, OsString::from("sentinel-cursor")),
+        (ChildEnvironment::SshAuthSock, OsString::from("sentinel-given")),
+    ];
+    let environment = environment.as_slice();
+    let had = || {
+        let names: std::collections::BTreeSet<String> = lines(&dir.join("env"))
+            .iter()
+            .filter_map(|line| line.split_once('='))
+            .map(|(name, _)| name.to_owned())
+            .filter(|name| {
+                !["PWD", "OLDPWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"].contains(&name.as_str())
+            })
+            .collect();
+        fs::remove_file(dir.join("env")).expect("taken");
+        names.into_iter().collect::<Vec<_>>()
+    };
+    let limits = limits("30", "0.2");
+    let request = |cli, codex_env_key, environment| PanelCall {
+        cli,
+        model: "gpt-5.5",
+        effort: "high",
+        workdir: &dir,
+        prompt: "review",
+        session: None,
+        limits: &limits,
+        output_dir: &out,
+        environment,
+        codex_env_key,
+        codex_baseline: PanelUsage::default(),
+    };
+    let base = ["HOME", "NO_OPEN_BROWSER", "PATH"];
+    for (cli, codex_env_key, key) in [
+        (Cli::Codex, true, Some("OPENAI_API_KEY")),
+        (Cli::Codex, false, None),
+        (Cli::Cursor, true, Some("CURSOR_API_KEY")),
+        (Cli::Opus, true, None),
+        (Cli::Fable, true, None),
+    ] {
+        let (result, _) = run(&request(cli, codex_env_key, environment), &Cancellation::new());
+        let mut want: Vec<&str> = base.into_iter().chain(key).collect();
+        want.sort_unstable();
+        assert_eq!(had(), want, "{cli:?} {result:?}");
+        assert_eq!(result.auth.method(), key.unwrap_or("its own login"));
+        if cli == Cli::Codex && codex_env_key {
+            assert_eq!(result.answer, "it is <REDACTED-TOKEN>");
+            for file in ["last-message.txt", "call.stderr"] {
+                let text = fs::read_to_string(out.join(file)).expect("raw output");
+                assert!(!text.contains("sentinel"), "{file}: {text}");
+            }
+        }
+    }
+
+    // A key chosen and not given is refused, by its name, before any call.
+    let runtime = LarchRuntime::current_thread().expect("runtime");
+    let runner = TokioProcessRunner::default();
+    let keyless = request(Cli::Codex, true, &environment[..2]);
+    let refused = runtime
+        .block_on(run_panel_call(&runner, &keyless, &Cancellation::new()))
+        .expect_err("no key");
+    assert!(refused.0.contains("OPENAI_API_KEY"), "{}", refused.0);
+    assert!(!dir.join("env").exists(), "a process started");
+
+    let limit = Duration::from_secs(30);
+    let git = ProcessRequest::new(
+        ExternalProgram::Git(GitCliOperation::Version),
+        std::iter::empty::<&str>(),
+        dir.clone(),
+        limit,
+        limit,
+        NonZeroUsize::MIN,
+    )
+    .expect("request")
+    .with_environment(ChildEnvironment::Path, path);
+    runtime
+        .block_on(runner.run(git, &Cancellation::new()))
+        .expect("git");
+    let kept = had().contains(&"SSH_AUTH_SOCK".to_owned());
+    assert_eq!(kept, std::env::var_os("SSH_AUTH_SOCK").is_some());
+}
+
+/// The test above in a process that has an SSH agent and other credentials.
+#[test]
+fn a_reviewers_process_has_no_ssh_agent_or_forge_credential() {
+    let (_, module) = module_path!().split_once("::").expect("a module");
+    let test = format!("{module}::a_reviewers_process_has_only_its_own_key");
+    let output = std::process::Command::new(std::env::current_exe().expect("test executable")) // lint-subprocess-via-runner: ok test-only child
+        .args([test.as_str(), "--exact"])
+        .envs([
+            ("SSH_AUTH_SOCK", "/tmp/sentinel-agent"),
+            ("SSH_AGENT_PID", "4242"),
+            ("GH_TOKEN", "sentinel-forge"),
+            ("GITLAB_TOKEN", "sentinel-forge"),
+            ("ANTHROPIC_API_KEY", "sentinel-anthropic"),
+            ("SHELL", "/bin/sentinel-shell"),
+        ])
+        .output()
+        .expect("the test");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{said}");
+    assert!(said.contains(" 1 passed"), "{said}");
 }
 
 /// Acceptance 10: a resumed ask-mode chat keeps its history. A live-smoke
