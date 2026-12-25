@@ -43,7 +43,7 @@ pub const LOST: &str = "lost";
 
 /// What a token cell of a call whose charge is incomplete begins with: the
 /// call used at least that many.
-const AT_LEAST: &str = "\u{2265}";
+const AT_LEAST: &str = "≥";
 
 /// What a gap in the charges of the panel's calls begins with, so that it is
 /// told from every other gap of a session (#9794).
