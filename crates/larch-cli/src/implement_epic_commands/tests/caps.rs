@@ -247,6 +247,26 @@ mod caps_tests {
         }
     }
 
+    /// #9525: a decision whose post got no answer is pending, and never sent
+    /// again; once its comment is seen the decision goes through.
+    #[test]
+    fn a_decision_whose_post_is_unknown_is_pending() {
+        for kind in KINDS {
+            let (world, pr) = world(kind);
+            kept_and_short(&world);
+            let fails = ("post_comment".to_owned(), 1);
+            world.forge.state().fail_times.extend([fails]);
+            for _ in 0..2 {
+                let outcome = decide(&args(&world, "a rewrite")).expect("outcome");
+                assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
+                let last = outcome.lines.last().expect("line");
+                let pending = format!("pending {pr} decided-7.md Whether {pr} holds step s1's ");
+                assert!(last.starts_with(&pending), "{last}");
+                assert_eq!(bodies(&world, &pr), Vec::<String>::new());
+            }
+        }
+    }
+
     /// #9784: the published decision, fetched, holds the words in their public
     /// form, and the same `decide` again keeps it; other words are refused and
     /// neither is repeated.

@@ -8,7 +8,7 @@ use super::{
     binding::{Pace, with_forge},
     publishing::{Destination, establish},
     recovering::answered_question,
-    round_files::{RoundLock, comments_of, lock_seconds, run_account, write_durable},
+    round_files::{RoundLock, comments_of, is_carried, lock_seconds, run_account, write_durable},
     steps::settle_two,
     waitlist::ask_once,
 };
@@ -131,9 +131,12 @@ impl Posting {
     /// Whether `comment` is this posting: by its account, as it was sent under
     /// the rules of redaction then or now, and not there before it.
     fn is(&self, comment: &IdComment) -> bool {
+        // The file it holds, whatever its line says that it is.
+        let held = |body: &str| rounds::parse_comment(&self.step, &public(body));
         comment.author == self.account
             && !self.before.contains(&comment.id)
-            && (digest(&comment.body) == self.digest || public(&comment.body) == public(&self.body))
+            && (digest(&comment.body) == self.digest
+                || held(&comment.body).is_some_and(|there| held(&self.body) == Some(there)))
     }
 
     fn confirm(&mut self, comment: Option<String>) {
@@ -282,6 +285,10 @@ pub(super) async fn publish(
             rows[at].confirm(None);
         }
         save(&to.dir, file, &rows)?;
+        // A successor's copy may not be posted, and its post is confirmed.
+        if kept.is_none() {
+            return Ok(Confirmed::There);
+        }
     }
     let stands = there(kept, &comments, &account)?;
     if stands && kept.is_none() {
@@ -348,9 +355,18 @@ pub(super) async fn publish(
     send(forge, &to.dir, &mut rows, at).await
 }
 
+/// Whether nothing says yet if the last post of `file` is there.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn is_unknown(dir: &Path, file: &str) -> Result<bool, String> {
+    let rows = read(dir, file)?;
+    Ok(rows.last().is_some_and(|row| row.state == State::Unknown))
+}
+
 /// Why a round of the step in `dir` can't go on: a file whose last post is
-/// unknown, or was refused while the file is still there. A Codex total and a
-/// session file no comment has hold nothing up.
+/// unknown, or was refused while this run's own file is still there. A Codex
+/// total and a session file no comment has hold nothing up.
 ///
 /// # Errors
 /// Names a record that can't be read.
@@ -368,7 +384,11 @@ pub(super) fn unconfirmed(dir: &Path) -> Result<Option<String>, String> {
         let state = read(dir, &name)?.last().map(|row| row.state);
         let owed = match state {
             Some(State::Unknown) => true,
-            Some(State::Refused) => !name.starts_with("session-") && dir.join(&name).is_file(),
+            Some(State::Refused) => {
+                !name.starts_with("session-")
+                    && dir.join(&name).is_file()
+                    && !is_carried(dir, &name)?
+            }
             _ => false,
         };
         if owed {

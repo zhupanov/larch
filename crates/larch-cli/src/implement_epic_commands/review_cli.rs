@@ -25,7 +25,7 @@ use super::{
     bindings,
     clone::{Git, failed, git_ref},
     file_names, locks, looping, named_step,
-    posting::UNCONFIRMED_EXIT,
+    posting::{self, UNCONFIRMED_EXIT},
     publishing::{Destination, establish},
     read_file, real_dir,
     reviewers::read_pins,
@@ -1137,6 +1137,19 @@ impl Target {
             }
             Ok(None) => {}
         }
+        // Sent before, by a predecessor even: settled, not set aside for
+        // another paid call.
+        match posting::is_unknown(&self.dir, &self.file) {
+            Ok(false) => {}
+            Ok(true) => {
+                let posted = post_and_adopt(forge, to, &self.file, self.seconds).await;
+                return self.extend_adopted(lines, posted);
+            }
+            Err(why) => {
+                lines.push(format!("unposted {} {why}", self.file));
+                return Posted::Unconfirmed;
+            }
+        }
         let local = match self
             .settle(forge, request, (pr, to), session, pr_session, lines)
             .await
@@ -1670,10 +1683,7 @@ fn mark_lost(request: &Request, target: &Target, session: &Session) -> String {
 /// <file>`, `posted <file> there already`, or `unposted <file> <why>`,
 /// which the owner posts by hand with `round-post`.
 async fn post_codex_total(forge: &dyn RunForge, to: &Destination, file: &str) -> String {
-    let posted = match to.read(file) {
-        Ok(content) => post_once(forge, to, &[], file, &content, None).await,
-        Err(why) => Err(why.into()),
-    };
+    let posted = post_once(forge, to, &[], file, to.read(file), None).await;
     match posted {
         Ok(true) => format!("posted {file} there already"),
         Ok(false) => format!("posted {file}"),

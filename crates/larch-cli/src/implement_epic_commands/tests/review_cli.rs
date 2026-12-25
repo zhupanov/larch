@@ -1318,6 +1318,23 @@ fi
         }
     }
 
+    /// Run `then` before the first post made once `record` is there.
+    fn before_post_when(
+        forge: std::sync::Arc<FakeRunForge>,
+        record: PathBuf,
+        then: Box<dyn FnOnce() + Send>,
+    ) {
+        let next = std::sync::Arc::clone(&forge);
+        let hook = CallHook(Box::new(move || {
+            if record.is_file() {
+                then();
+            } else {
+                before_post_when(next, record, then);
+            }
+        }));
+        forge.state().before.insert("post_comment".to_owned(), hook);
+    }
+
     /// Whether a comment is of a round's record or an addition to it (#9764).
     fn of_record(comment: &Comment) -> bool {
         comment.body.starts_with("<!-- implement-epic:s1:inputs-")
@@ -1889,11 +1906,7 @@ fi
 
             cursor.round = Some("2".to_owned());
             // The round's record and the reviewer's part go through first.
-            {
-                let mut state = setup.world.forge.state();
-                state.pass_first.insert("post_comment".to_owned(), 2);
-                state.fail_times.insert("post_comment".to_owned(), 99);
-            }
+            setup.refuse_posts_after(2);
             let mut outcome = setup.outcome(&cursor);
             outcome.lines.retain(|line| !line.contains(" inputs-2-"));
             assert_eq!(
@@ -1913,9 +1926,9 @@ fi
                 "{:?}",
                 outcome.lines
             );
-            assert_eq!(last(&outcome), "wrote findings-2-cursor.md");
-            setup.world.forge.state().fail_times.clear();
-            cursor.attempt = Some("2".to_owned());
+            assert_eq!(last(&outcome), "unconfirmed findings-2-cursor.md");
+            assert_eq!(outcome.code, 5);
+            setup.world.forge.state().denied.clear();
             let outcome = setup.outcome(&cursor);
             assert_eq!(
                 outcome.lines,
@@ -2458,14 +2471,15 @@ fi
                         attempt: Some(attempt.to_owned()),
                         ..setup.args(&clone, "discuss", "1-1")
                     });
+                    let unverified = carried.contains(&VOTE);
+                    let word = if unverified { "unconfirmed" } else { "kept" };
                     assert_eq!(
                         last(&outcome),
-                        format!("unconfirmed {VOTE}"),
+                        format!("{word} {VOTE}"),
                         "{:?}",
                         outcome.lines
                     );
                     assert_eq!(read(&setup.dir(), VOTE), MARKER);
-                    let unverified = carried.contains(&VOTE);
                     assert_eq!(setup.on_pr(&pr, VOTE), usize::from(!unverified));
                     let refused = format!("unposted {VOTE} {VOTE} was not posted: it is a carried");
                     let said = outcome.lines.iter().any(|line| line.starts_with(&refused));
@@ -2848,18 +2862,7 @@ fi
             let args = setup.args(&clone, "review", "1");
             // The record and the call's part go through, and no later post.
             let forge = std::sync::Arc::clone(&setup.world.forge);
-            let mut next: Box<dyn FnOnce(&FakeRunForge) + Send> = Box::new(|forge| {
-                forge.state().failing.insert("post_comment".to_owned());
-            });
-            for _ in 0..3 {
-                let after = std::sync::Arc::clone(&forge);
-                let then = next;
-                next = Box::new(move |forge| {
-                    let hook = CallHook(Box::new(move || then(&after)));
-                    forge.state().before.insert("post_comment".to_owned(), hook);
-                });
-            }
-            next(&forge);
+            setup.refuse_posts_after(2);
             // Without `--post` the record's posts are made all the same.
             let first = setup.outcome(&args);
             let ended = listed(&setup.dir());
@@ -2881,7 +2884,7 @@ fi
                 "{:?}",
                 again.lines
             );
-            forge.state().failing.clear();
+            forge.state().denied.clear();
             let calls = setup.calls();
             let on_pr = |name: &str| {
                 let marker = rounds::marker("s1", name);
@@ -2901,6 +2904,7 @@ fi
             let other = record.replace(&setup.head("up"), &"8".repeat(40));
             setup.step_file("inputs-1.md", &other);
             write_carried(&setup.dir(), &["inputs-1.md".to_owned()]).expect("carried");
+            setup.forget_posts();
             forge
                 .state()
                 .changes
@@ -3375,8 +3379,33 @@ fi
                 .count()
         }
 
-        /// Remove every comment of `pr` but the round's record's.
+        /// Forget every post of the step, as if none was made.
+        fn forget_posts(&self) {
+            let _ = fs::remove_dir_all(self.dir().join("posting"));
+        }
+
+        /// Let `passes` more posts through, and have the forge refuse each
+        /// later one until `denied` is cleared.
+        fn refuse_posts_after(&self, passes: u32) {
+            let forge = std::sync::Arc::clone(&self.world.forge);
+            let mut next: Box<dyn FnOnce(&FakeRunForge) + Send> = Box::new(|forge| {
+                forge.state().denied.insert("post_comment".to_owned());
+            });
+            for _ in 0..=passes {
+                let after = std::sync::Arc::clone(&forge);
+                let then = next;
+                next = Box::new(move |forge| {
+                    let hook = CallHook(Box::new(move || then(&after)));
+                    forge.state().before.insert("post_comment".to_owned(), hook);
+                });
+            }
+            next(&forge);
+        }
+
+        /// Remove every comment of `pr` but the round's record's, as if none
+        /// of them was ever posted.
         fn clear_comments(&self, pr: &str) {
+            self.forget_posts();
             self.world
                 .forge
                 .state()
@@ -3396,6 +3425,25 @@ fi
                 "post_comment".to_owned(),
                 CallHook(Box::new(move || own_comment_on(&forge, &pr, &file, &text))),
             );
+        }
+
+        /// Take the comments of `file` off `pr`, and give them.
+        fn drop_comment(&self, pr: &str, file: &str) -> Vec<Comment> {
+            let marker = rounds::marker("s1", file);
+            let mut state = self.world.forge.state();
+            let comments = &mut state.changes.get_mut(pr).expect("pr").comments;
+            let (dropped, kept) = std::mem::take(comments)
+                .into_iter()
+                .partition(|comment| comment.body.starts_with(&marker));
+            *comments = kept;
+            dropped
+        }
+
+        /// Run `then` just before the post of `file` on the forge.
+        fn before_post_of(&self, file: &str, then: impl FnOnce() + Send + 'static) {
+            let forge = std::sync::Arc::clone(&self.world.forge);
+            let record = self.dir().join("posting").join(file).join("record.json");
+            before_post_when(forge, record, Box::new(then));
         }
 
         /// The next post on the forge goes through, and every read of
@@ -3907,8 +3955,9 @@ fi
             let failing = |on: bool| {
                 let mut state = setup.world.forge.state();
                 state.failing.clear();
+                state.denied.clear();
                 if on {
-                    state.failing.insert("post_comment".to_owned());
+                    state.denied.insert("post_comment".to_owned());
                 }
             };
 
@@ -3975,7 +4024,10 @@ fi
                 }
                 forget();
                 if posts {
-                    setup.fail_reads_after_post();
+                    let forge = std::sync::Arc::clone(&setup.world.forge);
+                    setup.before_post_of("session-codex.md", move || {
+                        forge.state().failing.insert("comments".to_owned());
+                    });
                 }
                 let outcome = setup.outcome(&args);
                 let why = if posts {
@@ -3986,10 +4038,91 @@ fi
                 let line =
                     format!("unposted findings-1-codex.md its session session-codex.md {why}");
                 assert!(outcome.lines.contains(&line), "{:?}", outcome.lines);
-                assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+                assert_eq!(last(&outcome), "unconfirmed findings-1-codex.md");
+                assert_eq!(outcome.code, 5);
                 assert_eq!(setup.on_pr(&pr, "findings-1-codex.md"), 0);
+                // Recovery posts it, and starts no CLI.
+                failing(false);
+                fs::remove_file(setup.record.with_extension("started")).expect("started");
+                let outcome = setup.outcome(&args);
+                assert_eq!(last(&outcome), "kept findings-1-codex.md");
+                assert_eq!(setup.on_pr(&pr, "session-codex.md"), 1);
+                assert_eq!(setup.on_pr(&pr, "findings-1-codex.md"), 1);
+                assert!(!setup.started(), "no CLI called");
             }
-            failing(false);
+        }
+    }
+
+    /// #9525: an answer whose post got no answer, or whose read-back failed,
+    /// is no result yet; the same call again confirms it and starts no CLI,
+    /// a successor's too, whose copy is carried.
+    #[test]
+    fn an_answer_is_confirmed_without_another_paid_call() {
+        const FILE: &str = "findings-1-codex.md";
+        for kind in KINDS {
+            for (lost, carried) in [(true, false), (true, true), (false, false)] {
+                let setup = setup(kind);
+                let clone = setup.clone();
+                let pr = setup.prs[0].clone();
+                let mut args = setup.args(&clone, "review", "1");
+                args.post = Some(pr.clone());
+                // The session and the round's record are there already.
+                setup.outcome(&args);
+                for name in [FILE, ".findings-1-codex.md.writer"] {
+                    fs::remove_file(setup.dir().join(name)).expect("removed");
+                }
+                setup.drop_comment(&pr, FILE);
+                fs::remove_dir_all(setup.dir().join("posting").join(FILE)).expect("no record");
+
+                let forge = std::sync::Arc::clone(&setup.world.forge);
+                let of_file = move || {
+                    let mut state = forge.state();
+                    if lost {
+                        state.landed_refusals = 1;
+                    }
+                    state.failing.insert("comments".to_owned());
+                };
+                setup.before_post_of(FILE, of_file);
+                let outcome = setup.outcome(&args);
+                assert_eq!(last(&outcome), format!("unconfirmed {FILE}"));
+                assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
+                assert_eq!(setup.on_pr(&pr, FILE), 1, "it landed");
+                let answer = read(&setup.dir(), FILE);
+                let writer = read(&setup.dir(), ".findings-1-codex.md.writer");
+
+                fs::remove_file(setup.record.with_extension("started")).expect("started");
+                let outcome = setup.outcome(&args);
+                assert_ne!(outcome.code, 0, "{:?}", outcome.lines);
+                assert_eq!(read(&setup.dir(), FILE), answer);
+                assert_eq!(read(&setup.dir(), ".findings-1-codex.md.writer"), writer);
+
+                setup.world.forge.state().failing.clear();
+                if carried {
+                    // The comment is not listed yet either.
+                    write_carried(&setup.dir(), &[FILE.to_owned()]).expect("carried");
+                    let landed = setup.drop_comment(&pr, FILE);
+                    let outcome = setup.outcome(&args);
+                    assert_eq!(last(&outcome), format!("pending {FILE}"));
+                    assert_eq!(outcome.code, 5);
+                    assert_eq!(read(&setup.dir(), FILE), answer);
+                    let mut state = setup.world.forge.state();
+                    state
+                        .changes
+                        .get_mut(&pr)
+                        .expect("pr")
+                        .comments
+                        .extend(landed);
+                }
+                let outcome = setup.outcome(&args);
+                assert_eq!(
+                    last(&outcome),
+                    format!("kept {FILE}"),
+                    "{:?}",
+                    outcome.lines
+                );
+                assert_eq!(setup.on_pr(&pr, FILE), 1);
+                assert!(!setup.started(), "no CLI called");
+            }
         }
     }
 
@@ -4150,6 +4283,7 @@ fi
 
             // Cursor's own later call posts the substitute's answer once its
             // session is confirmed against the PR.
+            setup.forget_posts();
             setup
                 .world
                 .forge

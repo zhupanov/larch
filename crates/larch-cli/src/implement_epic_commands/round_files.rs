@@ -677,8 +677,14 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
         let what = args.what.as_deref();
         let round = Kind::of(&args.file).and_then(Kind::round);
         let to = establish(forge, &run, &args.step, pr, round).await?;
-        let text = to.read(&args.file)?;
-        match post_once(forge, &to, &context.prs, &args.file, &text, what).await {
+        let text = to.read(&args.file);
+        // A post a predecessor made of what is now a carried copy is settled.
+        if let Err(why) = &text
+            && !posting::is_unknown(&to.dir, &args.file)?
+        {
+            return Err(why.clone());
+        }
+        match post_once(forge, &to, &context.prs, &args.file, text, what).await {
             Ok(there) => {
                 let word = if there { "there" } else { "posted" };
                 Ok(Outcome::ok(vec![format!("{word} {pr} {}", args.file)]))
@@ -707,10 +713,10 @@ pub(super) async fn post_once(
     to: &Destination,
     prs: &[String],
     file: &str,
-    content: &str,
+    content: Result<String, String>,
     what: Option<&str>,
 ) -> Result<bool, Unposted> {
-    to.check(file, content)?;
+    let content = content.and_then(|content| to.check(file, &content).map(|()| content));
     let step = to.step.as_str();
     // A triage is judged by every PR of the step.
     let triages = if rounds::triage_round(file).is_some() {
@@ -719,7 +725,9 @@ pub(super) async fn post_once(
         None
     };
     let there = |kept: Option<&str>, comments: &[rounds::IdComment], account: &str| {
-        let kept = kept.unwrap_or_default();
+        let Some(kept) = kept else {
+            return Ok(false);
+        };
         triages.as_ref().map_or_else(
             || {
                 let comments = public_comments(comments.to_vec());
@@ -731,7 +739,15 @@ pub(super) async fn post_once(
             },
         )
     };
-    let done = posting::publish(forge, to, file, what, Ok(content), &there).await?;
+    let done = posting::publish(
+        forge,
+        to,
+        file,
+        what,
+        content.as_deref().map_err(Clone::clone),
+        &there,
+    )
+    .await?;
     Ok(done != Confirmed::Posted)
 }
 

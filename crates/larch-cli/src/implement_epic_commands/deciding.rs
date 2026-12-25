@@ -10,6 +10,7 @@ use super::{
     binding::{is_gitlab, with_forge},
     bindings,
     checkpoint::migrated,
+    posting::{UNCONFIRMED_EXIT, Unposted},
     publishing::establish,
     read_file,
     round_files::{RoundLock, comments_of, evidence_files, post_once, run_account},
@@ -203,9 +204,13 @@ pub fn decide(args: &DecideArgs) -> Verb {
         let mut posted = Vec::new();
         let to = establish(forge, &run, &step, &pr, Some(args.round)).await?;
         let prs = std::slice::from_ref(&pr);
-        let there = post_once(forge, &to, prs, &name, &content, None)
-            .await
-            .map_err(|why| why.to_string())?;
+        let there = match post_once(forge, &to, prs, &name, Ok(content), None).await {
+            Ok(there) => there,
+            Err(Unposted::Pending(question)) => {
+                return Ok(Err(format!("pending {pr} {name} {question}")));
+            }
+            Err(Unposted::Failed(why)) => return Err(why),
+        };
         posted.push(format!(
             "{} {pr} {name}",
             if there { "there" } else { "posted" }
@@ -224,9 +229,15 @@ pub fn decide(args: &DecideArgs) -> Verb {
                 .map_err(|error| error.to_string())?;
             posted.push(format!("commented {pr}"));
         }
-        Ok(posted)
+        Ok(Ok(posted))
     })?;
-    lines.extend(posted);
+    match posted {
+        Ok(posted) => lines.extend(posted),
+        Err(pending) => {
+            lines.push(pending);
+            return Ok(Outcome::with_code(lines, UNCONFIRMED_EXIT));
+        }
+    }
     lines.push(format!("decided {} {}", args.round, args.finding));
     Ok(Outcome::ok(lines))
 }

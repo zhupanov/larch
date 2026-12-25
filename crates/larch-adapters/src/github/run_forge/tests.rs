@@ -2140,6 +2140,51 @@ mod github_run_forge_tests {
         assert_eq!(log.lock().expect("log").len(), 9, "every answer is used");
     }
 
+    /// #9525: a refused comment is told from one whose outcome is unknown.
+    #[test]
+    fn a_failed_comment_says_whether_it_was_refused() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(failed_comments());
+    }
+
+    async fn failed_comments() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let route = "/repos/o/r/issues/5/comments";
+        for (status, kind) in [
+            (403, FailureKind::Rejected),
+            (404, FailureKind::Rejected),
+            (408, FailureKind::Other),
+            (422, FailureKind::Rejected),
+            (429, FailureKind::Rejected),
+            (500, FailureKind::Other),
+            (502, FailureKind::Other),
+            // It landed, and its answer can't be read.
+            (201, FailureKind::Other),
+        ] {
+            let (service, log) = scripted(vec![("POST", route, status, json!({"message": "no"}))]);
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            let failed = forge.post_comment("o/r#5", "text").await;
+            assert_eq!(failed.expect_err("failed").kind, kind, "{status}");
+            let posts = log
+                .lock()
+                .expect("log")
+                .iter()
+                .filter(|line| line.starts_with("POST"))
+                .count();
+            assert_eq!(posts, 1, "{status}: sent once");
+        }
+        // Never sent.
+        let (service, log) = scripted(Vec::new());
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let private = forge
+            .post_comment("o/r#5", "see -----BEGIN RSA PRIVATE KEY-----")
+            .await
+            .expect_err("refused");
+        assert_eq!(private.kind, FailureKind::Rejected);
+        assert!(log.lock().expect("log").is_empty());
+    }
+
     #[test]
     fn a_comment_past_the_cap_on_its_own_is_refused_by_route() {
         crate::runtime::LarchRuntime::new()

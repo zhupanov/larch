@@ -4,17 +4,23 @@
 //! protocol 1's version-58 verbs on the version-58 fixture.
 #[cfg(test)]
 mod round_files_tests {
-    use super::super::{World, block_on, lines, names};
+    use super::super::{
+        World, block_on, lines,
+        loop_ledger::loop_ledger_tests::{Loop, value},
+        names,
+    };
     use crate::implement_epic_commands::{
         Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs, Run, SettleArgs,
-        binding::set_test_forge,
+        binding::{Pace, set_test_forge},
         bindings::set_test_var,
+        looping::record_answer,
         publishing::establish,
         round_files::{
             post_and_adopt, read_carried, round, round_adopt, round_count, round_fetch, round_post,
             round_review, trusted_files, write_carried,
         },
         steps::settle,
+        waitlist::ask_once,
     };
     use larch_core::implement_epic::{
         cost::cli::total_file_name,
@@ -23,7 +29,9 @@ mod round_files_tests {
         rounds::{compose_comment, compose_protocol_two_comment, parse_comment},
         table::{StateTable, Step, StepKind, StepState},
     };
-    use larch_core::redact_issue_text_outbound;
+    use larch_core::{hex_lower, redact_issue_text_outbound};
+    use larch_test_support::CallHook;
+    use sha2::{Digest as _, Sha256};
     use std::{fs, path::PathBuf, sync::Arc};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -624,8 +632,234 @@ mod round_files_tests {
             comment(&world, &pr, "mallory", ANSWERS, &text);
             assert!(ended(&world, &pr, ANSWERS).starts_with("pending "));
             own(&world, &pr, ANSWERS, &text);
+            let (forge, change) = (Arc::clone(&world.forge), pr.clone());
+            let late = {
+                let mut state = forge.state();
+                state.changes.get_mut(&pr).expect("pr").comments.pop()
+            };
+            let second = CallHook(Box::new({
+                let forge = Arc::clone(&forge);
+                move || {
+                    let mut state = forge.state();
+                    let change = state.changes.get_mut(&change).expect("pr");
+                    change.comments.extend(late);
+                }
+            }));
+            let first = CallHook(Box::new({
+                let forge = Arc::clone(&forge);
+                move || {
+                    forge.state().before.insert("comments".to_owned(), second);
+                }
+            }));
+            forge.state().before.insert("comments".to_owned(), first);
             assert_eq!(ended(&world, &pr, ANSWERS), format!("there {pr} {ANSWERS}"));
             assert_eq!(bodies(&world, &pr).len(), 2);
+        }
+    }
+
+    fn record(world: &World) -> PathBuf {
+        dir(world).join("posting").join(ANSWERS).join("record.json")
+    }
+
+    /// Keep the record of the answers' post as it is just before it is sent.
+    fn keep_record_before_the_post(world: &World) -> PathBuf {
+        let (from, kept) = (record(world), world.scratch().join("record.json"));
+        let to = kept.clone();
+        let hook = CallHook(Box::new(move || {
+            fs::copy(from, to).expect("record");
+        }));
+        let mut state = world.forge.state();
+        state.before.insert("post_comment".to_owned(), hook);
+        kept
+    }
+
+    /// #9525: whatever the point a run stopped at, the next makes no second
+    /// comment, also in a successor's directory, whose copies are carried.
+    #[test]
+    fn a_stop_at_any_point_makes_no_second_post() {
+        for kind in KINDS {
+            for carried in [false, true] {
+                let (world, pr) = with_answers(kind);
+                let kept = keep_record_before_the_post(&world);
+                assert_eq!(
+                    ended(&world, &pr, ANSWERS),
+                    format!("posted {pr} {ANSWERS}")
+                );
+                let carry = || {
+                    fs::copy(&kept, record(&world)).expect("the record before the send");
+                    if carried {
+                        let names = [ANSWERS, "posting/answers-1.md/record.json"];
+                        write_carried(&dir(&world), &names.map(str::to_owned)).expect("carried");
+                    }
+                };
+                // Stopped after the send, before the record says so.
+                carry();
+                assert_eq!(ended(&world, &pr, ANSWERS), format!("there {pr} {ANSWERS}"));
+                assert_eq!(bodies(&world, &pr).len(), 1);
+                // Stopped between the record and the send, for all it says.
+                carry();
+                if let Some(change) = world.forge.state().changes.get_mut(&pr) {
+                    change.comments.clear();
+                }
+                for _ in 0..2 {
+                    let line = ended(&world, &pr, ANSWERS);
+                    assert!(line.starts_with("pending "), "{line}");
+                }
+                assert!(bodies(&world, &pr).is_empty());
+                let held = round(&round_args(&world.run, &[&pr])).expect_err("held");
+                assert!(held.contains(ANSWERS), "{held}");
+            }
+            // Refused, and now a carried copy: it holds nothing up.
+            let (world, pr) = with_answers(kind);
+            world
+                .forge
+                .script_refusal("post_comment", FailureKind::Rejected, "422");
+            assert!(ended(&world, &pr, ANSWERS).contains("422"));
+            round(&round_args(&world.run, &[&pr])).expect_err("not posted");
+            write_carried(&dir(&world), &[ANSWERS.to_owned()]).expect("carried");
+            round(&round_args(&world.run, &[&pr])).expect("a round");
+        }
+    }
+
+    /// #9525: a post made under another rule of redaction is still the post.
+    #[test]
+    fn a_changed_redaction_rule_makes_no_second_post() {
+        for kind in KINDS {
+            let (world, pr) = with_answers(kind);
+            let token = format!("ghp_{}", "a1".repeat(18));
+            let text = format!("## 1. later: no, {token}\n");
+            fs::write(dir(&world).join(ANSWERS), &text).expect("file");
+            let public = redact_issue_text_outbound(&token).expect("redacted");
+            let kept = keep_record_before_the_post(&world);
+            post(&world, &pr, ANSWERS);
+            // The rule then hid the token in another way.
+            let older = |text: &str| text.replace(public.trim(), "(hidden)");
+            let there = older(&bodies(&world, &pr)[0]);
+            assert!(there.contains("(hidden)"), "{there}");
+            if let Some(change) = world.forge.state().changes.get_mut(&pr) {
+                change.comments[0].body.clone_from(&there);
+            }
+            assert_eq!(ended(&world, &pr, ANSWERS), format!("there {pr} {ANSWERS}"));
+
+            // The same, stopped before the record says that it is there.
+            let mut rows: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&kept).expect("record")).expect("json");
+            rows[0]["body"] = there.clone().into();
+            rows[0]["digest"] = hex_lower(&Sha256::digest(there.as_bytes())).into();
+            fs::write(record(&world), rows.to_string()).expect("record");
+            for _ in 0..2 {
+                assert_eq!(ended(&world, &pr, ANSWERS), format!("there {pr} {ANSWERS}"));
+            }
+            assert_eq!(bodies(&world, &pr), [there]);
+        }
+    }
+
+    /// #9525: the operator's answer settles a pending post: the comment they
+    /// name once it is that post, or one more send, and nothing without it.
+    #[test]
+    fn a_pending_post_is_settled_by_the_operators_answer() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let id = value(&looped.start(), "id").to_owned();
+            let world = &looped.world;
+            let run = Run {
+                dir: looped.run(1, &id),
+            };
+            let lib = names(kind);
+            world.forge.add_project(lib.lib);
+            let pr = format!("{}{}7", lib.lib, lib.change);
+            world.forge.add_change(&pr, "one", "abcdef1");
+            let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{}#2", lib.lib)));
+            step.state = StepState::Doing;
+            step.mr = vec![pr.clone()];
+            step.head = vec!["abcdef1".to_owned()];
+            let mut table = StateTable::new(vec![step]);
+            table.protocol = 2;
+            run.save_table(&table).expect("table");
+            let step_dir = run.step_dir("s1").expect("step dir");
+            fs::write(step_dir.join("findings-1.md"), "## 1. not blocking: a\n").expect("list");
+            let text = "## 1. later: no\n";
+            fs::write(step_dir.join(ANSWERS), text).expect("file");
+            let args = |answered: Option<&str>, comment: Option<&str>, again| RoundPostArgs {
+                run: run.dir.clone(),
+                step: "s1".to_owned(),
+                file: ANSWERS.to_owned(),
+                what: None,
+                pr: Some(pr.clone()),
+                answered: answered.map(str::to_owned),
+                comment: comment.map(str::to_owned),
+                again,
+            };
+            let fail_next = || {
+                let fails = ("post_comment".to_owned(), 1);
+                world.forge.state().fail_times.extend([fails]);
+            };
+            let ask = || {
+                let outcome = round_post(&args(None, None, false)).expect("outcome");
+                let line = outcome.lines.concat();
+                let start = format!("pending {pr} {ANSWERS} ");
+                let question = line.strip_prefix(&start).expect("pending").to_owned();
+                ask_once(&run, &["s1".to_owned()], &question).expect("asked")
+            };
+            let answer = |question: &str, words: &str| {
+                record_answer(&looped.dir(), question, words, None, &Pace::fake(0))
+                    .expect("answer");
+            };
+            let waiting = || {
+                let rows = run.waiting().expect("waiting");
+                rows.into_iter()
+                    .map(|row| row.reference)
+                    .collect::<Vec<_>>()
+            };
+            fail_next();
+            assert_eq!(ask(), "q1");
+            assert_eq!(ask(), "q1", "asked once");
+            let why = round_post(&args(Some("q1"), None, true))
+                .map(drop)
+                .expect_err("no answer");
+            assert!(why.contains("is not recorded"), "{why}");
+
+            // One more send is allowed, and gets no answer either.
+            answer("q1", "post it again");
+            let neither = round_post(&args(Some("q1"), None, false)).map(drop);
+            assert!(neither.expect_err("neither").contains("--answered needs"));
+            fail_next();
+            let outcome = round_post(&args(Some("q1"), None, true)).expect("outcome");
+            assert_eq!(outcome.lines, [format!("pending {pr} {ANSWERS} asked q2")]);
+            assert_eq!(outcome.code, 5);
+            assert_eq!(waiting(), ["q2"]);
+            assert!(bodies(world, &pr).is_empty());
+            assert_eq!(ask(), "q2", "and it is not sent again without a word");
+
+            // A comment that is not the post settles nothing.
+            answer("q2", "comment 77, or post it again");
+            comment(world, &pr, "mallory", ANSWERS, text);
+            let other = world.forge.state().changes[&pr].comments[0].id.clone();
+            for id in [other.as_str(), "77"] {
+                let why = round_post(&args(Some("q2"), Some(id), false)).map(drop);
+                assert!(why.expect_err("not it").contains("is not that post"));
+            }
+            assert_eq!(waiting(), ["q2"]);
+            if kind == ForgeKind::GitHub {
+                own(world, &pr, ANSWERS, text);
+                let id = world.forge.state().changes[&pr].comments[1].id.clone();
+                assert_eq!(
+                    lines(round_post(&args(Some("q2"), Some(&id), false))),
+                    [format!("there {pr} {ANSWERS}")]
+                );
+            } else {
+                assert_eq!(
+                    lines(round_post(&args(Some("q2"), None, true))),
+                    [format!("posted {pr} {ANSWERS}")]
+                );
+            }
+            assert_eq!(waiting(), Vec::<String>::new());
+            assert_eq!(bodies(world, &pr).len(), 2);
+            assert_eq!(
+                lines(round_post(&args(None, None, false))),
+                [format!("there {pr} {ANSWERS}")]
+            );
+            round(&round_args(&run, &[&pr])).expect("a round");
         }
     }
 
@@ -635,7 +869,8 @@ mod round_files_tests {
         for kind in KINDS {
             let (world, pr, _) = world(kind);
             for (at, text) in ["a", "b", "a"].iter().enumerate() {
-                fs::write(dir(&world).join("discuss-1-1.md"), format!("{text}\n")).expect("file");
+                let text = format!("## 1. {text}\n");
+                fs::write(dir(&world).join("discuss-1-1.md"), text).expect("file");
                 let line = ended(&world, &pr, "discuss-1-1.md");
                 assert!(line.starts_with("posted "), "{line}");
                 assert_eq!(bodies(&world, &pr).len(), at + 1);
