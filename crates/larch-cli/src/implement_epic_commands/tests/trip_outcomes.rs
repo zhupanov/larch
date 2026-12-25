@@ -370,6 +370,69 @@ mod trip_outcomes_tests {
         }
     }
 
+    /// Another run of the session, begun beside the one the hand-back names,
+    /// says nothing of the question held back, also when an earlier session's
+    /// run first asked it.
+    #[test]
+    fn a_question_held_back_outlives_another_run_of_its_session() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let state = looped.break_restore();
+            let run = begin(&looped, 1);
+            ask(&run);
+            let asked = text(&run.join("waiting.tsv"));
+            assert!(asked.contains("Go on?"), "{asked}");
+            let mut held = run;
+            for n in 1..3 {
+                let id = Run::open(&held).expect("run").session().1;
+                let again = looped.run(n, &id);
+                assert_ne!(again, held);
+                assert_eq!(text(&again.join("waiting.tsv")).contains("Go on?"), n > 1);
+                // The other run took the question over, or never had it.
+                fs::write(again.join("waiting.tsv"), "").expect("another's list");
+                hand_back(&looped, n, &held, "blocked", "a reason");
+                let printed = end(&looped, false);
+                assert!(printed[0].starts_with("stop\t"), "{printed:?}");
+                if n == 2 {
+                    fs::remove_file(&state).expect("repaired");
+                }
+                held = begin(&looped, n + 1);
+                assert_eq!(text(&held.join("waiting.tsv")), asked);
+            }
+            hand_back(&looped, 3, &held, "blocked", "a reason");
+            assert_eq!(end(&looped, false)[1], "question\tq1\ts1\tGo on?");
+        }
+    }
+
+    /// An earlier run's description that can't be read refuses no start: with
+    /// no question held back none is read, and else only the deciding run's.
+    #[test]
+    fn an_unreadable_earlier_description_refuses_no_start() {
+        for (kind, held) in KINDS
+            .into_iter()
+            .flat_map(|k| [false, true].map(|held| (k, held)))
+        {
+            let looped = Loop::new(kind);
+            let first = begin(&looped, 1);
+            hand_back(&looped, 1, &first, "continue", "a reason");
+            end(&looped, false);
+            if held {
+                looped.break_restore();
+            }
+            let run = begin(&looped, 2);
+            if held {
+                ask(&run);
+            }
+            hand_back(&looped, 2, &run, "blocked", "a reason");
+            end(&looped, false);
+            let epic = first.join("epic.md");
+            fs::remove_file(&epic).expect("description");
+            fs::create_dir(&epic).expect("unreadable");
+            let next = begin(&looped, 3);
+            assert_eq!(text(&next.join("waiting.tsv")).contains("Go on?"), held);
+        }
+    }
+
     /// `loop-grant` is refused: the loop has ended.
     fn give_refused(looped: &Loop) {
         let app = names(looped.world.forge.kind()).app;

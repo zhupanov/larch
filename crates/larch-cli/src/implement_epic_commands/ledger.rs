@@ -1306,6 +1306,7 @@ pub fn conclude(
         root,
     };
     let (waits, held) = ended.tell(&mut lines);
+    let ended = ended.run;
     if held {
         stop = Some(SessionVerdict::Blocked.as_str());
     }
@@ -1318,21 +1319,26 @@ pub fn conclude(
     if let Some(file) = continuation {
         rows[at].continuation = file;
     }
-    keep_stop(dir, &rows[at], stop)?;
+    keep_stop(dir, &rows[at], ended.as_deref(), stop)?;
     write_atomic(&dir.join(LEDGER), &render_ledger(&rows))?;
     let terminal = Terminal::of(&lines, waits);
     Ok((lines, terminal))
 }
 
 /// Keep why the end of the session `row` stopped a loop that would go on, if
-/// it did. A `blocked` end stopped so asked none of its questions, which are
-/// held back for the resumed loop.
-fn keep_stop(dir: &Path, row: &LedgerRow, stop: Option<&str>) -> Result<(), String> {
+/// it did. A `blocked` end stopped so asked none of the questions of `run`,
+/// which are held back for the resumed loop.
+fn keep_stop(
+    dir: &Path,
+    row: &LedgerRow,
+    run: Option<&Path>,
+    stop: Option<&str>,
+) -> Result<(), String> {
     let Some(why) = stop else {
         return remove_file(&dir.join(STOPPED));
     };
-    if row.verdict == SessionVerdict::Blocked.as_str() {
-        super::issuing::hold_back(dir)?;
+    if let (Some(run), true) = (run, row.verdict == SessionVerdict::Blocked.as_str()) {
+        super::issuing::hold_back(dir, run)?;
     }
     write_atomic(&dir.join(STOPPED), &format!("{} {why}\n", row.id))
 }
