@@ -77,6 +77,7 @@ pub struct PanelCallRefused(pub String);
 /// How the runner ended one process.
 struct Ran {
     status: Option<i32>,
+    /// As the CLI wrote it, for the parsers alone: it may hold the key.
     stdout: String,
     stdout_truncated: bool,
     stderr: String,
@@ -145,10 +146,8 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         cancellation,
     )
     .await?;
-    if call.cli == Cli::Codex {
-        mask_last_message(&last_message, &environment);
-    }
-    let read = read_output(call, &ran, &last_message, resumed_id.as_deref());
+    let resumed = resumed_id.as_deref();
+    let read = read_output(call, &environment, &ran, &last_message, resumed);
     let (answer, reported, usage, error_result) =
         (read.answer, read.reported, read.usage, read.error_result);
     result.codex_total = read.codex_total;
@@ -161,15 +160,14 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         result.outcome = Outcome::Stopped;
         return Ok(result);
     }
-    // In `--json` mode Codex writes its turn errors to standard output, and
-    // Cursor and Claude say theirs in the text of an error result.
-    let error_text = if call.cli == Cli::Codex {
-        format!("{}\n{}", ran.stderr, codex_error_text(&ran.stdout))
-    } else if error_result {
-        format!("{}\n{answer}", ran.stderr)
-    } else {
-        ran.stderr.clone()
-    };
+    if let Some(detail) = read.key_left {
+        result.outcome = Outcome::Failed {
+            status: ran.status,
+            detail,
+        };
+        return Ok(result);
+    }
+    let error_text = error_text(call.cli, &environment, &ran, &answer, error_result);
     let outcome = classify(&CallEnd {
         status: ran.status,
         timed_out: ran.timed_out,
@@ -198,6 +196,26 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
     Ok(result)
 }
 
+/// What a call's CLI said went wrong, less the key. In `--json` mode Codex
+/// writes its turn errors to standard output, and Cursor and Claude say theirs
+/// in the text of an error result, the masked `answer`.
+fn error_text(
+    cli: Cli,
+    environment: &PanelEnvironment,
+    ran: &Ran,
+    answer: &str,
+    error_result: bool,
+) -> String {
+    if cli == Cli::Codex {
+        let errors = environment.masked(&codex_error_text(&ran.stdout));
+        format!("{}\n{errors}", ran.stderr)
+    } else if error_result {
+        format!("{}\n{answer}", ran.stderr)
+    } else {
+        ran.stderr.clone()
+    }
+}
+
 /// Create the chat a first Cursor call asks in, or say how that ended.
 async fn create_chat<R: ExternalProcessRunner>(
     runner: &R,
@@ -219,6 +237,8 @@ async fn create_chat<R: ExternalProcessRunner>(
     let created = (ran.status == Some(0) && !ran.timed_out && !ran.stopped)
         .then(|| parse_cursor_create_chat_id(&ran.stdout).ok())
         .flatten()
+        // The id is kept and posted, so one that holds the key is none.
+        .filter(|id| environment.masked(id) == *id)
         .and_then(|id| VendorSessionHandle::create("cursor", &id).ok());
     Ok(created.ok_or_else(|| end_without_answer(call, &ran)))
 }
@@ -235,15 +255,34 @@ fn clear_last_message(last_message: &Path) -> Result<(), PanelCallRefused> {
     }
 }
 
-/// Take the call's key out of the answer Codex wrote itself. A file that
-/// cannot be written over is removed, and the call then has no answer.
-fn mask_last_message(last_message: &Path, environment: &PanelEnvironment) {
-    let Ok(text) = fs::read_to_string(last_message) else {
-        return;
+/// Read the answer Codex wrote itself, once, and take the call's key out of
+/// it and of its file; empty when Codex wrote none. A file that cannot be read
+/// or written over is removed.
+///
+/// # Errors
+/// Names a file that may hold the key and could not be removed either.
+fn take_last_message(
+    last_message: &Path,
+    environment: &PanelEnvironment,
+) -> Result<String, String> {
+    let answer = match fs::read(last_message) {
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            let masked = environment.masked(&text);
+            if masked == text || fs::write(last_message, &masked).is_ok() {
+                return Ok(masked);
+            }
+            masked
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(_) => String::new(),
     };
-    let masked = environment.masked(&text);
-    if masked != text && fs::write(last_message, masked).is_err() {
-        let _removed = fs::remove_file(last_message);
+    match fs::remove_file(last_message) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(format!(
+            "{} may hold the call's key and cannot be removed: {error}",
+            last_message.display()
+        )),
+        _ => Ok(answer),
     }
 }
 
@@ -265,12 +304,16 @@ struct Read {
     usage: PanelUsage,
     codex_total: Option<PanelUsage>,
     error_result: bool,
+    /// Why Codex's own answer file may still hold the key.
+    key_left: Option<String>,
 }
 
 /// Read the answer, the session it reported and its tokens: Codex from its
-/// last-message file and event stream, Cursor and Claude from their result.
+/// last-message file and its event stream, Cursor and Claude from their
+/// result. The answer is masked, a JSON one once decoded.
 fn read_output(
     call: &PanelCall<'_>,
+    environment: &PanelEnvironment,
     ran: &Ran,
     last_message: &Path,
     resumed_id: Option<&str>,
@@ -283,17 +326,22 @@ fn read_output(
                 usage: PanelUsage::default(),
                 codex_total: None,
                 error_result: ran.status == Some(0),
+                key_left: None,
             },
             |parsed| Read {
-                answer: parsed.answer,
+                answer: environment.masked(&parsed.answer),
                 reported: parsed.session_id,
                 usage: parsed.usage,
                 codex_total: None,
                 error_result: parsed.is_error,
+                key_left: None,
             },
         );
     }
-    let answer = fs::read_to_string(last_message).unwrap_or_default();
+    let (answer, key_left) = match take_last_message(last_message, environment) {
+        Ok(answer) => (answer, None),
+        Err(why) => (String::new(), Some(why)),
+    };
     let total = codex_usage(&ran.stdout);
     // A resumed thread reports its running total: the call's own tokens are
     // that total less the caller's baseline. Its id is the one its
@@ -308,6 +356,7 @@ fn read_output(
         usage,
         codex_total,
         error_result: false,
+        key_left,
     }
 }
 
@@ -427,10 +476,10 @@ async fn run<R: ExternalProcessRunner>(
             }
         }
     }
-    ran.stdout = environment.masked(&ran.stdout);
     ran.stderr = environment.masked(&ran.stderr);
-    // The raw output, kept so a failed call can be read afterwards.
-    let _stdout = fs::write(call.output_dir.join(format!("{name}.stdout")), &ran.stdout);
+    // The raw output less the key, kept so a failed call can be read afterwards.
+    let stdout = environment.masked(&ran.stdout);
+    let _stdout = fs::write(call.output_dir.join(format!("{name}.stdout")), stdout);
     let _stderr = fs::write(call.output_dir.join(format!("{name}.stderr")), &ran.stderr);
     Ok(ran)
 }

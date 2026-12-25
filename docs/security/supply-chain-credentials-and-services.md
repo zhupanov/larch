@@ -760,16 +760,28 @@ builds each process's whole environment itself, right before the spawn:
 
 So no reviewer gets another service's key, `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, a
 forge token or a shell's startup variables. A resume, a retry and a stand-in
-follow the same table, and a missing or refused key never switches the
-provider or the method. A failed login is reported by its method's name. The
-process's own key is replaced by `<REDACTED-TOKEN>` in its captured output and
-answer before either is kept or posted. Other larch commands, Git and the
-forge CLIs keep their own environments.
+follow the same table: each call, a resume included, picks its method by it
+from the keys set at that time. A call whose login is refused fails without
+trying another method or provider, and is reported by its method's name.
+
+The process's own key is replaced by `<REDACTED-TOKEN>` in its captured output
+and answer before either is kept or posted. The CLI's result is parsed first,
+then the decoded answer and error text are masked, so neither a JSON-escaped
+key nor one that equals a protocol word escapes or breaks the call. A Codex
+answer file that can be neither written over nor removed fails its call, which
+names the file.
+
+The panel's probe (`implement-epic reviewers` and run admission) gives each
+login and model-list command the same variables, plus what its login takes: a
+private `CODEX_HOME` for Codex; `NO_OPEN_BROWSER=1`, a private
+`CURSOR_CONFIG_DIR` and its key or keychain token for Cursor. Other larch
+commands, Git and the forge CLIs keep their own environments.
 
 The limits: the home directory is not isolated. A reviewer can still reach what
 its sandbox lets it read there, other CLIs' stored logins and SSH key files
 included, and a CLI may pass its own key on to the commands it runs. The mask
-matches the key's exact text, not an encoded or split copy.
+matches the key's text, JSON-escaped or not, but no other encoded copy and no
+split one.
 
 ### Slack issue-announce webhook transport
 

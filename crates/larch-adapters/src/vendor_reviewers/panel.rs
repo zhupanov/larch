@@ -30,6 +30,7 @@ use larch_core::{
         settings::ProbeLimits,
     },
     parse_cursor_model_list,
+    reviewer_panel::panel_variables,
 };
 use std::{ffi::OsString, num::NonZeroUsize};
 
@@ -46,6 +47,9 @@ pub struct PanelProbeContext<'a> {
     pub retry_limits: ProbeRetryLimits,
     /// Each command's watchdog and its TERM-to-KILL grace.
     pub limits: &'a ProbeLimits,
+    /// What the caller has for a child's environment. A command gets of it
+    /// only what [`panel_variables`] allows.
+    pub environment: &'a [(ChildEnvironment, OsString)],
 }
 
 /// Probe every CLI of the panel, Codex, Cursor, Opus, Fable, in that order.
@@ -347,6 +351,10 @@ async fn run<R: ExternalProcessRunner>(
         NonZeroUsize::new(output_limit).unwrap_or(NonZeroUsize::MIN),
     ) {
         Ok(request) => {
+            let request = panel_variables(context.environment).into_iter().fold(
+                request.with_given_environment_only(),
+                |request, (key, value)| request.with_environment(key, value),
+            );
             // The CLI runs where `binary_on_path` looked for it.
             let request = request.with_environment(ChildEnvironment::Home, context.reviewers.home);
             let request = match context.reviewers.path_env {

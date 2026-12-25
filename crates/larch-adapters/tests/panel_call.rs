@@ -855,7 +855,106 @@ echo "$OPENAI_API_KEY" >&2"#;
     assert_eq!(kept, std::env::var_os("SSH_AUTH_SOCK").is_some());
 }
 
-/// The test above in a process that has an SSH agent and other credentials.
+/// One call of the fake `cli` in `dir/bin` that logs in by `key`.
+fn call_keyed(dir: &Path, cli: Cli, key: &str) -> PanelCallResult {
+    let limits = limits("30", "0.2");
+    let path = format!("{}:/usr/bin:/bin", dir.join("bin").display());
+    let environment = [
+        (ChildEnvironment::Path, OsString::from(path)),
+        (ChildEnvironment::OpenAiApiKey, OsString::from(key)),
+        (ChildEnvironment::CursorApiKey, OsString::from(key)),
+    ];
+    call_by(dir, cli, None, None, &limits, |request| {
+        let request = PanelCall {
+            environment: &environment,
+            codex_env_key: true,
+            ..*request
+        };
+        run(&request, &Cancellation::new()).0
+    })
+}
+
+/// #9785: a JSON-escaped key is masked in the decoded answer, error text and
+/// chat id, and in the raw output, and a key that is also a protocol field's
+/// text leaves the protocol whole.
+#[test]
+fn a_json_escaped_key_is_masked_and_the_protocol_kept() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    let raw = |name: &str| fs::read_to_string(dir.join("out").join(name)).expect("raw output");
+    let cursor = |created: &str| {
+        let body = format!(
+            r#"if [ "$2" = create-chat ]; then printf '%s\n' '{created}'; exit 0; fi
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"the key is \u0073uccess","session_id":"{CHAT}","usage":{{"inputTokens":9,"outputTokens":2}}}}'"#
+        );
+        fake(&dir.join("bin"), "cursor", &body);
+    };
+    cursor(CHAT);
+    let result = call_keyed(&dir, Cli::Cursor, "success");
+    assert_eq!(result.outcome, Outcome::Answered, "{result:?}");
+    assert_eq!(result.answer, "the key is <REDACTED-TOKEN>");
+    assert_eq!((result.usage.input, result.usage.output), (9, 2));
+    let kept = raw("call.stdout");
+    assert!(kept.contains("the key is <REDACTED-TOKEN>"), "{kept}");
+    assert!(!kept.contains("uccess"), "{kept}");
+
+    cursor(r#"{"chatId":"\u0073uccess"}"#);
+    let result = call_keyed(&dir, Cli::Cursor, "success");
+    assert_eq!(result.outcome, Outcome::NoSession, "{result:?}");
+    assert_eq!(result.session_id, None);
+    let kept = raw("create-chat.stdout");
+    assert!(!kept.contains("uccess"), "{kept}");
+
+    let body = r#"cat >/dev/null
+printf '%s\n' '{"type":"turn.failed","error":{"message":"HTTP 500 for \u0073entinel-openai"}}'
+exit 1"#;
+    fake(&dir.join("bin"), "codex", body);
+    let result = call_keyed(&dir, Cli::Codex, "sentinel-openai");
+    assert_eq!(result.outcome.reason(), "exit 1: HTTP 500 for <REDACTED-TOKEN>");
+    let kept = raw("call.stdout");
+    assert!(!kept.contains("entinel-openai"), "{kept}");
+}
+
+/// #9785: Codex's own answer file never keeps the key. One that cannot be
+/// written over is removed, and one that can be neither fails the call.
+#[test]
+fn an_answer_file_that_keeps_the_key_fails_its_call() {
+    let masked = "it is <REDACTED-TOKEN>";
+    for (file_mode, dir_mode, outcome, answer) in [
+        ("400", 0o700, Some(Outcome::Answered), masked),
+        ("400", 0o500, None, ""),
+        ("000", 0o500, None, ""),
+    ] {
+        let temp = tempfile::tempdir().expect("temp");
+        let dir = temp.path().canonicalize().expect("canonical");
+        let out = dir.join("out");
+        let body = format!(
+            r#"while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out="$2"; shift; done
+cat >/dev/null
+echo "it is $OPENAI_API_KEY" > "$out"
+chmod {file_mode} "$out"
+chmod {dir_mode:o} '{}'
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{TURN}'"#,
+            out.display()
+        );
+        fake(&dir.join("bin"), "codex", &body);
+        let result = call_keyed(&dir, Cli::Codex, "sentinel-openai");
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o700)).expect("chmod");
+        assert_eq!(result.answer, answer, "{result:?}");
+        assert_eq!(out.join("last-message.txt").exists(), outcome.is_none());
+        if let Some(outcome) = outcome {
+            assert_eq!(result.outcome, outcome);
+        } else {
+            let reason = result.outcome.reason();
+            assert!(reason.contains("may hold the call's key"), "{reason}");
+            assert!(matches!(result.outcome, Outcome::Failed { .. }));
+        }
+    }
+}
+
+/// [`a_reviewers_process_has_only_its_own_key`] in a process that has an SSH
+/// agent and other credentials.
 #[test]
 fn a_reviewers_process_has_no_ssh_agent_or_forge_credential() {
     let (_, module) = module_path!().split_once("::").expect("a module");

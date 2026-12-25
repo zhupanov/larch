@@ -506,4 +506,24 @@ mod panel_tests {
         let refused = PanelEnvironment::new(Cli::Codex, true, &blank).err();
         assert_eq!(refused, Some(RequestError::MissingKey));
     }
+
+    /// #9785: the key is replaced as it is and as JSON may write it.
+    #[test]
+    fn a_key_is_masked_json_escaped_or_not() {
+        let key = r#"a.K/"\é"#;
+        let given = [(ChildEnvironment::OpenAiApiKey, OsString::from(key))];
+        let made = PanelEnvironment::new(Cli::Codex, true, &given).expect("environment");
+        for text in [
+            key,
+            r#"a.K/\"\\é"#,
+            r#"a.K\/\"\\\u00e9"#,
+            r"\u0061\u002e\u004b\u002F\u0022\u005C\u00E9",
+            r#"\\u0061.K\\/\\\"\\\\é"#,
+        ] {
+            assert_eq!(made.masked(&format!("<{text}>")), "<<REDACTED-TOKEN>>");
+        }
+        for text in [r#"aXK/"\é"#, r#"A.K/"\é"#, r"\u0041.K"] {
+            assert_eq!(made.masked(text), text);
+        }
+    }
 }

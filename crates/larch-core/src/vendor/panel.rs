@@ -12,9 +12,9 @@ use crate::{
     implement_epic::{cost::prices::Billing, panel_pins::Cli},
     redaction::REDACTED_TOKEN,
 };
-use regex::Regex;
+use regex::{NoExpand, Regex, RegexBuilder};
 use serde_json::Value;
-use std::{ffi::OsString, sync::LazyLock};
+use std::{ffi::OsString, fmt::Write as _, sync::LazyLock};
 
 /// Most characters of a failed call's first error line kept in its reason.
 pub const FAILED_DETAIL_CHARS: usize = 200;
@@ -126,12 +126,47 @@ const PANEL_VARIABLES: [ChildEnvironment; 7] = [
     ChildEnvironment::TempDir,
 ];
 
+/// Of what the caller has `given`, the variables every reviewer's process may
+/// have, its probes included; no key.
+#[must_use]
+pub fn panel_variables(
+    given: &[(ChildEnvironment, OsString)],
+) -> Vec<(ChildEnvironment, OsString)> {
+    given
+        .iter()
+        .filter(|(key, _)| PANEL_VARIABLES.contains(key))
+        .cloned()
+        .collect()
+}
+
 /// The whole environment of one reviewer's process (#9785). It has no
 /// `Debug`, since it holds the key.
 pub struct PanelEnvironment {
     auth: PanelAuth,
     entries: Vec<(ChildEnvironment, OsString)>,
-    secret: Option<String>,
+    /// Matches the process's key.
+    key_text: Option<Regex>,
+}
+
+/// Matches `secret` as it is, and with any of its characters escaped as JSON
+/// may escape them, in a JSON text within another too.
+fn key_text(secret: &str) -> Regex {
+    let mut pattern = String::new();
+    for character in secret.chars() {
+        let literal = regex::escape(character.encode_utf8(&mut [0; 4]));
+        let _ = write!(pattern, r"(?:{literal}|");
+        for unit in character.encode_utf16(&mut [0; 2]) {
+            let _ = write!(pattern, r"\\+u(?i:{unit:04x})");
+        }
+        if matches!(character, '"' | '\\' | '/') {
+            let _ = write!(pattern, r"|\\+{literal}");
+        }
+        pattern.push(')');
+    }
+    RegexBuilder::new(&pattern)
+        .size_limit(usize::MAX)
+        .build()
+        .expect("a pattern of escaped characters")
 }
 
 impl PanelEnvironment {
@@ -167,11 +202,7 @@ impl PanelEnvironment {
                 }),
             Cli::Codex | Cli::Opus | Cli::Fable => (PanelAuth::Login, None),
         };
-        let mut entries: Vec<_> = given
-            .iter()
-            .filter(|(key, _)| PANEL_VARIABLES.contains(key))
-            .cloned()
-            .collect();
+        let mut entries = panel_variables(given);
         entries.push((
             ChildEnvironment::NoOpenBrowser,
             OsString::from(NO_OPEN_BROWSER_ON),
@@ -182,7 +213,7 @@ impl PanelEnvironment {
         Ok(Self {
             auth,
             entries,
-            secret,
+            key_text: secret.as_deref().map(str::trim).map(key_text),
         })
     }
 
@@ -196,12 +227,15 @@ impl PanelEnvironment {
         &self.entries
     }
 
-    /// `text` with the process's key replaced, wherever the CLI repeated it.
+    /// `text` with the process's key replaced, wherever the CLI repeated it,
+    /// JSON-escaped or not. A protocol stream is parsed before it is masked:
+    /// decoding a string can give the key back, and a key may equal a
+    /// protocol field's text.
     #[must_use]
     pub fn masked(&self, text: &str) -> String {
-        self.secret.as_deref().map(str::trim).map_or_else(
+        self.key_text.as_ref().map_or_else(
             || text.to_owned(),
-            |secret| text.replace(secret, REDACTED_TOKEN),
+            |key| key.replace_all(text, NoExpand(REDACTED_TOKEN)).into_owned(),
         )
     }
 }

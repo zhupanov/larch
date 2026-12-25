@@ -694,9 +694,10 @@ fn spawn_child_with_files(
 /// Spawn one `cargo` call of the release build, as the leader of its own
 /// process group.
 ///
-/// [`ProcessRequest`] cannot carry it: the runner adds ambient variables to
-/// every child, and this build may see only `environment`. Output goes to
-/// stderr. [`crate::runtime::shutdown_child`] stops the returned child with every
+/// [`ProcessRequest`] cannot carry it: it takes only typed
+/// [`ChildEnvironment`] names and closed programs, while this build passes
+/// free-form names and sends its output to stderr.
+/// [`crate::runtime::shutdown_child`] stops the returned child with every
 /// process below it.
 ///
 /// # Errors
