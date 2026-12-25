@@ -257,6 +257,9 @@ fn failure(run: &Run, row: &Reported, text: &str) -> Option<Result<(String, Stri
     })
 }
 
+/// Why an answer with a listed question's ref and words is not its own.
+pub(super) const UNMATCHED: &str = "an answer to a question of the same ref and words is recorded, and nothing shows that it was given to this one: ask the operator again";
+
 pub fn inbox(args: &InboxArgs) -> Verb {
     let run = Run::open(&args.run)?;
     Ok(Outcome::ok(read_inbox(&run, &args.done, &Pace::real())?))
@@ -264,7 +267,8 @@ pub fn inbox(args: &InboxArgs) -> Verb {
 
 /// `inbox`: mark the rows `done` names as acted on, then print what waits
 /// for the session of `run`, tab-separated and apart by origin: `answer <q>
-/// <words>` for each listed question with an open recorded answer, `word
+/// <words>` for each listed question with an open recorded answer,
+/// `unmatched <q> <why>` for one that only words tie to an answer, `word
 /// <w> <kind> <words>`, then `failure <r> <step> <message to its owner>`,
 /// `late <r> <why>` and `report <r> <from> <file>`; `empty` when nothing
 /// waits. A row stays until it is marked, over a change of session.
@@ -302,13 +306,15 @@ pub fn read_inbox(run: &Run, done: &[String], pace: &Pace) -> Result<Vec<String>
         write_atomic(&dir.join(REPORTS), &render_reported(&reports))?;
     }
     let answered = Evidence::<Answered>::read(&dir)?;
-    let mut lines: Vec<String> = questions(Some(&run.dir))
-        .iter()
-        .filter_map(|row| {
-            let answer = answered.to(&row.reference, &row.why)?;
-            Some(format!("answer\t{}\t{}", row.reference, answer.answer))
-        })
-        .collect();
+    let mut lines = Vec::new();
+    for row in questions(Some(&run.dir)) {
+        let asked = super::issuing::occurrence(&dir, Some(&run.dir), &row)?;
+        if let Some(answer) = answered.to(&asked) {
+            lines.push(format!("answer\t{}\t{}", row.reference, answer.answer));
+        } else if answered.unmatched(&asked) {
+            lines.push(format!("unmatched\t{}\t{UNMATCHED}", row.reference));
+        }
+    }
     lines.extend(
         words
             .iter()

@@ -456,6 +456,12 @@ impl Default for StateTable {
 }
 
 impl StateTable {
+    /// Whether the table has a step `name` that is not finished.
+    #[must_use]
+    pub fn unfinished(&self, name: &str) -> bool {
+        self.get(name).is_some_and(|step| !step.state.is_finished())
+    }
+
     /// A protocol-1 table of `steps`.
     #[must_use]
     pub const fn new(steps: Vec<Step>) -> Self {

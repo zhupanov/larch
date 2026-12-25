@@ -123,7 +123,7 @@ An operator's turn and an agent's report never share a route. The host shows whi
   "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic loop-word --loop "$LOOP" --words "$WORDS"
   ```
 
-- **The cue.** After any of these recordings while a session runs, send the session agent under way (`session <n>`) the one word `inbox` by SendMessage, never the message itself. Between two sessions send nothing: the next one reads what was recorded.
+- **The cue.** After any of these recordings while a session runs, send the session agent under way (`session <n>`) the one word `inbox` by SendMessage, never the message itself. Between two sessions send nothing: the next one reads what was recorded, and an answer reaches each new session until its question is settled, so never record one again because a session broke off.
 - **A limit for the tripwire** (`raise to $150`). Record it with `loop-word`. After a `tripwire` stop, once that is recorded, also run the `raise` line's command with those dollars in place of `<dollars>`. Either way the limit holds for every later session of the loop, until another limit or `done`.
 
 ### The standing grant
