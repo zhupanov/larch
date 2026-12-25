@@ -213,7 +213,10 @@ mod tripwire_v2_tests {
         }
 
         fn kept(&self) -> Option<String> {
-            fs::read_to_string(self.run().dir.join("tripped")).ok()
+            fs::read_to_string(self.run().dir.join("tripped"))
+                .ok()
+                // The trip's own line; what its pricing lacked follows it.
+                .map(|text| format!("{}\n", text.lines().next().unwrap_or("")))
         }
 
         fn last_lines(&self) -> String {
