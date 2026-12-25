@@ -3380,6 +3380,58 @@ fi
         }
     }
 
+    /// #9910: git's own tree keeps the modified side of a modify/delete
+    /// conflict, so a resolution that keeps it too differs from that in
+    /// nothing, and the check still shows the deletion it rejected.
+    #[test]
+    fn a_check_stages_a_resolution_that_keeps_the_tree_git_left() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let source = &setup.source;
+            // `low` changes a file of the base, and the target deletes it.
+            git(source, &["checkout", "--quiet", "main"]);
+            source.write("kept.txt", b"one\n").expect("write");
+            git(source, &["add", "-A"]);
+            git(source, &["commit", "--quiet", "-m", "base"]);
+            git(source, &["checkout", "--quiet", "low"]);
+            git(source, &["merge", "--quiet", "--no-edit", "main"]);
+            source.write("kept.txt", b"two\n").expect("write");
+            git(source, &["commit", "--quiet", "-am", "change"]);
+            let before = setup.head("low");
+            git(source, &["checkout", "--quiet", "main"]);
+            git(source, &["rm", "--quiet", "kept.txt"]);
+            git(source, &["commit", "--quiet", "-m", "delete"]);
+            git(source, &["push", "--quiet", &setup.bare, "main"]);
+            let target = setup.head("main");
+            git(source, &["checkout", "--quiet", "low"]);
+            let merge = source.git(["merge", "--no-edit", "main"]).expect("git");
+            assert!(!merge.success(), "a conflict");
+            git(source, &["add", "kept.txt"]);
+            git(source, &["commit", "--quiet", "--no-edit"]);
+            let head = setup.head("low");
+            git(source, &["checkout", "--quiet", "main"]);
+            setup.push(0, "low");
+            setup.change(0, |change| change.merge_base = Some(target.clone()));
+            setup.serve("main", &target);
+            setup.serve("low", &head);
+            let agreed = format!("heads: {before},{}", setup.head("up"));
+            setup.step_file("findings-1-codex.md", &format!("{agreed}\nresult: none\n"));
+            let clone = setup.clone();
+            let mut check = setup.args(&clone, "check", "2");
+            let finding = "## 1. blocking: a conflict with main\n";
+            check.findings = Some(findings_at(&setup.run, &agreed, finding));
+            check.before = Some(format!("{before},{}", setup.head("up")));
+            setup.call(&check).expect("check");
+            let dir = stage(&clone, "review-check-2-codex-1");
+            let resolved = read(&dir, "resolution-1.patch");
+            let start = format!(
+                "merge {head} of {target} into {before}\nconflict in kept.txt: from {before} to {head}\nconflict in kept.txt: from {target} to {head}\ndiff --git a/kept.txt b/kept.txt\nnew file"
+            );
+            assert!(resolved.starts_with(&start), "{resolved}");
+            assert!(resolved.ends_with("+two\n"), "{resolved}");
+        }
+    }
+
     // Reviewer sessions in a step (#9181).
 
     /// Another Codex thread: a second run's session of the same reviewer.

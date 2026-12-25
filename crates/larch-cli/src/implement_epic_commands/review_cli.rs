@@ -53,6 +53,7 @@ use larch_core::{
         calls::Calls,
         checks::checked_by,
         clone::parse_prs,
+        conflict_round::path_list,
         cost::cli::{LOST, USAGE_FILE, baseline, token_cells, total_file_name, total_line},
         cost::prices::Billing,
         forge::{ChangeRequest, ChangeState, Comment, Issue, RunForge},
@@ -2497,8 +2498,9 @@ impl ReviewClone {
     }
 
     /// What the PR's own merges past `before` changed of what git makes of
-    /// their parents, the oldest first, as `git log --remerge-diff` shows it:
-    /// a fix patch hides a side that a resolution dropped (#9910).
+    /// their parents, the oldest first, as `git log --remerge-diff` shows it,
+    /// then each path git left in conflict against both parents: a fix patch
+    /// hides a side that a resolution dropped (#9910).
     async fn resolutions(
         &self,
         base: &str,
@@ -2544,11 +2546,28 @@ impl ReviewClone {
                 .cli()?
                 .merge_tree(request, &self.git.cancellation)
                 .await;
-            let (made, _) = merged_tree(made)?;
+            let (made, mut conflicts) = merged_tree(made)?;
+            conflicts.retain(|path| {
+                let within = |limit: &String| paths_collide(path.as_bytes(), limit.as_bytes());
+                paths.is_empty() || paths.iter().any(within)
+            });
             let diff = self.diff(&made, &merge, paths, false).await?;
-            if !diff.is_empty() {
-                let _ = writeln!(text, "merge {merge} of {second} into {first}");
-                text.push_str(&String::from_utf8_lossy(&diff));
+            if diff.is_empty() && conflicts.is_empty() {
+                continue;
+            }
+            let _ = writeln!(text, "merge {merge} of {second} into {first}");
+            text.push_str(&String::from_utf8_lossy(&diff));
+            if conflicts.is_empty() {
+                continue;
+            }
+            // Git's tree can hold the very side the resolution kept.
+            let listed = path_list(&conflicts);
+            // A name git would read as an option or a pathspec's magic.
+            let conflicts: Vec<String> = conflicts.iter().map(|p| format!("./{p}")).collect();
+            for parent in [&first, &second] {
+                let _ = writeln!(text, "conflict in {listed}: from {parent} to {merge}");
+                let side = self.diff(parent, &merge, &conflicts, false).await?;
+                text.push_str(&String::from_utf8_lossy(&side));
             }
         }
         Ok(text)

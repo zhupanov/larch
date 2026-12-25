@@ -717,15 +717,38 @@ mod real_trees_tests {
         }
     }
 
-    /// #9910: that the forge merged a PR since its last reading reads no
-    /// resolution in it.
+    /// #9910: a conflict a check held open gets no further check, so its
+    /// repair is held to the head as any last fix is.
     #[test]
-    fn a_resolution_in_a_pr_merged_since_its_reading_is_held() {
+    fn a_push_after_the_repair_of_a_conflict_held_open_is_refused() {
+        let (repo, read, fix) = fixed_past_the_cap();
+        let repair = repo.commit(&[("f", blocks(6, 1).as_bytes())]);
+        let push = repo.commit(&[("h", b"unread\n")]);
+        for kind in KINDS {
+            let step = past_the_cap(&repo, kind, &[&read, &fix, &repair, &push]);
+            write(&step, "after-6.md", "after: 5\n");
+            let open = "## 1. blocking: a conflict with main (open after round 5)\nshort\n";
+            let text = format!("heads: {fix}\nafter: 5\nsettled: none\nlater: none\n{open}");
+            write(&step, "findings-6.md", &text);
+            let refused = answers_check_of(&step, 6, &format!("## 1. fixed in {repair}\n"));
+            assert_eq!(refused.code, 1, "{:?}", refused.lines);
+            assert!(refused.lines[0].contains("a push after the last fix"));
+            let named = answers_check_of(&step, 6, &format!("## 1. fixed in {push}\n"));
+            assert_eq!(named.code, 0, "{:?}", named.lines);
+        }
+    }
+
+    /// #9910: a PR the forge merged since its last reading is let go: a hold
+    /// can't keep its resolution out, and no check stages it.
+    #[test]
+    fn a_resolution_in_a_pr_merged_since_its_reading_is_let_go() {
         let (repo, read, fix) = fixed_past_the_cap();
         let head = merged_by_hand(&repo);
         let base = repo.git(&["rev-parse", "main"]);
         for kind in KINDS {
             let step = past_the_cap(&repo, kind, &[&read, &fix, &head]);
+            let line = gate_line(&step, &head);
+            assert!(line.contains(&format!("{head} merges the target of")));
             let mut state = step.world.forge.state();
             let change = state.changes.get_mut(&step.pr).expect("change");
             change.state = ChangeState::Merged;
@@ -733,10 +756,7 @@ mod real_trees_tests {
             change.base_commit = Some(base.clone());
             drop(state);
             let line = gate_line(&step, "-");
-            assert!(
-                line.contains(&format!("{head} merges the target of")),
-                "{kind:?}: {line}"
-            );
+            assert!(line.starts_with("reviewed\ts1\t"), "{kind:?}: {line}");
         }
     }
 

@@ -24,7 +24,7 @@ Staged beside this brief:
 - `findings.md`: the findings you raised, or those of the reviewer you stand in for, each with its settled fix;
 - `answers.md`: the answer to each of them;
 - `fix-<i>.patch`: each open PR's change since the head last read, the fix and anything pushed with it;
-- `resolution-<i>.patch`: only where a merge in that change is not what git makes of its two parents, how it differs, so a side it dropped shows here and not in `fix-<i>.patch`;
+- `resolution-<i>.patch`: only where a merge in that change met a conflict or is not what git makes of its two parents, how it differs, and each path in conflict against both parents, so a side it dropped shows here and not in `fix-<i>.patch`;
 - `highest`: the highest finding number of the step so far;
 - `heads`: each PR's head, one a line, `-` for a merged PR.
 

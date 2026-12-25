@@ -188,8 +188,8 @@ pub async fn resolutions<F: RunForge + ?Sized>(
 /// An answer names the commit that makes the fix, never a merge of the target,
 /// but for a conflict or a failed job, which such a merge can be the fix of.
 /// Past the caps, where no check reads the fix, the last commit named must make
-/// the change of the PR's head too, except in a round of conflicts alone, whose
-/// check is still to come.
+/// the change of the PR's head too, except in a round of conflicts alone, none
+/// held open by a check, whose check is still to come.
 ///
 /// # Errors
 /// A forge read that failed.
@@ -205,7 +205,11 @@ pub async fn answered_heads<F: RunForge + ?Sized>(
         .map_or_default(|text| findings(text));
     let conflict =
         |(number, _, heading, _): &(u32, bool, &str, Vec<&str>)| conflict_form(heading, *number);
-    let to_check = !list.is_empty() && list.iter().all(conflict);
+    // One a check held open gets no further check.
+    let to_check = !list.is_empty()
+        && list
+            .iter()
+            .all(|item| conflict(item) && before_open(item.2) == item.2);
     let merged: Vec<u32> = list
         .iter()
         .filter(|item| conflict(item) || job_form(before_open(item.2), item.0))
@@ -1163,7 +1167,8 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
         let mut unread = Vec::new();
         if reading.unchecked {
             for (index, seen) in reading.seen.iter().enumerate() {
-                if seen == "-" {
+                // Holding a merged PR's keeps nothing out, and no check reads it.
+                if seen == "-" || self.step.heads[index] == "-" {
                     continue;
                 }
                 let merges = self.hand_merges(index, seen).await?;
