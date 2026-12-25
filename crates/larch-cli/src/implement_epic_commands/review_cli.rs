@@ -439,41 +439,11 @@ pub async fn review_cli(
     let mut lines = Vec::new();
     // Held until the call ends, so no other call's answer, usage or total
     // comes between (#9783).
-    let begun = begin(&apart, forge, &request, &target, &mut lines).await;
-    let (session, handle, held) = match begun {
-        Ok(begun) => begun,
+    let taken = match take(&apart, forge, &request, &target, &mut lines).await {
+        Ok(taken) => taken,
         Err(why) => return why.end(lines),
     };
-    match fs::symlink_metadata(target.path()) {
-        Ok(meta) if meta.file_type().is_file() => {
-            match target.post(forge, &request, &session, &mut lines).await {
-                Posted::Done => {
-                    lines.extend(record_kept(&target, &request));
-                    // That, and what an earlier call could not post of the
-                    // round.
-                    let at = (request.step.as_str(), target.dir.as_path());
-                    lines.extend(round_inputs::post_missing(forge, at, request.round).await);
-                    lines.push(format!("kept {}", target.file));
-                    return Ok(Outcome::ok(lines));
-                }
-                // Set aside: the call answers in the PR's session.
-                Posted::SetAside(line) => lines.push(line),
-                Posted::Failed(why) => {
-                    lines.push(format!("failed {why}"));
-                    return Ok(Outcome::with_code(lines, FAILED_EXIT));
-                }
-            }
-        }
-        Ok(_) => {
-            lines.push(format!("failed {}", target.no_regular_file()));
-            return Ok(Outcome::with_code(lines, FAILED_EXIT));
-        }
-        Err(_) => {}
-    }
-    let _clone = match apart.clone(&request.clone).await {
-        Ok(clone) => clone,
-        Err(why) => return why.end(lines),
-    };
+    let session = &taken.session;
     let read = read_step(forge, run, &request).await?;
     let source = start_check(&target.dir, &mut request, &read.changes)?;
     let mut staged = stage(forge, run, &request, &read, source).await?;
@@ -487,15 +457,8 @@ pub async fn review_cli(
         lines.push("stopped".to_owned());
         return Ok(Outcome::with_code(lines, STOPPED_EXIT));
     }
-    let (called, counted, total) = run_cli(
-        &target.dir,
-        &request,
-        setup,
-        &staged,
-        handle.as_ref(),
-        &mut stop,
-    )
-    .await?;
+    let (called, counted, total) =
+        run_cli(&target.dir, &request, setup, &staged, &taken, &mut stop).await?;
     // A conversation the call started, before another call can learn its id.
     let started = match &called.result.session_id {
         Some(id) if session.resume.is_none() && session.held.as_ref() != Some(id) => {
@@ -504,14 +467,113 @@ pub async fn review_cli(
         _ => None,
     };
     let ended = Ended {
-        session: &session,
+        session,
         called: &called,
         counted,
         total,
     };
     let outcome = answer(forge, &request, &staged, &target, &ended, &mut stop, lines).await;
-    drop((held, started));
+    drop((taken, started));
     outcome
+}
+
+/// What a call holds while it runs, and what it goes on with: the session,
+/// its handle, and its Codex totals the PR has.
+struct Taken {
+    session: Session,
+    handle: Option<VendorSessionHandle>,
+    posted: Vec<String>,
+    _conversation: Option<Held>,
+    _clone: Held,
+}
+
+/// Hold the conversation, then the clone. The wait for the clone may have
+/// let another call answer or start the session: the call then lets both go
+/// and begins again, so it never goes on with what it read before the wait.
+async fn take(
+    apart: &Apart,
+    forge: &dyn RunForge,
+    request: &Request,
+    target: &Target,
+    lines: &mut Vec<String>,
+) -> Result<Taken, Unheld> {
+    loop {
+        let (session, handle, conversation) = begin(apart, forge, request, target, lines).await?;
+        keep_there(forge, request, target, &session, lines).await?;
+        let clone = apart.clone(&request.clone).await?;
+        let now = Session::of(&target.dir, request).map_err(Unheld::Failed)?;
+        if (&now.file, &now.resume) != (&session.file, &session.resume)
+            || fs::symlink_metadata(target.path()).is_ok()
+        {
+            continue;
+        }
+        let posted = posted_totals(forge, request, &session)
+            .await
+            .map_err(Unheld::Unconfirmed)?;
+        return Ok(Taken {
+            session,
+            handle,
+            posted,
+            _conversation: conversation,
+            _clone: clone,
+        });
+    }
+}
+
+/// Post an answer that is there already and end the call `kept`; nothing
+/// when there is none or it was set aside.
+async fn keep_there(
+    forge: &dyn RunForge,
+    request: &Request,
+    target: &Target,
+    session: &Session,
+    lines: &mut Vec<String>,
+) -> Result<(), Unheld> {
+    match fs::symlink_metadata(target.path()) {
+        Ok(meta) if meta.file_type().is_file() => {
+            match target.post(forge, request, session, lines).await {
+                Posted::Done => {
+                    lines.extend(record_kept(target, request));
+                    // That, and what an earlier call could not post of the
+                    // round.
+                    let at = (request.step.as_str(), target.dir.as_path());
+                    lines.extend(round_inputs::post_missing(forge, at, request.round).await);
+                    Err(Unheld::Kept(target.file.clone()))
+                }
+                // Set aside: the call answers in the PR's session.
+                Posted::SetAside(line) => {
+                    lines.push(line);
+                    Ok(())
+                }
+                Posted::Failed(why) => Err(Unheld::Unconfirmed(why)),
+            }
+        }
+        Ok(_) => Err(Unheld::Unconfirmed(target.no_regular_file())),
+        Err(_) => Ok(()),
+    }
+}
+
+/// The Codex totals the PR has, read while a resumed conversation is held:
+/// a call of another run posts its total before it lets the conversation go.
+///
+/// # Errors
+/// The PR's comments unread: no CLI is called on an unknown baseline.
+async fn posted_totals(
+    forge: &dyn RunForge,
+    request: &Request,
+    session: &Session,
+) -> Result<Vec<String>, String> {
+    let (Cli::Codex, Some(_), Some(pr)) = (request.cli, &session.resume, &request.post) else {
+        return Ok(Vec::new());
+    };
+    let files = round_files::counting_files(forge, &request.step, pr)
+        .await
+        .map_err(|why| format!("the PR's comments could not be read: {why}"))?;
+    Ok(files
+        .into_iter()
+        .filter(|(name, _)| rounds::is_codex_total(name))
+        .map(|(_, text)| text)
+        .collect())
 }
 
 /// Hold the conversation the call resumes and confirm it against the PR:
@@ -548,7 +610,7 @@ async fn hold_session(
     dir: &Path,
     request: &Request,
 ) -> Result<(Session, Option<Held>), Unheld> {
-    apart.legacy(dir, &request.clone, request.cli).await?;
+    apart.legacy(&request.clone, request.cli).await?;
     loop {
         let session = Session::of(dir, request).map_err(Unheld::Failed)?;
         let Some(id) = &session.held else {
@@ -563,9 +625,9 @@ async fn hold_session(
     }
 }
 
-/// Call the CLI, resuming `handle` from a Codex thread's baseline kept in
-/// `dir`, count its tokens and keep a Codex total: the call, its count and
-/// its total file.
+/// Call the CLI, resuming the session taken from a Codex thread's baseline
+/// kept in `dir` or posted, count its tokens and keep a Codex total: the
+/// call, its count and its total file.
 ///
 /// # Errors
 /// A request the transport refuses, and a Codex total that cannot be
@@ -575,10 +637,12 @@ async fn run_cli<F: Future<Output = ()>>(
     request: &Request,
     setup: &CallSetup<'_>,
     staged: &Staged,
-    handle: Option<&VendorSessionHandle>,
+    taken: &Taken,
     stop: &mut Stop<F>,
 ) -> Result<(Called, Counted, Option<String>), String> {
-    let totals = kept_totals(dir, request.cli);
+    let mut totals = kept_totals(dir, request.cli);
+    totals.extend_from_slice(&taken.posted);
+    let handle = taken.handle.as_ref();
     let called = call_cli(&totals, request, setup, staged, handle, stop).await?;
     let (counted, total) = count_call(dir, &totals, request, &called, staged)?;
     Ok((called, counted, total))
@@ -1349,7 +1413,7 @@ async fn answer<F: Future<Output = ()>>(
     let session = ended.session;
     lines.push(format!("staged {}", staged.stage_dir.display()));
     let result = &called.result;
-    let end = end_of(request, ended, target, &mut lines, |id| {
+    let end = end_of(request, staged, ended, target, &mut lines, |id| {
         let writer = Writer::new(request.cli.as_str(), id);
         write_answer(request, staged, target, session, &writer, &result.answer)
     });
@@ -1407,6 +1471,7 @@ async fn answer<F: Future<Output = ()>>(
 /// line.
 fn end_of(
     request: &Request,
+    staged: &Staged,
     ended: &Ended<'_>,
     target: &Target,
     lines: &mut Vec<String>,
@@ -1414,7 +1479,10 @@ fn end_of(
 ) -> End {
     let called = ended.called;
     let result = &called.result;
-    apart::forget_fault(target, request);
+    // A stopped call is run again, and its session was told nothing new.
+    if result.outcome != CallOutcome::Stopped {
+        apart::forget_fault(staged, target, request, ended.session.resume.as_deref());
+    }
     match &result.outcome {
         CallOutcome::Answered => {
             lines.push(format!(
@@ -1914,7 +1982,10 @@ async fn stage(
         .ok_or("no open PR")?
         .clone();
     let assignment = apart::assignment(&files, |name| {
-        matches!(name, "heads" | "findings.md" | "thread.md")
+        matches!(
+            name,
+            "heads" | "brief.md" | "findings.md" | "answers.md" | "thread.md"
+        )
     });
     let (stage_dir, output_dir) = apart::write_stage(&scratch, &name, &files)?;
     let staged = Staged {

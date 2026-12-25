@@ -180,9 +180,9 @@ pub(super) async fn review_cli(
     // A call that ended between the check and the hold.
     priced(run, &dir).map_err(refused)?;
     let name = work::stage_name(request.round, request.cli.as_str(), request.attempt);
-    let assignment = apart::assignment(&inputs, |_| true);
     let mut files = inputs;
     files.push(("brief.md".to_owned(), request.brief.clone()));
+    let assignment = apart::assignment(&files, |_| true);
     let (stage_dir, output_dir) = apart::write_stage(&dir, &name, &files).map_err(refused)?;
     let mut staged = Staged {
         prompt: work::prompt(&stage_dir.display().to_string()),
@@ -272,7 +272,7 @@ async fn answer<F: Future<Output = ()>>(
         calling,
     } = *answered;
     let session = ended.session;
-    let end = end_of(request, ended, target, &mut lines, |id| {
+    let end = end_of(request, staged, ended, target, &mut lines, |id| {
         write(request, answered, id)
     });
     let status = end.status(staged);

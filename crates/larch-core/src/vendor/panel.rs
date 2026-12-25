@@ -362,9 +362,18 @@ static CAPACITY: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("capacity pattern")
 });
+/// The CLI saying the session itself is not there: only the session's id may
+/// stand between the word and the verdict, on one line, since `thread resume
+/// failed: host not found` says nothing of the session.
 static SESSION_LOST: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)no (such|matching) (session|conversation|thread|chat|rollout)|no (session|conversation|thread|chat|rollout)s? (was |were )?found|(session|conversation|thread|chat|rollout)[^.]{0,80}(not found|does not exist|doesn.t exist|no longer exists)",
+        r#"(?ix)
+        \bno\x20(such|matching)\x20(session|conversation|thread|chat|rollout)\b
+        | \bno\x20(session|conversation|thread|chat|rollout)s?\x20(was\x20|were\x20)?found\b
+        | \b(session|conversation|thread|chat|rollout)
+          (\x20(with\x20)?id)? :? \x20?
+          (["'`]?[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}["'`]?\x20)?
+          (not\x20found|does\x20not\x20exist|doesn.t\x20exist|no\x20longer\x20exists)\b"#,
     )
     .expect("session-lost pattern")
 });
@@ -430,8 +439,9 @@ pub fn classify(end: &CallEnd<'_>) -> Outcome {
             detail: first_line(message),
         };
     }
-    // Only the CLI saying so: a silent failure keeps the session (#9783).
-    if end.resumed && SESSION_LOST.is_match(text) {
+    // Only the CLI's own error saying so: neither a silent failure nor an
+    // answer that mentions a missing session loses it (#9783).
+    if end.resumed && SESSION_LOST.is_match(end.error_text) {
         return Outcome::SessionLost;
     }
     let detail = first_line(text);

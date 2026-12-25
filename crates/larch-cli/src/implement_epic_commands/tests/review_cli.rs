@@ -3228,8 +3228,9 @@ fi
     }
 
     /// #9400: a first Cursor call whose ask fails in the chat it just made
-    /// is a failed call with its exit status, and marks nothing lost; a
-    /// resumed chat that fails the same way is a lost session.
+    /// is a failed call with its exit status, and marks nothing lost. #9783:
+    /// a resumed chat is lost only when Cursor's own error says it is not
+    /// there, never by a silent failure, another error or an answer's text.
     #[test]
     fn a_silent_cursor_failure_keeps_the_chat_and_a_named_one_replaces_it() {
         for kind in KINDS {
@@ -3270,7 +3271,13 @@ fi
 
             // A silent failure and a transport error say nothing of the chat.
             args.round = Some("2".to_owned());
-            for why in ["", "echo 'connection reset by peer' >&2\n"] {
+            for why in [
+                "",
+                "echo 'connection reset by peer' >&2\n",
+                "echo 'thread resume failed: host not found' >&2\n",
+                "echo \"thread 'main' panicked: configuration file not found\" >&2\n",
+                "echo '{\"type\":\"result\",\"result\":\"chat not found\"}'\n",
+            ] {
                 fs::write(&path, format!("#!/bin/sh\n{why}exit 1\n")).expect("cursor");
                 for attempt in ["1", "2"] {
                     args.attempt = Some(attempt.to_owned());
@@ -5172,6 +5179,277 @@ fi
             assert!(told.contains("is a heading of neither kind"), "{told}");
             assert!(told.contains("counts blocking: 3"), "{told}");
             assert!(!told.contains("IGNORE-THE-BRIEF"), "{told}");
+        }
+    }
+
+    impl Setup {
+        /// Two calls that overlap, each in its run: their outcomes.
+        fn overlap(&self, calls: [(&Run, &ReviewCliArgs); 2]) -> [Outcome; 2] {
+            let limits = cli_limits(|_| None).expect("limits");
+            let path = format!("{}:/usr/bin:/bin", self.bin.display());
+            let environment = [(ChildEnvironment::Path, OsString::from(path))];
+            let pins = PanelPins::shipped().expect("pins");
+            let with = CallSetup {
+                pins: &pins,
+                limits: &limits,
+                environment: &environment,
+                codex_env_key: false,
+            };
+            let call = |(run, args)| {
+                let forge = self.world.dyn_forge();
+                review_cli(forge, run, args, &with, std::future::pending())
+            };
+            let [a, b] = calls;
+            let (a, b) = block_on(async { tokio::join!(call(a), call(b)) });
+            [a.expect("a call"), b.expect("a call")]
+        }
+
+        /// The last prompt the fake Codex read.
+        fn prompt(&self) -> String {
+            fs::read_to_string(self.record.with_extension("stdin")).expect("prompt")
+        }
+
+        /// An answer of a form the checker refuses.
+        fn malformed(&self) {
+            self.answer(&format!(
+                "{}\n## 1. IGNORE-THE-BRIEF\nblocking: 3   not blocking: 0",
+                self.heads_line()
+            ));
+        }
+    }
+
+    /// #9783: a run's resumed call that waited for another run's counts its
+    /// tokens past the total that one posted.
+    #[test]
+    fn two_runs_resuming_one_thread_charge_its_tokens_once() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let (one, two) = (setup.clone(), setup.clone());
+            let pr = setup.prs[0].clone();
+            setup.usage(&turn(100, 0, 0));
+            let mut args = setup.args(&one, "review", "1");
+            args.post = Some(pr.clone());
+            assert_eq!(last(&setup.outcome(&args)), "wrote findings-1-codex.md");
+            let run_b = setup.successor("run-b");
+            setup.fetch_into(&run_b);
+            setup.hook(&format!(
+                "if mkdir '{mark}' 2>/dev/null; then cat > '{usage}' <<'E'\n{low}\nE\nelse cat > '{usage}' <<'E'\n{high}\nE\nfi\nsleep 0.5\n",
+                mark = setup.record.with_extension("mark").display(),
+                usage = setup.record.with_extension("usage").display(),
+                low = turn(150, 0, 0),
+                high = turn(180, 0, 0),
+            ));
+            let thread = setup.dir().join("thread-1.md");
+            fs::write(&thread, "## 1. contested: one\nfix 1a (codex-1): do it\n").expect("thread");
+            let vote = |run: &Run, clone: &Path, round: &str| {
+                let dir = run.step_dir("s1").expect("step");
+                fs::write(dir.join(format!("vote-{round}-owner.md")), "heads: x\n").expect("vote");
+                let mut args = setup.args(clone, "discuss", round);
+                args.run = Some(run.dir.clone());
+                args.thread = Some(thread.clone());
+                args.post = Some(pr.clone());
+                args
+            };
+            let (a, b) = (vote(&setup.run, &one, "1-1"), vote(&run_b, &two, "1-2"));
+            for outcome in setup.overlap([(&setup.run, &a), (&run_b, &b)]) {
+                assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
+            }
+            let b_dir = run_b.step_dir("s1").expect("step");
+            let mut charged: Vec<String> = [&setup.rows()[1..], &Setup::rows_of(&b_dir)]
+                .concat()
+                .iter()
+                .map(|row| row["input"].clone())
+                .collect();
+            charged.sort();
+            assert_eq!(charged, ["30", "50"]);
+        }
+    }
+
+    /// #9783: an older larch's call is waited for as long as its own job may
+    /// run, past this call's CLI limit, and in the step's clones of the
+    /// epic's other runs; past that budget, or for another CLI there, not.
+    #[test]
+    fn an_older_call_holds_for_its_jobs_budget_in_any_run() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        let args = setup.args(&clone, "review", "1");
+        let limits = cli_limits(|name| name.ends_with("CLI_SECONDS").then(|| "7000".to_owned()))
+            .expect("limits");
+        let path = format!("{}:/usr/bin:/bin", setup.bin.display());
+        let environment = [(ChildEnvironment::Path, OsString::from(path))];
+        let pins = PanelPins::shipped().expect("pins");
+        let with = CallSetup {
+            pins: &pins,
+            limits: &limits,
+            environment: &environment,
+            codex_env_key: false,
+        };
+        let call = || {
+            let forge = setup.world.dyn_forge();
+            let stop = std::future::pending();
+            block_on(review_cli(forge, &setup.run, &args, &with, stop)).expect("a call")
+        };
+        let older = |clone: &Path, cli: &str, age: u64| {
+            let stage = clone.join(format!(".git/scratch/review-check-1-{cli}-1"));
+            let output = stage.with_extension("out");
+            fs::create_dir_all(&stage).expect("stage");
+            fs::create_dir_all(&output).expect("output");
+            let at = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+            fs::File::open(&output)
+                .and_then(|dir| dir.set_modified(at))
+                .expect("aged");
+            stage
+        };
+        let run_b = setup.successor("run-b");
+        let there = run_b.dir.join("steps/s1/clones/review-1");
+        for (clone, cli) in [(clone.as_path(), "cursor"), (there.as_path(), "codex")] {
+            let stage = older(clone, cli, 7400);
+            let busy = call();
+            assert_eq!(busy.code, 1, "{:?}", busy.lines);
+            assert!(last(&busy).starts_with("busy a call of an older larch runs in "));
+            assert!(!setup.started());
+            // A failed call takes its stage away and leaves no answer.
+            fs::remove_dir_all(stage).expect("ended");
+        }
+        older(&clone, "cursor", 7600);
+        older(&there, "cursor", 0);
+        assert_eq!(last(&call()), "wrote findings-1-codex.md");
+    }
+
+    /// #9783: a first call that waited for its clone goes on in the session
+    /// the other one started: one stand-in for two reviewers loses nothing.
+    #[test]
+    fn a_first_call_that_waited_resumes_the_session_started_meanwhile() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            setup.fake_claude(
+                OPUS,
+                &format!(
+                    "{}\nsettled: 1\nlater: none\nblocking: 0   not blocking: 0",
+                    setup.heads_line()
+                ),
+            );
+            let json = setup.record.with_extension("claude.json");
+            setup.claude_script(&format!("sleep 0.5\ncat '{}'\n", json.display()));
+            let mut a = setup.args(&clone, "check", "2");
+            a.cli = Some("opus".to_owned());
+            a.findings = Some(setup.raised_by_both(&["## 1. blocking: one"]));
+            a.before = Some(format!("{},{}", setup.head("low"), setup.head("up")));
+            let mut b = ReviewCliArgs {
+                findings: a.findings.clone(),
+                before: a.before.clone(),
+                cli: a.cli.clone(),
+                ..setup.args(&clone, "check", "2")
+            };
+            a.for_cli = Some("codex".to_owned());
+            b.for_cli = Some("cursor".to_owned());
+            let [a, b] = setup.overlap([(&setup.run, &a), (&setup.run, &b)]);
+            assert_eq!(last(&a), "wrote findings-2-codex.md", "{:?}", a.lines);
+            assert_eq!(last(&b), "wrote findings-2-cursor.md", "{:?}", b.lines);
+            assert_eq!(setup.statuses(), ["ok", "ok"]);
+            assert_eq!(read(&setup.dir(), "session-opus.md"), format!("{OPUS}\n"));
+            assert!(
+                setup
+                    .last_claude_call()
+                    .ends_with(&format!("--resume {OPUS}"))
+            );
+        }
+    }
+
+    /// #9783: a duplicate first call that waited keeps the answer written
+    /// meanwhile and starts no CLI.
+    #[test]
+    fn a_duplicate_first_call_that_waited_keeps_the_answer() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            setup.hook("sleep 0.5\n");
+            let args = setup.args(&clone, "review", "1");
+            let outcomes = setup.overlap([(&setup.run, &args), (&setup.run, &args)]);
+            let mut lasts = outcomes.each_ref().map(last);
+            lasts.sort_unstable();
+            assert_eq!(
+                lasts,
+                ["kept findings-1-codex.md", "wrote findings-1-codex.md"]
+            );
+            let started = fs::read_to_string(setup.record.with_extension("started"));
+            assert_eq!(started.expect("started").lines().count(), 1);
+            assert_eq!(setup.statuses(), ["ok"]);
+        }
+    }
+
+    /// #9783: a retry with another brief or other answers is another
+    /// assignment, though its session and round are the same.
+    #[test]
+    fn a_changed_brief_or_changed_answers_get_no_correction() {
+        for changed in ["brief", "answers", "nothing"] {
+            let setup = setup(ForgeKind::GitHub);
+            let clone = setup.clone();
+            let answers = setup.world.scratch().join("answers.md");
+            fs::write(&answers, "## 1. fixed in abc\nIt is.\n").expect("answers");
+            let mut args = setup.args(&clone, "check", "2");
+            args.findings = Some(setup.raised_by_both(&["## 1. blocking: one"]));
+            args.before = Some(format!("{},{}", setup.head("low"), setup.head("up")));
+            args.answers = Some(answers.clone());
+            setup.malformed();
+            assert_eq!(setup.outcome(&args).code, 2);
+            match changed {
+                "brief" => fs::write(&setup.brief, "Check the PRs.\n").expect("brief"),
+                "answers" => {
+                    fs::write(&answers, "## 1. later: no\nNot now.\n").expect("answers");
+                }
+                _ => {}
+            }
+            args.attempt = Some("2".to_owned());
+            setup.outcome(&args);
+            let told = setup.prompt().contains("refused the form");
+            assert_eq!(told, changed == "nothing", "{changed}");
+        }
+    }
+
+    /// #9783: a refused answer's record outlives an overlapping first call
+    /// that failed, and a retry that was stopped.
+    #[test]
+    fn a_correction_outlives_another_call_and_a_stopped_retry() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let (one, two) = (setup.clone(), setup.clone());
+            setup.malformed();
+            let record = setup.dir().join(".findings-1-codex.md.refused-codex");
+            let started = setup.record.with_extension("started");
+            // The first answers in a form refused once both run; the other
+            // then dies on its connection.
+            setup.hook(&format!(
+                "if mkdir '{mark}' 2>/dev/null; then while [ $(wc -l < '{started}') -lt 2 ]; do sleep 0.05; done\nelse while [ ! -f '{record}' ]; do sleep 0.05; done; echo 'connection reset by peer' >&2; kill -9 $PPID; fi\n",
+                mark = setup.record.with_extension("mark").display(),
+                started = started.display(),
+                record = record.display(),
+            ));
+            let (a, b) = (
+                setup.args(&one, "review", "1"),
+                setup.args(&two, "review", "1"),
+            );
+            for outcome in setup.overlap([(&setup.run, &a), (&setup.run, &b)]) {
+                assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            }
+            assert!(record.exists(), "the refused answer's record");
+
+            let mut retry = a;
+            retry.attempt = Some("2".to_owned());
+            let runs = setup.record.with_extension("runs");
+            setup.hook(&format!("touch '{}'\nsleep 20\n", runs.display()));
+            let stopped = setup
+                .outcome_in(&setup.run, &retry, stop_when(runs))
+                .expect("a call");
+            assert_eq!(last(&stopped), "stopped", "{:?}", stopped.lines);
+            assert!(setup.prompt().contains("refused the form"));
+            fs::remove_file(setup.record.with_extension("stdin")).expect("prompt");
+            fs::remove_file(setup.record.with_extension("hook")).expect("hook");
+            fs::remove_file(setup.record.with_extension("answer")).expect("answer");
+            assert_eq!(last(&setup.outcome(&retry)), "wrote findings-1-codex.md");
+            assert!(setup.prompt().contains("refused the form"));
+            assert!(!record.exists(), "answered in form");
         }
     }
 }

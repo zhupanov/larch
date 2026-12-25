@@ -110,14 +110,14 @@ mod work_outside_tests {
             self.world.run.dir.join("steps/@q6")
         }
 
-        /// A fake Codex: records its arguments and directory, answers
+        /// A fake Codex: records its arguments, directory and prompt, answers
         /// `<record>.answer`, thread `THREAD`, one turn's usage.
         fn fake_codex(&self) {
             fs::create_dir_all(&self.bin).expect("bin");
             let script = r#"#!/bin/sh
 echo "$*" >> 'RECORD.args'
 pwd > 'RECORD.pwd'
-cat > /dev/null
+cat > 'RECORD.stdin'
 while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out="$2"; shift; done
 cp 'RECORD.answer' "$out"
 echo '{"type":"thread.started","thread_id":"THREAD"}'
@@ -672,6 +672,27 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 outcome.lines
             );
             assert!(!setup.dir().join(".session-codex.lost").exists());
+        }
+    }
+
+    /// #9783: the retry of a refused answer is told why, unless its brief is
+    /// another one.
+    #[test]
+    fn a_retry_with_another_brief_gets_no_correction() {
+        for changed in [false, true] {
+            let setup = setup(ForgeKind::GitHub, 2);
+            setup.codex_says("no position");
+            let refused = setup.call(&setup.args("codex", 1, 1)).expect("a call");
+            assert_eq!(refused.code, 2, "{:?}", refused.lines);
+            setup.checkpoint();
+            if changed {
+                fs::write(&setup.brief, "Check the titles alone.\n").expect("brief");
+            }
+            setup.codex_says("result: agreed");
+            let outcome = setup.call(&setup.args("codex", 1, 2)).expect("the retry");
+            assert_eq!(last(&outcome), "wrote answer-1-codex.md");
+            let prompt = fs::read_to_string(setup.record.with_extension("stdin")).expect("prompt");
+            assert_eq!(prompt.contains("refused the form"), !changed, "{prompt}");
         }
     }
 

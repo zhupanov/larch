@@ -363,12 +363,6 @@ mod panel_tests {
                 detail: "boom".to_owned(),
             }
         );
-        // An empty answer or a transport error says nothing of the session.
-        for error in ["", "stream disconnected before completion"] {
-            let kept = classify(&ended(1, true, "", error));
-            assert!(matches!(kept, Outcome::Failed { .. }), "{kept:?}");
-            assert!(!kept.starts_new_session());
-        }
         let first = classify(&ended(1, false, "", ""));
         assert_eq!(first.reason(), "exit 1");
         assert!(!first.starts_new_session());
@@ -399,6 +393,36 @@ mod panel_tests {
         assert!(Outcome::NoSession.earns_retry());
         assert!(!Outcome::Stopped.earns_retry());
         assert!(!Outcome::Answered.earns_retry());
+    }
+
+    /// #9783: only the CLI's own error that names the session loses it.
+    #[test]
+    fn only_the_session_named_missing_is_lost() {
+        // An empty answer or a transport error says nothing of the session.
+        for (answer, error) in [
+            ("", ""),
+            ("", "stream disconnected before completion"),
+            ("", "thread resume failed: host not found"),
+            ("", "thread 'main' panicked: configuration file not found"),
+            ("", "resuming the session\nerror: host not found"),
+            ("", "session\nnot found"),
+            ("The chat not found error; no conversation found.", ""),
+        ] {
+            let kept = classify(&ended(1, true, answer, error));
+            assert!(matches!(kept, Outcome::Failed { .. }), "{kept:?}");
+            assert!(!kept.starts_new_session());
+        }
+        for error in [
+            "chat not found",
+            "Error: no such session",
+            "thread not found: 0199a213-81c0-7800-8aa1-bbab2a035a53",
+            "thread 0199a213-81c0-7800-8aa1-bbab2a035a53 not found",
+            "no rollout found for thread id 0199a213-81c0-7800-8aa1-bbab2a035a53",
+            "Session with ID \"0199a213-81c0-7800-8aa1-bbab2a035a53\" does not exist",
+        ] {
+            let lost = classify(&ended(1, true, "", error));
+            assert_eq!(lost, Outcome::SessionLost, "{error}");
+        }
     }
 
     #[test]

@@ -225,8 +225,8 @@ pub fn answer_name(round: u32, cli: &str) -> String {
     format!("answer-{round}-{cli}.md")
 }
 
-/// A call's staging directory in the work directory:
-/// `stage-<n>-<cli>-<attempt>`.
+/// The name of a call's assignment, `stage-<n>-<cli>-<attempt>`: each
+/// invocation's staging directory adds its `-call<k>`.
 #[must_use]
 pub fn stage_name(round: u32, cli: &str, attempt: u8) -> String {
     format!("stage-{round}-{cli}-{attempt}")

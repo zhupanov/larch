@@ -10,7 +10,7 @@
 use super::{
     BUSY_EXIT, FAILED_EXIT, Outcome, Request, Staged, Target, Verb, file_names, read_file,
 };
-use crate::implement_epic_commands::{Run, locks};
+use crate::implement_epic_commands::{Run, cleaning, locks};
 use larch_core::{
     hex_lower,
     implement_epic::{
@@ -38,12 +38,15 @@ const FORGE_TIME: Duration = Duration::from_mins(5);
 /// Between two looks at what another call holds.
 const POLL: Duration = Duration::from_millis(200);
 
-/// Why a call holds nothing.
+/// Why a call goes on to no CLI.
 pub(super) enum Unheld {
+    /// The answer, this file, is there already.
+    Kept(String),
     /// Another call held it for the whole wait: the `busy` line.
     Busy(String),
     Failed(String),
-    /// The session is not confirmed as the PR's: the call earns its retry.
+    /// The session or the answer there is not confirmed as the PR's: the call
+    /// earns its retry.
     Unconfirmed(String),
 }
 
@@ -51,6 +54,7 @@ impl Unheld {
     /// How the call ends, past its lines so far.
     pub(super) fn end(self, mut lines: Vec<String>) -> Verb {
         let (line, code) = match self {
+            Self::Kept(file) => (format!("kept {file}"), 0),
             Self::Busy(line) => (line, BUSY_EXIT),
             Self::Unconfirmed(why) => (format!("failed {why}"), FAILED_EXIT),
             Self::Failed(why) => return Err(why),
@@ -65,8 +69,8 @@ pub(super) struct Apart {
     locks: PathBuf,
     who: String,
     until: Instant,
-    /// The longest an older larch's call can still run.
-    longest: Duration,
+    /// The step's clone directories in the epic's runs on this machine.
+    clones: Vec<PathBuf>,
 }
 
 /// A held conversation or clone, let go when dropped.
@@ -94,7 +98,10 @@ impl Apart {
                 request.attempt
             ),
             until: Instant::now() + wait,
-            longest,
+            clones: cleaning::scratch_roots(run)
+                .into_iter()
+                .map(|root| root.join("steps").join(&request.step).join("clones"))
+                .collect(),
         })
     }
 
@@ -140,9 +147,9 @@ impl Apart {
     }
 
     /// Wait out a call of an older larch, which holds no lock, in `clone`
-    /// or in `cli`'s conversation of the step.
-    pub(super) async fn legacy(&self, step: &Path, clone: &Path, cli: Cli) -> Result<(), Unheld> {
-        while let Some(stage) = self.legacy_call(step, clone, cli) {
+    /// or in `cli`'s conversation of the step, in any run of the epic.
+    pub(super) async fn legacy(&self, clone: &Path, cli: Cli) -> Result<(), Unheld> {
+        while let Some(stage) = self.legacy_call(clone, cli) {
             self.wait(|| format!("a call of an older larch runs in {}", stage.display()))
                 .await?;
         }
@@ -150,30 +157,35 @@ impl Apart {
     }
 
     /// The staging directory of an older larch's call that may still run:
-    /// its CLI's `answer.md` is not there, and its time is not over.
-    fn legacy_call(&self, step: &Path, clone: &Path, cli: Cli) -> Option<PathBuf> {
-        let clones = step.join("clones");
-        let others = file_names(&clones)
-            .into_iter()
-            .map(|name| (clones.join(name), Some(cli)));
+    /// its CLI's `answer.md` is not there, and its job's budget, which no
+    /// setting of this call says, is not over.
+    fn legacy_call(&self, clone: &Path, cli: Cli) -> Option<PathBuf> {
+        let others = self.clones.iter().flat_map(|clones| {
+            file_names(clones)
+                .into_iter()
+                .map(|name| (clones.join(name), Some(cli)))
+        });
         std::iter::once((clone.to_path_buf(), None))
             .chain(others)
             .find_map(|(dir, only)| {
                 let scratch = dir.join(".git").join("scratch");
                 file_names(&scratch).into_iter().find_map(|name| {
                     let by = legacy_stage_cli(&name)?;
+                    let stage = scratch.join(&name);
                     let output = scratch.join(output_name(&name));
+                    // It makes its output directory after its stage.
                     let young = fs::metadata(&output)
+                        .or_else(|_| fs::metadata(&stage))
                         .and_then(|meta| meta.modified())
                         .is_ok_and(|at| {
                             SystemTime::now()
                                 .duration_since(at)
-                                .map_or(true, |age| age <= self.longest)
+                                .map_or(true, |age| age <= JOB_BUDGET)
                         });
                     let runs = only.is_none_or(|only| only == by)
                         && young
                         && !output.join("answer.md").exists();
-                    runs.then(|| scratch.join(name))
+                    runs.then_some(stage)
                 })
             })
     }
@@ -237,26 +249,43 @@ fn refused_path(target: &Target, request: &Request) -> PathBuf {
     target.dir.join(name)
 }
 
-/// Tell attempt 2 in the session of attempt 1 why its answer was refused;
-/// attempt 1 starts with no such record.
+/// Tell attempt 2 in the session of attempt 1 why its answer was refused.
 pub(super) fn tell_fault(
     staged: &mut Staged,
     target: &Target,
     request: &Request,
     session: Option<&str>,
 ) {
-    if request.attempt == 1 {
-        forget_fault(target, request);
-    } else if let Some(more) = session.and_then(|session| {
-        let record = read_file(&refused_path(target, request)).ok()?;
-        panel_sessions::retry_prompt(&record, session, &staged.assignment)
-    }) {
+    if request.attempt == 2
+        && let Some(more) = own_fault(staged, target, request, session)
+    {
         staged.prompt.push_str(&more);
     }
 }
 
-pub(super) fn forget_fault(target: &Target, request: &Request) {
-    let _ = fs::remove_file(refused_path(target, request));
+/// What the record of a refused answer adds to the prompt, where it is of
+/// the call's own `session` and assignment.
+fn own_fault(
+    staged: &Staged,
+    target: &Target,
+    request: &Request,
+    session: Option<&str>,
+) -> Option<String> {
+    let record = read_file(&refused_path(target, request)).ok()?;
+    panel_sessions::retry_prompt(&record, session?, &staged.assignment)
+}
+
+/// Remove the record of a refused answer, only the call's own: another
+/// session's or assignment's is for its own retry.
+pub(super) fn forget_fault(
+    staged: &Staged,
+    target: &Target,
+    request: &Request,
+    session: Option<&str>,
+) {
+    if own_fault(staged, target, request, session).is_some() {
+        let _ = fs::remove_file(refused_path(target, request));
+    }
 }
 
 /// Keep why the answer `session` gave was refused, for its retry. Without

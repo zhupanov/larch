@@ -27,6 +27,7 @@ use larch_core::implement_epic::{
 };
 use larch_core::redact_issue_text_outbound;
 use std::{
+    collections::BTreeMap,
     fs,
     io::{ErrorKind, Write as _},
     path::{Path, PathBuf},
@@ -769,9 +770,18 @@ pub(super) async fn counting(
     pr: &str,
     file: &str,
 ) -> Result<Option<String>, String> {
+    Ok(counting_files(forge, step, pr).await?.remove(file))
+}
+
+/// The text of each file's comment that counts on `pr`, by file name.
+pub(super) async fn counting_files(
+    forge: &dyn RunForge,
+    step: &str,
+    pr: &str,
+) -> Result<BTreeMap<String, String>, String> {
     let account = run_account(forge).await?;
     let comments = comments_of(forge, &[pr.to_owned()]).await?;
-    Ok(rounds::select(step, &comments, &account).files.remove(file))
+    Ok(rounds::select(step, &comments, &account).files)
 }
 
 /// `review-cli`'s post (#9180): post a reviewer's file on `pr` unless a
