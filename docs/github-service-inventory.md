@@ -269,7 +269,7 @@ audit-run-merged-history	crates/larch-adapters/src/github/operations.rs	rust	#86
 audit-run-comments	crates/larch-adapters/src/github/issue_mutation.rs	rust	#8673	complete	complete	complete	audit-runs comment
 epic-audit-reads	crates/larch-adapters/src/github/operations.rs	rust	#8411	complete	complete	complete	audit-epic apply,audit-epic persist-proposal,audit-epic snapshot
 epic-audit-mutations	crates/larch-adapters/src/github/issue_mutation.rs	rust	#8411	complete	complete	complete	audit-epic apply
-epic-run-forge	crates/larch-adapters/src/github/operations.rs	rust	#9096,#9141,#9152,#9155,#9156,#9160,#9164,#9165,#9167,#9168,#9169,#9170,#9171,#9174,#9175,#9176,#9178,#9179,#9184,#9185,#9188,#9189,#9191,#9194,#9195,#9197,#9201,#9202,#9203,#9205,#9213,#9250,#9734,#9777	complete	complete	complete	audit-epic-run *,implement-epic *
+epic-run-forge	crates/larch-adapters/src/github/operations.rs	rust	#9096,#9141,#9152,#9155,#9156,#9160,#9164,#9165,#9167,#9168,#9169,#9170,#9171,#9174,#9175,#9176,#9178,#9179,#9184,#9185,#9188,#9189,#9191,#9194,#9195,#9197,#9201,#9202,#9203,#9205,#9213,#9250,#9734,#9777,#9910	complete	complete	complete	audit-epic-run *,implement-epic *
 debate-issue-mutations	crates/larch-adapters/src/github/issue_mutation.rs	rust	#8032,#8653,#8654	complete	complete	complete	debate abort-run,debate init-run,debate publish-finish,debate title-transition
 debate-issue-reads	crates/larch-adapters/src/github/issue_mutation.rs	rust	#8032	complete	complete	complete	debate issue-prepare
 debate-comment-mutations	crates/larch-adapters/src/github/issue_mutation.rs	rust	#8032,#8653,#8654	complete	complete	complete	debate abort-run,debate publish-finish,debate round-ingest

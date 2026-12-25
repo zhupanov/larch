@@ -11,6 +11,7 @@ mod compiled_tests {
 
     fn compiled(dir: &Path, round: u32) -> Result<Vec<String>, String> {
         steps::check_worker(&CheckWorkerArgs {
+            prs: None,
             file: None,
             kind: "compiled".to_owned(),
             counts: None,
@@ -193,6 +194,7 @@ mod compiled_tests {
         );
         let counts = |kind: &str, counts: &str| {
             steps::check_worker(&CheckWorkerArgs {
+                prs: None,
                 file: Some(dir.join("findings-1-codex.md")),
                 kind: kind.to_owned(),
                 counts: Some(counts.to_owned()),

@@ -1813,6 +1813,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "merge-target",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-resolution",
+        "implement-epic",
+        "resolution",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-lift-carry",
         "implement-epic",
         "lift-carry",

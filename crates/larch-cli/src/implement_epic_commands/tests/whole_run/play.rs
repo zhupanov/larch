@@ -579,7 +579,7 @@ impl Owner<'_> {
     }
 
     /// The one check after agreement of round `round`'s answers, by Codex.
-    fn check_after(&self, round: &str, agreed: &str) {
+    pub fn check_after(&self, round: &str, agreed: &str) {
         let harness = self.session.harness;
         let next = self.reserve();
         let dir = self.session.step_dir(self.step);
