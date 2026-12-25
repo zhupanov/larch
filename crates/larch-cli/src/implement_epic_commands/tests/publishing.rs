@@ -225,6 +225,23 @@ mod publishing_tests {
         }
     }
 
+    /// An unrelated PR of the lower PR's branch, first in the forge's list,
+    /// does not hide the lower PR.
+    #[test]
+    fn every_pr_of_the_target_branch_is_looked_at() {
+        for kind in KINDS {
+            let (world, prs) = world(kind);
+            write(&world, "findings-1-codex.md", "## 1. blocking: a\n");
+            let n = names(kind);
+            let unrelated = format!("{}{}5", n.lib, n.change);
+            world.forge.add_change(&unrelated, "2-lower", HEAD);
+            lines(reserve(&world, &prs[1..2]));
+            let why = post(&world, &prs[1], "findings-1-codex.md").expect_err("upper");
+            assert!(why.contains(&format!("is stacked on {}", prs[0])), "{why}");
+            assert_eq!(comments(&world), 0);
+        }
+    }
+
     /// A round's record read from a PR takes no foreign PR for the step's.
     #[test]
     fn a_fetched_record_that_names_a_foreign_pr_is_skipped() {

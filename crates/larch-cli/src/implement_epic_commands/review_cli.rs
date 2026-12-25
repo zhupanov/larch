@@ -29,8 +29,8 @@ use super::{
     read_file, real_dir,
     reviewers::read_pins,
     round_files::{
-        self, RoundLock, adopt_text, counting, post_and_adopt, post_once, post_text,
-        post_text_and_adopt,
+        self, RoundLock, adopt_text, counting, is_carried, make_own, post_and_adopt, post_once,
+        post_text, post_text_and_adopt,
     },
     round_inputs,
     work::usage_rows,
@@ -507,9 +507,7 @@ async fn take(
         keep_there(forge, request, target, &session, lines).await?;
         let clone = apart.clone(&request.clone).await?;
         let now = Session::of(&target.dir, request).map_err(Unheld::Failed)?;
-        if (&now.file, &now.resume) != (&session.file, &session.resume)
-            || fs::symlink_metadata(target.path()).is_ok()
-        {
+        if !session.stands(&now) || fs::symlink_metadata(target.path()).is_ok() {
             continue;
         }
         let posted = posted_totals(forge, request, &session)
@@ -850,12 +848,7 @@ impl Session {
             .ok()
             .map(|text| text.trim().to_owned());
         if request.attempt == 2 && lost.as_deref() == Some(id.as_str()) {
-            return Ok(Self {
-                file: panel_sessions::next_session_file(cli, names.iter().map(String::as_str)),
-                resume: None,
-                replaces: Some(id.clone()),
-                held: Some(id),
-            });
+            return Ok(Self::replacing(dir, request.cli, id));
         }
         vendor_handle(request.cli, &file, &id)?;
         Ok(Self {
@@ -864,6 +857,26 @@ impl Session {
             replaces: None,
             held: Some(id),
         })
+    }
+
+    /// The session of `cli` in the next file, in place of `old`, which is lost
+    /// or on no PR.
+    fn replacing(dir: &Path, cli: Cli, old: String) -> Self {
+        let names = file_names(dir);
+        let names = names.iter().map(String::as_str);
+        Self {
+            file: panel_sessions::next_session_file(cli.as_str(), names),
+            resume: None,
+            replaces: Some(old.clone()),
+            held: Some(old),
+        }
+    }
+
+    /// Whether the step directory, read again as `now`, still has the session
+    /// this call goes on with, or the carried one it replaces.
+    fn stands(&self, now: &Self) -> bool {
+        (&now.file, &now.resume) == (&self.file, &self.resume)
+            || self.replaces.is_some() && now.resume == self.replaces
     }
 
     /// The transport's handle of the session resumed.
@@ -876,8 +889,9 @@ impl Session {
 
     /// Before a resumed call given `--post` calls the CLI: read the PR's
     /// session; post the local one where the PR has none and read it back,
-    /// or adopt the PR's. The transport's handle of the session the call
-    /// resumes, if any.
+    /// or adopt the PR's. A carried copy the PR has no comment of is never
+    /// posted: a new session takes its place. The transport's handle of the
+    /// session the call resumes, if any.
     ///
     /// # Errors
     /// The comments unread, the session not posted or not read back, or
@@ -900,6 +914,10 @@ impl Session {
             .map(|text| panel_sessions::session_id(&self.file, &text))
             .transpose()?;
         let id = match panel_sessions::session_choice(&local, there.as_deref()) {
+            SessionChoice::Post if is_carried(&target.dir, &self.file)? => {
+                *self = Self::replacing(&target.dir, request.cli, local);
+                return Ok(None);
+            }
             // The read-back adopts another run's session posted meanwhile.
             SessionChoice::Post => target
                 .post_session(forge, request, pr, &self.file, lines)
@@ -1017,6 +1035,7 @@ impl Target {
         }
         let text = text?;
         self.link_writer(writer)?;
+        make_own(&self.dir, &self.file)?;
         match locks::link_whole(&path, &text)
             .map_err(|why| format!("the file could not be written: {why}"))?
         {
@@ -1038,6 +1057,7 @@ impl Target {
     /// first to link wins, and the second fails so its retry resumes it.
     fn link_session(&self, file: &str, id: &str) -> Result<(), String> {
         let path = self.dir.join(file);
+        make_own(&self.dir, file)?;
         match locks::link_whole(&path, &format!("{id}\n"))? {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -1195,7 +1215,9 @@ impl Target {
     }
 
     /// Under the round lock, read the answer and its writer record, and
-    /// post it or set it aside: the text to post, or how the post ended.
+    /// post it or set it aside: the text to post, or how the post ended. The
+    /// PR has no comment of it, so a carried copy is set aside: nothing will
+    /// verify it.
     async fn settle(
         &self,
         forge: &dyn RunForge,
@@ -1233,6 +1255,15 @@ impl Target {
                     self.seconds
                 ))
             })?;
+            if is_carried(&self.dir, &self.file).unwrap_or(false) {
+                let writer = self.writer().map(|writer| writer.session);
+                let new_name = panel_sessions::set_aside_name(&self.file, writer.as_deref());
+                let line = format!(
+                    "set aside {} as {new_name}: it is a carried copy, and no comment of the PR has it",
+                    self.file
+                );
+                return Err(self.set_aside(&new_name, line));
+            }
             if request.for_cli.is_some() {
                 // A twin's session linked meanwhile is confirmed against the
                 // PR before anything is set aside.

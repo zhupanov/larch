@@ -63,6 +63,9 @@ mod publishing_tests {
             "note: private\n",
             "settled: 1\nlater: private\n",
             &checked.replace("opus", PRIVATE),
+            // The merger reads one checker, so a second one is refused.
+            &checked.replace("opus\n", "opus\nchecked by: private\n"),
+            &checked.replace("opus\n", "opus\nchecked by: opus\n"),
         ] {
             assert!(!passes(&old, name, text, false), "{text}");
         }
@@ -245,13 +248,24 @@ mod publishing_tests {
         ));
         assert!(passes(&step, "discuss-1-2.md", "## 2. x\n", false));
         assert!(!passes(&step, "discuss-1-2.md", "## 1. x\n", false));
-        // While a vote of the first is missing, any contested item may be open.
-        let short = discussed("codex", &votes[..1]);
-        assert!(passes(&short, "vote-1-2-owner.md", two, false));
-        assert!(!passes(
-            &short,
-            "vote-1-2-owner.md",
-            "## 3. keep: yes\nseverity: blocking\n",
+        // Nothing of the second before the first is complete, without a fault,
+        // and left an item open.
+        let faulty = [votes[0], ("vote-1-1-codex.md", "## 9. keep: x\n")];
+        let agreed = [votes[0], ("vote-1-1-codex.md", KEEP)];
+        for first in [&votes[..1], &faulty, &agreed] {
+            let step = discussed("codex", first);
+            for text in [two, KEEP, "none: x\n"] {
+                assert!(!passes(&step, "vote-1-2-codex.md", text, false), "{text}");
+            }
+            for text in ["## 2. x\n", "## 1. x\n## 2. y\n"] {
+                assert!(!passes(&step, "discuss-1-2.md", text, false), "{text}");
+            }
+        }
+        // The first's own votes are taken while others are missing.
+        assert!(passes(
+            &discussed("codex", &[]),
+            "vote-1-1-codex.md",
+            KEEP,
             false
         ));
     }
@@ -263,7 +277,11 @@ mod publishing_tests {
             ("vote-1-1-codex.md", "none: x\n"),
             ("vote-1-1-opus.md", "none: x\n"),
         ];
-        let step = discussed("codex", &failed);
+        let mut step = discussed("codex", &failed);
+        step.insert(
+            "findings-1-codex.md".to_owned(),
+            "## 1. blocking: x\n## 2. blocking: x\n## 3. blocking: x\n".to_owned(),
+        );
         assert!(passes(&step, "discuss-1-1.md", "## 1. x\n## 2. y\n", false));
         for text in ["## 1. x\n", "## 1. x\n## 2. y\n## 3. private\n"] {
             assert!(!passes(&step, "discuss-1-1.md", text, false), "{text}");
@@ -277,8 +295,15 @@ mod publishing_tests {
         ] {
             assert!(!passes(&step, "outage-1-1.md", &text, false), "{text}");
         }
-        let voted = discussed("codex", &failed[..2]);
+        // Neither one short of the stand-in nor one `settle` refuses.
+        let mut voted = step.clone();
+        voted.remove("vote-1-1-opus.md");
         assert!(!passes(&voted, "outage-1-1.md", outage, false));
+        for owner in ["none: x\n", "## 9. keep: x\n"] {
+            step.insert("vote-1-1-owner.md".to_owned(), owner.to_owned());
+            settle::tally(1, &step, false).expect_err("refused");
+            assert!(!passes(&step, "outage-1-1.md", outage, false), "{owner}");
+        }
     }
 
     #[test]

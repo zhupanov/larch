@@ -2283,11 +2283,10 @@ fi
         }
     }
 
-    /// #9786: neither a link nor a carried copy no fetch verified is posted by
-    /// a call, whatever valid text it holds.
+    /// #9786: no link is posted by a call, whatever valid text it holds.
     #[cfg(unix)]
     #[test]
-    fn a_call_posts_no_linked_or_carried_file() {
+    fn a_call_posts_no_linked_file() {
         for kind in KINDS {
             let setup = setup(kind);
             let clone = setup.clone();
@@ -2308,18 +2307,62 @@ fi
                 );
                 fs::remove_file(link).expect("unlinked");
             }
-            setup.step_file("session-codex.md", &format!("{THREAD}\n"));
-            write_carried(&setup.dir(), &["session-codex.md".to_owned()]).expect("carried");
-            let _ = fs::remove_file(setup.record.with_extension("started"));
-            let outcome = setup.outcome(&args);
-            assert!(
-                outcome.lines[0].starts_with("unposted session-codex.md ")
-                    && outcome.lines[0].contains("carried copy"),
-                "{:?}",
-                outcome.lines
-            );
-            assert!(!setup.started());
             assert_eq!(posted(), 0);
+        }
+    }
+
+    /// #9786: a carried session and a carried answer the PR never got are
+    /// posted by no call and stop none: a new session answers, and both its
+    /// files are posted and this run's own. A listed name with no file left is
+    /// the call's to write.
+    #[test]
+    fn a_carried_session_the_pr_never_got_gives_way_to_a_new_one() {
+        for kind in KINDS {
+            for (there, session) in [(true, "session-codex-1.md"), (false, "session-codex.md")] {
+                let setup = setup(kind);
+                let clone = setup.clone();
+                let pr = setup.prs[0].clone();
+                let copies = ["session-codex.md", "findings-1-codex.md"];
+                if there {
+                    setup.step_file(copies[0], &format!("{THREAD}\n"));
+                    setup.step_file(copies[1], UNREAD);
+                }
+                write_carried(&setup.dir(), &copies.map(str::to_owned)).expect("carried");
+                setup.thread(OTHER);
+                let outcome = setup.outcome(&ReviewCliArgs {
+                    post: Some(pr.clone()),
+                    ..setup.args(&clone, "review", "1")
+                });
+                assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
+                assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+                assert!(!setup.last_codex_call().starts_with("exec resume"));
+                let replaced = format!("session {session} {OTHER} replaces {THREAD}");
+                assert_eq!(outcome.lines.contains(&replaced), there);
+                assert_eq!(read(&setup.dir(), session), format!("{OTHER}\n"));
+                for file in [session, "findings-1-codex.md"] {
+                    assert_eq!(setup.on_pr(&pr, file), 1, "{file}");
+                }
+                for body in setup.bodies(&pr) {
+                    assert!(!body.contains(THREAD) && !body.contains(UNREAD), "{body}");
+                }
+                let aside = ".findings-1-codex.md.set-aside-unrecorded";
+                assert_eq!(setup.dir().join(aside).exists(), there);
+                let listed = read(&setup.dir(), "carried");
+                assert!(!listed.contains("findings-1-codex.md"), "{listed}");
+                assert_eq!(listed.contains("session-codex.md"), there);
+
+                // The next round resumes the new session.
+                let outcome = setup.outcome(&ReviewCliArgs {
+                    post: Some(pr),
+                    ..setup.args(&clone, "review", "2")
+                });
+                assert_eq!(last(&outcome), "wrote findings-2-codex.md");
+                assert!(
+                    setup
+                        .last_codex_call()
+                        .starts_with(&format!("exec resume {OTHER} "))
+                );
+            }
         }
     }
 

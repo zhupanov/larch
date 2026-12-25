@@ -299,7 +299,8 @@ pub fn check(
     let fits = match kind {
         Kind::Findings(round) => list_fits(round, text, files, migrated),
         Kind::Thread(round, _) | Kind::Vote(round, _) | Kind::Outage(round, _) => {
-            !files.contains_key(&format!("triage-{round}.md")) || discussed(kind, name, text, files)
+            !files.contains_key(&format!("triage-{round}.md"))
+                || discussed(kind, name, text, files, migrated)
         }
         Kind::Answers(round) => files
             .get(&format!("findings-{round}.md"))
@@ -331,15 +332,16 @@ pub fn check(
 
 /// Whether a thread, a vote or an outage is one that the triage of its round,
 /// and the votes there, call for.
-fn discussed(kind: Kind, name: &str, text: &str, files: &Files) -> bool {
+fn discussed(kind: Kind, name: &str, text: &str, files: &Files, migrated: bool) -> bool {
     match kind {
         Kind::Thread(round, k) => settle::discusses(round, k, &settle::numbered(text), files),
         Kind::Vote(round, k) => name
             .strip_suffix(".md")
             .and_then(|stem| stem.rsplit_once('-'))
             .is_some_and(|(_, party)| settle::takes_vote(round, k, party, files)),
-        Kind::Outage(round, k) => outage_of(text, k)
-            .is_some_and(|(items, parties)| settle::is_outage(round, k, (&items, &parties), files)),
+        Kind::Outage(round, k) => outage_of(text, k).is_some_and(|(items, parties)| {
+            settle::is_outage(round, k, (&items, &parties), files, migrated)
+        }),
         _ => false,
     }
 }

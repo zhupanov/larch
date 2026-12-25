@@ -4,7 +4,7 @@
 
 use super::{
     Run, all_file_names, checkpoint,
-    round_files::{self, check_pr, read_carried},
+    round_files::{self, check_pr, is_carried},
     round_inputs::{associated, known, shown, trusted},
     steps::settle_files,
 };
@@ -76,14 +76,17 @@ async fn lower(
             return Ok(Some(other.reference));
         }
     }
-    let other = forge.find_change(project, &change.base).await;
-    let other = other.map_err(|error| format!("cannot read {project}'s PRs: {error}"))?;
-    match other.filter(under) {
-        Some(other) if shown(forge, run, step, dir, files, &other).await? => {
-            Ok(Some(other.reference))
+    // Every one from the branch: an unrelated PR may share it with the step's.
+    let open = forge.open_changes(project, target).await;
+    let open = open.map_err(|error| format!("cannot read {project}'s PRs: {error}"))?;
+    for pr in open.from {
+        let other = forge.read_change(&pr).await;
+        let other = other.map_err(|error| format!("cannot read {pr}: {error}"))?;
+        if under(&other) && shown(forge, run, step, dir, files, &other).await? {
+            return Ok(Some(other.reference));
         }
-        _ => Ok(None),
     }
+    Ok(None)
 }
 
 /// Show that `pr` is `step`'s first PR, for a file of `round`.
@@ -251,8 +254,7 @@ impl Destination {
             Ok(_) => {}
             Err(error) => return Err(no(&error.to_string())),
         }
-        let carried = read_carried(&self.dir)?;
-        if carried.names.iter().any(|name| name == file) {
+        if is_carried(&self.dir, file)? {
             return Err(no(
                 "it is a carried copy nothing verified: run `round-fetch` first",
             ));

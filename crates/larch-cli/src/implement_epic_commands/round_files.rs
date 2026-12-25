@@ -224,6 +224,14 @@ pub(super) fn read_carried(dir: &Path) -> Result<Carried, String> {
     Ok(Carried { generation, names })
 }
 
+/// Whether `dir`'s list names `file` a carried copy no fetch verified.
+///
+/// # Errors
+/// As [`read_carried`].
+pub(super) fn is_carried(dir: &Path, file: &str) -> Result<bool, String> {
+    Ok(read_carried(dir)?.names.iter().any(|name| name == file))
+}
+
 /// Replace `dir`'s list of carried files, as a new generation.
 pub(super) fn write_carried(dir: &Path, names: &[String]) -> Result<(), String> {
     let mut text = format!("{GENERATION}{}\n", uuid::Uuid::new_v4().simple());
@@ -245,6 +253,18 @@ pub(super) fn write_verified(dir: &Path, file: &str, text: &str) -> Result<(), S
         write_carried(dir, &carried)?;
     }
     Ok(())
+}
+
+/// Take `file` off `dir`'s list of carried copies, for a caller that holds the
+/// round lock and links its own text there next. An entry that is there keeps
+/// its place in the list: it may be the copy.
+pub(super) fn make_own(dir: &Path, file: &str) -> Result<(), String> {
+    if fs::symlink_metadata(dir.join(file)).is_ok() || !is_carried(dir, file)? {
+        return Ok(());
+    }
+    let mut names = read_carried(dir)?.names;
+    names.retain(|name| name != file);
+    write_carried(dir, &names)
 }
 
 /// The step's trusted round and session files, by name: every one in its
