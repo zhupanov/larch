@@ -312,7 +312,11 @@ fn a_check_s_open_blocking_finding_blocks_until_decided() {
             "even answered fixed: {why:?}"
         );
         world.file("decided-2.md", "## 1. the panel's fix holds\n");
-        assert_eq!(reviewed(&world.judge(&[&sha('b')])), READ);
+        assert_eq!(
+            reviewed(&world.judge(&[&sha('b')])),
+            format!("{READ}; finding 1 was decided in round 2 by an earlier larch, its last fix not verified"),
+            "a decision with no fix line is an earlier larch's"
+        );
     }
 }
 

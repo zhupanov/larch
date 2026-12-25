@@ -106,6 +106,7 @@ mod caps_tests {
                 .merge_bases
                 .insert(format!("{project}:{left}:{right}"), base.to_owned());
         }
+        drop(state);
     }
 
     const CHECK_3: &str = "heads: b\nsettled: none\nlater: none\n## 1. blocking: a (open after round 1)\nraised by: codex\n";

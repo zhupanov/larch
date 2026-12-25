@@ -63,7 +63,7 @@ mod finding_origin_tests {
             "findings-5.md".to_owned(),
             "settled: none\nlater: none\n## 7. blocking: both (open after round 4)\n".to_owned(),
         );
-        assert_eq!(of(&files, 5, 7), Some(both.clone()));
+        assert_eq!(of(&files, 5, 7), Some(both));
         assert!(held_open(&files, 5, &Origins::from([(1, 2)])));
         assert!(!held_open(&files, 5, &Origins::from([(2, 1)])));
     }

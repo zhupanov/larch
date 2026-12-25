@@ -8,9 +8,11 @@ mod caps_tests {
     /// A file's `heads: <letter>` as a full id of that letter.
     fn whole(text: &str) -> String {
         text.lines()
-            .map(|line| match line.strip_prefix("heads: ") {
-                Some(head) => format!("heads: {}\n", head.repeat(40)),
-                None => format!("{line}\n"),
+            .map(|line| {
+                line.strip_prefix("heads: ").map_or_else(
+                    || format!("{line}\n"),
+                    |head| format!("heads: {}\n", head.repeat(40)),
+                )
             })
             .collect()
     }

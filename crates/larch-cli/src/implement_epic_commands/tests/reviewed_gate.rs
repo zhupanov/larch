@@ -521,7 +521,8 @@ mod reviewed_gate_tests {
                 );
                 state
                     .merge_bases
-                    .insert(format!("{project}:{fix}:{read}"), read.clone());
+                    .insert(format!("{project}:{fix}:{read}"), read);
+                drop(state);
             }
             assert_eq!(
                 lines(gate.verb(&fix, false)),
