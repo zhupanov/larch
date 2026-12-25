@@ -107,6 +107,28 @@ mod post_merge_v2_tests {
         );
     }
 
+    /// #9769: with the new job's id not known, the old failure still listed
+    /// neither settles the wait nor spends another retry.
+    #[test]
+    fn a_retry_whose_new_job_is_not_known_waits_until_the_rerun_shows() {
+        let (world, project) = world();
+        world.forge.state().lost_retry_ids = true;
+        let old = || read("failed", vec![infra("build", "runner_system_failure")], &[]);
+        let retried = Check {
+            job: "build-1-retried".to_owned(),
+            ..check("build", Conclusion::Success)
+        };
+        let settled = read("success", vec![retried], &[("ci/build", 1)]);
+        script(&world, &project, vec![old(), old(), old(), settled]);
+        let (result, emitted) = wait(&world, &project);
+        assert_eq!(
+            emitted,
+            ["retried build-1 ci/build runner_system_failure -"]
+        );
+        let outcome = result.expect("post-merge");
+        assert_eq!(outcome.lines, [format!("pipeline green success {URL}")]);
+    }
+
     #[test]
     fn a_job_retried_twice_in_one_call_settles_on_its_latest_retry() {
         let (world, project) = world();

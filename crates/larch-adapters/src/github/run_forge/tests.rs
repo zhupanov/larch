@@ -2859,11 +2859,7 @@ mod github_run_forge_tests {
             failure("publish result=cancelled")
         ]);
         let mut answers = head_answers(&[run], vec![(JOBS_1, jobs)]);
-        // Read once for the runner's messages and once whole, for the gate.
-        answers.extend([
-            ("GET", GATE, 200, messages.clone()),
-            ("GET", GATE, 200, messages),
-        ]);
+        answers.push(("GET", GATE, 200, messages));
         answers.extend(later.map(|(status, runs)| ("GET", LATER, status, runs)));
         let (service, _) = scripted(answers);
         let read = GitHubRunForge::new(&service, &cancellation)
@@ -2983,6 +2979,33 @@ mod github_run_forge_tests {
         ] {
             let read = cancelled_push(ended(), stopped.clone(), Some((status, answer))).await;
             assert!(read.is_err(), "an unread lookup settles nothing");
+        }
+    }
+
+    #[test]
+    fn a_newer_push_is_looked_up_only_among_runs_told_apart() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(unplaced_pushes());
+    }
+
+    async fn unplaced_pushes() {
+        let stopped = json!([job_of(10, "publish", "cancelled")]);
+        let ended = || push_run(1, "cancelled");
+        // The same old run twice, where a newer push would be the second.
+        let twice = with(push_run(1, "cancelled"), &json!({}));
+        let twice = listed("workflow_runs", &json!([twice, twice]));
+        let read = cancelled_push(ended(), stopped.clone(), Some((200, twice))).await;
+        let error = read.expect_err("a run listed twice").detail;
+        assert!(error.ends_with("`workflow_runs` lists 1 twice"), "{error}");
+        // A cancelled run that can't be placed among the pushes.
+        for field in ["workflow_id", "run_number", "head_sha"] {
+            let run = with(ended(), &json!({field: null}));
+            let later = listed("workflow_runs", &json!([push_run(3, "success")]));
+            let read = cancelled_push(run, stopped.clone(), Some((200, later))).await;
+            let error = read.expect_err(field).detail;
+            let why = format!("the cancelled run 1 has no usable `{field}`");
+            assert_eq!(error, why);
         }
     }
 
@@ -3201,6 +3224,40 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_state_larch_does_not_know_is_a_failed_read() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(unknown_states());
+    }
+
+    async fn unknown_states() {
+        const RUNS: &str = "/repos/o/r/actions/runs";
+        const STATUS: &str = "/repos/o/r/commits/h1/status";
+        let jobs = || (JOBS_1, 200, job_page(1, 1, 1));
+        let run = |change: &Value| {
+            let runs = json!([with(push_run(1, "success"), change)]);
+            (RUNS, 200, listed("workflow_runs", &runs))
+        };
+        for (field, word) in [("status", "done"), ("conclusion", "succeeded")] {
+            let change = json!({field: word});
+            let why = |key: &str| format!("an entry of `{key}` has no usable `{field}`");
+            let job = listed("jobs", &json!([with(job_of(1, "a", "success"), &change)]));
+            unread(&[(JOBS_1, 200, job)], &why("jobs")).await;
+            unread(&[run(&change), jobs()], &why("workflow_runs")).await;
+        }
+        let status = json!([{"id": 3, "state": "passed", "context": "ci"}]);
+        let lists = [(STATUS, 200, listed("statuses", &status)), jobs()];
+        unread(&lists, "an entry of `statuses` has no usable `state`").await;
+        // A conclusion only a run has.
+        let failed = [run(&json!({"conclusion": "startup_failure"})), jobs()];
+        let (gate, _, _) = gate_with(&failed).await;
+        let Ok(Gate::Ours { checks, .. }) = gate else {
+            panic!("a run that did not start is judged: {gate:?}");
+        };
+        assert!(checks.iter().any(Check::failed));
+    }
+
+    #[test]
     fn a_whole_ci_list_is_judged_to_its_last_page() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")
@@ -3252,6 +3309,7 @@ mod github_run_forge_tests {
         const GATE: &str = "/repos/o/r/check-runs/8/annotations";
         const FIRST: &str = "/repos/o/r/check-runs/8/annotations?per_page=100&page=1";
         const SECOND: &str = "/repos/o/r/check-runs/8/annotations?per_page=100&page=2";
+        const UNREAD: Option<&str> = Some("unread");
         let cancellation = crate::runtime::Cancellation::new();
         let failure = |message: &str| json!({"annotation_level": "failure", "message": message});
         let exit = failure("Process completed with exit code 1.");
@@ -3259,6 +3317,7 @@ mod github_run_forge_tests {
         let own = failure("coverage is under 88%");
         let warning = json!({"annotation_level": "warning", "message": "slow runner"});
         let unmatched = failure("tests result=failure");
+        let runner = failure("The self-hosted runner lost communication with the server.");
         let mut full = vec![need.clone(); 99];
         full.push(exit.clone());
         for (pages, infra, why) in [
@@ -3284,9 +3343,21 @@ mod github_run_forge_tests {
                 "a reason of its own on a later page",
             ),
             (
+                vec![(FIRST, 200, json!(full)), (SECOND, 200, json!([runner]))],
+                Some("runner-lost"),
+                "a runner message on a later page",
+            ),
+            (vec![(GATE, 403, json!({}))], None, "a refused read"),
+            (vec![(GATE, 404, json!({}))], None, "no annotations kept"),
+            (
                 vec![(FIRST, 200, json!(full)), (SECOND, 500, json!({}))],
-                None,
+                UNREAD,
                 "a page that cannot be read",
+            ),
+            (
+                vec![(FIRST, 200, json!(full)), (SECOND, 200, json!({}))],
+                UNREAD,
+                "a page that is no list",
             ),
         ] {
             let runs = json!({"total_count": 1, "workflow_runs": [
@@ -3312,8 +3383,6 @@ mod github_run_forge_tests {
                     200,
                     listed("statuses", &json!([])),
                 ),
-                // The one-page read the runner messages come from.
-                ("GET", GATE, 200, json!([])),
             ];
             answers.extend(
                 pages
@@ -3323,8 +3392,12 @@ mod github_run_forge_tests {
             let (service, _) = scripted(answers);
             let checks = GitHubRunForge::new(&service, &cancellation)
                 .all_checks("o/r", "h1")
-                .await
-                .expect("checks");
+                .await;
+            if infra == UNREAD {
+                assert!(checks.is_err(), "{why}");
+                continue;
+            }
+            let checks = checks.expect("checks");
             assert_eq!(checks[0].infra.as_deref(), Some("action-image"), "{why}");
             assert_eq!(checks[1].infra.as_deref(), infra, "{why}");
         }

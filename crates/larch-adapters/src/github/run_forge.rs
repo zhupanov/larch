@@ -759,6 +759,28 @@ pub fn source_clone(pull: &Value) -> Result<SourceClone, Failure> {
     })
 }
 
+/// The failed steps and failure messages of a failed `job` whose failed step
+/// is a gate's ([`github_gate_step`]), of all its `annotations`.
+fn gate_report(job: &Value, annotations: &[Value]) -> Option<(Vec<String>, Vec<String>)> {
+    let steps: Vec<String> = job
+        .get("steps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|step| text(step, "conclusion") == "failure")
+        .map(|step| text(step, "name"))
+        .collect();
+    if !steps.iter().any(|step| github_gate_step(step)) {
+        return None;
+    }
+    let messages = annotations
+        .iter()
+        .filter(|annotation| text(annotation, "annotation_level") == "failure")
+        .map(|annotation| text(annotation, "message"))
+        .collect();
+    Some((steps, messages))
+}
+
 /// Map one Actions job to a check, classifying an infrastructure failure.
 #[must_use]
 pub fn job_check(workflow: &str, job: &Value, messages: &[String]) -> Check {
@@ -1759,22 +1781,15 @@ impl<'a> GitHubRunForge<'a> {
         let mut gates = BTreeMap::new();
         for job in self.run_jobs(repository, &run).await? {
             let failed = text(&job, "conclusion") == "failure";
-            let messages = if failed {
-                let job_id = job.get("id").and_then(Value::as_u64).unwrap_or(0);
-                self.get(&route(
-                    repository,
-                    &format!("check-runs/{job_id}/annotations"),
-                ))
-                .await
-                .ok()
-                .and_then(|value| value.as_array().cloned())
-                .unwrap_or_default()
-                .iter()
-                .map(|annotation| text(annotation, "message"))
-                .collect()
+            let annotations = if failed {
+                self.annotations(repository, &job).await?
             } else {
                 Vec::new()
             };
+            let messages: Vec<String> = annotations
+                .iter()
+                .map(|annotation| text(annotation, "message"))
+                .collect();
             let check = if default_branch {
                 default_job_check(&workflow, &job, &messages)
             } else {
@@ -1782,7 +1797,7 @@ impl<'a> GitHubRunForge<'a> {
             };
             if failed
                 && check.infra.is_none()
-                && let Some((steps, messages)) = self.gate_report(repository, &job).await
+                && let Some((steps, messages)) = gate_report(&job, &annotations)
             {
                 if let Some(needs) = github_reported_needs(&steps, &messages) {
                     gates.insert(check.job.clone(), needs);
@@ -1855,8 +1870,9 @@ impl<'a> GitHubRunForge<'a> {
     }
 
     /// Whether a later push to the default branch `base` started `run`'s
-    /// workflow again. An answer that is not the newest runs, whole and
-    /// usable, is a failed read, never a "no".
+    /// workflow again. A `run` without what places it among them, or an
+    /// answer that is not the newest runs, whole and usable, is a failed read,
+    /// never a "no".
     async fn superseded(
         &self,
         repository: &GitHubRepositoryRef,
@@ -1864,9 +1880,12 @@ impl<'a> GitHubRunForge<'a> {
         base: &str,
     ) -> Result<bool, Failure> {
         const NEWEST: usize = 20;
-        let Some(workflow) = run.get("workflow_id").and_then(Value::as_u64) else {
-            return Ok(false);
-        };
+        later_run_entry(run).map_err(|field| {
+            let id = run_id(run).unwrap_or_default();
+            let why = format!("the cancelled run {id} has no usable `{field}`");
+            failure(FailureKind::Other, why)
+        })?;
+        let workflow = run.get("workflow_id").and_then(Value::as_u64).unwrap_or(0);
         let newest = route(
             repository,
             &format!(
@@ -1880,34 +1899,22 @@ impl<'a> GitHubRunForge<'a> {
         Ok(runs.iter().any(|newer| newer_push(run, newer, base)))
     }
 
-    /// The failed steps and failure messages of a failed `job` whose failed
-    /// step is a gate's ([`github_gate_step`]). Its annotations are all read,
-    /// and only for such a step; a failed or cut read gives none.
-    async fn gate_report(
+    /// Every annotation of a failed `job`. A refused read is the forge's
+    /// answer that there is none to see; any other failed read, or one that
+    /// is no list or is cut short, is a failure.
+    async fn annotations(
         &self,
         repository: &GitHubRepositoryRef,
         job: &Value,
-    ) -> Option<(Vec<String>, Vec<String>)> {
-        let steps: Vec<String> = job
-            .get("steps")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|step| text(step, "conclusion") == "failure")
-            .map(|step| text(step, "name"))
-            .collect();
-        if !steps.iter().any(|step| github_gate_step(step)) {
-            return None;
-        }
+    ) -> Result<Vec<Value>, Failure> {
         let id = job.get("id").and_then(Value::as_u64).unwrap_or(0);
         let annotations = route(repository, &format!("check-runs/{id}/annotations"));
-        let annotations = self.pages_complete(&annotations, None).await.ok()?;
-        let messages = annotations
-            .iter()
-            .filter(|annotation| text(annotation, "annotation_level") == "failure")
-            .map(|annotation| text(annotation, "message"))
-            .collect();
-        Some((steps, messages))
+        match self.pages_complete(&annotations, None).await {
+            Err(error) if matches!(error.kind, FailureKind::Denied | FailureKind::NotFound) => {
+                Ok(Vec::new())
+            }
+            read => read,
+        }
     }
 
     async fn durations(

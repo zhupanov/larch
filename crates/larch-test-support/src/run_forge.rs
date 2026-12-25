@@ -258,6 +258,8 @@ pub struct FakeState {
     /// The default branch's own CI per `project@sha`: each read pops one,
     /// the last repeats; none scripted reads as `None`.
     pub default_ci: BTreeMap<String, VecDeque<Option<DefaultCi>>>,
+    /// Whether a retry's answer lacks the new job's id.
+    pub lost_retry_ids: bool,
     /// The files the change that landed a commit changed, per `project@sha`.
     pub landed_files: BTreeMap<String, Vec<ChangedFile>>,
     /// A failed job's repository-fetch error, per `project#job`.
@@ -1778,10 +1780,10 @@ impl RunForge for FakeRunForge {
     /// The retried job's new id is `<job>-retried`.
     fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, Option<String>> {
         self.log(format!("retry {project} {job}"));
-        boxed(
-            self.check("retry_job")
-                .map(|()| Some(format!("{job}-retried"))),
-        )
+        boxed(self.check("retry_job").map(|()| {
+            let lost = self.state().lost_retry_ids;
+            (!lost).then(|| format!("{job}-retried"))
+        }))
     }
 
     /// Logged as `default-ci <project> <commit> <pipeline id or ->`.

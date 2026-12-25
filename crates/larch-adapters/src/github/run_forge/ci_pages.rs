@@ -1,7 +1,7 @@
 //! The lists GitHub CI is judged by, whole and readable or refused (#9769).
 
 use super::{PAGES, text};
-use larch_core::forge::LIST_PAGE_SIZES;
+use larch_core::{forge::LIST_PAGE_SIZES, implement_epic::ci::Conclusion};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -26,16 +26,27 @@ fn numbered(entry: &Value, field: &'static str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// A run's or job's state: a status GitHub gives, and once completed a
+/// conclusion that can be judged, one of a check or in `more`.
+fn stated(entry: &Value, more: &[&str]) -> Result<(), &'static str> {
+    match text(entry, "status").as_str() {
+        "queued" | "pending" | "requested" | "waiting" | "in_progress" => Ok(()),
+        "completed" => {
+            let conclusion = text(entry, "conclusion");
+            let known =
+                Conclusion::parse(&conclusion).is_some() || more.contains(&conclusion.as_str());
+            known.then_some(()).ok_or("conclusion")
+        }
+        _ => Err("status"),
+    }
+}
+
 /// A workflow run's state: its status, and once completed its conclusion.
 ///
 /// # Errors
-/// The field a verdict needs and the run lacks.
+/// The field a verdict needs and the run lacks, or gives in no known word.
 pub fn run_entry(run: &Value) -> Result<(), &'static str> {
-    worded(run, "status")?;
-    if text(run, "status") == "completed" {
-        worded(run, "conclusion")?;
-    }
-    Ok(())
+    stated(run, &["startup_failure"])
 }
 
 /// [`run_entry`], and what tells whether the run is the default branch's own.
@@ -68,7 +79,7 @@ pub fn later_run_entry(run: &Value) -> Result<(), &'static str> {
 /// As [`run_entry`]; also `name`.
 pub fn job_entry(job: &Value) -> Result<(), &'static str> {
     worded(job, "name")?;
-    run_entry(job)
+    stated(job, &[])
 }
 
 /// A commit status's context and state.
@@ -77,7 +88,10 @@ pub fn job_entry(job: &Value) -> Result<(), &'static str> {
 /// `context` or `state`.
 pub fn status_entry(status: &Value) -> Result<(), &'static str> {
     worded(status, "context")?;
-    worded(status, "state")
+    match text(status, "state").as_str() {
+        "success" | "failure" | "error" | "pending" => Ok(()),
+        _ => Err("state"),
+    }
 }
 
 /// The entries a `page` lists under `key`, each one usable, and the size
@@ -103,6 +117,17 @@ fn entries<'a>(
     Ok((listed, total))
 }
 
+/// Add the entries `listed` under `key` to those `seen`, each a new one.
+fn add(seen: &mut BTreeSet<u64>, key: &str, listed: &[Value]) -> Result<(), String> {
+    for entry in listed {
+        let id = entry.get("id").and_then(Value::as_u64).unwrap_or(0);
+        if !seen.insert(id) {
+            return Err(format!("`{key}` lists {id} twice"));
+        }
+    }
+    Ok(())
+}
+
 fn ended(key: &str, read: usize, total: u64) -> String {
     format!("`{key}` ended at {read} of {total}")
 }
@@ -110,8 +135,8 @@ fn ended(key: &str, read: usize, total: u64) -> String {
 /// The first `size` entries of a list, or all of a shorter one.
 ///
 /// # Errors
-/// Why the page can't be judged: no list or no total, an unusable entry, or
-/// fewer or more entries than the total leaves for it.
+/// Why the page can't be judged: no list or no total, an unusable entry, an
+/// entry listed twice, or fewer or more entries than the total leaves for it.
 pub fn first_entries<'a>(
     page: &'a Value,
     key: &str,
@@ -119,6 +144,7 @@ pub fn first_entries<'a>(
     size: usize,
 ) -> Result<&'a [Value], String> {
     let (listed, total) = entries(page, key, usable)?;
+    add(&mut BTreeSet::new(), key, listed)?;
     if listed.len() != usize::try_from(total).unwrap_or(usize::MAX).min(size) {
         return Err(ended(key, listed.len(), total));
     }
@@ -171,12 +197,7 @@ impl CiList {
                 LIST_PAGE_SIZES[0]
             ));
         }
-        for entry in listed {
-            let id = entry.get("id").and_then(Value::as_u64).unwrap_or(0);
-            if !self.seen.insert(id) {
-                return Err(format!("`{key}` lists {id} twice"));
-            }
-        }
+        add(&mut self.seen, key, listed)?;
         self.rows.extend(listed.iter().cloned());
         let read = self.rows.len();
         if read > whole || (read < whole && listed.len() < size) {
