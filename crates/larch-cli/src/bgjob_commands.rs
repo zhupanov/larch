@@ -2142,9 +2142,15 @@ fn left_under(tmpdir: &Path, registry_root: &Path) -> Vec<(PathBuf, RegistryEntr
 }
 
 /// Each job left under `tmpdir`, by its bgjob step and pid; signals nothing.
+/// The probes run on a thread of their own, since a caller may be on a
+/// runtime and they make another.
+///
+/// # Panics
+/// When a probe does.
 #[must_use]
 pub fn jobs_left_under(tmpdir: &Path, registry_root: &Path) -> Vec<(String, i32)> {
-    left_under(tmpdir, registry_root)
+    thread::scope(|scope| scope.spawn(|| left_under(tmpdir, registry_root)).join())
+        .expect("the job probes")
         .into_iter()
         .map(|(_, entry)| (entry.step, entry.child.pid))
         .collect()

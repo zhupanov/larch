@@ -91,11 +91,14 @@ fn no_symlink_below(base: &Path, path: &Path) -> Result<(), String> {
 struct Plan<'a> {
     run: &'a Run,
     copies: Vec<Copy>,
+    /// Whether a newer file replaces the run's own.
+    newer: bool,
 }
 
 impl Plan<'_> {
-    /// Plan one file, unless it is never carried, the run has it already,
-    /// or an earlier directory gave it (a `conflict` when the bytes differ).
+    /// Plan one file, unless it is never carried, the run has it already
+    /// (with `newer`, as new a one), or an earlier directory gave it (a
+    /// `conflict` when the bytes differ).
     fn file(
         &mut self,
         source: &mut Source,
@@ -129,7 +132,8 @@ impl Plan<'_> {
             return Ok(());
         }
         let own = self.run.dir.join("steps").join(step).join(rel);
-        if fs::symlink_metadata(&own).is_ok() {
+        if fs::symlink_metadata(&own).is_ok() && !(self.newer && modified(&own)? < modified(path)?)
+        {
             return Ok(());
         }
         if !listable(rel) {
@@ -344,6 +348,7 @@ pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
     let mut plan = Plan {
         run: &run,
         copies: Vec::new(),
+        newer: false,
     };
     let mut sources = Vec::new();
     for name in &dirs {
@@ -386,48 +391,126 @@ fn last_checkpoint(run: &Run) -> Option<jiff::Timestamp> {
 
 /// The `ahead` and `invalid` lines (rule 7).
 fn ahead(run: &Run, steps: &[&str]) -> Result<Vec<String>, String> {
-    let table = run.table()?;
-    let since = last_checkpoint(run);
     let mut lines = Vec::new();
     for step in steps {
         let dir = run.dir.join("steps").join(step);
-        let file = dir.join("handback.md");
-        let Ok(bytes) = fs::read(&file) else {
-            continue;
-        };
-        let written =
-            jiff::Timestamp::try_from(modified(&file)?).map_err(|error| error.to_string())?;
-        let digest = digest(&bytes);
         let recorded = fs::read_to_string(dir.join(RECORDED)).unwrap_or_default();
-        if recorded
-            .lines()
-            .filter_map(RecordLine::parse)
-            .any(|line| line.replays(&digest, written))
-        {
-            continue;
+        lines.extend(ahead_line(run, step, &dir.join("handback.md"), &recorded)?);
+    }
+    Ok(lines)
+}
+
+/// The `ahead` or `invalid` line of the hand-back `file` of `step`: none when
+/// `recorded` replays it, or the epic's state is past it.
+fn ahead_line(
+    run: &Run,
+    step: &str,
+    file: &Path,
+    recorded: &str,
+) -> Result<Option<String>, String> {
+    let Ok(bytes) = fs::read(file) else {
+        return Ok(None);
+    };
+    let written = jiff::Timestamp::try_from(modified(file)?).map_err(|error| error.to_string())?;
+    let digest = digest(&bytes);
+    if recorded
+        .lines()
+        .filter_map(RecordLine::parse)
+        .any(|line| line.replays(&digest, written))
+    {
+        return Ok(None);
+    }
+    let table = run.table()?;
+    let Some(row) = table.get(step) else {
+        return Ok(None);
+    };
+    if matches!(
+        row.state,
+        StepState::Merged | StepState::Done | StepState::Dropped
+    ) || last_checkpoint(run).is_some_and(|time| written < time)
+    {
+        return Ok(None);
+    }
+    let checked = String::from_utf8(bytes)
+        .map_err(|_| "not UTF-8 text".to_owned())
+        .and_then(|text| prepare(&table, &parse_owner_v2(&text, step)?));
+    Ok(Some(match checked {
+        Ok(handback) => format!(
+            "ahead {step} {} {} {}",
+            row.state.as_str(),
+            handback.owner.verdict.as_str(),
+            file.display()
+        ),
+        Err(why) => format!("invalid {step} {why}"),
+    }))
+}
+
+/// The `ahead` or `invalid` line of the hand-back a broken session's run `old`
+/// left for `step` (#9777), and whether [`carry_step`] has still to bring it
+/// into `run`. None once `run` recorded it, holds a newer one, or moved the
+/// carried one aside.
+///
+/// # Errors
+/// Names a file that can't be read.
+pub fn left_handback(run: &Run, old: &Run, step: &str) -> Result<Option<(String, bool)>, String> {
+    let theirs = old.dir.join("steps").join(step).join("handback.md");
+    let dir = run.dir.join("steps").join(step);
+    let own = dir.join("handback.md");
+    if !theirs.is_file() {
+        return Ok(None);
+    }
+    if own.is_file() {
+        let (own_time, time) = (modified(&own)?, modified(&theirs)?);
+        if own_time > time {
+            return Ok(None);
         }
-        let Some(row) = table.get(step) else {
-            continue;
-        };
-        if matches!(
-            row.state,
-            StepState::Merged | StepState::Done | StepState::Dropped
-        ) || since.is_some_and(|time| written < time)
-        {
-            continue;
+        if own_time == time {
+            return Ok(ahead(run, &[step])?.pop().map(|line| (line, false)));
         }
-        let checked = String::from_utf8(bytes)
-            .map_err(|_| "not UTF-8 text".to_owned())
-            .and_then(|text| prepare(&table, &parse_owner_v2(&text, step)?));
-        lines.push(match checked {
-            Ok(handback) => format!(
-                "ahead {step} {} {} {}",
-                row.state.as_str(),
-                handback.owner.verdict.as_str(),
-                file.display()
-            ),
-            Err(why) => format!("invalid {step} {why}"),
-        });
+    } else if fs::read_to_string(dir.join(CARRIED))
+        .is_ok_and(|text| text.lines().any(|line| line == "handback.md"))
+    {
+        return Ok(None);
+    }
+    // What the broken session recorded after its last checkpoint is lost.
+    let recorded = fs::read_to_string(theirs.with_file_name(RECORDED)).unwrap_or_default();
+    let recorded = modified(&old.dir.join("epic.md"))
+        .ok()
+        .and_then(|time| jiff::Timestamp::try_from(time).ok())
+        .and_then(|time| trim_recorded(&recorded, time))
+        .unwrap_or_default();
+    Ok(ahead_line(run, step, &theirs, &recorded)?.map(|line| (line, true)))
+}
+
+/// Carry the directory of `step` from a broken session's run `old` into `run`,
+/// each file newer there than here.
+///
+/// # Errors
+/// As [`read`], copying nothing.
+pub fn carry_step(run: &Run, old: &Run, step: &str) -> Result<Vec<String>, String> {
+    let no_root = || format!("{} has no run root", old.dir.display());
+    let root = old.dir.parent().ok_or_else(no_root)?;
+    let name = old.dir.file_name().ok_or_else(no_root)?.to_string_lossy();
+    let real_root =
+        fs::canonicalize(root).map_err(|error| format!("{}: {error}", root.display()))?;
+    let named = Named {
+        run_dir: name.to_string(),
+        step: step.to_owned(),
+        path: String::new(),
+    };
+    let mut plan = Plan {
+        run,
+        copies: Vec::new(),
+        newer: true,
+    };
+    let source = plan.source(root, &real_root, &name, &[&named])?;
+    let mut lines = plan.copy()?;
+    if let Some(source) = source {
+        lines.insert(
+            0,
+            format!("carried {} {}", source.copies, source.dir.display()),
+        );
+        lines.extend(source.notes);
     }
     Ok(lines)
 }

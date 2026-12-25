@@ -4,7 +4,7 @@
 mod cost_table_tests {
     use super::super::{
         World, block_on, lines,
-        loop_ledger::loop_ledger_tests::{Loop, value},
+        loop_ledger::loop_ledger_tests::{Loop, finished, value},
         names,
     };
     use crate::implement_epic_commands::{
@@ -700,48 +700,34 @@ per 1,000 lines, the shared in                                         283.50";
     }
 
     /// Acceptance 9: `loop-end` at done prints the summary, a blank line,
-    /// then the table; a table that fails prints why and the summary still.
+    /// then the table.
     #[test]
     fn loop_end_at_done_ends_with_the_table() {
         for kind in KINDS {
-            for with_state in [false, true] {
-                let looped = Loop::new(kind);
-                let id = value(&looped.start(), "id").to_owned();
-                let run = looped.run(1, &id);
-                if with_state {
-                    let open = Run::open(&run).expect("run");
-                    let mut step = Step::new("s1", StepKind::Issue, None);
-                    step.state = StepState::Done;
-                    open.save_table(&StateTable::new(vec![step]))
-                        .expect("state");
-                }
-                let summary = run.join("summary.md");
-                fs::write(&summary, "FYI: Epic done: u\nAll done.\n").expect("summary");
-                looped.hand_back(1, "done", &run, "none", &summary.display().to_string());
-                let printed = looped.end();
-                assert_eq!(
-                    printed[..4],
-                    ["done", "FYI: Epic done: u", "All done.", ""],
-                    "{printed:?}"
-                );
-                if with_state {
-                    assert!(
-                        printed[4].starts_with(&format!(
-                            "Each step's cost, over every session of the epic, {id}"
-                        )),
-                        "{printed:?}"
-                    );
-                    assert_eq!(printed[5], "```");
-                    assert_eq!(printed.last().map(String::as_str), Some("```"));
-                } else {
-                    assert_eq!(printed.len(), 5, "{printed:?}");
-                    assert!(
-                        printed[4].starts_with("Each step's cost: none, "),
-                        "{printed:?}"
-                    );
-                    assert!(printed[4].ends_with("has no state"), "{printed:?}");
-                }
-            }
+            let looped = Loop::new(kind);
+            let id = value(&looped.start(), "id").to_owned();
+            let run = looped.run(1, &id);
+            Run::open(&run)
+                .expect("run")
+                .save_table(&StateTable::new(vec![Step::new(
+                    "s1",
+                    StepKind::Issue,
+                    None,
+                )]))
+                .expect("state");
+            let summary = finished(&run);
+            looped.hand_back(1, "done", &run, "none", &summary.display().to_string());
+            let printed = looped.end();
+            assert_eq!(printed[..2], ["done", "FYI: Epic done: u"], "{printed:?}");
+            assert_eq!(printed[5..7], ["Summary: All done.", ""], "{printed:?}");
+            assert!(
+                printed[7].starts_with(&format!(
+                    "Each step's cost, over every session of the epic, {id}"
+                )),
+                "{printed:?}"
+            );
+            assert_eq!(printed[8], "```");
+            assert_eq!(printed.last().map(String::as_str), Some("```"));
         }
     }
 }

@@ -1053,7 +1053,7 @@ pub fn conclude(
                 keep(None)?;
                 let why = one_line(&why);
                 let lines = if previous_broken {
-                    let named = session_run(dir, named_run(dir, n).as_deref(), &epic, n, &id);
+                    let named = named_run(dir, n);
                     vec![
                         format!("stop\tbroken\t{why}"),
                         format!("{resume}{}", left(named.as_deref())),

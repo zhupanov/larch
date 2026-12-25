@@ -657,8 +657,11 @@ mod epic_locks_tests {
             .expect("run.tsv");
             let continuation = run.join("continue.md");
             fs::write(&continuation, CONTINUATION).expect("continuation");
-            let summary = run.join("summary.md");
-            fs::write(&summary, "All done.\n").expect("summary");
+            let summary = if verdict == "done" {
+                super::super::loop_ledger::loop_ledger_tests::finished(&run)
+            } else {
+                run.join("summary.md")
+            };
             if verdict == "ask" {
                 fs::write(
                     run.join("waiting.tsv"),

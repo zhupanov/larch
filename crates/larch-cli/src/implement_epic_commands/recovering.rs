@@ -9,6 +9,7 @@ use super::{
     Outcome, RecoverArgs, Run, Verb,
     binding::Pace,
     bindings,
+    carrying::{carry_step, left_handback},
     ledger::{RUN_TSV, ledger, read_pairs, session_run},
     operator_answers::pending,
     replying::{stop_step_jobs, swept},
@@ -45,9 +46,19 @@ enum Kind {
     Unsure,
     /// A job not proven gone.
     Job,
+    /// A hand-back no session recorded; `true` until this run holds it.
+    Handback(bool),
 }
 
-/// One agent or job of a broken session that may still act.
+impl Kind {
+    /// An agent that may still act.
+    const fn agent(self) -> bool {
+        matches!(self, Self::Running | Self::Unsure)
+    }
+}
+
+/// One agent or job of a broken session that may still act, or a result of
+/// it still to be recorded.
 struct Hold {
     session: u32,
     id: String,
@@ -65,6 +76,7 @@ impl Hold {
             Kind::Running => "running",
             Kind::Unsure => "unsure",
             Kind::Job => "job",
+            Kind::Handback(_) => "unrecorded",
         };
         let steps = self.steps.join(",");
         format!(
@@ -219,6 +231,15 @@ fn left_by(run: &Run, dir: &Path, row: &LedgerRow) -> Result<Vec<Hold>, String> 
                     &format!("process {pid} of {}", dir.display()),
                 ));
             }
+            // A form no `record` takes is no result: the step goes on without.
+            if let Some((line, to_carry)) =
+                left_handback(run, old, &step)?.filter(|(line, _)| line.starts_with("ahead "))
+            {
+                holds.push(Hold {
+                    steps: vec![step.clone()],
+                    ..hold(Kind::Handback(to_carry), None, "handback.md", &line)
+                });
+            }
         }
     }
     Ok(holds)
@@ -254,9 +275,13 @@ pub fn held(run: &Run) -> Result<(BTreeSet<String>, Vec<String>), String> {
 /// # Errors
 /// That refusal, or [`held`]'s.
 pub fn refuse(run: &Run, step: &str) -> Result<(), String> {
+    refuse_for(run, step, |_| true)
+}
+
+fn refuse_for(run: &Run, step: &str, counts: impl Fn(Kind) -> bool) -> Result<(), String> {
     all_holds(run)?
         .iter()
-        .find(|hold| hold.steps.iter().any(|name| name == step))
+        .find(|hold| counts(hold.kind) && hold.steps.iter().any(|name| name == step))
         .map_or(Ok(()), |hold| {
             Err(format!(
                 "step {step} is held for a broken session: {}",
@@ -279,8 +304,14 @@ pub fn admit(command: &super::ImplementEpicCommand) -> Result<(), String> {
         C::Chore(args) | C::ReformatDo(args) => (&args.run, &args.step),
         _ => return Ok(()),
     };
+    // `record` may need the step back in review before it takes a hand-back.
+    let review = matches!(command, C::Step(args) if args.operation == "review");
     // A path that is no run directory is left to the verb to refuse.
-    Run::open(run).map_or(Ok(()), |run| refuse(&run, step))
+    Run::open(run).map_or(Ok(()), |run| {
+        refuse_for(&run, step, |kind| {
+            !(review && matches!(kind, Kind::Handback(false)))
+        })
+    })
 }
 
 /// What the question about `holds` of one session says; each agent's
@@ -324,7 +355,7 @@ fn confirm(run: &Run, dir: &Path, reference: &str) -> Result<(), String> {
     }
     for hold in all_holds(run)?
         .iter()
-        .filter(|hold| hold.kind != Kind::Job && names(&row.why, hold))
+        .filter(|hold| hold.kind.agent() && names(&row.why, hold))
     {
         settle(
             dir,
@@ -336,9 +367,35 @@ fn confirm(run: &Run, dir: &Path, reference: &str) -> Result<(), String> {
     super::steps::settle_two(run, reference, None, None, &Pace::real()).map(drop)
 }
 
-/// `recover`: stop the jobs whose agents have ended, ask the operator about
-/// each agent whose end can't be told, settle each session with nothing
-/// left, and print what is still held.
+/// Bring each hand-back no session recorded into this run, once nothing that
+/// may still act holds its step, for `record` to take.
+fn carry_handbacks(run: &Run, dir: &Path) -> Result<Vec<String>, String> {
+    let holds = all_holds(run)?;
+    let busy: BTreeSet<&String> = holds
+        .iter()
+        .filter(|hold| !matches!(hold.kind, Kind::Handback(_)))
+        .flat_map(|hold| &hold.steps)
+        .collect();
+    let mut lines = Vec::new();
+    for hold in holds
+        .iter()
+        .filter(|hold| hold.kind == Kind::Handback(true))
+    {
+        let old = session_run(dir, None, &run.epic(), hold.session, &hold.id);
+        for step in hold.steps.iter().filter(|step| !busy.contains(step)) {
+            let Some(old) = &old else { continue };
+            match carry_step(run, &Run { dir: old.clone() }, step) {
+                Ok(carried) => lines.extend(carried),
+                Err(why) => lines.push(format!("uncarried {step} {}", one_line(&why))),
+            }
+        }
+    }
+    Ok(lines)
+}
+
+/// `recover`: stop the jobs whose agents have ended, carry the hand-backs no
+/// session recorded, ask the operator about each agent whose end can't be
+/// told, settle each session with nothing left, and print what is still held.
 ///
 /// # Errors
 /// Refuses protocol 1 and a `--confirmed` with no recorded answer.
@@ -354,8 +411,9 @@ pub fn recover(args: &RecoverArgs) -> Verb {
         confirm(&run, &dir, reference)?;
     }
     let mut lines = Vec::new();
-    for row in broken_before(&run, &dir)? {
-        let holds = left_by(&run, &dir, &row)?;
+    let broken = broken_before(&run, &dir)?;
+    for row in &broken {
+        let holds = left_by(&run, &dir, row)?;
         if let Some(old) = session_run(&dir, None, &run.epic(), row.session, &row.id) {
             // A job goes once no agent that could still need it is left.
             let old = Run { dir: old };
@@ -366,7 +424,7 @@ pub fn recover(args: &RecoverArgs) -> Verb {
                     Some(step),
                 );
                 holds.iter().any(|hold| {
-                    hold.kind != Kind::Job
+                    hold.kind.agent()
                         && (steps.is_empty() || hold.steps.iter().any(|name| steps.contains(name)))
                 })
             };
@@ -376,7 +434,10 @@ pub fn recover(args: &RecoverArgs) -> Verb {
                 .collect();
             lines.extend(stop_step_jobs(&old, &free, STOP_REASON)?);
         }
-        if left_by(&run, &dir, &row)?.is_empty() {
+    }
+    lines.extend(carry_handbacks(&run, &dir)?);
+    for row in &broken {
+        if left_by(&run, &dir, row)?.is_empty() {
             settle(&dir, &row.id, "-", "its agents and jobs have ended")?;
             lines.push(format!("recovered session {}", row.session));
         }
