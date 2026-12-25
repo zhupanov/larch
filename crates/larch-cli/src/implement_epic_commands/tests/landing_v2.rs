@@ -19,8 +19,8 @@ mod landing_v2_tests {
     use larch_core::implement_epic::{
         ci::Conclusion,
         forge::{
-            Approvals, FailureKind, ForgeKind, Mergeability, RebaseResult, Review, ReviewKind,
-            UpdateResult,
+            Approvals, FailureKind, ForgeKind, MergeResult, Mergeability, RebaseResult, Review,
+            ReviewKind, UpdateResult,
         },
         landing::lock_name,
         reformat::Command,
@@ -1059,20 +1059,26 @@ mod landing_v2_tests {
         }
     }
 
+    /// One PR `7` with no CI, in a project that merges without checks.
+    fn without_ci(kind: ForgeKind) -> Landing {
+        let landing = Landing::new(kind, &[("7", "feature", "main", &sha('a'))]);
+        let mut state = landing.world.forge.state();
+        state.contents.clear();
+        state.checks.clear();
+        let settings = state.settings.get_mut(&landing.project).expect("settings");
+        (settings.requires_checks, settings.merge_without_checks) = (false, true);
+        drop(state);
+        landing
+    }
+
     /// No CI was enough when the landing waited for it, but the repository
     /// stopped merging without checks meanwhile.
     #[test]
     fn no_ci_is_judged_by_the_settings_of_the_merge() {
         for kind in KINDS {
             for changes in [false, true] {
-                let landing = Landing::new(kind, &[("7", "feature", "main", &sha('a'))]);
+                let landing = without_ci(kind);
                 let (pr, project) = (landing.pr("7"), landing.project.clone());
-                let mut state = landing.world.forge.state();
-                state.contents.clear();
-                state.checks.clear();
-                let settings = state.settings.get_mut(&project).expect("settings");
-                (settings.requires_checks, settings.merge_without_checks) = (false, true);
-                drop(state);
                 if changes {
                     let forge = landing.world.forge.clone();
                     let stop = move || {
@@ -1090,6 +1096,72 @@ mod landing_v2_tests {
                 let want = if changes { none.as_str() } else { "merged s1" };
                 assert_eq!(last(&lines), want, "{kind:?}: {lines:?}");
                 assert_eq!(merges(&landing).len(), usize::from(!changes), "{kind:?}");
+            }
+        }
+    }
+
+    /// The settings are read again after the wait for the merge status, and
+    /// before each further merge method.
+    #[test]
+    fn no_ci_is_judged_by_settings_read_again_before_each_send() {
+        for kind in KINDS {
+            let landing = without_ci(kind);
+            let gates = counted(&landing.world.forge, "gating_ci");
+            assert_eq!(last(&landing.land()), "merged s1");
+            // The merge's own CI read is the last.
+            let merge_read = gates.load(Ordering::SeqCst) - 1;
+            for (at, changes) in [
+                ("status", false),
+                ("status", true),
+                ("method", false),
+                ("method", true),
+            ] {
+                let landing = without_ci(kind);
+                let (pr, project) = (landing.pr("7"), landing.project.clone());
+                let forge = &landing.world.forge;
+                let (later, name) = (forge.clone(), pr.clone());
+                let act = Box::new(move || {
+                    let mut state = later.state();
+                    state.changes.get_mut(&name).expect("pr").mergeable = Mergeability::Clean;
+                    let settings = state.settings.get_mut(&project).expect("settings");
+                    settings.merge_without_checks = !changes;
+                    drop(state);
+                });
+                if at == "method" {
+                    let refused = [MergeResult::MethodNotAllowed].into();
+                    let mut state = forge.state();
+                    state.merges.insert(pr.clone(), refused);
+                    let settings = state.settings.get_mut(&landing.project);
+                    settings.expect("settings").methods =
+                        vec![MergeMethod::Squash, MergeMethod::Merge];
+                    drop(state);
+                    at_call(forge, "merge", 0, act);
+                } else {
+                    // The PR has no merge status at the read after that CI
+                    // read, and has one at the next, in the wait for it.
+                    let (next, name) = (forge.clone(), pr.clone());
+                    let pending = move || {
+                        let mut state = next.state();
+                        state.changes.get_mut(&name).expect("pr").mergeable = Mergeability::Pending;
+                        drop(state);
+                        at_call(&next, "read_change", 1, act);
+                    };
+                    at_ci_read(forge, merge_read, Box::new(pending));
+                }
+                let lines = landing.land();
+                let none = format!(
+                    "review-required {pr} no CI and the repo does not merge without checks"
+                );
+                let want = if changes { none.as_str() } else { "merged s1" };
+                assert_eq!(last(&lines), want, "{kind:?} {at}: {lines:?}");
+                // The refused method was sent, and only a merge is logged.
+                let refusals = landing.world.forge.state().merges.remove(&pr);
+                assert!(refusals.is_none_or(|left| left.is_empty()), "{kind:?} {at}");
+                assert_eq!(
+                    merges(&landing).len(),
+                    usize::from(!changes),
+                    "{kind:?} {at}"
+                );
             }
         }
     }

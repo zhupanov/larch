@@ -474,7 +474,7 @@ pub async fn admin_merge(
     if let Err(failure) = forge.post_comment(pr, &note).await {
         return Ok(LiftReport::none(format!("note refused: {failure}")));
     }
-    let (stop, answer) = send_merges(forge, request, &count).await;
+    let (stop, answer) = send_merges(forge, request, &owed, &count).await;
     drop(lock);
     let report = match (stop, answer) {
         (Some(stop), _) => stop.report(),
@@ -618,11 +618,13 @@ async fn reread(
 /// Send the admin merge in the landing's method order, the next method only
 /// after a "not allowed" answer, each merge counted just before it is sent
 /// and only while the cap allows. The first call took time, so the PR and the
-/// authorization are asked again before each further method. Why it stopped
+/// authorization are asked again before each further method, and what owes the
+/// approval must still be `owed`, which the first note names. Why it stopped
 /// before a merge, if it did, and the last answer.
 async fn send_merges(
     forge: &dyn RunForge,
     request: &LiftRequest<'_>,
+    owed: &[Owed],
     count: &Path,
 ) -> (Option<Stop>, Result<MergeResult, Failure>) {
     let mut answer = Ok(MergeResult::MethodNotAllowed);
@@ -635,8 +637,10 @@ async fn send_merges(
             Err(why) => return (Some(why.into()), answer),
         }
         if index > 0 {
-            if let Err(stop) = reread(forge, request, *method).await {
-                return (Some(stop), answer);
+            match reread(forge, request, *method).await {
+                Ok((_, now)) if now == owed => {}
+                Ok(_) => return (Some(Stop::again("what owes the approval changed")), answer),
+                Err(stop) => return (Some(stop), answer),
             }
             if let Err(why) = (request.still_authorized)().await {
                 let why = format!("no longer authorized: {why}");

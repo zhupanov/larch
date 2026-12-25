@@ -969,15 +969,21 @@ impl Lander<'_> {
     }
 
     /// Whether the CI this landing waited for is still settled the same way
-    /// at the expected head, read once. No CI stands only while the project
-    /// merges without checks.
-    async fn ci_stands(&self, attempt: &Attempt, repo: &RepoSettings) -> Result<bool, String> {
+    /// at the expected head, read once. No CI stands only while the project,
+    /// its settings read again too, merges without checks.
+    async fn ci_stands(&self, attempt: &Attempt) -> Result<bool, String> {
         let Some((head, verdict)) = &attempt.settled else {
             return Ok(false);
         };
         let gate = self
             .forge
             .gating_ci(&attempt.pr, &attempt.expected)
+            .await
+            .map_err(|error| error.to_string())?;
+        let project = project_of(&attempt.pr).unwrap_or_default();
+        let repo = self
+            .forge
+            .settings(project)
             .await
             .map_err(|error| error.to_string())?;
         let now = match &gate {
@@ -998,18 +1004,13 @@ impl Lander<'_> {
     /// (protocol 2): the head's CI, then the PR, then the table. `None` sends
     /// it. A target that advanced is brought in; whatever else changed is the
     /// next pass's to judge. A PR in a merge queue's care needs no fresh base.
-    async fn still(
-        &mut self,
-        attempt: &mut Attempt,
-        repo: &RepoSettings,
-        queue: bool,
-    ) -> Result<Option<Next>, String> {
+    async fn still(&mut self, attempt: &mut Attempt, queue: bool) -> Result<Option<Next>, String> {
         if self.protocol != 2 {
             return Ok(None);
         }
         let mut waited = false;
         let change = loop {
-            match self.ci_stands(attempt, repo).await {
+            match self.ci_stands(attempt).await {
                 Ok(true) => {}
                 Ok(false) => {
                     attempt.settled = None;
@@ -1170,7 +1171,7 @@ impl Lander<'_> {
             .await
             .map_err(|error| error.to_string())?;
         if queue {
-            if let Some(next) = self.still(attempt, &repo, true).await? {
+            if let Some(next) = self.still(attempt, true).await? {
                 return Ok(next);
             }
             self.sending(attempt, true)?;
@@ -1197,7 +1198,7 @@ impl Lander<'_> {
             Err(why) => return Ok(Next::Done(Some(Landing::Blocked(why)))),
         };
         for method in methods {
-            if let Some(next) = self.still(attempt, &repo, false).await? {
+            if let Some(next) = self.still(attempt, false).await? {
                 return Ok(next);
             }
             let result = self.send(attempt, method, None).await?;
@@ -1612,7 +1613,7 @@ impl Lander<'_> {
             }
         };
         for method in methods {
-            if let Some(next) = self.still(attempt, repo, false).await? {
+            if let Some(next) = self.still(attempt, false).await? {
                 return Ok(next);
             }
             let result = self.send(attempt, method, kept_commit_squash(kind)).await?;

@@ -347,6 +347,7 @@ mod approvals_lift_tests {
                 Some("the target advanced past the head's base"),
                 true,
             ),
+            ("reviews", Some("what owes the approval changed"), true),
             ("hold", Some("no longer authorized: a hold on q4"), false),
             // The rule leaves only the further method out.
             (
@@ -364,6 +365,14 @@ mod approvals_lift_tests {
                 CallHook(Box::new(move || {
                     let mut state = forge.state();
                     state.changes.get_mut(PR).expect("pr").behind = what == "base";
+                    let branch = state.approval_branches.get_mut(&format!("{PROJECT}:main"));
+                    if let Some(FakeApprovalBranch::GitHub(branch)) = branch
+                        && let Some(Some(protection)) = branch.protection.as_mut()
+                        && what == "reviews"
+                    {
+                        protection.reviews = 2;
+                    }
+                    drop(state);
                 })),
             );
             drop(state);
