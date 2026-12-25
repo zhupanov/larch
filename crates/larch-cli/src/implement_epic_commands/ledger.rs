@@ -1247,8 +1247,10 @@ pub fn conclude(
             let mut lines = Vec::new();
             match handback.verdict {
                 SessionVerdict::Next => {
+                    let resumed = cancel.then(|| resume_line(left()?)).transpose()?;
                     keep(Some(Path::new(&handback.run)))?;
                     lines.push(format!("start\t{}", file.clone().unwrap_or_default()));
+                    lines.extend(resumed);
                 }
                 SessionVerdict::Done => {
                     remove_file(&dir.join(TRIPWIRE))?;
@@ -1287,11 +1289,8 @@ pub fn conclude(
     if let Some(resume) = cancelled
         && (goes_on(&lines) || verdict == BROKEN)
     {
-        // An `ask` ends with the resume line that names its continuation.
-        let resume = lines
-            .pop()
-            .filter(|_| lines.first().is_some_and(|line| line.starts_with("ask")))
-            .unwrap_or(resume);
+        // A valid hand-back's own last line names its continuation.
+        let resume = lines.pop().filter(|_| verdict != BROKEN).unwrap_or(resume);
         lines = vec![
             "stop\tcancelled\tthe operator cancelled the invocation".to_owned(),
             resume,

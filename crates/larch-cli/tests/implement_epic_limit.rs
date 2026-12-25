@@ -42,7 +42,7 @@ fn loop_start_refuses_a_limit_that_is_no_count_once() {
         run(&["loop-start", "--limit", "two"]),
         (
             Some(1),
-            String::new(),
+            "terminal\tlifecycle-failure\n".to_owned(),
             "refused --limit is two: want a number of steps, 1 or more\n".to_owned()
         )
     );

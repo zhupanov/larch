@@ -1,11 +1,14 @@
 //! Black-box lifecycle tests for admission state that must survive later configuration drift.
 
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
 
+use larch_adapters::run_lifecycle::{LifecycleHomes, StartRequest, start};
+use larch_core::resolve_run_log_storage;
 use tempfile::TempDir;
 
 fn git(repo: &Path, arguments: &[&str]) {
@@ -615,4 +618,94 @@ fn lifecycle_finalize_failures_preserve_closed_cli_envelopes() {
         String::from_utf8_lossy(&terminal_failure.stdout),
         "OUTCOME=success\nRUN_LOG_PUBLICATION=failed\nLIFECYCLE_FLUSHED=false\nLIFECYCLE_TERMINALIZED=false\n"
     );
+}
+
+/// #9795 acceptance 3: each terminal command records its own outcome, once,
+/// with storage disabled; with it enabled, a failed publication still names
+/// the invocation's outcome and leaves the run to be published again.
+#[test]
+fn each_terminal_command_names_its_outcome_with_storage_on_and_off() {
+    let harness = Harness::new();
+    let repo = harness.repo.to_str().expect("UTF-8 repo path");
+    let call = |verb: &str, run_id: &str, enabled: bool| {
+        let mut command = harness.command(&[
+            "run-log",
+            verb,
+            "--repo-root",
+            repo,
+            "--skill",
+            "implement-epic",
+            "--run-id",
+            run_id,
+        ]);
+        if enabled {
+            command
+                .env("LARCH_STORAGE_BASE_URI", "gs://bucket")
+                .env("GOOGLE_APPLICATION_CREDENTIALS", "/missing/adc.json");
+        }
+        command.output().expect("larch should run")
+    };
+    let stdout = |output: &Output| String::from_utf8_lossy(&output.stdout).into_owned();
+    let failed = |outcome: &str| {
+        format!(
+            "OUTCOME={outcome}\nRUN_LOG_PUBLICATION=failed\nLIFECYCLE_FLUSHED=false\nLIFECYCLE_TERMINALIZED=false\n"
+        )
+    };
+    // A refused start starts nothing, so no terminal command follows it.
+    let refused = call("lifecycle-start", "refused", true);
+    assert!(!refused.status.success());
+    assert_eq!(stdout(&refused), "");
+
+    let homes = LifecycleHomes {
+        state: harness.root.join("state"),
+        cache: harness.root.join("cache"),
+    };
+    let environment = HashMap::from([(
+        "LARCH_STORAGE_BASE_URI".to_owned(),
+        "gs://bucket".to_owned(),
+    )]);
+    let origin = "https://github.com/acme/client.git";
+    let enabled = resolve_run_log_storage(&harness.repo, &environment, origin).expect("enabled");
+    for (verb, outcome) in [
+        ("lifecycle-finalize", "success"),
+        ("lifecycle-failure", "failure"),
+        ("lifecycle-cancel", "cancelled"),
+        ("lifecycle-early-return", "early-return"),
+    ] {
+        let local = format!("{outcome}-local");
+        assert!(call("lifecycle-start", &local, false).status.success());
+        let ended = call(verb, &local, false);
+        assert!(ended.status.success());
+        assert_eq!(output_value(&ended, "OUTCOME"), outcome);
+        assert_eq!(
+            output_value(&ended, "RUN_LOG_PUBLICATION"),
+            "skipped-disabled"
+        );
+        assert_eq!(output_value(&ended, "LIFECYCLE_TERMINALIZED"), "true");
+        let again = call(verb, &local, false);
+        assert!(!again.status.success(), "an invocation ends once");
+        assert_eq!(stdout(&again), failed(outcome));
+
+        let remote = format!("{outcome}-remote");
+        let started = start(&StartRequest {
+            repo_root: &harness.repo,
+            resolution: &enabled,
+            local_resolution: &enabled,
+            homes: &homes,
+            environment: &environment,
+            skill: "implement-epic",
+            run_id: Some(&remote),
+            log_root: None,
+            parent_skill: "",
+            parent_run_id: "",
+            parent_context: None,
+            issue: "",
+            adopt_existing: false,
+        })
+        .expect("enabled start");
+        let ended = call(verb, &remote, true);
+        assert!(!ended.status.success());
+        assert_eq!(stdout(&ended), failed(outcome));
+        assert!(started.context_file.is_file() && started.context.run_dir.is_dir());
+    }
 }
