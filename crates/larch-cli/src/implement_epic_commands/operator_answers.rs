@@ -25,7 +25,7 @@ use larch_core::implement_epic::{
     looping::recorded_entry,
     operator_answers::{
         ASKED, Answered, Bound, LEDGER_LOCK, Occurrence, grant_of, in_answers_md, lift_suffix,
-        parse_asked,
+        parse_asked, shown_as,
     },
     origins::Input,
     table::WaitingRow,
@@ -142,8 +142,7 @@ impl<'a> Mark<'a> {
     /// The mark of `asked` in `text`.
     fn of(text: &'a str, asked: &Occurrence) -> Option<Self> {
         text.lines().filter_map(Self::read).find(|mark| {
-            mark.reference == asked.reference
-                && mark.question == asked.question
+            asked.asks(mark.reference, mark.question)
                 && (asked.since == "-" || mark.since == asked.since)
         })
     }
@@ -191,8 +190,9 @@ pub(super) fn lift_marked(dir: &Path, row: &WaitingRow) -> Result<bool, String> 
     let text = read_ledger(&dir.join(SETTLING))?;
     let question = cell_text(&row.why);
     Ok(text.lines().filter_map(Mark::read).any(|mark| {
-        let marked = (mark.reference, mark.since, mark.question);
-        mark.lifts && marked == (&row.reference, &row.since, &question)
+        mark.lifts
+            && (mark.reference, mark.since) == (&row.reference, &row.since)
+            && shown_as(mark.question, &question)
     }))
 }
 

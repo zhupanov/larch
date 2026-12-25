@@ -16,7 +16,8 @@ use larch_core::implement_epic::{
     blocks::key_started,
     evidence::Evidence,
     operator_answers::{
-        Answered, Asked, Bound, ISSUED, Issued, Occurrence, answerable, parse_issued, render_issued,
+        Answered, Asked, Bound, ISSUED, Issued, Occurrence, answerable, parse_issued,
+        render_issued, shown_as,
     },
     table::{WaitingKind, WaitingRow, parse_list, parse_waiting_for},
     timeline::parse_timeline,
@@ -202,18 +203,29 @@ pub(super) fn occurrence(
     let mut listing = Vec::new();
     let mut asking = 0;
     for path in runs(dir)? {
-        if listed(&path)?.contains(row) || run == Some(path.as_path()) {
+        // The run that asked it lists it as it was, not as the epic shows it.
+        let own = listed(&path)?.into_iter().find(|own| {
+            let mut shown = own.clone();
+            shown.why.clone_from(&row.why);
+            shown == *row && shown_as(&own.why, &row.why)
+        });
+        if own.is_some() || run == Some(path.as_path()) {
             asking += u32::from(!took_over(&path, row)?);
-            listing.push(path);
+            listing.push((path, own.unwrap_or_else(|| row.clone())));
         }
     }
-    if asking > 1 {
-        listing = vec![dir.to_path_buf()];
-    } else if listing.is_empty() {
-        listing.push(run.unwrap_or(dir).to_path_buf());
+    for (path, own) in &listing {
+        let run = if asking > 1 { dir } else { path };
+        let own = Issued::new(&run.display().to_string(), own);
+        if !issued.contains(&own) {
+            issued.push(own);
+        }
     }
-    let shown = listing.iter().map(|path| path.display().to_string());
-    issued.extend(shown.map(|run| Issued::new(&run, row)));
+    // Listed nowhere, or in words that two askings may share.
+    if Occurrence::of(&issued, row).is_none() {
+        let run = run.unwrap_or(dir).display().to_string();
+        issued.push(Issued::new(&run, row));
+    }
     write_atomic(&dir.join(ISSUED), &render_issued(&issued))?;
     Occurrence::of(&issued, row)
         .ok_or_else(|| format!("{}: {} has no wording", dir.display(), row.reference))

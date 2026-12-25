@@ -10,6 +10,7 @@ use super::ledger::cell_text;
 use super::table::{WaitingKind, WaitingRow, list, project_of};
 use super::timeline::is_full_sha;
 use super::waiting::question_number;
+use crate::redact_issue_description_outbound;
 use std::fmt::Write as _;
 
 /// The questions the last `loop-end` kept, in the loop directory.
@@ -639,6 +640,13 @@ pub fn parse_issued(text: &str) -> Result<Vec<Issued>, String> {
     })
 }
 
+/// Whether the epic shows the words `kept` as `shown`: as they are, or with a
+/// local path or a secret redacted (#9870).
+#[must_use]
+pub fn shown_as(kept: &str, shown: &str) -> bool {
+    kept == shown || redact_issue_description_outbound(kept).is_ok_and(|public| public == shown)
+}
+
 /// One asking of a question or person row.
 ///
 /// It is its ref, wording and [`scope`], when it was asked, and the runs that
@@ -654,30 +662,45 @@ pub struct Occurrence {
     pub scope: String,
     /// The issuing run first; never empty.
     runs: Vec<String>,
+    /// The words recorded that the epic shows as `question`, redacted. Of more
+    /// than one, nothing shows which is this occurrence's, so none is.
+    unredacted: Vec<String>,
 }
 
 impl Occurrence {
-    /// The occurrence of `row` that `issued` holds, else `None`.
+    /// The occurrence of `row` that `issued` holds, else `None`. A `row` the
+    /// epic shows redacted is the one issued row it can be; of two that only
+    /// their private words tell apart, it is neither.
     #[must_use]
     pub fn of(issued: &[Issued], row: &WaitingRow) -> Option<Self> {
         let question = cell_text(&row.why);
         let scope = scope(row.kind, &row.holds);
-        let runs: Vec<String> = issued
+        let mut theirs: Vec<&Issued> = issued
             .iter()
             .filter(|own| {
                 own.reference == row.reference
                     && own.since == row.since
-                    && own.question == question
                     && self::scope(own.kind, &own.holds) == scope
+                    && shown_as(&own.question, &question)
             })
-            .map(|own| own.run.clone())
             .collect();
+        let mut unredacted: Vec<String> = Vec::new();
+        for own in &theirs {
+            if own.question != question && !unredacted.contains(&own.question) {
+                unredacted.push(own.question.clone());
+            }
+        }
+        if unredacted.len() > 1 {
+            theirs.retain(|own| own.question == question);
+        }
+        let runs: Vec<String> = theirs.iter().map(|own| own.run.clone()).collect();
         (!runs.is_empty()).then(|| Self {
             reference: row.reference.clone(),
             question,
             since: row.since.clone(),
             scope,
             runs,
+            unredacted,
         })
     }
 
@@ -693,7 +716,7 @@ impl Occurrence {
             .filter(|own| {
                 own.reference == asked.reference
                     && own.run == asked.run
-                    && own.question == question
+                    && shown_as(&own.question, &question)
                     && asked.kind.is_none_or(|kind| own.kind == kind)
             })
             .collect();
@@ -709,7 +732,11 @@ impl Occurrence {
         theirs
             .iter()
             .rfind(|own| self::scope(own.kind, &own.holds) == scope)
-            .and_then(|own| Self::of(issued, &own.row()))
+            .and_then(|own| {
+                let mut row = own.row();
+                row.why.clone_from(&question);
+                Self::of(issued, &row)
+            })
             .unwrap_or_else(|| Self {
                 reference: asked.reference.clone(),
                 question,
@@ -720,6 +747,7 @@ impl Occurrence {
                 } else {
                     unknown.to_owned()
                 }],
+                unredacted: Vec::new(),
             })
     }
 
@@ -759,7 +787,16 @@ impl Occurrence {
     /// Whether a row has this occurrence's ref and wording, whoever's it is.
     #[must_use]
     pub fn asks(&self, reference: &str, question: &str) -> bool {
-        self.reference == reference && self.question == question
+        self.may_ask(reference, question)
+            && (self.question == question || self.unredacted.len() == 1)
+    }
+
+    /// Whether a row has this occurrence's ref and words the epic shows as
+    /// its own: nothing may show that they are.
+    #[must_use]
+    pub fn may_ask(&self, reference: &str, question: &str) -> bool {
+        self.reference == reference
+            && (self.question == question || self.unredacted.iter().any(|own| own == question))
     }
 }
 
@@ -1046,6 +1083,40 @@ mod tests {
                 "{since} {used}"
             );
         }
+    }
+
+    #[test]
+    fn an_occurrence_shown_redacted_is_the_one_question_it_can_be() {
+        let listed = |file: &str| {
+            row(
+                WaitingKind::Question,
+                "q1",
+                &["a"],
+                &format!("Read /Users/sam/{file}?"),
+            )
+        };
+        let (one, two) = (listed("one.md"), listed("two.md"));
+        let public = redact_issue_description_outbound(&one.why).expect("public");
+        assert!(public != one.why && shown_as(&two.why, &public));
+        assert!(!shown_as(&one.why, &two.why) && !shown_as(&public, &one.why));
+        let mut shown = one.clone();
+        shown.why.clone_from(&public);
+        let own = Issued::new("/r/1", &one);
+        let known = Occurrence::of(std::slice::from_ref(&own), &shown).expect("known");
+        assert!(known.is("/r/1", "q1", &one.why) && known.is("/r/1", "q1", &public));
+        assert!(!known.may_ask("q1", &two.why) && !known.may_ask("q2", &one.why));
+
+        let mut rows = vec![own, Issued::new("/r/2", &two)];
+        assert_eq!(Occurrence::of(&rows, &shown), None, "either one");
+        rows.push(Issued::new("/r/3", &shown));
+        let either = Occurrence::of(&rows, &shown).expect("as shown");
+        assert_eq!(either.runs(), ["/r/3"]);
+        for why in [&one.why, &two.why] {
+            assert!(either.may_ask("q1", why) && !either.asks("q1", why));
+        }
+        let exact = Occurrence::of(&rows, &two).expect("its own words");
+        assert_eq!(exact.runs(), ["/r/2"]);
+        assert!(!exact.may_ask("q1", &one.why));
     }
 
     #[test]
