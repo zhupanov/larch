@@ -7,7 +7,8 @@ use larch_adapters::{
     vendor_reviewers::{PanelCall, PanelCallResult, run_panel_call},
 };
 use larch_core::{
-    ChildEnvironment, CursorCredential, VendorSessionHandle, cursor_child_environment,
+    ChildEnvironment, CursorCredential, ExternalProcessRunner, ExternalProgram, GitCliOperation,
+    KvDocument, ParseOptions, ProcessRequest, VendorSessionHandle, cursor_child_environment,
     implement_epic::{
         panel_pins::Cli,
         settings::{ProbeLimits, cli_limits},
@@ -18,6 +19,7 @@ use larch_test_support::run_to_limit;
 use std::{
     ffi::OsString,
     fs,
+    num::NonZeroUsize,
     os::unix::fs::PermissionsExt,
     path::Path,
     time::{Duration, Instant},
@@ -743,6 +745,311 @@ fn a_cli_that_cannot_start_fails_and_keeps_its_session() {
     assert!(!result.outcome.starts_new_session());
     let reason = result.outcome.reason();
     assert!(reason.contains("spawn") && !reason.contains("signal"), "{reason}");
+}
+
+/// #9785: whatever the caller gives, each CLI's process gets the allowed
+/// variables and its own key alone, while an unrelated Git call keeps the
+/// SSH agent of this process. A key a CLI repeats is masked in its answer
+/// and raw output.
+#[test]
+fn a_reviewers_process_has_only_its_own_key() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    let (bin, out) = (dir.join("bin"), dir.join("out"));
+    fs::create_dir_all(&out).expect("out");
+    let dump = format!("env >> '{}'\n", dir.join("env").display());
+    let echo = r#"cat >/dev/null
+while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out="$2"; shift; done
+echo "it is $OPENAI_API_KEY" > "$out"
+echo "$OPENAI_API_KEY" >&2"#;
+    fake(&bin, "codex", &format!("{dump}{echo}\necho '{TURN}'"));
+    fake(&bin, "claude", &format!("{dump}{}", claude_result(CLAUDE_SESSION)));
+    fake_cursor(&dir, CHAT, "none");
+    let cursor = fs::read_to_string(bin.join("cursor")).expect("cursor");
+    fake(&bin, "cursor", &format!("{dump}{cursor}"));
+    fake(&bin, "git", &dump);
+    let path = OsString::from(format!("{}:/usr/bin:/bin", bin.display()));
+    let environment = [
+        (ChildEnvironment::Path, path.clone()),
+        (ChildEnvironment::Home, dir.clone().into_os_string()),
+        (ChildEnvironment::OpenAiApiKey, OsString::from("sentinel-openai")),
+        (ChildEnvironment::CursorApiKey, OsString::from("sentinel-cursor")),
+        (ChildEnvironment::SshAuthSock, OsString::from("sentinel-given")),
+    ];
+    let environment = environment.as_slice();
+    let had = || {
+        let text = fs::read_to_string(dir.join("env")).expect("recorded");
+        let document = KvDocument::parse(&text, ParseOptions::legacy()).expect("variables");
+        let names: std::collections::BTreeSet<String> = document
+            .rows()
+            .iter()
+            .map(|row| row.key().to_owned())
+            .filter(|name| {
+                !["PWD", "OLDPWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"].contains(&name.as_str())
+            })
+            .collect();
+        fs::remove_file(dir.join("env")).expect("taken");
+        names.into_iter().collect::<Vec<_>>()
+    };
+    let limits = limits("30", "0.2");
+    let request = |cli, codex_env_key, environment| PanelCall {
+        cli,
+        model: "gpt-5.5",
+        effort: "high",
+        workdir: &dir,
+        prompt: "review",
+        session: None,
+        limits: &limits,
+        output_dir: &out,
+        environment,
+        codex_env_key,
+        codex_baseline: PanelUsage::default(),
+    };
+    let base = ["HOME", "NO_OPEN_BROWSER", "PATH"];
+    for (cli, codex_env_key, key) in [
+        (Cli::Codex, true, Some("OPENAI_API_KEY")),
+        (Cli::Codex, false, None),
+        (Cli::Cursor, true, Some("CURSOR_API_KEY")),
+        (Cli::Opus, true, None),
+        (Cli::Fable, true, None),
+    ] {
+        let (result, _) = run(&request(cli, codex_env_key, environment), &Cancellation::new());
+        let mut want: Vec<&str> = base.into_iter().chain(key).collect();
+        want.sort_unstable();
+        assert_eq!(had(), want, "{cli:?} {result:?}");
+        assert_eq!(result.auth.method(), key.unwrap_or("its own login"));
+        if cli == Cli::Codex && codex_env_key {
+            assert_eq!(result.answer, "it is <REDACTED-TOKEN>");
+            for file in ["last-message.txt", "call.stderr"] {
+                let text = fs::read_to_string(out.join(file)).expect("raw output");
+                assert!(!text.contains("sentinel"), "{file}: {text}");
+            }
+        }
+    }
+
+    // A key chosen and not given is refused, by its name, before any call.
+    let runtime = LarchRuntime::current_thread().expect("runtime");
+    let runner = TokioProcessRunner::default();
+    let keyless = request(Cli::Codex, true, &environment[..2]);
+    let refused = runtime
+        .block_on(run_panel_call(&runner, &keyless, &Cancellation::new()))
+        .expect_err("no key");
+    assert!(refused.0.contains("OPENAI_API_KEY"), "{}", refused.0);
+    assert!(!dir.join("env").exists(), "a process started");
+
+    let limit = Duration::from_secs(30);
+    let git = ProcessRequest::new(
+        ExternalProgram::Git(GitCliOperation::Version),
+        std::iter::empty::<&str>(),
+        dir.clone(),
+        limit,
+        limit,
+        NonZeroUsize::MIN,
+    )
+    .expect("request")
+    .with_environment(ChildEnvironment::Path, path);
+    runtime
+        .block_on(runner.run(git, &Cancellation::new()))
+        .expect("git");
+    let kept = had().contains(&"SSH_AUTH_SOCK".to_owned());
+    assert_eq!(kept, std::env::var_os("SSH_AUTH_SOCK").is_some());
+}
+
+/// One call of the fake `cli` in `dir/bin` that logs in by `key`.
+fn call_keyed(dir: &Path, cli: Cli, key: &str) -> PanelCallResult {
+    resume_keyed(dir, cli, key, None).expect("call runs")
+}
+
+/// [`call_keyed`], resuming `session`; a refused call says why.
+fn resume_keyed(
+    dir: &Path,
+    cli: Cli,
+    key: &str,
+    session: Option<&VendorSessionHandle>,
+) -> Result<PanelCallResult, String> {
+    let limits = limits("30", "0.2");
+    let path = format!("{}:/usr/bin:/bin", dir.join("bin").display());
+    let environment = [
+        (ChildEnvironment::Path, OsString::from(path)),
+        (ChildEnvironment::OpenAiApiKey, OsString::from(key)),
+        (ChildEnvironment::CursorApiKey, OsString::from(key)),
+    ];
+    call_by(dir, cli, None, session, &limits, |request| {
+        let request = PanelCall {
+            environment: &environment,
+            codex_env_key: true,
+            codex_baseline: PanelUsage {
+                input: 5,
+                ..PanelUsage::default()
+            },
+            ..*request
+        };
+        let runtime = LarchRuntime::current_thread().expect("runtime");
+        let runner = TokioProcessRunner::default();
+        let cancellation = Cancellation::new();
+        runtime
+            .block_on(run_panel_call(&runner, &request, &cancellation))
+            .map_err(|refused| refused.0)
+    })
+}
+
+/// #9785: a JSON-escaped key is masked in the decoded answer, error text and
+/// chat id, and in the raw output, and a key that is also a protocol field's
+/// text leaves the protocol whole.
+#[test]
+fn a_json_escaped_key_is_masked_and_the_protocol_kept() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    let raw = |name: &str| fs::read_to_string(dir.join("out").join(name)).expect("raw output");
+    let cursor = |created: &str| {
+        let body = format!(
+            r#"if [ "$2" = create-chat ]; then printf '%s\n' '{created}'; exit 0; fi
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"the key is \u0073uccess","session_id":"{CHAT}","usage":{{"inputTokens":9,"outputTokens":2}}}}'"#
+        );
+        fake(&dir.join("bin"), "cursor", &body);
+    };
+    cursor(CHAT);
+    let result = call_keyed(&dir, Cli::Cursor, "success");
+    assert_eq!(result.outcome, Outcome::Answered, "{result:?}");
+    assert_eq!(result.answer, "the key is <REDACTED-TOKEN>");
+    assert_eq!((result.usage.input, result.usage.output), (9, 2));
+    let kept = raw("call.stdout");
+    assert!(kept.contains("the key is <REDACTED-TOKEN>"), "{kept}");
+    assert!(!kept.contains("uccess"), "{kept}");
+
+    cursor(r#"{"chatId":"\u0073uccess"}"#);
+    let result = call_keyed(&dir, Cli::Cursor, "success");
+    assert_eq!(result.outcome, Outcome::NoSession, "{result:?}");
+    assert_eq!(result.session_id, None);
+    let kept = raw("create-chat.stdout");
+    assert!(!kept.contains("uccess"), "{kept}");
+
+    let body = r#"cat >/dev/null
+printf '%s\n' '{"type":"turn.failed","error":{"message":"HTTP 500 for \u0073entinel-openai"}}'
+exit 1"#;
+    fake(&dir.join("bin"), "codex", body);
+    let result = call_keyed(&dir, Cli::Codex, "sentinel-openai");
+    assert_eq!(result.outcome.reason(), "exit 1: HTTP 500 for <REDACTED-TOKEN>");
+    let kept = raw("call.stdout");
+    assert!(!kept.contains("entinel-openai"), "{kept}");
+
+    // The CLI writes the key's tab as `\t`.
+    let body = format!(
+        r#"[ "$2" = create-chat ] && echo {CHAT} && exit 0
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"it is sentinel\tcursor","session_id":"{CHAT}"}}'"#
+    );
+    fake(&dir.join("bin"), "cursor", &body);
+    let result = call_keyed(&dir, Cli::Cursor, "sentinel\tcursor");
+    assert_eq!(result.outcome, Outcome::Answered, "{result:?}");
+    assert_eq!(result.answer, "it is <REDACTED-TOKEN>");
+    let kept = raw("call.stdout");
+    assert!(kept.contains("it is <REDACTED-TOKEN>"), "{kept}");
+    assert!(!kept.contains("sentinel"), "{kept}");
+}
+
+/// #9785: a thread id is kept, printed and posted, so one that holds the key
+/// is no session, whether or not the CLI escaped it. A resume that reports
+/// one ran in another session and counts against no thread, and one of a
+/// session whose id holds the key never starts.
+#[test]
+fn a_codex_thread_id_that_holds_the_key_is_no_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    let escaped = format!(r"\u0030{}", &THREAD[1..]);
+    for id in [THREAD, escaped.as_str()] {
+        let body = format!(
+            r#"while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out="$2"; shift; done
+cat >/dev/null
+echo answered > "$out"
+printf '%s\n' '{{"type":"thread.started","thread_id":"{id}"}}'
+printf '%s\n' '{TURN}'"#
+        );
+        fake(&dir.join("bin"), "codex", &body);
+        let result = call_keyed(&dir, Cli::Codex, THREAD);
+        assert_eq!(result.outcome, Outcome::NoSession, "{result:?}");
+        assert_eq!((&result.session_id, &result.codex_thread), (&None, &None));
+        assert_eq!(result.usage.output, 3);
+        assert!(!format!("{result:?}").contains(&THREAD[1..]), "{result:?}");
+        let kept = fs::read_to_string(dir.join("out/call.stdout")).expect("raw output");
+        assert!(!kept.contains(&THREAD[1..]), "{kept}");
+
+        let other = VendorSessionHandle::create("codex", CHAT).expect("handle");
+        let resumed = resume_keyed(&dir, Cli::Codex, THREAD, Some(&other)).expect("call runs");
+        assert_eq!(resumed.outcome, Outcome::OtherSession, "{resumed:?}");
+        assert_eq!(resumed.session_id.as_deref(), Some(CHAT));
+        assert_eq!((&resumed.codex_thread, resumed.codex_total), (&None, None));
+        assert_eq!(resumed.usage, result.usage);
+        assert!(!format!("{resumed:?}").contains(&THREAD[1..]), "{resumed:?}");
+    }
+
+    for (cli, name) in [(Cli::Codex, "codex"), (Cli::Cursor, "cursor")] {
+        fake(&dir.join("bin"), name, &format!("touch '{}'", dir.join("ran").display()));
+        let keyed = VendorSessionHandle::create(name, THREAD).expect("handle");
+        let refused = resume_keyed(&dir, cli, THREAD, Some(&keyed)).expect_err("refused");
+        assert_eq!(refused, "the id of the session to resume holds the call's key");
+        assert!(!dir.join("ran").exists(), "{name} ran");
+    }
+}
+
+/// #9785: Codex's own answer file never keeps the key. One that cannot be
+/// written over is removed, and one that can be neither fails the call.
+#[test]
+fn an_answer_file_that_keeps_the_key_fails_its_call() {
+    let masked = "it is <REDACTED-TOKEN>";
+    for (file_mode, dir_mode, outcome, answer) in [
+        ("400", 0o700, Some(Outcome::Answered), masked),
+        ("400", 0o500, None, ""),
+        ("000", 0o500, None, ""),
+    ] {
+        let temp = tempfile::tempdir().expect("temp");
+        let dir = temp.path().canonicalize().expect("canonical");
+        let out = dir.join("out");
+        let body = format!(
+            r#"while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out="$2"; shift; done
+cat >/dev/null
+echo "it is $OPENAI_API_KEY" > "$out"
+chmod {file_mode} "$out"
+chmod {dir_mode:o} '{}'
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{TURN}'"#,
+            out.display()
+        );
+        fake(&dir.join("bin"), "codex", &body);
+        let result = call_keyed(&dir, Cli::Codex, "sentinel-openai");
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o700)).expect("chmod");
+        assert_eq!(result.answer, answer, "{result:?}");
+        assert_eq!(out.join("last-message.txt").exists(), outcome.is_none());
+        if let Some(outcome) = outcome {
+            assert_eq!(result.outcome, outcome);
+        } else {
+            let reason = result.outcome.reason();
+            assert!(reason.contains("may hold the call's key"), "{reason}");
+            assert!(matches!(result.outcome, Outcome::Failed { .. }));
+        }
+    }
+}
+
+/// [`a_reviewers_process_has_only_its_own_key`] in a process that has an SSH
+/// agent and other credentials.
+#[test]
+fn a_reviewers_process_has_no_ssh_agent_or_forge_credential() {
+    let (_, module) = module_path!().split_once("::").expect("a module");
+    let test = format!("{module}::a_reviewers_process_has_only_its_own_key");
+    let output = std::process::Command::new(std::env::current_exe().expect("test executable")) // lint-subprocess-via-runner: ok test-only child
+        .args([test.as_str(), "--exact"])
+        .envs([
+            ("SSH_AUTH_SOCK", "/tmp/sentinel-agent"),
+            ("SSH_AGENT_PID", "4242"),
+            ("GH_TOKEN", "sentinel-forge"),
+            ("GITLAB_TOKEN", "sentinel-forge"),
+            ("ANTHROPIC_API_KEY", "sentinel-anthropic"),
+            ("SHELL", "/bin/sentinel-shell"),
+        ])
+        .output()
+        .expect("the test");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{said}");
+    assert!(said.contains(" 1 passed"), "{said}");
 }
 
 /// Acceptance 10: a resumed ask-mode chat keeps its history. A live-smoke

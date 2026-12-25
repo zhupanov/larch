@@ -4,7 +4,7 @@ use crate::review::{BoundaryMode, ItemKind, parse_blocks};
 use regex::{Captures, Regex};
 use std::{collections::BTreeMap, fmt, sync::LazyLock};
 
-const REDACTED_TOKEN: &str = "<REDACTED-TOKEN>";
+pub const REDACTED_TOKEN: &str = "<REDACTED-TOKEN>";
 const REDACTED_PRIVATE_KEY: &str = "<REDACTED-PRIVATE-KEY>";
 const REDACTION_FAILURE: &str = "[content withheld: redaction verification failed]";
 const UNTERMINATED_PEM: &str =
