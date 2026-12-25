@@ -694,8 +694,8 @@ fn timeline(run: &Run) -> Result<Update, String> {
 }
 
 /// `text` with each path of the run directory `dir` relative to it, `dir`
-/// itself as `.`: in the directory's own spelling, its resolved one, and
-/// either without macOS's `/private`.
+/// itself as `.` and a sibling as `../<name>`: in the directory's own
+/// spelling, its resolved one, and either without macOS's `/private`.
 fn in_run(dir: &std::path::Path, text: &str) -> String {
     let mut spellings = Vec::new();
     for path in [Some(dir.to_path_buf()), std::fs::canonicalize(dir).ok()] {
@@ -718,14 +718,26 @@ fn in_run(dir: &std::path::Path, text: &str) -> String {
     text
 }
 
-/// `text` with the directory `path` as `.`, but not where a longer name, as a
-/// sibling run's `<name>-2`, only begins with it.
+/// `text` with the directory `path` as `.`, and a longer name that only begins
+/// with it, as a sibling run's `<name>-2`, as `../<name>-2`. A period is part
+/// of a name only when a name character follows it, so one that ends a
+/// sentence is none.
 fn dir_as_dot(text: &str, path: &str) -> String {
+    let in_name = |next: char| next.is_alphanumeric() || matches!(next, '_' | '-');
+    let name = path.rsplit('/').next().unwrap_or(path);
     let mut pieces = text.split(path);
     let mut out = pieces.next().unwrap_or("").to_owned();
     for piece in pieces {
-        let longer = |next: char| next.is_alphanumeric() || matches!(next, '.' | '_' | '-');
-        out.push_str(if piece.starts_with(longer) { path } else { "." });
+        if piece
+            .strip_prefix('.')
+            .unwrap_or(piece)
+            .starts_with(in_name)
+        {
+            out.push_str("../");
+            out.push_str(name);
+        } else {
+            out.push('.');
+        }
         out.push_str(piece);
     }
     out

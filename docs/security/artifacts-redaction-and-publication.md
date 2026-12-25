@@ -750,7 +750,8 @@ caused it.
 
 The run directory stays private: `log.md`, the state tables and the round
 files keep their text as written. The timeline comment writes paths of the run
-directory relative to it.
+directory, and of a sibling run's whose name begins with its name, relative to
+it.
 
 ## `/implement-epic` session comments and carried files
 

@@ -94,8 +94,9 @@ mod publications_tests {
             let dir = world.run.dir.to_string_lossy().into_owned();
             let real = std::fs::canonicalize(&dir).expect("real path");
             let written = format!(
-                "clone {dir}/steps/s1/clones/s1-1\nin {}/log.md, {dir}\nnot {dir}-2/steps/s1\n",
-                real.display()
+                "clone {dir}/steps/s1/clones/s1-1\nin {real}/log.md, {dir}\n\
+                 not {dir}-2/steps/s1, {real}.old/log.md\nWorking in {dir}. Then {real}.\nIn {dir}.",
+                real = real.display()
             );
             world.run.write("log.md", &written).expect("log");
             block_on(checkpoint(forge, &world.run, None, false, false)).expect("checkpoint");
@@ -107,12 +108,21 @@ mod publications_tests {
                     .find_map(|it| Some(it.get("timeline")?.text.clone()))
             });
             let timeline = timeline.expect("timeline");
+            let name = |path: &std::path::Path| {
+                let name = path.file_name().expect("name");
+                name.to_string_lossy().into_owned()
+            };
+            let (own, resolved) = (name(&world.run.dir), name(&real));
             assert!(
                 timeline.contains(&format!(
-                    "clone steps/s1/clones/s1-1\nin log.md, .\nnot {dir}-2/steps/s1\n"
+                    "clone steps/s1/clones/s1-1\nin log.md, .\n\
+                     not ../{own}-2/steps/s1, ../{resolved}.old/log.md\n\
+                     Working in .. Then ..\nIn .."
                 )),
                 "{timeline}"
             );
+            let parent = world.run.dir.parent().expect("parent").to_string_lossy();
+            assert!(!timeline.contains(&*parent), "{timeline}");
             assert_eq!(world.run.read("log.md"), written);
         }
     }
