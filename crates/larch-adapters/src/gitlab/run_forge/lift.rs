@@ -88,7 +88,8 @@ fn flag(row: &Value, key: &str) -> bool {
 }
 
 /// An MR row as the lift reads it; `None` when its state or a field it
-/// needs is missing. GitLab's `locked`, a merge under way that may still
+/// needs is missing, or an open MR's auto-merge flag is no boolean: read as
+/// not set, it would end a restore that no one has seen. GitLab's `locked`, a merge under way that may still
 /// fail back to `opened`, is no state either: it reads as unresolved.
 #[must_use]
 pub fn auto_merge_row(row: &Value) -> Option<AutoMerge> {
@@ -98,12 +99,19 @@ pub fn auto_merge_row(row: &Value) -> Option<AutoMerge> {
         "closed" => ChangeState::Closed,
         _ => return None,
     };
+    let set = match row
+        .get("merge_when_pipeline_succeeds")
+        .and_then(Value::as_bool)
+    {
+        None if state == ChangeState::Open => return None,
+        set => set == Some(true),
+    };
     Some(AutoMerge {
         iid: row.get("iid")?.as_u64()?,
         state,
         target: row.get("target_branch")?.as_str()?.to_owned(),
         head: row.get("sha")?.as_str()?.to_owned(),
-        set: flag(row, "merge_when_pipeline_succeeds"),
+        set,
         merge_user: row
             .get("merge_user")
             .and_then(|user| user.get("username"))
@@ -365,7 +373,8 @@ impl GitLabRunForge<'_> {
         iid: u64,
     ) -> Result<AutoMerge, Failure> {
         let row = self.lift_read_mr(change, iid).await?;
-        auto_merge_row(&row).ok_or_else(|| other(format!("!{iid} shows no state")))
+        auto_merge_row(&row)
+            .ok_or_else(|| other(format!("!{iid} shows no readable state or auto-merge")))
     }
 
     async fn lift_mr_write(
@@ -564,6 +573,18 @@ mod tests {
                     {"iid": 18, "merged_at": "2027-01-15T09:00:00Z"}]),
             ),
             ("GET", "/merge_requests/13") => answer(200, &mr(13, true)),
+            // Open, its auto-merge flag missing on `!17`, no boolean on `!18`.
+            ("GET", "/merge_requests/17") => {
+                let mut row = mr(17, true);
+                let fields = row.as_object_mut().expect("row");
+                fields.remove("merge_when_pipeline_succeeds");
+                answer(200, &row)
+            }
+            ("GET", "/merge_requests/18") => {
+                let mut row = mr(18, true);
+                row["merge_when_pipeline_succeeds"] = json!("true");
+                answer(200, &row)
+            }
             ("POST", "/merge_requests/14/cancel_merge_when_pipeline_succeeds") => {
                 answer(403, &json!({"message": "403 Forbidden"}))
             }
@@ -770,6 +791,22 @@ mod tests {
             "{}",
             merged.path
         );
+    }
+
+    #[tokio::test]
+    async fn an_open_mr_s_unreadable_auto_merge_flag_fails_the_read() {
+        on_lift_stub(async |forge| {
+            for iid in [17, 18] {
+                let read = forge.read_auto_merge(CHANGE, iid).await;
+                let why = format!("!{iid} shows no readable state or auto-merge");
+                assert_eq!(read, Err(other(why)));
+            }
+        })
+        .await;
+        // A merged MR has no auto-merge left to read.
+        let merged = json!({"iid": 13, "state": "merged", "target_branch": "main",
+            "sha": HEAD});
+        assert!(!auto_merge_row(&merged).expect("merged").set);
     }
 
     #[test]
