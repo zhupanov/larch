@@ -290,14 +290,18 @@ mod tripwire_v2_tests {
                     EXIT_TRIPWIRE
                 };
                 let _ = fs::remove_file(session.run().dir.join("tripped"));
-                for priced in [session.wait(&settings(150), false), session.checkpoint()] {
+                // Each verdict is read before the next pricing overwrites it.
+                let saved = |priced: &Outcome| {
                     assert_eq!(priced.code, code, "{setting}: {:?}", priced.lines);
                     assert!(
                         session.last_lines().contains(&format!("\n{line}\n")),
                         "{setting}: {}",
                         session.last_lines()
                     );
-                }
+                    fs::remove_file(session.run().dir.join("trip-lines")).expect("trip-lines");
+                };
+                saved(&session.wait(&settings(150), false));
+                saved(&session.checkpoint());
             };
             judged("", "tripwire 100.00 ok");
             judged("99.99", "tripwire 99.99 tripped s1 100.00");
