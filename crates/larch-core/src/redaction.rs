@@ -157,21 +157,20 @@ static OPERATOR_PATH_PATTERNS: LazyLock<Vec<PathPattern>> = LazyLock::new(|| {
 /// [`OPERATOR_PATH_PATTERNS`] leave.
 ///
 /// The name stops before the first character that can close, quote or separate
-/// a path in prose, and before a sentence's last `.`, `!` or `?`. The match
-/// takes no character past the name, so the next path keeps its boundary, and
-/// it takes paths that follow each other directly as a run, so a second pass
-/// changes nothing after names that start with a letter or a digit.
+/// a path in prose, and before a sentence's last `.`, `!` or `?`. Such
+/// characters at the name's start belong to it. The match takes no character
+/// past the name, so the next path keeps its boundary, and it takes paths that
+/// follow each other directly as a run.
 static OPERATOR_PATH_REST: LazyLock<Regex> = LazyLock::new(|| {
-    let name = r#"[^/\s"\\)\]}>'`’”»<|*,;:]"#;
-    let last = r#"[^/\s"\\)\]}>'`’”»<|*,;:.!?]"#;
+    let ends = r"\p{Pe}\p{Pf}>'`<|*,;:、。，；：！？";
     Regex::new(&format!(
-        r#"(?m)(^|[^A-Za-z0-9_./-]|\\n)(?:(?:/Users|/home)/[^/\s"\\]+/{name}*{last})+"#
+        r#"(?m)(^|[^A-Za-z0-9_./-]|\\n)(?:(?:/Users|/home)/[^/\s"\\]+/[{ends}.!?]*[^/\s"\\{ends}]*[^/\s"\\{ends}.!?])+"#
     ))
     .expect("static path regex must compile")
 });
 
-/// What follows the name in a JSON string whose path has a `}` inside its last
-/// name, a form kept as it is: `"/home/<user>/my}repo"}`.
+/// What follows the name in a JSON string that is one path with a `}` inside
+/// its last name, a form kept as it is: `"/home/<user>/my}repo"}`.
 static JSON_BRACE_NAME_REST: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"^\}[^/\s"\\}]+"\}"#).expect("static path regex must compile"));
 
@@ -458,8 +457,23 @@ pub fn scrub_submodule_findings(text: &str, submodules: &[String]) -> SubmoduleS
 }
 
 /// Redact session temporary directories and operator repository roots.
+///
+/// A marker can put a boundary before a path that had none, so the patterns
+/// run until they change nothing. Each pass that changes the text takes a path
+/// out of it, so this ends.
 #[must_use]
 pub fn redact_sensitive_paths(text: &str) -> String {
+    let mut scrubbed = String::from(text);
+    loop {
+        let next = redact_sensitive_paths_once(&scrubbed);
+        if next == scrubbed {
+            return scrubbed;
+        }
+        scrubbed = next;
+    }
+}
+
+fn redact_sensitive_paths_once(text: &str) -> String {
     let mut scrubbed = String::from(text);
     for pattern in SESSION_TMPDIR_PATTERNS
         .iter()
@@ -473,7 +487,7 @@ pub fn redact_sensitive_paths(text: &str) -> String {
     OPERATOR_PATH_REST
         .replace_all(&scrubbed, |captures: &Captures<'_>| {
             let path = captures.get_match();
-            if JSON_BRACE_NAME_REST.is_match(&scrubbed[path.end()..]) {
+            if &captures[1] == "\"" && JSON_BRACE_NAME_REST.is_match(&scrubbed[path.end()..]) {
                 String::from(path.as_str())
             } else {
                 format!("{}<OPERATOR_REPO_PATH>", &captures[1])
@@ -654,6 +668,8 @@ mod tests {
                 "\n",
                 "a line\n",
                 r"a line\n",
+                "（",
+                r"（\n",
             ] {
                 for after in [
                     " now",
@@ -670,6 +686,9 @@ mod tests {
                     "’ now",
                     "” now",
                     "» now",
+                    "） now",
+                    "」 now",
+                    "。now too",
                     ")now too",
                     "`now too",
                     "'>now too",
@@ -698,6 +717,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_name_that_starts_with_closing_punctuation_is_redacted() {
+        for root in ["/Users", "/home"] {
+            for name in [
+                "]draft.sh",
+                ")draft.sh",
+                "'draft.sh",
+                "..}draft.sh",
+                "）draft.sh",
+            ] {
+                redacts_to(
+                    &format!("run \"{root}/u/{name}\" now"),
+                    "run \"<OPERATOR_REPO_PATH>\" now",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_session_pointer_after_an_operator_path_goes_in_the_same_call() {
+        redacts_to(
+            "/home/u/a:/home/u/b/tmp/larch-review-123",
+            "<OPERATOR_REPO_PATH><OPERATOR_REPO_PATH><TMPDIR>",
+        );
     }
 
     /// Redacted before #9865 too, and the same way: the line's last token goes
@@ -750,6 +795,10 @@ mod tests {
         redacts_to(
             r#"{"a":"{/home/u/repo}"}"#,
             r#"{"a":"{<OPERATOR_REPO_PATH>}"}"#,
+        );
+        redacts_to(
+            r#"{"msg":"run {/home/u/x.sh}."}"#,
+            r#"{"msg":"run {<OPERATOR_REPO_PATH>}."}"#,
         );
     }
 

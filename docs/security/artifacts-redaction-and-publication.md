@@ -83,7 +83,7 @@ payloads in addition to the Anthropic/OpenAI, GitHub, AWS, JWT, Cursor, and PEM
 families. An operator path is one under a user's directory in `/Users` or
 `/home`, whatever ends its first name there: a `/`, white space, closing
 punctuation, a backtick, a quote, or the end of the text. One form stays as it
-is: a JSON string whose name has a `}` inside it and ends in `"}`. Debate batches additionally refuse, rather than redact, a recognized
+is: a JSON string that is one path with a `}` inside its name, ending in `"}`. Debate batches additionally refuse, rather than redact, a recognized
 session-tmpdir pointer, including one that appears only inside decoded JSON.
 
 Before content crosses into a committed or public artifact, the owning
