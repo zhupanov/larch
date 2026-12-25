@@ -677,6 +677,8 @@ pub struct SessionAgent {
     /// Its description, then those of the agents above it, nearest first,
     /// without the session agent's unless it is that agent.
     pub chain: Vec<String>,
+    /// When its transcript started, when it says.
+    pub started: Option<jiff::Timestamp>,
     pub end: AgentEnd,
 }
 
@@ -699,10 +701,11 @@ pub fn agents_of_session(dir: &Path, session: u32) -> Result<Vec<SessionAgent>, 
         return Ok(Vec::new());
     }
     let root = newest_described(dir, &metas, &wanted)?;
+    let started = |stem: &str| started_at(dir, stem).ok();
     let older = |stem: &str| {
         matches!(
-            (started_at(dir, stem), started_at(dir, &root.stem)),
-            (Ok(own), Ok(root)) if own < root
+            (started(stem), started(&root.stem)),
+            (Some(own), Some(root)) if own < root
         )
     };
     let now = jiff::Timestamp::now().as_second();
@@ -731,6 +734,7 @@ pub fn agents_of_session(dir: &Path, session: u32) -> Result<Vec<SessionAgent>, 
                 .filter(|_| meta.finished != Finished::Ended && !older(&meta.stem));
             if let Some(parent) = lost {
                 agents.push(SessionAgent {
+                    started: started(&meta.stem),
                     stem: meta.stem.clone(),
                     chain,
                     end: AgentEnd::Unread(format!(
@@ -746,6 +750,7 @@ pub fn agents_of_session(dir: &Path, session: u32) -> Result<Vec<SessionAgent>, 
             unmarked_end(dir, meta, now).map_or(AgentEnd::Running, AgentEnd::Unread)
         };
         agents.push(SessionAgent {
+            started: started(&meta.stem),
             stem: meta.stem.clone(),
             chain,
             end,
@@ -754,6 +759,7 @@ pub fn agents_of_session(dir: &Path, session: u32) -> Result<Vec<SessionAgent>, 
     for meta in unread {
         if !older(&meta.stem) {
             agents.push(SessionAgent {
+                started: started(&meta.stem),
                 stem: meta.stem,
                 chain: vec!["an agent larch can't name".to_owned()],
                 end: AgentEnd::Unread(meta.error),

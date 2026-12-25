@@ -13,14 +13,16 @@ mod recovering_tests {
         ImplementEpicCommand, RecordArgs, RecoverArgs, Run, StepArgs, StepOnlyArgs,
         binding::Pace,
         bindings::set_test_var,
+        carrying,
         cleaning::clean_step,
+        dispatch,
         ledger::read_pairs,
         looping::record_answer,
         recovering::{admit, recover},
         steps::{self, next},
     };
     use larch_core::implement_epic::{
-        forge::ForgeKind,
+        forge::{ChangeState, ForgeKind},
         table::{StateTable, Step, StepKind, StepState, WaitingRow},
     };
     use std::{
@@ -40,6 +42,19 @@ mod recovering_tests {
         Quiet,
     }
 
+    fn stamp(time: SystemTime) -> jiff::Timestamp {
+        jiff::Timestamp::try_from(time).expect("time")
+    }
+
+    /// Set when `file` was last written, `seconds` ago.
+    fn aged(file: &Path, seconds: u64) {
+        fs::File::options()
+            .write(true)
+            .open(file)
+            .and_then(|file| file.set_modified(SystemTime::now() - Duration::from_secs(seconds)))
+            .expect("age");
+    }
+
     fn agent(looped: &Loop, id: &str, description: &str, parent: Option<&str>, says: Says) {
         let dir = looped.transcript.with_extension("").join("subagents");
         fs::create_dir_all(&dir).expect("subagents");
@@ -51,7 +66,10 @@ mod recovering_tests {
         });
         for (name, text) in [
             (format!("agent-{id}.meta.json"), meta.to_string()),
-            (format!("agent-{id}.jsonl"), "{}\n".to_owned()),
+            (
+                format!("agent-{id}.jsonl"),
+                format!("{{\"timestamp\":\"{}\"}}\n", stamp(SystemTime::now() - age)),
+            ),
         ] {
             fs::write(dir.join(&name), text).expect("agent");
             fs::File::options()
@@ -474,33 +492,50 @@ mod recovering_tests {
         }
     }
 
-    /// Behavior 6: a registry that can't be read proves no job gone.
+    /// Behavior 6: a registry, or a registration, that can't be read proves no
+    /// job gone; one that names another directory whole is another's.
     #[test]
     fn an_unread_registry_holds_the_steps_of_the_run() {
+        use std::os::unix::fs::PermissionsExt as _;
         for kind in KINDS {
-            for whole in [true, false] {
+            for case in ["whole", "own", "empty", "relative", "cut", "metadata"] {
                 let (looped, old) = first(kind);
                 agent(&looped, "s", "session 1", None, Says::Ended);
                 let registry = looped.scratch().join("registry");
-                if whole {
+                let mode = |mode| {
+                    fs::set_permissions(&registry, fs::Permissions::from_mode(mode)).expect("mode");
+                };
+                let row = registry.join("a.env");
+                if case == "whole" {
                     fs::write(&registry, "no directory").expect("registry");
                 } else {
                     fs::create_dir_all(&registry).expect("registry");
-                    let row = |dir: &Path| format!("TMPDIR={}\n", dir.display());
-                    fs::write(registry.join("a.env"), row(&old.dir.join("steps/s1"))).expect("row");
-                    fs::write(registry.join("b.env"), row(Path::new("/gone"))).expect("row");
+                    fs::write(registry.join("b.env"), "TMPDIR=/gone\n").expect("row");
+                    let named = match case {
+                        "own" => format!("TMPDIR={}\n", old.dir.join("steps/s1").display()),
+                        "relative" => "TMPDIR=gone\n".to_owned(),
+                        "cut" => "TMPDIR=/gon".to_owned(),
+                        _ => "TMPDIR=\n".to_owned(),
+                    };
+                    fs::write(&row, named).expect("row");
+                    if case == "metadata" {
+                        // Its entries are listed, and none can be looked at.
+                        mode(0o400);
+                    }
                 }
                 break_off(&looped);
                 let run = session(&looped, kind, 2);
+                if case == "metadata" && fs::symlink_metadata(&row).is_ok() {
+                    mode(0o700);
+                    continue; // The superuser reads all.
+                }
                 assert_held(&run, "unsure s1/jobs");
-                assert_eq!(recovered(&run, None)[0], "asked q1 s1");
-                fs::remove_file(if whole {
-                    registry
-                } else {
-                    registry.join("a.env")
-                })
-                .expect("mended");
-                assert_eq!(recovered(&run, None)[0], "recovered session 1");
+                assert_eq!(recovered(&run, None)[0], "asked q1 s1", "{case}");
+                if case == "metadata" {
+                    mode(0o700);
+                }
+                fs::remove_file(if case == "whole" { &registry } else { &row }).expect("mended");
+                assert_eq!(recovered(&run, None)[0], "recovered session 1", "{case}");
                 assert_free(&run);
             }
         }
@@ -638,11 +673,7 @@ mod recovering_tests {
                 let (looped, old) = first(kind);
                 agent(&looped, "s", "session 1", None, Says::Ended);
                 agent(&looped, "k", "s1 skill", Some("s"), Says::Ended);
-                fs::write(
-                    old.dir.join("steps/s1/handback.md"),
-                    format!("step: s1\nfinished: {finished}\nwaiting for: lane 2\nmerged: none\nwaiting: none\nstopped: none\nissues: none\n"),
-                )
-                .expect("hand-back");
+                skill_hand_back(&old.dir.join("steps/s1"), finished);
                 break_off(&looped);
                 let run = session(&looped, kind, 2);
                 let mut table = run.table().expect("table");
@@ -731,6 +762,274 @@ mod recovering_tests {
                 ["stopped s1 landing-1", "recovered session 1", "recovered"]
             );
             assert!(!kept().iter().any(|line| line.contains("held for")));
+        }
+    }
+
+    /// Behavior 6: a round's second fixer has its first's description, and is
+    /// held for on evidence of its own.
+    #[test]
+    fn a_replacement_fixer_with_no_files_holds_its_step() {
+        for kind in KINDS {
+            for shown in [false, true] {
+                let (looped, old) = first(kind);
+                let step = old.dir.join("steps/s1");
+                for (brief, seconds) in [("brief-fix-2.md", 1000), ("brief-fix-2-2.md", 500)] {
+                    fs::write(step.join(brief), "x").expect("brief");
+                    aged(&step.join(brief), seconds);
+                }
+                agent(&looped, "s", "session 1", None, Says::Ended);
+                agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
+                agent(&looped, "f", "s1 fix 2", Some("o"), Says::Ended);
+                // The first fixer started before the second's brief.
+                let started = stamp(SystemTime::now() - Duration::from_mins(15));
+                fs::write(
+                    subagent(&looped, "agent-f.jsonl"),
+                    format!("{{\"timestamp\":\"{started}\"}}\n"),
+                )
+                .expect("transcript");
+                if shown {
+                    agent(&looped, "g", "s1 fix 2", Some("o"), Says::Ended);
+                }
+                break_off(&looped);
+                let run = session(&looped, kind, 2);
+                if !shown {
+                    assert_held(&run, "unsure s1/brief-fix-2-2.md");
+                    let printed = recovered(&run, None);
+                    assert_eq!(printed.len(), 2, "the first fixer is read: {printed:?}");
+                    record_answer(&looped.dir(), "q1", "it has stopped", None, &Pace::fake(0))
+                        .expect("answer");
+                    recovered(&run, Some("q1"));
+                }
+                recovered(&run, None);
+                assert_free(&run);
+            }
+        }
+    }
+
+    /// Behavior 5: two run directories of a session with different hand-backs
+    /// for one step give both, the older first.
+    #[test]
+    fn each_hand_back_of_a_step_is_recorded() {
+        for kind in KINDS {
+            let ((looped, old), id) = first_with(kind);
+            agent(&looped, "s", "session 1", None, Says::Ended);
+            let again = Run {
+                dir: looped.run(1, &id),
+            };
+            again
+                .save_table(&old.table().expect("table"))
+                .expect("table");
+            let again = again.dir.join("steps/s1");
+            let first = old.dir.join("steps/s1");
+            fs::create_dir_all(&again).expect("step");
+            for (dir, next, seconds) in [
+                (&first, "implement the first", 20),
+                (&again, "implement the second", 10),
+            ] {
+                hand_back(dir);
+                let file = dir.join("handback.md");
+                let text = fs::read_to_string(&file).expect("hand-back");
+                fs::write(&file, text.replace("implement the rest", next)).expect("hand-back");
+                aged(&file, seconds);
+            }
+            break_off(&looped);
+            let run = session(&looped, kind, 2);
+            let own = run.dir.join("steps/s1/handback.md");
+            for next in ["implement the first", "implement the second"] {
+                assert_held(&run, "unrecorded handback.md: ahead s1 doing more ");
+                for _ in 0..2 {
+                    recovered(&run, None);
+                    let text = fs::read_to_string(&own).expect("carried");
+                    assert!(text.contains(next), "{next}: {text}");
+                }
+                step(&run, "review", "s1").expect("record may need it");
+                lines(steps::record(&StepOnlyArgs {
+                    run: run.dir.clone(),
+                    step: "s1".to_owned(),
+                }));
+            }
+            let records = fs::read_to_string(run.dir.join("steps/s1/recorded.tsv")).expect("lines");
+            assert_eq!(records.lines().count(), 2);
+            assert_eq!(recovered(&run, None)[0], "recovered session 1");
+            assert_free(&run);
+        }
+    }
+
+    /// Behavior 5: a hand-back moved aside accounts for itself, not for a
+    /// later one of the same text.
+    #[test]
+    fn a_later_hand_back_outlives_an_older_one_moved_aside() {
+        for kind in KINDS {
+            let (looped, old) = first(kind);
+            agent(&looped, "s", "session 1", None, Says::Ended);
+            let dir = old.dir.join("steps/s1");
+            hand_back(&dir);
+            aged(&dir.join("handback.md"), 60);
+            fs::rename(dir.join("handback.md"), dir.join("handback-changed.md")).expect("aside");
+            hand_back(&dir);
+            break_off(&looped);
+            let run = session(&looped, kind, 2);
+            assert_held(&run, "unrecorded handback.md: ahead s1 doing more ");
+            recovered(&run, None);
+            let own = run.dir.join("steps/s1");
+            fs::rename(own.join("handback.md"), own.join("handback-changed-1.md")).expect("aside");
+            assert_eq!(recovered(&run, None)[0], "recovered session 1");
+            assert_free(&run);
+        }
+    }
+
+    fn skill_hand_back(dir: &Path, finished: &str) {
+        fs::write(
+            dir.join("handback.md"),
+            format!("step: s1\nfinished: {finished}\nwaiting for: lane 2\nmerged: none\nwaiting: none\nstopped: none\nissues: none\n"),
+        )
+        .expect("hand-back");
+    }
+
+    /// Behavior 5: a later agent's brief, written in the second of its
+    /// hand-back, is no record of it.
+    #[test]
+    fn a_skill_brief_is_no_record_of_its_own_result() {
+        for kind in KINDS {
+            let (looped, old) = first(kind);
+            agent(&looped, "s", "session 1", None, Says::Ended);
+            agent(&looped, "k", "s1 skill 2", Some("s"), Says::Ended);
+            let mut table = old.table().expect("table");
+            table.steps[0].kind = StepKind::Skill;
+            old.save_table(&table).expect("table");
+            let dir = old.dir.join("steps/s1");
+            skill_hand_back(&dir, "yes");
+            fs::write(dir.join("brief-skill-2.md"), "x").expect("brief");
+            for name in ["brief-skill-2.md", "handback.md"] {
+                aged(&dir.join(name), 60);
+            }
+            // An unrelated checkpoint after both.
+            old.write("epic.md", "Plan.\n").expect("checkpoint");
+            break_off(&looped);
+            let run = session(&looped, kind, 2);
+            run.save_table(&table).expect("table");
+            assert_held(&run, "unrecorded handback.md: ahead s1 doing finished ");
+        }
+    }
+
+    /// Behavior 5: once recovery's unfinished skill result is recorded, a
+    /// continuation naming the step reports it no more.
+    #[test]
+    fn a_recorded_skill_result_is_not_ahead_again() {
+        for kind in KINDS {
+            let (looped, old) = first(kind);
+            agent(&looped, "s", "session 1", None, Says::Ended);
+            agent(&looped, "k", "s1 skill", Some("s"), Says::Ended);
+            skill_hand_back(&old.dir.join("steps/s1"), "no");
+            break_off(&looped);
+            let run = session(&looped, kind, 2);
+            let mut table = run.table().expect("table");
+            table.steps[0].kind = StepKind::Skill;
+            run.save_table(&table).expect("table");
+            let file = looped.scratch().join("next.md");
+            fs::write(
+                &file,
+                format!(
+                    "#### Where the run stands\nx\n#### First\nCarry {}.\n#### Instructions\nx\n",
+                    old.dir.join("steps/s1").display()
+                ),
+            )
+            .expect("continuation");
+            let ahead = || {
+                lines(carrying::read(&run.dir, Some(&file)))
+                    .iter()
+                    .filter(|line| line.starts_with("ahead s1 "))
+                    .count()
+            };
+            recovered(&run, None);
+            assert_eq!(ahead(), 1);
+            lines(steps::skill_record(&StepOnlyArgs {
+                run: run.dir.clone(),
+                step: "s1".to_owned(),
+            }));
+            assert_eq!(ahead(), 0);
+        }
+    }
+
+    /// Behavior 4: an `already-done` hand-back in the successor closes nothing
+    /// while an earlier fixer works, and closes its issue once it has ended.
+    #[test]
+    fn an_already_done_hand_back_closes_nothing_under_a_fixer() {
+        for kind in KINDS {
+            let (looped, _) = first(kind);
+            let n = names(kind);
+            let (issue, pr) = (format!("{}#2", n.app), format!("{}{}12", n.app, n.change));
+            let forge = &looped.world.forge;
+            forge.add_project(n.app);
+            forge.add_issue(&issue, "Leaf", "A leaf.\n");
+            forge.add_change(&pr, "done-branch", &"a".repeat(40));
+            let mut state = forge.state();
+            state.issues.get_mut(&issue).expect("issue").parent = Some(n.epic.to_owned());
+            let change = state.changes.get_mut(&pr).expect("change");
+            change.state = ChangeState::Merged;
+            change.merge_commit = Some("b".repeat(40));
+            drop(state);
+            agent(&looped, "s", "session 1", None, Says::Ended);
+            agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
+            agent(&looped, "f", "s1 fix 2", Some("o"), Says::Working);
+            break_off(&looped);
+            let run = session(&looped, kind, 2);
+            let dir = run.step_dir("s1").expect("step");
+            hand_back(&dir);
+            let text = fs::read_to_string(dir.join("handback.md")).expect("hand-back");
+            let text = text
+                .replace("verdict: more", "verdict: already-done")
+                .replace("done_by: -", &format!("done_by: {pr}"))
+                .replace("next: implement the rest", "next: -");
+            fs::write(dir.join("handback.md"), text).expect("hand-back");
+            set_test_var("CLAUDE_PLUGIN_ROOT", &looped.root().display().to_string());
+            let record = || {
+                dispatch(ImplementEpicCommand::Record(RecordArgs {
+                    run: run.dir.clone(),
+                    step: "s1".to_owned(),
+                    check: false,
+                    reply: None,
+                }))
+            };
+            let now = || {
+                let open = looped.world.forge.state().issues[&issue].open;
+                (open, run.table().expect("table").steps[0].state)
+            };
+            let refused = record().map(drop).expect_err("a fixer at work");
+            assert!(refused.contains("running agent-f"), "{refused}");
+            assert_eq!(now(), (true, StepState::Doing));
+            agent(&looped, "f", "s1 fix 2", Some("o"), Says::Ended);
+            let printed = lines(record());
+            assert!(
+                printed.contains(&"next already-done".to_owned()),
+                "{printed:?}"
+            );
+            assert_eq!(now(), (false, StepState::Done));
+        }
+    }
+
+    /// Behavior 6: the session watches while the last owner of a session
+    /// broken before its first checkpoint is at work; once it is quiet,
+    /// `recover` asks, frees nothing, and `next` is `blocked`.
+    #[test]
+    fn a_question_raised_during_a_watch_blocks_the_session() {
+        for kind in KINDS {
+            let (looped, _) = first(kind);
+            agent(&looped, "s", "session 1", None, Says::Ended);
+            agent(&looped, "o", "s1 own", Some("s"), Says::Working);
+            break_off(&looped);
+            let run = session(&looped, kind, 2);
+            // The drafted successor has nothing else to do.
+            let mut table = run.table().expect("table");
+            table.steps[1].state = StepState::Done;
+            run.save_table(&table).expect("table");
+            let verdict = || lines(next(&run)).pop().expect("verdict");
+            let watched = recovered(&run, None);
+            assert_eq!(watched.len(), 1, "{watched:?}");
+            assert_eq!(verdict(), "wait");
+            agent(&looped, "o", "s1 own", Some("s"), Says::Quiet);
+            assert_eq!(recovered(&run, None)[0], "asked q1 s1");
+            assert_eq!(verdict(), "blocked");
         }
     }
 

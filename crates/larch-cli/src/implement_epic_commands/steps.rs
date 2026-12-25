@@ -8,7 +8,7 @@ use super::{
     binding::{Pace, is_gitlab, with_forge},
     checkpoint::{durable, not_adopted_line, session_start, unadopt},
     finding, named_step, read_file, read_optional_file,
-    recording::StateLock,
+    recording::{StateLock, keep_line},
     version::Identity,
 };
 use larch_core::implement_epic::{
@@ -18,6 +18,7 @@ use larch_core::implement_epic::{
     handback::{
         OwnerHandback, Verdict, WorkerClaim, check_worker as check_counts, compiled, parse_owner,
         record_owner,
+        recording::{RecordLine, digest},
     },
     limit,
     operator_answers::answerable,
@@ -1540,7 +1541,8 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let protocol = run.protocol()?;
     let dir = run.step_dir(&args.step)?;
-    let text = read_file(&dir.join("handback.md"))?;
+    let file = dir.join("handback.md");
+    let text = read_file(&file)?;
     let handback = skill_step::parse_for(&text, &args.step, protocol)?;
     run.waiting()?;
     let mut lines = Vec::new();
@@ -1601,6 +1603,15 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
             &reports::add_ledger_row(&ledger, &reports::HANDBACK_COLUMNS, &row[1..]),
         )?;
     }
+    if protocol == 2 {
+        let line = RecordLine {
+            digest: digest(text.as_bytes()),
+            path: file.display().to_string(),
+            verdict: handback.verdict().to_owned(),
+            when: jiff::Timestamp::now(),
+        };
+        keep_line(&dir, &line)?;
+    }
     mark_handed_back(&run, &dir)?;
     lines.push(next);
     Ok(Outcome::ok(lines))
@@ -1640,7 +1651,7 @@ fn skill_agent(dir: &Path, step: &str) -> String {
 
 /// The number of the skill step's latest agent's brief: `n` for the highest
 /// `brief-skill-<n>.md` in its directory, else 1 (`brief-skill.md`).
-pub(super) fn skill_brief_number(dir: &Path) -> u32 {
+fn skill_brief_number(dir: &Path) -> u32 {
     super::file_names(dir)
         .iter()
         .filter_map(|name| {

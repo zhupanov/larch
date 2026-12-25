@@ -9,7 +9,7 @@ use super::{
     Outcome, RecoverArgs, Run, Verb,
     binding::Pace,
     bindings,
-    carrying::{carry_step, left_handback},
+    carrying::{carry_step, left_handback, own_waits},
     ledger::{RUN_TSV, ledger, read_pairs, session_runs},
     locks::{Processes as _, SystemProcesses},
     operator_answers::pending,
@@ -264,60 +264,86 @@ impl<'a> Broken<'a> {
             let what = format!("`{}` {why}", agent.chain[0]);
             holds.push(self.hold(kind, self.step_of(&agent.chain), &agent.stem, &what));
         }
+        holds.extend(self.lost_starts(&agents)?);
+        Ok(holds)
+    }
+
+    /// The agents the session's runs show were started, or about to be, that
+    /// are none of those read: by a brief with no hand-back since, else by the
+    /// running list.
+    fn lost_starts(&self, agents: &[SessionAgent]) -> Result<Vec<Hold>, String> {
+        let mut holds = self.lost_briefs(agents)?;
         for old in &self.runs {
-            holds.extend(self.lost_starts(old, &agents)?);
+            let table = old.table()?;
+            for step in old.lists().running {
+                let has_agent = table
+                    .get(&step)
+                    .is_some_and(|row| matches!(row.kind, StepKind::Issue | StepKind::Skill));
+                let read = agents
+                    .iter()
+                    .any(|agent| self.step_of(&agent.chain) == Some(step.as_str()));
+                let brief = format!("{step}/");
+                if has_agent && !read && !holds.iter().any(|hold| hold.who.starts_with(&brief)) {
+                    holds.push(self.hold(
+                        Kind::Unsure,
+                        Some(&step),
+                        &format!("{step}/running"),
+                        &format!("the agent of {step}, which the session had running, is not read"),
+                    ));
+                }
+            }
         }
         Ok(holds)
     }
 
-    /// The agents the run `old` shows were started, or about to be, that are
-    /// none of those read: by a brief newer than its hand-back, else by the
-    /// running list.
-    fn lost_starts(&self, old: &Run, agents: &[SessionAgent]) -> Result<Vec<Hold>, String> {
-        let mut holds = Vec::new();
-        for (step, dir) in swept(old, None)? {
-            let carried = fs::read_to_string(dir.join(CARRIED)).unwrap_or_default();
-            for name in super::file_names(&dir) {
-                let Some((role, number)) = started_by(&name) else {
-                    continue;
-                };
-                let handback = match role {
-                    Role::Fixer => dir.join(format!("fixer-{number}.md")),
-                    _ => dir.join("handback.md"),
-                };
-                let done = modified(&handback) >= modified(&dir.join(&name));
-                let who = description(&step, role, number);
-                if done
-                    || carried.lines().any(|line| line == name)
-                    || agents.iter().any(|agent| agent.chain[0] == who)
-                {
-                    continue;
+    /// The briefs with no hand-back since and no agent read of their own. An
+    /// agent stands for one brief alone, no newer than its start: the two
+    /// fixers of a round have one description.
+    fn lost_briefs(&self, agents: &[SessionAgent]) -> Result<Vec<Hold>, String> {
+        let mut briefs = Vec::new();
+        for old in &self.runs {
+            for (step, dir) in swept(old, None)? {
+                let carried = fs::read_to_string(dir.join(CARRIED)).unwrap_or_default();
+                for name in super::file_names(&dir) {
+                    let Some((role, number)) = started_by(&name) else {
+                        continue;
+                    };
+                    if carried.lines().any(|line| line == name) {
+                        continue;
+                    }
+                    let handback = match role {
+                        Role::Fixer => dir.join(format!("fixer-{number}.md")),
+                        _ => dir.join("handback.md"),
+                    };
+                    let written = modified(&dir.join(&name));
+                    let done = modified(&handback) >= written;
+                    let who = description(&step, role, number);
+                    briefs.push((written, done, step.clone(), name, who));
                 }
+            }
+        }
+        // The newest brief has the fewest agents that can be its own.
+        briefs.sort_by(|a, b| b.cmp(a));
+        let mut taken = BTreeSet::new();
+        let mut holds = Vec::new();
+        for (written, done, step, name, who) in briefs {
+            let written = written.and_then(|time| jiff::Timestamp::try_from(time).ok());
+            let own = agents.iter().find(|agent| {
+                // One with no end holds the step itself.
+                let since = agent.started.map_or_else(
+                    || !matches!(agent.end, AgentEnd::Ended),
+                    |started| written.is_some_and(|written| started >= written),
+                );
+                since && agent.chain[0] == who && !taken.contains(&agent.stem)
+            });
+            if let Some(agent) = own {
+                taken.insert(&agent.stem);
+            } else if !done {
                 holds.push(self.hold(
                     Kind::Unsure,
                     Some(&step),
                     &format!("{step}/{name}"),
-                    &format!(
-                        "`{who}` has a brief and no hand-back, and no agent of that name is read"
-                    ),
-                ));
-            }
-        }
-        let table = old.table()?;
-        for step in old.lists().running {
-            let has_agent = table
-                .get(&step)
-                .is_some_and(|row| matches!(row.kind, StepKind::Issue | StepKind::Skill));
-            let read = agents
-                .iter()
-                .any(|agent| self.step_of(&agent.chain) == Some(step.as_str()));
-            let brief = format!("{step}/");
-            if has_agent && !read && !holds.iter().any(|hold| hold.who.starts_with(&brief)) {
-                holds.push(self.hold(
-                    Kind::Unsure,
-                    Some(&step),
-                    &format!("{step}/running"),
-                    &format!("the agent of {step}, which the session had running, is not read"),
+                    &format!("`{who}` has a brief and no hand-back, and no agent of it is read"),
                 ));
             }
         }
@@ -410,7 +436,8 @@ impl<'a> Broken<'a> {
 }
 
 /// The agent whose brief the step file `name` is: an owner's, a skill agent's
-/// or a fixer's, and its number.
+/// or a fixer's, and its number, a fixer's being its round, the same for the
+/// `brief-fix-<n>-<k>.md` of the one that replaces it.
 fn started_by(name: &str) -> Option<(Role, u32)> {
     let rest = name.strip_prefix("brief-")?.strip_suffix(".md")?;
     [Role::Owner, Role::Skill, Role::Fixer]
@@ -418,7 +445,16 @@ fn started_by(name: &str) -> Option<(Role, u32)> {
         .find_map(|role| {
             let number = match rest.strip_prefix(role.word())? {
                 "" => 1,
-                number => number.strip_prefix('-')?.parse().ok()?,
+                number => {
+                    let number = number.strip_prefix('-')?;
+                    let round = number
+                        .split_once('-')
+                        .filter(|(_, attempt)| {
+                            role == Role::Fixer && attempt.parse::<u32>().is_ok()
+                        })
+                        .map_or(number, |(round, _)| round);
+                    round.parse().ok()?
+                }
             };
             Some((role, number))
         })
@@ -484,21 +520,14 @@ pub fn start_lines(run: &Run) -> Vec<String> {
 /// # Errors
 /// That refusal, or [`held`]'s.
 pub fn refuse(run: &Run, step: &str) -> Result<(), String> {
-    refuse_for(run, step, |hold| {
-        hold.all_steps().iter().any(|name| name == step)
-    })
-}
-
-fn refuse_for(run: &Run, step: &str, holds: impl Fn(&Hold) -> bool) -> Result<(), String> {
     all_holds(run)?
         .iter()
-        .find(|hold| holds(hold))
-        .map_or(Ok(()), |hold| {
-            Err(format!(
-                "step {step} is held for a broken session: {}",
-                hold.line()
-            ))
-        })
+        .find(|hold| hold.all_steps().iter().any(|name| name == step))
+        .map_or(Ok(()), |hold| Err(refusal(step, hold)))
+}
+
+fn refusal(step: &str, hold: &Hold) -> String {
+    format!("step {step} is held for a broken session: {}", hold.line())
 }
 
 /// Refuse a command that would assign, record, land, close or clean a held
@@ -526,13 +555,14 @@ pub fn admit(command: &super::ImplementEpicCommand) -> Result<(), String> {
         if clean {
             return refuse(&run, step);
         }
-        refuse_for(&run, step, |hold| {
-            let free = match hold.kind {
-                Kind::Handback(to_carry) => record || review && !to_carry,
-                _ => false,
-            };
-            !free && hold.steps.iter().any(|name| name == step)
-        })
+        let mut holds = all_holds(&run)?;
+        holds.retain(|hold| hold.steps.iter().any(|name| name == step));
+        let carried = holds.iter().any(|hold| hold.kind == Kind::Handback(false));
+        let free = record || review && carried;
+        holds
+            .iter()
+            .find(|hold| !(free && matches!(hold.kind, Kind::Handback(_))))
+            .map_or(Ok(()), |hold| Err(refusal(step, hold)))
     })
 }
 
@@ -590,7 +620,8 @@ fn confirm(run: &Run, dir: &Path, reference: &str) -> Result<(), String> {
 }
 
 /// Bring each hand-back no session recorded into this run, once nothing that
-/// may still act holds its step, for `record` to take.
+/// may still act holds its step, for `record` to take: one at a time, the
+/// oldest first, so none replaces another still to be recorded.
 fn carry_handbacks(run: &Run) -> Result<Vec<String>, String> {
     let holds = all_holds(run)?;
     let busy: BTreeSet<&String> = holds
@@ -598,17 +629,30 @@ fn carry_handbacks(run: &Run) -> Result<Vec<String>, String> {
         .filter(|hold| !matches!(hold.kind, Kind::Handback(_)))
         .flat_map(|hold| &hold.steps)
         .collect();
-    let mut lines = Vec::new();
-    for hold in holds
-        .iter()
-        .filter(|hold| hold.kind == Kind::Handback(true))
-    {
-        let Some(old) = &hold.old else { continue };
-        for step in hold.steps.iter().filter(|step| !busy.contains(step)) {
-            match carry_step(run, &Run { dir: old.clone() }, step) {
-                Ok(carried) => lines.extend(carried),
-                Err(why) => lines.push(format!("uncarried {step} {}", one_line(&why))),
+    let mut waiting = Vec::new();
+    let mut here = BTreeSet::new();
+    for hold in &holds {
+        let (Kind::Handback(to_carry), Some(old)) = (hold.kind, &hold.old) else {
+            continue;
+        };
+        for step in &hold.steps {
+            if !to_carry || own_waits(run, step)? {
+                here.insert(step);
+            } else if !busy.contains(step) {
+                let file = old.join("steps").join(step).join("handback.md");
+                waiting.push((modified(&file), old, step));
             }
+        }
+    }
+    waiting.sort();
+    let mut lines = Vec::new();
+    for (_, old, step) in waiting {
+        if !here.insert(step) {
+            continue;
+        }
+        match carry_step(run, &Run { dir: old.clone() }, step) {
+            Ok(carried) => lines.extend(carried),
+            Err(why) => lines.push(format!("uncarried {step} {}", one_line(&why))),
         }
     }
     Ok(lines)

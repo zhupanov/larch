@@ -46,7 +46,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// A step's record of hand-backs recorded whole, one line each.
+/// A step's record of hand-backs recorded whole, one line each, by `record`
+/// and `skill-record`.
 pub const RECORDED: &str = "recorded.tsv";
 /// A step's mark of a `record` a forge failure stopped: its line.
 pub const UNRECORDED: &str = "unrecorded";
@@ -526,13 +527,7 @@ impl Walk<'_> {
         if let Some(text) = &left {
             write_atomic(&left_path, &remainder::keep(&tsv, text, &linked))?;
         }
-        let path = self.dir.join(RECORDED);
-        fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .and_then(|mut file| file.write_all(record.render().as_bytes()))
-            .map_err(|error| format!("{}: {error}", path.display()))?;
+        keep_line(self.dir, record)?;
         larch_adapters::remove_file_if_present(&self.dir.join(UNRECORDED))?;
         self.lines.extend(lines);
         // The MRs that merged while a project's approval rules were down go
@@ -545,6 +540,20 @@ impl Walk<'_> {
         );
         Ok(Outcome::ok(self.lines))
     }
+}
+
+/// Add `record` to the `recorded.tsv` of the step directory `dir`.
+///
+/// # Errors
+/// Names the file when it can't be written.
+pub(super) fn keep_line(dir: &Path, record: &RecordLine) -> Result<(), String> {
+    let path = dir.join(RECORDED);
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut file| file.write_all(record.render().as_bytes()))
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// Whether the `reviewed` gate before `agreed` must read the forge for the

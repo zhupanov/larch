@@ -2150,30 +2150,47 @@ fn unread_under(tmpdir: &Path, registry_root: &Path) -> Option<String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
         Err(error) => return unread(registry_root, &error.to_string()),
     };
-    let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     for entry in entries {
         let path = match entry {
             Ok(entry) => entry.path(),
             Err(error) => return unread(registry_root, &error.to_string()),
         };
-        let row = path.extension().is_some_and(|extension| extension == "env")
-            && fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
-        if !row || read_entry(&path).is_some() {
+        if path.extension().is_none_or(|extension| extension != "env") {
             continue;
         }
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.is_file() || read_entry(&path).is_some() => continue,
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return unread(&path, &error.to_string()),
+        }
         match fs::read_to_string(&path) {
-            // A row whose directory is gone doesn't parse, yet says whose it is.
-            Ok(text) => {
-                let named = text.lines().find_map(|line| line.strip_prefix("TMPDIR="));
-                if named.is_none_or(|named| real(Path::new(named)) == real(tmpdir)) {
-                    return unread(&path, "not a job's registration");
-                }
-            }
+            Ok(text) if names_elsewhere(&text, tmpdir) => {}
+            Ok(_) => return unread(&path, "not a job's registration"),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return unread(&path, &error.to_string()),
         }
     }
     None
+}
+
+/// Whether a registration that doesn't parse still says it is another
+/// directory's than `tmpdir`: its `TMPDIR` row is whole and names one that is
+/// there, or one that is gone, whose rows outlive it.
+fn names_elsewhere(text: &str, tmpdir: &Path) -> bool {
+    let named = text
+        .split_inclusive('\n')
+        .filter_map(|line| line.strip_suffix('\n'))
+        .find_map(|line| line.strip_prefix("TMPDIR="))
+        .map(Path::new)
+        .filter(|named| named.is_absolute() && *named != tmpdir);
+    match named.map(fs::canonicalize) {
+        Some(Ok(named)) => {
+            named.is_dir() && fs::canonicalize(tmpdir).is_ok_and(|tmpdir| tmpdir != named)
+        }
+        Some(Err(error)) => error.kind() == io::ErrorKind::NotFound,
+        None => false,
+    }
 }
 
 /// Each job left under `tmpdir`, by its bgjob step and pid, and why there may
