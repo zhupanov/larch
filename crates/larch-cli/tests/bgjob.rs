@@ -31,6 +31,9 @@ const DEADLINE: Duration = Duration::from_secs(20);
 struct Sandbox {
     root: TempDir,
     children: Vec<Child>,
+    /// The phase barriers of the jobs to come, once [`Sandbox::hold_budget`] is
+    /// called.
+    barriers: Option<PathBuf>,
 }
 
 impl Sandbox {
@@ -38,6 +41,7 @@ impl Sandbox {
         Self {
             root: TempDir::new().expect("sandbox"),
             children: Vec::new(),
+            barriers: None,
         }
     }
 
@@ -53,6 +57,21 @@ impl Sandbox {
         path
     }
 
+    /// Keep each daemon started from here on from judging its budget until
+    /// [`Sandbox::release_budget`]. Without this, a short budget can end on a
+    /// loaded machine before the job's command has done anything, and the test
+    /// has no kill to look at.
+    fn hold_budget(&mut self) {
+        let barriers = self.session("barriers");
+        fs::write(barriers.join("before-worker-reap.armed"), "").expect("arm barrier");
+        self.barriers = Some(barriers);
+    }
+
+    fn release_budget(&self) {
+        let barriers = self.barriers.as_ref().expect("a held budget");
+        fs::write(barriers.join("before-worker-reap.release"), "").expect("release barrier");
+    }
+
     fn larch(&self) -> AssertCommand {
         let mut command = AssertCommand::cargo_bin("larch").expect("larch binary");
         command
@@ -66,6 +85,9 @@ impl Sandbox {
             .env_remove("LARCH_RUN_ID")
             .env_remove(ENV_TEST_BGJOB_PHASE_BARRIER_DIR)
             .env_remove(ENV_TEST_BGJOB_STARTUP_ACK_TIMEOUT_S);
+        if let Some(barriers) = &self.barriers {
+            command.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, barriers);
+        }
         command
     }
 
@@ -107,7 +129,24 @@ impl Drop for Sandbox {
             let _ = child.kill();
             let _ = child.wait();
         }
+        // A test that failed while it held a budget has left its job running.
+        if let Some(barriers) = &self.barriers {
+            let _ = fs::write(barriers.join("before-worker-reap.release"), "");
+            let deadline = Instant::now() + DEADLINE;
+            while has_job_row(&self.root.path().join("registry")) && Instant::now() < deadline {
+                sleep(POLL);
+            }
+        }
     }
+}
+
+/// Whether a job is still in `registry`.
+fn has_job_row(registry: &Path) -> bool {
+    fs::read_dir(registry).is_ok_and(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .any(|entry| entry.path().extension().is_some_and(|end| end == "env"))
+    })
 }
 
 fn started_pgid(stdout: &str, step: &str) -> i32 {
@@ -1091,19 +1130,29 @@ fn result_publication_failure_retains_a_recoverable_transaction() {
 
 #[test]
 fn budget_expiry_reports_timeout_and_kills_the_child_group() {
-    let sandbox = Sandbox::new();
+    let mut sandbox = Sandbox::new();
+    sandbox.hold_budget();
     let tmpdir = sandbox.session("budget-expiry");
+    let file = tmpdir.join("written");
     let stdout = start(
         &sandbox,
         "budget-expiry",
         &tmpdir,
         "1",
         std::process::id().try_into().expect("pid"),
-        &["/bin/sh", "-c", "while true; do sleep 1; done"],
+        &[
+            "/bin/sh",
+            "-c",
+            "echo $$ > \"$0\"; while true; do sleep 1; done",
+            file.to_str().expect("path"),
+        ],
     );
     let pgid = started_pgid(&stdout, "budget-expiry");
     let row = registry_row(&sandbox, "budget-expiry");
     let child_pid = read_entry(&row).expect("registry entry").child.pid;
+    let command_pid = written_pid(&file);
+    assert!(pid_is_live(command_pid) && pid_is_live(child_pid));
+    sandbox.release_budget();
 
     let settled = wait_until_settled(&sandbox, "budget-expiry", &tmpdir);
     assert!(settled.contains("BGJOB_STATUS=DONE"), "{settled:?}");
@@ -1119,19 +1168,27 @@ fn budget_expiry_reports_timeout_and_kills_the_child_group() {
         "timeout left child {child_pid} alive"
     );
     assert_group_gone(pgid, "timeout");
+    assert!(!pid_is_live(command_pid), "timeout left the command alive");
 }
 
 #[test]
 fn budget_expiry_kills_a_child_that_execs_a_different_program() {
-    let sandbox = Sandbox::new();
+    let mut sandbox = Sandbox::new();
+    sandbox.hold_budget();
     let tmpdir = sandbox.session("budget-exec");
+    let file = tmpdir.join("written");
     let stdout = start(
         &sandbox,
         "budget-exec",
         &tmpdir,
         "3",
         std::process::id().try_into().expect("pid"),
-        &["/bin/sh", "-c", "sleep 1; exec sleep 60"],
+        &[
+            "/bin/sh",
+            "-c",
+            "sleep 1; echo $$ > \"$0\"; exec sleep 60",
+            file.to_str().expect("path"),
+        ],
     );
     let pgid = started_pgid(&stdout, "budget-exec");
     let row = registry_row(&sandbox, "budget-exec");
@@ -1149,6 +1206,9 @@ fn budget_expiry_kills_a_child_that_execs_a_different_program() {
         "the persistent worker must remain an exact identity"
     );
     let child_pid = child.pid;
+    let command_pid = written_pid(&file);
+    wait_for_program(command_pid, "sleep");
+    sandbox.release_budget();
 
     let settled = wait_until_settled(&sandbox, "budget-exec", &tmpdir);
     assert!(settled.contains("BGJOB_STATUS=DONE"), "{settled:?}");
@@ -1158,13 +1218,16 @@ fn budget_expiry_kills_a_child_that_execs_a_different_program() {
         "timeout left exec child {child_pid} alive"
     );
     assert_group_gone(pgid, "timeout after exec");
+    assert!(!pid_is_live(command_pid), "timeout left the command alive");
     assert!(!row.exists(), "timeout retained the registry row");
 }
 
 #[test]
 fn a_target_leader_can_exit_while_a_term_resistant_descendant_remains_owned() {
-    let sandbox = Sandbox::new();
+    let mut sandbox = Sandbox::new();
+    sandbox.hold_budget();
     let tmpdir = sandbox.session("leaderless-target");
+    let file = tmpdir.join("written");
     let stdout = start(
         &sandbox,
         "leaderless-target",
@@ -1174,7 +1237,8 @@ fn a_target_leader_can_exit_while_a_term_resistant_descendant_remains_owned() {
         &[
             "/bin/sh",
             "-c",
-            "(trap '' TERM; while true; do sleep 1; done) & exit 0",
+            "sh -c 'trap \"\" TERM; echo $$ > \"$0\"; while true; do sleep 1; done' \"$0\" & exit 0",
+            file.to_str().expect("path"),
         ],
     );
     let pgid = started_pgid(&stdout, "leaderless-target");
@@ -1185,11 +1249,18 @@ fn a_target_leader_can_exit_while_a_term_resistant_descendant_remains_owned() {
         "the durable group leader must be the persistent worker: {entry:?}"
     );
     assert_eq!(entry.teardown_grace_ms, None, "only epic jobs record one");
+    let descendant = written_pid(&file);
+    assert_eq!(
+        SystemProcessIdentityHost::new().get_pgid(descendant),
+        Some(pgid)
+    );
+    sandbox.release_budget();
 
     let settled = wait_until_settled(&sandbox, "leaderless-target", &tmpdir);
     assert!(settled.contains("BGJOB_STATUS=DONE"), "{settled:?}");
     assert!(settled.contains("BGJOB_RC=timeout"), "{settled:?}");
     assert_group_gone(pgid, "leaderless target descendant");
+    assert!(!pid_is_live(descendant), "timeout left the descendant alive");
     assert!(!row.exists(), "leaderless target retained the registry row");
 }
 
@@ -1242,6 +1313,22 @@ fn written_pid(path: &Path) -> i32 {
     panic!("no PID in {}", path.display());
 }
 
+/// Wait until `pid` runs the program `name`.
+fn wait_for_program(pid: i32, name: &str) {
+    let deadline = Instant::now() + DEADLINE;
+    while Instant::now() < deadline {
+        let output = Command::new("ps")
+            .args(["-o", "comm=", "-p", &pid.to_string()])
+            .output()
+            .expect("ps");
+        if Path::new(String::from_utf8_lossy(&output.stdout).trim()).ends_with(name) {
+            return;
+        }
+        sleep(POLL);
+    }
+    panic!("{pid} never ran {name}");
+}
+
 /// Wait for the result of `step`, which must not be there while the group
 /// `nested` has a member.
 fn assert_no_result_before_the_end_of(tmpdir: &Path, step: &str, nested: i32) {
@@ -1261,7 +1348,8 @@ fn assert_no_result_before_the_end_of(tmpdir: &Path, step: &str, nested: i32) {
 
 #[test]
 fn an_epic_jobs_timeout_waits_for_a_separately_grouped_child() {
-    let sandbox = Sandbox::new();
+    let mut sandbox = Sandbox::new();
+    sandbox.hold_budget();
     let step = "epic-timeout";
     let owner = std::process::id().try_into().expect("pid");
     // The wrapper ends at the TERM and leaves the child behind.
@@ -1275,6 +1363,7 @@ fn an_epic_jobs_timeout_waits_for_a_separately_grouped_child() {
         SystemProcessIdentityHost::new().get_pgid(nested),
         Some(nested)
     );
+    sandbox.release_budget();
 
     let tmpdir = sandbox.session(step);
     assert_no_result_before_the_end_of(&tmpdir, step, nested);
@@ -1473,11 +1562,14 @@ fn a_limited_reap_leaves_a_slow_epic_job_to_a_later_one() {
 /// it: `wait_until_settled` gives up long before the full grace.
 #[test]
 fn an_epic_landing_restores_within_its_grace_and_ends_at_once() {
-    let sandbox = Sandbox::new();
+    let mut sandbox = Sandbox::new();
+    sandbox.hold_budget();
     let step = "epic-restore";
     let owner = std::process::id().try_into().expect("pid");
-    let script = "trap 'sleep 3; echo restored >\"$2\"; exit 0' TERM; while :; do sleep 0.2; done";
+    let script = "trap 'sleep 3; echo restored >\"$2\"; exit 0' TERM; : >\"$2.ready\"; while :; do sleep 0.2; done";
     let (_, file) = start_landing(&sandbox, step, "60", "1", owner, script);
+    wait_for_file(&file.with_extension("ready"), "the landing's trap");
+    sandbox.release_budget();
     let settled = wait_until_settled(&sandbox, step, &sandbox.session(step));
     assert!(settled.contains("BGJOB_RC=timeout"), "{settled:?}");
     assert_eq!(

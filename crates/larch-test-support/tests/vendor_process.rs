@@ -2,12 +2,12 @@ use std::{future::Future, num::NonZeroUsize, pin::Pin, time::Duration};
 
 use larch_adapters::{TokioProcessRunner, runtime::LarchRuntime};
 use larch_core::{
-    ChildEnvironment, ExternalProcessRunner, ExternalProgram, ProcessCancellation,
+    ChildEnvironment, ExternalProcessRunner, ExternalProgram, ProcessCancellation, ProcessError,
     ProcessErrorKind, ProcessRequest, VendorProgram,
 };
 use larch_test_support::{
     NeverCancelled, TestWorkspace, VendorBinarySet, VendorChunk, VendorContractFixture,
-    VendorProcessHarness, VendorRunOptions, VendorScript,
+    VendorProcessHarness, VendorRunOptions, VendorScript, run_to_limit, vendor_ready_file,
 };
 
 const VENDORS: [VendorProgram; 3] = [
@@ -15,21 +15,7 @@ const VENDORS: [VendorProgram; 3] = [
     VendorProgram::Codex,
     VendorProgram::Cursor,
 ];
-const TIMEOUT_AND_CANCELLATION_DELAY: Duration = Duration::from_secs(5);
-
-/// Run each fake once with the long default limit. macOS checks a new executable
-/// file when it first starts, and that can take longer than a short limit.
-fn warm(harness: &VendorProcessHarness, vendors: &[VendorProgram]) {
-    for vendor in vendors {
-        let request = harness
-            .request(&VendorScript::new(*vendor))
-            .expect("warm request");
-        let output = runtime()
-            .block_on(TokioProcessRunner::default().run(request, &NeverCancelled))
-            .expect("warm run");
-        assert!(output.status().success(), "{vendor:?}");
-    }
-}
+const LIMIT: Duration = Duration::from_secs(5);
 
 struct DelayedCancellation(Duration);
 
@@ -41,6 +27,18 @@ impl ProcessCancellation for DelayedCancellation {
     fn cancelled(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(tokio::time::sleep(self.0))
     }
+}
+
+/// Run a never-ending fake into its limit, or into a cancellation after as
+/// long, once it has written all its output.
+fn cut_off(request: ProcessRequest, cancellation: &dyn ProcessCancellation) -> ProcessError {
+    let ready = vendor_ready_file(&request);
+    run_to_limit(
+        LIMIT,
+        move || ready.is_file(),
+        TokioProcessRunner::default().run(request, cancellation),
+    )
+    .expect_err("a never-ending fake must be cut off")
 }
 
 fn binaries() -> VendorBinarySet {
@@ -116,15 +114,10 @@ fn every_vendor_replays_success_and_nonzero_exit() {
 #[test]
 fn every_vendor_replays_timeout_and_cancellation_with_partial_output() {
     let harness = VendorProcessHarness::new(&binaries()).expect("vendor harness");
-    warm(&harness, &VENDORS);
-    // Each case waits for the whole delay, so all of them wait together.
-    std::thread::scope(|scope| {
-        for vendor in VENDORS {
-            let harness = &harness;
-            scope.spawn(move || replays_timeout(harness, vendor));
-            scope.spawn(move || replays_cancellation(harness, vendor));
-        }
-    });
+    for vendor in VENDORS {
+        replays_timeout(&harness, vendor);
+        replays_cancellation(&harness, vendor);
+    }
 }
 
 fn replays_timeout(harness: &VendorProcessHarness, vendor: VendorProgram) {
@@ -132,13 +125,11 @@ fn replays_timeout(harness: &VendorProcessHarness, vendor: VendorProgram) {
     let script = VendorScript::new(vendor)
         .with_chunks([VendorChunk::stdout(partial.clone())])
         .with_never_exit(true);
-    let options = VendorRunOptions::default().with_timeout(TIMEOUT_AND_CANCELLATION_DELAY);
+    let options = VendorRunOptions::default().with_timeout(LIMIT);
     let request = harness
         .request_with(&script, options)
         .expect("timeout request");
-    let error = runtime()
-        .block_on(TokioProcessRunner::default().run(request, &NeverCancelled))
-        .expect_err("never-exit fixture must time out");
+    let error = cut_off(request, &NeverCancelled);
     assert_eq!(error.kind(), ProcessErrorKind::TimedOut, "{vendor:?}");
     let output = error.output().expect("timeout partial output");
     assert_eq!(output.stdout(), partial.as_bytes(), "{vendor:?}");
@@ -149,11 +140,8 @@ fn replays_cancellation(harness: &VendorProcessHarness, vendor: VendorProgram) {
     let script = VendorScript::new(vendor)
         .with_chunks([VendorChunk::stderr(partial.clone())])
         .with_never_exit(true);
-    let cancellation = DelayedCancellation(TIMEOUT_AND_CANCELLATION_DELAY);
     let request = harness.request(&script).expect("cancellation request");
-    let error = runtime()
-        .block_on(TokioProcessRunner::default().run(request, &cancellation))
-        .expect_err("cancelled fixture must stop");
+    let error = cut_off(request, &DelayedCancellation(LIMIT));
     assert_eq!(error.kind(), ProcessErrorKind::Cancelled, "{vendor:?}");
     let output = error.output().expect("cancellation partial output");
     assert_eq!(output.stderr(), partial.as_bytes(), "{vendor:?}");
@@ -169,7 +157,6 @@ fn timed_out_vendor_leaves_no_live_separate_group_descendant() {
     };
 
     let harness = VendorProcessHarness::new(&binaries()).expect("vendor harness");
-    warm(&harness, &[VendorProgram::Codex]);
     let script = VendorScript::new(VendorProgram::Codex)
         .with_never_exit(true)
         .with_descendant_depth(2);
@@ -177,20 +164,25 @@ fn timed_out_vendor_leaves_no_live_separate_group_descendant() {
         .request_with(
             &script,
             VendorRunOptions::default()
-                .with_timeout(TIMEOUT_AND_CANCELLATION_DELAY)
+                .with_timeout(LIMIT)
                 .with_shutdown_grace(Duration::from_millis(100)),
         )
         .expect("descendant request");
-    let error = runtime()
-        .block_on(TokioProcessRunner::default().run(request, &NeverCancelled))
-        .expect_err("hung process tree must time out");
+    // The whole tree is up once its root, child and grandchild are recorded.
+    let ledger = harness.pid_file(0);
+    let error = run_to_limit(
+        LIMIT,
+        move || std::fs::read_to_string(&ledger).is_ok_and(|pids| pids.matches('\n').count() == 3),
+        TokioProcessRunner::default().run(request, &NeverCancelled),
+    )
+    .expect_err("hung process tree must time out");
     assert_eq!(
         error.kind(),
         ProcessErrorKind::TimedOut,
         "unexpected timeout result: {error:?}"
     );
 
-    let pids: Vec<i32> = std::fs::read_to_string(harness.pid_file(1))
+    let pids: Vec<i32> = std::fs::read_to_string(harness.pid_file(0))
         .expect("PID ledger")
         .lines()
         .map(|line| line.parse().expect("numeric PID"))
@@ -399,14 +391,9 @@ fn diagnostic_contracts_include_failure_text_truncation_and_redaction() {
         .load()
         .expect("policy fixture");
     let request = harness
-        .request_with(
-            &policy,
-            VendorRunOptions::default().with_timeout(Duration::from_secs(2)),
-        )
+        .request_with(&policy, VendorRunOptions::default().with_timeout(LIMIT))
         .expect("policy request");
-    let error = runtime
-        .block_on(runner.run(request, &NeverCancelled))
-        .expect_err("policy fixture waits for a watcher");
+    let error = cut_off(request, &NeverCancelled);
     assert_eq!(error.kind(), ProcessErrorKind::TimedOut);
     assert!(
         String::from_utf8_lossy(error.output().expect("policy output").stdout())

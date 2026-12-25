@@ -38,6 +38,8 @@ const DEFAULT_OUTPUT_LIMIT: NonZeroUsize = NonZeroUsize::new(1024 * 1024).unwrap
 pub const VENDOR_FIXTURE_SCRIPT_FILE: &str = ".larch-vendor-script.json";
 /// Per-invocation PID ledger written by descendant test doubles.
 const VENDOR_FIXTURE_PID_FILE: &str = ".larch-vendor-pids";
+/// File a never-ending fake creates once it has written all its output.
+const VENDOR_FIXTURE_READY_FILE: &str = ".larch-vendor-ready";
 
 const VENDOR_FIXTURE_DESCENDANT_DEPTH: &str = "LARCH_VENDOR_FIXTURE_DESCENDANT_DEPTH";
 
@@ -609,6 +611,13 @@ pub fn vendor_test_binary_main(expected: VendorProgram) -> ! {
     std::process::exit(exit_code)
 }
 
+/// Return the file that the never-ending fake of `request` creates once it has
+/// written all its output.
+#[must_use]
+pub fn vendor_ready_file(request: &ProcessRequest) -> PathBuf {
+    request.working_directory().join(VENDOR_FIXTURE_READY_FILE)
+}
+
 fn replay_script(expected: VendorProgram) -> Result<i32, VendorFixtureError> {
     let bytes = read_script_file()?;
     let script = VendorScript::from_json(&bytes)?;
@@ -656,6 +665,10 @@ fn replay_script(expected: VendorProgram) -> Result<i32, VendorFixtureError> {
         writer.flush()?;
     }
     if script.never_exits() {
+        // A descendant runs in the same directory and has no output to wait for.
+        if descendant_depth == script.descendant_depth {
+            fs::write(VENDOR_FIXTURE_READY_FILE, "")?;
+        }
         loop {
             thread::park();
         }
