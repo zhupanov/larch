@@ -34,7 +34,6 @@ use super::{
     work::usage_rows,
     write_atomic,
 };
-use crate::git_command_runtime::exact_name_only_request;
 use larch_adapters::{
     CheckoutRequest, ExactDiffRequest, GitPath, GixRepository, NoopProcessObserver,
     TokioProcessRunner,
@@ -58,8 +57,9 @@ use larch_core::{
         settings::{ProbeLimits, cli_limits, reviewers_setting, round_lock_seconds_setting},
         staging::{
             counts_for_highest, filter_answers, filter_findings, finding_numbers, forge_merge_base,
-            heads_text, highest, is_full_id, issue_text, output_name, parse_before, parse_numbers,
-            parse_paths, parse_round, pr_text, prompt, shortstat, stacked_on, stage_name,
+            heads_text, highest, is_full_id, issue_text, listed_paths, parse_before, parse_numbers,
+            parse_paths, parse_round, paths_collide, pr_text, prompt, shortstat, stacked_on,
+            stage_name,
         },
         utc_now,
     },
@@ -76,13 +76,19 @@ use std::{
     time::Instant,
 };
 
+mod apart;
 mod work;
+
+use apart::{Apart, Held, Unheld};
 
 /// Most bytes of one diff kept; a longer one is refused, never cut.
 const DIFF_LIMIT: usize = 64 * 1024 * 1024;
 
 /// The exit of a call stopped by a signal.
 const STOPPED_EXIT: u8 = 143;
+
+/// The exit of a call another call kept from starting: no attempt spent.
+const BUSY_EXIT: u8 = 1;
 
 /// The exit of a call that failed and earns its one retry.
 const FAILED_EXIT: u8 = 2;
@@ -429,8 +435,23 @@ pub async fn review_cli(
     owner_voted(&target.dir, &request)?;
     let of = (request.step.as_str(), request.round);
     round_inputs::held(forge, run, of, &request.prs, request.post.is_some()).await?;
-    let mut session = Session::of(&target.dir, &request)?;
+    let apart = Apart::new(run, &request, setup.limits)?;
     let mut lines = Vec::new();
+    let unheld = |unheld, mut lines: Vec<String>| match unheld {
+        Unheld::Busy(line) => {
+            lines.push(line);
+            Ok(Outcome::with_code(lines, BUSY_EXIT))
+        }
+        Unheld::Failed(why) => Err(why),
+    };
+    // The conversation is held from before its session is read for good
+    // until the call ends, so no other call's answer, usage or total comes
+    // between (#9783).
+    let (mut session, mut held) = match hold_session(&apart, &target.dir, &request).await {
+        Ok(held) => held,
+        Err(why) => return unheld(why, lines),
+    };
+    let before = session.resume.clone();
     let handle = match session.confirm(forge, &request, &target, &mut lines).await {
         Ok(handle) => handle,
         Err(why) => {
@@ -438,6 +459,18 @@ pub async fn review_cli(
             return Ok(Outcome::with_code(lines, FAILED_EXIT));
         }
     };
+    if let Some(id) = session
+        .resume
+        .as_deref()
+        .filter(|_| session.resume != before)
+    {
+        // Let go first: no call waits for one conversation holding another.
+        drop(held.take());
+        held = match apart.conversation(request.cli, id).await {
+            Ok(adopted) => Some(adopted),
+            Err(why) => return unheld(why, lines),
+        };
+    }
     match fs::symlink_metadata(target.path()) {
         Ok(meta) if meta.file_type().is_file() => {
             match target.post(forge, &request, &session, &mut lines).await {
@@ -464,9 +497,14 @@ pub async fn review_cli(
         }
         Err(_) => {}
     }
+    let _clone = match apart.clone(&request.clone).await {
+        Ok(clone) => clone,
+        Err(why) => return unheld(why, lines),
+    };
     let read = read_step(forge, run, &request).await?;
     let source = start_check(&target.dir, &mut request, &read.changes)?;
-    let staged = stage(forge, run, &request, &read, source).await?;
+    let mut staged = stage(forge, run, &request, &read, source).await?;
+    apart::tell_fault(&mut staged, &target, &request, session.resume.as_deref());
     let mut stop = Stop::new(stop);
     // The first look catches the signals: from here on a stop waits for
     // the usage row. One that came first ends the call before its CLI.
@@ -485,13 +523,45 @@ pub async fn review_cli(
         &mut stop,
     )
     .await?;
+    // A conversation the call started, before another call can learn its id.
+    let started = match &called.result.session_id {
+        Some(id) if session.resume.is_none() && session.held.as_ref() != Some(id) => {
+            apart.conversation(request.cli, id).await.ok()
+        }
+        _ => None,
+    };
     let ended = Ended {
         session: &session,
         called: &called,
         counted,
         total,
     };
-    answer(forge, &request, &staged, &target, &ended, &mut stop, lines).await
+    let outcome = answer(forge, &request, &staged, &target, &ended, &mut stop, lines).await;
+    drop((held, started));
+    outcome
+}
+
+/// Read the reviewer's session of the step and hold its conversation, once
+/// no older larch's call runs: the session as it is while held, and the
+/// hold, none before a first call.
+async fn hold_session(
+    apart: &Apart,
+    dir: &Path,
+    request: &Request,
+) -> Result<(Session, Option<Held>), Unheld> {
+    apart.legacy(dir, &request.clone, request.cli).await?;
+    loop {
+        let session = Session::of(dir, request).map_err(Unheld::Failed)?;
+        let Some(id) = &session.held else {
+            return Ok((session, None));
+        };
+        let held = apart.conversation(request.cli, id).await?;
+        // The call waited for may have replaced or lost the session.
+        let now = Session::of(dir, request).map_err(Unheld::Failed)?;
+        if now.held == session.held {
+            return Ok((now, Some(held)));
+        }
+    }
 }
 
 /// Call the CLI, resuming `handle` from a Codex thread's baseline kept in
@@ -509,18 +579,19 @@ async fn run_cli<F: Future<Output = ()>>(
     handle: Option<&VendorSessionHandle>,
     stop: &mut Stop<F>,
 ) -> Result<(Called, Counted, Option<String>), String> {
-    let called = call_cli(dir, request, setup, staged, handle, stop).await?;
-    let (counted, total) = count_call(dir, request, &called, staged)?;
+    let totals = kept_totals(dir, request.cli);
+    let called = call_cli(&totals, request, setup, staged, handle, stop).await?;
+    let (counted, total) = count_call(dir, &totals, request, &called, staged)?;
     Ok((called, counted, total))
 }
 
-/// Call the CLI, resuming `handle` from a Codex thread's baseline kept in
-/// `dir`.
+/// Call the CLI, resuming `handle` from its thread's baseline among
+/// `totals`.
 ///
 /// # Errors
 /// A request the transport refuses before anything runs.
 async fn call_cli<F: Future<Output = ()>>(
-    dir: &Path,
+    totals: &[String],
     request: &Request,
     setup: &CallSetup<'_>,
     staged: &Staged,
@@ -528,9 +599,7 @@ async fn call_cli<F: Future<Output = ()>>(
     stop: &mut Stop<F>,
 ) -> Result<Called, String> {
     let codex_baseline = match handle {
-        Some(handle) if request.cli == Cli::Codex => {
-            thread_baseline(dir, handle.session_id(), None)
-        }
+        Some(handle) if request.cli == Cli::Codex => thread_baseline(totals, handle.session_id()),
         _ => PanelUsage::default(),
     };
     let call_with = CallWith {
@@ -548,11 +617,12 @@ async fn call_cli<F: Future<Output = ()>>(
 /// removed: the CLI ran, and the call has no row.
 fn count_call(
     dir: &Path,
+    totals: &[String],
     request: &Request,
     called: &Called,
     staged: &Staged,
 ) -> Result<(Counted, Option<String>), String> {
-    let counted = count(dir, request, called, None);
+    let counted = count(totals, request, called);
     let total = keep_total(dir, request, &counted).inspect_err(|_| staged.remove())?;
     Ok((counted, total))
 }
@@ -563,15 +633,22 @@ struct CallWith<'a> {
     codex_baseline: PanelUsage,
 }
 
-/// A Codex thread's highest total kept in the step directory, field by
-/// field; `except` names the call's own total file, never its baseline.
-fn thread_baseline(dir: &Path, thread: &str, except: Option<&str>) -> PanelUsage {
-    let texts: Vec<String> = file_names(dir)
+/// The Codex totals the step directory holds as a call starts: what the
+/// call is counted from, whatever another call keeps meanwhile (#9783).
+fn kept_totals(dir: &Path, cli: Cli) -> Vec<String> {
+    if cli != Cli::Codex {
+        return Vec::new();
+    }
+    file_names(dir)
         .into_iter()
-        .filter(|name| rounds::is_codex_total(name) && Some(name.as_str()) != except)
+        .filter(|name| rounds::is_codex_total(name))
         .filter_map(|name| fs::read_to_string(dir.join(name)).ok())
-        .collect();
-    baseline(thread, texts.iter().map(String::as_str))
+        .collect()
+}
+
+/// A Codex thread's highest total among `totals`, field by field.
+fn thread_baseline(totals: &[String], thread: &str) -> PanelUsage {
+    baseline(thread, totals.iter().map(String::as_str))
 }
 
 /// What a call counts: its own tokens, and for a Codex call that took a
@@ -582,10 +659,10 @@ struct Counted {
 }
 
 /// Count the call's own tokens. A resumed Codex thread's running total less
-/// the highest total kept for the thread it reported (the one it resumed
-/// when it reported none, or a malformed one) is its own; `except` is the
-/// call's own total file once written.
-fn count(dir: &Path, request: &Request, called: &Called, except: Option<&str>) -> Counted {
+/// the highest total kept, as the call started, for the thread it reported
+/// (the one it resumed when it reported none, or a malformed one) is its
+/// own.
+fn count(totals: &[String], request: &Request, called: &Called) -> Counted {
     let result = &called.result;
     let total = result.codex_total.unwrap_or(result.usage);
     let thread = result
@@ -599,7 +676,7 @@ fn count(dir: &Path, request: &Request, called: &Called, except: Option<&str>) -
         };
     };
     let usage = if result.codex_total.is_some() {
-        total.less_baseline(&thread_baseline(dir, &thread, except))
+        total.less_baseline(&thread_baseline(totals, &thread))
     } else {
         total
     };
@@ -1338,6 +1415,7 @@ fn end_of(
 ) -> End {
     let called = ended.called;
     let result = &called.result;
+    apart::forget_fault(target, request);
     match &result.outcome {
         CallOutcome::Answered => {
             lines.push(format!(
@@ -1498,8 +1576,18 @@ fn write_answer(
         }),
         _ => Grammar::Review,
     };
-    let text = panel_answer::file_text(answer, &staged.heads, &grammar);
-    target.write(request.round, session, writer, text)
+    let checked = panel_answer::checked_text(answer, &staged.heads, &grammar);
+    let fault = checked.as_ref().err().cloned();
+    let text = checked.map_err(|fault| fault.to_string());
+    let written = target.write(request.round, session, writer, text);
+    // Only a refusal of its form in a session the step keeps.
+    if let (Err(why), Some(fault)) = (&written, fault)
+        && *why == fault.to_string()
+    {
+        let correction = fault.correction();
+        apart::keep_fault(staged, target, request, &writer.session, &correction);
+    }
+    written
 }
 
 /// A vote's discussion round `k` of its `<n>-<k>`.
@@ -1577,7 +1665,7 @@ fn record_kept(target: &Target, request: &Request) -> Option<String> {
         .map(|why: String| format!("unrecorded kept call: {why}"))
 }
 
-/// Count the call's tokens and append its usage row to the step's
+/// Append the call's usage row, as it was counted, to the step's
 /// `cli-usage.tsv`, the file's header written whole and linked into place
 /// first.
 fn record_usage(
@@ -1587,11 +1675,7 @@ fn record_usage(
     status: &str,
 ) -> std::io::Result<()> {
     let called = ended.called;
-    let usage = if ended.counted.total.is_some() {
-        count(dir, request, called, ended.total.as_deref()).usage
-    } else {
-        ended.counted.usage
-    };
+    let usage = ended.counted.usage;
     let path = dir.join(USAGE_FILE);
     locks::create(&path, &format!("{USAGE_HEADER}\n")).map_err(std::io::Error::other)?;
     let row = [
@@ -1673,6 +1757,8 @@ struct Staged {
     check: Option<Checked>,
     /// The text of the round's record, `None` for a round without one.
     inputs: Option<String>,
+    /// The digest of what the call is asked.
+    assignment: String,
 }
 
 impl Staged {
@@ -1818,6 +1904,7 @@ async fn stage(
         &request.round_text,
         request.cli,
         request.attempt,
+        request.for_cli,
     );
     let scratch = request.clone.join(".git").join("scratch");
     let last = heads
@@ -1827,20 +1914,23 @@ async fn stage(
         .next()
         .ok_or("no open PR")?
         .clone();
-    let stage_dir = scratch.join(&name);
+    let assignment = apart::assignment(&files, |name| {
+        matches!(name, "heads" | "findings.md" | "thread.md")
+    });
+    let (stage_dir, output_dir) = apart::write_stage(&scratch, &name, &files)?;
     let staged = Staged {
         prompt: prompt(
             &stage_dir.display().to_string(),
             &request.clone.display().to_string(),
         ),
         stage_dir,
-        output_dir: scratch.join(output_name(&name)),
+        output_dir,
         workdir: request.clone.clone(),
         heads,
         check,
         inputs,
+        assignment,
     };
-    write_stage(&staged.stage_dir, &staged.output_dir, &files)?;
     if let Err(why) = clone.detach(&last).await {
         let _ = fs::remove_dir_all(&staged.stage_dir);
         let _ = fs::remove_dir_all(&staged.output_dir);
@@ -2019,25 +2109,6 @@ fn highest_of(step_dir: &Path, round: u32, findings: &str) -> Result<u32, String
     Ok(highest(texts.iter().map(String::as_str)))
 }
 
-/// Make the staging directory and its output directory empty, then write
-/// the staged files.
-fn write_stage(stage: &Path, output: &Path, files: &[(String, String)]) -> Result<(), String> {
-    for dir in [stage, output] {
-        match fs::symlink_metadata(dir) {
-            Ok(meta) if meta.is_dir() => fs::remove_dir_all(dir),
-            Ok(_) => fs::remove_file(dir),
-            Err(_) => Ok(()),
-        }
-        .map_err(|error| format!("{}: {error}", dir.display()))?;
-        fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    }
-    for (name, text) in files {
-        let path = stage.join(name);
-        fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
-    }
-    Ok(())
-}
-
 /// The reviewer's clone, read through gix and changed through larch's git
 /// layer.
 struct ReviewClone {
@@ -2157,8 +2228,9 @@ impl ReviewClone {
         Ok(bases)
     }
 
-    /// Refuse an ignored file of the clone where `head` tracks a file of
-    /// that path, which a checkout would overwrite.
+    /// Refuse an ignored file of the clone that `head` tracks a file at,
+    /// under or above, which a checkout would overwrite or remove. The paths
+    /// are compared byte by byte, from a whole listing (#9783).
     async fn check_ignored(&self, head: &str) -> Result<(), String> {
         let repository = self.repository()?;
         let status = repository
@@ -2171,27 +2243,17 @@ impl ReviewClone {
         if status.ignored.is_empty() {
             return Ok(());
         }
-        let names = self
-            .git
-            .cli()?
-            .exact_diff(
-                exact_name_only_request(Some(git_ref("HEAD")?), Some(git_ref(head)?)),
-                &self.git.cancellation,
-            )
-            .await
-            .map_err(|error| failed(&format!("list the files {head} changes"), &error))?;
-        let names = String::from_utf8_lossy(names.output().stdout()).into_owned();
+        let changed = self.diff("HEAD", head, &[], true).await?;
+        let paths = listed_paths(&changed)
+            .map_err(|why| format!("cannot tell the files {head} changes: {why}"))?;
         for ignored in &status.ignored {
-            let ignored = String::from_utf8_lossy(ignored.path.as_bytes());
-            let ignored = ignored.trim_end_matches('/');
-            if let Some(path) = names.lines().find(|path| {
-                *path == ignored
-                    || path
-                        .strip_prefix(ignored)
-                        .is_some_and(|rest| rest.starts_with('/'))
-            }) {
+            let ignored = ignored.path.as_bytes();
+            let ignored = ignored.strip_suffix(b"/").unwrap_or(ignored);
+            if let Some(path) = paths.iter().find(|path| paths_collide(path, ignored)) {
                 return Err(format!(
-                    "the clone's ignored {ignored} is where {head} tracks {path}; remove it first"
+                    "the clone's ignored {} is where {head} tracks {}; remove it first",
+                    String::from_utf8_lossy(ignored),
+                    String::from_utf8_lossy(path)
                 ));
             }
         }

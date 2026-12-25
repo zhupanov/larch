@@ -455,7 +455,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let setup = setup(kind, 2);
             setup.agent("w1", "q6 rewrite", 5_000, Some("t-work"), None);
             let lines = setup.answered("codex", 1);
-            let stage = setup.dir().join("stage-1-codex-1");
+            let stage = setup.dir().join("stage-1-codex-1-call1");
             assert_eq!(lines[0], format!("staged {}", stage.display()));
             assert_eq!(
                 lines.last().map(String::as_str),
@@ -694,7 +694,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let error = steps::brief_at(&setup.brief_args(Some("q6"), "", "rewrite"), Some(ROOT))
                 .expect_err("no agent either");
             assert!(error.contains("not priced yet"), "{error}");
-            assert!(!setup.dir().join("stage-1-cursor-1").exists());
+            assert!(!setup.dir().join("stage-1-cursor-1-call1").exists());
             setup.checkpoint();
             let outcome = setup.call(&setup.args("cursor", 1, 1)).expect("second");
             assert_eq!(
@@ -728,7 +728,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 .expect_err("under way");
             assert!(error.contains("a call of the work is under way"), "{error}");
             assert!(!setup.record.with_extension("args").exists(), "no CLI ran");
-            assert!(!setup.dir().join("stage-1-codex-1").exists());
+            assert!(!setup.dir().join("stage-1-codex-1-call1").exists());
             let error = steps::brief_at(&setup.brief_args(Some("q6"), "", "rewrite"), Some(ROOT))
                 .expect_err("no agent either");
             assert!(error.contains("under way"), "{error}");

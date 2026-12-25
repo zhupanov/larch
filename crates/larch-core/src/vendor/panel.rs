@@ -384,7 +384,6 @@ pub struct CallEnd<'a> {
     pub error_result: bool,
     /// The answer text, empty when none.
     pub answer: &'a str,
-    pub usage: PanelUsage,
     /// The CLI's standard error, and any error text its output held.
     pub error_text: &'a str,
     /// The runner's own error, neither a timeout nor a stop: the CLI could
@@ -431,9 +430,8 @@ pub fn classify(end: &CallEnd<'_>) -> Outcome {
             detail: first_line(message),
         };
     }
-    if end.resumed
-        && ((end.answer.is_empty() && end.usage.is_zero()) || SESSION_LOST.is_match(text))
-    {
+    // Only the CLI saying so: a silent failure keeps the session (#9783).
+    if end.resumed && SESSION_LOST.is_match(text) {
         return Outcome::SessionLost;
     }
     let detail = first_line(text);

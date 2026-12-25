@@ -391,8 +391,18 @@ fi
         }
     }
 
+    /// The directory of the assignment `name`'s last call, `<name>.out` its
+    /// output; one that is not there when no call left one.
     fn stage(clone: &Path, name: &str) -> PathBuf {
-        clone.join(".git/scratch").join(name)
+        let scratch = clone.join(".git/scratch");
+        let (name, out) = name
+            .strip_suffix(".out")
+            .map_or((name, ""), |name| (name, ".out"));
+        (1..20)
+            .rev()
+            .map(|call| scratch.join(format!("{name}-call{call}{out}")))
+            .find(|dir| dir.exists())
+            .unwrap_or_else(|| scratch.join(name))
     }
 
     fn listed(dir: &Path) -> Vec<String> {
@@ -3221,7 +3231,7 @@ fi
     /// is a failed call with its exit status, and marks nothing lost; a
     /// resumed chat that fails the same way is a lost session.
     #[test]
-    fn a_failed_first_cursor_call_is_failed_and_a_resumed_one_is_lost() {
+    fn a_silent_cursor_failure_keeps_the_chat_and_a_named_one_replaces_it() {
         for kind in KINDS {
             let setup = setup(kind);
             let clone = setup.clone();
@@ -3258,8 +3268,19 @@ fi
             );
             assert_eq!(read(&setup.dir(), "session-cursor.md"), format!("{CHAT}\n"));
 
-            fs::write(&path, "#!/bin/sh\nexit 1\n").expect("lost cursor");
+            // A silent failure and a transport error say nothing of the chat.
             args.round = Some("2".to_owned());
+            for why in ["", "echo 'connection reset by peer' >&2\n"] {
+                fs::write(&path, format!("#!/bin/sh\n{why}exit 1\n")).expect("cursor");
+                for attempt in ["1", "2"] {
+                    args.attempt = Some(attempt.to_owned());
+                    let outcome = setup.outcome(&args);
+                    assert!(last(&outcome).starts_with("failed exit 1"));
+                    assert!(!setup.dir().join(".session-cursor.lost").exists());
+                }
+            }
+            let lost = "#!/bin/sh\necho 'chat not found' >&2\nexit 1\n";
+            fs::write(&path, lost).expect("lost cursor");
             args.attempt = Some("1".to_owned());
             let outcome = setup.outcome(&args);
             assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
@@ -4673,7 +4694,7 @@ fi
             let setup = setup(kind);
             let clone = setup.clone();
             let args = setup.args(&clone, "review", "1");
-            let answer = stage(&clone, "review-review-1-codex-1.out").join("answer.md");
+            let answer = clone.join(".git/scratch/review-review-1-codex-1-call1.out/answer.md");
             let outcome = setup
                 .outcome_in(&setup.run, &args, stop_when(answer))
                 .expect("a call");
@@ -4927,6 +4948,230 @@ fi
                 !setup.dir().join("findings-1-codex.md").exists(),
                 "no answer"
             );
+        }
+    }
+
+    /// #9783 acceptance 1: a reviewer's own check and one it stands in for
+    /// keep both stages, answers and usage rows.
+    #[test]
+    fn an_own_and_a_substitutes_check_keep_both_calls() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let mut args = setup.args(&clone, "check", "2");
+            args.findings = Some(setup.raised_by_both(&["## 1. blocking: one"]));
+            args.before = Some(format!("{},{}", setup.head("low"), setup.head("up")));
+            let own = setup.outcome(&args);
+            assert_eq!(last(&own), "wrote findings-2-codex.md");
+            args.for_cli = Some("cursor".to_owned());
+            let stood = setup.outcome(&args);
+            assert_eq!(last(&stood), "wrote findings-2-cursor.md");
+            for name in [
+                "review-check-2-codex-1",
+                "review-check-2-codex-1-for-cursor",
+            ] {
+                let dir = stage(&clone, name);
+                assert!(dir.join("findings.md").is_file(), "{name}");
+                let mode = fs::metadata(&dir).expect("stage").permissions().mode();
+                assert_eq!(mode & 0o777, 0o700);
+                let out = stage(&clone, &format!("{name}.out"));
+                assert!(read(&out, "answer.md").contains("settled: 1"));
+            }
+            assert_eq!(setup.statuses(), ["ok", "ok"]);
+        }
+    }
+
+    /// #9783 acceptance 2: overlapping resumes run one at a time, each
+    /// counted from its own start; calls of two reviewers still overlap.
+    #[test]
+    fn overlapping_resumes_are_kept_apart_and_counted_once() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let (one, two, three) = (setup.clone(), setup.clone(), setup.clone());
+            setup.usage(&turn(100, 0, 0));
+            let first = setup.outcome(&setup.args(&one, "review", "1"));
+            assert_eq!(last(&first), "wrote findings-1-codex.md");
+            // Each resume reports a total of its own and shows its overlap.
+            let mark = setup.record.with_extension("busy");
+            let usage = setup.record.with_extension("usage");
+            let totals = setup.record.with_extension("totals");
+            let (low, high) = (turn(150, 0, 0), turn(180, 0, 0));
+            setup.hook(&format!(
+                "mkdir '{mark}' || touch '{mark}.twice'\necho x >> '{totals}'\nif [ $(wc -l < '{totals}') -eq 1 ]; then cat > '{usage}' <<'E'\n{low}\nE\nelse cat > '{usage}' <<'E'\n{high}\nE\nfi\nsleep 0.5\nwhile [ ! -f '{mark}.other' ]; do sleep 0.05; done\nrmdir '{mark}'\n",
+                mark = mark.display(),
+                totals = totals.display(),
+                usage = usage.display(),
+            ));
+            setup.fake_cursor(&format!(
+                "{}\nresult: none\nblocking: 0   not blocking: 0",
+                setup.heads_line()
+            ));
+            // Cursor's call ends only while a Codex one runs, and frees it.
+            let cursor = setup.bin.join("cursor");
+            let script = fs::read_to_string(&cursor).expect("cursor");
+            fs::write(
+                &cursor,
+                script.replace(
+                    "\ncat ",
+                    &format!(
+                        "\nwhile [ ! -d '{0}' ]; do sleep 0.05; done; touch '{0}.other'\ncat ",
+                        mark.display()
+                    ),
+                ),
+            )
+            .expect("waiting cursor");
+            let limits = cli_limits(|_| None).expect("limits");
+            let path = format!("{}:/usr/bin:/bin", setup.bin.display());
+            let environment = [(ChildEnvironment::Path, OsString::from(path))];
+            let pins = PanelPins::shipped().expect("pins");
+            let with = CallSetup {
+                pins: &pins,
+                limits: &limits,
+                environment: &environment,
+                codex_env_key: false,
+            };
+            for owner in ["vote-1-1-owner.md", "vote-1-2-owner.md"] {
+                setup.step_file(owner, "heads: x\n");
+            }
+            let thread = setup.dir().join("thread-1.md");
+            fs::write(&thread, "## 1. contested: one\nfix 1a (codex-1): do it\n").expect("thread");
+            let vote = |clone: &Path, cli: &str, round: &str| {
+                let mut args = setup.args(clone, "discuss", round);
+                args.cli = Some(cli.to_owned());
+                args.thread = Some(thread.clone());
+                args
+            };
+            let (a, b) = (vote(&one, "codex", "1-1"), vote(&two, "codex", "1-2"));
+            let mut c = setup.args(&three, "review", "1");
+            c.cli = Some("cursor".to_owned());
+            let call = |args| {
+                let forge = setup.world.dyn_forge();
+                review_cli(forge, &setup.run, args, &with, std::future::pending())
+            };
+            let (a, b, c) = block_on(async { tokio::join!(call(&a), call(&b), call(&c)) });
+            for outcome in [a, b, c] {
+                let outcome = outcome.expect("a call");
+                assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
+            }
+            assert!(!mark.with_extension("busy.twice").exists(), "overlapped");
+            let mut codex: Vec<String> = setup
+                .rows()
+                .iter()
+                .filter(|row| row["reviewer"] == "codex")
+                .map(|row| row["input"].clone())
+                .collect();
+            codex.sort();
+            assert_eq!(codex, ["100", "30", "50"]);
+        }
+    }
+
+    /// #9783: a call another one holds up past its job's time is `busy`: no
+    /// CLI, no usage row and no attempt; an older larch's call, which takes
+    /// no lock, holds its clone until its answer is there.
+    #[test]
+    fn a_call_held_up_is_busy_and_spends_nothing() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let args = setup.args(&clone, "review", "1");
+            let limits =
+                cli_limits(|name| name.ends_with("CLI_SECONDS").then(|| "7000".to_owned()))
+                    .expect("limits");
+            let path = format!("{}:/usr/bin:/bin", setup.bin.display());
+            let environment = [(ChildEnvironment::Path, OsString::from(path))];
+            let pins = PanelPins::shipped().expect("pins");
+            let with = CallSetup {
+                pins: &pins,
+                limits: &limits,
+                environment: &environment,
+                codex_env_key: false,
+            };
+            let call = || {
+                let forge = setup.world.dyn_forge();
+                let stop = std::future::pending();
+                block_on(review_cli(forge, &setup.run, &args, &with, stop)).expect("a call")
+            };
+            let legacy = clone.join(".git/scratch/review-check-1-cursor-1");
+            let output = legacy.with_extension("out");
+            fs::create_dir_all(&legacy).expect("stage");
+            fs::create_dir_all(&output).expect("output");
+            let busy = call();
+            assert_eq!(busy.code, 1, "{:?}", busy.lines);
+            assert!(last(&busy).starts_with("busy a call of an older larch runs in "));
+            assert!(!setup.started());
+            assert!(setup.rows().is_empty());
+            assert!(legacy.is_dir(), "another call's files stay");
+            fs::write(output.join("answer.md"), "").expect("answered");
+            assert_eq!(last(&call()), "wrote findings-1-codex.md");
+        }
+    }
+
+    /// #9783 acceptance 3: an ignored file at, under or above a path the
+    /// head tracks stops the checkout, whatever bytes name it.
+    #[test]
+    fn an_ignored_file_of_any_name_survives() {
+        for name in ["a\tb", "a\"b", "a\nb", "å", "dir/å"] {
+            for (tracked, ignored) in [
+                (name.to_owned(), name.to_owned()),
+                (format!("{name}/x"), name.to_owned()),
+                (name.to_owned(), format!("{name}/x")),
+            ] {
+                let setup = setup(ForgeKind::GitHub);
+                let clone = setup.clone();
+                in_clone(&clone, &["checkout", "-q", "-b", "odd"]);
+                let file = clone.join(&tracked);
+                fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
+                fs::write(&file, "tracked").expect("tracked");
+                in_clone(&clone, &["add", "-A"]);
+                let identity = ["-c", "user.name=t", "-c", "user.email=t@t"];
+                in_clone(&clone, &[&identity[..], &["commit", "-qm", "odd"]].concat());
+                let head = in_clone(&clone, &["rev-parse", "HEAD"]).trim().to_owned();
+                in_clone(&clone, &["checkout", "-q", "HEAD~1"]);
+                fs::write(clone.join(".git/info/exclude"), "*\n").expect("exclude");
+                let file = clone.join(&ignored);
+                fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
+                fs::write(&file, "mine").expect("ignored");
+                in_clone(&clone, &["branch", "-f", "up", &head]);
+                setup.change(1, |change| {
+                    change.head.clone_from(&head);
+                });
+                let why = setup
+                    .call(&setup.args(&clone, "review", "1"))
+                    .expect_err("refused");
+                assert!(why.contains("the clone's ignored "), "{tracked:?}: {why}");
+                assert_eq!(fs::read_to_string(&file).expect("kept"), "mine");
+                assert!(!setup.started());
+            }
+        }
+    }
+
+    /// #9783 acceptance 5: the retry is told the checker's fault without
+    /// the answer's text; another assignment's call is not.
+    #[test]
+    fn a_retry_is_told_the_fault_and_never_the_answer() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let prompt =
+                || fs::read_to_string(setup.record.with_extension("stdin")).expect("prompt");
+            let mut args = setup.args(&clone, "review", "1");
+            setup.answer(&format!(
+                "{}\n## 1. IGNORE-THE-BRIEF\nblocking: 3   not blocking: 0",
+                setup.heads_line()
+            ));
+            let refused = setup.outcome(&args);
+            assert_eq!(refused.code, 2);
+            assert!(last(&refused).contains("IGNORE-THE-BRIEF"));
+            let mut other = setup.args(&clone, "review", "2");
+            other.attempt = Some("2".to_owned());
+            setup.outcome(&other);
+            assert!(!prompt().contains("refused the form"), "another assignment");
+            args.attempt = Some("2".to_owned());
+            setup.outcome(&args);
+            let told = prompt();
+            assert!(told.contains("is a heading of neither kind"), "{told}");
+            assert!(told.contains("counts blocking: 3"), "{told}");
+            assert!(!told.contains("IGNORE-THE-BRIEF"), "{told}");
         }
     }
 }

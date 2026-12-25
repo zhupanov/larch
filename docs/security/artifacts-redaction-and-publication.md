@@ -727,6 +727,15 @@ projection generation and validation, the local pattern scan when installed,
 and the required CI scanner jobs. Scanner success does not supersede the
 confidentiality classes in this document.
 
+## `/implement-epic` reviewer calls
+
+Each `review-cli` call keeps its staged files and its CLI's raw output in
+directories of its own under the reviewer clone's `.git/scratch/`, mode `0700`.
+No later call removes or reuses them, and none is published; they go when the
+clone is deleted. A failed call's staged files are removed and its raw output
+stays. The `.<file>.refused-<cli>` record of a refused answer holds the checker's
+words, never the answer's, and stays in the step directory.
+
 ## `/implement-epic` session comments and carried files
 
 Each write of a session's `timeline`, `anomalies` or `costs` comment is one

@@ -1,7 +1,7 @@
 //! `review-cli --work`: one reviewer call of a work outside steps (#9184).
 //!
 //! No PR and no clone: the work's inputs are copied into a staging
-//! directory `steps/@<qref>/stage-<n>-<cli>-<attempt>/` beside `brief.md`,
+//! directory `steps/@<qref>/stage-<n>-<cli>-<attempt>-call<k>/` beside `brief.md`,
 //! and the CLI runs there. One session per reviewer for the work, resumed
 //! at each round, with a step's rules for a lost one. The answer is
 //! `result: agreed` or numbered open points, written to
@@ -12,8 +12,8 @@
 
 use super::{
     CallSetup, End, Ended, FAILED_EXIT, Outcome, Posted, ReviewCliArgs, Run, STOPPED_EXIT, Session,
-    Staged, Stop, Target, USAGE_FILE, Verb, Written, call_cli, count_call, end_of, note_replaced,
-    read_file, unrecorded, write_stage,
+    Staged, Stop, Target, USAGE_FILE, Verb, Written, apart, call_cli, count_call, end_of,
+    kept_totals, note_replaced, read_file, unrecorded,
 };
 use crate::implement_epic_commands::{
     locks,
@@ -22,7 +22,7 @@ use crate::implement_epic_commands::{
 use larch_core::{
     implement_epic::{
         panel_pins::{PanelPins, Role},
-        staging::{output_name, parse_round},
+        staging::parse_round,
         work,
     },
     reviewer_panel::check_request,
@@ -180,19 +180,21 @@ pub(super) async fn review_cli(
     // A call that ended between the check and the hold.
     priced(run, &dir).map_err(refused)?;
     let name = work::stage_name(request.round, request.cli.as_str(), request.attempt);
-    let stage_dir = dir.join(&name);
+    let assignment = apart::assignment(&inputs, |_| true);
     let mut files = inputs;
     files.push(("brief.md".to_owned(), request.brief.clone()));
-    let staged = Staged {
+    let (stage_dir, output_dir) = apart::write_stage(&dir, &name, &files).map_err(refused)?;
+    let mut staged = Staged {
         prompt: work::prompt(&stage_dir.display().to_string()),
         workdir: stage_dir.clone(),
-        output_dir: dir.join(output_name(&name)),
+        output_dir,
         stage_dir,
         heads: Vec::new(),
         check: None,
         inputs: None,
+        assignment,
     };
-    write_stage(&staged.stage_dir, &staged.output_dir, &files).map_err(refused)?;
+    apart::tell_fault(&mut staged, &target, &request, session.resume.as_deref());
     let mut lines = vec![format!("staged {}", staged.stage_dir.display())];
     let mut stop = Stop::new(stop);
     if stop.arrived().await {
@@ -201,10 +203,19 @@ pub(super) async fn review_cli(
         lines.push("stopped".to_owned());
         return Ok(Outcome::with_code(lines, STOPPED_EXIT));
     }
-    let called = call_cli(&dir, &request, setup, &staged, handle.as_ref(), &mut stop)
-        .await
-        .map_err(refused)?;
-    let (counted, total) = count_call(&dir, &request, &called, &staged).inspect_err(|why| {
+    let totals = kept_totals(&dir, request.cli);
+    let called = call_cli(
+        &totals,
+        &request,
+        setup,
+        &staged,
+        handle.as_ref(),
+        &mut stop,
+    )
+    .await
+    .map_err(refused)?;
+    let counting = count_call(&dir, &totals, &request, &called, &staged);
+    let (counted, total) = counting.inspect_err(|why| {
         // The CLI ran: a call with no row is unpriced, and the hold stays
         // unless that is written down.
         if keep_unrecorded(&dir, &request, &format!("unrecorded {USAGE_FILE} {why}")) {
@@ -250,7 +261,7 @@ struct Answered<'a> {
 /// Nothing is posted.
 async fn answer<F: Future<Output = ()>>(
     request: &super::Request,
-    end: &Answered<'_>,
+    answered: &Answered<'_>,
     stop: &mut Stop<F>,
     mut lines: Vec<String>,
 ) -> Outcome {
@@ -259,10 +270,10 @@ async fn answer<F: Future<Output = ()>>(
         target,
         ended,
         calling,
-    } = *end;
+    } = *answered;
     let session = ended.session;
     let end = end_of(request, ended, target, &mut lines, |id| {
-        write(target, session, id, &ended.called.result.answer)
+        write(request, answered, id)
     });
     let status = end.status(staged);
     let recorded = unrecorded(&target.dir, request, ended, status).is_none_or(|line| {
@@ -288,11 +299,15 @@ async fn answer<F: Future<Output = ()>>(
 ///
 /// # Errors
 /// A malformed answer, or a file that could not be written.
-fn write(target: &Target, session: &Session, id: &str, answer: &str) -> Result<Written, String> {
+fn write(request: &super::Request, end: &Answered<'_>, id: &str) -> Result<Written, String> {
+    let (target, session) = (end.target, end.ended.session);
     if session.resume.is_none() {
         target.link_session(&session.file, id)?;
     }
-    let position = work::parse_answer(answer).map_err(|why| format!("malformed answer: {why}"))?;
+    let position = work::parse_answer(&end.ended.called.result.answer).map_err(|fault| {
+        apart::keep_fault(end.staged, target, request, id, &fault.correction());
+        format!("malformed answer: {fault}")
+    })?;
     let made = locks::create(&target.path(), &work::answer_text(&position))
         .map_err(|why| format!("the file could not be written: {why}"))?;
     Ok(if made { Written::Wrote } else { Written::Kept })

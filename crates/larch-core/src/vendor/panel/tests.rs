@@ -356,21 +356,19 @@ mod panel_tests {
             classify(&ended(1, true, "", "No session slots available")),
             Outcome::Capacity
         );
-        let with_tokens = CallEnd {
-            usage: PanelUsage {
-                input: 3,
-                ..PanelUsage::default()
-            },
-            ..ended(2, true, "", "boom\nmore")
-        };
         assert_eq!(
-            classify(&with_tokens),
+            classify(&ended(2, true, "", "boom\nmore")),
             Outcome::Failed {
                 status: Some(2),
                 detail: "boom".to_owned(),
             }
         );
-        assert_eq!(classify(&ended(1, true, "", "")), Outcome::SessionLost);
+        // An empty answer or a transport error says nothing of the session.
+        for error in ["", "stream disconnected before completion"] {
+            let kept = classify(&ended(1, true, "", error));
+            assert!(matches!(kept, Outcome::Failed { .. }), "{kept:?}");
+            assert!(!kept.starts_new_session());
+        }
         let first = classify(&ended(1, false, "", ""));
         assert_eq!(first.reason(), "exit 1");
         assert!(!first.starts_new_session());
@@ -380,11 +378,6 @@ mod panel_tests {
         };
         assert_eq!(classify(&signalled).reason(), "killed by a signal");
         let empty_answer = CallEnd {
-            usage: PanelUsage {
-                input: 888,
-                output: 83,
-                ..PanelUsage::default()
-            },
             ..ended(0, true, "", "")
         };
         assert_eq!(

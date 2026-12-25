@@ -173,8 +173,9 @@ stages the issue, its comments, each PR's description and diffs into
 `<clone>/.git/scratch/`, so the reviewer reads untrusted forge text only as
 files and runs with no network or forge CLI of its own. The staged files sit
 under `.git`, so they are never a tracked change. Before the call it refuses a
-clone with a tracked-file change, and an ignored file where the reviewed head
-tracks one, because the checkout would overwrite it. The CLI's environment is
+clone with a tracked-file change, and an ignored file at, under or above a path
+the reviewed head changes, compared byte by byte, because the checkout would
+overwrite it. The CLI's environment is
 cleared and given only `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`,
 `TMPDIR`, `OPENAI_API_KEY`, and `CURSOR_API_KEY` when set, plus
 `NO_OPEN_BROWSER=1`.
@@ -186,6 +187,10 @@ writing a file. The file is linked into the step directory under the round lock,
 never written through a link or another entry at its path. With `--post`, only
 that checked file is posted, fenced as a round file through the run's own
 account; the CLI's raw output and error output stay local.
+
+A retry in the same session is told why the form of its last answer was refused.
+The prompt gets the checker's own bounded words alone; text the fault quotes from
+the refused answer is replaced by `…`.
 
 Implementer and fixer lanes are intentionally write-capable. Codex implementers
 use a workspace-write sandbox with explicit repository and output-directory
