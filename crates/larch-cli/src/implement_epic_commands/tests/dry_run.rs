@@ -7,14 +7,14 @@
 //! step runs through the verbs.
 #[cfg(test)]
 mod dry_run_tests {
-    use super::super::{FakeWorkspace, World, block_on, check, lines, names};
+    use super::super::{FakeWorkspace, World, block_on, check, lines, names, rechecked};
     use crate::implement_epic_commands::{
         DraftArgs, FoundArgs, RunArgs, StepArgs, StepOnlyArgs, WaitingAddArgs,
         binding::Pace,
         checkpoint::{check_waiting, checkpoint, finish_epic, start_run},
         landing::{ci_wait, land, record_landing},
         looping::{conclude, prepare, record_answer},
-        scripted::{Formatted, reformat_make, reformat_recheck, reformat_settle, run_chore},
+        scripted::{Formatted, reformat_make, reformat_settle, run_chore},
         steps,
     };
     use larch_core::implement_epic::{
@@ -254,6 +254,7 @@ mod dry_run_tests {
                 changed: true,
                 files: 3,
                 lines: 40,
+                head: "c0ffee1".to_owned(),
             },
             ..FakeWorkspace::default()
         };
@@ -282,14 +283,7 @@ mod dry_run_tests {
         ))
         .expect("record do");
         assert!(settled[0].starts_with("next check"));
-        let checked = block_on(reformat_recheck(
-            fixture.world.dyn_forge(),
-            &fixture.world.pace,
-            run,
-            &workspace,
-            "r1",
-        ))
-        .expect("check");
+        let checked = rechecked(&fixture.world, &workspace, "r1").expect("check");
         assert!(
             checked.last().expect("verdict").starts_with("match "),
             "{checked:?}"

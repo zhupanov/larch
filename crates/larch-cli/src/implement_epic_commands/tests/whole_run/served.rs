@@ -7,7 +7,7 @@ use larch_core::implement_epic::{
     ci::Conclusion,
     forge::{Branch, DefaultCi, Mergeability},
 };
-use larch_test_support::FakePipeline;
+use larch_test_support::{FakePipeline, FakeRunForge};
 use std::{
     cell::Cell,
     fs,
@@ -268,20 +268,25 @@ fn register(harness: &Harness, clone: &Path, project: &str, head: &str) -> Strin
 
 /// A green pipeline for `pr` at `head`, as the forge reports it.
 pub fn green(harness: &Harness, pr: &str, head: &str) {
+    green_on(&harness.world.forge, pr, head);
+}
+
+/// [`green`] on the fake forge itself, as a hook of its calls needs it.
+pub fn green_on(forge: &FakeRunForge, pr: &str, head: &str) {
     let project = project_of(pr);
-    let mut state = harness.world.forge.state();
+    let mut state = forge.state();
     state.contents.insert(
         format!("{project}:{head}:.gitlab-ci.yml"),
         b"test: {}".to_vec(),
     );
     drop(state);
-    harness.world.forge.script_checks(
+    forge.script_checks(
         project,
         head,
         vec![vec![check("test", Conclusion::Success)]],
     );
     let iid = project_of(pr).len() + 1;
-    harness.world.forge.set_head_pipeline(
+    forge.set_head_pipeline(
         pr,
         head.get(..8).unwrap_or(head),
         FakePipeline {

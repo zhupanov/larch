@@ -2,12 +2,12 @@
 //! started once, patient reads, and full SHAs; protocol 1 kept as it was.
 #[cfg(test)]
 mod gating_tests {
-    use super::super::{FakeWorkspace, World, block_on, check, names};
+    use super::super::{FakeWorkspace, World, block_on, check, names, rechecked};
     use crate::implement_epic_commands::{
         CiWaitArgs,
         gating::gated_wait,
         landing::{CiResult, CiStopKind, ci_wait_for, ci_wait_verb, land, land_given, patient},
-        scripted::{reformat_make, reformat_recheck, reformat_settle},
+        scripted::{reformat_make, reformat_settle},
     };
     use larch_core::implement_epic::{
         agreement::RECHECK_FILE,
@@ -1043,7 +1043,7 @@ mod gating_tests {
             let lines = if make {
                 block_on(reformat_make(forge, pace, run, &workspace, "s1"))
             } else {
-                block_on(reformat_recheck(forge, pace, run, &workspace, "s1"))
+                rechecked(&world, &workspace, "s1")
             };
             assert_eq!(starts(&world), 0, "a reformat starts no CI");
             lines.expect("lines").last().expect("verdict").clone()
@@ -1062,9 +1062,7 @@ mod gating_tests {
                     differs: vec!["src/a.rs".to_owned()],
                     ..FakeWorkspace::default()
                 };
-                let (forge, run) = (world.dyn_forge(), &world.run);
-                let lines = reformat_recheck(forge, &world.pace, run, &workspace, "s1");
-                block_on(lines).expect("recheck")
+                rechecked(&world, &workspace, "s1").expect("recheck")
             };
             let given = format!("mr {pr} 2-reformat {HEAD}\ndiffers {pr} {HEAD} src/a.rs");
             let forge = world.dyn_forge();

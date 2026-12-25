@@ -2,7 +2,7 @@
 //! printed it (#9780), on both forges.
 #[cfg(test)]
 mod attempts_tests {
-    use super::super::{FakeWorkspace, World, block_on, check, names};
+    use super::super::{FakeWorkspace, World, block_on, check, names, reviewed_at};
     use crate::implement_epic_commands::{
         attempts::{land, record_landing, record_reformat, reformat_check, reformat_do},
         bindings::set_test_var,
@@ -17,10 +17,16 @@ mod attempts_tests {
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
 
-    /// Steps `s1` and `s2`, each agreed on its own two PRs, all green.
+    /// The full head of PR `number`.
+    fn sha(number: u32) -> String {
+        format!("{number:040}")
+    }
+
+    /// Protocol-2 steps `s1` and `s2`, each reviewed and agreed on its own two PRs, all green.
     fn stacks(kind: ForgeKind) -> World {
         let n = names(kind);
         let world = World::new(kind, n.epic);
+        world.run.write("protocol", "2\n").expect("protocol");
         world.forge.add_project(n.lib);
         let green = vec![vec![check("test", Conclusion::Success)]];
         let mut steps = Vec::new();
@@ -30,12 +36,17 @@ mod attempts_tests {
             let mut step = Step::new(name, StepKind::Issue, Some(&reference));
             step.state = StepState::Agreed;
             for number in [issue + 1, issue + 2] {
-                let (pr, head) = (pr(&world, number), format!("abcde{number}"));
+                let (pr, head) = (pr(&world, number), sha(number));
                 world.forge.add_change(&pr, &format!("b{number}"), &head);
                 world.forge.script_checks(n.lib, &head, green.clone());
+                let config = format!("{}:{head}:.gitlab-ci.yml", n.lib);
+                let contents = &mut world.forge.state().contents;
+                contents.insert(config, b"test: {}".to_vec());
                 step.mr.push(pr);
                 step.head.push(head);
             }
+            let dir = world.run.step_dir(name).expect("dir");
+            reviewed_at(&dir, &step.head.join(","));
             steps.push(step);
         }
         world
@@ -57,7 +68,13 @@ mod attempts_tests {
     }
 
     fn record(world: &World, step: &str, output: &str) -> Result<Vec<String>, String> {
-        block_on(record_landing(world.dyn_forge(), &world.run, step, output))
+        block_on(record_landing(
+            world.dyn_forge(),
+            &world.pace,
+            &world.run,
+            step,
+            output,
+        ))
     }
 
     /// `output` is refused for `s1`, whose row stays as it is.
@@ -159,20 +176,22 @@ mod attempts_tests {
     }
 
     #[test]
-    fn an_older_larchs_landing_is_known_by_its_job_or_by_the_forge() {
+    fn an_older_larchs_landing_is_known_only_by_its_job() {
         for kind in KINDS {
             let world = stacks(kind);
             let one = pr(&world, 11);
-            let red = format!("head {one} abcde11 -\nred {one} failed u");
+            let red = format!("head {one} {} -\nred {one} failed u", sha(11));
             // No job of the step printed it, then another step's did.
             refused(&world, &red);
             job(&world, "s2", "land-1", &red);
             refused(&world, &red);
             let success = format!(
-                "head {one} abcde11 -\nhead {} abcde12 -\nmerged s1",
-                pr(&world, 12)
+                "head {one} {} -\nhead {} {} -\nmerged s1",
+                sha(11),
+                pr(&world, 12),
+                sha(12)
             );
-            assert!(refused(&world, &success).contains("the forge doesn't show"));
+            assert!(refused(&world, &success).contains("no job"));
             job(&world, "s1", "land-1", &red);
             let lines = record(&world, "s1", &red).expect("job");
             assert_eq!(lines.last().map(String::as_str), Some("owner s1 why=red"));
@@ -183,8 +202,100 @@ mod attempts_tests {
                 let changes = &mut world.forge.state().changes;
                 changes.get_mut(&merged).expect("pr").state = ChangeState::Merged;
             }
+            // All merged, yet nothing shows that a landing printed it.
+            assert!(refused(&world, &success).contains("no job"));
+            job(&world, "s1", "land-1", &success);
             let recorded = record(&world, "s1", &success).expect("all merged");
             assert_eq!(recorded[0], "step s1 merged");
+        }
+    }
+
+    /// An earlier landing brought the base into the first PR, merged it and
+    /// died: the row still holds the reviewed head.
+    #[test]
+    fn a_pr_merged_at_an_adopted_head_is_landed_and_recorded() {
+        for kind in KINDS {
+            for same in [true, false] {
+                let world = stacks(kind);
+                let (one, moved) = (pr(&world, 11), sha(99));
+                let mut fake = world.forge.state();
+                let change = fake.changes.get_mut(&one).expect("pr");
+                change.state = ChangeState::Merged;
+                change.head.clone_from(&moved);
+                change.merge_commit = Some(sha(98));
+                change.base_commit = Some(sha(1));
+                fake.trees.insert(sha(11), "reviewed".to_owned());
+                let tree = if same { "reviewed" } else { "other" };
+                fake.trees.insert(moved.clone(), tree.to_owned());
+                drop(fake);
+                let output = landed(&world, "s1");
+                if same {
+                    let head = format!("head {one} {moved} {}", sha(98));
+                    assert!(output.lines().any(|line| line == head), "{output}");
+                    let lines = record(&world, "s1", &output).expect("recorded");
+                    assert_eq!(lines[0], "step s1 merged");
+                    let table = world.run.table().expect("table");
+                    assert_eq!(table.get("s1").expect("s1").head[0], moved);
+                } else {
+                    let why = format!("blocked {one} merged at {moved}, not at {}", sha(11));
+                    assert!(output.ends_with(&why), "{output}");
+                    record(&world, "s1", &output).expect("blocked");
+                    assert_eq!(state(&world, "s1"), StepState::Agreed);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_landing_is_recorded_whole_and_only_for_the_step_it_landed() {
+        for kind in KINDS {
+            let world = stacks(kind);
+            let own = landed(&world, "s1");
+            refused(&world, &own.replace("\nmerged", " \nmerged"));
+            refused(&world, &format!("{own}\n "));
+            for private in ["attempt private words", "attempt s1 1.private1"] {
+                assert!(!refused(&world, private).contains("private"));
+            }
+            let why = refused(&world, "head private a b\nblocked private");
+            assert!(!why.contains("private"), "{why}");
+            // The step is given another issue meanwhile.
+            let edit = |issue: &str| {
+                let mut table = world.run.table().expect("table");
+                table.get_mut("s1").expect("s1").issue = Some(issue.to_owned());
+                world.run.save_table(&table).expect("table");
+            };
+            let lib = names(kind).lib;
+            edit(&format!("{lib}#20"));
+            assert!(refused(&world, &own).contains(&format!("{lib}#10")));
+            edit(&format!("{lib}#10"));
+            record(&world, "s1", &format!("{own}\n")).expect("own");
+        }
+    }
+
+    #[test]
+    fn an_attempt_starts_and_a_result_is_recorded_one_at_a_time() {
+        for kind in KINDS {
+            let world = stacks(kind);
+            let own = landed(&world, "s1");
+            let dir = world.run.step_dir("s1").expect("dir");
+            let lock = dir.join("attempts.lock");
+            assert!(!lock.exists());
+            let line = format!("{} s1 of e\n", std::process::id());
+            fs::write(&lock, line).expect("lock");
+            assert!(refused(&world, &own).contains("another command"));
+            let (forge, workspace) = (world.dyn_forge(), FakeWorkspace::default());
+            let next = land(forge, &world.pace, &world.run, &workspace, "s1", None);
+            block_on(next).expect_err("held");
+            let count = || {
+                fs::read_dir(dir.join("attempts"))
+                    .expect("attempts")
+                    .count()
+            };
+            assert_eq!(count(), 1);
+            // A dead holder's is taken over.
+            fs::write(&lock, "999999999 s1 of e\n").expect("dead");
+            record(&world, "s1", &own).expect("own");
+            assert!(!lock.exists());
         }
     }
 
@@ -192,7 +303,10 @@ mod attempts_tests {
     fn reformats(kind: ForgeKind) -> (World, FakeWorkspace) {
         let n = names(kind);
         let world = World::new(kind, n.epic);
+        world.run.write("protocol", "2\n").expect("protocol");
         world.forge.add_project(n.app);
+        let made = sha(77);
+        world.forge.state().created_head = Some(made.clone());
         let mut steps = Vec::new();
         for (name, issue) in [("r1", 30), ("r2", 40)] {
             let reference = format!("{}#{issue}", n.app);
@@ -205,12 +319,13 @@ mod attempts_tests {
             .save_table(&StateTable::new(steps))
             .expect("table");
         let green = vec![vec![check("test", Conclusion::Success)]];
-        world.forge.script_checks(n.app, "c0ffee1", green);
+        world.forge.script_checks(n.app, &made, green);
         let workspace = FakeWorkspace {
             formatted: Formatted {
                 changed: true,
                 files: 1,
                 lines: 2,
+                head: made,
             },
             ..FakeWorkspace::default()
         };
@@ -230,7 +345,7 @@ mod attempts_tests {
     fn settle(world: &World, step: &str, output: &str) -> Result<Vec<String>, String> {
         let before = world.run.read("state.tsv");
         let (forge, run) = (world.dyn_forge(), &world.run);
-        let settled = block_on(record_reformat(forge, run, step, output));
+        let settled = block_on(record_reformat(forge, &world.pace, run, step, output));
         assert!(settled.is_ok() || world.run.read("state.tsv") == before);
         settled
     }
@@ -261,9 +376,9 @@ mod attempts_tests {
                 let changes = &mut world.forge.state().changes;
                 head.clone_into(&mut changes.get_mut(&pr).expect("pr").head);
             };
-            push("abcdef9");
+            push(&sha(9));
             settle(&world, "r1", &checked).expect_err("a head it never checked");
-            push("c0ffee1");
+            push(&sha(77));
             let lines = settle(&world, "r1", &checked).expect("its own");
             assert_eq!(lines.last().map(String::as_str), Some("next land r1"));
         }
@@ -288,6 +403,94 @@ mod attempts_tests {
             let forge = world.forge.state();
             let made = |call: &&String| call.starts_with("create-change");
             assert_eq!(forge.calls.iter().filter(made).count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_reformat_takes_only_the_projects_own_branch_at_the_pushed_commit() {
+        for kind in KINDS {
+            let n = names(kind);
+            let (world, workspace) = reformats(kind);
+            let fork = format!("{}{}5", n.app, n.change);
+            world.forge.add_change(&fork, "30-reformat", &sha(77));
+            let from = |project: Option<&str>| {
+                let changes = &mut world.forge.state().changes;
+                changes.get_mut(&fork).expect("pr").source_project = project.map(str::to_owned);
+            };
+            for project in [Some("fork/app"), None] {
+                from(project);
+                let made = reformat(&world, &workspace, "r1", false);
+                let why = "full its open PR is from a branch of another project";
+                assert!(made.ends_with(why) && !made.contains("mr "), "{made}");
+            }
+            from(Some(n.app));
+            let made = reformat(&world, &workspace, "r1", false);
+            from(Some("fork/app"));
+            settle(&world, "r1", &made).expect_err("another project's now");
+            from(Some(n.app));
+            settle(&world, "r1", &made).expect("its own");
+
+            // Someone pushed to the new branch before the PR was read.
+            world.forge.state().created_head = Some(sha(78));
+            let (forge, pace, run) = (world.dyn_forge(), &world.pace, &world.run);
+            let made = block_on(reformat_do(forge, pace, run, &workspace, "r2"));
+            assert!(made.expect_err("moved").contains(&sha(77)));
+        }
+    }
+
+    #[test]
+    fn a_recheck_compares_one_read_with_its_own_merge_base() {
+        for kind in KINDS {
+            let (world, workspace) = reformats(kind);
+            let made = reformat(&world, &workspace, "r1", false);
+            settle(&world, "r1", &made).expect("made");
+            // The same record again finds the PR its first try wrote.
+            settle(&world, "r1", &made).expect("again");
+            let row = || {
+                world
+                    .run
+                    .table()
+                    .expect("table")
+                    .get("r1")
+                    .expect("r1")
+                    .clone()
+            };
+            let pr = row().mr[0].clone();
+            let base = |base: &str, head: Option<String>| {
+                let changes = &mut world.forge.state().changes;
+                let change = changes.get_mut(&pr).expect("pr");
+                change.merge_base = Some(base.to_owned());
+                change.merge_base_head = head;
+            };
+            base("ba5e000", Some(sha(5)));
+            let (forge, pace, run) = (world.dyn_forge(), &world.pace, &world.run);
+            let lagging = block_on(reformat_check(forge, pace, run, &workspace, "r1"));
+            assert!(lagging.expect_err("lagging").contains("no merge base"));
+            base("ba5e000", None);
+            let checked = reformat(&world, &workspace, "r1", true);
+            base("ba5e000", Some(sha(5)));
+            settle(&world, "r1", &checked).expect_err("an unverified base");
+            base("ba5e111", None);
+            settle(&world, "r1", &checked).expect_err("another base");
+            base("ba5e000", None);
+            // The step's PR and issue are the attempt's.
+            let kept = row();
+            let edit = |step: Step| {
+                let mut table = world.run.table().expect("table");
+                *table.get_mut("r1").expect("r1") = step;
+                world.run.save_table(&table).expect("table");
+            };
+            let mut other = kept.clone();
+            other.issue = Some(format!("{}#40", names(kind).app));
+            edit(other);
+            settle(&world, "r1", &checked).expect_err("another issue");
+            let mut other = kept.clone();
+            other.mr.clear();
+            other.head.clear();
+            edit(other);
+            settle(&world, "r1", &checked).expect_err("no PR");
+            edit(kept);
+            settle(&world, "r1", &checked).expect("its own");
         }
     }
 }

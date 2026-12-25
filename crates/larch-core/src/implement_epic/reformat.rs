@@ -237,8 +237,8 @@ pub struct MrLine<'a> {
 /// # Errors
 /// Names the line's kind, and what contradicts it.
 pub fn check_output(recheck: bool, output: &str) -> Result<Option<MrLine<'_>>, String> {
-    let lines: Vec<&str> = output.lines().map(str::trim_end).collect();
-    let last = super::last_line(output).trim_end();
+    let lines: Vec<&str> = output.lines().collect();
+    let last = super::last_line(output);
     if last.starts_with("held ") {
         return Ok(None);
     }

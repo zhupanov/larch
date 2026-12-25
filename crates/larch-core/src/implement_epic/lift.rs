@@ -378,11 +378,18 @@ fn markable(reference: &str) -> bool {
 /// hand-back's `approvals:` line, its tabs written as `|`.
 #[must_use]
 pub fn bypassed_note(line: &str) -> Option<String> {
+    let (what, _url) = bypassed(line)?;
+    Some(format!("approvals bypassed {}", what.replace('|', "/")))
+}
+
+/// The `<what>` and `<PR URL>` of a line [`bypassed_note`] reads.
+#[must_use]
+pub fn bypassed(line: &str) -> Option<(String, String)> {
     let line = line.trim().replace('\t', "|");
     let rest = line.strip_prefix("approvals|bypassed|")?;
-    let (what, _url) = rest.rsplit_once('|')?;
+    let (what, url) = rest.rsplit_once('|')?;
     let what = what.trim();
-    (!what.is_empty()).then(|| format!("approvals bypassed {}", what.replace('|', "/")))
+    (!what.is_empty()).then(|| (what.to_owned(), url.trim().to_owned()))
 }
 
 /// `note` with `added` after it and a `; `.

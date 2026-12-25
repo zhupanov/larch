@@ -2326,6 +2326,29 @@ impl Lander<'_> {
         }
     }
 
+    /// Judge the head of a change that merged at another head than expected
+    /// with no merge of this landing's or a known earlier one's: an earlier
+    /// landing can have brought the base in, merged and died. The head is
+    /// adopted as an unexpected one, or `Some` ends the landing.
+    async fn merged_before(
+        &self,
+        attempt: &mut Attempt,
+        change: &ChangeRequest,
+    ) -> Option<Landing> {
+        if change.state != ChangeState::Merged || attempt.sent || change.head == attempt.expected {
+            return None;
+        }
+        let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
+        match self.unexpected(attempt, &project, change).await? {
+            Landing::Conflict { .. } => Some(Landing::Blocked(merged_at(
+                &attempt.pr,
+                &change.head,
+                &attempt.expected,
+            ))),
+            end => Some(end),
+        }
+    }
+
     /// What each pass on an open PR checks first: the table, and under
     /// protocol 2 the `reviewed` gate again for a target it hasn't passed.
     async fn may_go_on(
@@ -2367,6 +2390,9 @@ impl Lander<'_> {
             Ok(change) => change,
             Err(end) => return Ok(Next::Done(Some(end))),
         };
+        if let Some(end) = self.merged_before(attempt, &change).await {
+            return Ok(Next::Done(Some(end)));
+        }
         match change.state {
             ChangeState::Merged if attempt.sent && change.head != attempt.expected => {
                 return self.elsewhere(attempt, &change.head);
@@ -3141,8 +3167,8 @@ pub fn write_round_findings(run: &Run, name: &str, text: &str) -> Result<u32, St
 pub fn land_record(args: &LandRecordArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let output = read_file(&args.file)?;
-    with_forge(&run.epic(), async |forge, _| {
-        super::attempts::record_landing(forge, &run, &args.step, &output)
+    with_forge(&run.epic(), async |forge, pace| {
+        super::attempts::record_landing(forge, pace, &run, &args.step, &output)
             .await
             .map(Outcome::ok)
     })

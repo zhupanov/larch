@@ -9,13 +9,17 @@ use super::{
     binding::Pace,
     bindings,
     landing::{Given, land_given, record_landing as record_landed},
+    locks,
     round_files::write_durable,
-    scripted::{Workspace, reformat_branch, reformat_make, reformat_recheck, reformat_settle},
+    scripted::{
+        ScriptClaim, Workspace, from_project, merge_base, reformat_branch, reformat_make,
+        reformat_recheck, reformat_settle,
+    },
 };
 use crate::bgjob_commands::ENV_JOB;
 use larch_core::implement_epic::{
     attempt::{Attempt, AttemptEnd, AttemptVerb, attempt_line, digest, named, shown},
-    forge::{ChangeRequest, ChangeState, RunForge},
+    forge::{ChangeState, RunForge},
     is_token, landing, last_line, read_dir_optional, read_optional, reformat,
     table::{Step, StepKind, project_of},
 };
@@ -30,6 +34,21 @@ fn step_of(run: &Run, name: &str) -> Result<Step, String> {
     let table = run.table()?;
     let step = table.get(name).ok_or_else(|| format!("no step `{name}`"))?;
     Ok(step.clone())
+}
+
+/// Hold the step's attempts: an attempt is registered, from the read of its
+/// inputs on, and a result recorded, one at a time.
+async fn hold(pace: &Pace, run: &Run, name: &str) -> Result<ScriptClaim, String> {
+    let path = run.step_dir(name)?.join("attempts.lock");
+    let pid = std::process::id();
+    let line = locks::started(pid, &landing::lock_line(pid, name, &run.epic()));
+    if locks::wait_for(pace, &path, &line).await? {
+        return Ok(ScriptClaim { path, line });
+    }
+    Err(format!(
+        "another command holds the attempts of step {name} ({}): run this one again",
+        path.display()
+    ))
 }
 
 /// The run's name: its directory's.
@@ -98,14 +117,17 @@ fn begin(step_dir: &Path, attempt: &mut Attempt) -> Result<(), String> {
     save(step_dir, attempt)
 }
 
-/// Run `work` as `attempt`: its identity first, then its lines with the
-/// attempt's own before them, whose digest the record keeps.
+/// Run `work` as `attempt`: its identity first, which ends the hold on the
+/// step's attempts, then its lines with the attempt's own before them, whose
+/// digest the record keeps.
 async fn run_attempt(
     step_dir: &Path,
+    held: ScriptClaim,
     mut attempt: Attempt,
     work: impl Future<Output = Result<Vec<String>, String>>,
 ) -> Result<Vec<String>, String> {
     begin(step_dir, &mut attempt)?;
+    drop(held);
     let mut lines = work.await?;
     lines.insert(0, attempt_line(&attempt.step, &attempt.id));
     let last = lines.last().map(String::as_str);
@@ -120,14 +142,15 @@ async fn run_attempt(
     Ok(lines)
 }
 
-fn new_attempt(run: &Run, step_dir: &Path, name: &str, verb: AttemptVerb) -> Attempt {
+fn new_attempt(run: &Run, step_dir: &Path, step: &Step, verb: AttemptVerb) -> Attempt {
     Attempt {
         id: String::new(),
         run: run_name(run),
-        step: name.to_owned(),
+        step: step.name.clone(),
         verb,
         job: own_job(step_dir),
         project: String::new(),
+        issue: step.issue.clone(),
         branch: None,
         prs: Vec::new(),
         heads: Vec::new(),
@@ -149,18 +172,21 @@ pub async fn land(
     name: &str,
     given: Given,
 ) -> Result<Vec<String>, String> {
+    let held = hold(pace, run, name).await?;
     let step = step_of(run, name)?;
     let dir = run.step_dir(name)?;
-    let (prs, heads) = given.clone().unwrap_or((step.mr, step.head));
+    let (prs, heads) = given
+        .clone()
+        .unwrap_or_else(|| (step.mr.clone(), step.head.clone()));
     let first = prs.first().and_then(|pr| project_of(pr));
     let attempt = Attempt {
         project: first.unwrap_or("-").to_owned(),
         prs,
         heads,
-        ..new_attempt(run, &dir, name, AttemptVerb::Land)
+        ..new_attempt(run, &dir, &step, AttemptVerb::Land)
     };
     let work = Box::pin(land_given(forge, pace, run, workspace, name, given));
-    run_attempt(&dir, attempt, work).await
+    run_attempt(&dir, held, attempt, work).await
 }
 
 /// `reformat-do`, as an attempt bound to the project and the branch it makes
@@ -175,10 +201,12 @@ pub async fn reformat_do(
     workspace: &dyn Workspace,
     name: &str,
 ) -> Result<Vec<String>, String> {
+    let held = hold(pace, run, name).await?;
     let step = step_of(run, name)?;
     let dir = run.step_dir(name)?;
     let issue = step
         .issue
+        .clone()
         .ok_or_else(|| format!("step `{name}` has no issue"))?;
     let project = project_of(&issue).ok_or("the issue has no project")?;
     let base = match forge.settings(project).await {
@@ -188,26 +216,17 @@ pub async fn reformat_do(
     let attempt = Attempt {
         project: project.to_owned(),
         branch: Some(reformat_branch(&issue)),
-        prs: step.mr,
-        heads: step.head,
+        prs: step.mr.clone(),
+        heads: step.head.clone(),
         base: base.ok().flatten().map(|branch| branch.head),
-        ..new_attempt(run, &dir, name, AttemptVerb::ReformatDo)
+        ..new_attempt(run, &dir, &step, AttemptVerb::ReformatDo)
     };
     let work = reformat_make(forge, pace, run, workspace, name);
-    run_attempt(&dir, attempt, work).await
-}
-
-/// The merge base the forge gives for the change's own head.
-fn merge_base(change: &ChangeRequest) -> Option<&String> {
-    let own = |at: &String| *at == change.head;
-    change
-        .merge_base
-        .as_ref()
-        .filter(|_| change.merge_base_head.as_ref().is_none_or(own))
+    run_attempt(&dir, held, attempt, work).await
 }
 
 /// `reformat-check`, as an attempt bound to the step's PR, its head and the
-/// merge base the formatters start from.
+/// merge base the formatters start from, all of one read.
 ///
 /// # Errors
 /// As [`reformat_recheck`], and a record that can't be kept.
@@ -218,6 +237,7 @@ pub async fn reformat_check(
     workspace: &dyn Workspace,
     name: &str,
 ) -> Result<Vec<String>, String> {
+    let held = hold(pace, run, name).await?;
     let step = step_of(run, name)?;
     let dir = run.step_dir(name)?;
     let pr = step.mr.first().ok_or("the step has no PR")?;
@@ -225,16 +245,22 @@ pub async fn reformat_check(
         .read_change(pr)
         .await
         .map_err(|error| error.to_string())?;
+    let base = merge_base(&change).ok_or_else(|| {
+        format!(
+            "the forge reports no merge base for {pr} at {}: run the command again",
+            change.head
+        )
+    })?;
     let attempt = Attempt {
         project: project_of(pr).ok_or("the PR has no project")?.to_owned(),
         branch: Some(change.branch.clone()),
         prs: vec![pr.clone()],
         heads: vec![change.head.clone()],
-        base: merge_base(&change).cloned(),
-        ..new_attempt(run, &dir, name, AttemptVerb::ReformatCheck)
+        base: Some(base.to_owned()),
+        ..new_attempt(run, &dir, &step, AttemptVerb::ReformatCheck)
     };
-    let work = reformat_recheck(forge, pace, run, workspace, name);
-    run_attempt(&dir, attempt, work).await
+    let work = reformat_recheck(forge, pace, run, workspace, name, change);
+    run_attempt(&dir, held, attempt, work).await
 }
 
 /// The step's attempt whose result `output` is, still its current one; `None`
@@ -341,13 +367,20 @@ fn accept(run: &Run, attempt: Option<Attempt>) -> Result<(), String> {
 /// forge, changing nothing; else as the record itself.
 pub async fn record_landing(
     forge: &dyn RunForge,
+    pace: &Pace,
     run: &Run,
     name: &str,
     output: &str,
 ) -> Result<Vec<String>, String> {
+    let _held = hold(pace, run, name).await?;
     let step = step_of(run, name)?;
     let attempt = attempt_of(run, name, &[AttemptVerb::Land], output)?;
     let refused = |why: String| format!("the landing of {name} is not recorded: {why}");
+    // Shown to be a landing's before any check quotes it.
+    let older = attempt.is_none();
+    if older && older_job(run, name, output)? != Some(AttemptVerb::Land) {
+        return Err(refused(format!("no job of the step printed it: {AGAIN}")));
+    }
     let prs = attempt.as_ref().map_or(&step.mr, |attempt| &attempt.prs);
     let landed = landing::check_output(name, prs, output).map_err(refused)?;
     if let Some(attempt) = &attempt {
@@ -357,24 +390,22 @@ pub async fn record_landing(
                 *head == attempt.heads[index]
                     || attempt.accepted && landed.get(index).is_some_and(|line| line.1 == head)
             });
-        if step.mr != attempt.prs || !same {
+        let bound = step.issue == attempt.issue && same;
+        if !bound || step.mr != attempt.prs {
             return Err(refused(format!(
-                "attempt {attempt} landed {} at {}, and the step is {} at {}",
+                "attempt {attempt} landed {} at {} for {}, and the step is {} at {} for {}",
                 attempt.prs.join(","),
                 attempt.heads.join(","),
+                attempt.issue.as_deref().unwrap_or("-"),
                 step.mr.join(","),
-                step.head.join(",")
+                step.head.join(","),
+                step.issue.as_deref().unwrap_or("-")
             )));
         }
     }
     let success = ["merged", "already-merged"]
         .iter()
-        .any(|word| last_line(output).trim_end() == format!("{word} {name}"));
-    // Only the forge's own word that all merged stands without a job.
-    let older = attempt.is_none();
-    if !success && older && older_job(run, name, output)? != Some(AttemptVerb::Land) {
-        return Err(refused(format!("no job of the step printed it: {AGAIN}")));
-    }
+        .any(|word| last_line(output) == format!("{word} {name}"));
     for (pr, head, commit) in landed.into_iter().filter(|_| success || older) {
         let change = forge
             .read_change(pr)
@@ -402,10 +433,12 @@ pub async fn record_landing(
 /// As [`record_landing`].
 pub async fn record_reformat(
     forge: &dyn RunForge,
+    pace: &Pace,
     run: &Run,
     name: &str,
     output: &str,
 ) -> Result<Vec<String>, String> {
+    let _held = hold(pace, run, name).await?;
     let step = step_of(run, name)?;
     let refused = |why: String| format!("the reformat of {name} is not recorded: {why}");
     let verbs = [AttemptVerb::ReformatDo, AttemptVerb::ReformatCheck];
@@ -420,6 +453,19 @@ pub async fn record_reformat(
     let mr = reformat::check_output(recheck, output).map_err(refused)?;
     let held = last_line(output).starts_with("held ");
     let accepted = attempt.as_ref().is_some_and(|attempt| attempt.accepted);
+    if let Some(attempt) = attempt.as_ref().filter(|_| !held) {
+        // A record made again finds the PR its first try wrote.
+        let written = accepted && mr.is_some_and(|mr| step.mr == [mr.pr]);
+        if step.issue != attempt.issue || step.mr != attempt.prs && !written {
+            return Err(refused(format!(
+                "attempt {attempt} is of {} with PRs [{}], and the step is of {} with PRs [{}]",
+                attempt.issue.as_deref().unwrap_or("-"),
+                attempt.prs.join(","),
+                step.issue.as_deref().unwrap_or("-"),
+                step.mr.join(",")
+            )));
+        }
+    }
     if !held && !accepted && step.kind != StepKind::Reformat {
         return Err(refused(format!("{name} is no reformat step now")));
     }
@@ -445,11 +491,16 @@ pub async fn record_reformat(
             .await
             .map_err(|error| error.to_string())?;
         let checked = attempt.as_ref().filter(|_| recheck);
-        let rebased = checked
-            .and_then(|attempt| attempt.base.as_ref())
-            .is_some_and(|base| merge_base(&change).is_some_and(|now| now != base));
+        // GitHub gives a closed PR no merge base, and falling back for one
+        // rests on no comparison.
+        let compared = change.state == ChangeState::Open || !last_line(output).starts_with("full ");
+        let rebased = checked.is_some_and(|attempt| {
+            let now = merge_base(&change);
+            now != attempt.base.as_deref() && (compared || now.is_some())
+        });
         let moved = checked.is_some_and(|attempt| attempt.heads != [mr.head]);
-        if change.head != mr.head || change.branch != mr.branch || moved || rebased {
+        let own = project.is_some_and(|project| from_project(&change, project));
+        if change.head != mr.head || change.branch != mr.branch || !own || moved || rebased {
             return Err(refused(format!(
                 "{} at {} is not as it was checked at {}: {AGAIN}",
                 mr.pr,
