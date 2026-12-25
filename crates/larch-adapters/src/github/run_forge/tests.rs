@@ -2533,9 +2533,9 @@ mod github_run_forge_tests {
     async fn default_branch_reads() {
         let cancellation = crate::runtime::Cancellation::new();
         let runs = json!({"total_count": 3, "workflow_runs": [
-            {"id": 1, "name": "ci", "head_branch": "main", "event": "push", "run_attempt": 3, "status": "completed"},
-            {"id": 2, "name": "ci", "head_branch": "main", "event": "pull_request", "status": "completed"},
-            {"id": 3, "name": "release", "head_branch": "v1", "event": "push", "status": "completed"}
+            {"id": 1, "name": "ci", "head_branch": "main", "event": "push", "run_attempt": 3, "status": "completed", "conclusion": "failure"},
+            {"id": 2, "name": "ci", "head_branch": "main", "event": "pull_request", "status": "completed", "conclusion": "success"},
+            {"id": 3, "name": "release", "head_branch": "v1", "event": "push", "status": "completed", "conclusion": "success"}
         ]});
         let jobs = json!({"total_count": 1, "jobs": [{"id": 7, "name": "build", "status": "completed",
             "conclusion": "failure", "steps": [{"name": "Set up job", "conclusion": "failure"}]}]});
@@ -2547,7 +2547,7 @@ mod github_run_forge_tests {
                 "GET",
                 "/repos/o/r/commits/c1/status",
                 200,
-                json!({"statuses": []}),
+                listed("statuses", &json!([])),
             ),
         ]);
         let forge = GitHubRunForge::new(&service, &cancellation);
@@ -2591,6 +2591,11 @@ mod github_run_forge_tests {
 
     type Answer = (&'static str, &'static str, u16, Value);
 
+    /// A whole list of `rows` under `key`, as GitHub answers its first page.
+    fn listed(key: &str, rows: &Value) -> Value {
+        json!({"total_count": rows.as_array().map_or(0, Vec::len), key: rows})
+    }
+
     /// The answers of a head's reads: its runs, then each run's jobs.
     fn head_answers(runs: &[Value], jobs: Vec<(&'static str, Value)>) -> Vec<Answer> {
         let mut answers = vec![
@@ -2599,18 +2604,18 @@ mod github_run_forge_tests {
                 "GET",
                 "/repos/o/r/actions/runs",
                 200,
-                json!({"workflow_runs": runs}),
+                listed("workflow_runs", &json!(runs)),
             ),
             (
                 "GET",
                 "/repos/o/r/commits/h1/status",
                 200,
-                json!({"statuses": []}),
+                listed("statuses", &json!([])),
             ),
         ];
         answers.extend(
             jobs.into_iter()
-                .map(|(path, jobs)| ("GET", path, 200, json!({"jobs": jobs}))),
+                .map(|(path, jobs)| ("GET", path, 200, listed("jobs", &jobs))),
         );
         answers
     }
@@ -2854,11 +2859,7 @@ mod github_run_forge_tests {
             failure("publish result=cancelled")
         ]);
         let mut answers = head_answers(&[run], vec![(JOBS_1, jobs)]);
-        // Read once for the runner's messages and once whole, for the gate.
-        answers.extend([
-            ("GET", GATE, 200, messages.clone()),
-            ("GET", GATE, 200, messages),
-        ]);
+        answers.push(("GET", GATE, 200, messages));
         answers.extend(later.map(|(status, runs)| ("GET", LATER, status, runs)));
         let (service, _) = scripted(answers);
         let read = GitHubRunForge::new(&service, &cancellation)
@@ -2929,7 +2930,10 @@ mod github_run_forge_tests {
             ),
             (&stopped, json!({}), 0, 2, "the same commit"),
         ] {
-            let later = json!({"workflow_runs": [with(push_run(3, "success"), &change)]});
+            let later = listed(
+                "workflow_runs",
+                &json!([with(push_run(3, "success"), &change)]),
+            );
             let read = cancelled_push(ended(), jobs.clone(), Some((200, later)))
                 .await
                 .expect("read");
@@ -2949,7 +2953,10 @@ mod github_run_forge_tests {
             &json!({"status": "in_progress", "conclusion": null}),
         );
         for (jobs, left) in [(json!([publish]), 1), (stopped.clone(), 2)] {
-            let later = json!({"workflow_runs": [with(push_run(3, "success"), &next)]});
+            let later = listed(
+                "workflow_runs",
+                &json!([with(push_run(3, "success"), &next)]),
+            );
             let read = cancelled_push(going.clone(), jobs, Some((200, later)))
                 .await
                 .expect("read");
@@ -2962,9 +2969,43 @@ mod github_run_forge_tests {
             .await
             .expect("decided unasked");
         assert_eq!((read.superseded.len(), read.checks.len()), (0, 2));
-        for status in [500, 200] {
-            let read = cancelled_push(ended(), stopped.clone(), Some((status, json!({})))).await;
+        let later = |total: u64, change: &Value| json!({"total_count": total, "workflow_runs": [with(push_run(3, "success"), change)]});
+        for (status, answer) in [
+            (500, json!({})),
+            (200, json!({})),
+            (200, later(2, &json!({}))),
+            (200, later(1, &json!({"run_number": null}))),
+            (200, later(1, &json!({"head_sha": null}))),
+        ] {
+            let read = cancelled_push(ended(), stopped.clone(), Some((status, answer))).await;
             assert!(read.is_err(), "an unread lookup settles nothing");
+        }
+    }
+
+    #[test]
+    fn a_newer_push_is_looked_up_only_among_runs_told_apart() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(unplaced_pushes());
+    }
+
+    async fn unplaced_pushes() {
+        let stopped = json!([job_of(10, "publish", "cancelled")]);
+        let ended = || push_run(1, "cancelled");
+        // The same old run twice, where a newer push would be the second.
+        let twice = with(push_run(1, "cancelled"), &json!({}));
+        let twice = listed("workflow_runs", &json!([twice, twice]));
+        let read = cancelled_push(ended(), stopped.clone(), Some((200, twice))).await;
+        let error = read.expect_err("a run listed twice").detail;
+        assert!(error.ends_with("`workflow_runs` lists 1 twice"), "{error}");
+        // A cancelled run that can't be placed among the pushes.
+        for field in ["workflow_id", "run_number", "head_sha"] {
+            let run = with(ended(), &json!({field: null}));
+            let later = listed("workflow_runs", &json!([push_run(3, "success")]));
+            let read = cancelled_push(run, stopped.clone(), Some((200, later))).await;
+            let error = read.expect_err(field).detail;
+            let why = format!("the cancelled run 1 has no usable `{field}`");
+            assert_eq!(error, why);
         }
     }
 
@@ -2997,6 +3038,265 @@ mod github_run_forge_tests {
             });
     }
 
+    /// A page of `count` green jobs from id `first` on, of `total`.
+    fn job_page(first: u64, count: u64, total: u64) -> Value {
+        let jobs: Vec<Value> = (first..first + count)
+            .map(|id| job_of(id, &format!("job {id}"), "success"))
+            .collect();
+        json!({"total_count": total, "jobs": jobs})
+    }
+
+    /// The gate of a head with one green run, a push, whose jobs and commit
+    /// statuses `lists` answers in turn, and the requests sent; then what the
+    /// default branch reads of the same.
+    async fn gate_with(
+        lists: &[(&'static str, u16, Value)],
+    ) -> (Result<Gate, Failure>, usize, Result<Vec<Check>, Failure>) {
+        let cancellation = crate::runtime::Cancellation::new();
+        let world = || {
+            let mut answers = head_answers(&[push_run(1, "success")], vec![]);
+            answers.retain(|(_, path, _, _)| lists.iter().all(|(listed, _, _)| listed != path));
+            answers.extend(
+                lists
+                    .iter()
+                    .map(|(path, status, page)| ("GET", *path, *status, page.clone())),
+            );
+            scripted(answers)
+        };
+        let (service, log) = world();
+        let gate = GitHubRunForge::new(&service, &cancellation)
+            .gating_ci("o/r#5", "h1")
+            .await;
+        let (service, _) = world();
+        let default = GitHubRunForge::new(&service, &cancellation)
+            .default_branch_checks("o/r", "h1")
+            .await
+            .map(|read| read.checks);
+        let sent = log.lock().expect("log").len();
+        (gate, sent, default)
+    }
+
+    /// Neither gate reads anything from `lists`, for the reason `why`.
+    async fn unread(lists: &[(&'static str, u16, Value)], why: &str) {
+        let (gate, _, default) = gate_with(lists).await;
+        for error in [gate.expect_err(why), default.expect_err(why)] {
+            assert_eq!(error.kind, FailureKind::Other);
+            assert!(error.detail.contains(why), "{why}: {}", error.detail);
+        }
+    }
+
+    #[test]
+    fn a_ci_list_not_known_to_be_whole_is_a_failed_read() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(unwhole_lists());
+    }
+
+    async fn unwhole_lists() {
+        // A failure past the bound, after 1000 green jobs.
+        let mut past: Vec<Value> = (0..10)
+            .map(|page| job_page(page * 100 + 1, 100, 1001))
+            .collect();
+        past.push(job_page(1001, 1, 1001));
+        past[10]["jobs"][0]["conclusion"] = json!("failure");
+        for (pages, why) in [
+            (
+                past,
+                "1001 `jobs` are over the limit of 1000 (10 pages of 100)",
+            ),
+            (
+                vec![job_page(1, 100, 150), json!({})],
+                "page=2: the answer holds no `jobs` list",
+            ),
+            (
+                vec![job_page(1, 100, 150), json!("no object")],
+                "the answer holds no `jobs` list",
+            ),
+            (
+                vec![job_page(1, 100, 250), job_page(1, 100, 250)],
+                "`jobs` lists 1 twice",
+            ),
+            (vec![job_page(1, 60, 70)], "`jobs` ended at 60 of 70"),
+            (
+                vec![job_page(1, 100, 200), job_page(101, 0, 200)],
+                "`jobs` ended at 100 of 200",
+            ),
+            (
+                vec![job_page(1, 100, 150), job_page(101, 50, 151)],
+                "the total of `jobs` changed from 150 to 151 between two pages",
+            ),
+            (vec![job_page(1, 2, 1)], "`jobs` ended at 2 of 1"),
+            (
+                vec![json!({"jobs": []})],
+                "the answer gives no total of `jobs`",
+            ),
+        ] {
+            let lists: Vec<_> = pages.into_iter().map(|page| (JOBS_1, 200, page)).collect();
+            unread(&lists, why).await;
+        }
+        unread(&[(JOBS_1, 502, json!({}))], "returned 502").await;
+    }
+
+    #[test]
+    fn an_entry_that_cannot_be_judged_is_a_failed_read() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(unusable_entries());
+    }
+
+    async fn unusable_entries() {
+        const RUNS: &str = "/repos/o/r/actions/runs";
+        const STATUS: &str = "/repos/o/r/commits/h1/status";
+        let jobs = || (JOBS_1, 200, job_page(1, 1, 1));
+        let run = |change: &Value| {
+            let runs = json!([with(push_run(1, "success"), change)]);
+            (RUNS, 200, listed("workflow_runs", &runs))
+        };
+        let status = json!({"id": 3, "state": "success", "context": "ci"});
+        for (path, key, entry, change, field) in [
+            (
+                JOBS_1,
+                "jobs",
+                job_of(1, "a", "success"),
+                json!({"id": null}),
+                "id",
+            ),
+            (
+                JOBS_1,
+                "jobs",
+                job_of(1, "a", "success"),
+                json!({"name": null}),
+                "name",
+            ),
+            (
+                JOBS_1,
+                "jobs",
+                job_of(1, "a", "success"),
+                json!({"status": 1}),
+                "status",
+            ),
+            (JOBS_1, "jobs", job_of(1, "a", ""), json!({}), "conclusion"),
+            (
+                RUNS,
+                "workflow_runs",
+                push_run(1, "success"),
+                json!({"id": "1"}),
+                "id",
+            ),
+            (
+                RUNS,
+                "workflow_runs",
+                push_run(1, ""),
+                json!({}),
+                "conclusion",
+            ),
+            (
+                STATUS,
+                "statuses",
+                status.clone(),
+                json!({"context": ""}),
+                "context",
+            ),
+            (STATUS, "statuses", status, json!({"state": null}), "state"),
+        ] {
+            let page = listed(key, &json!([with(entry, &change)]));
+            let mut lists = vec![(path, 200, page)];
+            if path != JOBS_1 {
+                lists.push(jobs());
+            }
+            let why = format!("an entry of `{key}` has no usable `{field}`");
+            unread(&lists, &why).await;
+        }
+        for (path, key) in [(RUNS, "workflow_runs"), (STATUS, "statuses")] {
+            let lists = [(path, 200, json!({"total_count": 0})), jobs()];
+            unread(&lists, &format!("the answer holds no `{key}` list")).await;
+        }
+        // Only the default branch's CI leaves runs out by their event and ref.
+        for change in [json!({"event": null}), json!({"head_branch": null})] {
+            let (gate, _, default) = gate_with(&[run(&change), jobs()]).await;
+            assert!(gate.is_ok());
+            assert!(default.is_err());
+        }
+        let (gate, _, default) = gate_with(&[("/repos/o/r", 200, json!({})), jobs()]).await;
+        assert!(gate.is_ok());
+        let error = default.expect_err("no default branch").detail;
+        assert_eq!(error, "/repos/o/r names no default branch");
+    }
+
+    #[test]
+    fn a_state_larch_does_not_know_is_a_failed_read() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(unknown_states());
+    }
+
+    async fn unknown_states() {
+        const RUNS: &str = "/repos/o/r/actions/runs";
+        const STATUS: &str = "/repos/o/r/commits/h1/status";
+        let jobs = || (JOBS_1, 200, job_page(1, 1, 1));
+        let run = |change: &Value| {
+            let runs = json!([with(push_run(1, "success"), change)]);
+            (RUNS, 200, listed("workflow_runs", &runs))
+        };
+        for (field, word) in [("status", "done"), ("conclusion", "succeeded")] {
+            let change = json!({field: word});
+            let why = |key: &str| format!("an entry of `{key}` has no usable `{field}`");
+            let job = listed("jobs", &json!([with(job_of(1, "a", "success"), &change)]));
+            unread(&[(JOBS_1, 200, job)], &why("jobs")).await;
+            unread(&[run(&change), jobs()], &why("workflow_runs")).await;
+        }
+        let status = json!([{"id": 3, "state": "passed", "context": "ci"}]);
+        let lists = [(STATUS, 200, listed("statuses", &status)), jobs()];
+        unread(&lists, "an entry of `statuses` has no usable `state`").await;
+        // A conclusion only a run has.
+        let failed = [run(&json!({"conclusion": "startup_failure"})), jobs()];
+        let (gate, _, _) = gate_with(&failed).await;
+        let Ok(Gate::Ours { checks, .. }) = gate else {
+            panic!("a run that did not start is judged: {gate:?}");
+        };
+        assert!(checks.iter().any(Check::failed));
+    }
+
+    #[test]
+    fn a_whole_ci_list_is_judged_to_its_last_page() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(whole_lists());
+    }
+
+    async fn whole_lists() {
+        let mut last = job_page(201, 5, 205);
+        last["jobs"][4]["conclusion"] = json!("failure");
+        let pages = [
+            (JOBS_1, 200, job_page(1, 100, 205)),
+            (JOBS_1, 200, job_page(101, 100, 205)),
+            (JOBS_1, 200, last),
+        ];
+        let failed = |checks: &[Check]| -> Vec<String> {
+            let failed = checks.iter().filter(|check| check.failed());
+            failed.map(|check| check.job.clone()).collect()
+        };
+        let (gate, _, default) = gate_with(&pages).await;
+        let Ok(Gate::Ours { checks, .. }) = gate else {
+            panic!("a whole list gates the head: {gate:?}");
+        };
+        assert_eq!((checks.len(), failed(&checks)), (205, vec!["205".into()]));
+        assert_eq!(failed(&default.expect("whole")), ["205"]);
+
+        // The total shows a full last page whole, at the limit too.
+        let full: Vec<_> = (0..10)
+            .map(|page| (JOBS_1, 200, job_page(page * 100 + 1, 100, 1000)))
+            .collect();
+        let (gate, sent, _) = gate_with(&full).await;
+        let Ok(Gate::Ours { checks, .. }) = gate else {
+            panic!("1000 of 1000 is whole: {gate:?}");
+        };
+        assert_eq!(checks.len(), 1000);
+        // The repository, its runs, ten pages, the statuses, and the two
+        // reads of the required checks.
+        assert_eq!(sent, 15);
+    }
+
     #[test]
     fn a_gate_that_failed_with_an_infrastructure_failure_is_infrastructure() {
         crate::runtime::LarchRuntime::new()
@@ -3004,18 +3304,99 @@ mod github_run_forge_tests {
             .block_on(gate_reads());
     }
 
-    /// The jobs and annotations of zhupanov/larch's Actions run 51502866640.
+    /// The checks of h1, whose failed gate job 8 has the annotation `pages`:
+    /// the jobs of zhupanov/larch's Actions run 51502866640.
+    async fn gate_checks(pages: Vec<(&'static str, u16, Value)>) -> Result<Vec<Check>, Failure> {
+        let cancellation = crate::runtime::Cancellation::new();
+        let runs = json!({"total_count": 1, "workflow_runs": [
+            {"id": 1, "name": "CI", "status": "completed", "conclusion": "failure"}]});
+        let jobs = json!({"total_count": 2, "jobs": [
+            {"id": 7, "name": "rust-deny", "status": "completed", "conclusion": "failure", "steps": [
+                {"name": "Set up job", "conclusion": "success"},
+                {"name": "Build EmbarkStudios/cargo-deny-action@bb119f7", "conclusion": "failure"}
+            ]},
+            {"id": 8, "name": "rust-gate", "status": "completed", "conclusion": "failure", "steps": [
+                {"name": "Set up job", "conclusion": "success"},
+                {"name": "Require every Rust lane to pass", "conclusion": "failure"},
+                {"name": "Complete job", "conclusion": "success"}
+            ]}
+        ]});
+        let mut answers = vec![
+            ("GET", "/repos/o/r", 200, json!({"default_branch": "main"})),
+            ("GET", "/repos/o/r/actions/runs", 200, runs),
+            ("GET", "/repos/o/r/actions/runs/1/jobs", 200, jobs),
+            (
+                "GET",
+                "/repos/o/r/commits/h1/status",
+                200,
+                listed("statuses", &json!([])),
+            ),
+        ];
+        answers.extend(
+            pages
+                .into_iter()
+                .map(|(path, status, body)| ("GET", path, status, body)),
+        );
+        let (service, _) = scripted(answers);
+        GitHubRunForge::new(&service, &cancellation)
+            .all_checks("o/r", "h1")
+            .await
+    }
+
+    #[test]
+    fn a_malformed_annotation_is_a_failed_read() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(malformed_annotations());
+    }
+
+    async fn malformed_annotations() {
+        const ROUTE: &str = "/repos/o/r/check-runs/8/annotations";
+        const FIRST: &str = "/repos/o/r/check-runs/8/annotations?per_page=100&page=1";
+        const SECOND: &str = "/repos/o/r/check-runs/8/annotations?per_page=100&page=2";
+        let need = json!({"annotation_level": "failure", "message": "rust-deny result=failure"});
+        let exit = with(
+            need.clone(),
+            &json!({"message": "Process completed with exit code 1."}),
+        );
+        let mut full = vec![need; 99];
+        full.push(exit);
+        for (entry, field) in [
+            (json!({}), "annotation_level"),
+            (json!({"message": "own"}), "annotation_level"),
+            (
+                json!({"annotation_level": "fatal", "message": "own"}),
+                "annotation_level",
+            ),
+            (json!({"annotation_level": "failure"}), "message"),
+            (
+                json!({"annotation_level": "failure", "message": null}),
+                "message",
+            ),
+        ] {
+            let pages = vec![
+                (FIRST, 200, json!(full)),
+                (SECOND, 200, json!([entry.clone()])),
+            ];
+            let error = gate_checks(pages).await.expect_err("malformed").detail;
+            let why = format!("{ROUTE}: an annotation has no usable `{field}`");
+            assert_eq!(error, why, "{entry}");
+        }
+    }
+
+    /// The annotations of zhupanov/larch's Actions run 51502866640.
     async fn gate_reads() {
         const GATE: &str = "/repos/o/r/check-runs/8/annotations";
         const FIRST: &str = "/repos/o/r/check-runs/8/annotations?per_page=100&page=1";
         const SECOND: &str = "/repos/o/r/check-runs/8/annotations?per_page=100&page=2";
-        let cancellation = crate::runtime::Cancellation::new();
+        const UNREAD: Option<&str> = Some("unread");
         let failure = |message: &str| json!({"annotation_level": "failure", "message": message});
         let exit = failure("Process completed with exit code 1.");
         let need = failure("rust-deny result=failure");
         let own = failure("coverage is under 88%");
         let warning = json!({"annotation_level": "warning", "message": "slow runner"});
         let unmatched = failure("tests result=failure");
+        let runner = failure("The self-hosted runner lost communication with the server.");
         let mut full = vec![need.clone(); 99];
         full.push(exit.clone());
         for (pages, infra, why) in [
@@ -3041,46 +3422,34 @@ mod github_run_forge_tests {
                 "a reason of its own on a later page",
             ),
             (
+                vec![(FIRST, 200, json!(full)), (SECOND, 200, json!([runner]))],
+                Some("runner-lost"),
+                "a runner message on a later page",
+            ),
+            (vec![(GATE, 403, json!({}))], None, "a refused read"),
+            (vec![(GATE, 404, json!({}))], None, "no annotations kept"),
+            (
                 vec![(FIRST, 200, json!(full)), (SECOND, 500, json!({}))],
-                None,
+                UNREAD,
                 "a page that cannot be read",
             ),
+            (
+                vec![(FIRST, 200, json!(full)), (SECOND, 200, json!({}))],
+                UNREAD,
+                "a page that is no list",
+            ),
+            (
+                vec![(GATE, 200, json!([exit, need, failure("")]))],
+                None,
+                "an empty message is a reason of its own",
+            ),
         ] {
-            let runs = json!({"workflow_runs": [{"id": 1, "name": "CI", "status": "completed"}]});
-            let jobs = json!({"jobs": [
-                {"id": 7, "name": "rust-deny", "status": "completed", "conclusion": "failure", "steps": [
-                    {"name": "Set up job", "conclusion": "success"},
-                    {"name": "Build EmbarkStudios/cargo-deny-action@bb119f7", "conclusion": "failure"}
-                ]},
-                {"id": 8, "name": "rust-gate", "status": "completed", "conclusion": "failure", "steps": [
-                    {"name": "Set up job", "conclusion": "success"},
-                    {"name": "Require every Rust lane to pass", "conclusion": "failure"},
-                    {"name": "Complete job", "conclusion": "success"}
-                ]}
-            ]});
-            let mut answers = vec![
-                ("GET", "/repos/o/r", 200, json!({"default_branch": "main"})),
-                ("GET", "/repos/o/r/actions/runs", 200, runs),
-                ("GET", "/repos/o/r/actions/runs/1/jobs", 200, jobs),
-                (
-                    "GET",
-                    "/repos/o/r/commits/h1/status",
-                    200,
-                    json!({"statuses": []}),
-                ),
-                // The one-page read the runner messages come from.
-                ("GET", GATE, 200, json!([])),
-            ];
-            answers.extend(
-                pages
-                    .into_iter()
-                    .map(|(path, status, body)| ("GET", path, status, body)),
-            );
-            let (service, _) = scripted(answers);
-            let checks = GitHubRunForge::new(&service, &cancellation)
-                .all_checks("o/r", "h1")
-                .await
-                .expect("checks");
+            let checks = gate_checks(pages).await;
+            if infra == UNREAD {
+                assert!(checks.is_err(), "{why}");
+                continue;
+            }
+            let checks = checks.expect("checks");
             assert_eq!(checks[0].infra.as_deref(), Some("action-image"), "{why}");
             assert_eq!(checks[1].infra.as_deref(), infra, "{why}");
         }
@@ -3097,8 +3466,8 @@ mod github_run_forge_tests {
         use larch_core::implement_epic::forge::{Gate, StartResult};
         let cancellation = crate::runtime::Cancellation::new();
         let repo = json!({"default_branch": "main"});
-        let runs = json!({"workflow_runs": []});
-        let status = json!({"statuses": [{"id": 3, "state": "success", "context": "ci",
+        let runs = listed("workflow_runs", &json!([]));
+        let status = json!({"total_count": 1, "statuses": [{"id": 3, "state": "success", "context": "ci",
             "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:40Z",
             "target_url": "https://ci/3"}]});
         let (service, log) = scripted(vec![
@@ -3108,7 +3477,7 @@ mod github_run_forge_tests {
                 "GET",
                 "/repos/o/r/commits/h1/status",
                 200,
-                json!({"statuses": []}),
+                listed("statuses", &json!([])),
             ),
             ("GET", "/repos/o/r", 200, repo),
             ("GET", "/repos/o/r/actions/runs", 200, runs),
