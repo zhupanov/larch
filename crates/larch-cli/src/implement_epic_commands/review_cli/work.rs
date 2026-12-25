@@ -153,6 +153,7 @@ pub(super) async fn review_cli(
         ));
     }
     let target = Target {
+        to: None,
         dir: dir.clone(),
         file: work::answer_name(request.round, request.cli.as_str()),
         seconds,

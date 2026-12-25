@@ -1748,6 +1748,21 @@ impl RunForge for FakeRunForge {
             .map(|(reference, item)| Self::change_view(reference, item))))
     }
 
+    fn changes_from<'a>(&'a self, project: &'a str, branch: &'a str) -> RunFuture<'a, Vec<String>> {
+        boxed(self.check("changes_from").map(|()| {
+            self.state()
+                .changes
+                .iter()
+                .filter(|(_, item)| {
+                    item.project == project
+                        && item.branch == branch
+                        && item.state == ChangeState::Open
+                })
+                .map(|(reference, _)| reference.clone())
+                .collect()
+        }))
+    }
+
     fn create_change<'a>(
         &'a self,
         project: &'a str,

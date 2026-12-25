@@ -1450,14 +1450,14 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                     "104",
                     "runner",
                     "discuss-1-1.md",
-                    "early\n".to_owned(),
+                    "## 1. early\n".to_owned(),
                 ),
                 (
                     &second,
                     "105",
                     "runner",
                     "discuss-1-1.md",
-                    "late\n".to_owned(),
+                    "## 1. late\n".to_owned(),
                 ),
             ] {
                 let body = format!(
@@ -1484,7 +1484,7 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
                 "{lines:?}"
             );
             assert_eq!(world.file("rounds/s1/findings-1.md"), findings("first"));
-            assert_eq!(world.file("rounds/s1/discuss-1-1.md"), "late\n");
+            assert_eq!(world.file("rounds/s1/discuss-1-1.md"), "## 1. late\n");
 
             // A file already there is never overwritten.
             fs::write(world.path().join("rounds/s1/findings-1.md"), "mine\n").expect("write");

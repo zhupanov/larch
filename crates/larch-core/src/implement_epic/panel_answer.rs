@@ -735,6 +735,12 @@ pub fn vote_in_form(text: &str) -> bool {
     once && faults.is_empty() && !ballots.is_empty()
 }
 
+/// Whether a discussion thread is in its form: it holds a numbered item.
+#[must_use]
+pub fn thread_in_form(text: &str) -> bool {
+    !thread_items(text).is_empty()
+}
+
 /// A discussion thread's items, each with the fix ids listed under it.
 fn thread_items(thread: &str) -> BTreeMap<u32, BTreeSet<String>> {
     let mut items: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();

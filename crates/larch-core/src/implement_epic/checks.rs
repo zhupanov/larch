@@ -300,7 +300,7 @@ fn parse_check<'a>(name: String, reviewer: &str, text: &'a str) -> Result<CheckF
         .and_then(|line| line.strip_prefix("heads:"))
         .map(str::trim)
         .ok_or_else(|| format!("{name} has no `heads:` line first"))?;
-    let mut checker = reviewer.to_owned();
+    let mut checker = None;
     let mut settled = None;
     let mut later = None;
     let mut sections: Vec<Section<'a>> = Vec::new();
@@ -341,7 +341,10 @@ fn parse_check<'a>(name: String, reviewer: &str, text: &'a str) -> Result<CheckF
         take("settled:", &mut settled)?;
         take("later:", &mut later)?;
         if let Some(rest) = line.strip_prefix("checked by:") {
-            rest.trim().clone_into(&mut checker);
+            if checker.is_some() {
+                return Err(format!("{name} has two `checked by:` lines"));
+            }
+            checker = Some(rest.trim().to_owned());
         }
     }
     for section in &mut sections {
@@ -358,12 +361,17 @@ fn parse_check<'a>(name: String, reviewer: &str, text: &'a str) -> Result<CheckF
     };
     Ok(CheckFile {
         name,
-        checker,
+        checker: checker.unwrap_or_else(|| reviewer.to_owned()),
         heads,
         settled,
         later,
         sections,
     })
+}
+
+/// Whether `text` is in the form [`merge`] reads a check of `reviewer`'s in.
+pub(super) fn check_in_form(reviewer: &str, text: &str) -> bool {
+    parse_check(String::new(), reviewer, text).is_ok()
 }
 
 /// The highest finding number of the step's findings and triage files

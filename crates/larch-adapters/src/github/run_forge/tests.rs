@@ -3986,6 +3986,42 @@ mod github_run_forge_tests {
         }
     }
 
+    /// #9786: every PR from a branch is read, and none that targets it is asked
+    /// for: the scripted service answers no other request.
+    #[test]
+    fn the_prs_from_a_branch_are_read_without_those_onto_it() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(async {
+                let cancellation = crate::runtime::Cancellation::new();
+                let from = |page: u32, body: Value| {
+                    let route: &'static str = match page {
+                        1 => "/repos/o/r/pulls?state=open&head=o:a%2Fb&per_page=100&page=1",
+                        _ => "/repos/o/r/pulls?state=open&head=o:a%2Fb&per_page=100&page=2",
+                    };
+                    ("GET", route, 200, body)
+                };
+                let first: Vec<Value> = (1..=100).map(|number| json!({"number": number})).collect();
+                let (service, log) = scripted(vec![
+                    from(1, json!(first)),
+                    from(2, json!([{"number": 101}])),
+                ]);
+                let forge = GitHubRunForge::new(&service, &cancellation);
+                let read = forge.changes_from("o/r", "a/b").await.expect("read");
+                assert_eq!((read.len(), read[100].as_str()), (101, "o/r#101"));
+                let sent = log.lock().expect("log").clone();
+                assert_eq!(sent.len(), 2, "{sent:?}");
+                assert!(sent.iter().all(|sent| !sent.contains("base=")), "{sent:?}");
+
+                for body in [json!({"message": "no list"}), json!([{"title": "x"}])] {
+                    let (service, _) = scripted(vec![from(1, body)]);
+                    let forge = GitHubRunForge::new(&service, &cancellation);
+                    let read = forge.changes_from("o/r", "a/b").await;
+                    read.expect_err("not whole");
+                }
+            });
+    }
+
     /// A valid ref with characters a URL path or query would misread.
     const ODD_REF: &str = "fix/#9755%41+&";
 
