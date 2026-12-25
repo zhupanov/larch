@@ -10,7 +10,8 @@ mod continuation_replay_tests {
         names,
     };
     use crate::implement_epic_commands::{
-        FileArgs, Run, StepOnlyArgs, carrying, checkpoint::checkpoint_with, steps,
+        FileArgs, ImplementEpicCommand, Run, StepArgs, StepOnlyArgs, carrying,
+        checkpoint::checkpoint_with, steps, unfinished,
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
@@ -151,6 +152,134 @@ mod continuation_replay_tests {
             dir: looped.run(2, value(&started, "id")),
         };
         (run, value(&started, "continuation").to_owned())
+    }
+
+    /// Session 1 stops between the state and the receipt of `s3`'s
+    /// hand-back; session 2 carries its directory.
+    fn carried_in_part(kind: ForgeKind) -> (Loop, Run, Run) {
+        let looped = Loop::new(kind);
+        let r1 = session_one(&looped, kind);
+        hand_back(kind, &r1, "s2", 50);
+        assert_eq!(record(&r1, "s2"), ["next agreed"]);
+        hand_back(kind, &r1, "s3", 51);
+        let dir = r1.step_dir("s3").expect("dir");
+        let handback = dir.join("handback.md");
+        let text = fs::read_to_string(&handback).expect("text");
+        fs::write(&handback, text.replace("red_after: 0", "red_after: 1")).expect("reds");
+        fs::write(dir.join("brief-own.md"), "x").expect("brief");
+        let receipt = dir.join("recorded.tsv");
+        fs::create_dir(&receipt).expect("no receipt");
+        steps::record(&StepOnlyArgs {
+            run: r1.dir.clone(),
+            step: "s3".to_owned(),
+        })
+        .map(drop)
+        .expect_err("no receipt");
+        fs::remove_dir(&receipt).expect("receipt");
+        let checkpoint = checkpoint(&looped, &r1).expect("checkpoint");
+        assert!(
+            checkpoint.contains(&"unrecorded s3".to_owned()),
+            "{checkpoint:?}"
+        );
+        let text = |paths: &str| {
+            format!(
+                "#### Where the run stands\ns3 is recorded in part.\n#### First\nRecord it{paths}.\n#### Instructions\nnone.\n"
+            )
+        };
+        let unnamed = steps::check_continuation_for(&r1, &text(""), true).expect_err("unnamed");
+        assert!(unnamed.contains("s3"), "{unnamed}");
+        let named = text(&format!(": {}", dir.display()));
+        end(&looped, &r1, "next", &named);
+        let (r2, file) = session_two(&looped);
+        // Whatever the time of the checkpoint, the recording is not in it.
+        r2.write("epic-checkpoint", "2999-01-01T00:00:00Z\n")
+            .expect("checkpoint");
+        let carried = lines(carrying::read(&r2.dir, Some(file.as_ref())));
+        let own = r2.dir.join("steps/s3/handback.md");
+        assert!(
+            carried.contains(&format!("ahead s3 review agreed {}", own.display())),
+            "{carried:?}"
+        );
+        (looped, r1, r2)
+    }
+
+    fn held(run: &Run) -> bool {
+        lines(steps::next(run)).contains(
+            &"recording s3 agreed: an earlier session's, to record from this run's state; run record --step s3"
+                .to_owned(),
+        )
+    }
+
+    #[test]
+    fn a_carried_recording_is_held_checked_and_recorded_once_on_both_forges() {
+        for kind in KINDS {
+            let (_looped, _r1, run) = carried_in_part(kind);
+            let dir = run.step_dir("s3").expect("dir");
+            let handback = dir.join("handback.md");
+            let row = || run.table().expect("table").get("s3").expect("s3").clone();
+            assert!(held(&run));
+            assert_eq!((row().state, row().red_after), (StepState::Review, 0));
+            let review = |operation: &str| {
+                unfinished::admit(&ImplementEpicCommand::Step(StepArgs {
+                    run: run.dir.clone(),
+                    operation: operation.to_owned(),
+                    step: "s3".to_owned(),
+                    argument: None,
+                }))
+            };
+            assert_eq!(review("review"), Ok(()));
+            review("start").expect_err("held");
+
+            // Another text, or a later owner's, takes its place in no way.
+            let refused = |why: &str| {
+                let error = steps::record(&StepOnlyArgs {
+                    run: run.dir.clone(),
+                    step: "s3".to_owned(),
+                })
+                .map(drop)
+                .expect_err(why);
+                assert!(error.contains(why), "{error}");
+                assert!(held(&run));
+                assert_eq!(row().state, StepState::Review);
+            };
+            let copy = fs::read_to_string(dir.join("recording.md")).expect("copy");
+            let edited = copy.replace("contested: 0", "contested: 1");
+            fs::write(&handback, edited).expect("edited");
+            refused("not the hand-back whose recording began");
+            fs::write(&handback, &copy).expect("copy");
+            fs::write(dir.join("brief-own-2.md"), "x").expect("brief");
+            refused("`s3 own 2`");
+            fs::remove_file(dir.join("brief-own-2.md")).expect("brief");
+
+            super::super::reviewed_at(&dir, HEAD);
+            fs::remove_file(dir.join("carried")).expect("carried");
+            assert_eq!(record(&run, "s3"), ["next agreed"]);
+            assert_eq!((row().state, row().red_after), (StepState::Agreed, 1));
+            assert!(!held(&run) && !dir.join("recording.json").exists());
+            assert!(record(&run, "s3")[0].starts_with("replay s3: "));
+            assert_eq!(row().red_after, 1);
+        }
+    }
+
+    /// A carried hand-back at the step's state is asked about only when an
+    /// earlier larch, which marked no run, may have recorded it.
+    #[test]
+    fn a_carried_hand_back_is_unclear_only_from_an_earlier_larchs_run() {
+        let (_looped, r1, run) = carried_in_part(ForgeKind::GitHub);
+        let dir = run.step_dir("s3").expect("dir");
+        fs::remove_file(dir.join("recording.json")).expect("recording");
+        let mut table = run.table().expect("table");
+        let row = table.get_mut("s3").expect("s3");
+        (row.state, row.red_after) = (StepState::Agreed, 1);
+        run.save_table(&table).expect("save");
+        let recording = || {
+            lines(steps::next(&run))
+                .into_iter()
+                .any(|line| line.starts_with("recording s3 agreed: "))
+        };
+        assert!(!recording());
+        fs::remove_file(r1.dir.join("recordings-kept")).expect("earlier larch");
+        assert!(recording());
     }
 
     fn the_forge_comes_back(kind: ForgeKind) {

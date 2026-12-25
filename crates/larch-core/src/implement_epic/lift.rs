@@ -387,15 +387,16 @@ pub fn bypassed_note(line: &str) -> Option<String> {
 
 /// `note` with `added` after it and a `; `.
 ///
-/// A note of `-` or none becomes `added` alone. A note that already ends
-/// with `added` is kept, so a record made again adds nothing.
+/// A note of `-` or none becomes `added` alone. A note that has `added` as an
+/// entry already, wherever it stands, is kept, so a record made again adds
+/// nothing.
 #[must_use]
 pub fn with_note(note: &str, added: &str) -> String {
     let note = note.trim();
     if note.is_empty() || note == "-" {
         return added.to_owned();
     }
-    if note == added || note.ends_with(&format!("; {added}")) {
+    if format!("; {note}; ").contains(&format!("; {added}; ")) {
         return note.to_owned();
     }
     format!("{note}; {added}")

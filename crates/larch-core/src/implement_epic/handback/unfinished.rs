@@ -7,7 +7,7 @@
 
 use super::super::{
     ops::RunLists,
-    table::{StateTable, Step, StepState},
+    table::{Review, StateTable, Step, StepKind, StepState},
 };
 use super::{
     Verdict,
@@ -180,6 +180,30 @@ impl Unfinished {
         Ok(())
     }
 
+    /// Refuse a step whose issue or kind is not the one it had when the
+    /// recording began: its forge steps would go to another issue.
+    ///
+    /// # Errors
+    /// Says what it was and what it is.
+    pub fn admit_step(&self, row: &Step) -> Result<(), String> {
+        let named = |kind: StepKind, issue: Option<&str>| {
+            format!(
+                "the {} step of {}",
+                kind.as_str(),
+                issue.unwrap_or("no issue")
+            )
+        };
+        let start = &self.rows[0];
+        if (start.kind, &start.issue) == (row.kind, &row.issue) {
+            return Ok(());
+        }
+        Err(format!(
+            "it was {} when the recording began, and is {} now",
+            named(start.kind, start.issue.as_deref()),
+            named(row.kind, row.issue.as_deref())
+        ))
+    }
+
     /// What the recording still has to do, the step's row being `row`.
     #[must_use]
     pub fn left(&self, row: Option<&Step>) -> String {
@@ -216,64 +240,56 @@ pub fn rows(
 }
 
 /// What a larch before #9790, which kept no [`Unfinished`], left of a
-/// hand-back that has no receipt.
+/// hand-back that has no receipt. Each row is the step's as it was before.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Earlier {
     /// Nothing that a recording from the state as it is would repeat.
     Nothing,
-    /// The state is saved, its reds counted: the row before it.
+    /// The state is saved, its reds counted.
     Saved(Box<Step>),
-    /// What it left can't be told: why.
-    Unclear(String),
+    /// The step is at the hand-back's end, and its reds are not counted.
+    Moved(Box<Step>),
+    /// Whether its reds are counted can't be told: why.
+    Unclear(Box<Step>, String),
 }
 
-/// What a run's files say of an earlier recording of a hand-back.
-#[derive(Clone, Copy, Debug)]
-pub struct Traces {
-    /// The step's mark of a recorded hand-back is later than this one: the
-    /// earlier larch wrote it right after it saved the state.
-    pub marked: bool,
-    /// The step is off the running list, which the earlier larch saved right
-    /// after the state; a step given up is off it too.
-    pub unlisted: bool,
-    /// A waiting row of the PR holds the step.
-    pub approval: bool,
-}
-
-/// Read what an earlier larch left of `handback` in the step's `row`.
+/// Read what an earlier larch left of `handback` in the step's `row`. It is
+/// `marked` when the step's mark of a recorded hand-back is later than this
+/// one: that larch wrote it right after it saved the state.
 #[must_use]
-pub fn earlier(row: &Step, handback: &OwnerHandbackV2, traces: Traces) -> Earlier {
+pub fn earlier(row: &Step, handback: &OwnerHandbackV2, marked: bool) -> Earlier {
     let owner = &handback.owner;
-    let (end, before) = match owner.verdict {
-        Verdict::Merged => (Some(StepState::Merged), StepState::Review),
-        Verdict::Agreed | Verdict::ReviewRequired => (Some(StepState::Agreed), StepState::Review),
-        Verdict::AlreadyDone => (Some(StepState::Done), StepState::Doing),
-        Verdict::Escalate | Verdict::More => (None, row.state),
+    let end = match owner.verdict {
+        Verdict::Merged => Some((StepState::Merged, StepState::Review)),
+        Verdict::Agreed | Verdict::ReviewRequired => Some((StepState::Agreed, StepState::Review)),
+        Verdict::AlreadyDone => Some((StepState::Done, StepState::Doing)),
+        Verdict::Escalate | Verdict::More => None,
     };
     let reds = owner.red_after;
-    // A review the hand-back does not carry again is admitted in review alone.
-    let review = end.is_some() && before == StepState::Review && owner.blocking.is_none();
-    if reds == 0 && !review {
-        return Earlier::Nothing;
-    }
-    let heads = || {
-        let kept = |(given, kept): (&String, &String)| given == "-" || given == kept;
-        row.head.len() == owner.head.len() && owner.head.iter().zip(&row.head).all(kept)
-    };
-    let there = end.is_none_or(|end| row.state == end) && row.mr == owner.mr && heads();
-    if traces.marked && there && row.red_after >= reds {
-        let mut start = row.clone();
-        start.red_after -= reds;
+    let kept = |(given, kept): (&String, &String)| given == "-" || given == kept;
+    let heads = row.head.len() == owner.head.len() && owner.head.iter().zip(&row.head).all(kept);
+    let past = row.state.is_finished() || row.state == StepState::Merged;
+    let there = row.mr == owner.mr && heads && end.map_or(!past, |(end, _)| row.state == end);
+    let mut start = Box::new(row.clone());
+    if let Some((_, before)) = end.filter(|_| there) {
         start.state = before;
-        return Earlier::Saved(Box::new(start));
+        start.review = Review::None;
     }
-    let owed = owner.verdict == Verdict::ReviewRequired && review && !traces.approval;
-    let counted = reds > 0 && (traces.marked || there && (end.is_some() || traces.unlisted));
-    if counted || there && owed {
-        return Earlier::Unclear(format!(
+    // Fewer reds than the hand-back's prove its own are not among them.
+    let counted = there && row.red_after >= reds;
+    if reds > 0 && marked && counted {
+        start.red_after -= reds;
+        return Earlier::Saved(start);
+    }
+    if reds > 0 && (marked || counted) {
+        let why = format!(
             "`{}` is {} at this hand-back's heads with red_after {}, and nothing says whether an earlier larch had begun to record it, its {reds} red(s) counted",
             row.name, row.state, row.red_after
-        ));
+        );
+        return Earlier::Unclear(start, why);
+    }
+    if there && end.is_some() {
+        return Earlier::Moved(start);
     }
     Earlier::Nothing
 }

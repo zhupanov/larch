@@ -7,14 +7,22 @@
 mod record_once_tests {
     use super::super::{World, block_on, lines, names, v58_fixtures::v58_fixture_tests};
     use crate::implement_epic_commands::{
-        Outcome, Run, StepOnlyArgs, checkpoint::checkpoint_with, checkpoint::start_run, steps,
+        ImplementEpicCommand, Outcome, Run, SetArgs, StepOnlyArgs, checkpoint::checkpoint_with,
+        checkpoint::start_run, cleaning::clean_step, steps, unfinished::admit,
     };
+    use clap::Parser;
     use larch_core::implement_epic::{
         forge::{ChangeState, FailureKind, ForgeKind},
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::CallHook;
-    use std::{fmt::Write as _, fs, path::PathBuf, time::SystemTime};
+    use nix::{sys::stat::Mode, unistd::mkfifo};
+    use std::{
+        fmt::Write as _,
+        fs,
+        path::PathBuf,
+        time::{Duration, Instant, SystemTime},
+    };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -68,6 +76,7 @@ mod record_once_tests {
             steps.push(step);
         }
         world.run.write("protocol", "2\n").expect("protocol");
+        world.run.write("recordings-kept", "1\n").expect("kept");
         world
             .run
             .save_table(&StateTable::new(steps))
@@ -674,6 +683,12 @@ mod record_once_tests {
         assert_eq!(lines(record(&world, "s3")), ["next agreed"]);
     }
 
+    /// Leave `step`'s interrupted recording as a larch before #9790 would.
+    fn as_an_earlier_larch(world: &World, step: &str) {
+        fs::remove_file(dir(world, step).join("recording.json")).expect("earlier");
+        let _ = fs::remove_file(world.run.dir.join("recordings-kept"));
+    }
+
     /// What a larch before #9790 left, which kept no `recording.json`.
     #[test]
     fn an_earlier_larchs_partial_record_is_finished_or_asked_about() {
@@ -682,8 +697,8 @@ mod record_once_tests {
             let red = [("red_after", "1")];
             write(&world, "s3", &form(ForgeKind::GitHub, "s3", "agreed", &red));
             interrupted(&world, "s3");
+            as_an_earlier_larch(&world, "s3");
             let step = dir(&world, "s3");
-            fs::remove_file(step.join("recording.json")).expect("earlier");
             let mark = step.join("handback-recorded");
             if marked {
                 fs::write(&mark, "2999-01-01T00:00:00Z\n").expect("mark");
@@ -695,6 +710,393 @@ mod record_once_tests {
                 assert_eq!(world.run.waiting().expect("waiting")[0].holds, ["s3"]);
             }
             assert_eq!(row(&world, "s3").red_after, 1);
+        }
+    }
+
+    /// Set the row of `step` in the state.
+    fn change(world: &World, step: &str, change: impl FnOnce(&mut Step)) {
+        let mut table = world.run.table().expect("table");
+        change(table.get_mut(step).expect("step"));
+        world.run.save_table(&table).expect("save");
+    }
+
+    /// Give `world` a step `s5` on issue `number`.
+    fn add_s5(world: &World, number: u32, blocked_by: &[&str]) {
+        let mut step = Step::new(
+            "s5",
+            StepKind::Issue,
+            Some(&issue(ForgeKind::GitHub, number)),
+        );
+        step.blocked_by = blocked_by.iter().map(|&item| item.to_owned()).collect();
+        let mut table = world.run.table().expect("table");
+        table.steps.push(step);
+        world.run.save_table(&table).expect("save");
+    }
+
+    /// Stopped between the save of the table and that of the lists: the step
+    /// is still on the running list, its reds counted.
+    #[test]
+    fn an_earlier_larchs_more_is_asked_about_while_the_step_still_runs() {
+        let world = world(ForgeKind::GitHub);
+        let more = [
+            ("next", "round 2 fix"),
+            ("blocking", "-"),
+            ("red_after", "2"),
+        ];
+        write(&world, "s3", &form(ForgeKind::GitHub, "s3", "more", &more));
+        interrupted(&world, "s3");
+        as_an_earlier_larch(&world, "s3");
+        let _ = fs::remove_file(dir(&world, "s3").join("handback-recorded"));
+        world.run.write("running", "s2\ns3\ns4\n").expect("running");
+        let why = record(&world, "s3").expect_err("unclear");
+        assert!(why.contains("its 2 red(s) counted"), "{why}");
+        assert_eq!(row(&world, "s3").red_after, 2);
+        // Fewer reds than its own prove them uncounted.
+        world.run.write("waiting.tsv", "").expect("waiting");
+        change(&world, "s3", |row| row.red_after = 1);
+        assert_eq!(lines(record(&world, "s3")), ["next more"]);
+        assert_eq!(row(&world, "s3").red_after, 3);
+    }
+
+    #[test]
+    fn an_earlier_owners_receipt_of_the_same_text_hides_no_partial_record() {
+        let world = world(ForgeKind::GitHub);
+        let text = form(ForgeKind::GitHub, "s3", "agreed", &[("red_after", "1")]);
+        write(&world, "s3", &text);
+        assert_eq!(lines(record(&world, "s3")), ["next agreed"]);
+        change(&world, "s3", |row| row.state = StepState::Review);
+        fs::write(dir(&world, "s3").join("brief-own-2.md"), "x").expect("brief");
+        write(&world, "s3", &text);
+        interrupted(&world, "s3");
+        as_an_earlier_larch(&world, "s3");
+        let _ = fs::remove_file(dir(&world, "s3").join("handback-recorded"));
+        let why = record(&world, "s3").expect_err("unclear");
+        assert!(why.contains("holds the step"), "{why}");
+        assert_eq!(saved(&world, "s3").red_after, 2);
+        assert_eq!(recorded(&world, "s3").len(), 1);
+    }
+
+    /// An earlier larch's agreement with no `recording.json` frees no
+    /// dependent and admits no landing, before its question, while it waits
+    /// for the answer, and after it, until it is recorded.
+    #[test]
+    fn an_earlier_larchs_agreement_frees_nothing_until_it_is_recorded() {
+        let world = world(ForgeKind::GitHub);
+        add_s5(&world, 5, &["s3:agreed"]);
+        let text = form(ForgeKind::GitHub, "s3", "agreed", &[("red_after", "1")]);
+        write(&world, "s3", &text);
+        interrupted(&world, "s3");
+        as_an_earlier_larch(&world, "s3");
+        let _ = fs::remove_file(dir(&world, "s3").join("handback-recorded"));
+        let held = |tail: &str| {
+            let next = next_lines(&world);
+            assert!(
+                next.iter()
+                    .any(|line| line.starts_with("recording s3 agreed: ") && line.ends_with(tail)),
+                "{next:?}"
+            );
+            assert!(
+                !next
+                    .iter()
+                    .any(|line| line.contains("start s5") || line.contains("land s3")),
+                "{next:?}"
+            );
+            let refused = admitted(&world, &["step", "merged", "s3"]).expect_err("held");
+            assert!(refused.starts_with("step s3 is held for its hand-back"));
+            assert_eq!(row(&world, "s3").state, StepState::Review);
+            assert_eq!(saved(&world, "s3").state, StepState::Agreed);
+        };
+        held("counted; run record --step s3");
+        record(&world, "s3").expect_err("unclear");
+        held("once question q1 is answered and its answer applied, run record --step s3");
+        // Its question holds it now, so the session has nothing to wait for.
+        world.run.write("running", "").expect("running");
+        for step in ["s2", "s4"] {
+            change(&world, step, |row| row.state = StepState::Dropped);
+        }
+        let next = next_lines(&world);
+        assert_eq!(next.last().map(String::as_str), Some("blocked"), "{next:?}");
+
+        // Answered: they are counted. The hand-back says so.
+        world.run.write("waiting.tsv", "").expect("waiting");
+        write(&world, "s3", &text.replace("red_after: 1", "red_after: 0"));
+        held("; run record --step s3");
+        assert_eq!(lines(record(&world, "s3")), ["next agreed"]);
+        let row = row(&world, "s3");
+        assert_eq!((row.state, row.red_after), (StepState::Agreed, 1));
+        let next = next_lines(&world);
+        assert!(next.contains(&"start s5 issue".to_owned()), "{next:?}");
+    }
+
+    /// The answer that the reds are not counted, applied as the refusal says.
+    #[test]
+    fn an_earlier_larchs_uncounted_reds_are_added_by_hand() {
+        let world = world(ForgeKind::GitHub);
+        let text = form(
+            ForgeKind::GitHub,
+            "s4",
+            "agreed",
+            &[
+                ("mr", &pr(ForgeKind::GitHub, 51)),
+                ("blocking", "-"),
+                ("red_after", "1"),
+            ],
+        );
+        write(&world, "s4", &text);
+        interrupted(&world, "s4");
+        as_an_earlier_larch(&world, "s4");
+        let _ = fs::remove_file(dir(&world, "s4").join("handback-recorded"));
+        record(&world, "s4").expect_err("unclear");
+        world.run.write("waiting.tsv", "").expect("waiting");
+        steps::set(&SetArgs {
+            run: world.run.dir.clone(),
+            step: "s4".to_owned(),
+            fields: vec!["red_after=2".to_owned()],
+            force: false,
+        })
+        .map(drop)
+        .expect("set");
+        write(&world, "s4", &text.replace("red_after: 1", "red_after: 0"));
+        assert_eq!(lines(record(&world, "s4")), ["next agreed"]);
+        let row = row(&world, "s4");
+        assert_eq!((row.state, row.red_after), (StepState::Agreed, 2));
+    }
+
+    /// One recording's state lock is held from its save of the state through
+    /// its receipt, so another step's record waits and reads both.
+    #[test]
+    fn a_record_of_another_step_waits_for_the_receipt_and_both_rows_stay() {
+        let world = world(ForgeKind::GitHub);
+        let kind = ForgeKind::GitHub;
+        let more = [
+            ("next", "round 2 fix"),
+            ("blocking", "-"),
+            ("red_after", "1"),
+            ("left", "the docs"),
+        ];
+        write(&world, "s3", &form(kind, "s3", "more", &more));
+        let mr = pr(kind, 51);
+        write(&world, "s4", &form(kind, "s4", "agreed", &[("mr", &mr)]));
+        // Its log is read right after the save of the state: hold it there.
+        let log = dir(&world, "s3").join("log.md");
+        mkfifo(&log, Mode::S_IRUSR | Mode::S_IWUSR).expect("fifo");
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| lines(record(&world, "s3")));
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while saved(&world, "s3").red_after == 0 {
+                assert!(Instant::now() < deadline, "the state is not saved");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let lock = fs::read_to_string(world.run.dir.join("state.lock"));
+            let other = scope.spawn(|| lines(record(&world, "s4")));
+            // Its reader is there once this opens; the log is a file after.
+            let writer = fs::OpenOptions::new().write(true).open(&log);
+            fs::remove_file(&log).expect("log");
+            drop(writer.expect("writer"));
+            assert!(lock.expect("held").contains(" state s3 "));
+            assert_eq!(first.join().expect("s3"), ["next more"]);
+            assert_eq!(other.join().expect("s4"), ["next agreed"]);
+        });
+        assert_eq!(saved(&world, "s3").red_after, 1);
+        assert_eq!(saved(&world, "s4").state, StepState::Agreed);
+    }
+
+    /// Another step's record, whole, while one is interrupted, keeps what
+    /// that one saved.
+    #[test]
+    fn a_record_of_another_step_keeps_an_interrupted_ones_saved_row() {
+        let world = world(ForgeKind::GitHub);
+        let kind = ForgeKind::GitHub;
+        write(
+            &world,
+            "s3",
+            &form(kind, "s3", "agreed", &[("red_after", "1")]),
+        );
+        interrupted(&world, "s3");
+        let mr = pr(kind, 51);
+        write(&world, "s4", &form(kind, "s4", "agreed", &[("mr", &mr)]));
+        assert_eq!(lines(record(&world, "s4")), ["next agreed"]);
+        for (step, reds) in [("s3", 1), ("s4", 0)] {
+            let row = saved(&world, step);
+            assert_eq!((row.state, row.red_after), (StepState::Agreed, reds));
+        }
+        assert_eq!(lines(record(&world, "s3")), ["next agreed"]);
+        assert_eq!(row(&world, "s3").red_after, 1);
+        assert_eq!(row(&world, "s4").state, StepState::Agreed);
+    }
+
+    #[test]
+    fn a_changed_issue_is_refused_before_any_forge_call_on_both_forges() {
+        for kind in KINDS {
+            let world = world(kind);
+            write(&world, "s2", &already_done(kind, "nothing to change"));
+            world
+                .forge
+                .script_refusal("set_status", FailureKind::Other, "set_status returned 502");
+            assert_eq!(record(&world, "s2").expect("unrecorded").code, 3);
+            interrupted(&world, "s2");
+            assert_eq!(saved(&world, "s2").state, StepState::Done);
+            let (own, other) = (issue(kind, 2), issue(kind, 4));
+            let set = |issue: &str| {
+                let mut table = world.run.table().expect("table");
+                table.get_mut("s2").expect("s2").issue = Some(issue.to_owned());
+                world.run.save_table(&table).expect("save");
+            };
+            set(&other);
+            let calls = world.forge.state().calls.len();
+            let why = record(&world, "s2").expect_err("another issue");
+            assert!(
+                why.contains(&format!("is the issue step of {other} now")),
+                "{why}"
+            );
+            assert_eq!(world.forge.state().calls.len(), calls);
+            assert_eq!(comments(&world, &other), [] as [String; 0]);
+            assert_eq!(row(&world, "s2").state, StepState::Doing);
+            set(&own);
+            assert_eq!(
+                lines(record(&world, "s2")).last().unwrap(),
+                "next already-done"
+            );
+            assert_eq!(comments(&world, &own).len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_retry_notes_an_approval_and_a_remainder_once() {
+        let world = world(ForgeKind::GitHub);
+        let kind = ForgeKind::GitHub;
+        add_s5(&world, 4, &[]);
+        let text = form(
+            kind,
+            "s4",
+            "merged",
+            &[
+                ("mr", &pr(kind, 51)),
+                ("merged", COMMIT),
+                ("landing", "merged"),
+                (
+                    "approvals",
+                    "approvals|bypassed|protection on main|https://u",
+                ),
+                ("left", "the docs"),
+            ],
+        );
+        write(&world, "s4", &text);
+        for _ in 0..3 {
+            interrupted(&world, "s4");
+        }
+        let lines = lines(record(&world, "s4"));
+        assert!(
+            lines.contains(&"remainder linked s5".to_owned()),
+            "{lines:?}"
+        );
+        assert_eq!(
+            row(&world, "s4").note,
+            "approvals bypassed protection on main; left: the docs, in step s5"
+        );
+    }
+
+    #[test]
+    fn a_retry_links_the_remainder_to_the_steps_first_chosen() {
+        let world = world(ForgeKind::GitHub);
+        add_s5(&world, 3, &[]);
+        let left = [("left", "the docs")];
+        write(
+            &world,
+            "s3",
+            &form(ForgeKind::GitHub, "s3", "agreed", &left),
+        );
+        // Stopped right after the save of the state.
+        let mark = dir(&world, "s3").join("handback-recorded");
+        fs::create_dir(&mark).expect("no mark");
+        record(&world, "s3").expect_err("no mark");
+        fs::remove_dir(&mark).expect("mark");
+        assert_eq!(saved(&world, "s3").state, StepState::Agreed);
+        change(&world, "s5", |row| row.state = StepState::Dropped);
+        assert_eq!(
+            lines(record(&world, "s3")),
+            ["next agreed", "remainder linked s5"]
+        );
+        assert_eq!(row(&world, "s3").note, "left: the docs, in step s5");
+    }
+
+    #[test]
+    fn a_recording_whose_approval_row_is_there_keeps_the_session() {
+        let world = world(ForgeKind::GitHub);
+        let kind = ForgeKind::GitHub;
+        let mr = pr(kind, 51);
+        let landing = format!("review-required {mr} needs a person");
+        let owed = [("mr", mr.as_str()), ("landing", landing.as_str())];
+        write(&world, "s4", &form(kind, "s4", "review-required", &owed));
+        interrupted(&world, "s4");
+        assert_eq!(world.run.waiting().expect("waiting")[0].holds, ["s4"]);
+        for step in ["s2", "s3"] {
+            change(&world, step, |row| row.state = StepState::Dropped);
+        }
+        world.run.write("running", "").expect("running");
+        let next = next_lines(&world);
+        assert_eq!(next.last().map(String::as_str), Some("wait"), "{next:?}");
+        record(&world, "s4").map(drop).expect("recorded");
+        let next = next_lines(&world);
+        assert_eq!(next.last().map(String::as_str), Some("blocked"), "{next:?}");
+    }
+
+    #[derive(Parser)]
+    struct Line {
+        #[command(subcommand)]
+        verb: ImplementEpicCommand,
+    }
+
+    /// Whether the verb `argv` may act on `world`'s run.
+    fn admitted(world: &World, argv: &[&str]) -> Result<(), String> {
+        let run = world.run.dir.display().to_string();
+        let line = ["implement-epic", argv[0], "--run", &run]
+            .into_iter()
+            .chain(argv[1..].iter().copied());
+        admit(&Line::try_parse_from(line).expect("parses").verb)
+    }
+
+    #[test]
+    fn a_held_step_is_refused_to_every_command_but_record_and_give_up() {
+        let world = world(ForgeKind::GitHub);
+        write(&world, "s3", &form(ForgeKind::GitHub, "s3", "agreed", &[]));
+        interrupted(&world, "s3");
+        let commands: [&[&str]; 9] = [
+            &["land"],
+            &["land-record", "--file", "x"],
+            &["brief", "--role", "owner", "--template", "x"],
+            &["split-start"],
+            &["chore"],
+            &["clean"],
+            &["step", "review", "s3"],
+            &["step", "merged", "s3"],
+            &["step", "drop", "s3"],
+        ];
+        let argv = |command: &[&'static str], step: &'static str| -> Vec<&'static str> {
+            if command[0] == "step" {
+                vec![command[0], command[1], step]
+            } else {
+                command.iter().copied().chain(["--step", step]).collect()
+            }
+        };
+        for command in commands {
+            let why = admitted(&world, &argv(command, "s3")).expect_err(command[0]);
+            assert!(
+                why.starts_with("step s3 is held for its hand-back: recording s3 agreed: "),
+                "{why}"
+            );
+            assert_eq!(admitted(&world, &argv(command, "s4")), Ok(()));
+        }
+        assert_eq!(admitted(&world, &["step", "give-up", "s3"]), Ok(()));
+        assert_eq!(admitted(&world, &["record", "--step", "s3"]), Ok(()));
+        let kept = block_on(clean_step(&world.run, "s3")).expect("clean");
+        assert!(
+            kept.len() == 1 && kept[0].starts_with("kept s3 step s3 is held for its hand-back"),
+            "{kept:?}"
+        );
+        assert_eq!(lines(record(&world, "s3")), ["next agreed"]);
+        for command in commands {
+            assert_eq!(admitted(&world, &argv(command, "s3")), Ok(()));
         }
     }
 

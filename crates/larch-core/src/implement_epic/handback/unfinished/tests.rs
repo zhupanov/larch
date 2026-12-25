@@ -138,57 +138,49 @@ mod unfinished_tests {
 
     #[test]
     fn what_an_earlier_larch_left_is_told_or_asked_about() {
-        let none = Traces {
-            marked: false,
-            unlisted: false,
-            approval: false,
+        let read = |state, red, handback: &OwnerHandbackV2, marked| {
+            earlier(&table(state, red).steps[0], handback, marked)
         };
-        let marked = Traces {
-            marked: true,
-            ..none
+        let start = |found| match found {
+            Earlier::Saved(start) => ("saved", start.state, start.red_after),
+            Earlier::Moved(start) => ("moved", start.state, start.red_after),
+            Earlier::Unclear(start, _) => ("unclear", start.state, start.red_after),
+            Earlier::Nothing => panic!("nothing"),
         };
-        let unlisted = Traces {
-            unlisted: true,
-            ..none
-        };
-        let approval = Traces {
-            approval: true,
-            ..none
-        };
-        let read = |state, red, handback: &OwnerHandbackV2, traces| {
-            earlier(&table(state, red).steps[0], handback, traces)
-        };
-        let agreed = parsed("agreed", 1, "0");
-        assert_eq!(read(StepState::Review, 1, &agreed, none), Earlier::Nothing);
-        assert!(matches!(
-            read(StepState::Agreed, 1, &agreed, none),
-            Earlier::Unclear(_)
-        ));
-        let Earlier::Saved(start) = read(StepState::Agreed, 3, &agreed, marked) else {
-            panic!("saved");
-        };
-        assert_eq!((start.state, start.red_after), (StepState::Review, 2));
+        let (review, agreed) = (StepState::Review, StepState::Agreed);
+        let one = parsed("agreed", 1, "0");
+        assert_eq!(read(review, 1, &one, false), Earlier::Nothing);
+        assert_eq!(start(read(agreed, 1, &one, false)), ("unclear", review, 1));
+        assert_eq!(start(read(agreed, 3, &one, true)), ("saved", review, 2));
         // Its reds can't be in a smaller total.
-        assert!(matches!(
-            read(StepState::Agreed, 0, &agreed, marked),
-            Earlier::Unclear(_)
-        ));
-        let more = parsed("more", 1, "1");
-        assert_eq!(read(StepState::Review, 1, &more, none), Earlier::Nothing);
-        assert!(matches!(
-            read(StepState::Review, 1, &more, unlisted),
-            Earlier::Unclear(_)
-        ));
+        assert_eq!(start(read(agreed, 0, &one, false)), ("moved", review, 0));
+        assert_eq!(start(read(agreed, 0, &one, true)), ("unclear", review, 0));
+        // Stopped between the save of the table and that of the lists.
+        let more = parsed("more", 2, "1");
+        assert_eq!(start(read(review, 2, &more, false)), ("unclear", review, 2));
+        assert_eq!(read(review, 1, &more, false), Earlier::Nothing);
+        assert_eq!(read(StepState::Merged, 2, &more, false), Earlier::Nothing);
         let owed = parsed("review-required", 0, "-");
-        assert!(matches!(
-            read(StepState::Agreed, 0, &owed, none),
-            Earlier::Unclear(_)
-        ));
+        assert_eq!(start(read(agreed, 0, &owed, false)), ("moved", review, 0));
+        let mut elsewhere = table(agreed, 0).steps.remove(0);
+        elsewhere.head = vec!["f".repeat(40)];
+        assert_eq!(earlier(&elsewhere, &owed, false), Earlier::Nothing);
+    }
+
+    #[test]
+    fn a_step_of_another_issue_or_kind_is_refused_and_stays_hidden() {
+        let kept = begun(StepState::Review, &parsed("agreed", 1, "-"));
+        let mut row = kept.rows.last().expect("end").clone();
+        assert_eq!(kept.admit_step(&row), Ok(()));
+        row.issue = Some("o/r#2".to_owned());
         assert_eq!(
-            read(StepState::Agreed, 0, &owed, approval),
-            Earlier::Nothing
+            kept.admit_step(&row),
+            Err("it was the issue step of o/r#1 when the recording began, and is the issue step of o/r#2 now".to_owned())
         );
-        let quiet = parsed("agreed", 0, "0");
-        assert_eq!(read(StepState::Agreed, 0, &quiet, marked), Earlier::Nothing);
+        kept.hide(&mut row);
+        assert_eq!(row.state, StepState::Review);
+        row.issue = Some("o/r#1".to_owned());
+        row.kind = StepKind::Chore;
+        assert!(kept.admit_step(&row).is_err());
     }
 }

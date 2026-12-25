@@ -1840,11 +1840,22 @@ impl Run {
     /// Refuses an invalid table, writing nothing.
     pub fn save_table(&self, table: &StateTable) -> Result<(), String> {
         let mut table = table.clone();
-        unfinished::keep(self, &mut table)?;
+        unfinished::keep(self, &mut table, None)?;
         self.save_table_whole(&table)
     }
 
-    /// Save a state as it is: a recording's own save.
+    /// Save a state [`Self::table`] gave as the recording of `step`'s
+    /// hand-back left it, keeping what those of other steps saved.
+    ///
+    /// # Errors
+    /// Refuses an invalid table, writing nothing.
+    fn save_recorded(&self, table: &StateTable, step: &str) -> Result<(), String> {
+        let mut table = table.clone();
+        unfinished::keep(self, &mut table, Some(step))?;
+        self.save_table_whole(&table)
+    }
+
+    /// Save a state as it is.
     ///
     /// # Errors
     /// Refuses an invalid table, writing nothing.

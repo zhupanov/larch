@@ -29,9 +29,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 /// Everything the scheduler reads.
 #[derive(Clone, Copy, Debug)]
 pub struct Inputs<'a> {
-    /// The steps held while a broken session's work may still act (#9777), or
-    /// while their hand-back is recorded only in part (#9790).
+    /// The steps held while a broken session's work may still act (#9777).
     pub recovering: &'a [String],
+    /// The steps held while their hand-back is recorded only in part (#9790).
+    pub unfinished: &'a [String],
     pub table: &'a StateTable,
     pub waiting: &'a [WaitingRow],
     /// Steps with an agent or a scripted command under way.
@@ -312,16 +313,19 @@ fn walk<'a>(table: &'a StateTable, lender: &'a Step) -> Vec<&'a Step> {
     reached
 }
 
-/// The steps `held` with those held for a broken session, and how many of the
-/// latter no question asks about: the session waits for their end (#9777).
+/// The steps `held` with those held for a broken session or an unfinished
+/// recording, and how many of the latter two the session waits for: a broken
+/// session's when no question asks about it (#9777), and every recording,
+/// whose own waiting row may be there already (#9790).
 fn with_recovering<'a>(
     mut held: BTreeSet<&'a str>,
-    recovering: &'a [String],
+    inputs: Inputs<'a>,
 ) -> (BTreeSet<&'a str>, usize) {
     let before = held.len();
-    held.extend(recovering.iter().map(String::as_str));
+    held.extend(inputs.recovering.iter().map(String::as_str));
     let unasked = held.len() - before;
-    (held, unasked)
+    held.extend(inputs.unfinished.iter().map(String::as_str));
+    (held, unasked + inputs.unfinished.len())
 }
 
 /// Run the scheduler.
@@ -331,7 +335,7 @@ fn with_recovering<'a>(
 pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
     let table = inputs.table;
     let v2 = table.protocol == 2;
-    let (held, recovering) = with_recovering(held(table, inputs.waiting), inputs.recovering);
+    let (held, recovering) = with_recovering(held(table, inputs.waiting), inputs);
     let running: BTreeSet<&str> = inputs.running.iter().map(String::as_str).collect();
     let with_agent = table
         .steps
@@ -644,6 +648,7 @@ mod tests {
         let running: Vec<String> = running.iter().map(|s| (*s).to_owned()).collect();
         next(Inputs {
             recovering: &[],
+            unfinished: &[],
             table,
             waiting,
             running: &running,
@@ -762,6 +767,7 @@ mod tests {
         let running = vec!["x".to_owned()];
         let drained = next(Inputs {
             recovering: &[],
+            unfinished: &[],
             table: &table,
             waiting: &[],
             running: &running,
@@ -782,6 +788,7 @@ mod tests {
         let table = StateTable::new(vec![step("s", StepKind::Skill, StepState::Todo, "-")]);
         let result = next(Inputs {
             recovering: &[],
+            unfinished: &[],
             table: &table,
             waiting: &[],
             running: &[],
@@ -805,6 +812,7 @@ mod tests {
         table.protocol = 2;
         let result = next(Inputs {
             recovering: &[],
+            unfinished: &[],
             table: &table,
             waiting: &[],
             running: &[],
@@ -909,6 +917,7 @@ mod tests {
             |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_owned()).collect() };
         next(Inputs {
             recovering: &[],
+            unfinished: &[],
             table,
             waiting,
             running: &owned(running),
@@ -1270,6 +1279,7 @@ mod tests {
             .collect();
         next(Inputs {
             recovering: &[],
+            unfinished: &[],
             table,
             waiting: &[],
             running: &running,
@@ -1334,6 +1344,7 @@ mod tests {
         // The slot limit still applies on top of the cap.
         let one_slot = next(Inputs {
             recovering: &[],
+            unfinished: &[],
             table: &table,
             waiting: &[],
             running: &[],

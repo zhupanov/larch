@@ -596,13 +596,13 @@ pub fn next(run: &Run) -> Verb {
         Ok(kept) => (kept.map(|kept| (kept.limit.n, kept.counted)), None),
         Err(why) => (Some((0, Vec::new())), Some(why)),
     };
-    let (mut recovering, mut held) = super::recovering::held(run)?;
+    let (recovering, mut held) = super::recovering::held(run)?;
     let (unfinished, lines) = super::unfinished::held(run)?;
-    recovering.extend(unfinished);
     held.extend(lines);
     let recovering: Vec<String> = recovering.into_iter().collect();
     let mut lines = scheduler::next(scheduler::Inputs {
         recovering: &recovering,
+        unfinished: &unfinished,
         table: &table,
         waiting: &waiting,
         running: &running,

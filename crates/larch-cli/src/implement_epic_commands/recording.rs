@@ -143,9 +143,11 @@ pub fn record(run: &Run, step: &str, dir: &Path) -> Verb {
     let recorded = fs::read_to_string(dir.join(RECORDED)).unwrap_or_default();
     if let Some(last) = recording::last_record(&recorded)
         && last.replays(&digest, modified(&file)?)
+        // Refused when another hand-back's recording is unfinished.
+        && unfinished::resumed(run, step, dir, &digest)?.is_none()
     {
         // Left by a record that ended right after its receipt.
-        if unfinished::own(run, step)?.is_none() {
+        if unfinished::read(dir)?.is_none() {
             unfinished::end(dir)?;
         }
         let mut lines = vec![replay_line(step, &resolved, &last)];
@@ -196,8 +198,7 @@ fn record_anew(
     };
     let begun = unfinished::resumed(run, step, dir, digest)?;
     let given = parse_owner_v2(&text, step)?;
-    let going_on = begun.is_some()
-        || unfinished::adopt(run, dir, &given, &recording::moves(&given), &identity)?;
+    let going_on = begun.is_some() || unfinished::adopt(run, dir, step)?;
     // With a recording begun, the state as it was before it.
     let table = run.table()?;
     let handback = prepare(&table, &given)?;
@@ -256,13 +257,16 @@ fn record_anew(
     match stopped {
         Ok(()) => walk.finish(receipt),
         Err((Stop::Refused(why), at)) => {
+            let _lock = walk.state_lock()?;
             walk.keep_made(at)?;
             unfinished::end(dir)?;
             Err(why)
         }
         Err((Stop::Failed(failure), at)) => {
+            let lock = walk.state_lock()?;
             walk.keep_made(at)?;
             unfinished::begin(run, dir, &walk.handback, &moves, &identity)?;
+            drop(lock);
             walk.unrecorded(&moves[..at], &moves[at..], &failure)
         }
     }
@@ -457,15 +461,16 @@ impl Walk<'_> {
     }
 
     /// Save the moves made before the one at `at`, which stopped the walk:
-    /// never an agreement, which holds only with the whole recording.
+    /// never an agreement, which holds only with the whole recording. The
+    /// caller holds the state lock until its recording is ended or begun
+    /// afresh.
     fn keep_made(&self, at: usize) -> Result<(), String> {
         let made = self.moves[..at]
             .iter()
             .position(|next| *next == Move::Agreed)
             .unwrap_or(at);
-        let _lock = self.state_lock()?;
         let (table, lists) = self.tried(made)?;
-        self.run.save_table_whole(&table)?;
+        self.run.save_recorded(&table, &self.handback.owner.step)?;
         self.run.save_lists(&lists)
     }
 
@@ -506,30 +511,30 @@ impl Walk<'_> {
     /// Under the state lock, read the state as it is now, make every move,
     /// add what adds to it, and save it whole: what another `record` saved
     /// meanwhile is kept. The approval row comes first, so an agreement that
-    /// waits for it is never without it. Gives the session's lines and the
-    /// steps that hold the rest of the issue; nothing is saved on a refusal.
-    fn save(&self, left: Option<&str>, tsv: &str) -> Result<(Vec<String>, Vec<String>), Stop> {
-        let lock = self.state_lock().map_err(Stop::Failed)?;
+    /// waits for it is never without it, and so do the steps that hold the
+    /// rest of the issue, which a run again links to and no others. Gives the
+    /// session's lines; nothing is saved on a refusal.
+    fn save(&self, lock: &StateLock) -> Result<Vec<String>, Stop> {
         let name = &self.handback.owner.step;
         let refused = Stop::Refused;
         let (mut table, mut lists) = self.tried(self.moves.len()).map_err(refused)?;
         let mut lines =
             recording::finish(&mut table, &mut lists, &self.handback).map_err(refused)?;
-        let linked = if let Some(text) = left {
-            let recorded = remainder::recorded(tsv, text);
+        if let Some(text) = landed_left(&self.handback) {
+            let path = self.dir.join(LEFT_TSV);
+            let tsv = fs::read_to_string(&path).unwrap_or_default();
+            let recorded = remainder::recorded(&tsv, text);
             let (line, steps) =
                 remainder::link(&mut table, name, text, recorded.as_deref()).map_err(refused)?;
             lines.push(line);
-            steps
-        } else {
-            Vec::new()
-        };
+            write_atomic(&path, &remainder::keep(&tsv, text, &steps)).map_err(Stop::Failed)?;
+        }
         if self.moves.contains(&Move::Approval) {
             let row = recording::approval(&self.handback, &utc_now());
             // A step owed the approval again is held once more.
             super::waitlist::add_row_locked(
                 self.run,
-                &lock,
+                lock,
                 row.kind,
                 &row.reference,
                 &row.holds,
@@ -538,10 +543,10 @@ impl Walk<'_> {
             .map_err(Stop::Failed)?;
         }
         self.run
-            .save_table_whole(&table)
+            .save_recorded(&table, name)
             .and_then(|()| self.run.save_lists(&lists))
             .map_err(Stop::Failed)?;
-        Ok((lines, linked))
+        Ok(lines)
     }
 
     /// Check the closing move of an `already-done` before any forge call,
@@ -575,13 +580,13 @@ impl Walk<'_> {
     }
 
     /// Every forge step made: the state, the step's files, the session's
-    /// lines, and last the receipt, which ends the recording.
+    /// lines, and last the receipt, which ends the recording. The state lock
+    /// is held from first to last: a save by another command between the two
+    /// would put back the row it read.
     fn finish(mut self, receipt: impl FnOnce(Verdict) -> RecordLine) -> Verb {
         let owner = self.handback.owner.clone();
-        let left = landed_left(&self.handback).map(str::to_owned);
-        let left_path = self.dir.join(LEFT_TSV);
-        let tsv = fs::read_to_string(&left_path).unwrap_or_default();
-        let (lines, linked) = match self.save(left.as_deref(), &tsv) {
+        let lock = self.state_lock()?;
+        let lines = match self.save(&lock) {
             Ok(saved) => saved,
             Err(Stop::Refused(why)) => {
                 unfinished::end(self.dir)?;
@@ -600,11 +605,9 @@ impl Walk<'_> {
                 &format!("left ignored on a more, its next carrying the work left: {left}"),
             )?;
         }
-        if let Some(text) = &left {
-            write_atomic(&left_path, &remainder::keep(&tsv, text, &linked))?;
-        }
         keep_line(self.dir, &receipt(owner.verdict))?;
         unfinished::end(self.dir)?;
+        drop(lock);
         larch_adapters::remove_file_if_present(&self.dir.join(UNRECORDED))?;
         self.lines.extend(lines);
         // The MRs that merged while a project's approval rules were down go
