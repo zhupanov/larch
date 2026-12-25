@@ -98,19 +98,7 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
     call: &PanelCall<'_>,
     cancellation: &dyn ProcessCancellation,
 ) -> Result<PanelCallResult, PanelCallRefused> {
-    check_request(call.cli, call.model, call.session)
-        .map_err(|error| PanelCallRefused(error.to_string()))?;
-    let environment = PanelEnvironment::new(call.cli, call.codex_env_key, call.environment)
-        .map_err(|error| PanelCallRefused(error.to_string()))?;
-    // The id of a session is kept, printed and posted.
-    if call
-        .session
-        .is_some_and(|handle| environment.holds_key(handle.session_id()))
-    {
-        return Err(PanelCallRefused(
-            "the id of the session to resume holds the call's key".to_owned(),
-        ));
-    }
+    let environment = checked_environment(call)?;
     let workdir = call.workdir.to_string_lossy().into_owned();
     let last_message = call.output_dir.join("last-message.txt");
     if call.cli == Cli::Codex {
@@ -209,6 +197,24 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
     }
     result.answer = answer;
     Ok(result)
+}
+
+/// Check a call's request and give its CLI's environment.
+fn checked_environment(call: &PanelCall<'_>) -> Result<PanelEnvironment, PanelCallRefused> {
+    check_request(call.cli, call.model, call.session)
+        .map_err(|error| PanelCallRefused(error.to_string()))?;
+    let environment = PanelEnvironment::new(call.cli, call.codex_env_key, call.environment)
+        .map_err(|error| PanelCallRefused(error.to_string()))?;
+    // The id of a session is kept, printed and posted.
+    if call
+        .session
+        .is_some_and(|handle| environment.holds_key(handle.session_id()))
+    {
+        return Err(PanelCallRefused(
+            "the id of the session to resume holds the call's key".to_owned(),
+        ));
+    }
+    Ok(environment)
 }
 
 /// What a call's CLI said went wrong, less the key. In `--json` mode Codex
