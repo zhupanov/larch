@@ -339,25 +339,36 @@ fn stopped_call_counts_reported_turns_and_kills_its_tree() {
     let temp = tempfile::tempdir().expect("temp");
     let dir = temp.path().canonicalize().expect("canonical");
     let reported = dir.join("reported");
+    // The late child holds none of the CLI's pipes: one that did would be ended
+    // at the call's time limit even when KILL had missed it.
     let body = format!(
-        "trap 'sleep 30 & echo $! > {late}' TERM\nsleep 30 &\necho $! > {child}\necho $$ > {parent}\necho '{TURN}'\n: > {reported}\nwhile :; do sleep 1; done",
+        "trap 'sleep 30 </dev/null >/dev/null 2>&1 & echo $! > {late}' TERM\nsleep 30 &\necho $! > {child}\necho $$ > {parent}\necho '{TURN}'\n: > {reported}\nwhile :; do sleep 1; done",
         late = dir.join("late.pid").display(),
         child = dir.join("child.pid").display(),
         parent = dir.join("parent.pid").display(),
         reported = reported.display(),
     );
     fake(&dir.join("bin"), "codex", &body);
+    let limits = limits("30", "0.5");
+    let runner = TokioProcessRunner::default();
     let cancellation = Cancellation::new();
     let stopper = cancellation.clone();
-    // Stop once the fake has reported its turn, not after a fixed sleep.
-    std::thread::spawn(move || {
-        let started = Instant::now();
-        while !reported.exists() && started.elapsed() < Duration::from_secs(20) {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        stopper.cancel();
-    });
-    let (result, _elapsed) = call(&dir, Cli::Codex, &limits("30", "0.5"), &cancellation);
+    let late = dir.join("late.pid");
+    // Stop once the fake has reported its turn. The grace between TERM and
+    // KILL passes once the trap has recorded its late child, and not before.
+    let result = call_by(&dir, Cli::Codex, None, None, &limits, |request| {
+        run_to_limit(
+            Duration::from_millis(500),
+            move || {
+                if reported.exists() {
+                    stopper.cancel();
+                }
+                recorded(&late).is_some()
+            },
+            run_panel_call(&runner, request, &cancellation),
+        )
+    })
+    .expect("call runs");
     assert_eq!(result.outcome, Outcome::Stopped);
     assert_eq!((result.usage.input, result.usage.output), (6, 3));
     for pid in ["parent.pid", "child.pid", "late.pid"] {
