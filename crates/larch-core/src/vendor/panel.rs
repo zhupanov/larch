@@ -509,9 +509,9 @@ pub fn parse_json_result(cli: Cli, stdout: &str) -> Option<JsonResult> {
             &["cache_read_input_tokens", "cache_creation_input_tokens"],
         ) && usage_value.get("cache_creation").is_none_or(|creation| {
             creation.is_object()
-                && creation
-                    .get("ephemeral_1h_input_tokens")
-                    .is_none_or(Value::is_u64)
+                && ["ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens"]
+                    .iter()
+                    .all(|name| creation.get(name).is_none_or(Value::is_u64))
         })
     };
     let usage = if cli == Cli::Cursor {

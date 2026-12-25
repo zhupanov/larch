@@ -660,10 +660,13 @@ async fn run_cli<F: Future<Output = ()>>(
 ) -> Result<Ran, String> {
     let mut totals = kept_totals(dir, request.cli)?;
     totals.extend_from_slice(posted);
-    let started = start(dir, request, setup, staged)?;
-    let called = call_cli(&totals, request, setup, staged, handle, stop)
+    let (started, at) = start(dir, request, setup, staged)?;
+    let mut called = call_cli(&totals, request, setup, staged, handle, stop)
         .await
         .inspect_err(|_| started.withdraw())?;
+    // The record's start, which so tells the call by its row, its ended-call
+    // file and a record that nothing replaced.
+    called.start = at;
     let mut counted = count(&totals, request, &called);
     let total = keep_total(dir, request, &counted);
     if total.is_err() {
@@ -697,7 +700,7 @@ async fn call_cli<F: Future<Output = ()>>(
 }
 
 /// Write the call down as started, by its assignment and the row it leaves if
-/// nothing more is ever known of it.
+/// nothing more is ever known of it: the record, and the call's start in it.
 ///
 /// # Errors
 /// The record could not be written: no CLI may start.
@@ -706,7 +709,7 @@ fn start(
     request: &Request,
     setup: &CallSetup<'_>,
     staged: &Staged,
-) -> Result<Started, String> {
+) -> Result<(Started, String), String> {
     let billing = request.cli.billing(setup.codex_env_key);
     let now = utc_now();
     let counted = Counted::unknown();
@@ -717,6 +720,7 @@ fn start(
         .map_or_default(|cli| format!(" for {}", cli.as_str()));
     let digest = staged.assignment.get(..12).unwrap_or(&staged.assignment);
     Started::begin(dir, &row, &format!("assignment {digest}{whose}"))
+        .map(|started| (started, now))
         .map_err(|why| format!("the call's start could not be recorded, so no CLI ran: {why}"))
 }
 

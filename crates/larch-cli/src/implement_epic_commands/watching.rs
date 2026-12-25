@@ -1107,16 +1107,23 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<CliCosts, String> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => faults.push(format!("{}: {error}", path.display())),
         }
-        usage.extend(calls.unrecorded);
         rows.extend(cli::price_usage(&usage, table)?);
+        for call in &calls.unrecorded {
+            rows.extend(cli::price_usage(std::slice::from_ref(&call.row), table)?);
+        }
         // A work's charge must be known before its next call; a step's is
         // incomplete.
         if is_work && let Some(fault) = faults.first() {
             return Err(fault.clone());
         }
         if !is_work {
-            let known: Vec<&cli::UsageRow> = usage.iter().chain(&calls.running).collect();
-            faults.extend(super::outstanding::unpriced(&dir, &session, &known));
+            let outstanding = calls.unrecorded.iter().chain(&calls.running);
+            faults.extend(super::outstanding::unpriced(
+                &dir,
+                &session,
+                &usage,
+                outstanding,
+            ));
         }
         let named = |fault| format!("{}: {fault}", cli::CALLS_GAP);
         gaps.extend(faults.into_iter().map(named));

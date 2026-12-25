@@ -15,12 +15,11 @@
 use super::{all_file_names, locks, read_optional_file, round_files::write_durable, round_inputs};
 use larch_core::implement_epic::{
     calls::Call,
-    cost::cli::{USAGE_FILE, USAGE_HEADER, UsageRow, parse_usage_row},
+    cost::cli::{LOST, USAGE_FILE, USAGE_HEADER, UsageRow, parse_usage_row},
     inputs,
     panel_pins::Role,
 };
 use std::{
-    collections::BTreeMap,
     fs::{self, File, OpenOptions, TryLockError},
     io::{Read as _, Seek as _, SeekFrom, Write as _},
     path::{Path, PathBuf},
@@ -106,6 +105,13 @@ impl Started {
     }
 }
 
+/// A call whose row is not in the usage file: the row, and whose part of the
+/// round the call fills.
+pub(super) struct Known {
+    pub(super) row: UsageRow,
+    pub(super) reviewer: String,
+}
+
 /// What [`settle`] left outstanding, and the usage file as it left it.
 pub(super) struct Outstanding {
     /// Each call under way: its key and assignment.
@@ -113,10 +119,10 @@ pub(super) struct Outstanding {
     /// Each call whose charge is not known to be in the usage file, and why.
     pub(super) unsettled: Vec<String>,
     /// The row of each call under way.
-    pub(super) running: Vec<UsageRow>,
+    pub(super) running: Vec<Known>,
     /// The row of each unsettled call, when it is known and the usage file has
     /// it not.
-    pub(super) unrecorded: Vec<UsageRow>,
+    pub(super) unrecorded: Vec<Known>,
     /// The usage file's text.
     pub(super) usage: std::io::Result<String>,
 }
@@ -125,62 +131,99 @@ pub(super) struct Outstanding {
 /// its usage file: the row it kept, or its `lost` row where its process ended
 /// without one.
 pub(super) fn settle(dir: &Path) -> Outstanding {
+    settle_with(dir, open_usage, |record| {
+        fs::remove_file(record)?;
+        record.parent().map_or(Ok(()), sync)
+    })
+}
+
+/// [`settle`], the usage file opened and locked by `open` and a settled record
+/// durably removed by `remove`.
+fn settle_with(
+    dir: &Path,
+    open: impl FnOnce(&Path) -> Result<File, String>,
+    remove: impl Fn(&Path) -> std::io::Result<()>,
+) -> Outstanding {
     let (mut under_way, mut unsettled, mut running) = (Vec::new(), Vec::new(), Vec::new());
-    let mut names = all_file_names(dir).unwrap_or_else(|error| {
+    let list = || {
+        all_file_names(dir).map(|mut names| {
+            names.retain(|name| name.starts_with(PREFIX));
+            names
+        })
+    };
+    let mut listed = list();
+    let mut file = None;
+    if listed.as_ref().is_ok_and(|names| !names.is_empty()) {
+        file = Some(open(dir));
+        // Again once the file is held: until then another call may have begun
+        // to append its row.
+        listed = list();
+    }
+    let names = listed.unwrap_or_else(|error| {
         unsettled.push(format!(
             "which calls are outstanding is unread: {}: {error}",
             dir.display()
         ));
         Vec::new()
     });
-    names.retain(|name| name.starts_with(PREFIX));
-    // Held before any record is read, so no other process settles one between.
-    let mut file = (!names.is_empty()).then(|| open_usage(dir));
     let mut records = Vec::new();
     for name in names {
         match ended_row(&dir.join(&name)) {
             Ok(None) => {}
             Ok(Some(record)) if record.live => {
                 under_way.push(record.call());
-                running.push(record.usage);
+                running.push(record.known());
             }
             Ok(Some(record)) => records.push((name, record)),
             Err(why) => unsettled.push(format!("a call's record is unread: {why}")),
         }
     }
-    // A row that may be cut short is made whole before another goes after it.
-    records.sort_by_key(|(_, record)| record.at.unwrap_or(u64::MAX));
+    let all_read = unsettled.is_empty();
+    let mut fault = None;
+    // Held until the file is read again below, whatever fails.
+    let mut held = None;
+    match file.map(|file| file.and_then(|mut file| Ok((read_usage(dir, &mut file)?, file)))) {
+        Some(Ok((there, file))) => {
+            // A row that may be cut short is made whole before another goes
+            // after it.
+            records.sort_by_key(|(_, record)| !record.begun(&there));
+            held = Some(file);
+        }
+        Some(Err(why)) => fault = Some(why),
+        None => {}
+    }
     let mut left = Vec::new();
-    for (name, record) in records {
-        let put = match &mut file {
-            Some(Ok(usage)) => put(dir, &name, &record, usage),
-            Some(Err(why)) => Err(why.clone()),
-            None => continue,
+    for (name, mut record) in records {
+        let put = match (&fault, &mut held) {
+            (Some(why), _) => Err(why.clone()),
+            (None, Some(usage)) => put(dir, &name, &mut record, usage, all_read).and_then(|()| {
+                let path = dir.join(&name);
+                remove(&path).map_err(|error| format!("{}: {error}", path.display()))
+            }),
+            (None, None) => continue,
         };
         if let Err(why) = put {
             unsettled.push(format!(
                 "the usage of the call {} is not recorded: {why}",
                 record.call()
             ));
-            left.push((name, record));
-            file = Some(Err(why));
+            left.push(record);
+            fault = Some(why);
         }
     }
     let usage = fs::read_to_string(dir.join(USAGE_FILE));
+    drop(held);
     let unrecorded = left
-        .into_iter()
-        .filter(|(name, record)| {
-            let now = ended_row(&dir.join(name)).ok().flatten();
-            let at = now.map_or(record.at, |now| now.at);
-            !at.is_some_and(|at| {
+        .iter()
+        .filter(|record| {
+            !record.at.is_some_and(|at| {
                 usage
                     .as_ref()
                     .is_ok_and(|text| holds(text, at, &record.row))
             })
         })
-        .map(|(_, record)| record.usage)
+        .map(Record::known)
         .collect();
-    drop(file);
     Outstanding {
         under_way,
         unsettled,
@@ -198,14 +241,21 @@ fn holds(text: &str, at: u64, row: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('\n'))
 }
 
-/// The calls that `dir`'s ended-call files say ran a CLI and that are not
-/// among `known`, a line for each (#9794).
+/// The calls that `dir`'s ended-call files say ran a CLI and that have neither
+/// a row among `rows` nor one among `outstanding`, a line for each (#9794).
 ///
-/// A call counts by its round, its executing CLI and its attempt, and every
-/// call of a round but a vote has the round's one role. A call started before
+/// A row is a call's own by its round, its executing CLI, its attempt and its
+/// start, and unless it is `lost` its end and status too; an outstanding one
+/// also by the reviewer it is for. Each stands for one call. Every call of a
+/// round but a vote has the round's one role. A call started before
 /// `session`, the key of the run's session, is another session's, its file
 /// fetched from the PR.
-pub(super) fn unpriced(dir: &Path, session: &str, known: &[&UsageRow]) -> Vec<String> {
+pub(super) fn unpriced<'a>(
+    dir: &Path,
+    session: &str,
+    rows: &'a [UsageRow],
+    outstanding: impl Iterator<Item = &'a Known>,
+) -> Vec<String> {
     let files = match round_inputs::trusted(dir) {
         Ok(files) => files,
         Err(why) => return vec![format!("which calls ended is unread: {why}")],
@@ -213,36 +263,43 @@ pub(super) fn unpriced(dir: &Path, session: &str, known: &[&UsageRow]) -> Vec<St
     let digits =
         |text: &str| -> String { text.chars().filter(char::is_ascii_digit).take(14).collect() };
     let since = digits(session.split('-').next().unwrap_or_default());
-    let mut calls: BTreeMap<(String, &str, &str), Vec<Call<'_>>> = BTreeMap::new();
-    for (round, call) in inputs::all_ended(&files) {
-        if !call.ran_none && digits(call.start) >= since {
-            let key = (round.to_string(), call.by, call.attempt);
-            calls.entry(key).or_default().push(call);
+    let mut missing: Vec<(u32, Call<'_>)> = inputs::all_ended(&files)
+        .filter(|(_, call)| !call.ran_none && digits(call.start) >= since)
+        .collect();
+    let mut known: Vec<(Option<&str>, &UsageRow)> = outstanding
+        .map(|known| (Some(known.reviewer.as_str()), &known.row))
+        .chain(rows.iter().map(|row| (None, row)))
+        .filter(|(_, row)| row.role != Role::Discuss)
+        .collect();
+    // Of calls that started at once, what says most of its own takes it first.
+    known.sort_by_key(|(reviewer, row)| (reviewer.is_none(), row.status == LOST));
+    for (reviewer, row) in known {
+        let own = missing.iter().position(|(round, call)| {
+            row.round == round.to_string()
+                && row.reviewer.as_str() == call.by
+                && row.attempt == call.attempt
+                && row.start == call.start
+                && (row.status == LOST || (row.end == call.end && row.status == call.status))
+                && reviewer.is_none_or(|reviewer| reviewer == call.reviewer)
+        });
+        if let Some(own) = own {
+            missing.remove(own);
         }
     }
-    let mut lines = Vec::new();
-    for ((round, by, attempt), mut ended) in calls {
-        let rows: Vec<&&UsageRow> = known
-            .iter()
-            .filter(|row| {
-                row.role != Role::Discuss
-                    && row.round == round
-                    && row.reviewer.as_str() == by
-                    && row.attempt == attempt
-            })
-            .collect();
-        // Those a row is surely of first, so that what is left has none.
-        ended.sort_by_key(|call| !rows.iter().any(|row| row.start == call.start));
-        lines.extend(ended.iter().skip(rows.len()).map(|call| {
+    missing.sort_by_key(|(round, call)| (*round, call.by, call.attempt, call.start));
+    missing
+        .iter()
+        .map(|(round, call)| {
             format!(
-                "no usage is recorded of {by}'s call for {} in round {round}, attempt {attempt}, started {}: {}",
+                "no usage is recorded of {}'s call for {} in round {round}, attempt {}, started {}: {}",
+                call.by,
                 call.reviewer,
+                call.attempt,
                 call.start,
                 dir.display()
             )
-        }));
-    }
-    lines
+        })
+        .collect()
 }
 
 struct Record {
@@ -259,6 +316,26 @@ impl Record {
     /// The call as a line names it.
     fn call(&self) -> String {
         format!("{} {}", self.usage.key(), self.assignment)
+    }
+
+    fn known(&self) -> Known {
+        let by = self.usage.reviewer.as_str();
+        let reviewer = self.assignment.split_once(" for ").map_or(by, |(_, of)| of);
+        Known {
+            row: self.usage.clone(),
+            reviewer: reviewer.to_owned(),
+        }
+    }
+
+    /// Whether the row's chosen place in the usage file's bytes `there` is
+    /// still its own: it holds the row, or its first bytes and nothing more.
+    fn begun(&self, there: &[u8]) -> bool {
+        let line = format!("{}\n", self.row);
+        self.at
+            .and_then(|at| there.get(usize::try_from(at).ok()?..))
+            .is_some_and(|rest| {
+                rest.starts_with(line.as_bytes()) || line.as_bytes().starts_with(rest)
+            })
     }
 }
 
@@ -312,43 +389,59 @@ fn open_usage(dir: &Path) -> Result<File, String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// Put a record's row into the usage file, unless it is there, and remove the
-/// record. The row's place is kept first, so that a later try finds what this
-/// one wrote, whole or cut short.
-fn put(dir: &Path, name: &str, record: &Record, usage: &mut File) -> Result<(), String> {
+/// The held usage file's bytes; what is written next goes after them.
+fn read_usage(dir: &Path, usage: &mut File) -> Result<Vec<u8>, String> {
+    let mut there = Vec::new();
+    usage
+        .seek(SeekFrom::Start(0))
+        .and_then(|_| usage.read_to_end(&mut there))
+        .map_err(|error| format!("{}: {error}", dir.join(USAGE_FILE).display()))?;
+    Ok(there)
+}
+
+/// Put a record's row durably into the usage file, unless it is there. The
+/// row's place is kept first, in the record's file and in `record`, so that a
+/// later look finds what this one wrote, whole or cut short.
+///
+/// # Errors
+/// The row may not be there whole. With not `all_read`, a file that ends
+/// within a line is left as it is: the line may be of a record that could not
+/// be read.
+fn put(
+    dir: &Path,
+    name: &str,
+    record: &mut Record,
+    usage: &mut File,
+    all_read: bool,
+) -> Result<(), String> {
+    let there = read_usage(dir, usage)?;
     let line = format!("{}\n", record.row);
+    let begun = record.at.filter(|_| record.begun(&there));
+    if begun.is_none() && !all_read && !there.ends_with(b"\n") {
+        return Err(format!(
+            "{} ends within a row that may be an unread record's",
+            dir.join(USAGE_FILE).display()
+        ));
+    }
+    // By bytes: a cut may be within a character.
+    let has = begun
+        .and_then(|at| usize::try_from(at).ok())
+        .map_or(0, |at| there.len() - at);
+    let missing = line.as_bytes().get(has..).unwrap_or_default();
     let mut write = || -> std::io::Result<()> {
-        let mut there = Vec::new();
-        usage.seek(SeekFrom::Start(0))?;
-        usage.read_to_end(&mut there)?;
-        let kept = record
-            .at
-            .and_then(|at| there.get(usize::try_from(at).ok()?..))
-            .map(|rest| (rest, rest.starts_with(line.as_bytes())));
-        let missing = match kept {
-            Some((_, true)) => &[][..],
-            // Its own first bytes, and nothing after them.
-            Some((rest, false)) if line.as_bytes().starts_with(rest) => {
-                // By bytes: the cut may be within a character.
-                &line.as_bytes()[rest.len()..]
+        if begun.is_none() {
+            if !there.ends_with(b"\n") {
+                usage.write_all(b"\n")?;
             }
-            _ => {
-                if !there.ends_with(b"\n") {
-                    usage.write_all(b"\n")?;
-                }
-                let at = usage.seek(SeekFrom::End(0))?;
-                let text = format!("at {at}\n{line}{}\n", record.assignment);
-                write_durable(dir, name, text.as_bytes(), None).map_err(std::io::Error::other)?;
-                line.as_bytes()
-            }
-        };
+            let at = usage.seek(SeekFrom::End(0))?;
+            record.at = Some(at);
+            let text = format!("at {at}\n{line}{}\n", record.assignment);
+            write_durable(dir, name, text.as_bytes(), None).map_err(std::io::Error::other)?;
+        }
         usage.write_all(missing)?;
         usage.sync_all()
     };
-    write().map_err(|error| format!("{}: {error}", dir.join(USAGE_FILE).display()))?;
-    fs::remove_file(dir.join(name))
-        .and_then(|()| sync(dir))
-        .map_err(|error| format!("{}: {error}", dir.join(name).display()))
+    write().map_err(|error| format!("{}: {error}", dir.join(USAGE_FILE).display()))
 }
 
 fn sync(dir: &Path) -> std::io::Result<()> {
@@ -362,7 +455,7 @@ fn file_name(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{PREFIX, Started, settle, unpriced};
+    use super::{Known, PREFIX, Started, open_usage, settle, settle_with, unpriced};
     use larch_core::implement_epic::{
         cost::cli::{USAGE_FILE, USAGE_HEADER, UsageRow, parse_usage_row},
         inputs,
@@ -432,23 +525,119 @@ mod tests {
     /// it, whichever record comes first by name.
     #[test]
     fn a_cut_row_is_completed_before_another_is_appended() {
-        for (cut, ended) in [("1-1-1", "9-1-1"), ("9-1-1", "1-1-1")] {
+        let place = format!("at {}", USAGE_HEADER.len() + 1);
+        for (cut, ended, state) in [
+            ("1-1-1", "9-1-1", "ended"),
+            ("9-1-1", "1-1-1", "ended"),
+            // The same place, which the other row did not get.
+            ("1-1-1", "9-1-1", place.as_str()),
+            ("9-1-1", "1-1-1", place.as_str()),
+        ] {
             let scratch = tempfile::tempdir().expect("scratch");
             let dir = scratch.path();
             let before = format!("{USAGE_HEADER}\n");
             let (one, other) = (row("ok", "7"), row("failed", "8"));
-            fs::write(dir.join(USAGE_FILE), format!("{before}{}", &one[..20])).expect("usage");
+            fs::write(dir.join(USAGE_FILE), format!("{before}{}", &one[..30])).expect("usage");
             let record = |name: &str, text: String| {
                 fs::write(dir.join(format!("{PREFIX}{name}")), text).expect("record");
             };
             record(cut, format!("at {}\n{one}\n{FOR}\n", before.len()));
-            record(ended, format!("ended\n{other}\n{FOR}\n"));
+            record(ended, format!("{state}\n{other}\n{FOR}\n"));
             let left = settle(dir);
             assert_eq!(left.unsettled, [] as [String; 0]);
             assert_eq!(
                 left.usage.expect("usage"),
                 format!("{before}{one}\n{other}\n")
             );
+        }
+    }
+
+    /// #9794: a call that begins its append after the first look at the
+    /// directory, before the file is held, has its cut row completed first.
+    #[test]
+    fn a_row_cut_before_the_file_is_held_is_completed_first() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let dir = scratch.path();
+        let before = format!("{USAGE_HEADER}\n");
+        let (one, other) = (row("ok", "7"), row("failed", "8"));
+        let record = |name: &str, text: String| {
+            fs::write(dir.join(format!("{PREFIX}{name}")), text).expect("record");
+        };
+        record("9-1-1", format!("ended\n{other}\n{FOR}\n"));
+        let left = settle_with(
+            dir,
+            |dir| {
+                fs::write(dir.join(USAGE_FILE), format!("{before}{}", &one[..30])).expect("usage");
+                record("1-1-1", format!("at {}\n{one}\n{FOR}\n", before.len()));
+                open_usage(dir)
+            },
+            |path| fs::remove_file(path),
+        );
+        assert_eq!(left.unsettled, [] as [String; 0]);
+        assert_eq!(
+            left.usage.expect("usage"),
+            format!("{before}{one}\n{other}\n")
+        );
+    }
+
+    /// #9794: no row goes after a cut one while a record that may own it can't
+    /// be read; its charge is given meanwhile. Once read, both rows are whole.
+    #[test]
+    fn a_cut_row_of_an_unread_record_holds_the_others_back() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let dir = scratch.path();
+        let before = format!("{USAGE_HEADER}\n");
+        let (one, other) = (row("ok", "7"), row("failed", "8"));
+        let cut = format!("{before}{}", &one[..30]);
+        let owner = dir.join(format!("{PREFIX}1-1-1"));
+        fs::write(dir.join(USAGE_FILE), &cut).expect("usage");
+        fs::write(&owner, "at x\n").expect("record");
+        fs::write(
+            dir.join(format!("{PREFIX}9-1-1")),
+            format!("ended\n{other}\n{FOR}\n"),
+        )
+        .expect("record");
+        for _ in 0..2 {
+            let left = settle(dir);
+            assert_eq!(left.unsettled.len(), 2, "{:?}", left.unsettled);
+            assert_eq!(left.unrecorded.len(), 1);
+            assert_eq!(left.usage.expect("usage"), cut);
+        }
+        fs::write(&owner, format!("at {}\n{one}\n{FOR}\n", before.len())).expect("record");
+        let left = settle(dir);
+        assert_eq!(left.unsettled, [] as [String; 0]);
+        assert_eq!(
+            left.usage.expect("usage"),
+            format!("{before}{one}\n{other}\n")
+        );
+    }
+
+    /// #9794: a row whose append is durable is in the usage file alone, even
+    /// when its record's removal then fails, before or after the record goes.
+    #[test]
+    fn a_row_whose_cleanup_fails_is_given_once() {
+        for goes in [true, false] {
+            let scratch = tempfile::tempdir().expect("scratch");
+            let dir = scratch.path();
+            let one = row("ok", "7");
+            fs::write(
+                dir.join(format!("{PREFIX}1-1-1")),
+                format!("ended\n{one}\n{FOR}\n"),
+            )
+            .expect("record");
+            let left = settle_with(dir, open_usage, |path| {
+                if goes {
+                    fs::remove_file(path)?;
+                }
+                Err(std::io::Error::other("no sync"))
+            });
+            assert_eq!(left.unsettled.len(), 1);
+            assert_eq!(left.unrecorded.len(), 0);
+            let whole = format!("{USAGE_HEADER}\n{one}\n");
+            assert_eq!(left.usage.expect("usage"), whole);
+            let left = settle(dir);
+            assert_eq!(left.unsettled, [] as [String; 0]);
+            assert_eq!(left.usage.expect("usage"), whole);
         }
     }
 
@@ -481,11 +670,12 @@ mod tests {
         }
     }
 
-    /// #9794: an ended call with no row is named, by counts: another reviewer's
-    /// check by the same CLI is no match for it, and neither an earlier
-    /// session's call nor one that ran no CLI is missing.
+    /// #9794: an ended call is named unless a row or an outstanding record is
+    /// its own; an earlier session's call and one that ran no CLI are not
+    /// missing.
     #[test]
     fn an_ended_call_without_a_row_is_named() {
+        const LATER: &str = "2026-01-01T00:00:09Z";
         let scratch = tempfile::tempdir().expect("scratch");
         let dir = scratch.path();
         let keep = |(name, text): (String, String)| fs::write(dir.join(name), text).expect("file");
@@ -498,19 +688,48 @@ mod tests {
                 "ok",
             ));
         };
-        ended("codex", AT);
-        ended("cursor", "2026-01-01T00:00:09Z");
+        ended("codex", LATER);
+        ended("cursor", AT);
         ended("codex", "2025-01-01T00:00:00Z");
         keep(inputs::kept_call("record", (1, "codex"), ("codex", 1), AT));
-        let known: UsageRow = parse_usage_row(&row("ok", "5")).expect("row");
-        let named = |known: &[&UsageRow]| unpriced(dir, "20260101T000000Z-12ab", known);
-        assert_eq!(named(&[]).len(), 2);
-        let one = named(&[&known]);
-        assert_eq!(one.len(), 1);
-        assert!(
-            one[0].starts_with("no usage is recorded of codex's call for cursor in round 1, attempt 1, started 2026-01-01T00:00:09Z"),
-            "{one:?}"
+        let at = |status: &str, start: &str| -> UsageRow {
+            parse_usage_row(&row(status, "5").replace(AT, start)).expect("row")
+        };
+        let live = |reviewer: &str, start: &str| Known {
+            row: at("lost", start),
+            reviewer: reviewer.to_owned(),
+        };
+        let named = |rows: &[UsageRow], outstanding: &[Known]| -> Vec<String> {
+            unpriced(dir, "20260101T000000Z-12ab", rows, outstanding.iter())
+                .iter()
+                .map(|line| {
+                    let (call, _) = line.rsplit_once(": ").expect("a directory");
+                    call.replace("no usage is recorded of codex's call for ", "")
+                })
+                .collect()
+        };
+        let own = &format!("codex in round 1, attempt 1, started {LATER}");
+        let stood = &format!("cursor in round 1, attempt 1, started {AT}");
+        let none: [String; 0] = [];
+        assert_eq!(named(&[], &[]), [stood.as_str(), own.as_str()]);
+        // The older substitute's charge is missing while an unrelated call of
+        // the same round and attempt has a row or is under way.
+        assert_eq!(named(&[at("ok", LATER)], &[]), [stood.as_str()]);
+        assert_eq!(named(&[], &[live("codex", LATER)]), [stood.as_str()]);
+        let other = "2026-01-01T00:00:30Z";
+        let unrelated = [live("codex", other), live("codex", AT)];
+        assert_eq!(
+            named(&[at("ok", other), at("failed", AT)], &unrelated),
+            [stood.as_str(), own.as_str()]
         );
-        assert_eq!(named(&[&known, &known]), [] as [String; 0]);
+        assert_eq!(named(&[], &[live("cursor", AT)]), [own.as_str()]);
+        assert_eq!(named(&[at("lost", AT)], &[]), [own.as_str()]);
+        assert_eq!(named(&[at("ok", AT), at("ok", LATER)], &[]), none);
+        // Of two calls that started at once, each keeps its own evidence.
+        ended("codex", AT);
+        assert_eq!(
+            named(&[at("ok", AT), at("ok", LATER)], &[live("cursor", AT)]),
+            none
+        );
     }
 }

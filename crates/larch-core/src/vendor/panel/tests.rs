@@ -606,6 +606,16 @@ mod panel_tests {
                 r#"{"input_tokens":1,"output_tokens":2,"cache_creation":{"ephemeral_1h_input_tokens":"3"}}"#,
                 false,
             ),
+            (
+                Cli::Opus,
+                r#"{"input_tokens":1,"output_tokens":2,"cache_creation":{"ephemeral_5m_input_tokens":"bad"}}"#,
+                false,
+            ),
+            (
+                Cli::Opus,
+                r#"{"input_tokens":1,"output_tokens":2,"cache_creation":{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":0}}"#,
+                true,
+            ),
             (Cli::Cursor, r#"{"inputTokens":0,"outputTokens":0}"#, true),
             (Cli::Cursor, r#"{"outputTokens":3}"#, false),
             (
