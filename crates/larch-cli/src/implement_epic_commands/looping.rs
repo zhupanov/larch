@@ -606,11 +606,12 @@ pub fn prepare(
     ])
 }
 
-/// Move the operator's `answers.md` to `answers-<session>.md` for the
-/// session's brief: its path, or `none` without one.
+/// Move the operator's `answers.md` to `answers-<session>.md`, as version 58
+/// did, for the tests that make its loops.
 ///
 /// # Errors
 /// Fails when the file can't be moved.
+#[cfg(test)]
 pub fn take_answers(dir: &Path, session: u32) -> Result<String, String> {
     if !dir.join("answers.md").is_file() {
         return Ok("none".to_owned());

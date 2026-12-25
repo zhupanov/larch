@@ -715,11 +715,17 @@ mod lifts_tests {
             // Stopped between using the answer and dropping the row.
             let dir = looped.dir();
             let (pace, now) = (Pace::fake(0), "2026-01-01T00:00:00Z");
-            settle_question(&pace, Some(&dir), &row, now, |answer, used| {
-                assert_eq!(answer, Some("not yet"));
-                used()?;
-                Err::<(), String>("cut".to_owned())
-            })
+            settle_question(
+                &pace,
+                Some((&dir, &opened.dir)),
+                &row,
+                now,
+                |answer, used| {
+                    assert_eq!(answer, Some("not yet"));
+                    used()?;
+                    Err::<(), String>("cut".to_owned())
+                },
+            )
             .expect_err("cut short");
             assert!(!file(&dir.join("answered.tsv")).contains("\t-\tnot yet\t"));
             assert_eq!(settle(&run, "p", None), Ok(vec!["settled\tp".to_owned()]));
@@ -763,11 +769,17 @@ mod lifts_tests {
             record_answer(&dir, "p", "done", None, &Pace::fake(0)).expect("answer");
             let row = opened.waiting().expect("rows")[0].clone();
             let now = "2026-01-01T00:00:00Z";
-            settle_question(&Pace::fake(0), Some(&dir), &row, now, |_, used| {
-                used()?;
-                opened.save_waiting(&[])?;
-                Err::<(), String>("cut".to_owned())
-            })
+            settle_question(
+                &Pace::fake(0),
+                Some((&dir, &opened.dir)),
+                &row,
+                now,
+                |_, used| {
+                    used()?;
+                    opened.save_waiting(&[])?;
+                    Err::<(), String>("cut".to_owned())
+                },
+            )
             .expect_err("cut short");
             assert!(file(&dir.join("settling")).starts_with("p\t"));
             ask();
@@ -796,10 +808,16 @@ mod lifts_tests {
             grant(&looped, "q1", "Not now.", "hold");
             let row = opened.waiting().expect("rows")[0].clone();
             let now = "2026-01-01T00:00:00Z";
-            settle_question(&Pace::fake(0), Some(&dir), &row, now, |_, used| {
-                used()?;
-                Err::<(), String>("cut".to_owned())
-            })
+            settle_question(
+                &Pace::fake(0),
+                Some((&dir, &opened.dir)),
+                &row,
+                now,
+                |_, used| {
+                    used()?;
+                    Err::<(), String>("cut".to_owned())
+                },
+            )
             .expect_err("cut short");
 
             let recorded = file(&dir.join("answered.tsv"));
@@ -953,10 +971,16 @@ mod lifts_tests {
                         since: since.to_owned(),
                         why: "Sign?".to_owned(),
                     };
-                    settle_question(&Pace::fake(0), Some(&dir), &row, since, |_, used| {
-                        used()?;
-                        Err::<(), String>("cut".to_owned())
-                    })
+                    settle_question(
+                        &Pace::fake(0),
+                        Some((&dir, &first)),
+                        &row,
+                        since,
+                        |_, used| {
+                            used()?;
+                            Err::<(), String>("cut".to_owned())
+                        },
+                    )
                     .expect_err("cut short");
                 }
             });

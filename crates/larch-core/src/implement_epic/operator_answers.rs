@@ -7,7 +7,6 @@
 //! Every function here is pure; the CLI owns the files and the ledger lock.
 
 use super::ledger::cell_text;
-use super::looping::recorded_entry;
 use super::table::{WaitingKind, WaitingRow, project_of};
 use super::timeline::is_full_sha;
 use std::fmt::Write as _;
@@ -187,48 +186,11 @@ fn answer_agrees(grant: &str, pr: &str, head: &str, answer: &str) -> bool {
     }
 }
 
-/// Whether `reference`, asked by `run`, has an answer still open.
-#[must_use]
-pub(super) fn answered_already(rows: &[Answered], run: &str, reference: &str) -> bool {
-    rows.iter()
-        .any(|row| row.open() && row.run == run && row.reference == reference)
-}
-
-/// The answer a settle of the question row `reference` asking `question`
-/// takes: the newest open one with that ref and that question, whatever
-/// run asked it.
-#[must_use]
-pub(super) fn answer_for(rows: &[Answered], reference: &str, question: &str) -> Option<usize> {
-    let question = cell_text(question);
-    rows.iter()
-        .rposition(|row| row.open() && row.reference == reference && row.question == question)
-}
-
 /// Whether `answers.md`'s `text` already holds an entry for `reference`.
 #[must_use]
 pub fn in_answers_md(text: &str, reference: &str) -> bool {
     let heading = format!("#### {reference}");
     text.lines().any(|line| line.trim_end() == heading)
-}
-
-/// The `answers.md` entries a `loop-end` adds for the questions it keeps.
-///
-/// One per open answer recorded mid-session to a kept question of the run
-/// that asked it, when `answers` (the text of `answers.md`) has no
-/// `#### <ref>` entry for it yet. The next start then names the
-/// operator's words.
-#[must_use]
-pub(super) fn carried_entries(rows: &[Answered], kept: &[Asked], answers: &str) -> String {
-    let mut carried = String::new();
-    for row in rows.iter().filter(|row| row.open()) {
-        let is_kept = kept
-            .iter()
-            .any(|asked| asked.run == row.run && asked.reference == row.reference);
-        if is_kept && !in_answers_md(&format!("{answers}{carried}"), &row.reference) {
-            carried.push_str(&recorded_entry(&row.reference, &row.question, &row.answer));
-        }
-    }
-    carried
 }
 
 /// The loop's lift bindings (#9202), in the loop directory.
@@ -294,16 +256,6 @@ pub fn parse_bound(text: &str) -> Result<Vec<Bound>, String> {
         }
         _ => None,
     })
-}
-
-/// The open binding of the question `reference` asking `question`, whatever
-/// run asked it: a question a later session restores from the epic keeps
-/// the binding of the run that first asked it.
-#[must_use]
-pub(super) fn binding_of(rows: &[Bound], reference: &str, question: &str) -> Option<usize> {
-    let question = cell_text(question);
-    rows.iter()
-        .rposition(|row| row.open() && row.reference == reference && row.why == question)
 }
 
 /// Whether the operator's `answer` is exactly `lift`: any case, surrounding
@@ -488,6 +440,127 @@ impl Carry {
     }
 }
 
+/// Every question the epic's runs issued (#9782), in the loop directory. A
+/// row stays once the question is settled, so no later one takes its ref.
+pub const ISSUED: &str = "questions.tsv";
+pub const ISSUED_HEADER: &str = "ref\tsince\trun\tquestion";
+
+/// One row of `questions.tsv`: `run` listed the row `reference`.
+///
+/// It was asked at `since`. The first row of a question names the run
+/// that issued it; a question of an earlier larch has one for each run found
+/// to list it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Issued {
+    pub reference: String,
+    pub since: String,
+    pub run: String,
+    pub question: String,
+}
+
+/// Render `questions.tsv`.
+#[must_use]
+pub fn render_issued(rows: &[Issued]) -> String {
+    render(
+        ISSUED_HEADER,
+        rows.iter()
+            .map(|row| vec![&row.reference, &row.since, &row.run, &row.question]),
+    )
+}
+
+/// Read `questions.tsv`; empty text holds no row.
+///
+/// # Errors
+/// Refuses another header, a row of another width or an empty cell.
+pub fn parse_issued(text: &str) -> Result<Vec<Issued>, String> {
+    parsed(text, ISSUED, ISSUED_HEADER, |cells| match cells {
+        [reference, since, run, question] if all_given(&[reference, since, run, question]) => {
+            Some(Issued {
+                reference: reference.clone(),
+                since: since.clone(),
+                run: run.clone(),
+                question: question.clone(),
+            })
+        }
+        _ => None,
+    })
+}
+
+/// One asking of a question or person row.
+///
+/// It is its ref and wording, when it was asked, and the runs that listed it. A session that takes the row over
+/// keeps all of them. Another row of the same ref and wording is another
+/// occurrence, and no answer or binding of one is the other's.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Occurrence {
+    pub reference: String,
+    pub question: String,
+    /// `-` when nothing establishes it.
+    pub since: String,
+    /// The issuing run first; never empty.
+    runs: Vec<String>,
+}
+
+impl Occurrence {
+    /// The occurrence of `reference` asking `question` at `since` that
+    /// `issued` holds, else `None`.
+    #[must_use]
+    pub fn of(issued: &[Issued], reference: &str, since: &str, question: &str) -> Option<Self> {
+        let question = cell_text(question);
+        let runs: Vec<String> = issued
+            .iter()
+            .filter(|row| {
+                row.reference == reference && row.since == since && row.question == question
+            })
+            .map(|row| row.run.clone())
+            .collect();
+        (!runs.is_empty()).then(|| Self {
+            reference: reference.to_owned(),
+            question,
+            since: since.to_owned(),
+            runs,
+        })
+    }
+
+    /// The occurrence that `asked` names by its run. Without one in `issued`
+    /// only what that very run was told is its own.
+    #[must_use]
+    pub fn asked(issued: &[Issued], asked: &Asked) -> Self {
+        let question = cell_text(&asked.question);
+        issued
+            .iter()
+            .rfind(|row| {
+                row.reference == asked.reference && row.run == asked.run && row.question == question
+            })
+            .and_then(|row| Self::of(issued, &row.reference, &row.since, &row.question))
+            .unwrap_or_else(|| Self {
+                reference: asked.reference.clone(),
+                question,
+                since: "-".to_owned(),
+                runs: vec![asked.run.clone()],
+            })
+    }
+
+    /// The run that issued the question.
+    #[must_use]
+    pub fn origin(&self) -> &str {
+        &self.runs[0]
+    }
+
+    /// Whether a ledger row of `run`, `reference` and `question` is of this
+    /// occurrence. The words alone never show it.
+    #[must_use]
+    pub fn is(&self, run: &str, reference: &str, question: &str) -> bool {
+        self.asks(reference, question) && self.runs.iter().any(|own| own == run)
+    }
+
+    /// Whether a row has this occurrence's ref and wording, whoever's it is.
+    #[must_use]
+    pub fn asks(&self, reference: &str, question: &str) -> bool {
+        self.reference == reference && self.question == question
+    }
+}
+
 /// Render a table: `header`, then each row's cells on one line.
 pub(super) fn render<'a>(header: &str, rows: impl Iterator<Item = Vec<&'a String>>) -> String {
     let mut text = format!("{header}\n");
@@ -647,9 +720,6 @@ mod tests {
         let text = render_bound(&rows);
         assert!(text.starts_with(&format!("{BOUND_HEADER}\n")), "{text}");
         assert_eq!(parse_bound(&text), Ok(rows.clone()));
-        assert_eq!(binding_of(&rows, "q1", "Lift?"), Some(1));
-        assert_eq!(binding_of(&rows, "q1", "Other?"), None);
-        assert_eq!(binding_of(&rows, "q2", "Lift?"), None);
         assert!(parse_bound("run\tref\n").is_err());
         assert!(parse_bound(&format!("{BOUND_HEADER}\na\tb\n")).is_err());
     }
@@ -682,8 +752,8 @@ mod tests {
     }
 
     #[test]
-    fn answers_are_one_line_cells_and_settle_by_question() {
-        let mut rows = vec![
+    fn answers_are_one_line_cells() {
+        let rows = vec![
             Answered::new("/r/1", "q3", "Go ahead:\tmerge\nit first.", "Merge it?"),
             Answered::new("/r/1", "q4", "hold", "Wait?"),
         ];
@@ -693,41 +763,35 @@ mod tests {
             "{ANSWERED_HEADER}\n/r/1\tq3\t-\t-\t-\t-\tGo ahead"
         )));
         assert_eq!(parse_answered(&text), Ok(rows.clone()));
-        assert!(answered_already(&rows, "/r/1", "q3"));
-        assert!(!answered_already(&rows, "/r/2", "q3"));
-        assert_eq!(answer_for(&rows, "q3", "Merge it?"), Some(0));
-        assert_eq!(answer_for(&rows, "q3", "Another question?"), None);
-        rows[0].used = "2026-01-02T03:04:05Z".to_owned();
-        assert!(!answered_already(&rows, "/r/1", "q3"));
-        assert_eq!(answer_for(&rows, "q3", "Merge it?"), None);
-        rows.push(Answered::new("/r/2", "q3", "later", "Merge it?"));
-        rows.push(Answered::new("/r/3", "q3", "newest", "Merge it?"));
-        assert_eq!(answer_for(&rows, "q3", "Merge it?"), Some(3));
         assert!(parse_answered("run\n").is_err());
     }
 
     #[test]
-    fn a_kept_questions_open_answer_is_carried_once() {
-        let kept = asked_rows(
-            &[
-                row(WaitingKind::Question, "q3", &[], "Merge it?"),
-                row(WaitingKind::Question, "q4", &[], "Wait?"),
-            ],
-            "/r/1",
-        );
-        let mut rows = vec![
-            Answered::new("/r/1", "q3", "Go ahead.", "Merge it?"),
-            Answered::new("/r/1", "q4", "Hold.", "Wait?"),
-            Answered::new("/r/0", "q5", "Old.", "Other?"),
-        ];
-        rows[1].used = "t".to_owned();
-        let carried = carried_entries(&rows, &kept, "");
-        assert_eq!(
-            carried,
-            "#### q3\n\nQuestion: Merge it?\n\nAnswer: Go ahead.\n\n"
-        );
-        assert_eq!(carried_entries(&rows, &kept, &carried), "");
-        assert_eq!(carried_entries(&rows, &asked_rows(&[], "/r/1"), ""), "");
+    fn an_occurrence_is_its_ref_its_time_and_the_runs_that_listed_it() {
+        let row = |since: &str, run: &str| Issued {
+            reference: "q1".to_owned(),
+            since: since.to_owned(),
+            run: run.to_owned(),
+            question: "Go on?".to_owned(),
+        };
+        let rows = [row("t1", "/r/1"), row("t1", "/r/2"), row("t2", "/r/3")];
+        assert_eq!(parse_issued(&render_issued(&rows)), Ok(rows.to_vec()));
+        assert!(parse_issued(&format!("{ISSUED_HEADER}\nq1\t\t/r\tWhy?\n")).is_err());
+        let first = Occurrence::of(&rows, "q1", "t1", "Go\ton?").expect("the first");
+        assert_eq!(first.origin(), "/r/1");
+        assert!(first.is("/r/2", "q1", "Go on?"));
+        assert!(!first.is("/r/3", "q1", "Go on?"), "asked again");
+        assert!(!first.is("/r/2", "q1", "Go on"));
+        assert_eq!(Occurrence::of(&rows, "q1", "t3", "Go on?"), None);
+        let asked = |run: &str| Asked {
+            reference: "q1".to_owned(),
+            holds: "-".to_owned(),
+            question: "Go on?".to_owned(),
+            run: run.to_owned(),
+        };
+        assert_eq!(Occurrence::asked(&rows, &asked("/r/2")), first);
+        let unknown = Occurrence::asked(&rows, &asked("/r/9"));
+        assert!(unknown.is("/r/9", "q1", "Go on?") && !unknown.is("/r/1", "q1", "Go on?"));
     }
 
     #[test]

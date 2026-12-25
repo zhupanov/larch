@@ -84,10 +84,25 @@ pub fn qref_of(key: &str) -> Option<&str> {
     key.strip_prefix('@').filter(|qref| is_qref(qref))
 }
 
+/// The item of paid work on an earlier question whose ref was used again
+/// (#9782): `@<qref>:<when it was asked>`. A run that reads it charges
+/// nothing of its own to it.
+#[must_use]
+pub fn earlier_key(key: &str, since: &str) -> String {
+    format!("{key}:{since}")
+}
+
 /// Whether `text` is a work key, `@<qref>`.
 #[must_use]
 pub fn is_key(text: &str) -> bool {
     qref_of(text).is_some()
+}
+
+/// Whether a cost row's `item` is a work's, or an earlier question's
+/// ([`earlier_key`]).
+#[must_use]
+pub fn is_item(item: &str) -> bool {
+    is_key(item.split_once(':').map_or(item, |(key, _)| key))
 }
 
 /// Check a work agent's role: a lowercase word (`review`, `rewrite`),

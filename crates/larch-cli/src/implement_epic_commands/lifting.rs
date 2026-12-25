@@ -10,10 +10,11 @@ use super::{
     Outcome, Run, Verb, WaitingAddArgs,
     binding::Pace,
     granting::{read_ledger, rewrite},
+    issuing::occurrence,
     ledger::{RUN_TSV, read_pairs},
     operator_answers::{LedgerLock, hold_ledger, hold_ledger_async, pending},
     recording::StateLock,
-    steps::{dashed, keep_count, park, settle_reads, write_logs},
+    steps::{dashed, keep_count, park, settle_reads},
     waitlist::{add_row_locked, approved_at, finish_ask, held_table},
     write_atomic,
 };
@@ -230,15 +231,16 @@ pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
     let table = run.table()?;
     let (step, head) = agreed_head(&table, &row.holds, pr).map_err(refused)?;
     let answered = Evidence::<Answered>::read(&dir)?;
-    if pending(&dir, &answered, reference, &row.why)
-        .map_err(refused)?
-        .is_some()
-    {
+    let asked = occurrence(&dir, Some(&run.dir), &row).map_err(refused)?;
+    if pending(&dir, &answered, &asked).map_err(refused)?.is_some() {
         return Err(refused(format!(
             "a settle of {reference} was cut short after it used the answer: finish it without --lift"
         )));
     }
-    let Some(answer) = answered.to(reference, &row.why) else {
+    let lifts = Evidence::<Lift>::read(&run.dir).map_err(|why| refused(why.into()))?;
+    let earlier = lifts.of(pr).ok();
+    let taken = || answered.lifting(&asked, earlier.as_ref()?);
+    let Some(answer) = answered.to(&asked).or_else(taken) else {
         let settling = Settling {
             run,
             dir: &dir,
@@ -252,9 +254,9 @@ pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
     };
     let bound = Evidence::<Bound>::read(&dir)?;
     let binding = bound
-        .to(reference, &row.why)
+        .to(&asked)
+        .or_else(|| bound.behind(earlier.as_ref()?, &row.why))
         .ok_or_else(|| refused(format!("{reference} is bound to no PR")))?;
-    let lifts = Evidence::<Lift>::read(&run.dir).map_err(|why| refused(why.into()))?;
     let lift = lifts.by_answer(&answer, &binding, pr).map_err(refused)?;
     if binding.head != head {
         return Err(refused(format!(
@@ -273,15 +275,20 @@ pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
     release(&mut rows, pr, &step, &mut lines, &mut parked);
     lines.push(format!("lift\t{pr}\t{head}"));
     finish_ask(run, &lock, &row).map_err(refused)?;
+    // The row leaves last, once its lift and answer are recorded: a settle
+    // cut short is made again and writes only what is missing.
     rewrite(&lift)?;
-    run.save_waiting(&rows)?;
+    for line in &logs {
+        log_answer(run, line)?;
+    }
     keep_count(run, reference)?;
-    write_logs(run, &logs)?;
+    parked.retain(|step| !already.contains(step));
     park(run, &mut already, &parked)?;
     rewrite(&answered.using(&answer, &now))?;
     if let Some(next) = bound.using(&binding, &now) {
         rewrite(&next)?;
     }
+    run.save_waiting(&rows)?;
     Ok(Outcome::ok(lines))
 }
 
@@ -354,7 +361,8 @@ fn still_asked(
     row: &WaitingRow,
 ) -> Result<Option<(String, String)>, String> {
     let bound = Evidence::<Bound>::read(dir)?;
-    let Some(binding) = bound.asked(&row.reference, &row.why) else {
+    let asked = occurrence(dir, Some(&run.dir), row)?;
+    let Some(binding) = bound.asked(&asked) else {
         return Ok(None);
     };
     let answered = Evidence::<Answered>::read(dir)?;
@@ -362,10 +370,7 @@ fn still_asked(
     let lifted = lifts
         .of(&binding.pr)
         .is_ok_and(|lift| (&lift.question, &lift.head) == (&binding.reference, &binding.head));
-    if lifted
-        || answered.to(&row.reference, &row.why).is_some()
-        || pending(dir, &answered, &row.reference, &row.why)?.is_some()
-    {
+    if lifted || answered.to(&asked).is_some() || pending(dir, &answered, &asked)?.is_some() {
         return Ok(None);
     }
     Ok(Some((binding.pr.clone(), binding.head.clone())))
@@ -407,7 +412,7 @@ impl Obsolete {
         let now = utc_now();
         let bound = Evidence::<Bound>::read(dir)?;
         if let Some(next) = bound
-            .to(reference, &row.why)
+            .to(&occurrence(dir, Some(&run.dir), row)?)
             .and_then(|binding| bound.using(&binding, &now))
         {
             rewrite(&next)?;
@@ -559,7 +564,7 @@ fn settle_on_grant(
         .ok()
         .filter(|lift| lift.head == head && lift.question == reference && lift.grant.is_some());
     let binding = bound
-        .to(reference, &row.why)
+        .to(&occurrence(dir, Some(&run.dir), row)?)
         .or_else(|| bound.behind(earlier.as_ref()?, &row.why))
         .ok_or_else(|| format!("{no_answer}, and {reference} is bound to no PR"))?;
     check_binding(place, &binding, &no_answer)?;

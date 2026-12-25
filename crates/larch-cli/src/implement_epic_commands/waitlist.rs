@@ -5,6 +5,7 @@
 use super::{
     Outcome, Run, RunArgs, Verb, WaitingAddArgs,
     binding::Pace,
+    issuing::Numbering,
     operator_answers::{drop_marks, settling},
     recording::StateLock,
     steps::{dashed, keep_count, park, parked, questions_given, step_local, step_status},
@@ -26,8 +27,11 @@ use std::{fs, io::ErrorKind};
 /// its row, so a retry knows the ref is its own.
 const ADDS: &str = "adds";
 
-/// Record a new question's ref in `adds` and the run's question counter.
-fn record_add(run: &Run, reference: &str) -> Result<(), String> {
+/// Record the new question `row`: in the loop's `questions.tsv`, in `adds`
+/// and in the run's question counter.
+fn record_add(run: &Run, numbering: &Numbering, row: &WaitingRow) -> Result<(), String> {
+    numbering.issue(run, row)?;
+    let reference = row.reference.as_str();
     let mut recorded = parse_list(&run.read_kept(ADDS)?);
     if !recorded.iter().any(|item| item == reference) {
         recorded.push(reference.to_owned());
@@ -258,6 +262,11 @@ pub(super) fn add_row_locked(
     let mut rows = run.waiting()?;
     let recorded = parse_list(&run.read_kept(ADDS)?);
     let mut already = parked(run)?;
+    let numbering = if kind == WaitingKind::Question {
+        Some(Numbering::take(run)?)
+    } else {
+        None
+    };
     let now = utc_now();
     let request = Request {
         kind,
@@ -265,7 +274,7 @@ pub(super) fn add_row_locked(
         holds,
         why,
         now: &now,
-        given: questions_given(run)?,
+        given: numbering.as_ref().map_or(0, |held| held.given),
         recorded: &recorded,
     };
     let added = waiting::add_two(&mut rows, &request, &|step| table.get(step).is_some())?;
@@ -292,8 +301,8 @@ pub(super) fn add_row_locked(
             if added.change == Change::Added {
                 drop_marks(run, &added.reference)?;
             }
-            if added.change == Change::Added && kind == WaitingKind::Question {
-                record_add(run, &added.reference)?;
+            if let (Change::Added, Some(numbering)) = (added.change, &numbering) {
+                record_add(run, numbering, &added.row)?;
             }
             run.save_waiting(&rows)?;
         }
@@ -500,6 +509,7 @@ fn author_closed(run: &Run, rows: &mut Vec<WaitingRow>, index: usize) -> Result<
     let row = rows.remove(index);
     let table = run.table()?;
     let recorded = parse_list(&run.read_kept(ADDS)?);
+    let numbering = Numbering::take(run)?;
     let now = utc_now();
     let why = format!(
         "{} was closed unmerged by its author: drop {}, or what?",
@@ -512,7 +522,7 @@ fn author_closed(run: &Run, rows: &mut Vec<WaitingRow>, index: usize) -> Result<
         holds: &row.holds,
         why: &why,
         now: &now,
-        given: questions_given(run)?,
+        given: numbering.given,
         recorded: &recorded,
     };
     let added = waiting::add_two(rows, &request, &|step| table.get(step).is_some())?;
@@ -520,7 +530,7 @@ fn author_closed(run: &Run, rows: &mut Vec<WaitingRow>, index: usize) -> Result<
         rows.insert(index, question);
     }
     drop_marks(run, &added.reference)?;
-    record_add(run, &added.reference)?;
+    record_add(run, &numbering, &added.row)?;
     run.save_waiting(rows)?;
     for log in &added.logs {
         run.log(&log.step, &log.line)?;

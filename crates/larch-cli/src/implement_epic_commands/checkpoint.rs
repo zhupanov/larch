@@ -308,6 +308,9 @@ pub(super) async fn carry_costs(
                 }),
         );
     }
+    if let Err(why) = part_questions(run, &mut rows, &gathered) {
+        lines.push(format!("carried unread {}", one_line_of(&why)));
+    }
     let text = render_carried(&rows);
     let count = text.lines().count().saturating_sub(1);
     if let Err(why) = run.write(CARRIED_FILE, &text) {
@@ -317,6 +320,43 @@ pub(super) async fn carry_costs(
     let mut lines = mark_partial(run, lines);
     lines.insert(0, format!("carried {count} rows of {sessions} sessions"));
     lines
+}
+
+/// Raise the run's question counter past every question the epic's
+/// timelines and carried `rows` show, and give the work on an earlier question whose ref was
+/// used again an item of its own (#9782).
+///
+/// # Errors
+/// Names a run file that can't be read or written.
+fn part_questions(
+    run: &Run,
+    rows: &mut [CarriedRow],
+    gathered: &larch_core::implement_epic::records::Gathered,
+) -> Result<(), String> {
+    let asks: Vec<(u32, String)> = gathered
+        .sessions
+        .values()
+        .filter_map(|blocks| blocks.get("timeline"))
+        .flat_map(|joined| super::issuing::asks(&joined.text))
+        .collect();
+    let open = run.waiting()?;
+    for row in rows.iter_mut() {
+        let qref = larch_core::implement_epic::work::qref_of(&row.item);
+        if let Some(qref) = qref {
+            super::steps::keep_count(run, qref)?;
+        }
+        let since = open
+            .iter()
+            .find(|one| qref == Some(one.reference.as_str()))
+            .map(|one| one.since.as_str());
+        row.item = super::issuing::carried_item(&row.item, &row.first, &asks, since);
+    }
+    asks.iter()
+        .map(|(number, _)| number)
+        .max()
+        .map_or(Ok(()), |number| {
+            super::steps::keep_count(run, &format!("q{number}"))
+        })
 }
 
 /// Keep the carry's fault `lines` as the run's `carried-partial` mark,

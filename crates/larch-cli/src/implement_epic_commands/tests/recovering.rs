@@ -354,15 +354,15 @@ mod recovering_tests {
             assert_eq!(recovered(&run, None)[0], "recovered session 2");
             let refused = recover(&RecoverArgs {
                 run: run.dir.clone(),
-                confirmed: Some("q1".to_owned()),
+                confirmed: Some("q2".to_owned()),
             })
             .map(drop)
             .expect_err("no answer");
             assert!(refused.contains("is not recorded"), "{refused}");
-            record_answer(&looped.dir(), "q1", "it has stopped", None, &Pace::fake(0))
+            record_answer(&looped.dir(), "q2", "it has stopped", None, &Pace::fake(0))
                 .expect("answer");
             assert_held(&run, "unsure agent-o");
-            assert_eq!(recovered(&run, Some("q1"))[0], "recovered session 1");
+            assert_eq!(recovered(&run, Some("q2"))[0], "recovered session 1");
             assert_eq!(run.waiting().expect("waiting"), Vec::<WaitingRow>::new());
             assert_free(&run);
         }

@@ -8,6 +8,7 @@ use super::{
     Run,
     binding::Pace,
     granting::{put_back, read_ledger, rewrite},
+    issuing::{occurrence, occurrence_asked},
     ledger::{self, questions, session_run},
     lifting::loop_dir,
     locks::{try_lock, unlock},
@@ -21,7 +22,8 @@ use larch_core::implement_epic::{
     grants::answer_by,
     looping::recorded_entry,
     operator_answers::{
-        ASKED, Answered, Bound, LEDGER_LOCK, grant_of, in_answers_md, lift_suffix, parse_asked,
+        ASKED, Answered, Bound, LEDGER_LOCK, Occurrence, grant_of, in_answers_md, lift_suffix,
+        parse_asked,
     },
     origins::Input,
     table::WaitingRow,
@@ -114,21 +116,47 @@ fn marked<'a>(
     })
 }
 
-/// The answer that a settle of `reference` asking `question`, cut short in
-/// the loop directory `dir`, used and must still finish with.
+/// The answer that a settle of `asked`, cut short in the loop directory
+/// `dir`, used and must still finish with.
 ///
 /// # Errors
 /// Names `settling` when it is there but can't be read.
 pub(super) fn pending(
     dir: &Path,
     answered: &Evidence<Answered>,
-    reference: &str,
-    question: &str,
+    asked: &Occurrence,
 ) -> Result<Option<String>, String> {
     let text = read_ledger(&dir.join(SETTLING))?;
-    Ok(marked(&text, reference, None, question)
-        .and_then(|used| answered.behind(reference, question, used))
+    let since = Some(asked.since.as_str()).filter(|since| *since != "-");
+    Ok(marked(&text, &asked.reference, since, &asked.question)
+        .and_then(|used| answered.behind(asked, used))
         .map(|answer| answer.answer.clone()))
+}
+
+/// The `answers.md` entries of the answers no settle has finished with, for
+/// each of `asked` that `answers`, the file's text, has none for: an open
+/// answer, or the one a settle cut short used. What was delivered before
+/// makes no difference, for only a settle consumes an answer (#9782).
+///
+/// # Errors
+/// Names a ledger that can't be read.
+pub(super) fn owed(dir: &Path, asked: &[Occurrence], answers: &str) -> Result<String, String> {
+    let answered = Evidence::<Answered>::read(dir)?;
+    let mut entries = String::new();
+    for question in asked {
+        let answer = pending(dir, &answered, question)?
+            .or_else(|| answered.to(question).map(|answer| answer.answer.clone()));
+        if let Some(answer) = answer
+            && !in_answers_md(&format!("{answers}{entries}"), &question.reference)
+        {
+            entries.push_str(&recorded_entry(
+                &question.reference,
+                &question.question,
+                &answer,
+            ));
+        }
+    }
+    Ok(entries)
 }
 
 /// The loop directory's ledger lock, held until dropped.
@@ -182,10 +210,10 @@ pub async fn hold_ledger_async(pace: &Pace, dir: &Path) -> Result<LedgerLock, St
     }
 }
 
-/// The question a protocol-2 `loop-answer` answers: the run that asked it
-/// and its text, and whether a session runs.
+/// The question a protocol-2 `loop-answer` answers: its occurrence and its
+/// text, and whether a session runs.
 struct Found {
-    run: String,
+    asked: Occurrence,
     question: String,
     running: bool,
 }
@@ -217,7 +245,7 @@ fn find_question(dir: &Path, reference: &str) -> Result<Found, String> {
                     )
                 })?;
             Ok(Found {
-                run: run.display().to_string(),
+                asked: occurrence(dir, Some(&run), &row)?,
                 question: row.why,
                 running: true,
             })
@@ -229,7 +257,7 @@ fn find_question(dir: &Path, reference: &str) -> Result<Found, String> {
                 .find(|row| row.reference == reference)
                 .ok_or_else(|| format!("the last end asked no {reference}"))?;
             Ok(Found {
-                run: row.run,
+                asked: occurrence_asked(dir, &row)?,
                 question: row.question,
                 running: false,
             })
@@ -270,30 +298,28 @@ pub fn record(
     let found = find_question(dir, reference)?;
     let answered = Evidence::<Answered>::read(dir)?;
     let answers = read_ledger(&dir.join("answers.md"))?;
-    if answered.already(&found.run, reference)
-        || (!found.running && in_answers_md(&answers, reference))
-    {
+    if answered.already(&found.asked) || (!found.running && in_answers_md(&answers, reference)) {
         return Err(format!("{reference} is answered already"));
     }
-    if pending(dir, &answered, reference, &found.question)?.is_some() {
+    if pending(dir, &answered, &found.asked)?.is_some() {
         return Err(format!(
             "{reference} is answered already: its settle was cut short, and run again it finishes with that answer"
         ));
     }
     let bindings = Evidence::<Bound>::read(dir)?;
-    let mut row = Answered::new(&found.run, reference, answer, &found.question);
+    let mut row = Answered::new(found.asked.origin(), reference, answer, &found.question);
     let mut lines = vec![format!("answered\t{reference}")];
     let mut ended = Vec::new();
-    let binding = bindings.to(reference, &found.question);
+    let binding = bindings.to(&found.asked);
     if binding.is_some() == grant.is_some() {
         let bound = binding
             .as_ref()
             .map(|bound| lift_suffix(&bound.pr, &bound.head));
-        let recorded = answered.count(&found.run, reference) > 0;
+        let recorded = answered.count(&found.asked) > 0;
         take_input(
             dir,
             inputs,
-            (&found.run, reference, answer),
+            (found.asked.origin(), reference, answer),
             bound.as_deref().map(str::trim),
             recorded,
         )
@@ -308,9 +334,9 @@ pub fn record(
             if row.grant == "hold" {
                 // A hold first ends the standing grants naming the PR's
                 // project (#9203); `n` makes a retry find the same ones.
-                let asked = bindings.count(&found.run, reference);
-                let given = answered.count(&found.run, reference);
-                let by = answer_by(reference, &found.run, &bound.pr, asked + given);
+                let asked = bindings.count(&found.asked);
+                let given = answered.count(&found.asked);
+                let by = answer_by(reference, found.asked.origin(), &bound.pr, asked + given);
                 ended = super::granting::end_for_hold(dir, &bound.pr, answer, &by)?;
             }
         }
@@ -339,10 +365,11 @@ pub fn record(
     Ok(lines)
 }
 
-/// Settle the question or person `row` of protocol 2: under the loop
-/// directory `dir`'s ledger lock, `settle` is given the recorded answer (the
+/// Settle the question or person `row` of protocol 2, given its loop
+/// directory and its run: under the loop's ledger lock, `settle` is given the recorded answer (the
 /// one an earlier settle of the row used before it was cut short, else the
-/// newest open one with that ref and question, whatever run asked it), or
+/// newest open one given to this asking of the question, in whatever
+/// session), or
 /// none, and what marks it used at `now`, which it calls under the run's
 /// state lock right before the row leaves the list; it then drops the mark.
 /// So no answer is open once its row is gone, and a settle cut short in
@@ -354,21 +381,22 @@ pub fn record(
 /// `answered.tsv`, an unreadable `settling`, or `settle`'s error.
 pub fn settle_question<T>(
     pace: &Pace,
-    dir: Option<&Path>,
+    loop_and_run: Option<(&Path, &Path)>,
     row: &WaitingRow,
     now: &str,
     settle: impl FnOnce(Option<&str>, &dyn Fn() -> Result<(), String>) -> Result<T, String>,
 ) -> Result<T, String> {
-    let Some(dir) = dir else {
+    let Some((dir, run)) = loop_and_run else {
         return settle(None, &|| Ok(()));
     };
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing settled"))?;
     let answered = Evidence::<Answered>::read(dir)?;
     let (reference, question) = (row.reference.as_str(), row.why.as_str());
+    let asked = occurrence(dir, Some(run), row)?;
     let text = read_ledger(&dir.join(SETTLING))?;
     let cut_short = marked(&text, reference, Some(&row.since), question)
-        .and_then(|used| answered.behind(reference, question, used));
-    let Some(answer) = cut_short.or_else(|| answered.to(reference, question)) else {
+        .and_then(|used| answered.behind(&asked, used));
+    let Some(answer) = cut_short.or_else(|| answered.to(&asked)) else {
         return settle(None, &|| Ok(()));
     };
     let using = || {
