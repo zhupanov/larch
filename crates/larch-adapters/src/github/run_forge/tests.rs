@@ -757,6 +757,55 @@ mod github_run_forge_tests {
         routed_squash_and_source(&forge).await;
     }
 
+    #[test]
+    fn a_stale_base_only_the_compare_shows_hides_no_owed_review() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(stale_and_owing());
+    }
+
+    async fn stale_and_owing() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let owing = routed(
+            r#"{"data":{"repository":{"pullRequest":{"reviewDecision":"REVIEW_REQUIRED","isMergeQueueEnabled":false,"reviewThreads":{"nodes":[]}}}}}"#,
+        );
+        let owed = GitHubRunForge::new(&owing, &cancellation)
+            .read_change("o/r#7")
+            .await
+            .expect("owed");
+        assert!(owed.behind, "whatever the forge names first");
+        // GitHub says `clean` where no rule wants the PR up to date.
+        assert!(
+            matches!(&owed.mergeable, Mergeability::ReviewRequired(review)
+                if review.kind == ReviewKind::Approval),
+            "a stale base hides no owed review: {:?}",
+            owed.mergeable
+        );
+        assert!(owed.stale_base);
+    }
+
+    /// GitHub names one state alone: a PR that is behind and owes a review
+    /// reads as owing it.
+    #[test]
+    fn a_review_owed_is_told_before_a_base_behind() {
+        for state in ["blocked", "behind"] {
+            for (decision, kind) in [
+                ("REVIEW_REQUIRED", ReviewKind::Approval),
+                ("CHANGES_REQUESTED", ReviewKind::Changes),
+            ] {
+                assert!(
+                    matches!(mergeability(state, decision, false),
+                        Mergeability::ReviewRequired(review) if review.kind == kind),
+                    "{state} {decision}"
+                );
+            }
+        }
+        assert_eq!(
+            mergeability("behind", "APPROVED", false),
+            Mergeability::Behind
+        );
+    }
+
     /// For an open PR, a compare that fails, or says nothing of `behind_by`,
     /// fails the read: a stale base is never guessed fresh. A merged or
     /// closed PR whose base branch is gone (its compare 404s) still reads.

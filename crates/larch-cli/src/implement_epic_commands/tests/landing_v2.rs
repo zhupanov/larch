@@ -4,20 +4,23 @@
 //! status, the checks before and under the lock, and protocol 1 kept.
 #[cfg(test)]
 mod landing_v2_tests {
-    use super::super::{FakeWorkspace, World, block_on, check, names, reviewed_at};
+    use super::super::{
+        FakeWorkspace, World, block_on, check, lifts_landing::lifts_landing_tests::at_call, names,
+        reviewed_at,
+    };
     use crate::implement_epic_commands::{
         Run,
         binding::Pace,
         bindings::set_test_env,
-        landing::{land, set_test_pid},
+        landing::{land, record_landing, set_test_pid},
         locks::{lock_dir, set_test_locks},
         scripted::{LocalFuture, MergedTarget, Workspace},
     };
     use larch_core::implement_epic::{
         ci::Conclusion,
         forge::{
-            Approvals, FailureKind, ForgeKind, Mergeability, RebaseResult, Review, ReviewKind,
-            UpdateResult,
+            Approvals, FailureKind, ForgeKind, MergeResult, Mergeability, RebaseResult, Review,
+            ReviewKind, UpdateResult,
         },
         landing::lock_name,
         reformat::Command,
@@ -25,10 +28,13 @@ mod landing_v2_tests {
         table::{StateTable, Step, StepKind, StepState},
         timeline::{Text, parse_timeline},
     };
-    use larch_test_support::{CallHook, FakeRunForge};
+    use larch_test_support::{CallHook, FakePipeline, FakeRunForge};
     use std::{
         fs,
-        sync::Arc,
+        sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering},
+        },
         time::{Duration, Instant},
     };
 
@@ -748,6 +754,7 @@ mod landing_v2_tests {
             pr.clone(),
             [
                 (owed.clone(), false),
+                (owed.clone(), false),
                 (owed, false),
                 (Mergeability::Clean, false),
             ]
@@ -773,7 +780,7 @@ mod landing_v2_tests {
     #[test]
     fn a_step_changed_while_waiting_is_blocked_under_the_lock() {
         for kind in KINDS {
-            for (merge_after, change) in [(false, "s1"), (true, "s2")] {
+            for (waits, change) in [("", "s1"), ("merge_after", "s2"), ("blocked_by", "s2")] {
                 let landing = Landing::new(kind, &[("7", "feature", "main", &sha('a'))]);
                 let mut table = landing.world.run.table().expect("table");
                 let mut other = Step::new(
@@ -782,8 +789,11 @@ mod landing_v2_tests {
                     Some(&format!("{}#3", landing.project)),
                 );
                 other.state = StepState::Agreed;
-                if merge_after {
-                    table.get_mut("s1").expect("s1").merge_after = vec!["s2:agreed".to_owned()];
+                let step = table.get_mut("s1").expect("s1");
+                match waits {
+                    "merge_after" => step.merge_after = vec!["s2:agreed".to_owned()],
+                    "blocked_by" => step.blocked_by = vec!["s2:agreed".to_owned()],
+                    _ => {}
                 }
                 table.steps.push(other);
                 landing.world.run.save_table(&table).expect("table");
@@ -824,13 +834,354 @@ mod landing_v2_tests {
                 landing.world.run.save_table(&table).expect("table");
                 fs::remove_file(&lock).expect("let go");
                 let lines = waiter.join().expect("thread").expect("land");
-                let want = if merge_after {
-                    "blocked merge_after s2:agreed"
+                let want = if waits.is_empty() {
+                    "blocked the step changed".to_owned()
                 } else {
-                    "blocked the step changed"
+                    format!("blocked {waits} s2:agreed")
                 };
                 assert_eq!(last(&lines), want, "{lines:?}");
+                assert_eq!(landing.calls(), Vec::<String>::new(), "nothing is sent");
             }
+        }
+    }
+
+    /// Run `act` just before the CI read after `reads` more.
+    fn at_ci_read(forge: &Arc<FakeRunForge>, reads: u32, act: Box<dyn FnOnce() + Send>) {
+        at_call(forge, "gating_ci", reads, act);
+    }
+
+    /// The merge request's pipeline runs at `head`, as GitLab's push makes it.
+    fn pipeline(forge: &FakeRunForge, pr: &str, head: &str) {
+        let pipeline = FakePipeline {
+            change: pr.to_owned(),
+            project: pr.split(['#', '!']).next().expect("project").to_owned(),
+            sha: Some(head.to_owned()),
+            git_ref: "refs/merge-requests/7/head".to_owned(),
+            ..FakePipeline::default()
+        };
+        forge.set_head_pipeline(pr, &format!("9{}", &head[..1]), pipeline);
+    }
+
+    /// One PR `7` with a pipeline at its reviewed head.
+    fn piped(kind: ForgeKind) -> Landing {
+        let landing = Landing::new(kind, &[("7", "feature", "main", &sha('a'))]);
+        pipeline(&landing.world.forge, &landing.pr("7"), &sha('a'));
+        landing
+    }
+
+    /// The target advances at the next CI read, and at the first one after
+    /// each of the next `times - 1` updates of the branch.
+    fn advance(forge: &Arc<FakeRunForge>, pr: &str, times: u32) {
+        let (target, pr) = (forge.clone(), pr.to_owned());
+        let act = move || {
+            let github = target.kind_of() == ForgeKind::GitHub;
+            let next = target.clone();
+            let mut state = target.state();
+            let item = state.changes.get_mut(&pr).expect("pr");
+            item.mergeable = Mergeability::Behind;
+            // GitHub without a strict rule would merge the stale head.
+            item.stale_base = github;
+            let updated = move || {
+                let new = next.state().rebases[&pr].front().cloned();
+                if let Some(RebaseResult::Rebased(head)) = new {
+                    pipeline(&next, &pr, &head);
+                }
+                if times > 1 {
+                    advance(&next, &pr, times - 1);
+                }
+            };
+            let update = if github { "update_branch" } else { "rebase" };
+            state
+                .before
+                .insert(update.to_owned(), CallHook(Box::new(updated)));
+            drop(state);
+        };
+        at_ci_read(forge, 0, Box::new(act));
+    }
+
+    /// Count the starts of `operation`.
+    fn counted(forge: &Arc<FakeRunForge>, operation: &'static str) -> Arc<AtomicU32> {
+        fn arm(forge: &Arc<FakeRunForge>, operation: &'static str, count: &Arc<AtomicU32>) {
+            let (next, seen) = (forge.clone(), count.clone());
+            let hook = move || {
+                seen.fetch_add(1, Ordering::SeqCst);
+                arm(&next, operation, &seen);
+            };
+            forge
+                .state()
+                .before
+                .insert(operation.to_owned(), CallHook(Box::new(hook)));
+        }
+        let count = Arc::new(AtomicU32::new(0));
+        arm(forge, operation, &count);
+        count
+    }
+
+    #[test]
+    fn a_base_that_advances_during_ci_is_brought_in_three_times_and_no_more() {
+        for kind in KINDS {
+            // A base stale at the landing's start is brought in besides.
+            for (stale, times) in [(false, 1), (false, 3), (false, 4), (true, 3), (true, 4)] {
+                let heads = ['b', 'c', 'd', 'e', 'f'].map(sha);
+                let landing = behind(kind, &heads[0]);
+                let pr = landing.pr("7");
+                for head in &heads {
+                    landing.change(head, &["one", "two"]);
+                    landing.green(head);
+                }
+                let mut state = landing.world.forge.state();
+                state.updates.insert(
+                    pr.clone(),
+                    heads.clone().map(UpdateResult::Updated).to_vec().into(),
+                );
+                state.rebases.insert(
+                    pr.clone(),
+                    heads.clone().map(RebaseResult::Rebased).to_vec().into(),
+                );
+                drop(state);
+                if !stale {
+                    landing.mergeable(&pr, Mergeability::Clean);
+                }
+                let first = if stale { &heads[0] } else { &sha('a') };
+                pipeline(&landing.world.forge, &pr, first);
+                advance(&landing.world.forge, &pr, times);
+                let lines = landing.land();
+                let brought = usize::from(stale) + times.min(3) as usize;
+                let updates = landing
+                    .calls()
+                    .iter()
+                    .filter(|call| call.starts_with("update ") || call.starts_with("rebase "))
+                    .count();
+                assert_eq!(updates, brought, "{kind:?} {stale} {times}: {lines:?}");
+                if times > 3 {
+                    let end = format!("blocked base keeps moving {pr}");
+                    assert_eq!(last(&lines), end, "{lines:?}");
+                    assert_eq!(merges(&landing), Vec::<String>::new());
+                    // The step stays agreed, to be landed again later.
+                    let run = &landing.world.run;
+                    let output = lines.join("\n");
+                    let recorded = block_on(record_landing(
+                        landing.world.dyn_forge(),
+                        run,
+                        "s1",
+                        &output,
+                    ));
+                    assert_eq!(
+                        recorded.expect("record"),
+                        [format!("blocked s1 base keeps moving {pr}")]
+                    );
+                    let table = run.table().expect("table");
+                    assert_eq!(table.get("s1").expect("s1").state, StepState::Agreed);
+                } else {
+                    assert_eq!(last(&lines), "merged s1", "{kind:?}: {lines:?}");
+                    let merged = merges(&landing);
+                    assert_eq!(merged.len(), 1, "{merged:?}");
+                    let fresh = format!("merge {pr} {} ", heads[brought - 1]);
+                    assert!(merged[0].starts_with(&fresh), "{merged:?}");
+                }
+                landing.notes_parse();
+            }
+        }
+    }
+
+    #[test]
+    fn what_changes_during_ci_is_judged_again_before_a_merge() {
+        for kind in KINDS {
+            // A merge queue the base branch now has takes the PR, stale or not.
+            let landing = piped(kind);
+            let pr = landing.pr("7");
+            let (forge, name) = (landing.world.forge.clone(), pr.clone());
+            let queue = move || {
+                let mut state = forge.state();
+                let item = state.changes.get_mut(&name).expect("pr");
+                (item.queue, item.behind) = (true, true);
+                drop(state);
+            };
+            at_ci_read(&landing.world.forge, 0, Box::new(queue));
+            let lines = landing.land();
+            assert_eq!(last(&lines), "merged s1", "{lines:?}");
+            let calls = landing.calls();
+            assert_eq!(calls[0], format!("enqueue {pr}"), "{calls:?}");
+            assert_eq!(merges(&landing).len(), 1, "{calls:?}");
+
+            // A comparison that can't be read shows no fresh head.
+            let landing = piped(kind);
+            let forge = landing.world.forge.clone();
+            let unread = move || {
+                forge.state().failing.insert("read_change".to_owned());
+            };
+            at_ci_read(&landing.world.forge, 1, Box::new(unread));
+            let lines = landing.land();
+            assert_eq!(
+                last(&lines),
+                format!(
+                    "blocked {pr} can't be read again before its merge: failed: read_change returned 502"
+                )
+            );
+            assert_eq!(landing.calls(), Vec::<String>::new());
+
+            // A prerequisite that went back to review.
+            let landing = piped(kind);
+            let run = landing.world.run.clone();
+            let mut table = run.table().expect("table");
+            let mut other = Step::new("s2", StepKind::Issue, None);
+            other.state = StepState::Agreed;
+            table.steps.push(other);
+            table.get_mut("s1").expect("s1").blocked_by = vec!["s2:agreed".to_owned()];
+            run.save_table(&table).expect("table");
+            let back = move || {
+                table.get_mut("s2").expect("s2").state = StepState::Review;
+                run.save_table(&table).expect("table");
+            };
+            at_ci_read(&landing.world.forge, 0, Box::new(back));
+            let lines = landing.land();
+            assert_eq!(last(&lines), "blocked blocked_by s2:agreed", "{lines:?}");
+            assert_eq!(landing.calls(), Vec::<String>::new());
+
+            // A new target has the `reviewed` gate asked again, which by now
+            // finds no review.
+            let landing = piped(kind);
+            let (forge, name) = (landing.world.forge.clone(), pr);
+            let dir = landing.world.run.step_dir("s1").expect("dir");
+            let retarget = move || {
+                "other".clone_into(&mut forge.state().changes.get_mut(&name).expect("pr").base);
+                for entry in fs::read_dir(&dir).expect("dir").flatten() {
+                    if entry.file_name() != "log.md" && entry.path().is_file() {
+                        fs::remove_file(entry.path()).expect("remove");
+                    }
+                }
+            };
+            at_ci_read(&landing.world.forge, 0, Box::new(retarget));
+            let lines = landing.land();
+            assert!(last(&lines).starts_with("blocked "), "{lines:?}");
+            assert!(last(&lines).contains("review"), "{lines:?}");
+            assert_eq!(landing.calls(), Vec::<String>::new());
+        }
+    }
+
+    /// One PR `7` with no CI, in a project that merges without checks.
+    fn without_ci(kind: ForgeKind) -> Landing {
+        let landing = Landing::new(kind, &[("7", "feature", "main", &sha('a'))]);
+        let mut state = landing.world.forge.state();
+        state.contents.clear();
+        state.checks.clear();
+        let settings = state.settings.get_mut(&landing.project).expect("settings");
+        (settings.requires_checks, settings.merge_without_checks) = (false, true);
+        drop(state);
+        landing
+    }
+
+    /// No CI was enough when the landing waited for it, but the repository
+    /// stopped merging without checks meanwhile.
+    #[test]
+    fn no_ci_is_judged_by_the_settings_of_the_merge() {
+        for kind in KINDS {
+            for changes in [false, true] {
+                let landing = without_ci(kind);
+                let (pr, project) = (landing.pr("7"), landing.project.clone());
+                if changes {
+                    let forge = landing.world.forge.clone();
+                    let stop = move || {
+                        let mut state = forge.state();
+                        let settings = state.settings.get_mut(&project).expect("settings");
+                        settings.merge_without_checks = false;
+                        drop(state);
+                    };
+                    at_ci_read(&landing.world.forge, 0, Box::new(stop));
+                }
+                let lines = landing.land();
+                let none = format!(
+                    "review-required {pr} no CI and the repo does not merge without checks"
+                );
+                let want = if changes { none.as_str() } else { "merged s1" };
+                assert_eq!(last(&lines), want, "{kind:?}: {lines:?}");
+                assert_eq!(merges(&landing).len(), usize::from(!changes), "{kind:?}");
+            }
+        }
+    }
+
+    /// The settings are read again after the wait for the merge status, and
+    /// before each further merge method.
+    #[test]
+    fn no_ci_is_judged_by_settings_read_again_before_each_send() {
+        for kind in KINDS {
+            let landing = without_ci(kind);
+            let gates = counted(&landing.world.forge, "gating_ci");
+            assert_eq!(last(&landing.land()), "merged s1");
+            // The merge's own CI read is the last.
+            let merge_read = gates.load(Ordering::SeqCst) - 1;
+            for (at, changes) in [
+                ("status", false),
+                ("status", true),
+                ("method", false),
+                ("method", true),
+            ] {
+                let landing = without_ci(kind);
+                let (pr, project) = (landing.pr("7"), landing.project.clone());
+                let forge = &landing.world.forge;
+                let (later, name) = (forge.clone(), pr.clone());
+                let act = Box::new(move || {
+                    let mut state = later.state();
+                    state.changes.get_mut(&name).expect("pr").mergeable = Mergeability::Clean;
+                    let settings = state.settings.get_mut(&project).expect("settings");
+                    settings.merge_without_checks = !changes;
+                    drop(state);
+                });
+                if at == "method" {
+                    let refused = [MergeResult::MethodNotAllowed].into();
+                    let mut state = forge.state();
+                    state.merges.insert(pr.clone(), refused);
+                    let settings = state.settings.get_mut(&landing.project);
+                    settings.expect("settings").methods =
+                        vec![MergeMethod::Squash, MergeMethod::Merge];
+                    drop(state);
+                    at_call(forge, "merge", 0, act);
+                } else {
+                    // The PR has no merge status at the read after that CI
+                    // read, and has one at the next, in the wait for it.
+                    let (next, name) = (forge.clone(), pr.clone());
+                    let pending = move || {
+                        let mut state = next.state();
+                        state.changes.get_mut(&name).expect("pr").mergeable = Mergeability::Pending;
+                        drop(state);
+                        at_call(&next, "read_change", 1, act);
+                    };
+                    at_ci_read(forge, merge_read, Box::new(pending));
+                }
+                let lines = landing.land();
+                let none = format!(
+                    "review-required {pr} no CI and the repo does not merge without checks"
+                );
+                let want = if changes { none.as_str() } else { "merged s1" };
+                assert_eq!(last(&lines), want, "{kind:?} {at}: {lines:?}");
+                // The refused method was sent, and only a merge is logged.
+                let refusals = landing.world.forge.state().merges.remove(&pr);
+                assert!(refusals.is_none_or(|left| left.is_empty()), "{kind:?} {at}");
+                assert_eq!(
+                    merges(&landing).len(),
+                    usize::from(!changes),
+                    "{kind:?} {at}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_stable_green_head_waits_for_ci_once_and_reads_it_once_more() {
+        for kind in KINDS {
+            let landing = piped(kind);
+            let forge = &landing.world.forge;
+            let reads = counted(forge, "read_change");
+            let gates = counted(forge, "gating_ci");
+            let lines = landing.land();
+            assert_eq!(last(&lines), "merged s1", "{lines:?}");
+            assert_eq!(merges(&landing).len(), 1);
+            let count = |count: &AtomicU32| count.load(Ordering::SeqCst);
+            // The PR: its target, whether it merged already, the pass, the CI
+            // wait and just before the merge. Its CI: the wait, then the merge.
+            assert_eq!((count(&reads), count(&gates)), (5, 2), "{kind:?}");
+            let waits = landing.log().matches(" wait: ").count();
+            assert_eq!(waits, 1, "{}", landing.log());
         }
     }
 

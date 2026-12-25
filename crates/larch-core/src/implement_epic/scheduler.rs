@@ -105,6 +105,26 @@ pub fn unfreed_blockers<'a>(table: &StateTable, step: &'a Step) -> Vec<&'a str> 
         .collect()
 }
 
+/// Why `step` may not merge now: `blocked_by <items>` or `merge_after
+/// <items>`, the items not free as written. Protocol 1 checks `merge_after`
+/// alone.
+#[must_use]
+pub fn unmet(table: &StateTable, step: &Step) -> Option<String> {
+    if table.protocol == 2 {
+        let unfree = unfreed_blockers(table, step);
+        if !unfree.is_empty() {
+            return Some(format!("blocked_by {}", unfree.join(",")));
+        }
+    }
+    let after: Vec<&str> = step
+        .merge_after
+        .iter()
+        .filter(|item| !table.freed(item))
+        .map(String::as_str)
+        .collect();
+    (!after.is_empty()).then(|| format!("merge_after {}", after.join(",")))
+}
+
 /// Whether the plain `blocked_by` item `item` of `step` names a skill step
 /// `doing` whose PRs in `step`'s issue's project, at least one, are all
 /// `merged` in its `head` cell, which lists each PR's state in `mr` order.
