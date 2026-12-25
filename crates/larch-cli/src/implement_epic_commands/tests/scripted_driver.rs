@@ -570,7 +570,7 @@ mod scripted_driver_tests {
     /// with `resume … --limit <left>`; `done` with the summary and the table.
     #[test]
     fn each_end_is_relayed_with_its_lines() {
-        let stop_rule = bullet("- `stop <blocked|tripwire|denied> <why>`");
+        let stop_rule = bullet("- `stop <blocked|tripwire|denied|limit> <why>`");
         assert!(
             stop_rule.contains("`tripped") && stop_rule.contains("`raise <command>`"),
             "{stop_rule}"

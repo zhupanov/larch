@@ -68,6 +68,7 @@ mod blocks_tests {
             moved: Vec::new(),
             no_skill_steps: true,
             limit: None,
+            broken_limit: None,
             migrated: None,
         };
         let rendered = render_state(&state);

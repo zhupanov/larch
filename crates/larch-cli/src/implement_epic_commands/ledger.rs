@@ -7,6 +7,7 @@
 
 use super::{
     LIMIT_FILE, Run,
+    allowance::{self, Left, loop_limit},
     binding::{Pace, with_forge},
     bindings::{bindings_dir, state_dir, write_binding},
     locks::{EpicLocks, hold_blocking, unlock, write_line},
@@ -163,8 +164,8 @@ pub fn ledger(dir: &Path) -> Result<Vec<LedgerRow>, String> {
 /// What the command that goes on with the stopped loop in `dir` names after
 /// the epic, as `loop-end`'s `resume` line did: ` <file>`, the last session's
 /// continuation when the epic doesn't hold it, and ` --limit <n>`, what is
-/// left of the limit. Both empty while the loop goes on, since it keeps both
-/// itself.
+/// left of the limit, or that a new allowance is needed. Both empty while the
+/// loop goes on, since it keeps both itself.
 /// `body` is the epic's description, else it is read here, or taken as the
 /// session's run left it when it can't be.
 pub fn resume_tail(dir: &Path, epic: &str, body: Option<&str>) -> [String; 2] {
@@ -186,11 +187,13 @@ pub fn resume_tail(dir: &Path, epic: &str, body: Option<&str>) -> [String; 2] {
         .ok()
         .filter(|file| file != "epic")
         .map_or_default(|file| format!(" {file}"));
-    let left = if matches!(last.verdict.as_str(), "done" | "limit") {
-        String::new()
-    } else {
-        let limit = loop_limit(dir);
-        left_suffix(limit.as_ref(), run.as_deref(), epic, last.session, &last.id)
+    let left = match last.verdict.as_str() {
+        "done" => String::new(),
+        verdict => match allowance::left(dir, epic, &rows, &body) {
+            // The end at the limit names none.
+            Left::Steps(_) | Left::Exhausted(_) if verdict == "limit" => String::new(),
+            left => left.suffix(),
+        },
     };
     [file, left]
 }
@@ -584,7 +587,9 @@ fn issue(
             since: id.get(..16).unwrap_or_default().to_owned(),
         }),
         None if start.new_loop => None,
-        None => loop_limit(start.dir),
+        None => loop_limit(start.dir, start.epic, rows).map_err(|why| {
+            format!("{why}: restore that record, or start with a new `--limit <n>`")
+        })?,
     };
     Ok(Issued {
         session,
@@ -726,22 +731,17 @@ pub fn start_session(
 /// (#9161).
 pub const FIRST: &str = "first";
 
-/// The loop's limited run (#9161): its `limit` file, if it holds one.
-#[must_use]
-pub fn loop_limit(dir: &Path) -> Option<RunLimit> {
-    RunLimit::parse(read(dir, LIMIT_FILE).trim()).ok()
-}
-
 /// Keep the loop's limit for session `session` (#9161): a `--limit` writes
 /// the `limit` file and makes this session the `first`; a new loop with none
 /// removes the `limit` file and makes it the `first`; a loop that goes on
-/// keeps both.
+/// keeps both. Each session's own record of it is written first (#9781).
 fn keep_limit(
     dir: &Path,
     start: &SessionStart,
     session: u32,
     limit: Option<&RunLimit>,
 ) -> Result<(), String> {
+    allowance::issue(dir, session, limit)?;
     match (limit, start.limit.is_some() || start.new_loop) {
         (_, false) => return Ok(()),
         (Some(limit), true) => {
@@ -796,6 +796,7 @@ fn unstart(dir: &Path, answers: &str, issued: &Issued, brief: &Path) {
         let _ = fs::remove_file(bindings.join(&issued.id));
     }
     let _ = fs::remove_file(brief);
+    let _ = remove_file(&allowance::issued_path(dir, issued.session));
     issued.kept.put_back(dir);
 }
 
@@ -892,7 +893,7 @@ fn check_files(handback: &SessionHandback, epic: &str, n: u32, id: &str) -> Resu
 }
 
 /// The lines of a broken hand-back: a second one in a row stops the loop with
-/// its `resume` line.
+/// its `resume` line, or why there is none.
 fn broken_lines(why: &str, resume: Option<String>) -> Vec<String> {
     resume.map_or_else(
         || vec![format!("start\tbroken\t{why}")],
@@ -1062,7 +1063,9 @@ pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
 /// `answers.md`, `answered.tsv` and, for a stop that names a continuation,
 /// the epic's description. At every end but `done` it keeps the session's
 /// question rows in `asked.tsv` for the operator's answers (#9159), and
-/// only `ask` prints them. It adds to `answers.md` each open answer
+/// only `ask` prints them. A stop of a limited run whose limit is used up or
+/// can't be established has an `exhausted` or `unknown` line for its
+/// `resume` line (#9781). It adds to `answers.md` each open answer
 /// recorded mid-session to a question it keeps, all under the loop's
 /// ledger lock.
 /// `epic_now` reads the epic, needed only to test whether a stopped session's
@@ -1096,34 +1099,37 @@ pub fn conclude(
     let n = rows[at].session;
     let id = rows[at].id.clone();
     let previous_broken = broke_before(&rows, at);
-    let limited = loop_limit(dir);
+    let limited = loop_limit(dir, &epic, &rows);
     let grants = Evidence::<Grant>::read(dir)?;
     remove_asked(dir)?;
     let keep = |own: Option<&Path>| keep_questions(dir, own, &epic, n, &id);
-    let resume = format!("resume\t/implement-epic {epic}");
-    let left = |run: Option<&Path>| left_suffix(limited.as_ref(), run, &epic, n, &id);
+    let left = || match limited {
+        Ok(None) => Ok(Left::Unlimited),
+        _ => epic_now(&epic).map(|now| allowance::left(dir, &epic, &rows, &now.body)),
+    };
     let read = done_closed(
-        read_handback(dir, &epic, n, &id, limited.is_some()),
+        read_handback(dir, &epic, n, &id, !matches!(limited, Ok(None))),
         &epic,
         epic_now,
     )?;
     let (lines, verdict, why, continuation) = match read {
         Err(why) => {
+            let resume = previous_broken
+                .then(|| left().map(|left| left.line(&epic, "")))
+                .transpose()?;
             keep(None)?;
             let why = one_line(&why);
-            let resume = || format!("{resume}{}", left(named_run(dir, n).as_deref()));
-            let lines = broken_lines(&why, previous_broken.then(resume));
+            let lines = broken_lines(&why, resume);
             (lines, BROKEN.to_owned(), why, None)
         }
         Ok(handback) => {
             let why = one_line(&handback.why);
             let file = handback.continuation.clone();
             let run = Path::new(&handback.run);
-            let left_own = left(Some(run));
             // A stop before the limit names what is left of it; the end at
             // the limit names none. Built before `keep` writes, so an epic
             // that can't be read refuses the end with nothing written.
-            let resume_line = |limit: bool| -> Result<String, String> {
+            let resume_line = |left: Left| -> Result<String, String> {
                 let named = match &file {
                     Some(file) => {
                         unwritten(run, &epic, n, &id, Path::new(file), &epic_now(&epic)?.body)
@@ -1131,8 +1137,7 @@ pub fn conclude(
                     }
                     None => None,
                 };
-                let limit = if limit { left_own.as_str() } else { "" };
-                Ok(format!("{resume}{}{limit}", named.unwrap_or_default()))
+                Ok(left.line(&epic, &named.unwrap_or_default()))
             };
             let mut lines = Vec::new();
             match handback.verdict {
@@ -1145,7 +1150,7 @@ pub fn conclude(
                     lines.extend(done_output(&handback));
                 }
                 SessionVerdict::Blocked => {
-                    let resumed = resume_line(true)?;
+                    let resumed = resume_line(left()?)?;
                     let asked = keep(Some(Path::new(&handback.run)))?;
                     if asked.is_empty() {
                         lines.push(format!("stop\tblocked\t{why}"));
@@ -1156,15 +1161,16 @@ pub fn conclude(
                     lines.push(resumed);
                 }
                 SessionVerdict::Limit => {
-                    let resumed = resume_line(false)?;
+                    // The limit ended the run only when the count shows it.
+                    let left = left()?;
+                    let known = !matches!(left, Left::Unknown(_));
+                    let resumed = resume_line(if known { Left::Unlimited } else { left })?;
                     keep(Some(run))?;
-                    let limit = limited.as_ref().map_or(0, |limit| limit.n);
-                    lines.push(format!("limit\t{limit}\t{why}"));
-                    lines.push(resumed);
-                    lines.extend(limit_table(dir, &rows, &handback.run));
+                    let table = || limit_table(dir, &rows, &handback.run);
+                    lines.extend(limit_end(known, &limited, &why, resumed, table));
                 }
                 verdict => {
-                    let resumed = resume_line(true)?;
+                    let resumed = resume_line(left()?)?;
                     keep(Some(Path::new(&handback.run)))?;
                     lines.push(format!("stop\t{}\t{why}", verdict.as_str()));
                     if verdict == SessionVerdict::Tripwire {
@@ -1181,11 +1187,10 @@ pub fn conclude(
     if !goes_on(&lines) {
         super::granting::end_at_loop_end(&grants, &verdict)?;
     }
-    let row = &mut rows[at];
-    row.verdict = verdict;
-    row.why = why;
+    rows[at].verdict = verdict;
+    rows[at].why = why;
     if let Some(file) = continuation {
-        row.continuation = file;
+        rows[at].continuation = file;
     }
     write_atomic(&dir.join(LEDGER), &render_ledger(&rows))?;
     Ok(lines)
@@ -1200,41 +1205,22 @@ fn goes_on(lines: &[String]) -> bool {
         .is_some_and(|word| word == "start" || word == "ask")
 }
 
-/// The run a malformed hand-back of session `n` names on a `run:` line, if
-/// any.
-fn named_run(dir: &Path, n: u32) -> Option<PathBuf> {
-    let text = fs::read_to_string(dir.join(format!("session-{n}.md"))).ok()?;
-    text.lines()
-        .find_map(|line| line.strip_prefix("run:"))
-        .map(str::trim)
-        .filter(|run| !run.is_empty())
-        .map(PathBuf::from)
-}
-
-/// ` --limit <left>` for the resume line of a limited run's stop (#9161):
-/// `n` less the counted steps of session `n`'s own run of this limit, the
-/// `run` whose `run.tsv` names this epic, session and id, the loop's
-/// `<n>/<since>` as its `limit` and `session <n>` as its `agent`. Empty with
-/// no such run, or none left.
-fn left_suffix(
-    limit: Option<&RunLimit>,
-    run: Option<&Path>,
-    epic: &str,
-    n: u32,
-    id: &str,
-) -> String {
-    let (Some(limit), Some(run)) = (limit, run) else {
-        return String::new();
+/// The lines of a `limit` hand-back's end, with the run's cost `table`: a
+/// stop and no table unless what is left of the `limit` is `known`.
+fn limit_end(
+    known: bool,
+    limit: &Result<Option<RunLimit>, String>,
+    why: &str,
+    resumed: String,
+    table: impl FnOnce() -> Vec<String>,
+) -> Vec<String> {
+    let (true, Ok(limit)) = (known, limit) else {
+        return vec![format!("stop\tlimit\t{why}"), resumed];
     };
-    let pairs = read_pairs(&run.join(RUN_TSV));
-    let own = run_is(run, epic, n, id)
-        && pairs.get("limit") == Some(&limit.render())
-        && pairs.get("agent") == Some(&format!("session {n}"));
-    let counted = larch_core::implement_epic::table::parse_list(&read(run, super::COUNTED_FILE));
-    match limit.n.checked_sub(counted.len()) {
-        Some(left) if own && left > 0 => format!(" --limit {left}"),
-        _ => String::new(),
-    }
+    let n = limit.as_ref().map_or(0, |limit| limit.n);
+    let mut lines = vec![format!("limit\t{n}\t{why}"), resumed];
+    lines.extend(table());
+    lines
 }
 
 /// The per-step cost table at a `limit` end (#9161): the sessions from the

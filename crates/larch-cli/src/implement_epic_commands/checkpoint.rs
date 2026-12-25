@@ -2,7 +2,7 @@
 //! finishing the epic (section 3, Checkpoints, Child issue sync and The waiting list; section 1, The session agent).
 
 use super::{
-    CheckpointArgs, FileArgs, Outcome, ReopenArgs, Run, RunArgs, StartRunArgs, Verb,
+    CheckpointArgs, FileArgs, Outcome, ReopenArgs, Run, RunArgs, StartRunArgs, Verb, allowance,
     binding::{Pace, epic_host, normalize_epic, with_forge},
     bindings::record_agents,
     carrying,
@@ -39,7 +39,7 @@ use larch_core::implement_epic::{
     is_token,
     landing::lock_pid,
     ledger,
-    limit::{RunLimit, StateLimit},
+    limit::{RunLimit, StateLimit, state_line},
     ops::{Op, shared_status},
     reports::{
         HANDBACK_COLUMNS, HANDBACK_LEDGER, REPORT_COLUMNS, REPORT_LEDGER, SkillSteps, parse_ledger,
@@ -61,6 +61,9 @@ fn compact(now: &str) -> String {
 pub fn start_run(args: &StartRunArgs) -> Verb {
     let epic = normalize_epic(&args.epic)?;
     let limit = run_limit(args)?;
+    if let Some(dir) = &args.loop_dir {
+        allowance::check_issued(dir, args.session, limit.as_ref())?;
+    }
     // Protocol 2 (#9200): put back what a killed or failed lift left, before
     // the session does anything.
     let restored = if args.protocol == 2 {
@@ -135,7 +138,12 @@ fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> 
                     "--session-id `{id}` needs protocol 2 and the form YYYYMMDDTHHMMSSZ-<4 hex>"
                 ));
             }
-            (id.clone(), claim_run_dir(&parent, &format!("{slug}-{id}"))?)
+            let made = args.loop_dir.as_deref().map_or_else(
+                || Ok(Vec::new()),
+                |dir| allowance::issued_runs(dir, args.session),
+            )?;
+            let name = format!("{slug}-{id}");
+            (id.clone(), claim_run_dir(&parent, &name, &made)?)
         } else {
             let key = compact(&utc_now());
             let dir = parent.join(format!("{slug}-{key}"));
@@ -155,7 +163,6 @@ fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> 
             format!("run {}", dir.display()),
             format!("epic {epic} {}", forge.kind().as_str()),
         ];
-        let kept = loaded.as_ref().and_then(|read| read.state.limit.clone());
         match loaded {
             Some(read) => {
                 let state = read.state;
@@ -165,29 +172,38 @@ fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> 
             }
             None => lines.push("state none".to_owned()),
         }
+        let limit_at = lines.len();
         if let Some(limit) = limit {
-            lines.push(keep_limit(&run, limit, kept)?);
+            allowance::open(&run, limit)?;
         }
         if args.protocol == 2 {
             lines.extend(carry_costs(forge, &epic, &run, &key).await);
         }
-        match blocks::read_block(&view.body, "continuation") {
-            Some(text) => {
-                run.write("continuation-epic.md", &text)?;
-                lines.push(format!(
-                    "continuation {}",
-                    dir.join("continuation-epic.md").display()
-                ));
-            }
-            None => lines.push("continuation none".to_owned()),
-        }
-        // Written whole and last: a directory with no `run.tsv` is no run.
+        lines.push(keep_continuation(&run, &view.body)?);
+        // Written once the run is whole but for a limited run's count: a
+        // directory with no `run.tsv` is no run.
         if let Some(loop_dir) = &args.loop_dir {
             write_run_tsv(&run, args, &epic, &key, loop_dir, limit)?;
+        }
+        // Counted only now that no older run of the session may start a step.
+        if let Some(limit) = limit {
+            lines.insert(limit_at, allowance::keep(&run, limit, args, &body)?);
+        }
+        if args.loop_dir.is_some() {
             lines.extend(super::recovering::start_lines(&run));
         }
         Ok(Outcome::ok(lines))
     })
+}
+
+/// Keep the description's continuation in the run, and the line that says so.
+fn keep_continuation(run: &Run, body: &str) -> Result<String, String> {
+    let Some(text) = blocks::read_block(body, "continuation") else {
+        return Ok("continuation none".to_owned());
+    };
+    run.write("continuation-epic.md", &text)?;
+    let path = run.dir.join("continuation-epic.md");
+    Ok(format!("continuation {}", path.display()))
 }
 
 /// Protocol 2 (#9354): keep in the run every row of the epic's trusted
@@ -357,26 +373,8 @@ fn write_run_tsv(
     ];
     pairs.extend(limit.map(|limit| ("limit", limit.render())));
     super::installation::keep_in_run(loop_dir, &run.dir)?;
-    run.write(RUN_TSV, &render_pairs(&pairs))
-}
-
-/// Keep a limited run's limit in `run` (#9161): its `limit` file, and its
-/// `counted` list from the state block's limit line of the same `<since>`;
-/// a line of another `<since>` counts nothing. The `limit` line it prints.
-fn keep_limit(run: &Run, limit: &RunLimit, kept: Option<StateLimit>) -> Result<String, String> {
-    let counted = kept
-        .filter(|kept| kept.limit.since == limit.since)
-        .map_or_else(Vec::new, |kept| kept.started);
-    run.write(super::LIMIT_FILE, &format!("{}\n", limit.render()))?;
-    run.write(
-        super::COUNTED_FILE,
-        &larch_core::implement_epic::table::render_list(&counted),
-    )?;
-    Ok(format!(
-        "limit\t{} steps, {} started",
-        limit.n,
-        counted.len()
-    ))
+    run.write(RUN_TSV, &render_pairs(&pairs))?;
+    allowance::note_run(loop_dir, args.session, &run.dir)
 }
 
 fn or_dash(text: &str) -> String {
@@ -388,11 +386,16 @@ fn or_dash(text: &str) -> String {
 }
 
 /// Claim `<parent>/<name>` with an exclusive create, else the first free of
-/// `<name>-2`, `<name>-3`, and so on.
+/// `<name>-2`, `<name>-3`, and so on. The name of a run in `made` is never
+/// free, so a run that is gone is not taken for the one that replaces it.
 ///
 /// # Errors
 /// Fails on a file error other than the name being taken.
-pub fn claim_run_dir(parent: &std::path::Path, name: &str) -> Result<std::path::PathBuf, String> {
+pub fn claim_run_dir(
+    parent: &std::path::Path,
+    name: &str,
+    made: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, String> {
     std::fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
     for n in 1_u32.. {
         let dir = if n == 1 {
@@ -400,6 +403,9 @@ pub fn claim_run_dir(parent: &std::path::Path, name: &str) -> Result<std::path::
         } else {
             parent.join(format!("{name}-{n}"))
         };
+        if made.iter().any(|run| run.file_name() == dir.file_name()) {
+            continue;
+        }
         match std::fs::create_dir(&dir) {
             Ok(()) => return Ok(dir),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -460,14 +466,22 @@ pub(super) fn migrated(run: &Run, step: &str) -> bool {
 }
 
 pub(super) fn durable(run: &Run) -> Result<DurableState, String> {
-    let limit = if run.protocol()? == 2 {
-        run.limit()?.map(|limit| StateLimit {
-            limit,
-            started: run.counted(),
-        })
-    } else {
-        None
-    };
+    // A count that can't be established leaves the limit line as last saved,
+    // a malformed one too: counted work still checkpoints, and no evidence is
+    // overwritten.
+    let (limit, broken_limit) = run.allowance().map_or_else(
+        |_| {
+            let state = blocks::read_block(&run.read("epic.md"), "state").unwrap_or_default();
+            state_line(&state).map_or_else(|line| (None, Some(line)), |kept| (kept, None))
+        },
+        |kept| {
+            let kept = kept.map(|kept| StateLimit {
+                limit: kept.limit,
+                started: kept.counted,
+            });
+            (kept, None)
+        },
+    );
     Ok(DurableState {
         table: run.table()?,
         waiting: run.waiting()?,
@@ -475,6 +489,7 @@ pub(super) fn durable(run: &Run) -> Result<DurableState, String> {
         moved: run.moved()?,
         no_skill_steps: run.exists("no-skill-steps"),
         limit,
+        broken_limit,
         migrated: Some(run.read(MIGRATED_FILE).trim().to_owned()).filter(|line| !line.is_empty()),
     })
 }
@@ -498,11 +513,23 @@ async fn compose_body(
     epic_closed: bool,
     writer: Option<&str>,
 ) -> Result<(String, Vec<String>, String), String> {
-    let state = durable(run)?;
+    let mut state = durable(run)?;
     let protocol = run.protocol()?;
     if protocol == 2 {
         // The one state-block reader: marks that pair, records it can read.
-        blocks::read_state(body, protocol)?;
+        let written = blocks::read_state(body, protocol)?.map(|read| read.state);
+        // With the count unknown, or contradicted by the description's own
+        // limit line, that line stays.
+        if let Some(written) =
+            written.filter(|state| state.limit.is_some() || state.broken_limit.is_some())
+            && run
+                .allowance()
+                .and_then(|kept| kept.map_or(Ok(()), |kept| run.check_saved(&kept, body)))
+                .is_err()
+        {
+            state.limit = written.limit;
+            state.broken_limit = written.broken_limit;
+        }
     }
     let first =
         blocks::read_block(body, "plan").is_none() && blocks::read_block(body, "state").is_none();
@@ -1320,6 +1347,7 @@ fn keep_body(run: &Run, body: &str) -> Result<(), String> {
     if run.exists(RUN_TSV) {
         run.write("epic.md", body)?;
     }
+    run.note_saved(body)?;
     run.write(
         "checkpointed",
         &format!("{}\n", larch_core::implement_epic::utc_now()),

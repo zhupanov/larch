@@ -7,6 +7,7 @@
 //! never interpret issue text, comments, or hand-backs beyond their fixed
 //! grammars. Only the session agent writes the state tables.
 
+mod allowance;
 mod approvals;
 mod authorizing;
 pub mod binding;
@@ -1852,28 +1853,6 @@ impl Run {
         self.write("started", &render_list(&lists.started))?;
         self.write("finished", &render_list(&lists.finished))?;
         self.write("running", &render_list(&lists.running))
-    }
-
-    /// The run's limit (protocol 2, #9161): its `limit` file, `<n>/<since>`,
-    /// or `None` for a run with no limit.
-    ///
-    /// # Errors
-    /// Refuses a `limit` file of another form.
-    pub fn limit(&self) -> Result<Option<larch_core::implement_epic::limit::RunLimit>, String> {
-        let text = self.read(LIMIT_FILE);
-        let text = text.trim();
-        if text.is_empty() {
-            return Ok(None);
-        }
-        larch_core::implement_epic::limit::RunLimit::parse(text)
-            .map(Some)
-            .map_err(|why| format!("{}: {why}", self.dir.join(LIMIT_FILE).display()))
-    }
-
-    /// The steps a limited run has counted, in the order counted.
-    #[must_use]
-    pub fn counted(&self) -> Vec<String> {
-        parse_list(&self.read(COUNTED_FILE))
     }
 
     /// The step's directory, created on demand, as its real path: a step

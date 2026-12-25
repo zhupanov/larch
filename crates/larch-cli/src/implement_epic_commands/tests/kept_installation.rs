@@ -951,6 +951,7 @@ mod kept_installation_tests {
             let pairs = format!("{pairs}limit\t{}\nagent\tsession 1\n", limit.trim());
             fs::write(run.join("run.tsv"), pairs).expect("run.tsv");
             fs::write(run.join("counted"), "s1\n").expect("counted");
+            fs::write(run.join("limit"), &limit).expect("limit");
             put(&kept.root, BRIEF, "changed");
             // The session is not concluded.
             let why = kept.refused(&kept.root);
@@ -960,6 +961,13 @@ mod kept_installation_tests {
             );
             assert!(why.contains(&end), "{why}");
             assert!(why.contains("session 1 is not concluded"), "{why}");
+            assert!(
+                why.contains(&format!(
+                    "`resume` line; after an `exhausted` or `unknown` line going on takes a new `--limit <n>` from the operator, and only when it prints none of the three, `/implement-epic {}`",
+                    kept.epic
+                )),
+                "{why}"
+            );
             // It stopped, its continuation never on the epic: both are kept.
             kept.hand_back(&run, "tripwire");
             let why = kept.refused(&kept.root);

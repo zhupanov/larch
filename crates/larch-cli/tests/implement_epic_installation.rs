@@ -296,6 +296,8 @@ fn the_script_compares_the_executable_before_it_runs_or_installs_one() {
             // The session under way is ended first, by the kept larch.
             let end = format!("implement-epic loop-end --loop \"{}\"` first", own.display());
             assert!(why.contains("session 1 is not concluded") && why.contains(&end), "{why}");
+            let limited = "after an `exhausted` or `unknown` line going on takes a new `--limit <n>` from the operator, and only when it prints none of the three, `/implement-epic a/app#1`";
+            assert!(why.contains(limited), "{why}");
             assert_eq!(why.contains("does not say whose epic"), !epic.contains('/'), "{why}");
             refused(epic, (done, why));
         }

@@ -6,6 +6,7 @@
 //!
 //! Every function here is pure; the CLI owns the loop's and the run's files.
 
+use super::is_token;
 use super::table::{StateTable, Step, StepKind, StepState, reference_step};
 use std::collections::BTreeSet;
 
@@ -91,15 +92,34 @@ pub fn render_state_lines(kept: &StateLimit) -> String {
 /// table; `None` without one or with one of another form.
 #[must_use]
 pub fn read_state_line(content: &str) -> Option<StateLimit> {
-    let line = content
+    state_line(content).ok().flatten()
+}
+
+/// [`read_state_line`], a malformed line told from none.
+///
+/// # Errors
+/// Gives a malformed limit line and its note as they stand, or the note alone
+/// when the line above it is gone.
+pub fn state_line(content: &str) -> Result<Option<StateLimit>, String> {
+    let kept: Vec<&str> = content
         .lines()
         .map(str::trim)
         .take_while(|line| !line.starts_with("```"))
-        .find_map(|line| line.strip_prefix(PREFIX))?;
+        .filter(|line| line.starts_with(PREFIX.trim_end()) || *line == LIMIT_NOTE)
+        .collect();
+    kept.first().map_or(Ok(None), |line| {
+        parse_state_line(line)
+            .map(Some)
+            .ok_or_else(|| kept.join("\n"))
+    })
+}
+
+fn parse_state_line(line: &str) -> Option<StateLimit> {
+    let line = line.strip_prefix(PREFIX)?;
     let (head, started) = line.split_once("; started: ")?;
     let (count, since) = head.split_once(" steps from ")?;
     let limit = RunLimit::parse(&format!("{count}/{since}")).ok()?;
-    let started = if started.trim() == "-" {
+    let started: Vec<String> = if started.trim() == "-" {
         Vec::new()
     } else {
         started
@@ -107,6 +127,9 @@ pub fn read_state_line(content: &str) -> Option<StateLimit> {
             .map(|name| name.trim().to_owned())
             .collect()
     };
+    if !started.iter().all(|name| is_token(name)) {
+        return None;
+    }
     Some(StateLimit { limit, started })
 }
 
@@ -115,6 +138,36 @@ pub fn read_state_line(content: &str) -> Option<StateLimit> {
 #[must_use]
 pub fn counts_at_start(step: &Step) -> bool {
     step.state == StepState::Todo && !matches!(step.kind, StepKind::Chore | StepKind::Person)
+}
+
+/// The first step the run started from `todo` that `counted` lacks.
+///
+/// That is a step on the run's `started` list, under way or past it in
+/// `table`, and still `todo` in, or not yet in, the `saved` table of the
+/// epic's description.
+#[must_use]
+pub fn uncounted_start<'a>(
+    table: &'a StateTable,
+    saved: Option<&StateTable>,
+    started: &[String],
+    counted: &[String],
+) -> Option<&'a str> {
+    let saved = saved?;
+    table
+        .steps
+        .iter()
+        .filter(|step| {
+            step.state != StepState::Todo
+                && !matches!(step.kind, StepKind::Chore | StepKind::Person)
+                && started.contains(&step.name)
+                && !counted.contains(&step.name)
+        })
+        .find(|step| {
+            saved
+                .get(&step.name)
+                .is_none_or(|kept| kept.state == StepState::Todo)
+        })
+        .map(|step| step.name.as_str())
 }
 
 /// One `next` pass's room under a limit: what is left of `n`, and the steps
@@ -641,8 +694,19 @@ mod tests {
             Some(Vec::new())
         );
         assert_eq!(
-            read_state_line("```state.tsv\nLimit: 1 steps from x; started: -\n"),
-            None
+            state_line("```state.tsv\nLimit: 1 steps from x; started: -\n"),
+            Ok(None)
         );
+        for bad in [
+            "Limit:",
+            "Limit: 1 steps from x; started: -",
+            "Limit: 1 steps from 20260102T030405Z; started:",
+            "Limit: 1 steps from 20260102T030405Z; started: s4,",
+        ] {
+            let text = format!("Protocol: 2\n\n{bad}\n{LIMIT_NOTE}\n\n```state.tsv\n");
+            assert_eq!(state_line(&text), Err(format!("{bad}\n{LIMIT_NOTE}")));
+            assert_eq!(read_state_line(&text), None);
+        }
+        assert_eq!(state_line(LIMIT_NOTE), Err(LIMIT_NOTE.to_owned()));
     }
 }
