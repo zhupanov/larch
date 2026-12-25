@@ -3344,6 +3344,168 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_checkout_stopped_by_the_jobs_time_limit_is_retried() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(time_limited_reads());
+    }
+
+    /// The checks of h1, whose cancelled job 10, `job`, has the annotations
+    /// `notes` and is named by the gate job 11.
+    async fn checks_behind_a_gate(job: &Value, notes: &Value) -> Vec<Check> {
+        const NOTES: &str = "/repos/o/r/check-runs/10/annotations";
+        const GATE: &str = "/repos/o/r/check-runs/11/annotations";
+        let cancellation = crate::runtime::Cancellation::new();
+        let failure = |message: &str| json!({"annotation_level": "failure", "message": message});
+        let gate = with(
+            job_of(11, "gate", "failure"),
+            &json!({"steps": [{"name": "Require gitleaks to pass", "conclusion": "failure"}]}),
+        );
+        let named = json!([
+            failure("Process completed with exit code 1."),
+            failure("gitleaks result=cancelled")
+        ]);
+        let mut answers = head_answers(
+            &[run_of(1, "completed", "cancelled")],
+            vec![(JOBS_1, json!([job, gate]))],
+        );
+        answers.push(("GET", NOTES, 200, notes.clone()));
+        answers.push(("GET", GATE, 200, named));
+        let (service, _) = scripted(answers);
+        GitHubRunForge::new(&service, &cancellation)
+            .all_checks("o/r", "h1")
+            .await
+            .expect("checks")
+    }
+
+    /// The steps and annotations of zhupanov/larch's Actions job 159961998118.
+    async fn time_limited_reads() {
+        let failure = |message: &str| json!({"annotation_level": "failure", "message": message});
+        let limit = failure("The job has exceeded the maximum execution time of 15m0s");
+        let stopped = failure("The operation was canceled.");
+        let lost = failure("The runner has received a shutdown signal.");
+        let steps = |names: &[(&str, &str)]| -> Value {
+            names
+                .iter()
+                .map(|(name, conclusion)| json!({"name": name, "conclusion": conclusion}))
+                .collect()
+        };
+        let checkout = [
+            ("Set up job", "success"),
+            ("Start gitleaks checkout timing", "success"),
+            ("Checkout gitleaks source", "cancelled"),
+            ("Run ./.github/actions/main-cache-keys", "skipped"),
+            ("Scan working tree", "skipped"),
+            ("Record gitleaks phase timing metadata", "success"),
+            ("Post Checkout gitleaks source", "success"),
+            ("Complete job", "success"),
+        ];
+        let changed = |at: usize, step: (&'static str, &'static str)| {
+            let mut changed = checkout;
+            changed[at] = step;
+            steps(&changed)
+        };
+        let hung = steps(&[
+            ("Set up job", "success"),
+            ("Checkout gitleaks source", "success"),
+            ("Run tests", "cancelled"),
+        ]);
+        let hung_first = steps(&[
+            ("Set up job", "success"),
+            ("Build release", "cancelled"),
+            ("Checkout gitleaks source", "cancelled"),
+        ]);
+        let cleanup_failed = steps(&[
+            ("Set up job", "success"),
+            ("Run actions/checkout@v4", "success"),
+            ("Run tests", "cancelled"),
+            ("Post Run actions/checkout@v4", "failure"),
+        ]);
+        let ended = json!([limit, stopped]);
+        for (steps, notes, infra, why) in [
+            (steps(&checkout), &ended, true, "the time limit"),
+            (
+                changed(5, ("Record gitleaks phase timing metadata", "failure")),
+                &ended,
+                true,
+                "a cleanup step that failed for want of the checkout",
+            ),
+            (
+                steps(&checkout),
+                &json!([stopped]),
+                false,
+                "cancelled by a person or a newer run",
+            ),
+            (
+                steps(&checkout),
+                &json!([stopped, lost]),
+                false,
+                "no time limit, whatever else is said",
+            ),
+            (
+                changed(1, ("Build release", "success")),
+                &ended,
+                false,
+                "a step of its own ran before",
+            ),
+            (
+                changed(1, ("Build checkout service", "success")),
+                &ended,
+                false,
+                "a build named for a checkout ran before",
+            ),
+            (
+                changed(6, ("Post Checkout gitleaks source", "failure")),
+                &json!([stopped]),
+                false,
+                "a person's cancellation, then a failed cleanup",
+            ),
+            (
+                cleanup_failed,
+                &ended,
+                false,
+                "the limit reached in a test step, then a failed cleanup",
+            ),
+            (hung, &ended, false, "the limit reached in a test step"),
+            (hung_first, &ended, false, "the limit reached in a build"),
+        ] {
+            assert_time_limited(steps, notes, infra, why).await;
+        }
+    }
+
+    /// Reads a cancelled job of these steps, and the gate behind it, on a PR and
+    /// on the default branch.
+    async fn assert_time_limited(steps: Value, notes: &Value, infra: bool, why: &str) {
+        use larch_core::implement_epic::ci::{CiVerdict, Decision, decide};
+        let job = with(
+            job_of(10, "gitleaks", "cancelled"),
+            &json!({"steps": steps}),
+        );
+        let read = checks_behind_a_gate(&job, notes).await;
+        let reasons: Vec<Option<&str>> = read.iter().map(|check| check.infra.as_deref()).collect();
+        let decision = decide(&read, &BTreeMap::new(), 100, false);
+        if infra {
+            assert_eq!(
+                reasons,
+                [Some("source-fetch"), Some("needs-failed")],
+                "{why}"
+            );
+            assert_eq!(decision, Decision::Retry(vec![read[0].clone()]), "{why}");
+        } else {
+            assert_eq!(reasons, [None, None], "{why}");
+            assert_eq!(decision, Decision::Final(CiVerdict::Red), "{why}");
+        }
+        let messages: Vec<String> = notes
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|note| text(note, "message"))
+            .collect();
+        let default = default_job_check("ci", &job, &messages);
+        assert_eq!(default.infra.is_some(), infra, "{why}");
+    }
+
+    #[test]
     fn a_malformed_annotation_is_a_failed_read() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")

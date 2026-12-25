@@ -222,18 +222,18 @@ fn read_as_scripted(harness: &Harness) {
             format!("{call} {name}")
         })
         .collect();
-    let timed_out = format!("cursor {CURSOR}000000000003 timeout review-review-3-cursor-1");
+    let timed_out = format!("cursor {CURSOR}000000000003 timeout review-review-3-cursor-1-call1");
     let mut expected = vec![
-        "codex new fail review-review-1-codex-1".to_owned(),
-        "codex new answer review-review-1-codex-2".to_owned(),
-        "cursor new fail review-review-1-cursor-1".to_owned(),
-        "cursor new fail review-review-1-cursor-2".to_owned(),
-        format!("codex {CODEX}000000000001 lose review-review-2-codex-1"),
-        "codex new answer says-1.md review-review-2-codex-2".to_owned(),
-        "cursor new answer review-review-2-cursor-1".to_owned(),
+        "codex new fail review-review-1-codex-1-call1".to_owned(),
+        "codex new answer review-review-1-codex-2-call1".to_owned(),
+        "cursor new fail review-review-1-cursor-1-call1".to_owned(),
+        "cursor new fail review-review-1-cursor-2-call1".to_owned(),
+        format!("codex {CODEX}000000000001 lose review-review-2-codex-1-call1"),
+        "codex new answer says-1.md review-review-2-codex-2-call1".to_owned(),
+        "cursor new answer review-review-2-cursor-1-call1".to_owned(),
         timed_out.clone(),
-        format!("codex {CODEX}000000000002 answer review-review-3-codex-1"),
-        "claude new answer review-review-3-opus-1".to_owned(),
+        format!("codex {CODEX}000000000002 answer review-review-3-codex-1-call1"),
+        "claude new answer review-review-3-opus-1-call1".to_owned(),
     ];
     expected.retain(|line| *line != timed_out || reads.contains(line));
     assert_eq!(reads, expected);

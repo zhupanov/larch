@@ -59,6 +59,18 @@ pub fn file_name(role: Role, round: &str, reviewer: &str) -> String {
     }
 }
 
+/// [`checked_text`], its fault as the owner reads it.
+///
+/// # Errors
+/// As [`checked_text`].
+pub fn file_text(
+    answer: &str,
+    heads: &[Option<String>],
+    grammar: &Grammar<'_>,
+) -> Result<String, String> {
+    checked_text(answer, heads, grammar).map_err(|fault| fault.to_string())
+}
+
 /// The text a checked answer is written as: its `heads:` line with the full
 /// staged heads, a check's own `checked by:` line, then the answer with its
 /// counts lines dropped and a reasonless ballot made whole.
@@ -67,7 +79,15 @@ pub fn file_name(role: Role, round: &str, reviewer: &str) -> String {
 /// Names every fault of the markers, the heads, the counts and the role's
 /// grammar, the grammar's faults separated by `; `, and a second `heads:` line
 /// before a review's or check's first finding.
-pub fn file_text(
+pub fn checked_text(
+    answer: &str,
+    heads: &[Option<String>],
+    grammar: &Grammar<'_>,
+) -> Result<String, Fault> {
+    marked_text(answer, heads, grammar).map_err(Fault::new)
+}
+
+fn marked_text(
     answer: &str,
     heads: &[Option<String>],
     grammar: &Grammar<'_>,
@@ -109,6 +129,68 @@ fn staged(heads: &[Option<String>]) -> String {
         .map(|head| head.as_deref().unwrap_or("-"))
         .collect::<Vec<_>>()
         .join(",")
+}
+
+/// The marks around text a fault quotes from an answer, taken out before the
+/// fault is shown.
+const QUOTE: [char; 2] = ['\u{2}', '\u{3}'];
+
+/// Most characters of a correction.
+const CORRECTION_CHARS: usize = 600;
+
+/// At most 120 characters of an answer's own text, marked as its own, so a
+/// correction can leave it out.
+pub(super) fn quoted(text: &str) -> String {
+    format!("{}{}{}", QUOTE[0], clip(text).replace(QUOTE, ""), QUOTE[1])
+}
+
+/// Why an answer was refused: the checker's words, and the answer's text
+/// they quote.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Fault(String);
+
+impl std::fmt::Display for Fault {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&shown(&self.0))
+    }
+}
+
+impl Fault {
+    pub(super) const fn new(marked: String) -> Self {
+        Self(marked)
+    }
+
+    /// The checker's own words, on one line and bounded, `…` where they
+    /// quote the answer: what a retry may be told (#9783).
+    #[must_use]
+    pub fn correction(&self) -> String {
+        let mut text = String::new();
+        let mut within = false;
+        for character in self.0.chars() {
+            if character == QUOTE[0] {
+                within = true;
+                text.push('…');
+            } else if character == QUOTE[1] {
+                within = false;
+            } else if !within {
+                text.push(if character.is_control() {
+                    ' '
+                } else {
+                    character
+                });
+            }
+        }
+        if text.chars().count() > CORRECTION_CHARS {
+            text = text.chars().take(CORRECTION_CHARS).collect();
+            text.push('…');
+        }
+        text
+    }
+}
+
+/// A fault as the owner reads it, the answer's text in it unmarked.
+fn shown(marked: &str) -> String {
+    marked.replace(QUOTE, "")
 }
 
 /// At most 120 characters of a line, for a fault text.
@@ -160,7 +242,7 @@ fn check_heads(line: &str, heads: &[Option<String>]) -> Result<(), String> {
     let Some(given) = line.strip_prefix("heads:") else {
         return Err(format!(
             "no heads line: the answer's first line is `{}`",
-            clip(line)
+            quoted(line)
         ));
     };
     let given = given.trim();
@@ -181,7 +263,7 @@ fn check_heads(line: &str, heads: &[Option<String>]) -> Result<(), String> {
     } else {
         Err(format!(
             "heads {} differ from the staged ones, {}",
-            clip(given),
+            quoted(given),
             staged(heads)
         ))
     }
@@ -226,7 +308,7 @@ fn vote_counts(line: &str) -> Option<[u32; 3]> {
 fn no_counts(last: &str, want: &str) -> Vec<String> {
     vec![format!(
         "no counts line: the answer's last line is `{}`, not `{want}`",
-        clip(last)
+        quoted(last)
     )]
 }
 
@@ -244,7 +326,7 @@ fn finding_heading(line: &str) -> Option<(&str, bool, &str)> {
 fn neither(line: &str) -> String {
     format!(
         "`{}` is a heading of neither kind: want `## <i>. blocking: …` or `## <i>. not blocking: …`",
-        clip(line)
+        quoted(line)
     )
 }
 
@@ -275,7 +357,7 @@ fn review(body: &[&str], last: &str) -> Result<Vec<String>, Vec<String>> {
             if plain(number) != Some(findings) {
                 faults.push(format!(
                     "`{}` is numbered out of turn: finding {findings} is due",
-                    clip(line)
+                    quoted(line)
                 ));
             }
             if blocking {
@@ -337,7 +419,7 @@ fn number_list(key: &str, value: &str, faults: &mut Vec<String>) -> BTreeSet<u32
     numbers.unwrap_or_else(|| {
         faults.push(format!(
             "`{key} {}` is neither `none` nor numbers",
-            clip(value)
+            quoted(value)
         ));
         BTreeSet::new()
     })
@@ -408,7 +490,7 @@ fn check_headings(
             headings.1 += 1;
         }
         let Some(number) = plain(number) else {
-            faults.push(format!("`{}` has no finding number", clip(line)));
+            faults.push(format!("`{}` has no finding number", quoted(line)));
             continue;
         };
         if number == last {
@@ -429,7 +511,7 @@ fn check_headings(
             Some(Ending::New) => {}
             None => faults.push(format!(
                 "`{}` ends with neither `(open after round <r>)` nor `(new)`",
-                clip(line)
+                quoted(line)
             )),
         }
     }
@@ -481,7 +563,9 @@ pub fn check_written(
         )]);
     };
     let counts = format!("blocking: {blocking}   not blocking: {not_blocking}");
-    check(&lines[first + 1..], &counts, ground).map(drop)
+    check(&lines[first + 1..], &counts, ground)
+        .map(drop)
+        .map_err(|faults| faults.iter().map(|fault| shown(fault)).collect())
 }
 
 /// Rule 5: `settled:` and `later:`, then each open and new finding.
@@ -564,7 +648,7 @@ fn ballot_heading(line: &str) -> Result<(u32, Choice, String), String> {
     let no_kind = || {
         format!(
             "`{}` is a ballot of no kind: want `## <m>. keep|drop|amend <fix id>|amend new: <reason>`",
-            clip(line)
+            quoted(line)
         )
     };
     let (item, rest) = line
@@ -573,7 +657,7 @@ fn ballot_heading(line: &str) -> Result<(u32, Choice, String), String> {
         .ok_or_else(no_kind)?;
     let Some(item) = plain(item) else {
         return Err(if count(item).is_some() {
-            format!("`{}` numbers its item with a leading zero", clip(line))
+            format!("`{}` numbers its item with a leading zero", quoted(line))
         } else {
             no_kind()
         });
@@ -684,17 +768,22 @@ fn thread_items(thread: &str) -> BTreeMap<u32, BTreeSet<String>> {
 fn proposed(id: &str, item: u32, ground: &VoteGround<'_>) -> Result<(), String> {
     let mut fields = id.splitn(3, '.');
     let (Some(m), Some(j), Some(party)) = (fields.next(), fields.next(), fields.next()) else {
-        return Err(format!("item {item}'s amend names {id}, no fix id"));
+        return Err(format!(
+            "item {item}'s amend names {}, no fix id",
+            quoted(id)
+        ));
     };
     let (Some(m), Some(j)) = (plain(m), plain(j)) else {
         return Err(format!(
-            "item {item}'s amend names {id}, whose numbers are not written plainly"
+            "item {item}'s amend names {}, whose numbers are not written plainly",
+            quoted(id)
         ));
     };
     let in_round = j == 1 || j == ground.round;
     if m != item || !in_round || !is_token(party) {
         return Err(format!(
-            "item {item}'s amend names {id}, which no vote of this item's rounds can propose"
+            "item {item}'s amend names {}, which no vote of this item's rounds can propose",
+            quoted(id)
         ));
     }
     let holds = (ground.vote)(j, party).is_some_and(|text| {
@@ -713,7 +802,9 @@ fn proposed(id: &str, item: u32, ground: &VoteGround<'_>) -> Result<(), String> 
         Ok(())
     } else {
         Err(format!(
-            "item {item}'s amend names {id}, but {party}'s vote of discussion round {j} holds no `amend new` on item {item}"
+            "item {item}'s amend names {}, but {}'s vote of discussion round {j} holds no `amend new` on item {item}",
+            quoted(id),
+            quoted(party)
         ))
     }
 }
@@ -739,7 +830,8 @@ fn check_amends(
         }
         if items.get(&item).is_some_and(|ids| !ids.contains(id)) {
             faults.push(format!(
-                "item {item}'s amend names {id}, which the thread lists not under item {item}"
+                "item {item}'s amend names {}, which the thread lists not under item {item}",
+                quoted(id)
             ));
         }
     }
@@ -780,7 +872,7 @@ fn own_counts<'a>(
                 if vote_counts(line) != Some(want) {
                     faults.push(format!(
                         "item {item}'s counts line `{}` is not its ballot's: want keep: {} drop: {} amend: {}",
-                        clip(line),
+                        quoted(line),
                         want[0],
                         want[1],
                         want[2]

@@ -142,6 +142,34 @@ impl Writer {
     }
 }
 
+/// The record a syntax refusal of `cli`'s answer `name` leaves for its
+/// retry: `.<name>.refused-<cli>`.
+#[must_use]
+pub fn refused_file(name: &str, cli: &str) -> String {
+    format!(".{name}.refused-{cli}")
+}
+
+/// A refused answer's record: its session, its assignment's digest and the
+/// checker's bounded correction, a line each (#9783).
+#[must_use]
+pub fn refused_text(session: &str, assignment: &str, correction: &str) -> String {
+    format!("{session}\n{assignment}\n{correction}\n")
+}
+
+/// What the retry's prompt adds: the correction of `record`, only where it
+/// is of this session and this assignment.
+#[must_use]
+pub fn retry_prompt(record: &str, session: &str, assignment: &str) -> Option<String> {
+    let mut lines = record.lines();
+    if lines.next() != Some(session) || lines.next() != Some(assignment) {
+        return None;
+    }
+    let correction = lines.next().filter(|line| !line.is_empty())?;
+    Some(format!(
+        " The checker refused the form of your last answer to this brief: {correction}. Give the complete answer again, whole, in the brief's form."
+    ))
+}
+
 /// The name an answer is set aside as: `.<name>.set-aside-<session>`, or
 /// `unrecorded` where no session is named.
 #[must_use]
