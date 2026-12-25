@@ -8,7 +8,7 @@ use larch_core::implement_epic::{
     lift::{disk, lift_settings},
 };
 use std::{
-    fs, io,
+    fs,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
 };
@@ -68,16 +68,14 @@ fn restoration(root: &Path) -> String {
         |root| by(&root.display().to_string(), "approvals restore"),
     );
     let settings = lift_settings(super::bindings::env);
-    let left = settings.map(|settings| match fs::read_dir(&settings.state_dir) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => None,
-        _ => Some(disk::unrestored(&settings.state_dir, None).len()),
-    });
+    let left = settings.and_then(|settings| disk::unrestored(&settings.state_dir, None));
     match left {
-        Ok(Some(0)) => String::new(),
-        Ok(Some(count)) => format!(
-            "First restore the approvals {count} interrupted lift(s) left off: {command}, which works with any installed larch. "
+        Ok(left) if left.is_empty() => String::new(),
+        Ok(left) => format!(
+            "First restore the approvals {} interrupted lift(s) left off: {command}, which works with any installed larch. ",
+            left.len()
         ),
-        _ => format!(
+        Err(_) => format!(
             "Larch cannot tell whether an approval restoration is outstanding: first run {command}. "
         ),
     }

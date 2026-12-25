@@ -13,6 +13,7 @@ use super::{
     GitLabIssueUpdate, GitLabMergeOptions, GitLabMergeRequestCreate, GitLabPipelineStart,
     GitLabPoll, GitLabRebaseOutcome,
 };
+use crate::approval_lift::{Stops, lift_holder};
 use crate::github::{LiveMutationRequest, settled_read, tried};
 use larch_core::{
     ProcessCancellation,
@@ -45,13 +46,14 @@ use larch_core::{
             BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
             CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
             IssueClosure, IssueText, Kept, LastEditor, LiftReport, LiftRequest, MergeResult,
-            Mergeability, OpenChanges, Pipeline, RebaseResult, RebaseWait, RepoSettings,
+            Mergeability, OpenChanges, Pipeline, RebaseResult, RebaseWait, Recovery, RepoSettings,
             Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult,
             UpdateResult, base64_content, cached_account,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
         lift::{
+            LiftSettings,
             binding::{self, LiftRun},
             live::{self, LiftWatch, LiveLift},
         },
@@ -2936,7 +2938,7 @@ impl GitLabRunForge<'_> {
         &self,
         request: LiftRequest<'_>,
     ) -> Result<LiftReport, Failure> {
-        let Some(stops) = lift::Stops::catch() else {
+        let Some(stops) = Stops::catch() else {
             return Ok(LiftReport::none("the stop signals can't be caught"));
         };
         let signalled = || stops.seen();
@@ -2945,11 +2947,32 @@ impl GitLabRunForge<'_> {
             lift: self,
             settings: request.settings,
             pid: std::process::id(),
-            alive: &larch_core::implement_epic::lift::alive,
+            alive: &lift_holder,
             clock: &LiftWallClock,
             signalled: &signalled,
         };
         Ok(binding::merge_lifting_approval(&run, &request).await)
+    }
+
+    /// Restore what earlier lifts left in the project
+    /// ([`binding::recover`]). A stop signal doesn't cut a restore short.
+    async fn recover_approvals(
+        &self,
+        change: &str,
+        settings: &LiftSettings,
+    ) -> Result<Recovery, Failure> {
+        let run = LiftRun {
+            forge: self,
+            lift: self,
+            settings,
+            pid: std::process::id(),
+            alive: &lift_holder,
+            clock: &LiftWallClock,
+            signalled: &|| false,
+        };
+        binding::recover(&run, change)
+            .await
+            .map_err(|why| other(why))
     }
 
     /// Whether an approval is still owed: the merge request's

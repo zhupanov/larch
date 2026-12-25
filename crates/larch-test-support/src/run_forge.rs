@@ -28,14 +28,14 @@ use larch_core::implement_epic::{
         ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, CommitRead, DefaultCi,
         EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, IssueText, Kept,
         LastEditor, LiftReport, LiftRequest, MergeResult, Mergeability, OpenChanges, Pipeline,
-        RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, RunForge, RunFuture,
-        SourceClone, SquashPolicy, StartResult, UpdateResult,
+        RebaseResult, RebaseWait, Recovery, RepoSettings, Requirement, Resolution, RunForge,
+        RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
     },
     forge::{ApprovalLift, ApprovalSetting, AutoMerge, Review, ReviewKind},
     identity::{ObjectSource, TreeJudge},
     landing::Change,
     lift::{
-        self, LiftPlace,
+        self, LiftPlace, LiftSettings,
         binding::{self, LiftClock, LiftRun, Pause},
         live::{LiftWatch, LiveLift},
     },
@@ -2146,7 +2146,38 @@ impl RunForge for FakeRunForge {
                 host: "forge.test".to_owned(),
                 project_id: self.project_id(project),
             };
-            lift::admin_merge(self, &place, &request).await
+            let env = self.state().lift_env.clone();
+            let signalled = || env.signalled.load(Ordering::SeqCst);
+            lift::admin_merge(self, &place, &request, &env.alive, &signalled).await
+        })
+    }
+
+    /// As the adapters do: GitHub's lift leaves nothing to restore.
+    fn recover_approvals<'a>(
+        &'a self,
+        change: &'a str,
+        settings: &'a LiftSettings,
+    ) -> RunFuture<'a, Recovery> {
+        // A project with no lift facts was never lifted.
+        let known = project_of(change)
+            .is_some_and(|project| self.state().lift_projects.contains_key(project));
+        if self.kind == ForgeKind::GitHub || !known {
+            return boxed(Ok(Recovery::Clear(Vec::new())));
+        }
+        Box::pin(async move {
+            let env = self.state().lift_env.clone();
+            let run = LiftRun {
+                forge: self,
+                lift: self,
+                settings,
+                pid: env.pid,
+                alive: &env.alive,
+                clock: &FakeLiftClock(Arc::clone(&env.clock)),
+                signalled: &|| false,
+            };
+            binding::recover(&run, change)
+                .await
+                .map_err(|why| Failure::new(FailureKind::Other, why))
         })
     }
 

@@ -14,15 +14,15 @@ use std::pin::Pin;
 
 use super::disk;
 use super::{
-    ApprovalsLock, LiftPlace, LiftSettings, LiftState, Outcome, PausedMr, RecordedSetting,
-    ReportLine, RestoreWord, SettingRestore, Stop, cap, count_lift, first_note, lifts_used,
-    lock_line, restore_setting, state_path, window_left,
+    ApprovalsLock, INTERRUPTED, LiftPlace, LiftSettings, LiftState, Outcome, PausedMr,
+    RecordedSetting, ReportLine, RestoreWord, SettingRestore, Stop, cap, count_lift, first_note,
+    lifts_used, lock_line, restore_setting, state_path, window_left,
 };
 use crate::implement_epic::approvals::branch_matches;
 use crate::implement_epic::forge::{
     ApprovalLift, ApprovalSetting, ApprovalTarget, AutoMerge, ChangeRequest, ChangeState, Failure,
-    FailureKind, Kept, LiftReport, LiftRequest, MergeResult, Owed, Requirement, Review, ReviewKind,
-    RunForge,
+    FailureKind, Kept, LiftReport, LiftRequest, MergeResult, Owed, Recovery, Requirement, Review,
+    ReviewKind, RunForge,
 };
 use crate::implement_epic::landing::{MergeCall, settle_merge};
 
@@ -207,6 +207,9 @@ impl Lifting<'_, '_> {
             .map_err(|failure| format!("!{iid} can't be read: {failure}"))?;
         if !read.set || read.state != ChangeState::Open {
             return Ok(());
+        }
+        if (self.run.signalled)() {
+            return Err(INTERRUPTED.to_owned());
         }
         self.state.paused.push(paused_record(&read));
         let written = self.save().and_then(|()| disk::read_state(&self.path));
@@ -587,7 +590,7 @@ impl Lifting<'_, '_> {
         count_lift(&self.count(), head)?;
         for setting in &chosen {
             if (run.signalled)() {
-                return Err("interrupted by a signal".into());
+                return Err(INTERRUPTED.into());
             }
             run.lift
                 .write_approval(&self.change, &setting.name, &setting.lifted)
@@ -629,40 +632,27 @@ impl Lifting<'_, '_> {
         Ok(())
     }
 
-    /// The landing's own merge of the MR at its agreed head, in the window:
-    /// its methods in order, the next only after a "not allowed" answer, and
-    /// its squash flag. The MR is read again before each, and the
-    /// authorization asked again before each further one.
+    /// The landing's own merge of the MR at its agreed head, in the window, by
+    /// its one method and squash flag. The MR is read again just before it.
     async fn merge(
         &self,
         request: &LiftRequest<'_>,
         base: &str,
     ) -> Result<Result<MergeResult, Failure>, Stop> {
         let run = self.run;
-        let mut answer = Ok(MergeResult::MethodNotAllowed);
-        for (index, method) in request.merge.methods.iter().enumerate() {
-            if index > 0 {
-                (request.still_authorized)()
-                    .await
-                    .map_err(|why| format!("no longer authorized: {why}"))?;
-            }
-            self.stands(request.head, base).await?;
-            // Rule 9: the deadline and the signals, again just before the call.
-            if self.left() == 0 {
-                return Err("the window's cap passed before the merge".into());
-            }
-            if (run.signalled)() {
-                return Err("interrupted by a signal".into());
-            }
-            answer = run
-                .forge
-                .merge(request.change, request.head, *method, request.merge.squash)
-                .await;
-            if !matches!(answer, Ok(MergeResult::MethodNotAllowed)) {
-                break;
-            }
+        self.stands(request.head, base).await?;
+        // Rule 9: the deadline and the signals, again just before the call.
+        if self.left() == 0 {
+            return Err("the window's cap passed before the merge".into());
         }
-        Ok(answer)
+        if (run.signalled)() {
+            return Err(INTERRUPTED.into());
+        }
+        let merge = request.merge;
+        Ok(run
+            .forge
+            .merge(request.change, request.head, merge.method, merge.squash)
+            .await)
     }
 
     /// Save the MR's title so GitLab computes its status again, then wait,
@@ -675,7 +665,7 @@ impl Lifting<'_, '_> {
             .map_err(|failure| format!("the title save was refused: {failure}"))?;
         loop {
             if (run.signalled)() {
-                return Err("interrupted by a signal".to_owned());
+                return Err(INTERRUPTED.to_owned());
             }
             if run.forge.approval_owed(&self.change).await == Ok(false) {
                 return Ok(());
@@ -752,7 +742,7 @@ async fn start<'r, 'a>(
         .await
         .map_err(|failure| format!("the project can't be read: {failure}"))?;
     if (run.signalled)() {
-        return Err("interrupted by a signal".to_owned());
+        return Err(INTERRUPTED.to_owned());
     }
     let dir = &run.settings.state_dir;
     std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
@@ -765,7 +755,7 @@ async fn start<'r, 'a>(
     if lifts_used(&place.count(dir, iid))? >= run.settings.lifts {
         return Err(cap(run.settings));
     }
-    if let Some(earlier) = disk::unrestored(dir, Some((&place.host, project_id))).first() {
+    if let Some(earlier) = disk::unrestored(dir, Some((&place.host, project_id)))?.first() {
         return Err(format!(
             "left lifted by an earlier run: {}",
             earlier.display()
@@ -894,11 +884,12 @@ pub struct Restored {
 /// When the state file can't be read or records no MR.
 pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, String> {
     let state = disk::read_state(path)?;
+    let already = Restored {
+        word: RestoreWord::AlreadyRestored,
+        lines: Vec::new(),
+    };
     if state.restored {
-        return Ok(Restored {
-            word: RestoreWord::AlreadyRestored,
-            lines: Vec::new(),
-        });
+        return Ok(already);
     }
     let under_way = Restored {
         word: RestoreWord::UnderWay,
@@ -909,7 +900,7 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
         project_id: state.project_id,
     };
     let lock_path = place.lock(&run.settings.state_dir);
-    if disk::live_holder(&lock_path, run.alive).is_some() {
+    if disk::live_holder(&lock_path, run.alive)?.is_some() {
         return Ok(under_way);
     }
     let Some((project, iid)) = split_change(&state.change) else {
@@ -919,6 +910,11 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
     let Some(lock) = ApprovalsLock::take(&lock_path, &line, run.alive)? else {
         return Ok(under_way);
     };
+    // Read again under the lock: another restore may have finished meanwhile.
+    let state = disk::read_state(path)?;
+    if state.restored {
+        return Ok(already);
+    }
     let mut lifting = Lifting {
         run,
         change: state.change.clone(),
@@ -946,4 +942,61 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
         word,
         lines: lifting.lines,
     })
+}
+
+/// Restore what earlier lifts left in `change`'s project (#9774), as a
+/// landing there does under its project's lock before anything else.
+///
+/// A holder of the approvals lock whose pid is this process's own is a dead
+/// one: this process lifts nothing yet.
+///
+/// # Errors
+/// When the project isn't known to be clean: its state directory, its lock or
+/// a state file of it can't be read, a live process lifts or restores there,
+/// or a restore can't be recorded.
+pub async fn recover(run: &LiftRun<'_>, change: &str) -> Result<Recovery, String> {
+    let (host, project_id) = run
+        .lift
+        .project_key(change)
+        .await
+        .map_err(|failure| format!("the project can't be read: {failure}"))?;
+    let alive = |pid| pid != run.pid && (run.alive)(pid);
+    let run = LiftRun {
+        alive: &alive,
+        ..*run
+    };
+    let dir = &run.settings.state_dir;
+    let under_way = |what: &Path| format!("a lift or a restore is under way: {}", what.display());
+    let project = Some((host.as_str(), project_id));
+    let mut lines = Vec::new();
+    for path in disk::unrestored(dir, project)? {
+        let restored = restore_state(&run, &path).await?;
+        lines.append(&mut texts(&restored.lines));
+        match restored.word {
+            RestoreWord::UnderWay => return Err(under_way(&path)),
+            RestoreWord::Left => {
+                return Ok(Recovery::Left {
+                    change: disk::read_state(&path)?.change,
+                    report: LiftReport {
+                        lines,
+                        left_lifted: true,
+                        ..LiftReport::none("left lifted by an earlier run")
+                    },
+                });
+            }
+            RestoreWord::Restored | RestoreWord::AlreadyRestored | RestoreWord::ChangedLeft => {}
+        }
+    }
+    if let Some(path) = disk::unrestored(dir, project)?.first() {
+        return Err(format!("its restore isn't recorded: {}", path.display()));
+    }
+    let lock = LiftPlace {
+        host: host.clone(),
+        project_id,
+    }
+    .lock(dir);
+    if disk::live_holder(&lock, run.alive)?.is_some() {
+        return Err(under_way(&lock));
+    }
+    Ok(Recovery::Clear(lines))
 }

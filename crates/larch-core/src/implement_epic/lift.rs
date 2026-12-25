@@ -21,7 +21,7 @@ use super::forge::{
     LiftReport, LiftRequest, MergeResult, Owed, Requirement, RunForge,
 };
 use super::landing::{MergeCall, settle_merge};
-use super::settings::{ENV_PREFIX, MergeMethod};
+use super::settings::ENV_PREFIX;
 use super::table::reference_parts;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -140,6 +140,7 @@ impl LiftPlace {
 }
 
 /// Whether process `pid` is alive. A process of another user is alive.
+/// Whether it still is the lock's holder is the adapters' `lift_holder`.
 #[must_use]
 pub fn alive(pid: u32) -> bool {
     #[cfg(unix)]
@@ -407,9 +408,10 @@ pub fn with_note(note: &str, added: &str) -> String {
 /// The lift changes no repository setting; the lift count is the only state
 /// it writes. In order: the PR read again ([`reread`]), the project's
 /// approvals lock, the count against the cap, the caller's
-/// `still_authorized`, the first note, the merges ([`send_merges`], which asks
-/// both again before each further method), the lock released, and the second
-/// note.
+/// `still_authorized`, the first note, the one merge by the method checked,
+/// unless `signalled` says a stop signal came, the lock released, and the
+/// second note. A refusal of the method ends the lift: another method is
+/// another lift, checked and authorized afresh.
 ///
 /// A forge read that fails before anything is sent is `lifted none`.
 ///
@@ -419,13 +421,12 @@ pub async fn admin_merge(
     forge: &dyn RunForge,
     place: &LiftPlace,
     request: &LiftRequest<'_>,
+    alive: &(dyn Fn(u32) -> bool + Sync),
+    signalled: &(dyn Fn() -> bool + Sync),
 ) -> Result<LiftReport, Failure> {
     let pr = request.change;
     let head = request.head;
-    let Some(first) = request.merge.methods.first().copied() else {
-        return Ok(LiftReport::none("no merge method"));
-    };
-    let (change, owed) = match reread(forge, request, first).await {
+    let (change, owed) = match reread(forge, request).await {
         Ok(read) => read,
         Err(stop) => return Ok(stop.report()),
     };
@@ -446,7 +447,7 @@ pub async fn admin_merge(
     }
     let lock_path = place.lock(&settings.state_dir);
     let line = lock_line(std::process::id(), pr);
-    let lock = match ApprovalsLock::take(&lock_path, &line, &alive) {
+    let lock = match ApprovalsLock::take(&lock_path, &line, alive) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
             return Ok(LiftReport::none(format!(
@@ -474,17 +475,30 @@ pub async fn admin_merge(
     if let Err(failure) = forge.post_comment(pr, &note).await {
         return Ok(LiftReport::none(format!("note refused: {failure}")));
     }
-    let (stop, answer) = send_merges(forge, request, &owed, &count).await;
+    let answer = if signalled() {
+        Err(INTERRUPTED.to_owned())
+    } else {
+        count_lift(&count, head)
+    };
+    let answer = match answer {
+        Ok(()) => {
+            let sent = forge
+                .merge(pr, head, request.merge.method, request.merge.squash)
+                .await;
+            Ok(settle_merge(forge, pr, head, MergeCall::Lifted, sent).await)
+        }
+        Err(why) => Err(why),
+    };
     drop(lock);
-    let report = match (stop, answer) {
-        (Some(stop), _) => stop.report(),
-        (None, Err(failure)) => {
+    let report = match answer {
+        Err(why) => LiftReport::none(why),
+        Ok(Err(failure)) => {
             let _ = forge
                 .post_comment(pr, &second_note(head, Err(&failure.to_string())))
                 .await;
             return Err(failure);
         }
-        (None, Ok(result)) => lift_outcome(result, &what, &change.url),
+        Ok(Ok(result)) => lift_outcome(result, &what, &change.url),
     };
     let outcome = match &report.result {
         MergeResult::Merged { commit, .. } => Ok(commit.as_str()),
@@ -503,6 +517,9 @@ pub async fn admin_merge(
 fn cap(settings: &LiftSettings) -> String {
     format!("the lifts-per-PR cap ({}) is used", settings.lifts)
 }
+
+/// Why a lift stopped when a stop signal came.
+const INTERRUPTED: &str = "interrupted by a signal";
 
 /// Why a lift stopped when the head no longer holds the target's tip: the
 /// landing brings the base in and starts over.
@@ -559,14 +576,13 @@ fn read_failed(failure: &Failure) -> Stop {
     Stop::from(format!("a read failed: {failure}"))
 }
 
-/// The PR read again before an admin merge by `method`: open, marked ready,
-/// at `head`, its requirement `lift`, and, read after the requirement, the
+/// The PR read again before an admin merge: open, marked ready, at `head`, its
+/// requirement for the merge's method `lift`, and, read after the requirement, the
 /// same base branch and head, with the target's tip in the head. The PR as
 /// read first and what owes its approval.
 async fn reread(
     forge: &dyn RunForge,
     request: &LiftRequest<'_>,
-    method: MergeMethod,
 ) -> Result<(ChangeRequest, Vec<Owed>), Stop> {
     let (pr, head) = (request.change, request.head);
     let change = forge
@@ -585,7 +601,7 @@ async fn reread(
     let target = ApprovalTarget::Change {
         change: pr,
         head,
-        methods: &[method],
+        methods: &[request.merge.method],
     };
     let requirement = forge
         .approval_requirement(target)
@@ -615,52 +631,6 @@ async fn reread(
     Ok((change, owed))
 }
 
-/// Send the admin merge in the landing's method order, the next method only
-/// after a "not allowed" answer, each merge counted just before it is sent
-/// and only while the cap allows. The first call took time, so the PR and the
-/// authorization are asked again before each further method, and what owes the
-/// approval must still be `owed`, which the first note names. Why it stopped
-/// before a merge, if it did, and the last answer.
-async fn send_merges(
-    forge: &dyn RunForge,
-    request: &LiftRequest<'_>,
-    owed: &[Owed],
-    count: &Path,
-) -> (Option<Stop>, Result<MergeResult, Failure>) {
-    let mut answer = Ok(MergeResult::MethodNotAllowed);
-    for (index, method) in request.merge.methods.iter().enumerate() {
-        match lifts_used(count) {
-            Ok(used) if used >= request.settings.lifts => {
-                return (Some(cap(request.settings).into()), answer);
-            }
-            Ok(_) => {}
-            Err(why) => return (Some(why.into()), answer),
-        }
-        if index > 0 {
-            match reread(forge, request, *method).await {
-                Ok((_, now)) if now == owed => {}
-                Ok(_) => return (Some(Stop::again("what owes the approval changed")), answer),
-                Err(stop) => return (Some(stop), answer),
-            }
-            if let Err(why) = (request.still_authorized)().await {
-                let why = format!("no longer authorized: {why}");
-                return (Some(why.into()), answer);
-            }
-        }
-        if let Err(why) = count_lift(count, request.head) {
-            return (Some(why.into()), answer);
-        }
-        let sent = forge
-            .merge(request.change, request.head, *method, request.merge.squash)
-            .await;
-        answer = settle_merge(forge, request.change, request.head, MergeCall::Lifted, sent).await;
-        if !matches!(answer, Ok(MergeResult::MethodNotAllowed)) {
-            break;
-        }
-    }
-    (None, answer)
-}
-
 /// The report of an admin merge's answer.
 fn lift_outcome(result: MergeResult, what: &str, url: &str) -> LiftReport {
     let why = match &result {
@@ -679,7 +649,7 @@ fn lift_outcome(result: MergeResult, what: &str, url: &str) -> LiftReport {
         MergeResult::Refused(message) => format!("GitHub refused the merge: {message}"),
         MergeResult::MergedElsewhere(at) => format!("the PR merged at another head, {at}"),
         MergeResult::Unknown(message) => format!("merge outcome unknown: {message}"),
-        MergeResult::MethodNotAllowed => "no merge method is allowed".to_owned(),
+        MergeResult::MethodNotAllowed => "GitHub does not allow the merge method".to_owned(),
         MergeResult::Queued => "GitHub queued the PR".to_owned(),
         MergeResult::QueueRed(why) => format!("the queue removed the PR: {why}"),
     };

@@ -7,7 +7,7 @@ use crate::gitlab_service::{current_gitlab_origin, with_gitlab_client};
 use larch_adapters::gitlab::{GitLabRunForge, LiftWallClock};
 use larch_core::gitlab::GitLabLifecycleConfig;
 use larch_core::implement_epic::lift::{
-    ReportLine, RestoreWord, alive,
+    ReportLine, RestoreWord,
     binding::{LiftRun, Restored, restore_state},
     disk, lift_settings, restore_exit,
 };
@@ -136,21 +136,6 @@ async fn restore_one(run: &LiftRun<'_>, host: &str, file: &Path) -> Restored {
     }
 }
 
-/// The state files a restore with no `--state` reads: every one in the
-/// state directory not marked restored. A directory that is not there has
-/// none.
-///
-/// # Errors
-/// A state directory that is there but can't be read.
-fn leftovers(dir: &Path) -> Result<Vec<PathBuf>, String> {
-    match std::fs::read_dir(dir) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(format!("{}: {error}", dir.display()))
-        }
-        _ => Ok(disk::unrestored(dir, None)),
-    }
-}
-
 /// Restore `files` lifted on `host`: one line a file, then the `merged,
 /// left`, `auto-merge not set again` and `merged in the window` lines; exit
 /// 3 when any file is `left`.
@@ -208,7 +193,7 @@ pub fn set_test_lift(forge: Option<(Arc<larch_test_support::FakeRunForge>, Strin
 pub fn approvals_restore(args: &ApprovalsRestoreArgs) -> Verb {
     let settings = lift_settings(super::bindings::env)?;
     let files = if args.state.is_empty() {
-        leftovers(&settings.state_dir)?
+        disk::unrestored(&settings.state_dir, None)?
     } else {
         args.state.clone()
     };
@@ -249,7 +234,7 @@ pub fn approvals_restore(args: &ApprovalsRestoreArgs) -> Verb {
             lift: &forge,
             settings: &settings,
             pid: std::process::id(),
-            alive: &alive,
+            alive: &larch_adapters::lift_holder,
             clock: &LiftWallClock,
             signalled: &signalled,
         };

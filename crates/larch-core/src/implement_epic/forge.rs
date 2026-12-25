@@ -808,12 +808,11 @@ impl Authorization {
 
 /// The landing's own merge choice for a lift.
 ///
-/// The methods are in the order it tries them (`MERGE_METHOD`'s order among those the repository allows, or
-/// a merge commit alone for a step that keeps its commits), and the squash
-/// flag it sends.
+/// The one method the lift is checked for and sends, and its squash flag. A
+/// refusal of that method ends the lift.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LiftMerge {
-    pub methods: Vec<MergeMethod>,
+    pub method: MergeMethod,
     pub squash: Option<bool>,
 }
 
@@ -835,6 +834,15 @@ pub struct LiftRequest<'a> {
     pub still_authorized: &'a StillAuthorized<'a>,
     pub merge: &'a LiftMerge,
     pub settings: &'a super::lift::LiftSettings,
+}
+
+/// What a landing's recovery of its project's earlier lifts found (#9774).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Recovery {
+    /// Nothing is outstanding now: the restores' report lines.
+    Clear(Vec<String>),
+    /// The restore of the lift of `change` didn't finish.
+    Left { change: String, report: LiftReport },
 }
 
 /// What a lift did (#9198, #9199).
@@ -1396,6 +1404,16 @@ pub trait RunForge: Send + Sync {
     /// Anything that stops the lift before a merge is sent, a failed forge
     /// read included, is a report of `lifted none`, never an error.
     fn merge_lifting_approval<'a>(&'a self, request: LiftRequest<'a>) -> RunFuture<'a, LiftReport>;
+    /// Restore what earlier lifts left in `change`'s project
+    /// ([`super::lift::binding::recover`]), before a landing there. GitHub's
+    /// lift changes no setting, so it leaves nothing to restore.
+    ///
+    /// Any failure means the project is not known to be clean.
+    fn recover_approvals<'a>(
+        &'a self,
+        change: &'a str,
+        settings: &'a super::lift::LiftSettings,
+    ) -> RunFuture<'a, Recovery>;
     /// The clone URL and default branch of the project a change's branch
     /// lives in.
     fn source_clone<'a>(&'a self, change: &'a str) -> RunFuture<'a, SourceClone>;
@@ -1715,6 +1733,9 @@ macro_rules! impl_run_forge {
             }
             fn merge_lifting_approval<'a>(&'a self, request: $crate::implement_epic::forge::LiftRequest<'a>) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::LiftReport> {
                 Box::pin(self.merge_lifting_approval(request))
+            }
+            fn recover_approvals<'a>(&'a self, change: &'a str, settings: &'a $crate::implement_epic::lift::LiftSettings) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Recovery> {
+                Box::pin(self.recover_approvals(change, settings))
             }
 
             fn source_clone<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::SourceClone> {
