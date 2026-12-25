@@ -14,8 +14,9 @@ use larch_core::{
     implement_epic::{cost::prices::Billing, panel_pins::Cli, settings::ProbeLimits},
     parse_cursor_create_chat_id,
     reviewer_panel::{
-        CallEnd, Outcome, PanelAuth, PanelEnvironment, PanelUsage, billing, check_request,
-        check_session, classify, codex_error_text, codex_thread_id, codex_usage, parse_json_result,
+        CallEnd, Outcome, PanelAuth, PanelEnvironment, PanelUsage, Spending, billing,
+        check_request, check_session, classify, codex_error_text, codex_spending, codex_thread_id,
+        codex_usage, parse_json_result,
     },
 };
 use std::{ffi::OsString, fs, io, num::NonZeroUsize, path::Path};
@@ -56,7 +57,11 @@ pub struct PanelCallResult {
     pub session_id: Option<String>,
     /// The call's own tokens.
     pub usage: PanelUsage,
-    /// A resumed Codex thread's raw running total.
+    /// Whether `usage` is all the call spent, a proven zero included, and not
+    /// what an output cut short or without its usage happens to show (#9794).
+    pub usage_whole: bool,
+    /// A resumed Codex thread's raw running total; none for a call proven to
+    /// have spent nothing, which reported none.
     pub codex_total: Option<PanelUsage>,
     /// The Codex thread the call's tokens count against, whatever its
     /// outcome: the one its stream reported, else the one it resumed (#9183).
@@ -66,7 +71,7 @@ pub struct PanelCallResult {
     pub auth: PanelAuth,
     /// The call's standard output passed the runner's bound and was cut.
     /// Codex's usage is read from it and its `turn.completed` events come
-    /// last, so its tokens may then be short or zero.
+    /// last, so its tokens may then be short or zero, and never whole.
     pub stdout_truncated: bool,
 }
 
@@ -84,6 +89,8 @@ struct Ran {
     timed_out: bool,
     stopped: bool,
     failed: Option<String>,
+    /// The runner's error, `Spawn` for a process that never ran.
+    error: Option<ProcessErrorKind>,
 }
 
 /// Run one reviewer call and classify it.
@@ -104,17 +111,7 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
     if call.cli == Cli::Codex {
         clear_last_message(&last_message)?;
     }
-    let mut result = PanelCallResult {
-        outcome: Outcome::Answered,
-        answer: String::new(),
-        session_id: call.session.map(|handle| handle.session_id().to_owned()),
-        usage: PanelUsage::default(),
-        codex_total: None,
-        codex_thread: None,
-        billing: billing(call.cli, call.codex_env_key),
-        auth: environment.auth(),
-        stdout_truncated: false,
-    };
+    let mut result = before_output(call, environment.auth());
     let mut session = call.session.cloned();
     if call.cli == Cli::Cursor && session.is_none() {
         let created = match create_chat(runner, call, &environment, cancellation).await? {
@@ -144,15 +141,20 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         cancellation,
     )
     .await?;
-    let resumed = resumed_id.as_deref();
-    let read = read_output(call, &environment, &ran, &last_message, resumed);
-    let (answer, reported, usage, error_result) =
-        (read.answer, read.reported, read.usage, read.error_result);
+    let read = read_output(
+        call,
+        &environment,
+        &ran,
+        &last_message,
+        resumed_id.as_deref(),
+    );
+    let (answer, reported, error_result) = (read.answer, read.reported, read.error_result);
     result.codex_total = read.codex_total;
     if call.cli == Cli::Codex {
         result.codex_thread.clone_from(&reported);
     }
-    result.usage = usage;
+    result.usage = read.usage;
+    result.usage_whole = read.spending == Spending::Reported && !ran.stdout_truncated;
     result.stdout_truncated = ran.stdout_truncated;
     if ran.stopped {
         result.outcome = Outcome::Stopped;
@@ -177,6 +179,10 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         error_text: &error_text,
         runner_error: ran.failed.as_deref(),
     });
+    if spent_nothing(call.cli, &ran, read.spending, &outcome) {
+        result.usage_whole = true;
+        result.codex_total = None;
+    }
     result.outcome = if outcome == Outcome::Answered {
         let expected = if call.cli == Cli::Cursor {
             result.session_id.clone()
@@ -197,6 +203,40 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
     }
     result.answer = answer;
     Ok(result)
+}
+
+/// A call's result before its CLI wrote anything.
+fn before_output(call: &PanelCall<'_>, auth: PanelAuth) -> PanelCallResult {
+    PanelCallResult {
+        outcome: Outcome::Answered,
+        answer: String::new(),
+        session_id: call.session.map(|handle| handle.session_id().to_owned()),
+        usage: PanelUsage::default(),
+        usage_whole: true,
+        codex_total: None,
+        codex_thread: None,
+        billing: billing(call.cli, call.codex_env_key),
+        auth,
+        stdout_truncated: false,
+    }
+}
+
+/// Whether a call that reported no usage is proven to have spent nothing: its
+/// process never ran, the vendor turned it away before the turn's work, or its
+/// Codex exited with a failure before any turn started. A process ended by a
+/// signal proves nothing.
+fn spent_nothing(cli: Cli, ran: &Ran, spending: Spending, outcome: &Outcome) -> bool {
+    let turned_away = match outcome {
+        Outcome::NotLoggedIn | Outcome::RateLimited | Outcome::Capacity | Outcome::SessionLost => {
+            matches!(spending, Spending::NoneSeen | Spending::Started)
+        }
+        Outcome::Failed { .. } => {
+            cli == Cli::Codex && ran.status != Some(0) && spending == Spending::NoneSeen
+        }
+        _ => false,
+    };
+    ran.error == Some(ProcessErrorKind::Spawn)
+        || (turned_away && ran.status.is_some() && !ran.stdout_truncated)
 }
 
 /// Check a call's request and give its CLI's environment.
@@ -325,6 +365,7 @@ struct Read {
     /// Codex reported a thread whose id holds the key, so `reported` is none.
     id_holds_key: bool,
     usage: PanelUsage,
+    spending: Spending,
     codex_total: Option<PanelUsage>,
     error_result: bool,
     /// Why Codex's own answer file may still hold the key.
@@ -348,6 +389,7 @@ fn read_output(
                 reported: None,
                 id_holds_key: false,
                 usage: PanelUsage::default(),
+                spending: Spending::NoneSeen,
                 codex_total: None,
                 error_result: ran.status == Some(0),
                 key_left: None,
@@ -357,6 +399,11 @@ fn read_output(
                 reported: parsed.session_id,
                 id_holds_key: false,
                 usage: parsed.usage,
+                spending: if parsed.usage_seen {
+                    Spending::Reported
+                } else {
+                    Spending::Unreported
+                },
                 codex_total: None,
                 error_result: parsed.is_error,
                 key_left: None,
@@ -373,7 +420,12 @@ fn read_output(
     // `thread.started` event reports, else the one given. An id that holds the
     // key is not kept: it is another thread than the one resumed, whose
     // baseline is not its own.
-    let started = codex_thread_id(&ran.stdout);
+    // The line an output was cut in is no event.
+    let events = match ran.stdout.rfind('\n') {
+        Some(end) if ran.stdout_truncated => &ran.stdout[..end],
+        _ => &ran.stdout,
+    };
+    let started = codex_thread_id(events);
     let id_holds_key = started
         .as_deref()
         .is_some_and(|id| environment.holds_key(id));
@@ -389,6 +441,7 @@ fn read_output(
         reported,
         id_holds_key,
         usage,
+        spending: codex_spending(&ran.stdout),
         codex_total,
         error_result: false,
         key_left,
@@ -490,6 +543,7 @@ async fn run<R: ExternalProcessRunner>(
         timed_out: false,
         stopped: false,
         failed: None,
+        error: None,
     };
     match runner.run(request, cancellation).await {
         Ok(output) => {
@@ -504,6 +558,7 @@ async fn run<R: ExternalProcessRunner>(
                 ran.stdout_truncated = output.stdout_truncated();
                 ran.stderr = String::from_utf8_lossy(output.stderr()).into_owned();
             }
+            ran.error = Some(error.kind());
             match error.kind() {
                 ProcessErrorKind::TimedOut => ran.timed_out = true,
                 ProcessErrorKind::Cancelled => ran.stopped = true,

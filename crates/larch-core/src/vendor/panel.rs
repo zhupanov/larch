@@ -289,25 +289,45 @@ impl PanelUsage {
     }
 
     /// The call's own tokens: this running total less `baseline`, field by
-    /// field; a field that would go below 0 takes the raw value.
+    /// field, none in a field that fell below it.
     #[must_use]
     pub const fn less_baseline(&self, baseline: &Self) -> Self {
-        const fn minus(total: u64, base: u64) -> u64 {
-            if base > total { total } else { total - base }
-        }
         Self {
-            input: minus(self.input, baseline.input),
-            cache_read: minus(self.cache_read, baseline.cache_read),
-            cache_write: minus(self.cache_write, baseline.cache_write),
-            cache_write_1h: minus(self.cache_write_1h, baseline.cache_write_1h),
-            output: minus(self.output, baseline.output),
-            reasoning: minus(self.reasoning, baseline.reasoning),
+            input: self.input.saturating_sub(baseline.input),
+            cache_read: self.cache_read.saturating_sub(baseline.cache_read),
+            cache_write: self.cache_write.saturating_sub(baseline.cache_write),
+            cache_write_1h: self.cache_write_1h.saturating_sub(baseline.cache_write_1h),
+            output: self.output.saturating_sub(baseline.output),
+            reasoning: self.reasoning.saturating_sub(baseline.reasoning),
         }
+    }
+
+    /// Whether a field of this running total is below `baseline`'s, as no
+    /// later total of one conversation can be (#9794).
+    #[must_use]
+    pub const fn fell_below(&self, baseline: &Self) -> bool {
+        self.input < baseline.input
+            || self.cache_read < baseline.cache_read
+            || self.cache_write < baseline.cache_write
+            || self.cache_write_1h < baseline.cache_write_1h
+            || self.output < baseline.output
+            || self.reasoning < baseline.reasoning
     }
 }
 
 fn field(object: &Value, key: &str) -> u64 {
     object.get(key).and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// Whether `usage` holds a whole number at each counter of `needed`, and at
+/// each of `others` it holds.
+fn counts(usage: &Value, needed: [&str; 2], others: &[&str]) -> bool {
+    needed
+        .iter()
+        .all(|key| usage.get(key).is_some_and(Value::is_u64))
+        && others
+            .iter()
+            .all(|key| usage.get(key).is_none_or(Value::is_u64))
 }
 
 /// Sum Codex's `turn.completed` usage over a `--json` event stream.
@@ -342,6 +362,66 @@ pub fn codex_usage(stream: &str) -> PanelUsage {
         });
     }
     total
+}
+
+/// What a call's output says of the tokens it spent (#9794).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Spending {
+    /// It reported its usage.
+    Reported,
+    /// The model answered or worked, and that usage was not reported whole.
+    Unreported,
+    /// A Codex turn started, with no work and no usage of it seen.
+    Started,
+    /// None of these.
+    NoneSeen,
+}
+
+/// What a Codex `--json` event stream, whole, says of the call's spending:
+/// each item of a turn is paid work until the turn's usage is reported.
+#[must_use]
+pub fn codex_spending(stream: &str) -> Spending {
+    let mut spending = Spending::NoneSeen;
+    for line in stream.lines() {
+        let Ok(event) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        match event.get("type").and_then(Value::as_str) {
+            Some("turn.completed") => {
+                let whole = event.get("usage").is_some_and(|usage| {
+                    counts(
+                        usage,
+                        ["input_tokens", "output_tokens"],
+                        &[
+                            "cached_input_tokens",
+                            "cache_write_input_tokens",
+                            "reasoning_output_tokens",
+                        ],
+                    )
+                });
+                if !whole {
+                    return Spending::Unreported;
+                }
+                spending = Spending::Reported;
+            }
+            Some("turn.started") => {
+                spending = if spending == Spending::NoneSeen {
+                    Spending::Started
+                } else {
+                    Spending::Unreported
+                };
+            }
+            // An item of type `error` is a warning about the configuration.
+            Some(kind)
+                if kind.starts_with("item.")
+                    && event.pointer("/item/type").and_then(Value::as_str) != Some("error") =>
+            {
+                spending = Spending::Unreported;
+            }
+            _ => {}
+        }
+    }
+    spending
 }
 
 /// The error messages in a Codex `--json` event stream, one per line.
@@ -395,6 +475,8 @@ pub struct JsonResult {
     /// The reported `session_id`, if any.
     pub session_id: Option<String>,
     pub usage: PanelUsage,
+    /// Whether the result reported its usage, every counter a whole number.
+    pub usage_seen: bool,
     /// `is_error: true` or a `subtype` other than `success`.
     pub is_error: bool,
 }
@@ -414,6 +496,24 @@ pub fn parse_json_result(cli: Cli, stdout: &str) -> Option<JsonResult> {
             .is_some_and(|subtype| subtype != "success");
     let empty = Value::Null;
     let usage_value = value.get("usage").unwrap_or(&empty);
+    let usage_seen = if cli == Cli::Cursor {
+        counts(
+            usage_value,
+            ["inputTokens", "outputTokens"],
+            &["cacheReadTokens", "cacheWriteTokens", "reasoningTokens"],
+        )
+    } else {
+        counts(
+            usage_value,
+            ["input_tokens", "output_tokens"],
+            &["cache_read_input_tokens", "cache_creation_input_tokens"],
+        ) && usage_value.get("cache_creation").is_none_or(|creation| {
+            creation.is_object()
+                && ["ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens"]
+                    .iter()
+                    .all(|name| creation.get(name).is_none_or(Value::is_u64))
+        })
+    };
     let usage = if cli == Cli::Cursor {
         PanelUsage {
             input: field(usage_value, "inputTokens"),
@@ -448,6 +548,7 @@ pub fn parse_json_result(cli: Cli, stdout: &str) -> Option<JsonResult> {
             .and_then(Value::as_str)
             .map(str::to_owned),
         usage,
+        usage_seen,
         is_error,
     })
 }

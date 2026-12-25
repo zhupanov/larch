@@ -474,6 +474,40 @@ fn a_codex_resume_that_hits_a_rate_limit_keeps_its_session() {
     assert!(!result.outcome.starts_new_session());
 }
 
+/// #9794: only a Codex that never started a turn, or was turned away from it,
+/// is proven to have spent nothing.
+#[test]
+fn a_failed_codex_call_spent_nothing_only_before_its_turn() {
+    let started = r#"echo '{"type":"turn.started"}'"#;
+    let limited = r#"echo '{"type":"turn.failed","error":{"message":"429 Too Many Requests"}}'"#;
+    let zeros = r#"echo '{"type":"turn.completed","usage":{"input_tokens":0,"output_tokens":0}}'"#;
+    for (body, whole, total) in [
+        ("exit 1".to_owned(), true, false),
+        ("kill -9 $$".to_owned(), false, true),
+        (format!("{started}\nkill -9 $$"), false, true),
+        (format!("{started}\nexit 1"), false, true),
+        (format!("{started}\n{limited}\nexit 1"), true, false),
+        (format!("{started}\n{zeros}\nexit 1"), true, true),
+    ] {
+        let temp = tempfile::tempdir().expect("temp");
+        let dir = temp.path().canonicalize().expect("canonical");
+        fake(&dir.join("bin"), "codex", &format!("cat >/dev/null\n{body}"));
+        let thread = VendorSessionHandle::create("codex", THREAD).expect("thread");
+        let (result, _elapsed) = call_with(
+            &dir,
+            Cli::Codex,
+            None,
+            Some(&thread),
+            &limits("30", "0.2"),
+            &Cancellation::new(),
+        );
+        assert!(result.usage.is_zero(), "{body}: {result:?}");
+        assert_eq!(result.usage_whole, whole, "{body}: {result:?}");
+        // A total of zero is an observation only where one was reported.
+        assert_eq!(result.codex_total.is_some(), total, "{body}: {result:?}");
+    }
+}
+
 #[test]
 fn a_failed_codex_first_call_says_why() {
     let temp = tempfile::tempdir().expect("temp");

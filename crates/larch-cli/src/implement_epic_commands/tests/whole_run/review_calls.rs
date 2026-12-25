@@ -259,12 +259,12 @@ fn usage_rows(run: &str) {
         [
             "1 codex 1 0 0 0 failed subscription",
             "1 codex 2 100 20 30 ok subscription",
-            "1 cursor 1 0 0 0 failed subscription",
-            "1 cursor 2 0 0 0 failed subscription",
+            "1 cursor 1 ≥0 ≥0 ≥0 failed subscription",
+            "1 cursor 2 ≥0 ≥0 ≥0 failed subscription",
             "2 codex 1 0 0 0 failed subscription",
             "2 codex 2 100 20 30 ok subscription",
             "2 cursor 1 40 0 10 ok subscription",
-            "3 cursor 1 0 0 0 failed subscription",
+            "3 cursor 1 ≥0 ≥0 ≥0 failed subscription",
             "3 codex 1 100 20 30 ok subscription",
             "3 opus 1 50 0 20 ok metered",
         ]
