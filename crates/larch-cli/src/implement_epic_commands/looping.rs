@@ -726,9 +726,23 @@ fn conclude_checked(
 
 pub fn end(args: &LoopEndArgs) -> Verb {
     let lookup = |name: &str| super::bindings::env(name);
-    let (mut lines, terminal) = end_loop_as(&args.dir, &lookup, &Pace::real(), args.cancel)?;
+    end_printed(&args.dir, &lookup, &Pace::real(), args.cancel).map(Outcome::ok)
+}
+
+/// What `loop-end` prints: the lines of [`end_loop_as`], then the `terminal`
+/// line of an end that closes the invocation (#9795).
+///
+/// # Errors
+/// As [`end_loop_as`].
+pub fn end_printed(
+    dir: &Path,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    pace: &Pace,
+    cancel: bool,
+) -> Result<Vec<String>, String> {
+    let (mut lines, terminal) = end_loop_as(dir, lookup, pace, cancel)?;
     lines.extend(terminal.map(Terminal::line));
-    Ok(Outcome::ok(lines))
+    Ok(lines)
 }
 
 /// The lines of [`end_loop_as`] without the operator's cancellation.
@@ -747,7 +761,7 @@ pub fn end_loop(
 ///
 /// # Errors
 /// Fails on a file error, or when the lock can't be let go.
-pub fn end_loop_as(
+fn end_loop_as(
     dir: &Path,
     lookup: &dyn Fn(&str) -> Option<String>,
     pace: &Pace,

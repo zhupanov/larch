@@ -1318,13 +1318,23 @@ pub fn conclude(
     if let Some(file) = continuation {
         rows[at].continuation = file;
     }
-    match stop {
-        Some(why) => write_atomic(&dir.join(STOPPED), &format!("{id} {why}\n"))?,
-        None => remove_file(&dir.join(STOPPED))?,
-    }
+    keep_stop(dir, &rows[at], stop)?;
     write_atomic(&dir.join(LEDGER), &render_ledger(&rows))?;
     let terminal = Terminal::of(&lines, waits);
     Ok((lines, terminal))
+}
+
+/// Keep why the end of the session `row` stopped a loop that would go on, if
+/// it did. A `blocked` end stopped so asked none of its questions, which are
+/// held back for the resumed loop.
+fn keep_stop(dir: &Path, row: &LedgerRow, stop: Option<&str>) -> Result<(), String> {
+    let Some(why) = stop else {
+        return remove_file(&dir.join(STOPPED));
+    };
+    if row.verdict == SessionVerdict::Blocked.as_str() {
+        super::issuing::hold_back(dir)?;
+    }
+    write_atomic(&dir.join(STOPPED), &format!("{} {why}\n", row.id))
 }
 
 /// The lines of a valid hand-back's end by its verdict: `keep` keeps the

@@ -5,7 +5,7 @@
 use super::{
     Run,
     granting::read_ledger,
-    ledger::run_root_dirs,
+    ledger::{RUN_TSV, run_root_dirs},
     lifting::loop_dir,
     operator_answers::{lift_marked, pending, reconcile},
     recording::RecordLock,
@@ -13,10 +13,12 @@ use super::{
     write_atomic,
 };
 use larch_core::implement_epic::{
-    blocks::key_started,
+    blocks::{self, key_started},
     evidence::Evidence,
+    ledger::cell_text,
     operator_answers::{
-        Answered, Asked, Bound, ISSUED, Issued, Occurrence, answerable, parse_issued, render_issued,
+        ASKED, Answered, Asked, Bound, ISSUED, Issued, Occurrence, answerable, parse_asked,
+        parse_issued, render_issued,
     },
     table::{WaitingKind, WaitingRow, parse_list, parse_waiting_for},
     timeline::parse_timeline,
@@ -62,6 +64,48 @@ fn runs(dir: &Path) -> Result<Vec<PathBuf>, String> {
 fn listed(run: &Path) -> Result<Vec<WaitingRow>, String> {
     let text = read_ledger(&run.join("waiting.tsv"))?;
     Ok(parse_waiting_for(&text, 2).unwrap_or_default())
+}
+
+/// The loop directory's copy of the `asked.tsv` of the last end that asked
+/// none of its questions: it stopped the loop instead (#9795).
+const HELD: &str = "held.tsv";
+
+/// Keep the questions of an end that asked none of them, past the next start,
+/// which removes `asked.tsv`. An end that kept none leaves the earlier ones.
+///
+/// # Errors
+/// Names a file that can't be read or written.
+pub(super) fn hold_back(dir: &Path) -> Result<(), String> {
+    let asked = read_ledger(&dir.join(ASKED))?;
+    if asked.is_empty() {
+        return Ok(());
+    }
+    write_atomic(&dir.join(HELD), &asked)
+}
+
+/// The rows of `run`'s list that an end held back and no checkpoint of the
+/// run published: its `epic.md`, the description it last read or confirmed,
+/// lists none of them. A run without that file, as an earlier larch's, does
+/// not show what it published.
+///
+/// # Errors
+/// Names a file that can't be read, or a malformed state block.
+fn never_asked(dir: &Path, run: &Path) -> Result<Vec<WaitingRow>, String> {
+    let held = parse_asked(&read_ledger(&dir.join(HELD))?)?;
+    let epic = read_ledger(&run.join("epic.md"))?;
+    if held.is_empty() || epic.is_empty() {
+        return Ok(Vec::new());
+    }
+    let published = blocks::read_state(&epic, 2)?.map_or_default(|read| read.state.waiting);
+    let mut rows = listed(run)?;
+    rows.retain(|row| {
+        held.iter()
+            .any(|own| own.reference == row.reference && own.question == cell_text(&row.why))
+            && !published
+                .iter()
+                .any(|own| own.reference == row.reference && own.since == row.since)
+    });
+    Ok(rows)
 }
 
 /// The largest question number any earlier record of the epic shows: the
@@ -235,8 +279,11 @@ pub(super) fn occurrence(
 }
 
 /// The rows of the epic's earlier runs that are no longer in the list `open`
-/// but have an answer no published settle has finished with: their session
-/// ended before it published them, or the settle. The next session is given
+/// but still wait. A row with no answer comes back when the last whole run
+/// before `own` lists it and never published it, and an end held it back, so
+/// that the operator was never asked (#9795). So does a row with an answer no
+/// published settle has finished with: its session ended before it published
+/// them, or the settle. The next session is given
 /// the answer and lists the row again as it was. So is a row whose lift
 /// `settling` marks as begun, on a standing grant too, which records no
 /// answer: only a settle in a session finishes it. So is a row the last run
@@ -259,13 +306,17 @@ pub(super) fn unpublished(
     let answered = Evidence::<Answered>::read(dir)?;
     let (runs, mut rows) = (runs(dir)?, Vec::new());
     reconcile(dir, &runs, body)?;
-    let mut last = Vec::new();
+    let (mut last, mut unasked) = (Vec::new(), Vec::new());
     for run in runs {
         if own.is_some_and(|own| own.file_name() == run.file_name()) {
             continue;
         }
         last = listed(&run)?;
         rows.extend(last.iter().cloned());
+        // A `start-run` that was refused lists nothing over again.
+        if run.join(RUN_TSV).exists() {
+            unasked = never_asked(dir, &run)?;
+        }
     }
     // The last asking of a ref comes first, of two at one time the one issued
     // last, and is the only one considered.
@@ -281,7 +332,7 @@ pub(super) fn unpublished(
         seen.push(row.reference.clone());
         let lifting = lift_marked(dir, &row)?;
         if !answerable(row.kind)
-            || !(lifting || answered.mentions(&row.reference, &row.why))
+            || !(lifting || unasked.contains(&row) || answered.mentions(&row.reference, &row.why))
             || (row.kind == WaitingKind::Person && !unfinished(&row.reference))
         {
             continue;
@@ -293,6 +344,7 @@ pub(super) fn unpublished(
             || answered.to(&asked).is_some()
             || pending(dir, &answered, &asked)?.is_some()
             || unclear()
+            || unasked.contains(&row) && answered.count(&asked) == 0
         {
             found.push(row);
         }

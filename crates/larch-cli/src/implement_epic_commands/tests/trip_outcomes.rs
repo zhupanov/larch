@@ -324,6 +324,52 @@ mod trip_outcomes_tests {
         }
     }
 
+    /// A question that no checkpoint published and the end held back is never
+    /// lost: with no answer it is listed in the resumed loop's run, also after
+    /// a session that ended before its own run or checkpoint, and then asked.
+    #[test]
+    fn an_unanswered_question_held_back_is_asked_after_a_restart() {
+        for (kind, cancel) in KINDS
+            .into_iter()
+            .flat_map(|k| [false, true].map(|c| (k, c)))
+        {
+            let looped = Loop::new(kind);
+            let state = looped.break_restore();
+            let run = begin(&looped, 1);
+            ask(&run);
+            hand_back(&looped, 1, &run, "blocked", "a reason");
+            let printed = end(&looped, cancel);
+            assert!(printed[0].starts_with("stop\t"), "{printed:?}");
+            assert!(!printed.iter().any(|line| line.starts_with("question\t")));
+            fs::remove_file(state).expect("repaired");
+            // A session that ends with no run, then one with no checkpoint.
+            looped.start();
+            end(&looped, false);
+            let asked = text(&run.join("waiting.tsv"));
+            assert!(asked.contains("Go on?"), "{asked}");
+            let second = begin(&looped, 3);
+            assert_eq!(text(&second.join("waiting.tsv")), asked);
+            end(&looped, false);
+            let third = begin(&looped, 4);
+            assert_eq!(text(&third.join("waiting.tsv")), asked);
+            hand_back(&looped, 4, &third, "blocked", "a reason");
+            let printed = end(&looped, false);
+            assert_eq!(printed[0], "ask\tblocked\ta reason");
+            assert_eq!(printed[1], "question\tq1\ts1\tGo on?");
+            // Published, it is the epic's: gone from there, it is settled.
+            let run = Run::open(&third).expect("run");
+            let forge = looped.world.dyn_forge();
+            block_on(checkpoint(forge, &run, None, false, false)).expect("checkpoint");
+            let mut epic = looped.world.forge.state();
+            let body = &mut epic.issues.get_mut(looped.epic).expect("epic").body;
+            assert!(body.contains("Go on?"), "{body}");
+            "Plan.\n".clone_into(body);
+            drop(epic);
+            let fourth = begin(&looped, 5);
+            assert_eq!(text(&fourth.join("waiting.tsv")), "");
+        }
+    }
+
     /// `loop-grant` is refused: the loop has ended.
     fn give_refused(looped: &Loop) {
         let app = names(looped.world.forge.kind()).app;

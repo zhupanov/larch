@@ -12,7 +12,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         checkpoint::start_run,
         ledger::{self, RUN_TSV, read_pairs, v2_loop_dir},
         looping::{
-            ENDED_FILE, LoopPlace, Stops, end_loop, end_loop_as, epic_locks, loop_dir,
+            ENDED_FILE, LoopPlace, Stops, end_loop, end_printed, epic_locks, loop_dir,
             record_answer, start_loop,
         },
         steps::{settle_two, waiting_settle},
@@ -26,7 +26,6 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         },
         forge::{Comment, ForgeKind},
         ledger::{LEDGER_HEADER, parse_ledger},
-        looping::Terminal,
         operator_answers::{ANSWERED, ANSWERED_HEADER, ASKED_HEADER, BOUND, BOUND_HEADER},
         panel_pins::{Cli, ReviewerProbe},
         settings::{protocol_1_loop_removed, protocol_1_removed},
@@ -187,10 +186,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 "CLAUDE_PLUGIN_ROOT" => Some("/p".to_owned()),
                 _ => None,
             };
-            let (mut printed, terminal) =
-                end_loop_as(&self.dir(), &lookup, &Pace::fake(0), cancel)?;
-            printed.extend(terminal.map(Terminal::line));
-            Ok(printed)
+            end_printed(&self.dir(), &lookup, &Pace::fake(0), cancel)
         }
 
         /// A directory of approval state that can't be read, a file: each
