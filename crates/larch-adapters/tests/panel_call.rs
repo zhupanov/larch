@@ -473,10 +473,10 @@ fn a_failed_codex_first_call_says_why() {
 }
 
 /// #9400: a Cursor ask that exits 1 with no output, in the chat its
-/// `create-chat` just made, is a failed call; resuming a chat, it is a lost
-/// session.
+/// `create-chat` just made, is a failed call; resuming a chat, it is one too,
+/// for nothing says the session is lost (#9783).
 #[test]
-fn a_failed_cursor_first_call_is_failed_and_a_failed_resume_is_session_lost() {
+fn a_cursor_call_failing_with_no_output_keeps_its_session() {
     let temp = tempfile::tempdir().expect("temp");
     let dir = temp.path().canonicalize().expect("canonical");
     fake(
@@ -507,7 +507,41 @@ fn a_failed_cursor_first_call_is_failed_and_a_failed_resume_is_session_lost() {
         &limits,
         &Cancellation::new(),
     );
-    assert_eq!(resumed.outcome, Outcome::SessionLost, "{resumed:?}");
+    assert_eq!(resumed.outcome, first.outcome, "{resumed:?}");
+}
+
+/// #9783: a JSON error result says its session is lost, an answer of the
+/// same text does not.
+#[test]
+fn only_an_error_result_loses_its_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    let limits = limits("30", "0.2");
+    for (cli, name, vendor, id) in [
+        (Cli::Cursor, "cursor", "cursor", "chat-123"),
+        (Cli::Opus, "claude", "claude", CLAUDE_SESSION),
+    ] {
+        let session = VendorSessionHandle::create(vendor, id).expect("session");
+        for (is_error, exit, lost) in [(true, 0, true), (true, 1, true), (false, 1, false)] {
+            let body = format!(
+                r#"cat >/dev/null
+echo '{{"type":"result","is_error":{is_error},"result":"chat not found","session_id":"{id}"}}'
+exit {exit}"#
+            );
+            fake(&dir.join("bin"), name, &body);
+            let (result, _elapsed) = call_with(
+                &dir,
+                cli,
+                None,
+                Some(&session),
+                &limits,
+                &Cancellation::new(),
+            );
+            let outcome = &result.outcome;
+            assert_eq!(*outcome == Outcome::SessionLost, lost, "{name}: {result:?}");
+            assert_ne!(*outcome, Outcome::Answered, "{name}: {result:?}");
+        }
+    }
 }
 
 const CLAUDE_SESSION: &str = "4f1c2a3b-5d6e-4f70-8a9b-0c1d2e3f4a5b";

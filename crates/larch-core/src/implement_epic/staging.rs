@@ -36,14 +36,38 @@ pub fn parse_round(role: Role, text: &str) -> Result<u32, String> {
     })
 }
 
-/// The staging directory's name, under `<clone>/.git/scratch/`.
+/// The name of a call's assignment, under `<clone>/.git/scratch/`: its
+/// role, round, CLI and attempt, and the reviewer a substitute stands for.
 #[must_use]
-pub fn stage_name(role: Role, round: &str, cli: Cli, attempt: u8) -> String {
+pub fn stage_name(
+    role: Role,
+    round: &str,
+    cli: Cli,
+    attempt: u8,
+    for_reviewer: Option<Cli>,
+) -> String {
+    let substitute = for_reviewer.map_or_else(String::new, |cli| format!("-for-{}", cli.as_str()));
     format!(
-        "review-{}-{round}-{}-{attempt}",
+        "review-{}-{round}-{}-{attempt}{substitute}",
         role.as_str(),
         cli.as_str()
     )
+}
+
+/// One invocation's staging directory of the assignment `name`: no two calls
+/// share one (#9783).
+#[must_use]
+pub fn invocation_name(name: &str, call: u32) -> String {
+    format!("{name}-call{call}")
+}
+
+/// The CLI of a staging directory an older larch made,
+/// `review-<role>-<round>-<cli>-<attempt>`, whose call takes no lock.
+#[must_use]
+pub fn legacy_stage_cli(name: &str) -> Option<Cli> {
+    let (rest, attempt) = name.strip_prefix("review-")?.rsplit_once('-')?;
+    let (_, cli) = rest.rsplit_once('-')?;
+    matches!(attempt, "1" | "2").then(|| Cli::parse(cli))?
 }
 
 /// The name of the directory beside the staging directory that holds the
@@ -378,6 +402,54 @@ pub fn shortstat(numstat: &[u8]) -> String {
     line
 }
 
+/// The exact paths of a whole `git diff --numstat -z` listing, a rename's
+/// old and new ones both.
+///
+/// # Errors
+/// Refuses a listing that is cut short or holds a row of another form.
+pub fn listed_paths(numstat: &[u8]) -> Result<Vec<&[u8]>, String> {
+    let cut = || "git's list of changed files is incomplete".to_owned();
+    let Some(rows) = numstat.strip_suffix(b"\0") else {
+        return if numstat.is_empty() {
+            Ok(Vec::new())
+        } else {
+            Err(cut())
+        };
+    };
+    let mut tokens = rows.split(|byte| *byte == 0);
+    let mut paths = Vec::new();
+    while let Some(row) = tokens.next() {
+        let path = row
+            .splitn(3, |byte| *byte == b'\t')
+            .nth(2)
+            .ok_or_else(cut)?;
+        if path.is_empty() {
+            for _ in 0..2 {
+                paths.push(
+                    tokens
+                        .next()
+                        .filter(|path| !path.is_empty())
+                        .ok_or_else(cut)?,
+                );
+            }
+        } else {
+            paths.push(path);
+        }
+    }
+    Ok(paths)
+}
+
+/// Whether writing one of the two paths meets the other: the same path, or
+/// one a directory of the other.
+#[must_use]
+pub fn paths_collide(one: &[u8], other: &[u8]) -> bool {
+    let within = |path: &[u8], dir: &[u8]| {
+        path.strip_prefix(dir)
+            .is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
+    };
+    within(one, other) || within(other, one)
+}
+
 /// The one-line prompt passed to the reviewer's CLI.
 #[must_use]
 pub fn prompt(stage: &str, clone: &str) -> String {
@@ -437,9 +509,18 @@ mod tests {
             assert!(parse_round(role, bad).is_err(), "{bad}");
         }
         assert_eq!(
-            stage_name(Role::Discuss, "2-1", Cli::Codex, 2),
+            stage_name(Role::Discuss, "2-1", Cli::Codex, 2, None),
             "review-discuss-2-1-codex-2"
         );
+        let substitute = stage_name(Role::Check, "3", Cli::Codex, 1, Some(Cli::Cursor));
+        assert_eq!(substitute, "review-check-3-codex-1-for-cursor");
+        assert_eq!(
+            legacy_stage_cli("review-discuss-2-1-codex-2"),
+            Some(Cli::Codex)
+        );
+        for new in [&substitute, "review-check-3-codex-1"] {
+            assert_eq!(legacy_stage_cli(&invocation_name(new, 1)), None);
+        }
         assert_eq!(
             output_name("review-check-3-opus-1"),
             "review-check-3-opus-1.out"
@@ -598,6 +679,24 @@ mod tests {
             " 1 file changed, 0 insertions(+), 0 deletions(-)\n"
         );
         assert_eq!(shortstat(b"0\t2\ta\0"), " 1 file changed, 2 deletions(-)\n");
+    }
+
+    #[test]
+    fn changed_paths_are_exact_or_refused() {
+        assert_eq!(listed_paths(b""), Ok(Vec::new()));
+        let listed = listed_paths(b"1\t0\ta\tb\n\"\xff\x000\t0\t\0old\0new\0").expect("whole");
+        assert_eq!(listed, [&b"a\tb\n\"\xff"[..], b"old", b"new"]);
+        for cut in [&b"1\t0\ta"[..], b"1\t0\0", b"0\t0\t\0old\0", b"\0"] {
+            assert!(listed_paths(cut).is_err(), "{cut:?}");
+        }
+        for (one, other, collide) in [
+            (&b"a"[..], &b"a"[..], true),
+            (b"a", b"a/b", true),
+            (b"a/b", b"a", true),
+            (b"a", b"ab", false),
+        ] {
+            assert_eq!(paths_collide(one, other), collide);
+        }
     }
 
     #[test]

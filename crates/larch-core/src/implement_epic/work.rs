@@ -11,7 +11,7 @@
 //! The pure half: names, descriptions, the answer's grammar, the agreement
 //! rule and the cap's question. The CLI owns the files and the calls.
 
-use super::panel_answer::between_markers;
+use super::panel_answer::{Fault, between_markers, quoted};
 use super::table::one_line;
 use std::fmt::Write as _;
 
@@ -225,8 +225,8 @@ pub fn answer_name(round: u32, cli: &str) -> String {
     format!("answer-{round}-{cli}.md")
 }
 
-/// A call's staging directory in the work directory:
-/// `stage-<n>-<cli>-<attempt>`.
+/// The name of a call's assignment, `stage-<n>-<cli>-<attempt>`: each
+/// invocation's staging directory adds its `-call<k>`.
 #[must_use]
 pub fn stage_name(round: u32, cli: &str, attempt: u8) -> String {
     format!("stage-{round}-{cli}-{attempt}")
@@ -256,8 +256,10 @@ pub enum Position {
 ///
 /// # Errors
 /// Names the markers' fault or the first line out of form.
-pub fn parse_answer(answer: &str) -> Result<Position, String> {
-    parse_lines(&between_markers(answer)?)
+pub fn parse_answer(answer: &str) -> Result<Position, Fault> {
+    between_markers(answer)
+        .and_then(|lines| parse_lines(&lines))
+        .map_err(Fault::new)
 }
 
 /// Read an answer file the CLI wrote: the lines [`answer_text`] gives.
@@ -266,7 +268,7 @@ pub fn parse_answer(answer: &str) -> Result<Position, String> {
 /// As [`parse_answer`], for the file's own lines.
 pub fn parse_file(text: &str) -> Result<Position, String> {
     let lines: Vec<&str> = text.lines().collect();
-    parse_lines(&lines)
+    parse_lines(&lines).map_err(|why| Fault::new(why).to_string())
 }
 
 fn parse_lines(lines: &[&str]) -> Result<Position, String> {
@@ -291,7 +293,7 @@ fn parse_lines(lines: &[&str]) -> Result<Position, String> {
             .ok_or_else(|| {
                 format!(
                     "`{}` is neither `{AGREED}` alone nor `{wanted}<point>`",
-                    line.chars().take(120).collect::<String>()
+                    quoted(line)
                 )
             })?;
         points.push(point.to_owned());
