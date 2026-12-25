@@ -110,14 +110,14 @@ mod work_outside_tests {
             self.world.run.dir.join("steps/@q6")
         }
 
-        /// A fake Codex: records its arguments and directory, answers
+        /// A fake Codex: records its arguments, directory and prompt, answers
         /// `<record>.answer`, thread `THREAD`, one turn's usage.
         fn fake_codex(&self) {
             fs::create_dir_all(&self.bin).expect("bin");
             let script = r#"#!/bin/sh
 echo "$*" >> 'RECORD.args'
 pwd > 'RECORD.pwd'
-cat > /dev/null
+cat > 'RECORD.stdin'
 while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out="$2"; shift; done
 cp 'RECORD.answer' "$out"
 echo '{"type":"thread.started","thread_id":"THREAD"}'
@@ -216,6 +216,15 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         }
 
         fn call(&self, args: &ReviewCliArgs) -> Result<Outcome, String> {
+            self.call_until(args, std::future::pending())
+        }
+
+        /// The call's outcome, stopped by `stop`.
+        fn call_until(
+            &self,
+            args: &ReviewCliArgs,
+            stop: impl Future<Output = ()> + Send,
+        ) -> Result<Outcome, String> {
             let pins = PanelPins::shipped().expect("pins");
             let limits = cli_limits(|_| None).expect("limits");
             let path = format!("{}:/usr/bin:/bin", self.bin.display());
@@ -231,7 +240,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 &self.world.run,
                 args,
                 &setup,
-                std::future::pending(),
+                stop,
             ))
         }
 
@@ -455,7 +464,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let setup = setup(kind, 2);
             setup.agent("w1", "q6 rewrite", 5_000, Some("t-work"), None);
             let lines = setup.answered("codex", 1);
-            let stage = setup.dir().join("stage-1-codex-1");
+            let stage = setup.dir().join("stage-1-codex-1-call1");
             assert_eq!(lines[0], format!("staged {}", stage.display()));
             assert_eq!(
                 lines.last().map(String::as_str),
@@ -675,6 +684,66 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         }
     }
 
+    /// #9783: the retry of a refused answer is told why, unless its brief is
+    /// another one.
+    #[test]
+    fn a_retry_with_another_brief_gets_no_correction() {
+        for changed in [false, true] {
+            let setup = setup(ForgeKind::GitHub, 2);
+            setup.codex_says("no position");
+            let refused = setup.call(&setup.args("codex", 1, 1)).expect("a call");
+            assert_eq!(refused.code, 2, "{:?}", refused.lines);
+            setup.checkpoint();
+            if changed {
+                fs::write(&setup.brief, "Check the titles alone.\n").expect("brief");
+            }
+            setup.codex_says("result: agreed");
+            let outcome = setup.call(&setup.args("codex", 1, 2)).expect("the retry");
+            assert_eq!(last(&outcome), "wrote answer-1-codex.md");
+            let prompt = fs::read_to_string(setup.record.with_extension("stdin")).expect("prompt");
+            assert_eq!(prompt.contains("refused the form"), !changed, "{prompt}");
+        }
+    }
+
+    /// #9783: a failed retry stopped only once its row is written leaves the
+    /// correction for the call that runs again.
+    #[test]
+    fn a_correction_outlives_a_failed_retry_stopped_at_its_row() {
+        let setup = setup(ForgeKind::GitHub, 2);
+        setup.codex_says("no position");
+        let refused = setup.call(&setup.args("codex", 1, 1)).expect("a call");
+        assert_eq!(refused.code, 2, "{:?}", refused.lines);
+        setup.checkpoint();
+        fs::write(
+            setup.bin.join("codex"),
+            "#!/bin/sh\ncat >/dev/null\necho 'connection reset by peer' >&2\nexit 1\n",
+        )
+        .expect("failing codex");
+        let at_the_row = std::future::poll_fn(|_| {
+            if setup.statuses().len() == 2 {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        });
+        let retry = setup.args("codex", 1, 2);
+        let stopped = setup.call_until(&retry, at_the_row).expect("a call");
+        assert_eq!(stopped.code, 143, "{:?}", stopped.lines);
+        assert_eq!(setup.statuses(), ["failed", "failed"]);
+        setup.checkpoint();
+        setup.fake_codex();
+        let outcome = setup.call(&retry).expect("the retry");
+        assert_eq!(last(&outcome), "wrote answer-1-codex.md");
+        let prompt = fs::read_to_string(setup.record.with_extension("stdin")).expect("prompt");
+        assert!(prompt.contains("refused the form"), "{prompt}");
+        assert!(
+            !setup
+                .dir()
+                .join(".answer-1-codex.md.refused-codex")
+                .exists()
+        );
+    }
+
     /// Acceptance 7: a second call waits for the first's row and a
     /// checkpoint.
     #[test]
@@ -694,7 +763,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let error = steps::brief_at(&setup.brief_args(Some("q6"), "", "rewrite"), Some(ROOT))
                 .expect_err("no agent either");
             assert!(error.contains("not priced yet"), "{error}");
-            assert!(!setup.dir().join("stage-1-cursor-1").exists());
+            assert!(!setup.dir().join("stage-1-cursor-1-call1").exists());
             setup.checkpoint();
             let outcome = setup.call(&setup.args("cursor", 1, 1)).expect("second");
             assert_eq!(
@@ -728,7 +797,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 .expect_err("under way");
             assert!(error.contains("a call of the work is under way"), "{error}");
             assert!(!setup.record.with_extension("args").exists(), "no CLI ran");
-            assert!(!setup.dir().join("stage-1-codex-1").exists());
+            assert!(!setup.dir().join("stage-1-codex-1-call1").exists());
             let error = steps::brief_at(&setup.brief_args(Some("q6"), "", "rewrite"), Some(ROOT))
                 .expect_err("no agent either");
             assert!(error.contains("under way"), "{error}");

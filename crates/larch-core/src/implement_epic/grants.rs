@@ -297,6 +297,21 @@ pub fn loop_ended_cell(now: &str, verdict: &str) -> String {
     format!("{now} loop ended: {verdict}")
 }
 
+/// The `by` cell of grants that the hold of `input` ended.
+#[must_use]
+pub fn hold_by(input: &str) -> String {
+    format!("{HOLD_BY}{input}")
+}
+
+const HOLD_BY: &str = "loop-hold ";
+
+/// The input and the words of the hold that ended `grant`; `None` when
+/// something else did.
+pub(super) fn held(grant: &Grant) -> Option<(&str, &str)> {
+    let (_, words) = grant.ended.split_once(" hold: ")?;
+    Some((grant.by.strip_prefix(HOLD_BY)?, words))
+}
+
 /// The `answers.md` entry of a grant given between sessions.
 #[must_use]
 pub fn grant_entry(grant: &str, projects: &str, words: &str) -> String {

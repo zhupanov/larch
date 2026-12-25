@@ -16,7 +16,7 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
         migrating::{Answer, Migrated, Request, migrate_now, pr_history, set_test_histories},
     };
     use larch_core::implement_epic::{
-        blocks::{self, DurableState},
+        blocks::{self, DurableState, parts},
         forge::{ChangeState, ForgeKind},
         migrate::{HeadResolution, resolve_head},
         table::{Review, StepState, WaitingKind},
@@ -1409,6 +1409,62 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
                 "migration hand-backs none: its last run directory is not read"
             );
             assert!(!lines.iter().any(|line| line.starts_with("filed ")));
+            set_test_histories(None);
+        }
+    }
+
+    /// A person's row `step` of the fixture's state table, with `note`.
+    fn person_row(step: &str, note: &str) -> String {
+        format!("{step}\tperson\t-\t-\t-\ttodo\t-\t-\t-\t0\t0\t0\t0\t0\t{note}")
+    }
+
+    /// #9784: a migration folds and hashes the public text, so its part reads
+    /// back, and the session gets that same text. A private name is refused by
+    /// its field, nothing written.
+    #[test]
+    fn a_folding_migration_is_of_the_public_text() {
+        for kind in KINDS {
+            let token = format!("ghp_{}", "a".repeat(24));
+            let looped = on_fixture(kind, "live");
+            add_rows(
+                &looped,
+                "state.tsv",
+                &[person_row(
+                    "k5",
+                    &format!("run /Users/me/tools/x.sh with {token}"),
+                )],
+            );
+            // Over the limit by the state tables alone, which go into a part.
+            let (limit, _) = parts::limit(kind);
+            let text = body(&looped);
+            let pad = "p".repeat(limit + 1 - parts::size(&text, kind));
+            set_body(&looped, format!("{pad}\n{text}"));
+            let migrated = migrate(&looped, false, None).expect("migrated");
+            let after = body(&looped);
+            assert_eq!(parts::listings(&after).expect("listings").len(), 1);
+            for comment in &looped.world.forge.state().issues[looped.epic].comments {
+                let text = &comment.body;
+                assert!(
+                    !text.contains("/Users/") && !text.contains(&token),
+                    "{text}"
+                );
+            }
+            let unfolded = block_on(parts::unfold(looped.world.dyn_forge(), looped.epic, &after))
+                .expect("unfold");
+            let state = |text: &str| blocks::read_block(text, "state").expect("state");
+            assert_eq!(state(&unfolded), state(&migrated.body));
+            assert!(state(&unfolded).contains("k5\tperson\t"));
+            assert!(!migrated.body.contains("/Users/") && !migrated.body.contains(&token));
+
+            let looped = on_fixture(kind, "live");
+            add_rows(&looped, "state.tsv", &[person_row(&token, "-")]);
+            let before = body(&looped);
+            let why = migrate(&looped, false, None)
+                .map(|_| ())
+                .expect_err("a private name");
+            assert!(why.contains("redaction would change field `step`"), "{why}");
+            assert!(!why.contains(&token), "{why}");
+            assert_eq!(body(&looped), before);
             set_test_histories(None);
         }
     }

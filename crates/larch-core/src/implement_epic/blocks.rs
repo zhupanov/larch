@@ -23,6 +23,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 pub mod parts;
+mod public;
+pub use public::public_body;
 
 /// The body blocks, in body order.
 pub const BODY_BLOCKS: [&str; 3] = ["plan", "state", "continuation"];

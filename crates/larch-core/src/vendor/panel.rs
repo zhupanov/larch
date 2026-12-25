@@ -362,12 +362,24 @@ static CAPACITY: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("capacity pattern")
 });
-static SESSION_LOST: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)no (such|matching) (session|conversation|thread|chat|rollout)|no (session|conversation|thread|chat|rollout)s? (was |were )?found|(session|conversation|thread|chat|rollout)[^.]{0,80}(not found|does not exist|doesn.t exist|no longer exists)",
-    )
+/// Whether the CLI says the session `id` itself is not there: only that id,
+/// quoted or not, may stand between the word and the verdict, on one line,
+/// since `thread resume failed: host not found` says nothing of the session.
+/// The id is read by exact case, since two ids may differ in case alone.
+fn session_lost(text: &str, id: &str) -> bool {
+    let id = regex::escape(id);
+    Regex::new(&format!(
+        r#"(?ix)
+        \bno\x20(such|matching)\x20(session|conversation|thread|chat|rollout)\b
+        | \bno\x20(session|conversation|thread|chat|rollout)s?\x20(was\x20|were\x20)?found\b
+        | \b(session|conversation|thread|chat|rollout)
+          (\x20(with\x20)?id)? :? \x20?
+          (["'`]?(?-ix:{id})["'`]?\x20)?
+          (not\x20found|does\x20not\x20exist|doesn.t\x20exist|no\x20longer\x20exists)\b"#
+    ))
     .expect("session-lost pattern")
-});
+    .is_match(text)
+}
 
 /// What the adapter saw of one finished call.
 #[derive(Clone, Debug, Default)]
@@ -378,13 +390,12 @@ pub struct CallEnd<'a> {
     pub timed_out: bool,
     /// The time limit as given, for the reason.
     pub seconds: &'a str,
-    /// The call resumed a session.
-    pub resumed: bool,
+    /// The session the call resumed, if any.
+    pub resumed: Option<&'a str>,
     /// The CLI reported an error result (Cursor or Claude).
     pub error_result: bool,
     /// The answer text, empty when none.
     pub answer: &'a str,
-    pub usage: PanelUsage,
     /// The CLI's standard error, and any error text its output held.
     pub error_text: &'a str,
     /// The runner's own error, neither a timeout nor a stop: the CLI could
@@ -431,8 +442,11 @@ pub fn classify(end: &CallEnd<'_>) -> Outcome {
             detail: first_line(message),
         };
     }
-    if end.resumed
-        && ((end.answer.is_empty() && end.usage.is_zero()) || SESSION_LOST.is_match(text))
+    // Only the CLI's own error saying so: neither a silent failure nor an
+    // answer that mentions a missing session loses it (#9783).
+    if end
+        .resumed
+        .is_some_and(|id| session_lost(end.error_text, id))
     {
         return Outcome::SessionLost;
     }

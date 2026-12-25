@@ -23,8 +23,9 @@ use larch_core::{
         ci::{
             ChangedFile, Check, CheckState, Conclusion, Optional, Producer, RequiredCheck,
             github_action_build, github_cancelled_needs, github_checkout_error,
-            github_default_infra, github_gate_step, github_infra, github_reported_needs,
-            inherit_infra, landed_change, mark_required, require, unexplained, wall_seconds,
+            github_checkout_step, github_default_infra, github_gate_step, github_infra,
+            github_reported_needs, github_time_limit, inherit_infra, landed_change, mark_required,
+            require, unexplained, wall_seconds,
         },
         first_parents::FirstParents,
         forge::{
@@ -783,6 +784,29 @@ fn gate_report(job: &Value, annotations: &[Value]) -> Option<(Vec<String>, Vec<S
     Some((steps, messages))
 }
 
+/// The step that stopped a job: the first of its `steps` that did not pass.
+fn stopped_step(steps: &[Value]) -> Option<usize> {
+    steps.iter().position(|step| {
+        matches!(
+            text(step, "conclusion").as_str(),
+            "failure" | "cancelled" | "timed_out"
+        )
+    })
+}
+
+/// The checkout step a `cancelled` job was stopped in ([`stopped_step`]),
+/// itself `cancelled`.
+fn cancelled_checkout(job: &Value) -> Option<usize> {
+    if text(job, "conclusion") != "cancelled" {
+        return None;
+    }
+    let steps = job.get("steps").and_then(Value::as_array)?;
+    let stopped = stopped_step(steps)?;
+    let step = &steps[stopped];
+    (text(step, "conclusion") == "cancelled" && github_checkout_step(&text(step, "name")))
+        .then_some(stopped)
+}
+
 /// Map one Actions job to a check, classifying an infrastructure failure.
 #[must_use]
 pub fn job_check(workflow: &str, job: &Value, messages: &[String]) -> Check {
@@ -872,9 +896,24 @@ fn job_check_by(workflow: &str, job: &Value, messages: &[String], default_branch
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let failed = steps
-        .iter()
-        .position(|step| text(step, "conclusion") == "failure");
+    // A checkout the job's own time limit stopped counts as a failed one. Any
+    // other cancelled job is judged without its messages.
+    let limited = cancelled_checkout(job).filter(|_| github_time_limit(messages));
+    let messages: &[String] = if conclusion == Some(Conclusion::Cancelled) && limited.is_none() {
+        &[]
+    } else {
+        messages
+    };
+    // In a cancelled job only the step that stopped it can be the failed one,
+    // never a cleanup that failed after a cancelled step.
+    let failed = limited.or_else(|| {
+        let failure = |step: &Value| text(step, "conclusion") == "failure";
+        if conclusion == Some(Conclusion::Cancelled) {
+            stopped_step(&steps).filter(|&index| failure(&steps[index]))
+        } else {
+            steps.iter().position(failure)
+        }
+    });
     let failed_name = failed.map(|index| text(&steps[index], "name"));
     // GitHub builds container action images right after `Set up job`, ahead
     // of every workflow step. Only a `Build ...` step in that leading block
@@ -891,10 +930,11 @@ fn job_check_by(workflow: &str, job: &Value, messages: &[String], default_branch
             return index >= lead;
         }
         steps[..index].iter().skip(lead).any(|step| {
-            let name = text(step, "name").to_ascii_lowercase();
+            let name = text(step, "name").trim().to_ascii_lowercase();
             text(step, "conclusion") == "success"
                 && name != "set up job"
-                && !name.contains("checkout")
+                && !github_checkout_step(&name)
+                && !name.ends_with("checkout timing")
         })
     });
     let failure = matches!(state, CheckState::Done(conclusion) if !conclusion.passed());
@@ -1767,7 +1807,7 @@ impl<'a> GitHubRunForge<'a> {
         let mut gates = BTreeMap::new();
         for job in self.run_jobs(repository, &run).await? {
             let failed = text(&job, "conclusion") == "failure";
-            let annotations = if failed {
+            let annotations = if failed || cancelled_checkout(&job).is_some() {
                 self.annotations(repository, &job).await?
             } else {
                 Vec::new()
@@ -1787,7 +1827,8 @@ impl<'a> GitHubRunForge<'a> {
             {
                 if let Some(needs) = github_reported_needs(&steps, &messages) {
                     gates.insert(check.job.clone(), needs);
-                } else if github_cancelled_needs(&steps, &messages) {
+                }
+                if github_cancelled_needs(&steps, &messages) {
                     cancelled.insert(check.job.clone());
                 }
             }

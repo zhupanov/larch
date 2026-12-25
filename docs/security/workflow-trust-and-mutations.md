@@ -173,8 +173,9 @@ stages the issue, its comments, each PR's description and diffs into
 `<clone>/.git/scratch/`, so the reviewer reads untrusted forge text only as
 files and runs with no network or forge CLI of its own. The staged files sit
 under `.git`, so they are never a tracked change. Before the call it refuses a
-clone with a tracked-file change, and an ignored file where the reviewed head
-tracks one, because the checkout would overwrite it. The CLI's environment is
+clone with a tracked-file change, and an ignored file at, under or above a path
+the reviewed head changes, compared byte by byte, because the checkout would
+overwrite it. The CLI's environment is
 cleared and given only `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`,
 `TMPDIR`, `OPENAI_API_KEY`, and `CURSOR_API_KEY` when set, plus
 `NO_OPEN_BROWSER=1`.
@@ -186,6 +187,10 @@ writing a file. The file is linked into the step directory under the round lock,
 never written through a link or another entry at its path. With `--post`, only
 that checked file is posted, fenced as a round file through the run's own
 account; the CLI's raw output and error output stay local.
+
+A retry in the same session is told why the form of its last answer was refused.
+The prompt gets the checker's own bounded words alone; text the fault quotes from
+the refused answer is replaced by `…`.
 
 Implementer and fixer lanes are intentionally write-capable. Codex implementers
 use a workspace-write sandbox with explicit repository and output-directory
@@ -1484,7 +1489,7 @@ A comparison that could not be made (a missing object, an ambiguous merge base, 
 
 ## Implement-epic operator lift
 
-Under protocol 2 (#9202), the operator's lift of one PR's approval is recorded only in the run's own local files: the loop directory's `answered.tsv` and `bound.tsv`, written under its ledger lock, and the run's `lifts`. A lift is written only by `waiting-settle --lift`, and only from an answer `loop-answer --grant lift` recorded whose words are exactly `lift` (any other words record `hold`), for the PR and full head the question was bound to, while the step is still agreed at that head. The epic's description and comments, which anyone with access may edit, never hold a lift, and an approval row, a waiting row read back from the epic, a hand-written file, or an agent's word grants nothing. An answer and its binding are marked used when the settle takes them, so one answer grants once. A lift covers its head and a later head making the same change; after a conflict round, `lift-carry` carries it only when the PR's own commits are unchanged and the round only merged the target in, cleanly outside its conflicted paths, with a clean check. `lift-carry` fetches into a throwaway bare clone and runs `range-diff` and `merge-tree` with no system or user Git configuration. See [The operator's lift of one PR](../implement-epic.md#the-operators-lift-of-one-pr).
+Under protocol 2 (#9202), the operator's lift of one PR's approval is recorded only in the run's own local files: the loop directory's `answered.tsv` and `bound.tsv`, written under its ledger lock, and the run's `lifts`. A lift is written only by `waiting-settle --lift`, and only from an answer `loop-answer --grant lift` recorded whose words are exactly `lift` (any other words record `hold`), for the PR and full head the question was bound to, while the step is still agreed at that head. The epic's description and comments, which anyone with access may edit, never hold a lift, and an approval row, a waiting row read back from the epic, a hand-written file, or an agent's word grants nothing. An answer and its binding belong to one asking of the question, shown by the loop directory's `questions.tsv` (#9782): one of another asking with the same ref and words, or an answer to the same words holding other steps, grants nothing and settles nothing. A lift's settle is marked in `settling` before it writes anything else, and until it finishes in its run the question takes no other answer there. They are marked used when the settle takes them, so one answer grants once: an answer delivered again because its settle was never published can finish the settle, never lift with `--lift` again. A lift covers its head and a later head making the same change; after a conflict round, `lift-carry` carries it only when the PR's own commits are unchanged and the round only merged the target in, cleanly outside its conflicted paths, with a clean check. `lift-carry` fetches into a throwaway bare clone and runs `range-diff` and `merge-tree` with no system or user Git configuration. See [The operator's lift of one PR](../implement-epic.md#the-operators-lift-of-one-pr).
 
 A lift question that a normal approval or a merge made obsolete (#9773) is retired by `waiting-check`, never answered. It takes a forge read made then, with the PR merged, or open at the bound head with no approval owed, that head read again after the approval; a failed read, another head or a mere right to lift retires nothing. Under the ledger lock and then the run's `state.lock` the binding is marked used and the timeline notes that no lift was taken. No `lifts`, `granted.tsv` or `answered.tsv` row is written, so a late answer to it is refused and authorizes nothing.
 

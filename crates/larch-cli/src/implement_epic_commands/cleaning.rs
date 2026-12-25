@@ -68,7 +68,7 @@ pub fn new_clone_dir(step_dir: &Path, word: &str) -> Result<PathBuf, String> {
 
 /// The run directories that may hold this step's clones: this run and every
 /// directory beside it whose `epic` file names the same epic.
-fn scratch_roots(run: &Run) -> Vec<PathBuf> {
+pub(super) fn scratch_roots(run: &Run) -> Vec<PathBuf> {
     let epic = run.epic();
     let own = fs::canonicalize(&run.dir).unwrap_or_else(|_| run.dir.clone());
     let mut roots = vec![run.dir.clone()];

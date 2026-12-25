@@ -33,6 +33,7 @@ use larch_core::implement_epic::{
     },
     timeline, utc_now, waiting, watch,
 };
+use larch_core::{is_public_comment_of, redact_issue_description_outbound};
 use std::{
     collections::BTreeMap,
     fs,
@@ -194,7 +195,7 @@ pub async fn post_comment_once(
         .await
         .map_err(|error| error.to_string())?
         .iter()
-        .any(|comment| comment.body == text);
+        .any(|comment| is_public_comment_of(&comment.body, text));
     if !posted {
         forge
             .post_comment(issue, text)
@@ -467,6 +468,19 @@ pub fn add_question(run: &Run, holds: &[String], why: &str) -> Result<String, St
     Ok(added.reference)
 }
 
+/// The refusal of a note the description's redaction would change: a rule in
+/// it would reach the next session in other words than the operator's.
+pub const NOTE_NEEDS_PUBLIC_WORDING: &str = "note needs public wording: the epic can't show this note as it is written, since a local path or a secret in it would be redacted; nothing was written, and the same text is refused again: where it quotes the operator, ask the operator for wording that can be published";
+
+/// Refuse a note the description's redaction would change.
+fn check_note(note: &str) -> Result<(), String> {
+    if redact_issue_description_outbound(note).is_ok_and(|text| text == note) {
+        Ok(())
+    } else {
+        Err(NOTE_NEEDS_PUBLIC_WORDING.to_owned())
+    }
+}
+
 pub fn set(args: &SetArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let lock = StateLock::take(&run, &args.step)?;
@@ -475,6 +489,9 @@ pub fn set(args: &SetArgs) -> Verb {
         let (column, value) = pair(field)?;
         let note = table.get(&args.step).map(|step| step.note.clone());
         set_field(&mut table, &args.step, &column, &value, args.force)?;
+        if column == "note" {
+            check_note(&value)?;
+        }
         if table.protocol == 2 && column == "note" {
             keep_person_holds(&mut table, &args.step, &note.unwrap_or_default());
         }
@@ -507,6 +524,7 @@ pub fn add(args: &AddArgs) -> Verb {
     step.blocked_by = list(args.blocked_by.as_deref().unwrap_or("-"));
     step.merge_after = list(args.merge_after.as_deref().unwrap_or("-"));
     step.note = args.note.as_deref().map_or_default(one_line);
+    check_note(&step.note)?;
     if kind == StepKind::Skill && run.exists("no-skill-steps") {
         return Err("the run is marked as having no skill steps".to_owned());
     }
@@ -2173,7 +2191,7 @@ pub fn settle_two(
         super::waitlist::park_new(run, &mut parked, &row.holds)?;
         used()?;
         run.save_waiting(&rows)?;
-        if asks {
+        if asks && answer.is_none() {
             super::operator_answers::drop_marks(run, reference)?;
         }
         Ok(row)
@@ -2191,7 +2209,13 @@ pub fn settle_two(
     let settled = if answerable(row.kind) {
         let pairs = super::ledger::read_pairs(&run.dir.join(super::ledger::RUN_TSV));
         let dir = pairs.get("loop").map(Path::new);
-        super::operator_answers::settle_question(pace, dir, &row, &now, settle)?
+        super::operator_answers::settle_question(
+            pace,
+            dir.map(|dir| (dir, run.dir.as_path())),
+            &row,
+            &now,
+            settle,
+        )?
     } else {
         settle(None, &|| Ok(()))?
     };

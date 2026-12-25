@@ -504,8 +504,10 @@ const GITHUB_RUNNER_MESSAGES: [(&str, &str); 4] = [
 ///   `Build <owner>/<action>@<ref>` step, see [`github_action_build`]) before
 ///   any step of its own ran, as when Docker Hub refuses the image pull.
 ///
-/// Everything else, including a `timed_out` job (a hang can be the code's),
-/// is a real failure.
+/// The caller names the step a job's own time limit cancelled as the failed
+/// one only when it is a checkout step ([`github_time_limit`]). Everything
+/// else, including a `timed_out` job (a hang can be the code's), is a real
+/// failure.
 #[must_use]
 pub fn github_infra(
     failed_step: Option<&str>,
@@ -531,8 +533,25 @@ pub fn github_infra(
     if github_action_build(&step) {
         return Some("action-image");
     }
-    let checkout = step.contains("actions/checkout") || step.starts_with("checkout");
-    checkout.then_some("source-fetch")
+    github_checkout_step(&step).then_some("source-fetch")
+}
+
+/// Whether a GitHub Actions step is a checkout, by its name.
+#[must_use]
+pub fn github_checkout_step(step: &str) -> bool {
+    let step = step.trim().to_ascii_lowercase();
+    step.contains("actions/checkout") || step.starts_with("checkout")
+}
+
+/// Whether a GitHub Actions job's messages say its own time limit stopped it.
+#[must_use]
+pub fn github_time_limit(messages: &[String]) -> bool {
+    messages.iter().any(|message| {
+        message
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("the job has exceeded the maximum execution time")
+    })
 }
 
 /// The infrastructure reason of a gate job that failed only because a job it
@@ -548,25 +567,34 @@ pub fn github_gate_step(step: &str) -> bool {
 }
 
 /// The jobs a failed GitHub Actions job names, when it says only that jobs it
-/// needs failed.
+/// needs failed or were cancelled, as a job its time limit stopped is.
 ///
 /// Its one failed step is a gate's ([`github_gate_step`]), and its
-/// failure-level annotations are `<name> result=failure`, at least one, and
-/// the exit code 1 GitHub adds. A name may hold spaces.
+/// failure-level annotations are `<name> result=failure` or
+/// `<name> result=cancelled`, at least one, and the exit code 1 GitHub adds.
+/// A name may hold spaces.
 #[must_use]
 pub fn github_reported_needs(failed_steps: &[String], messages: &[String]) -> Option<Vec<String>> {
-    needs_with(failed_steps, messages, " result=failure")
+    needs_with(
+        failed_steps,
+        messages,
+        &[" result=failure", " result=cancelled"],
+    )
 }
 
 /// Whether a failed GitHub Actions job says only that jobs it needs were
-/// cancelled: [`github_reported_needs`] with `<name> result=cancelled`.
+/// cancelled: [`github_reported_needs`] with `<name> result=cancelled` alone.
 #[must_use]
 pub fn github_cancelled_needs(failed_steps: &[String], messages: &[String]) -> bool {
-    needs_with(failed_steps, messages, " result=cancelled").is_some()
+    needs_with(failed_steps, messages, &[" result=cancelled"]).is_some()
 }
 
-/// The jobs a gate's messages name, each with `result` behind it.
-fn needs_with(failed_steps: &[String], messages: &[String], result: &str) -> Option<Vec<String>> {
+/// The jobs a gate's messages name, each with one of `results` behind it.
+fn needs_with(
+    failed_steps: &[String],
+    messages: &[String],
+    results: &[&str],
+) -> Option<Vec<String>> {
     let [step] = failed_steps else {
         return None;
     };
@@ -580,7 +608,10 @@ fn needs_with(failed_steps: &[String], messages: &[String], result: &str) -> Opt
     needs
         .into_iter()
         .map(|message| {
-            let name = message.strip_suffix(result)?.trim();
+            let name = results
+                .iter()
+                .find_map(|result| message.strip_suffix(result))?
+                .trim();
             (!name.is_empty()).then(|| name.to_owned())
         })
         .collect()
@@ -939,9 +970,9 @@ pub fn gitlab_default_retryable(reason: &str, trace: Option<&str>) -> bool {
 ///
 /// Stricter than [`github_infra`], since a runner lost mid-job may have run a
 /// publishing step. Only a job not acquired by a runner, one failed in
-/// `Set up job`, or one failed in a checkout step or a container action's
-/// image build before any step of its own qualifies; a `timed_out` job never
-/// does.
+/// `Set up job`, or one failed in a checkout step (its time limit's
+/// cancellation of one included) or a container action's image build before
+/// any step of its own qualifies; a `timed_out` job never does.
 #[must_use]
 pub fn github_default_infra(
     failed_step: Option<&str>,
@@ -1805,6 +1836,10 @@ mod tests {
             needs(&[gate], &[need, "rust-full shard result=failure", exit]),
             named(&["rust-deny", "rust-full shard"])
         );
+        assert_eq!(
+            needs(&[gate], &[exit, need, "rust-full shard result=cancelled"]),
+            named(&["rust-deny", "rust-full shard"])
+        );
         for (steps, messages) in [
             (&["Run tests"][..], &[exit, need][..]),
             (&[gate, "Upload"], &[exit, need]),
@@ -1814,7 +1849,7 @@ mod tests {
             (&[gate], &[]),
             (&[gate], &[exit, need, "coverage is under 88%"]),
             (&[gate], &["Process completed with exit code 2.", need]),
-            (&[gate], &[exit, "rust-deny result=cancelled"]),
+            (&[gate], &[exit, "rust-deny result=skipped"]),
             (&[gate], &[exit, " result=failure"]),
         ] {
             assert_eq!(needs(steps, messages), None, "{steps:?} {messages:?}");

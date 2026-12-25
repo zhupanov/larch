@@ -3,7 +3,7 @@
 //! block, what `step start` counts, the state block's limit line, `next`
 //! across two sessions, and `loop-end` at `limit` and at a stop before it.
 #[cfg(test)]
-mod limited_run_tests {
+pub(in crate::implement_epic_commands::tests) mod limited_run_tests {
     use super::super::loop_ledger::loop_ledger_tests::{Loop, value};
     use super::super::{World, lines, names};
     use crate::implement_epic_commands::{
@@ -506,7 +506,11 @@ mod limited_run_tests {
     // ---- what is left, through read failures and breaks (#9781) ---------
 
     /// The epic's description with `names` still to do, and no limit line.
-    fn plan(kind: ForgeKind, looped: &Loop, names: &[&str]) {
+    pub(in crate::implement_epic_commands::tests) fn plan(
+        kind: ForgeKind,
+        looped: &Loop,
+        names: &[&str],
+    ) {
         let steps = (4..)
             .zip(names)
             .map(|(number, name)| issue_step(kind, name, number, StepState::Todo))
@@ -522,7 +526,11 @@ mod limited_run_tests {
     }
 
     /// Session `n`'s run, by the `limit` and `id` its `loop-start` printed.
-    fn begin(looped: &Loop, n: u32, printed: &[String]) -> (Run, Vec<String>) {
+    pub(in crate::implement_epic_commands::tests) fn begin(
+        looped: &Loop,
+        n: u32,
+        printed: &[String],
+    ) -> (Run, Vec<String>) {
         let limit = value(printed, "limit");
         let limit = (limit != "none").then_some(limit);
         let (dir, printed) = looped.run_limited(n, value(printed, "id"), limit);
@@ -738,7 +746,7 @@ mod limited_run_tests {
         }
     }
 
-    fn checkpoint(run: &Run) {
+    pub(in crate::implement_epic_commands::tests) fn checkpoint(run: &Run) {
         let verb = checkpoint_verb(&CheckpointArgs {
             run: run.dir.clone(),
             transcripts: None,
@@ -749,7 +757,7 @@ mod limited_run_tests {
         verb.expect("checkpoint");
     }
 
-    fn body(looped: &Loop) -> String {
+    pub(in crate::implement_epic_commands::tests) fn body(looped: &Loop) -> String {
         looped.world.forge.state().issues[looped.epic].body.clone()
     }
 
