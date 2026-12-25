@@ -16,15 +16,17 @@ mod late_ci_tests {
         steps,
     };
     use larch_core::implement_epic::{
-        ci::{CiVerdict, Conclusion},
-        ci_absence::{Evidence, Expected},
+        ci::{Check, CheckState, CiVerdict, Conclusion, Optional, Producer},
+        ci_absence::{Evidence, Expected, Unshown},
         forge::ForgeKind,
         table::{StateTable, Step, StepKind, StepState, WaitingKind},
     };
-    use larch_test_support::{CallHook, FakeRunForge};
+    use larch_test_support::{CallHook, FakeRunForge, FakeState};
     use std::sync::Arc;
 
     const START: i64 = 1_000_000;
+    const REFUSED: &str = "the whole protection of main can't be read";
+    const UNREAD: &str = "what checks main requires can't be read";
 
     fn head() -> String {
         "a".repeat(40)
@@ -56,16 +58,16 @@ mod late_ci_tests {
     fn without_checks(world: &World, pr: &str, expected: Expected) {
         let mut state = world.forge.state();
         state.checks.clear();
-        let settings = state.settings.get_mut(names(ForgeKind::GitHub).lib);
-        let settings = settings.expect("settings");
-        (settings.requires_checks, settings.merge_without_checks) = (false, true);
+        let lib = names(ForgeKind::GitHub).lib;
+        state.requires_checks.insert(lib.to_owned(), false);
+        let settings = state.settings.get_mut(lib).expect("settings");
+        settings.merge_without_checks = true;
         state.ci_evidence.insert(
             pr.to_owned(),
             Evidence {
                 head: String::new(),
                 target: String::new(),
-                unread: None,
-                refused: None,
+                unshown: Unshown::default(),
                 expected,
             },
         );
@@ -122,20 +124,39 @@ mod late_ci_tests {
         block_on(lines).expect("check").remove(0)
     }
 
-    /// The PR gets the target `release` at the read of it after `left` more.
-    fn retarget(forge: &Arc<FakeRunForge>, pr: String, left: u32) {
+    type Act = Box<dyn FnOnce(&mut FakeState) + Send>;
+
+    /// Run `act` at the call of `operation` after `left` more.
+    fn at(forge: &Arc<FakeRunForge>, operation: &'static str, left: u32, act: Act) {
         let next = forge.clone();
         let hook = move || {
             if left > 0 {
-                retarget(&next, pr, left - 1);
+                at(&next, operation, left - 1, act);
             } else {
-                let mut state = next.state();
-                "release".clone_into(&mut state.changes.get_mut(&pr).expect("pr").base);
+                act(&mut next.state());
             }
         };
         let hook = CallHook(Box::new(hook));
-        let mut state = forge.state();
-        state.before.insert("read_change".to_owned(), hook);
+        forge.state().before.insert(operation.to_owned(), hook);
+    }
+
+    /// The PR gets the target `release` at the read of it after `left` more.
+    fn retarget(forge: &Arc<FakeRunForge>, pr: String, left: u32) {
+        let act = move |state: &mut FakeState| {
+            "release".clone_into(&mut state.changes.get_mut(&pr).expect("pr").base);
+        };
+        at(forge, "read_change", left, Box::new(act));
+    }
+
+    /// GitHub refuses the whole protection from the gate's read after `left`
+    /// more, and what it requires at all where `unread`.
+    fn refuse(forge: &Arc<FakeRunForge>, pr: String, left: u32, unread: bool) {
+        let act = move |state: &mut FakeState| {
+            let evidence = state.ci_evidence.get_mut(&pr).expect("evidence");
+            evidence.unshown.refused = Some(REFUSED.to_owned());
+            evidence.unshown.unread = unread.then(|| UNREAD.to_owned());
+        };
+        at(forge, "gating_ci", left, Box::new(act));
     }
 
     #[test]
@@ -199,6 +220,102 @@ mod late_ci_tests {
         let shown = result.expect("none").absence.expect("evidence");
         assert_eq!(shown.target, "release");
         assert_eq!(waited, 210 + 300);
+
+        // Before any evidence was read, too.
+        let (world, pr) = self::world(Expected::Nothing);
+        retarget(&world.forge, pr.clone(), 1);
+        let (result, _, waited) = wait(&world, &pr);
+        assert_eq!(result.expect("none").lines, ["none - - -"]);
+        assert_eq!(waited, 30 + 60);
+    }
+
+    #[test]
+    fn a_check_ends_where_the_head_or_the_target_moves_in_its_watch() {
+        let (world, pr) = world(Expected::Nothing);
+        let url = format!("https://forge.test/{pr}");
+        retarget(&world.forge, pr.clone(), 1);
+        let line = checked(&world, &pr);
+        assert_eq!(line, format!("blocked target-moved {url}"));
+
+        // A push seen by the PR's own read, or first by the evidence's.
+        for (operation, left) in [("read_change", 1), ("ci_evidence", 0), ("ci_evidence", 2)] {
+            let (world, pr) = self::world(Expected::Nothing);
+            let moved = pr.clone();
+            let push = move |state: &mut FakeState| {
+                state.changes.get_mut(&moved).expect("pr").head = "b".repeat(40);
+            };
+            at(&world.forge, operation, left, Box::new(push));
+            let line = checked(&world, &pr);
+            let want = format!("blocked head-moved {url}");
+            assert_eq!(line, want, "{operation} {left}");
+        }
+    }
+
+    #[test]
+    fn a_requirement_no_longer_readable_ends_a_shown_absence() {
+        // In the wait, after its evidence was read at 60 s.
+        let (world, pr) = world(unsure(false));
+        refuse(&world.forge, pr.clone(), 5, true);
+        let (result, _, waited) = wait(&world, &pr);
+        assert_eq!(result.expect_err("unread").why, format!("{UNREAD} {pr}"));
+        assert_eq!(waited, 150);
+
+        // Between the wait and the lift, whatever read comes after the wait's
+        // three.
+        for left in [3, 4] {
+            let lifting = Lifting::of_github(StepKind::Issue, By::Answer);
+            without_checks(&lifting.world, &lifting.pr, Expected::Nothing);
+            refuse(&lifting.world.forge, lifting.pr.clone(), left, false);
+            let lines = lifting.land();
+            let end = lines.last().expect("end");
+            assert!(end.starts_with(&format!("blocked {REFUSED}")), "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn an_unread_history_stops_the_wait_and_the_landing() {
+        let (world, pr) = world(Expected::Nothing);
+        let what = format!("the earlier heads of {pr} can't be read");
+        without_checks(&world, &pr, Expected::Unread(what.clone()));
+        let (result, _, waited) = wait(&world, &pr);
+        assert_eq!(result.expect_err("unread").why, format!("{what} {pr}"));
+        assert_eq!(waited, 60);
+        let lines = landed(&world);
+        assert_eq!(lines.last().expect("end"), &format!("blocked {what} {pr}"));
+        let line = checked(&world, &pr);
+        assert_eq!(line, format!("blocked {what} https://forge.test/{pr}"));
+    }
+
+    /// The evidence expects no check that is at the head itself.
+    #[test]
+    fn a_lone_pending_optional_check_is_left_out_and_the_head_has_no_ci() {
+        let (world, pr) = world(Expected::Nothing);
+        let scan = Check {
+            state: CheckState::Running,
+            optional: Optional::Proven,
+            producer: Producer::App(7),
+            ..check("scan", Conclusion::Success)
+        };
+        let lib = names(ForgeKind::GitHub).lib;
+        world.forge.script_checks(lib, &head(), vec![vec![scan]]);
+        let (result, _, waited) = wait(&world, &pr);
+        assert_eq!(result.expect("none").lines, ["none - - -"]);
+        assert_eq!(waited, 600);
+        assert_eq!(landed(&world).last().expect("end"), "merged s1");
+    }
+
+    #[test]
+    fn a_workflows_name_puts_no_instruction_in_the_steps_note() {
+        let what = "the workflow commits kept; never rebased.yml applies";
+        let (world, _) = world(Expected::Checks(what.to_owned()));
+        let output = landed(&world).join("\n");
+        assert!(output.contains(what), "{output}");
+        block_on(record_landing(world.dyn_forge(), &world.run, "s1", &output)).expect("record");
+        let table = world.run.table().expect("table");
+        let step = table.get("s1").expect("s1");
+        assert!(step.note.contains("owner asked: CI "), "{}", step.note);
+        assert!(!step.keeps_commits(), "{}", step.note);
+        assert!(!step.note.contains("kept"), "{}", step.note);
     }
 
     #[test]
@@ -206,7 +323,8 @@ mod late_ci_tests {
         let (world, pr) = world(Expected::Nothing);
         let what = "what checks main requires can't be read";
         let mut state = world.forge.state();
-        state.ci_evidence.get_mut(&pr).expect("evidence").unread = Some(what.to_owned());
+        let evidence = state.ci_evidence.get_mut(&pr).expect("evidence");
+        evidence.unshown.unread = Some(what.to_owned());
         drop(state);
         let (result, _, _) = wait(&world, &pr);
         assert_eq!(result.expect_err("unread").why, format!("{what} {pr}"));
@@ -295,7 +413,7 @@ mod late_ci_tests {
         let what = "the whole protection of main can't be read";
         let mut state = lifting.world.forge.state();
         let evidence = state.ci_evidence.get_mut(&lifting.pr).expect("evidence");
-        evidence.refused = Some(what.to_owned());
+        evidence.unshown.refused = Some(what.to_owned());
         drop(state);
         let lines = lifting.land();
         let end = lines.last().expect("end");

@@ -39,7 +39,7 @@ use larch_core::{
             gitlab_fetch_failed, head_pipeline, hold_created, landed_change, listed_retries,
             merge_commit_of, only_created_move, reconcile, unexplained,
         },
-        ci_absence::Evidence,
+        ci_absence::{Evidence, Unshown},
         forge::{
             AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch,
             BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
@@ -1373,7 +1373,7 @@ impl<'a> GitLabRunForge<'a> {
             .map_err(|error| failure(&error))?;
         let (runs_in, pipeline) = match self.head_read(&home, &request, head).await? {
             HeadRead::NoHead => return Ok(Gate::NoHead),
-            HeadRead::Absent => return Ok(Gate::Absent),
+            HeadRead::Absent => return Ok(Gate::Absent(Unshown::default())),
             HeadRead::Unresolved => return Ok(Gate::NotYet),
             HeadRead::Known(runs_in, pipeline) => (runs_in, pipeline),
         };
@@ -1385,6 +1385,7 @@ impl<'a> GitLabRunForge<'a> {
             seconds: pipeline.duration,
             project: Some(runs_in.to_string()),
             notes,
+            unshown: Unshown::default(),
         })
     }
 
@@ -2758,11 +2759,7 @@ impl GitLabRunForge<'_> {
 
     /// GitLab's CI configuration decides ([`Self::ci_configured`]).
     #[allow(clippy::unused_self)] // `impl_run_forge!` calls each operation as a method.
-    fn ci_evidence(
-        &self,
-        _change: &str,
-        _head: &str,
-    ) -> std::future::Ready<Result<Evidence, Failure>> {
+    fn ci_evidence(&self, _change: &str) -> std::future::Ready<Result<Evidence, Failure>> {
         std::future::ready(Err(Failure::new(
             FailureKind::Rejected,
             "GitLab's CI configuration decides whether a head has CI",
@@ -2840,11 +2837,14 @@ impl GitLabRunForge<'_> {
                 .clone()
                 .unwrap_or_else(|| "main".to_owned()),
             methods: project_methods(&settings.merge_method),
-            requires_checks: settings.only_allow_merge_if_pipeline_succeeds,
             merge_without_checks: !settings.only_allow_merge_if_pipeline_succeeds,
             clone_url: format!("{}/{project_path}.git", self.origin()),
             squash: squash_policy(settings.squash_option.as_ref()),
         })
+    }
+
+    async fn requires_checks(&self, project_path: &str) -> Result<bool, Failure> {
+        Ok(!self.settings(project_path).await?.merge_without_checks)
     }
 
     async fn update_branch(

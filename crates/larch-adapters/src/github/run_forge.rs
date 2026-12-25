@@ -197,6 +197,13 @@ fn route(repository: &GitHubRepositoryRef, rest: &str) -> String {
     format!("/repos/{}/{}/{rest}", repository.owner(), repository.name())
 }
 
+/// The file of the workflow of `run`, without the ref it was read at. One of
+/// another repository's has that before it.
+fn run_file(run: &Value) -> String {
+    let path = text(run, "path");
+    path.split('@').next().unwrap_or_default().to_owned()
+}
+
 /// The bytes of a blob's answer.
 fn blob_content(blob: &Value) -> Result<Vec<u8>, Failure> {
     let content = text(blob, "content");
@@ -1755,7 +1762,10 @@ impl<'a> GitHubRunForge<'a> {
             });
         }
         self.name_pulls(repository, &mut runs).await;
-        let mut read = DefaultCi::default();
+        let mut read = DefaultCi {
+            workflows: runs.iter().map(run_file).collect(),
+            ..DefaultCi::default()
+        };
         let mut groups = Vec::new();
         let (newest, replaced) = newest_runs(runs);
         read.replaced = replaced.iter().filter_map(run_id).collect();
@@ -2977,18 +2987,18 @@ impl GitHubRunForge<'_> {
             .filter(|base| !base.is_empty())
             .ok_or_else(|| failure(FailureKind::Other, format!("{change} names no base branch")))?;
         let required = self.required_checks(&repository, base).await?;
-        let mut checks = self.observed(&repository, head, None).await?.checks;
+        let read = self.observed(&repository, head, None).await?;
+        let (mut checks, ran) = (read.checks, read.workflows);
         self.name_producers(&repository, head, &mut checks, &required.checks)
             .await?;
         let notes = self
             .mark_optional((&repository, number, head), &mut checks, &required)
             .await;
         require(&mut checks, &required.checks);
+        require(&mut checks, &required.workflows_without(&ran));
+        let unshown = required.unshown(base);
         if checks.is_empty() {
-            require(&mut checks, &required.workflows);
-        }
-        if checks.is_empty() {
-            return Ok(Gate::Absent);
+            return Ok(Gate::Absent(unshown));
         }
         let seconds = Some(wall_seconds(&checks));
         Ok(Gate::Ours {
@@ -2997,11 +3007,12 @@ impl GitHubRunForge<'_> {
             seconds,
             project: None,
             notes,
+            unshown,
         })
     }
 
-    async fn ci_evidence(&self, change: &str, head: &str) -> Result<Evidence, Failure> {
-        self.evidence(change, head).await
+    async fn ci_evidence(&self, change: &str) -> Result<Evidence, Failure> {
+        self.evidence(change).await
     }
 
     /// [`Self::ci_evidence`] decides on GitHub, not a configuration.
@@ -3055,7 +3066,7 @@ impl GitHubRunForge<'_> {
     }
 
     async fn settings(&self, project: &str) -> Result<RepoSettings, Failure> {
-        let (repository, value) = self.repo(project).await?;
+        let (_, value) = self.repo(project).await?;
         let default_branch = text(&value, "default_branch");
         let mut methods = Vec::new();
         for (key, method) in [
@@ -3067,11 +3078,6 @@ impl GitHubRunForge<'_> {
                 methods.push(method);
             }
         }
-        let requires_checks = !self
-            .required_checks(&repository, &default_branch)
-            .await?
-            .checks
-            .is_empty();
         let squash = squash_policy(
             methods.contains(&MergeMethod::Squash),
             methods.contains(&MergeMethod::Merge),
@@ -3080,13 +3086,19 @@ impl GitHubRunForge<'_> {
         Ok(RepoSettings {
             default_branch,
             methods,
-            requires_checks,
             // No setting of a repository's says so: what a PR's own target
             // requires does, as checks of its gate.
             merge_without_checks: true,
             clone_url: text(&value, "clone_url"),
             squash,
         })
+    }
+
+    async fn requires_checks(&self, project: &str) -> Result<bool, Failure> {
+        let (repository, value) = self.repo(project).await?;
+        let base = text(&value, "default_branch");
+        let required = self.required_checks(&repository, &base).await?;
+        Ok(!required.checks.is_empty())
     }
 
     async fn update_branch(

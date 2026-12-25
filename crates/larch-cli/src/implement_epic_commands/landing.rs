@@ -12,6 +12,7 @@ use super::{
     scripted::{GitWorkspace, MergeInFailure, Workspace, await_head, merge_target_in},
     steps::{question_reads, step_op},
 };
+use larch_core::hex_lower;
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
     ci_absence::Evidence,
@@ -38,6 +39,7 @@ use larch_core::implement_epic::{
     timeline::{self, Holder, LandingNote, RequestKey, Stop, Waiter},
     utc_now, utc_seconds, waiting,
 };
+use sha2::{Digest as _, Sha256};
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::{
@@ -235,8 +237,8 @@ pub async fn ci_wait(
     let project = project_of(pr)
         .ok_or_else(|| CiStop::new(CiStopKind::Refused, format!("`{pr}` is no PR")))?
         .to_owned();
-    let settings = forge
-        .settings(&project)
+    let requires_checks = forge
+        .requires_checks(&project)
         .await
         .map_err(|error| CiStop::read(&error))?;
     let start = pace.now();
@@ -261,7 +263,7 @@ pub async fn ci_wait(
             .await
             .map_err(|error| CiStop::read(&error))?;
         let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
-        match ci::decide(&checks, &retries, elapsed, settings.requires_checks) {
+        match ci::decide(&checks, &retries, elapsed, requires_checks) {
             Decision::Final(verdict) => {
                 let base = if verdict == CiVerdict::Green {
                     forge
@@ -1031,15 +1033,17 @@ impl Lander<'_> {
             .settings(project)
             .await
             .map_err(|error| error.to_string())?;
-        let checks = match &gate {
-            Gate::Ours { checks, .. } => ci::waive(checks, &attempt.waived, false),
-            Gate::Absent => Vec::new(),
+        let (checks, unshown) = match &gate {
+            Gate::Ours {
+                checks, unshown, ..
+            } => (ci::waive(checks, &attempt.waived, false), unshown),
+            Gate::Absent(unshown) => (Vec::new(), unshown),
             Gate::NotYet | Gate::NoHead => return Ok(false),
         };
         let now = if checks.is_empty() {
             CiVerdict::None
         } else {
-            match ci::decide(&checks, &BTreeMap::new(), 0, repo.requires_checks) {
+            match ci::decide(&checks, &BTreeMap::new(), 0, false) {
                 Decision::Final(now) => now,
                 _ => return Ok(false),
             }
@@ -1049,7 +1053,7 @@ impl Lander<'_> {
             || attempt
                 .absence
                 .as_ref()
-                .is_some_and(|evidence| evidence.is_of(&attempt.expected, target));
+                .is_some_and(|evidence| evidence.stands(&attempt.expected, target, unshown));
         let allowed = now != CiVerdict::None || (repo.merge_without_checks && shown);
         Ok(*head == attempt.expected && now == *verdict && allowed)
     }
@@ -2711,7 +2715,8 @@ pub async fn record_landing(
 }
 
 /// What a landing blocked by `CI never started <PR>` asks for (#9771): a review
-/// owner once for each head, target and evidence, kept in the step's note,
+/// owner once for each head, target and evidence, whose digest the step's note
+/// keeps,
 /// then the operator, by a question row holding the step.
 async fn never_started(
     forge: &dyn RunForge,
@@ -2724,7 +2729,9 @@ async fn never_started(
     let (2, true, Some(shown)) = (run.protocol()?, why.starts_with(CI_UNSTARTED), shown) else {
         return Ok(Vec::new());
     };
-    let asked = format!("owner asked: {}", shown.replace([';', '|'], ","));
+    // Its names are the PR's own, and the note holds instructions.
+    let digest = hex_lower(&Sha256::digest(shown));
+    let asked = format!("owner asked: CI {digest}");
     let mut table = run.table()?;
     let step = table.get_mut(name)?;
     if step.note.split("; ").any(|part| part == asked) {
@@ -2897,8 +2904,8 @@ pub async fn post_merge(
     project: &str,
     commit: &str,
 ) -> Result<Vec<String>, String> {
-    let settings = forge
-        .settings(project)
+    let requires_checks = forge
+        .requires_checks(project)
         .await
         .map_err(|error| error.to_string())?;
     let start = pace.now();
@@ -2909,7 +2916,7 @@ pub async fn post_merge(
             .await
             .map_err(|error| error.to_string())?;
         let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
-        match ci::decide(&checks, &retries, elapsed, settings.requires_checks) {
+        match ci::decide(&checks, &retries, elapsed, requires_checks) {
             Decision::Final(verdict) => break (verdict, checks),
             Decision::Retry(_) if elapsed >= limits::POST_MERGE_SECONDS => {
                 break (CiVerdict::Red, checks);
@@ -2935,6 +2942,25 @@ pub async fn post_merge(
         .map_err(|error| error.to_string())?;
     lines.extend(tags.into_iter().map(|tag| format!("tag {tag}")));
     Ok(lines)
+}
+
+/// Whether a wait of `project`'s default branch with no pipeline goes on.
+/// Only GitHub's required checks keep it going: on GitLab the setting is the
+/// merge request's pipeline, and the default branch may run none.
+async fn awaits_checks(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    limit_at: i64,
+    notes: &mut Vec<String>,
+    project: &str,
+) -> Result<bool, String> {
+    if forge.kind() != ForgeKind::GitHub {
+        return Ok(false);
+    }
+    patient(pace, limit_at, "required checks", notes, || {
+        forge.requires_checks(project)
+    })
+    .await
 }
 
 /// Protocol 2's wait for the default branch's own CI on a merge commit
@@ -2964,10 +2990,7 @@ pub async fn post_merge_v2(
     })
     .await?;
     let branch = settings.default_branch.clone();
-    // Only GitHub's required checks keep a wait with no pipeline going: on
-    // GitLab the setting is the merge request's pipeline, and the default
-    // branch may run none.
-    let requires_checks = settings.requires_checks && forge.kind() == ForgeKind::GitHub;
+    let requires_checks = awaits_checks(forge, pace, limit_at, &mut notes, project).await?;
     let mut own: BTreeMap<String, u32> = BTreeMap::new();
     // The latest retry of each job.
     let mut new_jobs: Vec<RetriedJob> = Vec::new();

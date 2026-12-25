@@ -9,6 +9,7 @@ use larch_core::{
     GitHubRepositoryRef,
     implement_epic::{
         ci::{Check, Optional, Producer, RequiredCheck, mark_required},
+        ci_absence::Unshown,
         forge::{Failure, FailureKind},
     },
 };
@@ -82,17 +83,16 @@ pub fn status_checks(value: &Value) -> Option<Vec<RequiredCheck>> {
     Some(required)
 }
 
-/// The required checks a branch's own `summary` shows: none where it has no
-/// `protection`.
+/// The required checks a branch's own `summary` shows: none where it says the
+/// branch is not protected. `None` where it doesn't say, or shows no
+/// `protection` of a protected one.
 #[must_use]
 pub fn summary_checks(summary: &Value) -> Option<Vec<RequiredCheck>> {
-    let protection = summary.as_object()?.get("protection");
-    protection
-        .filter(|protection| !protection.is_null())
-        .map_or_else(
-            || Some(Vec::new()),
-            |protection| classic_checks(protection.as_object()?.get("required_status_checks")),
-        )
+    if !summary.get("protected")?.as_bool()? {
+        return Some(Vec::new());
+    }
+    let protection = summary.get("protection")?.as_object()?;
+    classic_checks(protection.get("required_status_checks"))
 }
 
 /// The required checks of a ruleset's `required_status_checks` `rule`.
@@ -108,13 +108,46 @@ pub fn ruleset_checks(rule: &Value) -> Option<Vec<RequiredCheck>> {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct BranchRequired {
     pub checks: Vec<RequiredCheck>,
-    /// The workflows a ruleset requires, as checks no result answers.
-    pub workflows: Vec<RequiredCheck>,
+    /// The files of the workflows a ruleset requires.
+    pub workflows: Vec<String>,
     /// GitHub refused a route that says it, so more may be required.
     pub refused: bool,
     /// The protection, or the branch's own summary of it, and the rules were
     /// all read: what `checks` leaves out is shown not to be required.
     pub outlined: bool,
+}
+
+impl BranchRequired {
+    /// The required workflows with no run among the files `ran`, as checks no
+    /// result answers.
+    #[must_use]
+    pub fn workflows_without(&self, ran: &BTreeSet<String>) -> Vec<RequiredCheck> {
+        let runs = |path: &str| {
+            let of = |file: &String| {
+                let before = file.strip_suffix(path);
+                before.is_some_and(|before| before.is_empty() || before.ends_with('/'))
+            };
+            ran.iter().any(of)
+        };
+        let missing = self.workflows.iter().filter(|path| !runs(path));
+        missing
+            .map(|path| RequiredCheck {
+                context: format!("workflow {path}"),
+                app: None,
+            })
+            .collect()
+    }
+
+    /// What this read of what `branch` requires could not show.
+    #[must_use]
+    pub fn unshown(&self, branch: &str) -> Unshown {
+        let unread = || format!("what checks {branch} requires can't be read");
+        let refused = || format!("the whole protection of {branch} can't be read");
+        Unshown {
+            unread: (!self.outlined).then(unread),
+            refused: self.refused.then(refused),
+        }
+    }
 }
 
 /// The workflow runs a commit's check runs are told apart by.
@@ -267,14 +300,18 @@ impl GitHubRunForge<'_> {
         let rules = route(repository, &format!("rules/branches/{branch}"));
         match self.pages_complete(&rules, None).await {
             Ok(rows) => {
+                if rows.iter().any(|rule| text(rule, "type").is_empty()) {
+                    return Err(unusable(&rules));
+                }
                 for rule in rows.iter().filter(|rule| text(rule, "type") == "workflows") {
                     let listed = rule.pointer("/parameters/workflows");
                     let listed = listed.and_then(Value::as_array);
                     for workflow in listed.ok_or_else(|| unusable(&rules))? {
-                        required.workflows.push(RequiredCheck {
-                            context: format!("workflow {}", text(workflow, "path")),
-                            app: None,
-                        });
+                        let path = text(workflow, "path");
+                        if path.is_empty() {
+                            return Err(unusable(&rules));
+                        }
+                        required.workflows.push(path);
                     }
                 }
                 for rule in rows.iter().filter(|rule| text(rule, "type") == CLASSIC) {

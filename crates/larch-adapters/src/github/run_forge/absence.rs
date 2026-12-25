@@ -1,19 +1,23 @@
 //! What GitHub shows of the CI to come at a PR's head that has none (#9771).
 
 use super::{
-    ACTIONS_APP, GitHubRunForge, Trees, blob_content, check_run_entry, failure, parts,
-    producers::refused, route, run_entry, source_project, status_entry, text,
+    ACTIONS_APP, GitHubRunForge, Trees, blob_content, check_run_entry, ci_pages::started_run_entry,
+    failure, parts, producers::refused, route, run_file, source_project, status_entry, text,
 };
 use crate::github_actions::encode_path_segment;
 use larch_core::{
     GitHubRepositoryRef,
     implement_epic::{
-        ci_absence::{Applies, Earlier, Event, Evidence, Subject, applies, expected},
+        ci_absence::{
+            Activity, Applies, Earlier, Event, Evidence, Expected, File, Subject, Workflow,
+            applies, expected,
+        },
         forge::{Failure, FailureKind},
         settings::limits,
     },
 };
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 const WORKFLOWS: &str = ".github/workflows";
 /// How many earlier heads are looked at.
@@ -84,8 +88,38 @@ pub fn earlier_heads(
     heads
 }
 
+/// What brought the PR its `head`, by the time it was pushed. After a change of
+/// target no event of the new one did.
+#[must_use]
+pub fn brought(pushes: &[Push], head: &str, opened: &str, retargeted: Option<&str>) -> Activity {
+    let push = pushes.iter().find(|push| push.after == head);
+    match push.map(|push| push.at.as_str()) {
+        Some(at) if retargeted.is_some_and(|changed| changed >= at) => Activity::Unknown,
+        Some(at) if at > opened => Activity::Synchronize,
+        Some(_) => Activity::Opened,
+        None => Activity::Unknown,
+    }
+}
+
+/// How the PR got its head, and the heads it had before.
+struct History {
+    activity: Activity,
+    heads: Vec<Head>,
+}
+
+/// What ran at a head.
+#[derive(Default)]
+struct Ran {
+    /// The event and the file of each workflow run.
+    runs: Vec<(String, String)>,
+    /// GitHub's own runs, such as its code scanning, which have no file.
+    own: BTreeSet<String>,
+    /// The checks and statuses of other providers.
+    others: BTreeSet<String>,
+}
+
 impl GitHubRunForge<'_> {
-    pub(super) async fn evidence(&self, change: &str, head: &str) -> Result<Evidence, Failure> {
+    pub(super) async fn evidence(&self, change: &str) -> Result<Evidence, Failure> {
         let (repository, number) = parts(change)?;
         let pull = self
             .get(&route(&repository, &format!("pulls/{number}")))
@@ -97,18 +131,21 @@ impl GitHubRunForge<'_> {
                 .ok_or_else(|| failure(FailureKind::Other, format!("{change} names no {pointer}")))
         };
         let (target, branch) = (named("/base/ref")?, named("/head/ref")?);
+        let (head, opened) = (named("/head/sha")?, named("/created_at")?);
         let required = self.required_checks(&repository, &target).await?;
+        let checks = required.checks.iter().map(|check| check.context.clone());
+        let workflows = required.workflows.iter();
+        let workflows = workflows.map(|path| format!("workflow {path}"));
+        let needed = checks.chain(workflows).next();
         let mut evidence = Evidence {
-            head: head.to_owned(),
-            unread: (!required.outlined)
-                .then(|| format!("what checks {target} requires can't be read")),
-            refused: required
-                .refused
-                .then(|| format!("the whole protection of {target} can't be read")),
+            head,
+            unshown: required.unshown(&target),
+            expected: needed
+                .as_ref()
+                .map_or(Expected::Nothing, |name| Expected::required(&target, name)),
             target,
-            expected: expected(&[], &Earlier::default()),
         };
-        if evidence.unread.is_some() {
+        if needed.is_some() || evidence.unshown.unread.is_some() {
             return Ok(evidence);
         }
         let mut files = Vec::new();
@@ -121,20 +158,55 @@ impl GitHubRunForge<'_> {
                     .map(str::to_owned),
             );
         }
+        let head = evidence.head.as_str();
+        let history = self
+            .history(&repository, number, &pull, (head, &opened))
+            .await?;
         let subject = Subject {
             target: &evidence.target,
             branch: &branch,
+            activity: history
+                .as_ref()
+                .map_or(Activity::Unknown, |history| history.activity),
             files: &files,
         };
-        let mut workflows = self.workflows(&repository, &pull, head, subject).await?;
-        let earlier = self.earlier(&repository, number, &pull, head).await?;
-        if earlier.is_none() {
-            let what = "CI that ran at an earlier head".to_owned();
-            workflows.push((what, Applies::Unsure { paths: true }));
-        }
-        let earlier = earlier.unwrap_or_default();
-        evidence.expected = expected(&workflows, &earlier);
+        let mut trees = Trees::new();
+        let workflows = self
+            .workflows(&repository, &pull, head, subject, &mut trees)
+            .await?;
+        let earlier = match &history {
+            None => Err(format!("the earlier heads of {change} can't be read")),
+            Some(history) => Ok(self
+                .earlier(&repository, head, &history.heads, &mut trees)
+                .await?),
+        };
+        evidence.expected = expected(&workflows, earlier.as_ref().map_err(Clone::clone));
         Ok(evidence)
+    }
+
+    /// The workflow files at `tree`.
+    async fn files(
+        &self,
+        project: &str,
+        tree: &str,
+        trees: &mut Trees,
+    ) -> Result<Vec<File>, Failure> {
+        let Some((_, sha)) = self.entry(project, tree, WORKFLOWS, trees).await? else {
+            return Ok(Vec::new());
+        };
+        let listed = self.tree(project, &sha, trees).await?;
+        let mut files = Vec::new();
+        for file in listed["tree"].as_array().into_iter().flatten() {
+            let name = text(file, "path");
+            let kind = name.rsplit_once('.').map(|(_, kind)| kind);
+            if text(file, "type") == "blob" && matches!(kind, Some("yml" | "yaml")) {
+                files.push(File {
+                    path: format!("{WORKFLOWS}/{name}"),
+                    blob: text(file, "sha"),
+                });
+            }
+        }
+        Ok(files)
     }
 
     /// Each enabled workflow file and whether it runs at `head`: for the PR
@@ -146,7 +218,8 @@ impl GitHubRunForge<'_> {
         pull: &Value,
         head: &str,
         subject: Subject<'_>,
-    ) -> Result<Vec<(String, Applies)>, Failure> {
+        trees: &mut Trees,
+    ) -> Result<Vec<Workflow>, Failure> {
         let project = format!("{}/{}", repository.owner(), repository.name());
         let actions = self.get(&route(repository, "actions/permissions")).await;
         if allowed(actions)?.is_some_and(|value| value["enabled"] == Value::Bool(false)) {
@@ -174,8 +247,14 @@ impl GitHubRunForge<'_> {
             }
         };
         if merge.is_none() {
-            let what = "a workflow of the target".to_owned();
-            found.push((what, Applies::Unsure { paths: true }));
+            found.push(Workflow {
+                event: Event::PullRequest,
+                file: File {
+                    path: "a workflow of the target".to_owned(),
+                    blob: String::new(),
+                },
+                applies: Applies::Unsure { paths: true },
+            });
         }
         let mut sources = vec![(Event::PullRequest, merge.unwrap_or_else(|| head.to_owned()))];
         if source_project(pull).is_some_and(|source| source.eq_ignore_ascii_case(&project)) {
@@ -185,41 +264,36 @@ impl GitHubRunForge<'_> {
         if let Some(default) = default.and_then(Value::as_str) {
             sources.push((Event::PullRequestTarget, default.to_owned()));
         }
-        let mut trees = Trees::new();
         for (event, tree) in sources {
-            let listed = self.entry(&project, &tree, WORKFLOWS, &mut trees).await?;
-            let Some((_, sha)) = listed else { continue };
-            let listed = self.tree(&project, &sha, &mut trees).await?;
-            for file in listed["tree"].as_array().into_iter().flatten() {
-                let name = text(file, "path");
-                let path = format!("{WORKFLOWS}/{name}");
-                let kind = name.rsplit_once('.').map(|(_, kind)| kind);
-                let yaml = matches!(kind, Some("yml" | "yaml"));
-                if text(file, "type") != "blob" || !yaml || disabled(&path) {
+            for file in self.files(&project, &tree, trees).await? {
+                if disabled(&file.path) {
                     continue;
                 }
-                let blob = text(file, "sha");
-                if !trees.contains_key(&blob) {
-                    let read = route(repository, &format!("git/blobs/{blob}"));
-                    trees.insert(blob.clone(), self.get(&read).await?);
+                if !trees.contains_key(&file.blob) {
+                    let read = route(repository, &format!("git/blobs/{}", file.blob));
+                    trees.insert(file.blob.clone(), self.get(&read).await?);
                 }
-                let content = blob_content(&trees[&blob])?;
+                let content = blob_content(&trees[&file.blob])?;
                 let content = String::from_utf8_lossy(&content);
-                found.push((path, applies(&content, event, subject)));
+                found.push(Workflow {
+                    event,
+                    applies: applies(&content, event, subject),
+                    file,
+                });
             }
         }
         Ok(found)
     }
 
-    /// What the PR's earlier heads show; `None` where GitHub does not show
-    /// them.
-    async fn earlier(
+    /// What the branch's pushes and the PR's events say of its heads; `None`
+    /// where GitHub does not show them.
+    async fn history(
         &self,
         repository: &GitHubRepositoryRef,
         number: u64,
         pull: &Value,
-        head: &str,
-    ) -> Result<Option<Earlier>, Failure> {
+        (head, opened): (&str, &str),
+    ) -> Result<Option<History>, Failure> {
         let Some(source) = source_project(pull) else {
             return Ok(None);
         };
@@ -254,48 +328,79 @@ impl GitHubRunForge<'_> {
                 at: text(push, "timestamp"),
             })
             .collect();
-        let opened = text(pull, "created_at");
+        let retargeted = retargeted.as_deref();
+        Ok(Some(History {
+            activity: brought(&pushes, head, opened, retargeted),
+            heads: earlier_heads(&pushes, head, opened, retargeted),
+        }))
+    }
+
+    /// What the PR's earlier `heads` show, beside what is at `head` itself.
+    async fn earlier(
+        &self,
+        repository: &GitHubRepositoryRef,
+        head: &str,
+        heads: &[Head],
+        trees: &mut Trees,
+    ) -> Result<Earlier, Failure> {
         let mut earlier = Earlier::default();
-        for head in earlier_heads(&pushes, head, &opened, retargeted.as_deref()) {
-            self.look_at(repository, &head, &mut earlier).await?;
-            if earlier.comparable || earlier.other.is_some() {
+        if heads.is_empty() {
+            return Ok(earlier);
+        }
+        let project = format!("{}/{}", repository.owner(), repository.name());
+        let here = self.ran(repository, head).await?;
+        for head in heads {
+            let there = self.ran(repository, &head.sha).await?;
+            earlier.other = there.others.difference(&here.others).next().cloned();
+            let own = there.own.difference(&here.own).next().cloned();
+            if head.pushed {
+                earlier.other = earlier.other.take().or(own);
+                let files = allowed(self.files(&project, &head.sha, trees).await)?;
+                let files = files.unwrap_or_default();
+                for (event, path) in there.runs {
+                    let file = files.iter().find(|file| file.path == path);
+                    earlier.ran.extend(file.map(|file| (event, file.clone())));
+                }
+                if head.stood {
+                    earlier.comparable.extend(files);
+                    break;
+                }
+            } else {
+                earlier.once = earlier.once.take().or(own);
+            }
+            if earlier.other.is_some() {
                 break;
             }
         }
-        Ok(Some(earlier))
+        Ok(earlier)
     }
 
-    /// Add what ran at an earlier `head`.
-    async fn look_at(
-        &self,
-        repository: &GitHubRepositoryRef,
-        head: &Head,
-        earlier: &mut Earlier,
-    ) -> Result<(), Failure> {
-        let sha = &head.sha;
-        earlier.comparable |= head.pushed && head.stood;
+    /// What ran at the head `sha`.
+    async fn ran(&self, repository: &GitHubRepositoryRef, sha: &str) -> Result<Ran, Failure> {
+        let mut ran = Ran::default();
         let runs = route(repository, &format!("actions/runs?head_sha={sha}"));
-        for run in self.ci_rows(&runs, "workflow_runs", run_entry).await? {
-            let path = text(&run, "path");
-            let path = path.split('@').next().unwrap_or_default();
-            // A run of GitHub's own, such as its code scanning, has no file.
-            if path.starts_with("dynamic/") {
-                earlier.other = Some(path.to_owned());
-            } else if head.pushed {
-                earlier.ran.insert(path.to_owned());
+        for run in self
+            .ci_rows(&runs, "workflow_runs", started_run_entry)
+            .await?
+        {
+            let file = run_file(&run);
+            if file.starts_with("dynamic/") {
+                ran.own.insert(file);
+            } else {
+                ran.runs.push((text(&run, "event"), file));
             }
         }
         let checks = route(repository, &format!("commits/{sha}/check-runs"));
         let checks = self.ci_rows(&checks, "check_runs", check_run_entry).await?;
-        let foreign = |check: &&Value| {
+        let foreign = checks.iter().filter(|check| {
             let app = check.pointer("/app/id").and_then(Value::as_u64);
             app.is_some_and(|app| app != ACTIONS_APP)
-        };
+        });
+        ran.others.extend(foreign.map(|check| text(check, "name")));
         let statuses = route(repository, &format!("commits/{sha}/status"));
         let statuses = self.ci_rows(&statuses, "statuses", status_entry).await?;
-        let check = checks.iter().find(foreign).map(|check| text(check, "name"));
-        let status = statuses.first().map(|status| text(status, "context"));
-        earlier.other = earlier.other.take().or(check).or(status);
-        Ok(())
+        ran.others
+            .extend(statuses.iter().map(|status| text(status, "context")));
+        Ok(ran)
     }
 }

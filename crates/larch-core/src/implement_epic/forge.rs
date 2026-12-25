@@ -11,7 +11,10 @@ pub use super::ci::{ChangedFile, Check};
 pub use super::landing::Change;
 pub use super::ops::ChildStatus;
 pub use super::settings::MergeMethod;
-use super::{ci_absence::Evidence, identity::ObjectSource};
+use super::{
+    ci_absence::{Evidence, Unshown},
+    identity::ObjectSource,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -899,8 +902,6 @@ pub struct RepoSettings {
     /// The methods the repository allows. On GitLab the project's merge
     /// method decides, so it lists that one method and `MERGE_METHOD` is ignored.
     pub methods: Vec<MergeMethod>,
-    /// The base branch requires a status check.
-    pub requires_checks: bool,
     /// The repository allows merging without checks.
     pub merge_without_checks: bool,
     /// The forge's clone URL.
@@ -938,6 +939,8 @@ pub struct DefaultCi {
     /// The ids of the workflow runs a newer run of the same commit replaced
     /// (GitHub), whose jobs `checks` no longer lists.
     pub replaced: BTreeSet<String>,
+    /// The files of the workflows that have a run at the commit (GitHub).
+    pub workflows: BTreeSet<String>,
 }
 
 /// A commit as read by a possibly short id: its full id and its parents,
@@ -1032,14 +1035,18 @@ pub enum Gate {
         /// downstream pipeline no bridge waits for, or one a running bridge
         /// waits for that could not be followed.
         notes: Vec<String>,
+        /// What this read of the target's requirements could not show
+        /// (GitHub).
+        unshown: Unshown,
     },
     /// A gating pipeline is there, but it is another commit's, or whose it is
     /// cannot yet be told.
     NotYet,
     /// The change was read with no head, so nothing tells whose its CI is.
     NoHead,
-    /// No gating pipeline at all on the change.
-    Absent,
+    /// No gating pipeline at all on the change, and what this read of the
+    /// target's requirements could not show (GitHub).
+    Absent(Unshown),
 }
 
 /// What a request to start a change's CI did (protocol 2).
@@ -1307,10 +1314,10 @@ pub trait RunForge: Send + Sync {
     /// bridges and its own state; on
     /// GitHub the check runs and statuses on `head`.
     fn gating_ci<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, Gate>;
-    /// What shows whether checks will come at `head` of `change`, which has
+    /// What shows whether checks will come at the head of `change`, which has
     /// none (GitHub, #9771): what its target requires, the workflows that
-    /// apply, and its earlier heads.
-    fn ci_evidence<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, Evidence>;
+    /// apply, and its earlier heads. It says which head it was read at.
+    fn ci_evidence<'a>(&'a self, change: &'a str) -> RunFuture<'a, Evidence>;
     /// Whether `project` has a CI configuration at `sha` (GitLab: its
     /// `ci_config_path`, another project's or a URL counting as one, or Auto
     /// DevOps). On GitHub [`Self::ci_evidence`] decides instead.
@@ -1327,6 +1334,10 @@ pub trait RunForge: Send + Sync {
         branch: &'a str,
     ) -> RunFuture<'a, BTreeMap<String, u64>>;
     fn settings<'a>(&'a self, project: &'a str) -> RunFuture<'a, RepoSettings>;
+    /// Whether `project` requires checks: on GitHub its default branch does,
+    /// on GitLab its merge setting. What a PR's own target requires is in
+    /// [`Self::gating_ci`].
+    fn requires_checks<'a>(&'a self, project: &'a str) -> RunFuture<'a, bool>;
     /// Bring the base in. On GitHub this merges the base in. On GitLab it uses
     /// the rebase API only when `may_rebase` (no kept commits and no stale
     /// base on a merge-commit project) and otherwise merges the base in.
@@ -1632,8 +1643,8 @@ macro_rules! impl_run_forge {
                 Box::pin(self.gating_ci(change, head))
             }
 
-            fn ci_evidence<'a>(&'a self, change: &'a str, head: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::ci_absence::Evidence> {
-                Box::pin(self.ci_evidence(change, head))
+            fn ci_evidence<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::ci_absence::Evidence> {
+                Box::pin(self.ci_evidence(change))
             }
 
             fn ci_configured<'a>(&'a self, project: &'a str, sha: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, bool> {
@@ -1654,6 +1665,10 @@ macro_rules! impl_run_forge {
 
             fn settings<'a>(&'a self, project: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::RepoSettings> {
                 Box::pin(self.settings(project))
+            }
+
+            fn requires_checks<'a>(&'a self, project: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, bool> {
+                Box::pin(self.requires_checks(project))
             }
 
             fn update_branch<'a>(&'a self, change: &'a str, head: &'a str, may_rebase: bool,) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::UpdateResult> {

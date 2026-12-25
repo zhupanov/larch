@@ -129,10 +129,8 @@ mod gating_tests {
         world
             .forge
             .state()
-            .settings
-            .get_mut(&project)
-            .expect("settings")
-            .requires_checks = false;
+            .requires_checks
+            .insert(project.clone(), false);
         merged_results(&world, &pr, &project, None);
         timed_out(wait(&world, &pr, HEAD, true).0);
         assert_eq!(waited(&world), 7_200);
@@ -292,13 +290,7 @@ mod gating_tests {
     #[test]
     fn github_gates_on_the_heads_checks_and_cannot_start() {
         let (world, pr, project) = world(ForgeKind::GitHub);
-        world
-            .forge
-            .state()
-            .settings
-            .get_mut(&project)
-            .expect("settings")
-            .requires_checks = false;
+        world.forge.state().requires_checks.insert(project, false);
         let (result, notes) = wait(&world, &pr, HEAD, true);
         assert_eq!(result.expect("none").lines, ["none - - -"]);
         assert_eq!(waited(&world), 60);
@@ -696,10 +688,8 @@ mod gating_tests {
         world
             .forge
             .state()
-            .settings
-            .get_mut(&project)
-            .expect("settings")
-            .requires_checks = false;
+            .requires_checks
+            .insert(project.clone(), false);
         merged_results(&world, &pr, &project, Some([TIP, HEAD]));
         let result = block_on(ci_wait_for(
             world.dyn_forge(),

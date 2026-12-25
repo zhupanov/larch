@@ -25,11 +25,23 @@ impl Event {
     }
 }
 
+/// What brought a PR its head, as the activity of a `pull_request` event.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Activity {
+    /// The PR was opened with it.
+    Opened,
+    /// It was pushed to the open PR.
+    Synchronize,
+    #[default]
+    Unknown,
+}
+
 /// The change a workflow's filters are asked about.
 #[derive(Clone, Copy, Debug)]
 pub struct Subject<'a> {
     pub target: &'a str,
     pub branch: &'a str,
+    pub activity: Activity,
     /// Every path the PR changes, a renamed file's old one too.
     pub files: &'a [String],
 }
@@ -267,15 +279,19 @@ fn passes(event: Event, key: &str, values: &[String], subject: Subject<'_>) -> O
         judged.map(|judged| judged.contains(&wanted))
     };
     match (event, key) {
-        // A landing marks a draft ready, and which of these brought the head
-        // here is not known: only a workflow that takes both runs for certain.
+        // A landing marks a draft ready, and a PR can be opened again: a
+        // workflow that takes one of these may run whatever brought the head.
         (Event::PullRequest | Event::PullRequestTarget, "types") => {
             let has = |kind: &str| values.iter().any(|value| value == kind);
-            if has("opened") && has("synchronize") {
-                return Some(true);
-            }
-            let may = ["opened", "synchronize", "reopened", "ready_for_review"];
-            if may.iter().any(|kind| has(kind)) {
+            let (opened, synchronize) = (has("opened"), has("synchronize"));
+            let (brought, unsure) = match subject.activity {
+                Activity::Opened => (opened, false),
+                Activity::Synchronize => (synchronize, false),
+                Activity::Unknown => (opened && synchronize, opened || synchronize),
+            };
+            if brought {
+                Some(true)
+            } else if unsure || has("reopened") || has("ready_for_review") {
                 None
             } else {
                 Some(false)
@@ -327,16 +343,42 @@ pub fn applies(text: &str, event: Event, subject: Subject<'_>) -> Applies {
     }
 }
 
+/// `text`, which may hold names a PR's author chose, with no control
+/// characters: it is printed on lines others read.
+fn printable(text: &str) -> String {
+    text.chars().filter(|found| !found.is_control()).collect()
+}
+
+/// A workflow judged for one event at a head.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Workflow {
+    pub event: Event,
+    pub file: File,
+    pub applies: Applies,
+}
+
+/// A workflow's file: its path and its blob.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct File {
+    pub path: String,
+    pub blob: String,
+}
+
 /// What the PR's earlier heads into the same target show.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Earlier {
-    /// One was pushed to the open PR, as this head was, and stood long enough
-    /// for its checks to register.
-    pub comparable: bool,
-    /// The files of the workflows that ran at a head pushed so.
-    pub ran: BTreeSet<String>,
-    /// A check or status of another provider at any of them.
+    /// The workflow files at the head that is comparable: it was pushed to
+    /// the open PR, as this head was, and stood long enough for its checks to
+    /// register. None where no head is.
+    pub comparable: BTreeSet<File>,
+    /// The events and files of the workflows that ran at a head pushed so.
+    pub ran: BTreeSet<(String, File)>,
+    /// A check or status of another provider at any of them, or a run of
+    /// GitHub's own at one pushed so, that this head does not have.
     pub other: Option<String>,
+    /// A run of GitHub's own at a head not pushed so: it may be made once a
+    /// PR.
+    pub once: Option<String>,
 }
 
 /// What is known of the checks to come at a head that has none.
@@ -349,49 +391,98 @@ pub enum Expected {
     /// Whether this applies can't be told. `quiet`: a comparable earlier head
     /// had no run of it.
     Unsure { what: String, quiet: bool },
+    /// Nothing else shows checks to come, and this can't be read.
+    Unread(String),
 }
 
-/// What the workflows, each a file and whether it applies, and the earlier
-/// heads make expected.
+impl Expected {
+    /// A check or workflow that `target` requires.
+    #[must_use]
+    pub fn required(target: &str, name: &str) -> Self {
+        Self::Checks(printable(&format!("{target} requires {name}")))
+    }
+}
+
+/// What the workflows and the earlier heads, or what of them can't be read,
+/// make expected.
 #[must_use]
-pub fn expected(workflows: &[(String, Applies)], earlier: &Earlier) -> Expected {
-    if let Some((path, _)) = workflows.iter().find(|(_, says)| *says == Applies::Yes) {
-        return Expected::Checks(format!("the workflow {path} applies"));
+pub fn expected(workflows: &[Workflow], earlier: Result<&Earlier, String>) -> Expected {
+    let checks = |what: String| Expected::Checks(printable(&what));
+    let mut applying = workflows.iter().filter(|one| one.applies == Applies::Yes);
+    if let Some(Workflow { file, .. }) = applying.next() {
+        return checks(format!("the workflow {} applies", file.path));
     }
+    let earlier = match earlier {
+        Ok(earlier) => earlier,
+        Err(what) => return Expected::Unread(what),
+    };
     if let Some(name) = &earlier.other {
-        return Expected::Checks(format!("an earlier head had the check {name}"));
+        return checks(format!("an earlier head had the check {name}"));
     }
-    let unsure: Vec<(&String, bool)> = workflows
+    // Each with whether its path filter keeps an earlier head from speaking
+    // of it.
+    let unsure: Vec<(&Workflow, bool)> = workflows
         .iter()
-        .filter_map(|(path, says)| match says {
-            Applies::Unsure { paths } => Some((path, *paths)),
+        .filter_map(|one| match one.applies {
+            Applies::Unsure { paths } => Some((one, paths)),
             _ => None,
         })
         .collect();
-    let ran = |(path, paths): &&(&String, bool)| !paths && earlier.ran.contains(*path);
-    if let Some((path, _)) = unsure.iter().find(ran) {
-        return Expected::Checks(format!("the workflow {path} ran at an earlier head"));
+    let ran = |(one, paths): &&(&Workflow, bool)| {
+        let run = (one.event.as_str().to_owned(), one.file.clone());
+        !paths && earlier.ran.contains(&run)
+    };
+    if let Some((one, _)) = unsure.iter().find(ran) {
+        return checks(format!(
+            "the workflow {} ran at an earlier head",
+            one.file.path
+        ));
     }
-    let Some((what, _)) = unsure.first() else {
+    if let Some(name) = &earlier.once {
+        return Expected::Unsure {
+            what: printable(name),
+            quiet: false,
+        };
+    }
+    let Some((first, _)) = unsure.first() else {
         return Expected::Nothing;
     };
     Expected::Unsure {
-        what: (*what).clone(),
-        quiet: earlier.comparable && unsure.iter().all(|(_, paths)| !paths),
+        what: printable(&first.file.path),
+        quiet: unsure
+            .iter()
+            .all(|(one, paths)| !paths && earlier.comparable.contains(&one.file)),
+    }
+}
+
+/// What a read of the target's requirements could not show.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Unshown {
+    /// What of them could not be read by any route.
+    pub unread: Option<String>,
+    /// What the forge refused to show whole. It enforces this on an ordinary
+    /// merge; a privileged one could bypass it.
+    pub refused: Option<String>,
+}
+
+impl Unshown {
+    /// What keeps a merge from being decided on; a `privileged` one needs
+    /// every requirement it could bypass.
+    #[must_use]
+    pub fn stops(&self, privileged: bool) -> Option<&String> {
+        let refused = self.refused.as_ref().filter(|_| privileged);
+        self.unread.as_ref().or(refused)
     }
 }
 
 /// The evidence at one head, read once.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Evidence {
+    /// The PR's head as it was read.
     pub head: String,
     /// The branch the PR targets, whose requirements count.
     pub target: String,
-    /// What of its requirements could not be read by any route.
-    pub unread: Option<String>,
-    /// What the forge refused to show whole. It enforces this on an ordinary
-    /// merge; a privileged one could bypass it.
-    pub refused: Option<String>,
+    pub unshown: Unshown,
     pub expected: Expected,
 }
 
@@ -414,15 +505,22 @@ impl Evidence {
         self.head.eq_ignore_ascii_case(head) && self.target == target
     }
 
+    /// Whether it still stands at `head` for `target`, of whose requirements
+    /// the latest read could not show `unshown`.
+    #[must_use]
+    pub fn stands(&self, head: &str, target: &str, unshown: &Unshown) -> bool {
+        self.is_of(head, target) && self.unshown == *unshown
+    }
+
     /// Decide after `seconds` with no check at the head. A `privileged` merge
     /// needs every requirement it could bypass.
     #[must_use]
     pub fn decide(&self, seconds: u64, privileged: bool) -> Absence {
-        let refused = self.refused.as_ref().filter(|_| privileged);
-        if let Some(what) = self.unread.as_ref().or(refused) {
+        if let Some(what) = self.unshown.stops(privileged) {
             return Absence::Unread(what.clone());
         }
         let (bound, end) = match &self.expected {
+            Expected::Unread(what) => return Absence::Unread(what.clone()),
             Expected::Checks(what) => (limits::CI_REGISTER_SECONDS, Absence::Late(what.clone())),
             Expected::Unsure { what, quiet: false } => (
                 limits::CI_UNSURE_SECONDS,
@@ -445,10 +543,15 @@ mod tests {
     use super::*;
 
     fn says(text: &str, event: Event, files: &[&str]) -> Applies {
+        says_after(Activity::Unknown, text, event, files)
+    }
+
+    fn says_after(activity: Activity, text: &str, event: Event, files: &[&str]) -> Applies {
         let files: Vec<String> = files.iter().map(|file| (*file).to_owned()).collect();
         let subject = Subject {
             target: "main",
             branch: "fix/one",
+            activity,
             files: &files,
         };
         applies(text, event, subject)
@@ -545,41 +648,97 @@ mod tests {
     }
 
     #[test]
+    fn types_are_judged_by_what_brought_the_head() {
+        use Activity::{Opened, Synchronize, Unknown};
+        use Applies::{No, Yes};
+        let sure = Applies::Unsure { paths: false };
+        for (types, opened, synchronize, unknown) in [
+            ("opened", Yes, No, sure),
+            ("synchronize", No, Yes, sure),
+            ("opened, synchronize", Yes, Yes, Yes),
+            ("synchronize, ready_for_review", sure, Yes, sure),
+            ("reopened", sure, sure, sure),
+            ("labeled", No, No, No),
+        ] {
+            let text = format!("on:\n  pull_request:\n    types: [{types}]\n");
+            for (activity, want) in [
+                (Opened, opened),
+                (Synchronize, synchronize),
+                (Unknown, unknown),
+            ] {
+                let says = says_after(activity, &text, Event::PullRequest, &["a"]);
+                assert_eq!(says, want, "{activity:?}: {types}");
+            }
+        }
+    }
+
+    fn file(blob: &str) -> File {
+        File {
+            path: "w.yml".to_owned(),
+            blob: blob.to_owned(),
+        }
+    }
+
+    fn workflow(applies: Applies) -> Vec<Workflow> {
+        vec![Workflow {
+            event: Event::PullRequest,
+            file: file("b1"),
+            applies,
+        }]
+    }
+
+    fn ran(event: &str, blob: &str) -> Earlier {
+        Earlier {
+            comparable: [file(blob)].into(),
+            ran: [(event.to_owned(), file(blob))].into(),
+            ..Earlier::default()
+        }
+    }
+
+    #[test]
     fn the_evidence_gives_the_bound() {
-        let unsure = |paths| vec![("w.yml".to_owned(), Applies::Unsure { paths })];
-        let quiet = Earlier {
-            comparable: true,
+        let unsure = |paths| workflow(Applies::Unsure { paths });
+        let quiet = |blob: &str| Earlier {
+            comparable: [file(blob)].into(),
             ..Earlier::default()
         };
-        let ran = Earlier {
-            ran: ["w.yml".to_owned()].into(),
-            ..quiet.clone()
-        };
+        let ran_here = ran("pull_request", "b1");
         let other = Earlier {
             other: Some("lint".to_owned()),
             ..Earlier::default()
         };
-        let yes = vec![("w.yml".to_owned(), Applies::Yes)];
+        let once = Earlier {
+            once: Some("dynamic/review".to_owned()),
+            ..Earlier::default()
+        };
         let none = Earlier::default();
         for (workflows, earlier, bound, late) in [
             (vec![], &none, 60, false),
-            (vec![("w.yml".to_owned(), Applies::No)], &ran, 60, false),
-            (unsure(false), &quiet, 60, false),
+            (workflow(Applies::No), &ran_here, 60, false),
+            (unsure(false), &quiet("b1"), 60, false),
+            // The file was not there, or not the same.
+            (unsure(false), &quiet("b0"), 300, false),
+            (unsure(false), &ran("pull_request", "b0"), 300, false),
             (unsure(false), &none, 300, false),
-            (unsure(true), &quiet, 300, false),
-            (unsure(true), &ran, 300, false),
-            (unsure(false), &ran, 900, true),
+            (unsure(true), &quiet("b1"), 300, false),
+            (unsure(true), &ran_here, 300, false),
+            (unsure(false), &ran_here, 900, true),
+            // A run by hand is no run for the PR.
+            (unsure(false), &ran("workflow_dispatch", "b1"), 60, false),
             (vec![], &other, 900, true),
+            (vec![], &once, 300, false),
             // A head before with no runs takes nothing from a workflow that
             // applies.
-            (yes, &quiet, 900, true),
+            (workflow(Applies::Yes), &quiet("b1"), 900, true),
         ] {
             let evidence = Evidence {
                 head: "h".to_owned(),
                 target: "main".to_owned(),
-                unread: None,
-                refused: Some("a rule".to_owned()),
-                expected: expected(&workflows, earlier),
+                unshown: Unshown {
+                    unread: None,
+                    refused: Some("a rule".to_owned()),
+                },
+                expected: expected(&workflows, Ok(earlier)),
             };
             assert_eq!(evidence.decide(bound - 1, false), Absence::Wait);
             let end = evidence.decide(bound, false);
@@ -588,6 +747,31 @@ mod tests {
             assert_eq!(noted, bound == 300, "{evidence:?}");
             let unread = Absence::Unread("a rule".to_owned());
             assert_eq!(evidence.decide(bound, true), unread);
+            let shown = Unshown::default();
+            assert!(evidence.stands("H", "main", &evidence.unshown));
+            assert!(!evidence.stands("h", "main", &shown), "a rule was refused");
         }
+    }
+
+    #[test]
+    fn an_unread_history_stops_only_where_nothing_else_applies() {
+        let unread = || Err("the earlier heads".to_owned());
+        let applies = expected(&workflow(Applies::Yes), unread());
+        assert!(matches!(applies, Expected::Checks(_)), "{applies:?}");
+        for workflows in [vec![], workflow(Applies::Unsure { paths: false })] {
+            let what = "the earlier heads".to_owned();
+            assert_eq!(expected(&workflows, unread()), Expected::Unread(what));
+        }
+    }
+
+    #[test]
+    fn names_lose_their_control_characters() {
+        let mut named = workflow(Applies::Yes);
+        named[0].file.path = "a\n\tb.yml".to_owned();
+        let what = "the workflow ab.yml applies".to_owned();
+        let earlier = Earlier::default();
+        assert_eq!(expected(&named, Ok(&earlier)), Expected::Checks(what));
+        let what = "main requires x".to_owned();
+        assert_eq!(Expected::required("main", "\rx"), Expected::Checks(what));
     }
 }

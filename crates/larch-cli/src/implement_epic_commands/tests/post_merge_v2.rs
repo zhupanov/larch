@@ -393,7 +393,7 @@ mod post_merge_v2_tests {
     #[test]
     fn no_pipeline_is_none_after_60_s_unless_github_requires_a_check() {
         let (world, project) = world();
-        assert!(world.forge.state().settings[&project].requires_checks);
+        assert!(world.forge.state().requires_checks[&project]);
         script(&world, &project, Vec::new());
         let outcome = wait(&world, &project).0.expect("post-merge");
         assert_eq!(
