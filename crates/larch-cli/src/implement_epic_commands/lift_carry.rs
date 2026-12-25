@@ -33,12 +33,16 @@ use larch_core::{
         is_token,
         lift_carry::{CarryGit, Decision, after_check, decide},
         operator_answers::Carry,
+        reviewed::HandMerge,
         same::{self, Verdict},
         table::project_of,
         timeline::is_full_sha,
     },
 };
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 /// `lift-carry`'s arguments.
 #[derive(Args)]
@@ -318,6 +322,29 @@ impl CarryGit for BareGit<'_> {
     }
 }
 
+/// The paths where each merge differs from what git makes of its parents,
+/// those git leaves in conflict among them (#9910).
+///
+/// # Errors
+/// A fetch, a commit or a comparison that failed.
+pub(super) fn resolved_paths(
+    source: &ObjectSource,
+    merges: &[HandMerge],
+) -> Result<Vec<String>, String> {
+    let bare = Bare::fetch(source)?;
+    let git = BareGit {
+        bare: &bare,
+        repository: bare.repository()?,
+    };
+    let mut paths = BTreeSet::new();
+    for merge in merges {
+        let (made, conflicted) = git.merge_tree(&merge.parent, &merge.target)?;
+        paths.extend(conflicted);
+        paths.extend(git.changed_paths(&made, &git.tree(&merge.id)?)?);
+    }
+    Ok(paths.into_iter().collect())
+}
+
 /// Rule 4: `checks same` gives `same` from `from` to `to`, else the one
 /// check after agreement completed at `to` with no blocking finding open.
 fn checked(bare: &Bare, step_dir: &Path, target: &str, from: &str, to: &str) -> Option<String> {
@@ -383,7 +410,7 @@ pub fn lift_carry(args: &LiftCarryArgs) -> Verb {
 }
 
 /// The PR's target, as the forge says.
-async fn target_of(forge: &dyn RunForge, pr: &str) -> Result<ObjectSource, String> {
+pub(super) async fn target_of(forge: &dyn RunForge, pr: &str) -> Result<ObjectSource, String> {
     let project = project_of(pr).ok_or_else(|| format!("`{pr}` is no PR"))?;
     let (change, url) = change_and_url(forge, pr, project).await?;
     Ok(ObjectSource {

@@ -270,6 +270,16 @@ impl Owner {
     }
 }
 
+/// Refuse a round `round` has not reserved.
+pub(super) fn reserved(dir: &Path, round: u32, step: &str) -> Result<(), String> {
+    if dir.join(format!("round-{round}")).exists() {
+        return Ok(());
+    }
+    Err(format!(
+        "round {round} of {step} is not reserved: reserve it with `round`"
+    ))
+}
+
 /// The PRs `round --prs` listed in reservation `round-<round>`; none for a
 /// round not reserved or reserved with no PR (`-`).
 fn reserved_prs(dir: &Path, round: u32) -> Vec<String> {
@@ -337,12 +347,9 @@ fn checked_round(run: &Run, args: &MergeTargetArgs) -> Result<Checked, String> {
                 "findings-{round}.md is no conflict round's file: reserve a round with `round`"
             ));
         }
-        Err(_) if dir.join(format!("round-{round}")).exists() => (false, None),
         Err(_) => {
-            return Err(format!(
-                "round {round} of {} is not reserved: reserve it with `round`",
-                args.step
-            ));
+            reserved(&dir, round, &args.step)?;
+            (false, None)
         }
     };
     let order = if written {

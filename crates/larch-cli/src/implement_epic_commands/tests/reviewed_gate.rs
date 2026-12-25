@@ -4,7 +4,7 @@
 //! fetch, a capped fix taken to its landing, a comment by another account, a
 //! forge read that fails, and protocol 1 unchanged.
 #[cfg(test)]
-mod reviewed_gate_tests {
+pub(in crate::implement_epic_commands::tests) mod reviewed_gate_tests {
     use super::super::{FakeWorkspace, World, block_on, check, lines, names, reviewed_at};
     use crate::implement_epic_commands::{
         Outcome, ReviewedArgs, StepArgs, StepOnlyArgs,
@@ -25,6 +25,57 @@ mod reviewed_gate_tests {
     const READ: &str = "its heads read by a review or check, nothing blocking open";
 
     /// A full SHA of one repeated hex digit.
+    /// The round files in `dir` of a step at the cap, read at `read`, whose
+    /// panel round 4 is answered fixed in `fix`.
+    pub(in crate::implement_epic_commands::tests) fn capped_at(
+        dir: &std::path::Path,
+        read: &str,
+        fix: &str,
+    ) {
+        reviewed_at(dir, read);
+        let file = |name: &str, text: &str| fs::write(dir.join(name), text).expect("round file");
+        file(
+            "findings-1-codex.md",
+            &format!("heads: {read}\n\n## 1. blocking: a bug\n\nx\n"),
+        );
+        file(
+            "triage-1.md",
+            "reviewers: codex\n\n## 1. accepted: a bug\nraised: codex-1\nseverity: blocking\nfix 1a (codex-1): mend it\n",
+        );
+        file(
+            "findings-1.md",
+            &format!(
+                "heads: {read}\n\n## 1. blocking: a bug\nFix 1a: mend it\nsettled: accepted\n"
+            ),
+        );
+        for m in [2, 3] {
+            let open = format!("## 1. blocking: a bug (open after round {m})");
+            let head = format!("heads: {read}\nsettled: none\nlater: none\n{open}\n");
+            file(&format!("findings-{m}-codex.md"), &format!("{head}x\n"));
+            file(
+                &format!("findings-{m}.md"),
+                &format!("{head}raised by: codex\nx\n"),
+            );
+        }
+        file(
+            "triage-4.md",
+            "reviewers: codex\n\n## 1. contested: a bug\nraised: check-1\nseverity: blocking\nfix 1a (check-1): mend it\n",
+        );
+        for party in ["owner", "codex"] {
+            file(
+                &format!("vote-4-1-{party}.md"),
+                "## 1. keep: it is real\nseverity: blocking\n",
+            );
+        }
+        file(
+            "findings-4.md",
+            &format!(
+                "heads: {read}\n\n## 1. blocking: a bug\nFix 1a: mend it\nsettled: agreed in round 1\n"
+            ),
+        );
+        file("answers-4.md", &format!("## 1. fixed in {fix}\n"));
+    }
+
     fn sha(digit: char) -> String {
         digit.to_string().repeat(40)
     }
@@ -90,45 +141,7 @@ mod reviewed_gate_tests {
         /// Three review rounds at `read`, a fourth's panel finding answered
         /// `fixed in <fix>`, the fix a commit on `read`.
         fn capped(&self, read: &str, fix: &str) {
-            reviewed_at(&self.dir(), read);
-            self.file(
-                "findings-1-codex.md",
-                &format!("heads: {read}\n\n## 1. blocking: a bug\n\nx\n"),
-            );
-            self.file(
-                "triage-1.md",
-                "reviewers: codex\n\n## 1. accepted: a bug\nraised: codex-1\nseverity: blocking\nfix 1a (codex-1): mend it\n",
-            );
-            self.file(
-                "findings-1.md",
-                &format!(
-                    "heads: {read}\n\n## 1. blocking: a bug\nFix 1a: mend it\nsettled: accepted\n"
-                ),
-            );
-            for m in [2, 3] {
-                let open = format!("## 1. blocking: a bug (open after round {m})");
-                let head = format!("heads: {read}\nsettled: none\nlater: none\n{open}\n");
-                self.file(&format!("findings-{m}-codex.md"), &format!("{head}x\n"));
-                self.file(
-                    &format!("findings-{m}.md"),
-                    &format!("{head}raised by: codex\nx\n"),
-                );
-            }
-            self.file(
-                "triage-4.md",
-                "reviewers: codex\n\n## 1. contested: a bug\nraised: check-1\nseverity: blocking\nfix 1a (check-1): mend it\n",
-            );
-            for party in ["owner", "codex"] {
-                self.file(
-                    &format!("vote-4-1-{party}.md"),
-                    "## 1. keep: it is real\nseverity: blocking\n",
-                );
-            }
-            self.file(
-                "findings-4.md",
-                &format!("heads: {read}\n\n## 1. blocking: a bug\nFix 1a: mend it\nsettled: agreed in round 1\n"),
-            );
-            self.file("answers-4.md", &format!("## 1. fixed in {fix}\n"));
+            capped_at(&self.dir(), read, fix);
             self.world
                 .forge
                 .state()

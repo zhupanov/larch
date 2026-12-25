@@ -200,8 +200,7 @@ pub async fn answered_heads<F: RunForge + ?Sized>(
     let file = format!("answers-{round}.md");
     let conflicts: Vec<u32> = files
         .get(&format!("findings-{round}.md"))
-        .map(|text| findings(text))
-        .unwrap_or_default()
+        .map_or_default(|text| findings(text))
         .iter()
         .filter(|(number, _, heading, _)| conflict_form(heading, *number))
         .map(|(number, ..)| *number)
@@ -1222,7 +1221,7 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
                 continue;
             };
             let answers = step.files.get(&format!("answers-{round}.md"));
-            excused.extend(answers.map(|text| fixes_of(text)).unwrap_or_default());
+            excused.extend(answers.map_or_default(|text| fixes_of(text)));
         }
         let mut merges: Vec<HandMerge> = Vec::new();
         for id in own.iter().filter(|id| past.contains(id)) {

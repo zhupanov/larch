@@ -9,15 +9,18 @@ mod real_trees_tests {
         lift_carry::lift_carry_tests::git,
         lifts_landing::lifts_landing_tests::{By, Lifting},
         names, reviewed_at,
+        reviewed_gate::reviewed_gate_tests::capped_at,
     };
     use crate::implement_epic_commands::{
-        LandArgs, ReviewedArgs,
+        CheckWorkerArgs, LandArgs, Outcome, ReviewedArgs,
         checks::{self, ChecksArgs},
         landing::{land_verb, record_landing},
         lift_carry::Bare,
         locks::set_test_locks,
+        resolving::{ResolutionArgs, resolution},
         reviewing::reviewed,
         same::first_same,
+        steps::check_worker,
     };
     use clap::Parser;
     use larch_core::implement_epic::{
@@ -462,6 +465,196 @@ mod real_trees_tests {
             history(&repo, &step, &[&kept, &edited]);
             let found = last_fix(&step, &kept, &edited, &edited);
             assert_eq!(found, Ok((edited.clone(), step.pr)), "{kind:?}");
+        }
+    }
+
+    #[derive(Parser)]
+    struct WorkerCli {
+        #[command(flatten)]
+        args: CheckWorkerArgs,
+    }
+
+    /// A step past its cap, read at the first of `ids` and fixed in the second,
+    /// its PR at the last; `ids` in order, each holding those before it.
+    fn past_the_cap(repo: &Repo, kind: ForgeKind, ids: &[&String]) -> Lifting {
+        let (read, fix, head) = (ids[0], ids[1], ids[ids.len() - 1]);
+        let step = moved(repo, kind, read, head);
+        let mut table = step.world.run.table().expect("table");
+        table.get_mut("s1").expect("s1").head = vec![head.clone()];
+        step.world.run.save_table(&table).expect("table");
+        capped_at(&step.world.run.step_dir("s1").expect("dir"), read, fix);
+        history(repo, &step, ids);
+        let project = step.pr.split(['#', '!']).next().expect("project");
+        let mut state = step.world.forge.state();
+        for (at, id) in ids.iter().enumerate() {
+            for later in &ids[at + 1..] {
+                let key = format!("{project}:{id}:{later}");
+                state.merge_bases.insert(key, (*id).clone());
+            }
+        }
+        drop(state);
+        step
+    }
+
+    fn write(step: &Lifting, name: &str, text: &str) {
+        let dir = step.world.run.step_dir("s1").expect("dir");
+        fs::write(dir.join(name), text).expect("round file");
+    }
+
+    /// The gate's own line at `head`.
+    fn gate_line(step: &Lifting, head: &str) -> String {
+        let outcome = reviewed(&ReviewedArgs {
+            run: step.world.run.dir.clone(),
+            step: "s1".to_owned(),
+            prs: vec![step.pr.clone()],
+            heads: vec![head.to_owned()],
+            merged: Vec::new(),
+            fetch: false,
+        });
+        last(&outcome.expect("judged").lines)
+    }
+
+    /// The check a fixer runs on `answers` to round 4 before it ends.
+    fn answers_check(step: &Lifting, answers: &str) -> Outcome {
+        write(step, "candidate-answers-4.md", answers);
+        let run = step.world.run.dir.display().to_string();
+        let dir = format!("{run}/steps/s1");
+        let (file, findings) = (
+            format!("{dir}/candidate-answers-4.md"),
+            format!("{dir}/findings-4.md"),
+        );
+        let mut args = vec!["check", "--kind", "answers", "--run", &run, "--step", "s1"];
+        args.extend(["--file", &file, "--findings", &findings, "--prs", &step.pr]);
+        args.extend(["--fixed", "1", "--disputed", "0", "--later", "0"]);
+        check_worker(&WorkerCli::try_parse_from(args).expect("parses").args).expect("checked")
+    }
+
+    /// A PR read, then fixed past the cap: the repository and the two heads.
+    fn fixed_past_the_cap() -> (Repo, String, String) {
+        let repo = Repo::new(&blocks(1, 1));
+        let read = repo.commit(&[("f", blocks(8, 1).as_bytes())]);
+        let fix = repo.commit(&[("f", blocks(9, 1).as_bytes())]);
+        (repo, read, fix)
+    }
+
+    /// #9910, acceptance 1: the fixer's file has the fix named, the target
+    /// merged in after it, and the landing takes that.
+    #[test]
+    fn a_clean_merge_of_the_target_after_the_last_fix_lands() {
+        let (repo, read, fix) = fixed_past_the_cap();
+        repo.advance(&[("g", b"target\n")]);
+        let head = repo.update("merge");
+        for kind in KINDS {
+            let step = past_the_cap(&repo, kind, &[&read, &fix, &head]);
+            // The merge repairs nothing: the check says so to the fixer.
+            let merge = answers_check(&step, &format!("## 1. fixed in {head}\n"));
+            assert_eq!(merge.code, 1);
+            assert!(
+                merge.lines[0].contains("only merges the target of"),
+                "{:?}",
+                merge.lines
+            );
+            let named = answers_check(&step, &format!("## 1. fixed in {fix}\n"));
+            assert_eq!((named.code, named.lines.len()), (0, 1), "{:?}", named.lines);
+            assert_eq!(last(&step.land()), "merged s1", "{kind:?}");
+        }
+    }
+
+    /// #9910, acceptance 2: the resolution alone gets a round, and its one
+    /// check lets the step land past the cap, with no new review round.
+    #[test]
+    fn a_resolution_by_hand_after_the_last_fix_is_held_until_it_is_read() {
+        let (repo, read, fix) = fixed_past_the_cap();
+        repo.advance(&[("f", blocks(5, 1).as_bytes()), ("g", b"target\n")]);
+        repo.git(&["merge", "-q", "--no-ff", "main"]);
+        let head = repo.commit(&[("f", blocks(7, 1).as_bytes())]);
+        for kind in KINDS {
+            let step = past_the_cap(&repo, kind, &[&read, &fix, &head]);
+            let unread = "resolved by hand, and no reviewer has read that";
+            // No fault of the fixer's: its owner has the resolution read.
+            let named = answers_check(&step, &format!("## 1. fixed in {fix}\n"));
+            assert_eq!((named.code, named.lines.len()), (0, 2), "{:?}", named.lines);
+            assert!(named.lines[1].starts_with(&format!("unread {head} ")));
+            let line = last(&step.land());
+            assert!(
+                line.starts_with("blocked no review of "),
+                "{kind:?}: {line}"
+            );
+            assert!(line.contains(unread), "{kind:?}: {line}");
+            // Naming the merge as the fix is no way past the reading.
+            write(&step, "answers-4.md", &format!("## 1. fixed in {head}\n"));
+            assert!(gate_line(&step, &head).contains(unread));
+            write(&step, "answers-4.md", &format!("## 1. fixed in {fix}\n"));
+
+            let args = ResolutionArgs {
+                run: step.world.run.dir.clone(),
+                step: "s1".to_owned(),
+                round: 5,
+                prs: step.pr.clone(),
+            };
+            let refused = resolution(&args).map(|_| ()).expect_err("no round");
+            assert!(
+                refused.contains("round 5 of s1 is not reserved"),
+                "{refused}"
+            );
+            write(&step, "round-5", "now\t-\n");
+            let line = format!("read {} {fix} {head} f", step.pr);
+            assert_eq!(
+                resolution(&args).expect("written").lines,
+                ["wrote findings-5.md".to_owned(), line]
+            );
+            let answer = format!("## 1. fixed in {head}: resolved by fixer; both kept\n");
+            write(&step, "answers-5.md", &answer);
+            assert!(
+                gate_line(&step, &head).contains(unread),
+                "answered, not read"
+            );
+            write(&step, "after-6.md", "after: 5\n");
+            let codex = format!("heads: {head}\nsettled: 1\nlater: none\n");
+            write(&step, "findings-6-codex.md", &codex);
+            let merged = format!("heads: {head}\nafter: 5\nsettled: 1\nlater: none\n");
+            write(&step, "findings-6.md", &merged);
+            assert_eq!(last(&step.land()), "merged s1", "{kind:?}");
+
+            // With no reviewer to be had, the record of that ends the hold.
+            let step = past_the_cap(&repo, kind, &[&read, &fix, &head]);
+            write(&step, "round-5", "now\t-\n");
+            resolution(&ResolutionArgs {
+                run: step.world.run.dir.clone(),
+                ..args
+            })
+            .expect("written");
+            write(&step, "answers-5.md", &answer);
+            write(&step, "after-6.md", "after: 5\n");
+            write(&step, "exhausted-6.md", "exhausted: 5\n");
+            assert!(
+                gate_line(&step, &head).starts_with("reviewed\t"),
+                "{kind:?}"
+            );
+        }
+    }
+
+    /// #9910, acceptance 3: a commit past the last fix is refused as before,
+    /// under a merge of the target too, and the fixer's check says it first.
+    #[test]
+    fn a_push_after_the_last_fix_that_is_no_merge_of_the_target_is_refused() {
+        let (repo, read, fix) = fixed_past_the_cap();
+        let push = repo.commit(&[("h", b"unread\n")]);
+        repo.advance(&[("g", b"target\n")]);
+        let merge = repo.update("merge");
+        for kind in KINDS {
+            for ids in [&[&read, &fix, &push][..], &[&read, &fix, &push, &merge]] {
+                let step = past_the_cap(&repo, kind, ids);
+                let refused = "a push after the last fix";
+                let checked = answers_check(&step, &format!("## 1. fixed in {fix}\n"));
+                assert_eq!(checked.code, 1);
+                assert!(checked.lines[0].contains(refused), "{:?}", checked.lines);
+                let line = last(&step.land());
+                assert!(line.contains(refused), "{kind:?}: {line}");
+                // Named as the fix, the last commit is what lands.
+                let named = answers_check(&step, &format!("## 1. fixed in {push}\n"));
+                assert_eq!(named.code, 0, "{:?}", named.lines);
+            }
         }
     }
 

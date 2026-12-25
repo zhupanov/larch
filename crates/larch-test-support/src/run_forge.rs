@@ -2379,10 +2379,10 @@ impl RunForge for FakeRunForge {
         from: &'a str,
         to: &'a str,
     ) -> RunFuture<'a, Vec<String>> {
-        boxed(self.check("commits_between").and_then(|()| {
+        boxed(self.check("commits_between").map(|()| {
             let state = self.state();
             if let Some(history) = state.histories.get(&format!("{project}:{from}...{to}")) {
-                return Ok(history.clone());
+                return history.clone();
             }
             // None set: the commits with known parents, `to` back to `from`.
             let mut history: Vec<String> = Vec::new();
@@ -2397,7 +2397,7 @@ impl RunForge for FakeRunForge {
                 }
             }
             drop(state);
-            Ok(history)
+            history
         }))
     }
 
