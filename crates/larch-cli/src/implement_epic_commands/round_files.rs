@@ -11,6 +11,7 @@ use super::{
     Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs, Run, Verb, all_file_names,
     binding::{is_gitlab, with_forge},
     bindings, checkpoint, file_names, locks,
+    posting::{self, Confirmed, UNCONFIRMED_EXIT, Unposted},
     publishing::{Destination, establish, hold_prs},
     round_inputs::drop_foreign,
     write_atomic,
@@ -632,6 +633,7 @@ pub fn round(args: &RoundArgs) -> Verb {
     let mut lines = with_forge(&opened.epic(), async |forge, _| {
         fetch(forge, &opened, &context).await
     })?;
+    hold_unconfirmed(&context)?;
     let number = reserve_locked(&context, seconds)?;
     lines.push(format!("round {number}"));
     Ok(Outcome::ok(lines))
@@ -653,6 +655,12 @@ fn reserve_locked(context: &Context, seconds: f64) -> Result<u32, String> {
     Ok(number)
 }
 
+/// Refuse a further round while a post of the step's is not confirmed (#9525).
+fn hold_unconfirmed(context: &Context) -> Result<(), String> {
+    posting::unconfirmed(&context.dir)?
+        .map_or(Ok(()), |why| Err(format!("no round was reserved: {why}")))
+}
+
 /// `round-post`: post the file on `--pr`, the same text of it only once.
 pub fn round_post(args: &RoundPostArgs) -> Verb {
     let run = Run::open(&args.run)?;
@@ -661,26 +669,39 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
         .as_deref()
         .ok_or_else(|| "round-post needs --pr under protocol 2".to_owned())?;
     check_pr(&run, pr)?;
+    if let Some(question) = &args.answered {
+        return posting::resolve(args, question, pr);
+    }
     let context = Context::new(&run, &args.step, &[pr.to_owned()])?;
     with_forge(&run.epic(), async |forge, _| {
         let what = args.what.as_deref();
         let round = Kind::of(&args.file).and_then(Kind::round);
         let to = establish(forge, &run, &args.step, pr, round).await?;
         let text = to.read(&args.file)?;
-        let there = post_once(forge, &to, &context.prs, &args.file, &text, what).await?;
-        let word = if there { "there" } else { "posted" };
-        Ok(Outcome::ok(vec![format!("{word} {pr} {}", args.file)]))
+        match post_once(forge, &to, &context.prs, &args.file, &text, what).await {
+            Ok(there) => {
+                let word = if there { "there" } else { "posted" };
+                Ok(Outcome::ok(vec![format!("{word} {pr} {}", args.file)]))
+            }
+            Err(Unposted::Pending(question)) => {
+                let line = format!("pending {pr} {} {question}", args.file);
+                Ok(Outcome::with_code(vec![line], UNCONFIRMED_EXIT))
+            }
+            Err(Unposted::Failed(why)) => Err(why),
+        }
     })
 }
 
 /// Post `content` as `file` on `pr`, once, saying what it is with `what` (else
 /// from its name): `true` when the run's account posted the same text of it
 /// there already, nothing posted. So a post that landed and was refused all
-/// the same is not posted twice (#9465). A triage is judged by the comments of
+/// the same is not posted twice (#9465), nor is one confirmed and deleted
+/// since, or whose outcome is unknown (#9525). A triage is judged by the comments of
 /// `prs`, the step's PRs as [`fetch`] reads them, `pr` among them (#9851).
 ///
 /// # Errors
-/// A triage that would not count, a forge read or post that fails.
+/// A triage that would not count, a forge read or post that fails, or a post
+/// nothing shows to be there or not.
 pub(super) async fn post_once(
     forge: &dyn RunForge,
     to: &Destination,
@@ -688,43 +709,41 @@ pub(super) async fn post_once(
     file: &str,
     content: &str,
     what: Option<&str>,
-) -> Result<bool, String> {
+) -> Result<bool, Unposted> {
     to.check(file, content)?;
-    let (step, pr) = (to.step.as_str(), to.pr.as_str());
-    let what = what.map_or_else(|| rounds::describe(file), str::to_owned);
-    let body = rounds::compose_protocol_two_comment(step, file, &what, content)?;
-    let kept = redact_issue_text_outbound(&body).map_err(|error| error.to_string())?;
-    let account = run_account(forge).await?;
-    let there = if rounds::triage_round(file).is_some() {
-        let comments = public_comments(forge, prs).await?;
-        rounds::triage_there(step, file, &kept, &comments, &account)
-            .map_err(|why| format!("{file} was not posted: {why}"))?
+    let step = to.step.as_str();
+    // A triage is judged by every PR of the step.
+    let triages = if rounds::triage_round(file).is_some() {
+        Some(public_comments(comments_of(forge, prs).await?))
     } else {
-        let comments = public_comments(forge, &[pr.to_owned()]).await?;
-        rounds::posted_already(step, &kept, &comments, &account)
+        None
     };
-    if !there {
-        forge
-            .post_comment(pr, &kept)
-            .await
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(there)
+    let there = |kept: Option<&str>, comments: &[rounds::IdComment], account: &str| {
+        let kept = kept.unwrap_or_default();
+        triages.as_ref().map_or_else(
+            || {
+                let comments = public_comments(comments.to_vec());
+                Ok(rounds::posted_already(step, kept, &comments, account))
+            },
+            |triages| {
+                rounds::triage_there(step, file, kept, triages, account)
+                    .map_err(|why| format!("{file} was not posted: {why}"))
+            },
+        )
+    };
+    let done = posting::publish(forge, to, file, what, Ok(content), &there).await?;
+    Ok(done != Confirmed::Posted)
 }
 
-/// [`comments_of`] in their public form, to compare a post with: an older
-/// GitLab comment holds its text as written, and is no other post for it.
-async fn public_comments(
-    forge: &dyn RunForge,
-    prs: &[String],
-) -> Result<Vec<rounds::IdComment>, String> {
-    let mut comments = comments_of(forge, prs).await?;
+/// `comments` in their public form, to compare a post with: an older GitLab
+/// comment holds its text as written, and is no other post for it.
+fn public_comments(mut comments: Vec<rounds::IdComment>) -> Vec<rounds::IdComment> {
     for comment in &mut comments {
         if let Ok(body) = redact_issue_text_outbound(&comment.body) {
             comment.body = body;
         }
     }
-    Ok(comments)
+    comments
 }
 
 /// `round-fetch`: read every PR of the step.
@@ -759,6 +778,7 @@ pub fn round_review(args: &RoundFetchArgs) -> Verb {
         ));
         return Ok(Outcome::with_code(lines, 3));
     }
+    hold_unconfirmed(&context)?;
     let number = reserve(&context)?;
     drop(lock);
     lines.push(format!("review {} of {REVIEW_CAP}", ran.len() + 1));
@@ -855,27 +875,31 @@ pub(super) async fn post_text(
     file: &str,
     local: Result<&str, &String>,
 ) -> (String, Result<Option<String>, String>) {
-    let (step, pr) = (to.step.as_str(), to.pr.as_str());
-    let there = to.counting(forge, file).await.ok().flatten();
-    if let Some(text) = there {
-        return (format!("posted {file} there already"), Ok(Some(text)));
-    }
-    let body = local.map_err(Clone::clone).and_then(|local| {
+    let there = |_: Option<&str>, comments: &[rounds::IdComment], account: &str| {
+        Ok(rounds::select(&to.step, comments, account)
+            .files
+            .contains_key(file))
+    };
+    let content = local.map_err(Clone::clone).and_then(|local| {
         to.check(file, local)?;
-        rounds::compose_protocol_two_comment(step, file, &rounds::describe(file), local)
+        Ok(local)
     });
-    let posted = match body {
-        Ok(body) => forge
-            .post_comment(pr, &body)
-            .await
-            .map_err(|error| error.to_string()),
-        Err(why) => Err(why),
-    };
+    let posted = posting::publish(forge, to, file, None, content, &there).await;
+    let mut chosen = to.counting(forge, file).await;
     let line = match posted {
-        Ok(_) => format!("posted {file}"),
-        Err(why) => format!("unposted {file} {why}"),
+        Ok(Confirmed::Posted) => format!("posted {file}"),
+        Ok(Confirmed::There) => format!("posted {file} there already"),
+        Ok(Confirmed::Gone) => {
+            // Confirmed once: its text stands, and is not posted again.
+            if let (Ok(None), Ok(local)) = (&chosen, local) {
+                chosen = Ok(Some(local.to_owned()));
+            }
+            format!("posted {file} there already, deleted since")
+        }
+        Err(Unposted::Pending(question)) => format!("pending {file} {question}"),
+        Err(Unposted::Failed(why)) => format!("unposted {file} {why}"),
     };
-    (line, to.counting(forge, file).await)
+    (line, chosen)
 }
 
 /// The read-back of [`post_text_and_adopt`]: adopt `chosen`, the text

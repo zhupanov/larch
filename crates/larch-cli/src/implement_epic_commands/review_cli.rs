@@ -25,6 +25,7 @@ use super::{
     bindings,
     clone::{Git, failed, git_ref},
     file_names, locks, looping, named_step,
+    posting::UNCONFIRMED_EXIT,
     publishing::{Destination, establish},
     read_file, real_dir,
     reviewers::read_pins,
@@ -549,6 +550,7 @@ async fn keep_there(
                     lines.push(line);
                     Ok(())
                 }
+                Posted::Unconfirmed => Err(Unheld::Unposted(target.file.clone())),
                 Posted::Failed(why) => Err(Unheld::Unconfirmed(why)),
             }
         }
@@ -1114,7 +1116,7 @@ impl Target {
                         "unposted {} its session {} {why}",
                         self.file, session.file
                     ));
-                    return Posted::Done;
+                    return Posted::Unconfirmed;
                 }
                 Err(Unconfirmed::Refused(why)) => return Posted::Failed(why),
             }
@@ -1127,12 +1129,11 @@ impl Target {
                     "unposted {} the PR's comments could not be read: {why}",
                     self.file
                 ));
-                return Posted::Done;
+                return Posted::Unconfirmed;
             }
             Ok(Some(_)) => {
                 let posted = post_and_adopt(forge, to, &self.file, self.seconds).await;
-                self.extend_adopted(lines, posted);
-                return Posted::Done;
+                return self.extend_adopted(lines, posted);
             }
             Ok(None) => {}
         }
@@ -1144,8 +1145,7 @@ impl Target {
             Err(posted) => return posted,
         };
         let posted = post_text_and_adopt(forge, to, &self.file, &local, self.seconds).await;
-        self.extend_adopted(lines, posted);
-        Posted::Done
+        self.extend_adopted(lines, posted)
     }
 
     /// Post a session file and read it back: the id the PR holds, else
@@ -1196,15 +1196,23 @@ impl Target {
     }
 
     /// The post's lines; an answer adopted from the PR loses its writer
-    /// record: it is the PR's session's.
-    fn extend_adopted(&self, lines: &mut Vec<String>, posted: Vec<String>) {
+    /// record: it is the PR's session's. Only one read back is confirmed.
+    fn extend_adopted(&self, lines: &mut Vec<String>, posted: Vec<String>) -> Posted {
         if posted
             .last()
             .is_some_and(|line| *line == format!("adopted {}", self.file))
         {
             let _ = fs::remove_file(self.dir.join(panel_sessions::writer_file(&self.file)));
         }
+        let confirmed = posted
+            .last()
+            .is_some_and(|line| !line.starts_with("un") && posted[0].starts_with("posted "));
         lines.extend(posted);
+        if confirmed {
+            Posted::Done
+        } else {
+            Posted::Unconfirmed
+        }
     }
 
     /// The answer's writer record, `None` for none or one in no valid form.
@@ -1290,7 +1298,7 @@ impl Target {
                                 "unposted {} its session {} {why}",
                                 self.file, session.file
                             ));
-                            return Err(Posted::Done);
+                            return Err(Posted::Unconfirmed);
                         }
                         Err(Unconfirmed::Refused(why)) => return Err(Posted::Failed(why)),
                     }
@@ -1318,7 +1326,7 @@ impl Target {
             "unposted {} its writer record changed while it was read",
             self.file
         ));
-        Err(Posted::Done)
+        Err(Posted::Unconfirmed)
     }
 
     /// The answer's text, checked for its post; else the line that says why
@@ -1326,7 +1334,7 @@ impl Target {
     fn checked(&self, to: &Destination, lines: &mut Vec<String>) -> Result<String, Posted> {
         to.read(&self.file).map_err(|why| {
             lines.push(format!("unposted {} {why}", self.file));
-            Posted::Done
+            Posted::Unconfirmed
         })
     }
 
@@ -1420,8 +1428,11 @@ impl Target {
 
 /// How a post ended.
 enum Posted {
-    /// Posted, adopted, or left for attempt 2 as its lines say.
+    /// Posted, or adopted.
     Done,
+    /// Not known to be on the PR, as its lines say: the answer is kept, and
+    /// the same call again posts it with no CLI.
+    Unconfirmed,
     /// The answer was set aside, as this line says.
     SetAside(String),
     /// Nothing set aside or posted: the call fails, exit 2.
@@ -1558,6 +1569,15 @@ fn end_of(
     }
 }
 
+/// The end of a call whose answer is there and not confirmed on the PR (#9525):
+/// `pending <file>` when only the operator can say, else `unconfirmed <file>`.
+fn unconfirmed_outcome(mut lines: Vec<String>, file: &str) -> Outcome {
+    let pending = lines.iter().any(|line| line.starts_with("pending "));
+    let word = if pending { "pending" } else { "unconfirmed" };
+    lines.push(format!("{word} {file}"));
+    Outcome::with_code(lines, UNCONFIRMED_EXIT)
+}
+
 impl End {
     /// The call's usage status; a failed call's staging directory removed.
     fn status(&self, staged: &Staged) -> &'static str {
@@ -1586,6 +1606,7 @@ impl End {
                     lines.push(format!("{} {file}", written.word()));
                     Outcome::ok(lines)
                 }
+                Posted::Unconfirmed => unconfirmed_outcome(lines, file),
                 // Written or kept in a session not the PR's: the retry
                 // answers in the PR's.
                 Posted::SetAside(why) | Posted::Failed(why) => {
@@ -1651,7 +1672,7 @@ fn mark_lost(request: &Request, target: &Target, session: &Session) -> String {
 async fn post_codex_total(forge: &dyn RunForge, to: &Destination, file: &str) -> String {
     let posted = match to.read(file) {
         Ok(content) => post_once(forge, to, &[], file, &content, None).await,
-        Err(why) => Err(why),
+        Err(why) => Err(why.into()),
     };
     match posted {
         Ok(true) => format!("posted {file} there already"),

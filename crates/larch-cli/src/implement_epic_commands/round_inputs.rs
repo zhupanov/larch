@@ -297,7 +297,7 @@ pub(super) async fn post_addition(
     match counts {
         Ok(Some(there)) if there == text => None,
         Ok(Some(_)) => Some(format!("unposted {file} {} holds another", to.pr)),
-        _ if posted.starts_with("unposted ") => Some(posted),
+        _ if !posted.starts_with("posted ") => Some(posted),
         Err(why) => Some(format!("unposted {file} it was not read back: {why}")),
         Ok(None) => Some(format!("unposted {file} it was not read back")),
     }

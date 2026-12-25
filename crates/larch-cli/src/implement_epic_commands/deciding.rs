@@ -203,7 +203,9 @@ pub fn decide(args: &DecideArgs) -> Verb {
         let mut posted = Vec::new();
         let to = establish(forge, &run, &step, &pr, Some(args.round)).await?;
         let prs = std::slice::from_ref(&pr);
-        let there = post_once(forge, &to, prs, &name, &content, None).await?;
+        let there = post_once(forge, &to, prs, &name, &content, None)
+            .await
+            .map_err(|why| why.to_string())?;
         posted.push(format!(
             "{} {pr} {name}",
             if there { "there" } else { "posted" }

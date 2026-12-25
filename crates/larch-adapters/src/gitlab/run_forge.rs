@@ -2568,7 +2568,15 @@ impl GitLabRunForge<'_> {
                 .create_issue_note(&project, iid, body, self.cancellation)
                 .await
         }
-        .map_err(|error| failure(&error))?;
+        .map_err(|error| match error.kind() {
+            // Refused for now: no note was made.
+            GitLabErrorKind::RateLimited => Failure::new(FailureKind::Rejected, error.to_string()),
+            // Also GitLab's word for a request that timed out.
+            GitLabErrorKind::Rejected if error.status() == Some(408) => {
+                Failure::new(FailureKind::Timeout, error.to_string())
+            }
+            _ => failure(&error),
+        })?;
         Ok(note.id.to_string())
     }
 

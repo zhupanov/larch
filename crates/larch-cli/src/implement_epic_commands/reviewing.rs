@@ -9,8 +9,8 @@
 //! are [`larch_core::implement_epic::reviewed`]'s.
 
 use super::{
-    Outcome, ReviewedArgs, Run, Verb, binding::with_forge, checkpoint, round_files, round_inputs,
-    steps,
+    Outcome, ReviewedArgs, Run, Verb, binding::with_forge, checkpoint, posting, round_files,
+    round_inputs, steps,
 };
 use larch_core::implement_epic::{
     agreement::RECHECK_FILE,
@@ -73,6 +73,9 @@ pub(super) async fn gate(
             eprintln!("{why}");
         }
     }
+    if let Some(blocked) = unconfirmed(step, &dir, heads)? {
+        return Ok(blocked);
+    }
     let verdict = reviewed::judge(
         forge,
         &judged(
@@ -110,7 +113,11 @@ pub(super) fn local(
     prs: &[String],
     heads: &[String],
 ) -> Result<Option<Verdict>, String> {
-    let (files, usage, recheck, _) = inputs(step, &run.step_dir(&step.name)?)?;
+    let dir = run.step_dir(&step.name)?;
+    if let Some(blocked) = unconfirmed(step, &dir, heads)? {
+        return Ok(Some(blocked));
+    }
+    let (files, usage, recheck, _) = inputs(step, &dir)?;
     Ok(reviewed::judge_local(&judged(
         step,
         &files,
@@ -119,6 +126,18 @@ pub(super) fn local(
         heads,
         migrated(run, step),
     )))
+}
+
+/// The verdict of a step with a round file whose post is not confirmed: a later
+/// session might never read it (#9525).
+fn unconfirmed(step: &Step, dir: &Path, heads: &[String]) -> Result<Option<Verdict>, String> {
+    if step.kind != StepKind::Issue {
+        return Ok(None);
+    }
+    Ok(posting::unconfirmed(dir)?.map(|why| Verdict::Blocked {
+        head: heads.join(","),
+        why,
+    }))
 }
 
 /// A step directory's files the gate reads: the trusted round files, the CLI

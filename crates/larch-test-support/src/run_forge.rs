@@ -648,7 +648,7 @@ impl FakeRunForge {
         state.landed_refusals -= 1;
         drop(state);
         Err(Failure::new(
-            FailureKind::Rejected,
+            FailureKind::Other,
             "protected-issue-mutation:comment-read-back-failed",
         ))
     }

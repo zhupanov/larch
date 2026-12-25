@@ -767,7 +767,8 @@ fn choose_vote(
 
 /// Whether the latest comment of the round file `name` counts: a thread, and
 /// a round's decisions (#9189), grow.
-fn latest_counts(name: &str) -> bool {
+#[must_use]
+pub fn latest_counts(name: &str) -> bool {
     name.starts_with("discuss-") || name.starts_with("decided-")
 }
 

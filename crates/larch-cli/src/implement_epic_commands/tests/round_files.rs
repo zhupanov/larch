@@ -18,7 +18,7 @@ mod round_files_tests {
     };
     use larch_core::implement_epic::{
         cost::cli::total_file_name,
-        forge::{Account, Comment, ForgeKind, RunForge},
+        forge::{Account, Comment, FailureKind, ForgeKind, RunForge},
         panel_pins::Role,
         rounds::{compose_comment, compose_protocol_two_comment, parse_comment},
         table::{StateTable, Step, StepKind, StepState},
@@ -115,6 +115,9 @@ mod round_files_tests {
             file: file.to_owned(),
             what: None,
             pr: Some(pr.to_owned()),
+            answered: None,
+            comment: None,
+            again: false,
         }))
     }
 
@@ -200,6 +203,9 @@ mod round_files_tests {
             file: file.to_owned(),
             what: None,
             pr: Some(pr.to_owned()),
+            answered: None,
+            comment: None,
+            again: false,
         })
     }
 
@@ -491,9 +497,11 @@ mod round_files_tests {
                 file: file.to_owned(),
                 what: None,
                 pr: Some(pr.clone()),
+                answered: None,
+                comment: None,
+                again: false,
             };
-            let refused = round_post(&args).expect_err("the read-back failed");
-            assert!(refused.contains("comment-read-back-failed"), "{refused}");
+            assert_eq!(post(&world, &pr, file), [format!("posted {pr} {file}")]);
             assert_eq!(bodies(&world, &pr).len(), 3, "the refused post landed");
             let landed = bodies(&world, &pr)[2].clone();
             assert!(!landed.contains(&token), "{landed}");
@@ -529,6 +537,108 @@ mod round_files_tests {
                     .body = written;
                 assert_eq!(post(&world, &pr, file), [format!("there {pr} {file}")]);
                 assert_eq!(bodies(&world, &pr).len(), 3);
+            }
+        }
+    }
+
+    /// `round-post`'s last line, posted or not.
+    fn ended(world: &World, pr: &str, file: &str) -> String {
+        try_post(world, pr, file).map_or_else(|why| why, |outcome| outcome.lines.join("\n"))
+    }
+
+    /// A world whose step has `answers-1.md`, ready to post.
+    fn with_answers(kind: ForgeKind) -> (World, String) {
+        let (world, pr, _) = world(kind);
+        fs::write(dir(&world).join("findings-1.md"), "## 1. not blocking: a\n").expect("list");
+        fs::write(dir(&world).join(ANSWERS), "## 1. later: no\n").expect("file");
+        (world, pr)
+    }
+
+    const ANSWERS: &str = "answers-1.md";
+
+    /// #9525: a lost reply is reconciled, a refusal tried again, and a post in
+    /// no reading is pending and never sent twice.
+    #[test]
+    fn a_post_is_sent_again_only_once_it_is_known_not_to_be_there() {
+        for kind in KINDS {
+            // The reply is lost, and the comment is found at once.
+            let (world, pr) = with_answers(kind);
+            world.forge.state().landed_refusals = 1;
+            assert_eq!(
+                ended(&world, &pr, ANSWERS),
+                format!("posted {pr} {ANSWERS}")
+            );
+            // The reply and the listing are lost: unknown, and settled later.
+            let (world, pr) = with_answers(kind);
+            {
+                let mut state = world.forge.state();
+                state.landed_refusals = 1;
+                state.pass_first.insert("comments".to_owned(), 1);
+                state.fail_times.insert("comments".to_owned(), 2);
+            }
+            for _ in 0..2 {
+                let line = ended(&world, &pr, ANSWERS);
+                assert!(line.contains("is unknown"), "{line}");
+                assert_eq!(bodies(&world, &pr).len(), 1);
+            }
+            let refused = round(&round_args(&world.run, &[&pr])).expect_err("not confirmed");
+            assert!(refused.contains(ANSWERS), "{refused}");
+            assert_eq!(ended(&world, &pr, ANSWERS), format!("there {pr} {ANSWERS}"));
+            // A confirmed comment that a person deleted stays deleted.
+            if let Some(change) = world.forge.state().changes.get_mut(&pr) {
+                change.comments.clear();
+            }
+            assert_eq!(ended(&world, &pr, ANSWERS), format!("there {pr} {ANSWERS}"));
+            assert!(bodies(&world, &pr).is_empty());
+
+            // Clearly refused: tried again.
+            let (world, pr) = with_answers(kind);
+            world
+                .forge
+                .script_refusal("post_comment", FailureKind::Rejected, "422");
+            assert!(ended(&world, &pr, ANSWERS).contains("422"));
+            assert_eq!(
+                ended(&world, &pr, ANSWERS),
+                format!("posted {pr} {ANSWERS}")
+            );
+
+            // No answer, and in no reading: pending, each time.
+            let (world, pr) = with_answers(kind);
+            let fails = ("post_comment".to_owned(), 1);
+            world.forge.state().fail_times.extend([fails]);
+            for _ in 0..3 {
+                let line = ended(&world, &pr, ANSWERS);
+                assert!(
+                    line.starts_with(&format!("pending {pr} {ANSWERS} ")),
+                    "{line}"
+                );
+                assert!(
+                    line.contains("sha256 ") && !line.contains("later"),
+                    "{line}"
+                );
+                assert!(bodies(&world, &pr).is_empty());
+            }
+            // Another account's comment of the text is not it; the run's own
+            // that shows up late, on the second reading, is.
+            let text = fs::read_to_string(dir(&world).join(ANSWERS)).expect("file");
+            comment(&world, &pr, "mallory", ANSWERS, &text);
+            assert!(ended(&world, &pr, ANSWERS).starts_with("pending "));
+            own(&world, &pr, ANSWERS, &text);
+            assert_eq!(ended(&world, &pr, ANSWERS), format!("there {pr} {ANSWERS}"));
+            assert_eq!(bodies(&world, &pr).len(), 2);
+        }
+    }
+
+    /// #9525: a thread that goes back to an earlier text is posted again.
+    #[test]
+    fn a_thread_that_goes_back_is_posted_a_third_time() {
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            for (at, text) in ["a", "b", "a"].iter().enumerate() {
+                fs::write(dir(&world).join("discuss-1-1.md"), format!("{text}\n")).expect("file");
+                let line = ended(&world, &pr, "discuss-1-1.md");
+                assert!(line.starts_with("posted "), "{line}");
+                assert_eq!(bodies(&world, &pr).len(), at + 1);
             }
         }
     }
@@ -1177,6 +1287,9 @@ mod round_files_tests {
                     file: "../x.md".to_owned(),
                     what: None,
                     pr: Some(pr.clone()),
+                    answered: None,
+                    comment: None,
+                    again: false,
                 })
                 .is_err()
             );
@@ -1187,6 +1300,9 @@ mod round_files_tests {
                     file: "missing-1.md".to_owned(),
                     what: None,
                     pr: Some(pr),
+                    answered: None,
+                    comment: None,
+                    again: false,
                 })
                 .is_err()
             );

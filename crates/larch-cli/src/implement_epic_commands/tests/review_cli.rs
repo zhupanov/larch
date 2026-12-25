@@ -2460,7 +2460,7 @@ fi
                     });
                     assert_eq!(
                         last(&outcome),
-                        format!("kept {VOTE}"),
+                        format!("unconfirmed {VOTE}"),
                         "{:?}",
                         outcome.lines
                     );
@@ -4259,6 +4259,9 @@ fi
                 file: file.to_owned(),
                 what: None,
                 pr: Some(self.prs[0].clone()),
+                answered: None,
+                comment: None,
+                again: false,
             }))
         }
 

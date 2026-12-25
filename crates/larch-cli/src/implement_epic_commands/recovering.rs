@@ -25,7 +25,7 @@ use larch_core::implement_epic::{
     cost::owner_step,
     evidence::Evidence,
     ledger::{BROKEN, LedgerRow},
-    operator_answers::Answered,
+    operator_answers::{Answered, Occurrence},
     table::{StateTable, StepKind, WaitingKind, one_line},
 };
 use std::{
@@ -610,9 +610,16 @@ fn names(why: &str, hold: &Hold) -> bool {
         && why.contains(&format!("({})", hold.who))
 }
 
-/// Take the operator's recorded answer to the question `reference` as the end
-/// of the agents it names.
-fn confirm(run: &Run, dir: &Path, reference: &str) -> Result<(), String> {
+/// The listed question `reference`, as it was asked, once the operator's
+/// answer to it is recorded.
+///
+/// # Errors
+/// Names a ref that is no listed question, or one with no recorded answer.
+pub(super) fn answered_question(
+    run: &Run,
+    reference: &str,
+) -> Result<(larch_core::implement_epic::table::WaitingRow, Occurrence), String> {
+    let dir = &loop_of(run).ok_or_else(|| format!("no loop holds an answer to {reference}"))?;
     let row = run
         .waiting()?
         .into_iter()
@@ -625,6 +632,13 @@ fn confirm(run: &Run, dir: &Path, reference: &str) -> Result<(), String> {
             "the operator's answer to {reference} is not recorded"
         ));
     }
+    Ok((row, asked))
+}
+
+/// Take the operator's recorded answer to the question `reference` as the end
+/// of the agents it names.
+fn confirm(run: &Run, dir: &Path, reference: &str) -> Result<(), String> {
+    let (row, _) = answered_question(run, reference)?;
     if !row.why.starts_with("Session ") || !row.why.contains(") broke off, ") {
         return Err(format!("{reference} asks of no broken session's agents"));
     }
