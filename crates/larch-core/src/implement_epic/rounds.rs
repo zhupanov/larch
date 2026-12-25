@@ -342,21 +342,6 @@ pub fn reviewer_findings_in_form(text: &str) -> bool {
             && (text.lines().any(|line| line.trim() == "result: none") || is_check(text)))
 }
 
-/// Whether a session file is in its form: a first line holding a session id.
-///
-/// The id is a run of 8 or more letters, digits, `-` and `_` with a digit in
-/// it, so an error text such as "Reviewer session unavailable" is not taken
-/// for one.
-#[must_use]
-pub fn session_in_form(text: &str) -> bool {
-    text.lines().next().is_some_and(|line| {
-        line.split(|character: char| {
-            !(character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
-        })
-        .any(|word| word.len() >= 8 && word.bytes().any(|byte| byte.is_ascii_digit()))
-    })
-}
-
 /// A compiled `findings-<n>.md` that is a check's: a `settled:` and a `later:`
 /// line before its first numbered heading.
 #[must_use]
@@ -479,7 +464,7 @@ pub fn is_codex_total(name: &str) -> bool {
 pub fn is_adoptable(name: &str) -> bool {
     matches!(
         Kind::of(name),
-        Some(Kind::Reviewer(..) | Kind::Vote(_) | Kind::Session)
+        Some(Kind::Reviewer(..) | Kind::Vote(..) | Kind::Session)
     )
 }
 
@@ -1092,11 +1077,6 @@ mod tests {
         assert!(!findings_in_form("## 2. blocking: a\n## 1. blocking: b\n"));
         assert!(!findings_in_form("## 2. blocking: a\n## 2. blocking: b\n"));
         assert!(!findings_in_form("## Findings\n"));
-        assert!(session_in_form("019ae1c2-session\n"));
-        assert!(!session_in_form("none\n"));
-        assert!(!session_in_form("Reviewer session unavailable\n"));
-        assert!(!session_in_form("Codex failed: timeout exceeded\n"));
-        assert!(session_in_form("3f2c9a1e-7d4b-4c1a-9e2f-0b6d8a5c4e21\n"));
         assert!(is_marker_vote("heads: abc\nnone: codex timed out\n"));
         assert!(!is_marker_vote("none: x\n1 yes\n"));
     }

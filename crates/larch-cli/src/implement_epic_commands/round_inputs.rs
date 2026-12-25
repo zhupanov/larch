@@ -7,18 +7,19 @@ use super::{
     cleaning::clones_dir,
     file_names,
     publishing::{Destination, establish},
-    read_optional_file, round_files,
+    read_optional_file,
+    round_files::{self, check_pr},
 };
 use larch_core::implement_epic::{
     checks::Files,
-    forge::{ChangeRequest, ChangeState, RunForge},
+    forge::{ChangeRequest, ChangeState, FailureKind, RunForge},
     inputs::{self, Inputs},
     reviewed::list_round,
     risk, rounds,
     staging::is_full_id,
     table::project_of,
 };
-use std::{fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path};
 
 /// Git's reflog words for a commit made in the clone itself, never a fetch,
 /// a checkout or a clone.
@@ -55,12 +56,14 @@ pub(super) fn source_of(
         })
 }
 
-/// The step's files that count, for a reviewer call.
+/// The step's files that count, for a reviewer call and for a post: what shows
+/// a destination or is posted is read as the gate reads it.
 ///
 /// # Errors
-/// A list of carried copies that cannot be read.
+/// A list of carried copies that cannot be read, and a file that counts but is
+/// no regular file, any link among them.
 pub(super) fn trusted(dir: &Path) -> Result<Files, String> {
-    round_files::trusted_files(dir, || round_files::read_carried(dir))
+    round_files::evidence_files(dir)
 }
 
 /// A check's starting heads: those of the round its findings came from.
@@ -165,21 +168,85 @@ pub(super) async fn associated(
     files: &Files,
     changes: &[ChangeRequest],
 ) -> Result<(), String> {
-    let table = run.table()?;
-    let row = table.get(step).ok_or_else(|| format!("no step `{step}`"))?;
-    let issue = row.issue.as_deref();
-    let known = known(run, step, files)?;
     for change in changes {
-        let named = issue.is_some_and(|issue| {
-            change.source_project.as_deref() == project_of(&change.reference)
-                && inputs::branch_of(&change.branch, issue)
-                && inputs::of_issue(&change.reference, &change.description, issue)
-        });
-        if !known.contains(&change.reference) && !named && !made_here(forge, dir, change).await? {
+        if !shown(forge, run, step, dir, files, change).await? {
             return Err(format!(
                 "{} is not shown to be step {step}'s: neither the state table, an earlier round nor a commit made in a clone of the step has it, and its branch is not `<the issue's number>-<name>` with `part of <the step's issue>` in its description",
                 change.reference
             ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether something but the call shows `change` to be `step`'s, by the rule of
+/// [`associated`].
+///
+/// # Errors
+/// A read that fails: it shows nothing either way.
+pub(super) async fn shown(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &str,
+    dir: &Path,
+    files: &Files,
+    change: &ChangeRequest,
+) -> Result<bool, String> {
+    let table = run.table()?;
+    let row = table.get(step).ok_or_else(|| format!("no step `{step}`"))?;
+    let named = row.issue.as_deref().is_some_and(|issue| {
+        change.source_project.as_deref() == project_of(&change.reference)
+            && inputs::branch_of(&change.branch, issue)
+            && inputs::of_issue(&change.reference, &change.description, issue)
+    });
+    let known = known(run, step, files)?.contains(&change.reference);
+    Ok(known || named || made_here(forge, dir, change).await?)
+}
+
+/// Take from `selection` each round's record that names a PR nothing shows to
+/// be the step's, with the additions to it: a `skipped` line for each. A record
+/// read from a PR shows its PRs to be the step's from then on, so it is held to
+/// the table, the trusted records and the forge first (#9786).
+///
+/// # Errors
+/// A forge read that fails, but for a PR that is not there.
+pub(super) async fn drop_foreign(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &str,
+    selection: &mut rounds::Selection,
+) -> Result<(), String> {
+    let dir = run.step_dir(step)?;
+    let files = trusted(&dir).unwrap_or_default();
+    let mut of_step: BTreeMap<String, bool> = known(run, step, &files)?
+        .into_iter()
+        .map(|pr| (pr, true))
+        .collect();
+    for record in inputs::records(step, &selection.files).collect::<Vec<_>>() {
+        for pr in record.references() {
+            if !of_step.contains_key(&pr) {
+                let is = check_pr(run, &pr).is_ok()
+                    && match forge.read_change(&pr).await {
+                        Ok(change) => shown(forge, run, step, &dir, &files, &change).await?,
+                        Err(error) if error.kind == FailureKind::NotFound => false,
+                        Err(error) => return Err(format!("cannot read {pr}: {error}")),
+                    };
+                of_step.insert(pr.clone(), is);
+            }
+            if of_step[&pr] {
+                continue;
+            }
+            let name = Inputs::file(record.round);
+            let addition = format!("inputs-{}-", record.round);
+            selection.files.remove(&name);
+            selection
+                .files
+                .retain(|file, _| !file.starts_with(&addition));
+            let id = selection.chosen.get(&name).map_or("", String::as_str);
+            selection.skipped.push(format!(
+                "skipped {name} comment {id}: it names {pr}, which is not shown to be step {step}'s"
+            ));
+            break;
         }
     }
     Ok(())
@@ -197,17 +264,21 @@ pub(super) fn recorded(files: &Files, prs: &[String]) -> bool {
 
 /// Settle `file` as `text`, or as what is there first, on `pr`, the step's
 /// first PR. A local file counts only as one of the trusted `files`: a carried
-/// copy is never posted, and gives way to what counts, which is returned.
+/// copy is never posted, and gives way to what counts, which is returned once
+/// it `fits` the call, before it is written.
 async fn settle(
     forge: &dyn RunForge,
     to: &Destination,
     files: &Files,
     (file, text): (&str, &str),
+    fits: impl Fn(&str) -> Result<(), String>,
 ) -> Result<String, String> {
     let local = files.get(file).map(String::as_str);
-    let (posted, counts) = round_files::post_text(forge, to, file, local.unwrap_or(text)).await;
+    let post = Ok(local.unwrap_or(text));
+    let (posted, counts) = round_files::post_text(forge, to, file, post).await;
     let counts = counts?
         .ok_or_else(|| format!("{posted}: {file} is not on {}, so no call starts", to.pr))?;
+    fits(&counts)?;
     if local != Some(counts.as_str()) {
         round_files::write_verified(&to.dir, file, &counts)?;
     }
@@ -221,7 +292,7 @@ pub(super) async fn post_addition(
     to: &Destination,
     (file, text): (&str, &str),
 ) -> Option<String> {
-    let (posted, counts) = round_files::post_text(forge, to, file, text).await;
+    let (posted, counts) = round_files::post_text(forge, to, file, Ok(text)).await;
     match counts {
         Ok(Some(there)) if there == text => None,
         Ok(Some(_)) => Some(format!("unposted {file} {} holds another", to.pr)),
@@ -378,13 +449,17 @@ pub(super) async fn bind(
         }
     }
     let to = establish(forge, run, &own.step, call.pr, Some(own.round)).await?;
-    let text = settle(forge, &to, &files, (&name, &own.text())).await?;
-    let bound = Inputs::parse(&text)
-        .filter(|bound| (&bound.step, bound.round) == (&own.step, own.round))
-        .ok_or_else(|| format!("{name} is no record of round {}", own.round))?;
-    if let Some(why) = bound.differs(own) {
-        return Err(format!("round {} was asked of {why}", own.round));
-    }
+    let bound = |text: &str| {
+        let bound = Inputs::parse(text)
+            .filter(|bound| (&bound.step, bound.round) == (&own.step, own.round))
+            .ok_or_else(|| format!("{name} is no record of round {}", own.round))?;
+        bound.differs(own).map_or(Ok(bound), |why| {
+            Err(format!("round {} was asked of {why}", own.round))
+        })
+    };
+    let fits = |text: &str| bound(text).map(drop);
+    let text = settle(forge, &to, &files, (&name, &own.text()), fits).await?;
+    let bound = bound(&text)?;
     let unposted = post_missing(forge, &to, own.round).await;
     if !unposted.is_empty() {
         return Err(unposted.join("; "));
@@ -392,13 +467,16 @@ pub(super) async fn bind(
     if let Some((reviewer, findings)) = &call.part {
         bound.planned(reviewer, findings)?;
         let (file, part) = inputs::assignment(&text, own.round, reviewer, findings);
-        let counts = settle(forge, &to, &files, (&file, &part)).await?;
-        if counts != part {
-            return Err(format!(
+        let fits = |counts: &str| {
+            if counts == part {
+                return Ok(());
+            }
+            Err(format!(
                 "{file} gives {reviewer} another part of round {}",
                 own.round
-            ));
-        }
+            ))
+        };
+        settle(forge, &to, &files, (&file, &part), fits).await?;
     }
     Ok(Some(text))
 }

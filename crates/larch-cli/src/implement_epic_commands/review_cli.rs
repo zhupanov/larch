@@ -55,7 +55,7 @@ use larch_core::{
         panel_answer::{self, CheckGround, Grammar, VoteGround},
         panel_pins::{Cli, PanelPins, Role},
         panel_sessions::{self, Disposition, SessionChoice, Writer},
-        rounds,
+        read_evidence, rounds,
         settings::{ProbeLimits, cli_limits, reviewers_setting, round_lock_seconds_setting},
         staging::{
             counts_for_highest, filter_answers, filter_findings, finding_numbers, forge_merge_base,
@@ -844,7 +844,8 @@ impl Session {
                 held: None,
             });
         };
-        let id = panel_sessions::session_id(&file, &read_file(&dir.join(&file))?)?;
+        let text = read_evidence(&dir.join(&file))?.ok_or_else(|| format!("no {file}"))?;
+        let id = panel_sessions::session_id(&file, &text)?;
         let lost = fs::read_to_string(dir.join(panel_sessions::lost_file(cli)))
             .ok()
             .map(|text| text.trim().to_owned());
@@ -1082,7 +1083,7 @@ impl Target {
         let (Some(pr), Some(to)) = (&request.post, &self.to) else {
             return Posted::Done;
         };
-        let pr_session = if self.dir.join(&session.file).is_file() {
+        let pr_session = if fs::symlink_metadata(self.dir.join(&session.file)).is_ok() {
             match self
                 .post_session(forge, request, pr, &session.file, lines)
                 .await
@@ -1116,7 +1117,7 @@ impl Target {
             Ok(None) => {}
         }
         let local = match self
-            .settle(forge, request, pr, session, pr_session, lines)
+            .settle(forge, request, (pr, to), session, pr_session, lines)
             .await
         {
             Ok(local) => local,
@@ -1142,14 +1143,15 @@ impl Target {
         let Some(to) = &self.to else {
             return Err(Unconfirmed::Not(SESSION_UNPOSTED));
         };
-        let local = match read_file(&self.dir.join(file)) {
+        let local = match to.local(file) {
             Ok(local) => local,
             Err(why) => {
                 lines.push(format!("unposted {file} {why}"));
                 return Err(Unconfirmed::Not(SESSION_UNPOSTED));
             }
         };
-        let (posted, chosen) = post_text(forge, to, file, &local).await;
+        let post = to.read(file);
+        let (posted, chosen) = post_text(forge, to, file, post.as_deref()).await;
         let went = posted.starts_with("posted ");
         lines.push(posted);
         if let Ok(Some(text)) = &chosen {
@@ -1198,7 +1200,7 @@ impl Target {
         &self,
         forge: &dyn RunForge,
         request: &Request,
-        pr: &str,
+        (pr, to): (&str, &Destination),
         session: &Session,
         mut pr_session: Option<String>,
         lines: &mut Vec<String>,
@@ -1256,13 +1258,6 @@ impl Target {
                     continue;
                 }
             }
-            let text = match read_file(&self.path()) {
-                Ok(text) => text,
-                Err(why) => {
-                    lines.push(format!("unposted {} {why}", self.file));
-                    return Err(Posted::Done);
-                }
-            };
             let writer = self.writer();
             if writer != seen {
                 continue;
@@ -1274,7 +1269,10 @@ impl Target {
                 pr_session.as_deref(),
                 substitute.as_deref(),
             ) {
-                None | Some(Disposition::Post) => Ok(text),
+                None | Some(Disposition::Post) => to.read(&self.file).map_err(|why| {
+                    lines.push(format!("unposted {} {why}", self.file));
+                    Posted::Done
+                }),
                 Some(Disposition::SetAside { new_name, line }) => {
                     Err(self.set_aside(&new_name, line))
                 }

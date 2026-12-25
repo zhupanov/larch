@@ -770,9 +770,10 @@ it.
 Only a step's public round files are posted on its PR (#9786): findings,
 triages, threads, votes, outages, answers, decisions, marks, reviewers'
 sessions, Codex totals and a round's inputs. Each is told by its exact name and
-checked for what its kind must hold, on every path that posts one. The file is
-read only when it is a regular file directly in the step directory, so a link
-leads to nothing. Briefs, logs, hand-backs, raw reviewer output and transcripts
+checked for what its kind must hold, on every path that posts one, by the
+step's other files where they tell. The file, and every file that shows where it
+goes, is read only when it is a regular file directly in the step directory, so
+a link leads to nothing. Briefs, logs, hand-backs, raw reviewer output and transcripts
 have no public name and are never posted. A refusal names the file, its kind or
 the PR, never the text. What passes is posted through the shared redaction. The
 list and the destination are in

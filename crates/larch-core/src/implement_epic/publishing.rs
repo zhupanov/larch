@@ -12,9 +12,12 @@ use super::{
     inputs,
     panel_answer::{thread_in_form, vote_in_form},
     panel_pins::{Cli, Role},
-    panel_sessions::{generation, session_id},
+    panel_sessions::{generation, session_in_form},
     reviewed, rounds, settle,
+    staging::is_full_id,
+    table::is_change_ref,
 };
+use std::collections::BTreeSet;
 
 /// A public round file, told by its name alone, with its round.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,7 +28,8 @@ pub enum Kind {
     Triage(u32),
     /// A discussion round's thread: its round, then which discussion.
     Thread(u32, u32),
-    Vote(u32),
+    /// A party's vote: its round, then which discussion.
+    Vote(u32, u32),
     Outage(u32, u32),
     Answers(u32),
     /// The owner's decisions before a fixer's round.
@@ -59,11 +63,11 @@ impl Kind {
             ["triage", n] => Self::Triage(number(n)?),
             ["discuss", n, k] => Self::Thread(number(n)?, discussion(k)?),
             ["vote", n, k, party] => {
-                discussion(k)?;
-                if *party != "owner" {
+                let k = discussion(k)?;
+                if *party != settle::OWNER {
                     Cli::parse(party)?;
                 }
-                Self::Vote(number(n)?)
+                Self::Vote(number(n)?, k)
             }
             ["outage", n, k] => Self::Outage(number(n)?, discussion(k)?),
             ["answers", n] => Self::Answers(number(n)?),
@@ -121,7 +125,7 @@ impl Kind {
             Self::Reviewer(..) => "reviewer's findings",
             Self::Triage(_) => "triage",
             Self::Thread(..) => "discussion thread",
-            Self::Vote(_) => "vote",
+            Self::Vote(..) => "vote",
             Self::Outage(..) => "panel outage",
             Self::Answers(_) => "answers file",
             Self::Decisions(_) => "decisions file",
@@ -143,7 +147,7 @@ impl Kind {
             | Self::Reviewer(n, _)
             | Self::Triage(n)
             | Self::Thread(n, _)
-            | Self::Vote(n)
+            | Self::Vote(n, _)
             | Self::Outage(n, _)
             | Self::Answers(n)
             | Self::Decisions(n)
@@ -178,38 +182,51 @@ fn marks(text: &str, key: &str, round: u32) -> bool {
     marked.is_some_and(|marked| marked < round) && lines.next().is_none()
 }
 
-/// Whether `text` is a round's decisions alone: `## <m>. <why>`, each with the
-/// last fix the forge showed (`fix: <id> <PR>`) or, from an older larch, none.
-fn decided_in_form(text: &str) -> bool {
-    let is_heading = |line: &str| {
-        line.strip_prefix("## ")
-            .and_then(|rest| rest.split_once(". "))
-            .is_some_and(|(m, why)| settle::number(m).is_some() && !why.trim().is_empty())
-    };
-    filled(text).next().is_some_and(is_heading)
-        && filled(text).all(|line| is_heading(line) || line.starts_with("fix: "))
+/// The PR of each `fix:` line of `text`, a round's decisions alone; `None` for
+/// a text in another form. Each decision is `## <m>. <why>`, `<m>` a new number,
+/// with the last fix the forge showed under it (`fix: <full commit id> <PR>`)
+/// or, from an older larch, none.
+fn decided_fixes(text: &str) -> Option<Vec<&str>> {
+    let mut decided = BTreeSet::new();
+    let mut fixes = Vec::new();
+    // Whether the line before is a decision's, which may take a fix.
+    let mut heading = false;
+    for line in filled(text) {
+        if let Some(fix) = line.strip_prefix("fix: ") {
+            let (id, pr) = fix.trim_end().split_once(' ')?;
+            if !heading || !is_full_id(id) || !is_change_ref(pr) {
+                return None;
+            }
+            fixes.push(pr);
+            heading = false;
+        } else {
+            let (m, why) = line.strip_prefix("## ")?.split_once(". ")?;
+            if !decided.insert(settle::number(m)?) || why.trim().is_empty() {
+                return None;
+            }
+            heading = true;
+        }
+    }
+    (!decided.is_empty()).then_some(fixes)
 }
 
-/// Whether `text` tells discussion `k`'s outage: `settle`'s `outage <k> fix`,
-/// the open items' numbers, and why each party's call failed, a line each.
-fn outage_in_form(text: &str, k: u32) -> bool {
+/// The open items and the parties of discussion `k`'s outage, as `text` tells
+/// it: `settle`'s `outage <k> fix`, the items' numbers, and why each party's
+/// call failed, a line each. `None` for a text in another form.
+fn outage_of(text: &str, k: u32) -> Option<(BTreeSet<u32>, Vec<&str>)> {
     let mut lines = filled(text).map(str::trim_end);
-    let settled = lines.next() == Some(format!("outage {k} fix").as_str());
-    let items = lines
-        .next()
-        .and_then(|line| line.strip_prefix("items: "))
-        .is_some_and(|items| {
-            items
-                .split(',')
-                .all(|item| settle::number(item.trim()).is_some())
-        });
-    let failed: Vec<bool> = lines
-        .map(|line| {
-            line.split_once(": ")
-                .is_some_and(|(party, _)| Cli::parse(party).is_some())
-        })
-        .collect();
-    settled && items && !failed.is_empty() && !failed.contains(&false)
+    if lines.next()? != format!("outage {k} fix") {
+        return None;
+    }
+    let items = lines.next()?.strip_prefix("items: ")?.split(',');
+    let items = items.map(|item| settle::number(item.trim()));
+    let items = items.collect::<Option<BTreeSet<u32>>>()?;
+    let party = |line| {
+        let (party, _) = str::split_once(line, ": ")?;
+        Cli::parse(party).map(|_| party)
+    };
+    let parties = lines.map(party).collect::<Option<Vec<&str>>>()?;
+    (!parties.is_empty()).then_some((items, parties))
 }
 
 /// Whether `text` is in the form of a file named `name`, by the two alone: how
@@ -222,14 +239,14 @@ pub fn in_form(name: &str, text: &str) -> bool {
         Kind::Reviewer(..) => rounds::reviewer_findings_in_form(text),
         Kind::Triage(round) => settle::triage_in_form(round, text),
         Kind::Thread(..) => thread_in_form(text),
-        Kind::Vote(_) => vote_in_form(text),
-        Kind::Outage(_, k) => outage_in_form(text, k),
+        Kind::Vote(..) => vote_in_form(text),
+        Kind::Outage(_, k) => outage_of(text, k).is_some(),
         Kind::Answers(_) => answers::answers_in_form(text),
         Kind::Decisions(_) => answers::decisions_in_form(text),
-        Kind::Decided(_) => decided_in_form(text),
+        Kind::Decided(_) => decided_fixes(text).is_some(),
         Kind::After(round) => marks(text, "after", round),
         Kind::Exhausted(round) => marks(text, "exhausted", round),
-        Kind::Session => rounds::session_in_form(text),
+        Kind::Session => session_in_form(text),
         Kind::Usage(_) => total_named(name, text),
         Kind::Inputs(_) => true,
     })
@@ -243,15 +260,14 @@ fn total_named(name: &str, text: &str) -> bool {
     parse_total(text).is_some() && of.rsplit('-').next() == name.rsplit('-').next()
 }
 
-/// Whether `text` may be posted as `step`'s `name`: its form, and what the
-/// step's own `files` say of its round. The kind's own checker decides where
-/// there is one.
+/// Whether `text` may be posted as the `name` of `step`, whose PRs are `prs`:
+/// its form, and what the step's own `files`, it among them, say of its round.
+/// The kind's own checker decides where there is one.
 ///
 /// # Errors
-/// Names the file, its kind and which rule it breaks, never its text; but a
-/// triage's faults are in `settle`'s words (#9851).
+/// Names the file, its kind and which rule it breaks, never its text.
 pub fn check(
-    step: &str,
+    (step, prs): (&str, &[String]),
     name: &str,
     text: &str,
     files: &Files,
@@ -266,32 +282,106 @@ pub fn check(
         });
     };
     if let Kind::Triage(round) = kind {
-        return settle::check_triage(round, files, migrated)
-            .or_else(|faults| no(&faults.join("; ")));
+        return settle::check_triage(round, files, migrated).or_else(|faults| {
+            no(&format!(
+                "it has {} fault{}, which `settle --dir <the step directory> --round {round}` lists",
+                faults.len(),
+                if faults.len() == 1 { "" } else { "s" }
+            ))
+        });
     }
-    let fits = in_form(name, text)
-        && match kind {
-            Kind::Findings(round) => list_fits(round, text, files, migrated),
-            Kind::Answers(round) => files
-                .get(&format!("findings-{round}.md"))
-                .is_some_and(|list| answers::answers_of(text, list)),
-            Kind::Decisions(round) => files
-                .get(&format!("findings-{round}.md"))
-                .is_some_and(|list| answers::check_decisions(text, list).is_ok()),
-            Kind::Session => session_id(name, text).is_ok() && filled(text).nth(1).is_none(),
-            Kind::Inputs(_) => inputs::fault(step, name, text, files).is_none(),
-            _ => true,
-        };
-    if !fits {
+    if !in_form(name, text) {
         return no(&format!(
             "it does not hold what a {} of its name must",
             kind.words()
         ));
     }
-    if let Kind::Reviewer(round, cli) = kind
-        && let Some(record) = inputs::of_round(files, round)?
-    {
-        if !inputs::parts(files, round).any(|(reviewer, _)| reviewer == cli.as_str()) {
+    let fits = match kind {
+        Kind::Findings(round) => list_fits(round, text, files, migrated),
+        Kind::Thread(round, _) | Kind::Vote(round, _) | Kind::Outage(round, _) => {
+            !files.contains_key(&format!("triage-{round}.md")) || discussed(kind, name, text, files)
+        }
+        Kind::Answers(round) => files
+            .get(&format!("findings-{round}.md"))
+            .is_some_and(|list| answers::answers_of(text, list)),
+        Kind::Decisions(round) => files
+            .get(&format!("findings-{round}.md"))
+            .is_some_and(|list| answers::check_decisions(text, list).is_ok()),
+        Kind::Decided(_) => decided_fixes(text)
+            .is_some_and(|fixes| fixes.iter().all(|fix| prs.iter().any(|pr| pr == fix))),
+        // What `checks after` and `checks exhausted` would write now.
+        Kind::After(round) => rounds::after_of(text).is_some_and(|of| {
+            checks::after(of, round, &[Cli::Codex.as_str().to_owned()], files).is_ok()
+        }),
+        Kind::Exhausted(round) => reviewed::exhausted_of(text)
+            .is_some_and(|of| checks::exhausted(of, round, files).is_ok()),
+        Kind::Inputs(_) => inputs::fault(step, name, text, files).is_none(),
+        Kind::Reviewer(round, cli) => return answer_fits(step, name, text, (round, cli), files),
+        Kind::Triage(_) | Kind::Session | Kind::Usage(_) => true,
+    };
+    if fits {
+        Ok(())
+    } else {
+        no(&format!(
+            "the step's other files do not bear out this {}",
+            kind.words()
+        ))
+    }
+}
+
+/// Whether a thread, a vote or an outage is one that the triage of its round,
+/// and the votes there, call for.
+fn discussed(kind: Kind, name: &str, text: &str, files: &Files) -> bool {
+    match kind {
+        Kind::Thread(round, k) => settle::discusses(round, k, &settle::numbered(text), files),
+        Kind::Vote(round, k) => name
+            .strip_suffix(".md")
+            .and_then(|stem| stem.rsplit_once('-'))
+            .is_some_and(|(_, party)| settle::takes_vote(round, k, party, files)),
+        Kind::Outage(round, k) => outage_of(text, k)
+            .is_some_and(|(items, parties)| settle::is_outage(round, k, (&items, &parties), files)),
+        _ => false,
+    }
+}
+
+/// Whether `text` is what a review of the change gives: a numbered finding, or
+/// `result: none`.
+fn is_review(text: &str) -> bool {
+    !rounds::is_check(text)
+        && (text.lines().any(|line| line.starts_with("## "))
+            || text.lines().any(|line| line.trim() == "result: none"))
+}
+
+/// Hold `cli`'s file of round `round` to what the round asked: a review's
+/// findings or a check's dispositions, by its record's role, at its heads and
+/// of a reviewer the record's own part names. A round of an older larch has no
+/// record, and takes either.
+fn answer_fits(
+    step: &str,
+    name: &str,
+    text: &str,
+    (round, cli): (u32, Cli),
+    files: &Files,
+) -> Result<(), String> {
+    let no = |why: &str| Err(format!("{name} was not posted: {why}"));
+    let record = inputs::of_round(files, round)?;
+    let role = record.as_ref().map(|record| record.role.as_str());
+    let is_check = checks::check_in_form(cli.as_str(), text);
+    let fits = match role {
+        Some(inputs::REVIEW) => is_review(text),
+        Some(_) => is_check,
+        None => is_review(text) || is_check,
+    };
+    if !fits {
+        return no("it holds neither the findings nor the result its round asked for");
+    }
+    if checks::checked_by(text).is_some_and(|by| Cli::parse(by).is_none()) {
+        return no("its `checked by:` line names no reviewer");
+    }
+    if let Some(record) = record {
+        let mut own = files.clone();
+        inputs::drop_strays(step, &mut own);
+        if !inputs::parts(&own, round).any(|(reviewer, _)| reviewer == cli.as_str()) {
             return no(&format!("round {round} asked nothing of {}", cli.as_str()));
         }
         if reviewed::heads_line(text) != Some(record.heads()) {
@@ -302,17 +392,29 @@ pub fn check(
 }
 
 /// Whether `text` is round `round`'s list: a review's as its triage and votes
-/// settled, a check's as its checkers' files make it, or a red pipeline's or a
-/// conflict's findings.
+/// settled, or a check's as its checkers' files make it. With no triage, no
+/// record and no check in it, it is a red pipeline's or a conflict's findings,
+/// or a `migrated` step's list of version 58.
 fn list_fits(round: u32, text: &str, files: &Files, migrated: bool) -> bool {
     if files.contains_key(&format!("triage-{round}.md")) {
-        compiled::check(round, files, migrated).is_ok()
-    } else if rounds::is_check(text) && inputs::of_round(files, round).is_ok_and(|r| r.is_some()) {
-        checks::verify(round, files).is_ok()
-    } else {
-        rounds::is_check(text)
-            || text
-                .lines()
-                .any(|line| rounds::finding_heading(line).is_some())
+        return compiled::check(round, files, migrated).is_ok();
+    }
+    match inputs::of_round(files, round) {
+        // Its reviewers' findings have no list before their triage.
+        Ok(Some(record)) if record.role == inputs::REVIEW => false,
+        Ok(None)
+            if !rounds::is_check(text)
+                && rounds::after_of(text).is_none()
+                && !files.contains_key(&format!("after-{round}.md"))
+                && checks::present(files, round).is_empty() =>
+        {
+            checks::generated(text)
+                || (migrated
+                    && text
+                        .lines()
+                        .any(|line| rounds::finding_heading(line).is_some()))
+        }
+        Ok(_) => checks::verify(round, files).is_ok(),
+        Err(_) => false,
     }
 }

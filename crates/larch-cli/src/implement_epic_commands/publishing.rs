@@ -5,14 +5,16 @@
 use super::{
     Run, all_file_names, checkpoint,
     round_files::{self, check_pr, read_carried},
-    round_inputs::{associated, known, trusted},
+    round_inputs::{associated, known, shown, trusted},
     steps::settle_files,
 };
 use larch_adapters::{PathIntent, TemporaryRoot, read_utf8};
 use larch_core::implement_epic::{
-    forge::RunForge,
+    checks::Files,
+    forge::{ChangeRequest, RunForge},
     inputs::{self, Inputs},
     publishing::{self, Kind},
+    read_evidence,
     table::project_of,
 };
 use std::{collections::BTreeSet, fs, path::Path, path::PathBuf};
@@ -23,14 +25,18 @@ pub struct Destination {
     pub(super) step: String,
     pub(super) dir: PathBuf,
     pub(super) pr: String,
+    /// The PRs shown to be the step's: this one and those of the table and of
+    /// the rounds' records.
+    prs: Vec<String>,
     migrated: bool,
 }
 
-/// The first PR each of the step's reservations `round-<n>` names. A
-/// reservation holds what its call was given, so it proves the order alone.
-fn reserved(dir: &Path) -> Result<BTreeSet<String>, String> {
+/// The PRs each of the step's reservations `round-<n>` names, in its order. A
+/// reservation holds what its call was given, so it shows no PR to be the
+/// step's, and [`establish`] holds its order to the forge.
+fn reserved(dir: &Path) -> Result<Vec<Vec<String>>, String> {
     let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    let mut firsts = BTreeSet::new();
+    let mut reserved = Vec::new();
     for name in names {
         let path = dir.join(&name);
         let number = name.strip_prefix("round-");
@@ -39,23 +45,57 @@ fn reserved(dir: &Path) -> Result<BTreeSet<String>, String> {
         {
             let text = fs::read_to_string(&path).map_err(|error| format!("{name}: {error}"))?;
             let prs = text.trim_end().split_once('\t').map(|(_, prs)| prs);
-            let first = prs.and_then(|prs| prs.split(',').next());
-            firsts.extend(first.filter(|pr| *pr != "-").map(str::to_owned));
+            let prs = prs.filter(|prs| *prs != "-");
+            reserved.extend(prs.map(|prs| prs.split(',').map(str::to_owned).collect()));
         }
     }
-    Ok(firsts)
+    Ok(reserved)
+}
+
+/// The PR of the step that `change` is stacked on: one of `named`, which the
+/// step's rounds name, or one the forge has open that is shown to be the
+/// step's, whose source branch `change` targets.
+async fn lower(
+    forge: &dyn RunForge,
+    run: &Run,
+    (step, dir, files): (&str, &Path, &Files),
+    change: &ChangeRequest,
+    named: &BTreeSet<String>,
+) -> Result<Option<String>, String> {
+    let project = project_of(&change.reference).unwrap_or_default();
+    let under = |other: &ChangeRequest| {
+        other.reference != change.reference
+            && other.branch == change.base
+            && other.source_project.as_deref() == Some(project)
+    };
+    for pr in named.iter().filter(|pr| project_of(pr) == Some(project)) {
+        let other = forge.read_change(pr).await;
+        let other = other.map_err(|error| format!("cannot read {pr}: {error}"))?;
+        if under(&other) {
+            return Ok(Some(other.reference));
+        }
+    }
+    let other = forge.find_change(project, &change.base).await;
+    let other = other.map_err(|error| format!("cannot read {project}'s PRs: {error}"))?;
+    match other.filter(under) {
+        Some(other) if shown(forge, run, step, dir, files, &other).await? => {
+            Ok(Some(other.reference))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Show that `pr` is `step`'s first PR, for a file of `round`.
 ///
 /// The state table says it. Before the first hand-back it lists none: then the
-/// rounds' records and reservations give the order, all alike, and the PR is
-/// [`associated`] with the step by more than the call. With neither, a PR that
-/// targets its project's default branch is the first.
+/// rounds' records and reservations give the order, all alike, the PR is
+/// [`associated`] with the step by more than the call, and it is stacked on no
+/// other PR of the step. With neither, a PR that targets its project's default
+/// branch is the first.
 ///
 /// # Errors
-/// A PR in no form, another than the first, two sources that differ, and a PR
-/// nothing shows to be the step's.
+/// A PR in no form, another than the first, two sources that differ, a PR
+/// stacked on another of the step, and a PR nothing shows to be the step's.
 pub(super) async fn establish(
     forge: &dyn RunForge,
     run: &Run,
@@ -68,10 +108,13 @@ pub(super) async fn establish(
     let row = table.get(step).ok_or_else(|| format!("no step `{step}`"))?;
     let dir = run.step_dir(step)?;
     let files = trusted(&dir)?;
+    let mut prs = known(run, step, &files)?;
+    prs.push(pr.to_owned());
     let to = Destination {
         step: step.to_owned(),
         dir: dir.clone(),
         pr: pr.to_owned(),
+        prs,
         migrated: checkpoint::migrated(run, step),
     };
     if let Some(round) = round
@@ -100,18 +143,17 @@ pub(super) async fn establish(
     {
         return Err(format!("{pr} is step {}'s, not step {step}'s", other.name));
     }
-    let mut firsts = reserved(&dir)?;
-    firsts.extend(
-        inputs::records(step, &files).filter_map(|record| record.references().into_iter().next()),
-    );
-    if let Some(other) = firsts.iter().find(|first| *first != pr) {
+    let mut orders = reserved(&dir)?;
+    orders.extend(inputs::records(step, &files).map(|record| record.references()));
+    let mut firsts = orders.iter().filter_map(|prs| prs.first());
+    if let Some(other) = firsts.find(|first| *first != pr) {
         return Err(format!(
             "a round of step {step} names {other} as its first PR, not {pr}: hand back, so that the state table records the step's PRs"
         ));
     }
     let change = forge.read_change(pr).await;
     let change = change.map_err(|error| format!("cannot read {pr}: {error}"))?;
-    if firsts.is_empty() {
+    if orders.is_empty() {
         let project = project_of(pr).unwrap_or_default();
         let settings = forge.settings(project).await;
         let settings = settings.map_err(|error| format!("cannot read {project}: {error}"))?;
@@ -121,7 +163,24 @@ pub(super) async fn establish(
             ));
         }
     }
-    associated(forge, run, step, &dir, &files, &[change]).await?;
+    associated(
+        forge,
+        run,
+        step,
+        &dir,
+        &files,
+        std::slice::from_ref(&change),
+    )
+    .await?;
+    let named = orders.iter().flatten().filter(|named| *named != pr);
+    let named = named.cloned().collect::<BTreeSet<String>>();
+    if !orders.is_empty()
+        && let Some(other) = lower(forge, run, (step, &dir, &files), &change, &named).await?
+    {
+        return Err(format!(
+            "{pr} is stacked on {other}, another PR of step {step}, so it is not the step's first: hand back, so that the state table records the step's PRs in order"
+        ));
+    }
     Ok(to)
 }
 
@@ -134,8 +193,8 @@ pub(super) async fn hold_prs(
     prs: &[String],
 ) -> Result<(), String> {
     let dir = run.step_dir(step)?;
-    // A list of carried copies that cannot be read, which the fetch mends,
-    // lets no local file show anything.
+    // A list of carried copies that cannot be read, which the fetch mends, or
+    // an entry that is no regular file lets no local file show anything.
     let files = trusted(&dir).unwrap_or_default();
     let known = known(run, step, &files)?;
     for pr in prs.iter().filter(|pr| !known.contains(pr)) {
@@ -157,7 +216,16 @@ impl Destination {
         if !matches!(Kind::of(file), Some(Kind::Triage(_))) {
             files.insert(file.to_owned(), text.to_owned());
         }
-        publishing::check(&self.step, file, text, &files, self.migrated)
+        publishing::check((&self.step, &self.prs), file, text, &files, self.migrated)
+    }
+
+    /// The text of the step's own `file`, for a post that a comment of it may
+    /// already stand for: [`Destination::read`] gives it to the post itself.
+    ///
+    /// # Errors
+    /// An entry that is no regular file of the step directory, or none.
+    pub(super) fn local(&self, file: &str) -> Result<String, String> {
+        read_evidence(&self.dir.join(file))?.ok_or_else(|| format!("the step has no {file}"))
     }
 
     /// The text of the step's own `file`, checked for a post.

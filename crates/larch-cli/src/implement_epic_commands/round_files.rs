@@ -12,7 +12,8 @@ use super::{
     binding::{is_gitlab, with_forge},
     bindings, checkpoint, file_names, locks,
     publishing::{Destination, establish, hold_prs},
-    read_file, write_atomic,
+    round_inputs::drop_foreign,
+    write_atomic,
 };
 use larch_adapters::atomic_write_in_with;
 use larch_core::implement_epic::{
@@ -347,7 +348,9 @@ async fn fetch(forge: &dyn RunForge, run: &Run, context: &Context) -> Result<Vec
     } else {
         let account = run_account(forge).await?;
         let comments = comments_of(forge, &context.prs).await?;
-        Some(rounds::select(&context.step, &comments, &account))
+        let mut selection = rounds::select(&context.step, &comments, &account);
+        drop_foreign(forge, run, &context.step, &mut selection).await?;
+        Some(selection)
     };
     let who = format!("fetch of {}", context.step);
     let _lock = RoundLock::take(&context.dir, &who, lock_seconds()?)?;
@@ -792,10 +795,17 @@ pub(super) async fn post_and_adopt(
     file: &str,
     seconds: f64,
 ) -> Vec<String> {
-    match read_file(&to.dir.join(file)) {
-        Ok(local) => post_text_and_adopt(forge, to, file, &local, seconds).await,
-        Err(why) => vec![format!("unposted {file} {why}")],
-    }
+    let local = match to.local(file) {
+        Ok(local) => local,
+        Err(why) => return vec![format!("unposted {file} {why}")],
+    };
+    // A carried copy is posted by no one, and may be the PR's all the same.
+    let post = to.read(file);
+    let (posted, chosen) = post_text(forge, to, file, post.as_deref()).await;
+    vec![
+        posted,
+        adopt_text(&to.dir, &to.pr, file, &local, chosen, seconds),
+    ]
 }
 
 /// [`post_and_adopt`] of `local`, the file as the caller read it (#9181):
@@ -808,7 +818,7 @@ pub(super) async fn post_text_and_adopt(
     local: &str,
     seconds: f64,
 ) -> Vec<String> {
-    let (posted, chosen) = post_text(forge, to, file, local).await;
+    let (posted, chosen) = post_text(forge, to, file, Ok(local)).await;
     vec![
         posted,
         adopt_text(&to.dir, &to.pr, file, local, chosen, seconds),
@@ -816,21 +826,25 @@ pub(super) async fn post_text_and_adopt(
 }
 
 /// The post of [`post_text_and_adopt`]: its line, then the text of the
-/// comment of `file` that counts on `pr` after it, for [`adopt_text`].
+/// comment of `file` that counts on `pr` after it, for [`adopt_text`]. A
+/// `local` that may not be posted says why, and matters only when no comment of
+/// the file counts yet.
 pub(super) async fn post_text(
     forge: &dyn RunForge,
     to: &Destination,
     file: &str,
-    local: &str,
+    local: Result<&str, &String>,
 ) -> (String, Result<Option<String>, String>) {
     let (step, pr) = (to.step.as_str(), to.pr.as_str());
     let there = to.counting(forge, file).await.ok().flatten();
     if let Some(text) = there {
         return (format!("posted {file} there already"), Ok(Some(text)));
     }
-    let posted = match to.check(file, local).and_then(|()| {
+    let body = local.map_err(Clone::clone).and_then(|local| {
+        to.check(file, local)?;
         rounds::compose_protocol_two_comment(step, file, &rounds::describe(file), local)
-    }) {
+    });
+    let posted = match body {
         Ok(body) => forge
             .post_comment(pr, &body)
             .await
