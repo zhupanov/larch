@@ -2782,27 +2782,11 @@ mod github_run_forge_tests {
     async fn encoded_branches() {
         let cancellation = crate::runtime::Cancellation::new();
         // Git allows no `?` in a ref, but the URL must not depend on that.
-        for (name, read, deleted) in [
-            (
-                "a#b",
-                "/repos/o/r/branches/a%23b",
-                "/repos/o/r/git/refs/heads/a%23b",
-            ),
-            (
-                "a%41",
-                "/repos/o/r/branches/a%2541",
-                "/repos/o/r/git/refs/heads/a%2541",
-            ),
-            (
-                "a?b",
-                "/repos/o/r/branches/a%3Fb",
-                "/repos/o/r/git/refs/heads/a%3Fb",
-            ),
-            (
-                "a/b",
-                "/repos/o/r/branches/a/b",
-                "/repos/o/r/git/refs/heads/a/b",
-            ),
+        for (name, read) in [
+            ("a#b", "/repos/o/r/branches/a%23b"),
+            ("a%41", "/repos/o/r/branches/a%2541"),
+            ("a?b", "/repos/o/r/branches/a%3Fb"),
+            ("a/b", "/repos/o/r/branches/a/b"),
         ] {
             let (service, log) = scripted(vec![
                 (
@@ -2812,16 +2796,114 @@ mod github_run_forge_tests {
                     json!({"protected": true, "commit": {"sha": "abc"}}),
                 ),
                 ("GET", "/repos/o/r", 200, json!({"default_branch": name})),
-                ("DELETE", deleted, 204, json!({})),
+                ("GET", "/repos/o/r", 200, json!({"node_id": "R_1"})),
+                (
+                    "POST",
+                    "/graphql",
+                    200,
+                    json!({"data": {"updateRefs": {"clientMutationId": null}}}),
+                ),
+                ("GET", "/repos/o/r", 200, json!({"node_id": "R_1"})),
+                (
+                    "POST",
+                    "/graphql",
+                    200,
+                    json!({"data": {"updateRefs": null}, "errors": [{"message": "moved"}]}),
+                ),
             ]);
             let forge = GitHubRunForge::new(&service, &cancellation);
             let branch = forge.branch("o/r", name).await.expect(name).expect(name);
             assert!(branch.protected && branch.default, "{name}");
             assert_eq!(branch.head, "abc");
-            forge.delete_branch("o/r", name).await.expect(name);
+            forge.delete_branch("o/r", name, "abc").await.expect(name);
+            let moved = forge.delete_branch("o/r", name, "abc").await;
+            assert_eq!(moved.expect_err(name).kind, FailureKind::Rejected);
             let log = log.lock().expect("log").clone();
             assert!(log[0].starts_with(&format!("GET {read} ")), "{log:?}");
-            assert!(log[2].starts_with(&format!("DELETE {deleted} ")), "{log:?}");
+            // The deletion names the tip the ref must still have.
+            let sent = log[3].strip_prefix("POST /graphql ").expect("graphql");
+            let sent: Value = serde_json::from_str(sent).expect("json");
+            assert_eq!(
+                sent["variables"]["i"],
+                json!({"repositoryId": "R_1", "refUpdates": [{
+                    "name": format!("refs/heads/{name}"), "beforeOid": "abc", "afterOid": "000"}]})
+            );
+        }
+    }
+
+    #[test]
+    fn every_open_pr_that_needs_a_branch_is_listed_or_the_read_fails() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(open_change_reads());
+    }
+
+    async fn open_change_reads() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let onto = |page: u32, body: Value| {
+            let route: &'static str = match page {
+                1 => "/repos/o/r/pulls?state=open&base=a%2Fb&per_page=100&page=1",
+                _ => "/repos/o/r/pulls?state=open&base=a%2Fb&per_page=100&page=2",
+            };
+            ("GET", route, 200, body)
+        };
+        let from = |reference: Value| {
+            let body = json!({"data": {"repository": {"ref": reference}}});
+            ("POST", "/graphql", 200, body)
+        };
+        let listed = |nodes: Value, page: Value| {
+            from(json!({"associatedPullRequests": {"nodes": nodes, "pageInfo": page}}))
+        };
+        let pull = |number: u64, target: &str| json!({"number": number, "repository": {"nameWithOwner": target}});
+        let first: Vec<Value> = (1..=100).map(|number| json!({"number": number})).collect();
+        let (service, log) = scripted(vec![
+            onto(1, json!(first)),
+            onto(2, json!([{"number": 101}])),
+            listed(
+                json!([pull(5, "o/r")]),
+                json!({"hasNextPage": true, "endCursor": "next"}),
+            ),
+            listed(json!([pull(6, "up/r")]), json!({"hasNextPage": false})),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let open = forge.open_changes("o/r", "a/b").await.expect("open");
+        assert_eq!((open.onto.len(), open.onto[100].as_str()), (101, "o/r#101"));
+        assert_eq!(open.from, ["o/r#5", "up/r#6"], "a fork's PR upstream too");
+        let sent = log.lock().expect("log").clone();
+        assert!(sent[2].contains("refs/heads/a/b"), "{sent:?}");
+        assert!(sent[3].contains(r#""c":"next""#), "{sent:?}");
+
+        let missing = scripted(vec![onto(1, json!([])), from(Value::Null)]).0;
+        let forge = GitHubRunForge::new(&missing, &cancellation);
+        let open = forge.open_changes("o/r", "a/b").await.expect("missing");
+        assert_eq!(open, OpenChanges::default());
+
+        let whole = json!({"hasNextPage": false});
+        for answers in [
+            vec![onto(1, json!({"message": "no list"}))],
+            vec![onto(1, json!([{"title": "no number"}]))],
+            vec![
+                onto(1, json!([])),
+                (
+                    "POST",
+                    "/graphql",
+                    200,
+                    json!({"data": {"repository": null}}),
+                ),
+            ],
+            vec![onto(1, json!([])), listed(json!([{"number": 5}]), whole)],
+            vec![onto(1, json!([])), listed(json!([]), Value::Null)],
+            vec![
+                onto(1, json!([])),
+                listed(json!([]), json!({"hasNextPage": true, "endCursor": null})),
+            ],
+        ] {
+            let (service, _) = scripted(answers);
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            forge
+                .open_changes("o/r", "a/b")
+                .await
+                .expect_err("not whole");
         }
     }
 

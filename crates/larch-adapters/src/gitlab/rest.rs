@@ -819,6 +819,56 @@ impl GitLabClient {
         .await
     }
 
+    /// `GET merge_requests?scope=all&state=opened&source_branch=`: the open
+    /// merge requests from one branch of project `source`, whatever project
+    /// they target.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn open_merge_requests_of_source(
+        &self,
+        source: u64,
+        branch: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabMergeRequest>, GitLabError> {
+        let id = source.to_string();
+        // An instance that ignores the source filter answers for every
+        // project, so the rows are filtered here too.
+        let mut found: Vec<GitLabMergeRequest> = self
+            .get_paged(
+                &["merge_requests"],
+                &[
+                    ("scope", "all"),
+                    ("state", "opened"),
+                    ("source_branch", branch),
+                    ("source_project_id", &id),
+                ],
+                cancellation,
+            )
+            .await?;
+        found.retain(|request| request.source_project_id.is_none_or(|from| from == source));
+        Ok(found)
+    }
+
+    /// `GET projects/:id/merge_requests?state=opened&target_branch=`: the open
+    /// merge requests onto one branch.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn open_merge_requests_onto(
+        &self,
+        project: &GitLabProjectPath,
+        branch: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabMergeRequest>, GitLabError> {
+        self.get_paged(
+            &["projects", project.as_str(), "merge_requests"],
+            &[("state", "opened"), ("target_branch", branch)],
+            cancellation,
+        )
+        .await
+    }
+
     /// `PUT projects/:id/merge_requests/:iid` with `state_event=close`.
     ///
     /// # Errors

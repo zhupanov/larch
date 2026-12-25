@@ -1,0 +1,393 @@
+//! A chore's branch deletions and its recovery (#9779): a branch goes only
+//! when no open change needs it, and a rerun finishes an action that was cut
+//! off without repeating what it did.
+#[cfg(test)]
+mod chore_recovery_tests {
+    use super::super::{World, block_on, names};
+    use crate::implement_epic_commands::scripted::run_chore;
+    use larch_core::implement_epic::{
+        chore,
+        forge::{AccessTier, Account, Branch, ChangeState, Comment, ForgeKind},
+        table::{StateTable, Step, StepKind},
+    };
+    use larch_test_support::{CallHook, FakeRunForge};
+
+    const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+    /// The tip of the branch `old`.
+    const TIP: &str = "a11ce";
+
+    /// Step `s1`: a chore that closes PR 5 on the branch `old`, deletes the
+    /// branch and closes issue 9.
+    struct Chore {
+        world: World,
+        app: &'static str,
+        pr: String,
+        issue: String,
+    }
+
+    impl Chore {
+        fn new(kind: ForgeKind) -> Self {
+            let n = names(kind);
+            let world = World::new(kind, n.epic);
+            let forge = &world.forge;
+            forge.add_project(n.app);
+            let issue = format!("{}#8", n.app);
+            forge.add_issue(&issue, "Clean up", "");
+            forge.add_issue(&format!("{}#9", n.app), "Old", "");
+            for login in ["ann", "run-bot"] {
+                forge.set_tier(n.app, login, AccessTier::Write);
+            }
+            let pr = format!("{}{}5", n.app, n.change);
+            forge.add_change(&pr, "old", TIP);
+            forge.state().issues.get_mut(&issue).expect("issue").author = Some(Account {
+                id: "id-ann".to_owned(),
+                login: "ann".to_owned(),
+            });
+            branch_at(forge, n.app, TIP);
+            world
+                .run
+                .save_table(&StateTable::new(vec![Step::new(
+                    "s1",
+                    StepKind::Chore,
+                    Some(&issue),
+                )]))
+                .expect("table");
+            let chore = Self {
+                world,
+                app: n.app,
+                pr,
+                issue,
+            };
+            chore.block(&[&chore.close(), &chore.delete(), &chore.close_issue()]);
+            chore
+        }
+
+        fn close(&self) -> String {
+            format!("close-pr {} old ready superseded", self.pr)
+        }
+
+        fn delete(&self) -> String {
+            format!("delete-branch {} old", self.app)
+        }
+
+        fn close_issue(&self) -> String {
+            format!("close-issue {}#9 stale", self.app)
+        }
+
+        fn block(&self, actions: &[&str]) {
+            let body = format!(
+                "{}\n```chore\n{}\n```\n",
+                chore::CHORE_MARKER,
+                actions.join("\n")
+            );
+            let mut state = self.world.forge.state();
+            state.issues.get_mut(&self.issue).expect("issue").body = body;
+        }
+
+        /// Its output lines, each cut to its first two words, and all of it.
+        fn run(&self) -> (Vec<String>, String) {
+            let outcome =
+                block_on(run_chore(self.world.dyn_forge(), &self.world.run, "s1")).expect("chore");
+            let stopped = outcome
+                .lines
+                .iter()
+                .any(|line| line.starts_with("stopped ") || line.starts_with("refused "));
+            assert_eq!(outcome.code, u8::from(stopped), "{:?}", outcome.lines);
+            let questions = self.world.run.waiting().expect("waiting");
+            assert_eq!(!questions.is_empty(), stopped, "{:?}", outcome.lines);
+            self.world.run.save_waiting(&[]).expect("waiting");
+            let short = |line: &String| {
+                let words: Vec<&str> = line.split(' ').take(2).collect();
+                words.join(" ")
+            };
+            (
+                outcome.lines.iter().map(short).collect(),
+                outcome.lines.join("\n"),
+            )
+        }
+
+        fn calls(&self, prefix: &str) -> usize {
+            let state = self.world.forge.state();
+            state
+                .calls
+                .iter()
+                .filter(|call| call.starts_with(prefix))
+                .count()
+        }
+
+        fn has_branch(&self) -> bool {
+            let key = format!("{}:old", self.app);
+            self.world.forge.state().branches.contains_key(&key)
+        }
+
+        /// Run `act` once, right before the next call of `operation`.
+        fn before(&self, operation: &str, act: impl FnOnce(&FakeRunForge) + Send + 'static) {
+            let forge = self.world.forge.clone();
+            let hook = CallHook(Box::new(move || act(&forge)));
+            let mut state = self.world.forge.state();
+            state.before.insert(operation.to_owned(), hook);
+        }
+
+        /// Fail one call of `operation` once `after` calls passed.
+        fn fail(&self, operation: &str, after: u32) {
+            let mut state = self.world.forge.state();
+            state.pass_first.insert(operation.to_owned(), after);
+            state.fail_times.insert(operation.to_owned(), 1);
+        }
+
+        /// Everything was done, each note, close and marker once.
+        fn assert_whole(&self) {
+            assert!(!self.has_branch());
+            assert_eq!(self.calls("close-change "), 1);
+            assert_eq!(self.calls("delete-branch "), 1);
+            assert_eq!(self.calls(&format!("comment {}", self.pr)), 1);
+            assert_eq!(self.calls(&format!("comment {}#9", self.app)), 1);
+            // An attempt and a done comment for each action.
+            assert_eq!(self.calls(&format!("comment {}", self.issue)), 6);
+            assert_eq!(
+                self.run().0,
+                ["already 1", "already 2", "already 3", "chore s1"]
+            );
+        }
+    }
+
+    fn branch_at(forge: &FakeRunForge, project: &str, tip: &str) {
+        forge.state().branches.insert(
+            format!("{project}:old"),
+            Branch {
+                head: tip.to_owned(),
+                protected: false,
+                default: false,
+            },
+        );
+    }
+
+    #[test]
+    fn an_open_change_from_or_onto_the_branch_keeps_it() {
+        type Set = fn(&Chore, &str);
+        let cases: [(&str, Set); 3] = [
+            ("6 is open from the branch", |chore, other| {
+                chore.world.forge.add_change(other, "old", TIP);
+            }),
+            ("6 is open onto the branch", |chore, other| {
+                chore.world.forge.add_change(other, "stacked", "bbb");
+                let mut state = chore.world.forge.state();
+                state.changes.get_mut(other).expect("change").base = "old".to_owned();
+            }),
+            ("only after the deletion", |chore, _| {
+                chore.block(&[&chore.delete(), &chore.close()]);
+            }),
+        ];
+        for kind in KINDS {
+            for (part, set) in cases {
+                let chore = Chore::new(kind);
+                set(&chore, &format!("{}{}6", chore.app, names(kind).change));
+                let (_, text) = chore.run();
+                assert!(text.contains(part), "{text}");
+                assert!(text.ends_with("chore s1 0 0"), "{text}");
+                assert!(chore.has_branch());
+                assert_eq!(chore.world.forge.state().calls, Vec::<String>::new());
+            }
+            // A list that can't be read whole deletes nothing either.
+            let chore = Chore::new(kind);
+            chore.fail("open_changes", 0);
+            block_on(run_chore(chore.world.dyn_forge(), &chore.world.run, "s1"))
+                .expect_err("unread");
+            assert_eq!(chore.world.forge.state().calls, Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn a_branch_that_changed_after_the_guards_stays() {
+        type Change = fn(&FakeRunForge, &str, &str);
+        let cases: [(&str, Change); 4] = [
+            ("tip is bbb now, no longer a11ce", |forge, app, _| {
+                branch_at(forge, app, "bbb");
+            }),
+            ("protected or the default", |forge, app, _| {
+                let mut state = forge.state();
+                let found = state.branches.get_mut(&format!("{app}:old"));
+                found.expect("branch").protected = true;
+            }),
+            ("protected or the default", |forge, app, _| {
+                let mut state = forge.state();
+                let found = state.branches.get_mut(&format!("{app}:old"));
+                found.expect("branch").default = true;
+            }),
+            ("5 is open from the branch", |forge, _, pr| {
+                let mut state = forge.state();
+                state.changes.get_mut(pr).expect("change").state = ChangeState::Open;
+            }),
+        ];
+        for kind in KINDS {
+            for (part, change) in cases {
+                let chore = Chore::new(kind);
+                // The deletion's own attempt is recorded after PR 5's close.
+                let (app, pr) = (chore.app, chore.pr.clone());
+                chore.before("close_change", {
+                    let forge = chore.world.forge.clone();
+                    move |_| {
+                        let act = forge.clone();
+                        let hook = CallHook(Box::new(move || change(&act, app, &pr)));
+                        forge.state().before.insert("branch".to_owned(), hook);
+                    }
+                });
+                let (short, text) = chore.run();
+                assert_eq!(
+                    short,
+                    ["done 1", "stopped 2", "left 3", "chore s1"],
+                    "{text}"
+                );
+                assert!(text.contains(part), "{text}");
+                assert!(text.ends_with("chore s1 1 0"), "{text}");
+                // Nor does a rerun delete it.
+                let (short, text) = chore.run();
+                assert_eq!(short, ["already 1", "refused 2", "chore s1"], "{text}");
+                assert!(chore.has_branch());
+                assert_eq!(chore.calls("delete-branch "), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_reopened_pr_is_not_excused_by_its_done_comment() {
+        for kind in KINDS {
+            let chore = Chore::new(kind);
+            chore.fail("delete_branch", 0);
+            assert_eq!(chore.run().0[1], "stopped 2");
+            let mut state = chore.world.forge.state();
+            state.changes.get_mut(&chore.pr).expect("pr").state = ChangeState::Open;
+            drop(state);
+            let (_, text) = chore.run();
+            assert!(text.contains("it was reopened"), "{text}");
+            assert!(chore.has_branch());
+        }
+    }
+
+    #[test]
+    fn a_rerun_finishes_a_cut_off_action_without_repeating_it() {
+        // The calls of a whole run: each action's attempt, note (none for the
+        // deletion), effect and done comment.
+        for kind in KINDS {
+            for (operation, after, first) in [
+                ("post_comment", 0, "stopped 1"),
+                ("post_comment", 1, "stopped 1"),
+                ("close_change", 0, "stopped 1"),
+                ("post_comment", 2, "stopped 1"),
+                ("post_comment", 3, "stopped 2"),
+                ("delete_branch", 0, "stopped 2"),
+                ("post_comment", 4, "stopped 2"),
+                ("post_comment", 6, "stopped 3"),
+                ("set_status", 0, "stopped 3"),
+                ("post_comment", 7, "stopped 3"),
+            ] {
+                let chore = Chore::new(kind);
+                chore.fail(operation, after);
+                let (short, text) = chore.run();
+                assert!(
+                    short.contains(&first.to_owned()),
+                    "{operation} {after}: {text}"
+                );
+                let (short, text) = chore.run();
+                assert!(
+                    !short.iter().any(|line| line.starts_with("stopped")),
+                    "{operation} {after}: {text}"
+                );
+                chore.assert_whole();
+            }
+        }
+    }
+
+    #[test]
+    fn a_done_effect_with_no_done_comment_is_adopted() {
+        for kind in KINDS {
+            for (after, number) in [(2, 1), (4, 2), (7, 3)] {
+                let chore = Chore::new(kind);
+                chore.fail("post_comment", after);
+                let (_, text) = chore.run();
+                assert!(text.contains("it took effect, but"), "{text}");
+                let (short, text) = chore.run();
+                assert_eq!(short[number - 1], format!("adopted {number}"), "{text}");
+                chore.assert_whole();
+            }
+        }
+    }
+
+    #[test]
+    fn a_lost_answer_is_read_back() {
+        for kind in KINDS {
+            let chore = Chore::new(kind);
+            chore.world.forge.state().landed_refusals = 8;
+            assert_eq!(chore.run().0, ["done 1", "done 2", "done 3", "chore s1"]);
+            chore.assert_whole();
+            // Unread, neither the comment nor the effect counts.
+            let chore = Chore::new(kind);
+            chore.world.forge.state().landed_refusals = 1;
+            chore.fail("current_user", 0);
+            let (_, text) = chore.run();
+            assert!(text.contains("is uncertain"), "{text}");
+            assert_eq!(chore.calls("close-change "), 0);
+        }
+    }
+
+    #[test]
+    fn only_this_action_s_own_attempt_is_adopted() {
+        for kind in KINDS {
+            // Closed or missing with no attempt recorded: refused.
+            let chore = Chore::new(kind);
+            chore.world.forge.state().branches.clear();
+            let (_, text) = chore.run();
+            assert!(text.contains("the branch is missing"), "{text}");
+
+            // The close went through and its done comment did not; the line
+            // then changes, so the attempt is another action's.
+            let chore = Chore::new(kind);
+            chore.fail("post_comment", 2);
+            assert_eq!(chore.run().0[0], "stopped 1");
+            let changed = chore.close().replace("superseded", "stale");
+            chore.block(&[&changed, &chore.delete(), &chore.close_issue()]);
+            let (_, text) = chore.run();
+            assert!(text.contains("refused 1"), "{text}");
+            assert!(text.contains("the PR is not open"), "{text}");
+
+            // A branch deleted, then made again elsewhere, stays.
+            let chore = Chore::new(kind);
+            chore.fail("post_comment", 4);
+            assert_eq!(chore.run().0[1], "stopped 2");
+            branch_at(&chore.world.forge, chore.app, "bbb");
+            let (_, text) = chore.run();
+            assert!(text.contains("made again since"), "{text}");
+            assert!(chore.has_branch());
+        }
+    }
+
+    #[test]
+    fn done_comments_of_an_earlier_version_still_count() {
+        for kind in KINDS {
+            let chore = Chore::new(kind);
+            // What the version before the attempts left after two actions.
+            let mut state = chore.world.forge.state();
+            state.changes.get_mut(&chore.pr).expect("pr").state = ChangeState::Closed;
+            state.branches.clear();
+            let issue = state.issues.get_mut(&chore.issue).expect("issue");
+            for (number, line) in [(1, chore.close()), (2, chore.delete())] {
+                issue.comments.push(Comment {
+                    id: format!("9{number}"),
+                    author: "run-bot".to_owned(),
+                    author_id: "1".to_owned(),
+                    trusted: true,
+                    body: format!("<!-- implement-epic:chore:done -->\n{number} {line}\n"),
+                    created_at: String::new(),
+                    system: false,
+                });
+            }
+            drop(state);
+            assert_eq!(
+                chore.run().0,
+                ["already 1", "already 2", "done 3", "chore s1"]
+            );
+            assert_eq!(chore.calls("close-change "), 0);
+            assert_eq!(chore.calls("delete-branch "), 0);
+        }
+    }
+}

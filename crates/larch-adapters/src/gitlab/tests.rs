@@ -3807,6 +3807,60 @@ mod gitlab_tests {
     }
 
     #[test]
+    fn every_open_mr_that_needs_a_branch_is_listed_or_the_read_fails() {
+        use larch_core::implement_epic::forge::RunForge;
+        let request = |iid: u64, project: u64, source: u64| {
+            merge_request_json("abc", "mergeable", None)
+                .replace("\"iid\":7", &format!("\"iid\":{iid}"))
+                .replace(
+                    "\"project_id\":42",
+                    &format!("\"project_id\":{project},\"source_project_id\":{source}"),
+                )
+        };
+        let onto = format!("{P}/merge_requests?state=opened&target_branch=old&per_page=100");
+        let from = "/api/v4/merge_requests?scope=all&state=opened&source_branch=old&source_project_id=42&per_page=100";
+        let second = format!("{from}&page=2");
+        let home = || Exchange::new("GET", P, 200, &project_json(""));
+        let harness = Harness::new(
+            vec![
+                home(),
+                Exchange::new("GET", &onto, 200, &format!("[{}]", request(5, 42, 42))),
+                // An instance that ignores the source filter: another
+                // project's branch of the same name is none of ours.
+                Exchange::new("GET", from, 200, &format!("[{}]", request(6, 42, 99)))
+                    .header("link", &format!(r#"<@BASE@{second}>; rel="next""#)),
+                Exchange::new(
+                    "GET",
+                    &second,
+                    200,
+                    &format!("[{},{}]", request(7, 42, 42), request(8, 43, 42)),
+                ),
+                Exchange::new(
+                    "GET",
+                    "/api/v4/projects/43",
+                    200,
+                    r#"{"id":43,"path_with_namespace":"up/project","merge_method":"merge"}"#,
+                ),
+                home(),
+                Exchange::new("GET", &onto, 200, "[]"),
+                Exchange::new("GET", from, 403, "{}"),
+            ],
+            &["glpat-one"],
+        );
+        let forge = GitLabRunForge::new(
+            &harness.client,
+            larch_core::gitlab::GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let read = || harness.run(RunForge::open_changes(&forge, "group/sub/project", "old"));
+        let open = read().expect("open");
+        assert_eq!(open.onto, ["group/sub/project!5"]);
+        assert_eq!(open.from, ["group/sub/project!7", "up/project!8"]);
+        read().expect_err("a list that can't be read");
+        harness.finish();
+    }
+
+    #[test]
     fn the_gate_s_commit_reads_use_the_documented_rest_paths_and_refuse_partial_answers() {
         use larch_core::implement_epic::forge::{Commit, FailureKind, RunForge};
         let commit = format!("{P}/repository/commits/abc1234");

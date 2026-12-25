@@ -44,9 +44,9 @@ use larch_core::{
             BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
             CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
             IssueClosure, IssueText, Kept, LastEditor, LiftReport, LiftRequest, MergeResult,
-            Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Requirement,
-            Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult,
-            base64_content, cached_account,
+            Mergeability, OpenChanges, Pipeline, RebaseResult, RebaseWait, RepoSettings,
+            Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult,
+            UpdateResult, base64_content, cached_account,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
@@ -2984,7 +2984,53 @@ impl GitLabRunForge<'_> {
         }
     }
 
-    async fn delete_branch(&self, project_path: &str, name: &str) -> Result<(), Failure> {
+    async fn open_changes(&self, project_path: &str, name: &str) -> Result<OpenChanges, Failure> {
+        let path = project(project_path)?;
+        let home = self
+            .client
+            .project(&path, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let onto = self
+            .client
+            .open_merge_requests_onto(&path, name, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let mut open = OpenChanges {
+            from: Vec::new(),
+            onto: onto
+                .iter()
+                .map(|request| format!("{project_path}!{}", request.iid))
+                .collect(),
+        };
+        for request in self
+            .client
+            .open_merge_requests_of_source(home.id, name, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?
+        {
+            let target = if request.project_id == home.id {
+                project_path.to_owned()
+            } else {
+                self.client
+                    .project_by_id(request.project_id, self.cancellation)
+                    .await
+                    .map_err(|error| failure(&error))?
+                    .path_with_namespace
+            };
+            open.from.push(format!("{target}!{}", request.iid));
+        }
+        Ok(open)
+    }
+
+    /// GitLab deletes a branch wherever it points: the caller's own read just
+    /// before is the only check of `_tip`.
+    async fn delete_branch(
+        &self,
+        project_path: &str,
+        name: &str,
+        _tip: &str,
+    ) -> Result<(), Failure> {
         self.client
             .delete_branch(&project(project_path)?, name, self.cancellation)
             .await

@@ -910,8 +910,8 @@ A scripted block runs with the operator's rights, so the accounts behind it must
 - **Accounts.** The issue's author and its last editor. When the forge says the body was never edited, the author alone. The body and both accounts come from one answer of the forge, so the editor is the editor of the text that runs.
 - **Access.** Effective write, maintain or admin access on GitHub, as the repository's permission answer for the account gives it; Developer or above on GitLab, inherited membership included. A GitHub association (organization member, collaborator), a marker in the issue, or a quoted operator answer grants nothing.
 - **Projects.** The issue's own project and every project the block acts on: each project a chore's lines name, also for an action already done, and the PR's project for a reformat's check. Each account is checked once per project in one command, before any command runs or any chore action.
-- **Done comments.** A chore's done comment counts only when its author has the same access to the issue's project.
-- **What fails.** An account below write access, an account the forge does not name (a deleted one), and an edit history or an access that can't be read. Each holds the step with a question row and the line `held <q> untrusted block`; nothing ran. A done comment by an account known to be below write access is not counted; one whose author the forge does not name, or whose author's access can't be read, holds the step, since the action may be done or not.
+- **Done comments.** A chore's done or attempt comment counts only when its author has the same access to the issue's project.
+- **What fails.** An account below write access, an account the forge does not name (a deleted one), and an edit history or an access that can't be read. Each holds the step with a question row and the line `held <q> untrusted block`; nothing ran. A done or attempt comment by an account known to be below write access is not counted; one whose author the forge does not name, or whose author's access can't be read, holds the step, since the action may be done or not.
 - **The way on.** The question names the account, the project and the access that is missing or could not be read. Have an account with write access to every named project file the block in a new issue, last edited by such an account, and replace the step with one on that issue; or have the access granted or made readable and let the step run again; or abandon the step. Answering yes does not authorize the block. Once the question is settled the command reads the issue and the access again, and holds the step again if nothing changed.
 
 ### Reformat steps
@@ -948,14 +948,19 @@ close-issue <owner>/<repo>#<n> <note>
 
 The session agent runs it itself, with no agent and no review.
 
-- **Guards run first, all of them.** Any refusal means nothing is done:
+- **Guards run first, all of them.** Any refusal means this run does nothing:
   - the PR is not open, on another branch, or not in the draft state the line says;
-  - the branch is missing, protected or the default, or has an open PR that the block doesn't close;
+  - the branch is missing, protected or the default, or an open PR needs it: any from the branch, whatever project it targets, and any onto it. Only a `close-pr` line above the deletion and still to run excuses such a PR, so a PR reopened after its done comment keeps the branch. Every page of both lists is read, and a list that can't be read whole fails the command;
   - the issue is closed, or is the step's own issue.
-- Each action done leaves a marked comment `<!-- implement-epic:chore:done -->` on the step's issue. A rerun skips actions already done. Only markers by an account with write access to that issue's project count.
+- **Again before a deletion.** Right before it, the branch and both lists are read again: the tip is the one the guards saw, the branch is neither protected nor the default, and no open PR is left. GitHub deletes the branch only while it is at that tip. GitLab has no such condition, so there the read is the last check.
+- **Records on the step's issue.** `<!-- implement-epic:chore:attempt -->` before each action, with the step, the action's number and line, and a branch's tip; `<!-- implement-epic:chore:done -->` after it. A note left on a closed PR or issue ends with a hidden line naming the action. Attempts and done comments count only by an account with write access to that issue's project, and a note only by the run's own account or the one that recorded the attempt.
+- **Recovery.** A rerun skips an action with a done comment, one of an earlier version included. For an action with an attempt it checks the note, the effect and the done comment separately, and does only what is missing. A PR or issue closed, or a branch gone, without an attempt at this very line is refused. So is a branch at another tip than its attempt's, since it may have been deleted and made again; deleting the attempt comment has it deleted where it is.
+- **Stopping partway.** A write whose answer is an error counts only once the forge shows it. Else the run stops at that action, does none after it, and holds the step with a question that says what is done, what is left and what is uncertain.
 - The targets may be in other projects. The issue's author and last editor need write access to each of them, and to the issue's project ([Who may ask](#who-may-ask)), before any action runs.
-- Output: one `refused|already|done <n> <action>` line per action, then `chore <step> <done> <already>`. When anything is refused, the operation fails and does nothing.
-- After the actions, close the step once its Done-when holds. A refusal, or a Done-when that doesn't hold, becomes a question row holding the step.
+- Output: one line per action, then `chore <step> <done> <already>`, where `<done>` counts the adopted ones. Exit 1 after a refusal or a stop.
+  - A refusal: `already <n> <action>` for each done before, and `refused <n> <action> (<why>)` for each refused. Nothing was done by this run.
+  - Else `already`, `done`, `adopted` (an earlier attempt did it, and its done comment is there now), `stopped <n> <action> (<why>)`, and `left <n> <action>` for each after the stop.
+- After the actions, close the step once its Done-when holds. A refusal, a stop, or a Done-when that doesn't hold becomes a question row holding the step.
 
 ### Skill steps
 

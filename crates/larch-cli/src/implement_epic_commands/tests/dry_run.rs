@@ -90,7 +90,7 @@ mod dry_run_tests {
             fixture.world.forge.state().branches.insert(
                 format!("{}:old", n.app),
                 larch_core::implement_epic::forge::Branch {
-                    head: String::new(),
+                    head: "a11ce".to_owned(),
                     protected: false,
                     default: false,
                 },
