@@ -239,6 +239,33 @@ mod round_files_tests {
         }
     }
 
+    /// #9851: `settle` reads no symlink, so a triage that is one is not posted,
+    /// whatever valid text it leads to.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_triage_is_not_posted() {
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            let step_dir = dir(&world);
+            let write = |file: &str, text: &str| fs::write(step_dir.join(file), text).expect(file);
+            write("findings-2-codex.md", "## 1. blocking: a\nwhere: x\n");
+            write("elsewhere.md", &triage("codex", "a"));
+            std::os::unix::fs::symlink(step_dir.join("elsewhere.md"), step_dir.join("triage-2.md"))
+                .expect("symlink");
+            let why = settle(&SettleArgs {
+                dir: step_dir.clone(),
+                round: 2,
+            })
+            .expect_err("settle reads no symlink");
+            assert_eq!(why, "no triage-2.md");
+            assert_eq!(
+                try_post(&world, &pr, "triage-2.md").expect_err("not posted"),
+                format!("triage-2.md was not posted: {why}")
+            );
+            assert_eq!(bodies(&world, &pr), [""; 0]);
+        }
+    }
+
     /// #9851: a session that has none of a round's files fetches the corrected
     /// triage, which `settle` accepts, whether an earlier larch posted the
     /// first with a fault of form or of coverage. Once the round used it, no

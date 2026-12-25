@@ -645,19 +645,23 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
     if !rounds::is_round_file_name(&args.file) {
         return Err(format!("`{}` is not a round file name", args.file));
     }
-    let text = read_file(&context.dir.join(&args.file))?;
-    if let Some(round) = rounds::triage_round(&args.file) {
+    let text = if let Some(round) = rounds::triage_round(&args.file) {
+        // The text checked is the one posted, and a file `settle` does not
+        // read is no triage here either.
         let mut files = settle_files(&context.dir)?;
-        // The text checked is the one posted, whatever the file holds by then.
-        files.insert(args.file.clone(), text.clone());
         settle::check_triage(round, &files, context.migrated)
             .map_err(|faults| format!("{} was not posted: {}", args.file, faults.join("; ")))?;
+        files
+            .remove(&args.file)
+            .ok_or_else(|| format!("{} was not posted: no {}", args.file, args.file))?
     } else if args.file.starts_with("triage-") {
         return Err(format!(
             "{} was not posted: a triage is named `triage-<n>.md`, <n> a round's number with no leading zero",
             args.file
         ));
-    }
+    } else {
+        read_file(&context.dir.join(&args.file))?
+    };
     with_forge(&run.epic(), async |forge, _| {
         let what = args.what.as_deref();
         let place = (pr, args.file.as_str());
