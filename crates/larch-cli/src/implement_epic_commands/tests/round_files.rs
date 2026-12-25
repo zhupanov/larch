@@ -597,7 +597,7 @@ mod round_files_tests {
                 change.comments.clear();
             }
             assert_eq!(ended(&world, &pr, ANSWERS), format!("there {pr} {ANSWERS}"));
-            assert!(bodies(&world, &pr).is_empty());
+            assert_eq!(bodies(&world, &pr), Vec::<String>::new());
 
             // Clearly refused: tried again.
             let (world, pr) = with_answers(kind);
@@ -624,7 +624,7 @@ mod round_files_tests {
                     line.contains("sha256 ") && !line.contains("later"),
                     "{line}"
                 );
-                assert!(bodies(&world, &pr).is_empty());
+                assert_eq!(bodies(&world, &pr), Vec::<String>::new());
             }
             // Another account's comment of the text is not it; the run's own
             // that shows up late, on the second reading, is.
@@ -640,9 +640,9 @@ mod round_files_tests {
             let second = CallHook(Box::new({
                 let forge = Arc::clone(&forge);
                 move || {
-                    let mut state = forge.state();
-                    let change = state.changes.get_mut(&change).expect("pr");
-                    change.comments.extend(late);
+                    if let Some(change) = forge.state().changes.get_mut(&change) {
+                        change.comments.extend(late);
+                    }
                 }
             }));
             let first = CallHook(Box::new({
@@ -705,7 +705,7 @@ mod round_files_tests {
                     let line = ended(&world, &pr, ANSWERS);
                     assert!(line.starts_with("pending "), "{line}");
                 }
-                assert!(bodies(&world, &pr).is_empty());
+                assert_eq!(bodies(&world, &pr), Vec::<String>::new());
                 let held = round(&round_args(&world.run, &[&pr])).expect_err("held");
                 assert!(held.contains(ANSWERS), "{held}");
             }
@@ -828,7 +828,7 @@ mod round_files_tests {
             assert_eq!(outcome.lines, [format!("pending {pr} {ANSWERS} asked q2")]);
             assert_eq!(outcome.code, 5);
             assert_eq!(waiting(), ["q2"]);
-            assert!(bodies(world, &pr).is_empty());
+            assert_eq!(bodies(world, &pr), Vec::<String>::new());
             assert_eq!(ask(), "q2", "and it is not sent again without a word");
 
             // A comment that is not the post settles nothing.

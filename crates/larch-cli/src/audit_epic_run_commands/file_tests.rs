@@ -266,7 +266,7 @@ mod file_verb_tests {
                 let (lines, code) = world.file().expect("lost");
                 assert_eq!((lines.len(), code), (1, 1));
                 assert!(
-                    lines[0].starts_with(&format!("failed {write} rejected: ")),
+                    lines[0].starts_with(&format!("failed {write} failed: ")),
                     "{lines:?}"
                 );
                 assert_eq!(world.calls().len(), 1);
@@ -274,7 +274,7 @@ mod file_verb_tests {
                 world.forge.state().landed_refusals = 1;
                 let (lines, code) = world.file().expect("link lost");
                 assert_eq!((lines.len(), code), (2, 1));
-                assert!(lines[1].starts_with("failed link rejected: "), "{lines:?}");
+                assert!(lines[1].starts_with("failed link failed: "), "{lines:?}");
                 assert_eq!(world.calls().len(), 2);
                 let first = lines[0].clone();
                 let verb = if open { "commented" } else { "filed" };

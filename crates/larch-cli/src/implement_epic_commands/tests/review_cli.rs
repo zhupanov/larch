@@ -1320,16 +1320,16 @@ fi
 
     /// Run `then` before the first post made once `record` is there.
     fn before_post_when(
-        forge: std::sync::Arc<FakeRunForge>,
+        forge: &std::sync::Arc<FakeRunForge>,
         record: PathBuf,
         then: Box<dyn FnOnce() + Send>,
     ) {
-        let next = std::sync::Arc::clone(&forge);
+        let next = std::sync::Arc::clone(forge);
         let hook = CallHook(Box::new(move || {
             if record.is_file() {
                 then();
             } else {
-                before_post_when(next, record, then);
+                before_post_when(&next, record, then);
             }
         }));
         forge.state().before.insert("post_comment".to_owned(), hook);
@@ -3436,6 +3436,7 @@ fi
                 .into_iter()
                 .partition(|comment| comment.body.starts_with(&marker));
             *comments = kept;
+            drop(state);
             dropped
         }
 
@@ -3443,7 +3444,7 @@ fi
         fn before_post_of(&self, file: &str, then: impl FnOnce() + Send + 'static) {
             let forge = std::sync::Arc::clone(&self.world.forge);
             let record = self.dir().join("posting").join(file).join("record.json");
-            before_post_when(forge, record, Box::new(then));
+            before_post_when(&forge, record, Box::new(then));
         }
 
         /// The next post on the forge goes through, and every read of
