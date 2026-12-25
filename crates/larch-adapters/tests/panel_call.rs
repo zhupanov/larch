@@ -8,7 +8,7 @@ use larch_adapters::{
 };
 use larch_core::{
     ChildEnvironment, CursorCredential, ExternalProcessRunner, ExternalProgram, GitCliOperation,
-    ProcessRequest, VendorSessionHandle, cursor_child_environment,
+    KvDocument, ParseOptions, ProcessRequest, VendorSessionHandle, cursor_child_environment,
     implement_epic::{
         panel_pins::Cli,
         settings::{ProbeLimits, cli_limits},
@@ -778,10 +778,12 @@ echo "$OPENAI_API_KEY" >&2"#;
     ];
     let environment = environment.as_slice();
     let had = || {
-        let names: std::collections::BTreeSet<String> = lines(&dir.join("env"))
+        let text = fs::read_to_string(dir.join("env")).expect("recorded");
+        let document = KvDocument::parse(&text, ParseOptions::legacy()).expect("variables");
+        let names: std::collections::BTreeSet<String> = document
+            .rows()
             .iter()
-            .filter_map(|line| line.split_once('='))
-            .map(|(name, _)| name.to_owned())
+            .map(|row| row.key().to_owned())
             .filter(|name| {
                 !["PWD", "OLDPWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"].contains(&name.as_str())
             })
