@@ -11,11 +11,11 @@
 //! The order is the same on both forges. The keep file comes first. Then the
 //! PR's own state, the gates that belong to other people (a queue or train,
 //! requested changes, threads, required CI, and on GitHub every other branch
-//! rule a merge must meet), and conflict or a stale base. Then whether an
-//! approval is still owed at all (the waiting list's `approval_owed`): not
-//! owed is `none`. Last, what a lift itself needs: the run's right, the cases
-//! a lift would spread beyond this branch, and at least one item that owes
-//! the approval.
+//! rule a merge must meet), and conflict. Then whether an approval is still
+//! owed at all (the waiting list's `approval_owed`): not owed is `none`. Then
+//! what a lift itself needs: the run's right, the cases a lift would spread
+//! beyond this branch, and at least one item that owes the approval. Last, a
+//! stale base, told only of a PR that nothing else keeps.
 
 use super::ci::{Check, CheckState};
 use super::forge::{AccessTier, Kept, MergeMethod, Owed, Requirement};

@@ -642,6 +642,7 @@ impl FakeRunForge {
 
     /// The fake's approval requirement (#9197), decided as the bindings do.
     fn requirement(&self, target: ApprovalTarget<'_>) -> Result<Requirement, Failure> {
+        self.check("approval_requirement")?;
         let (project, branch, change, methods) = match target {
             ApprovalTarget::Branch {
                 project,
@@ -2067,7 +2068,7 @@ impl RunForge for FakeRunForge {
                     clock: &clock,
                     signalled: &signalled,
                 };
-                binding::merge_lifting_approval(&run, &request).await
+                Ok(binding::merge_lifting_approval(&run, &request).await)
             });
         }
         Box::pin(async move {

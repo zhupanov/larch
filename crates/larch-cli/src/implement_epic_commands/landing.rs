@@ -6,7 +6,7 @@ use super::{
     authorizing::{Authorized, authorize},
     binding::{Pace, with_forge},
     gating::gated_wait,
-    land_check::check_one,
+    land_check::{check_one, ci_line},
     locks::{Taken, alive, lock_dir, take, try_lock, unlock},
     read_file,
     scripted::{GitWorkspace, MergeInFailure, Workspace, await_head, merge_target_in},
@@ -15,9 +15,9 @@ use super::{
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
     forge::{
-        Approvals, Authorization, ChangeRequest, ChangeState, DefaultCi, FailureKind, ForgeKind,
-        Gate, LiftMerge, LiftRequest, MergeResult, Mergeability, RebaseWait, RepoSettings, Review,
-        ReviewKind, RunForge, RunFuture, StillAuthorized, UpdateResult,
+        Approvals, Authorization, ChangeRequest, ChangeState, DefaultCi, Failure, FailureKind,
+        ForgeKind, Gate, LiftMerge, LiftReport, LiftRequest, MergeResult, Mergeability, RebaseWait,
+        RepoSettings, Review, ReviewKind, RunForge, RunFuture, StillAuthorized, UpdateResult,
     },
     identity::{StackResult, stack_change, step_prs},
     landing::{
@@ -39,7 +39,15 @@ use larch_core::implement_epic::{
 };
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::{collections::BTreeMap, fs, path::Path, sync::PoisonError};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    sync::{
+        PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 /// Re-read a change until the forge has settled its mergeability, within
 /// the merge-status wait (GitHub reports `unknown` briefly after a push).
@@ -961,7 +969,8 @@ impl Lander<'_> {
     }
 
     /// Whether the CI this landing waited for is still settled the same way
-    /// at the expected head, read once.
+    /// at the expected head, read once. No CI stands only while the project
+    /// merges without checks.
     async fn ci_stands(&self, attempt: &Attempt, repo: &RepoSettings) -> Result<bool, String> {
         let Some((head, verdict)) = &attempt.settled else {
             return Ok(false);
@@ -981,7 +990,8 @@ impl Lander<'_> {
             Gate::Ours { .. } | Gate::Absent => CiVerdict::None,
             Gate::NotYet | Gate::NoHead => return Ok(false),
         };
-        Ok(*head == attempt.expected && now == *verdict)
+        let allowed = now != CiVerdict::None || repo.merge_without_checks;
+        Ok(*head == attempt.expected && now == *verdict && allowed)
     }
 
     /// Read again, just before a merge or an enqueue, what it was decided on
@@ -1644,8 +1654,8 @@ impl Lander<'_> {
     /// An approval the PR owes (#9204). Under protocol 2 an `issue` or
     /// `reformat` step lifts it when authorized: the authorization read
     /// (before the project's lock on the first pass at a head), `land
-    /// --check` on the PR, the authorization read again, and the forge's
-    /// privileged call at once. With no authorization the PR is
+    /// --check` on the PR, the authorization read again, and then the target
+    /// brought in where it advanced, else the forge's privileged call at once. With no authorization the PR is
     /// `review-required` as before, and the log says why. Anything but an
     /// owed approval, and any other step or protocol, is `review-required`.
     async fn lift(&mut self, attempt: &mut Attempt, review: Review) -> Result<Next, String> {
@@ -1688,18 +1698,11 @@ impl Lander<'_> {
             &attempt.agreed,
         )
         .await?;
-        match Checked::parse(&line) {
-            Checked::Approval => {}
+        let stale = match Checked::parse(&line) {
+            Checked::Approval => false,
+            Checked::BringUp => true,
             Checked::Again => return Ok(Next::Again),
             Checked::ReviewRequired(why) => return Ok(required(attempt, why)),
-            Checked::BringUp => {
-                let change = self
-                    .forge
-                    .read_change(&attempt.pr)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                return self.bring_up(attempt, &change).await;
-            }
             Checked::Pipeline => {
                 let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
                 if let Some(next) = self.project_ci(attempt, &project).await? {
@@ -1714,7 +1717,7 @@ impl Lander<'_> {
                 ))));
             }
             Checked::Blocked(why) => return Ok(Next::Done(Some(Landing::Blocked(why)))),
-        }
+        };
         let again = authorize(
             self.forge,
             self.run,
@@ -1733,24 +1736,45 @@ impl Lander<'_> {
                 return Ok(required(attempt, format!("lift not carried: {record}")));
             }
         };
+        if stale {
+            let change = self
+                .forge
+                .read_change(&attempt.pr)
+                .await
+                .map_err(|error| error.to_string())?;
+            return self.bring_up(attempt, &change).await;
+        }
         self.privileged(attempt, &authorization).await
     }
 
-    /// Whether a lift's PR and the step's dependencies still stand as they
-    /// were judged, read now: `Some` ends the pass, `Again` for a PR that
-    /// changed or whose target advanced.
+    /// Whether a lift's CI, its PR and the step's dependencies still stand as
+    /// they were judged, read now: `Some` ends the pass, `Again` for CI that
+    /// is no longer settled, a PR that changed or whose target advanced, and,
+    /// where it still `owes`, one that no longer owes just an approval.
     async fn lift_stands(
         forge: &dyn RunForge,
         run: &Run,
         row: &Step,
         (pr, head, target): (&str, &str, Option<&str>),
+        owes: bool,
     ) -> Result<Option<Next>, String> {
-        let change = match forge.read_change(pr).await {
-            Ok(change) => change,
-            Err(why) => return Ok(Some(unread_again(pr, &why.to_string()))),
-        };
-        if change.behind || !unchanged(&change, head, target, false) {
-            return Ok(Some(Next::Again));
+        let stands: Result<bool, String> = async {
+            let project = project_of(pr).unwrap_or_default();
+            let read = |error: Failure| error.to_string();
+            let repo = forge.settings(project).await.map_err(read)?;
+            if ci_line(forge, &repo, pr, head, pr).await?.is_some() {
+                return Ok(false);
+            }
+            let change = forge.read_change(pr).await.map_err(read)?;
+            let approval = matches!(&change.mergeable, Mergeability::ReviewRequired(review)
+                if review.kind == ReviewKind::Approval);
+            Ok(!change.behind && unchanged(&change, head, target, false) && (approval || !owes))
+        }
+        .await;
+        match stands {
+            Ok(true) => {}
+            Ok(false) => return Ok(Some(Next::Again)),
+            Err(why) => return Ok(Some(unread_again(pr, &why))),
         }
         Ok(held(run, row)?.map(|end| Next::Done(Some(end))))
     }
@@ -1778,21 +1802,27 @@ impl Lander<'_> {
             attempt.expected.as_str(),
             target.as_deref(),
         );
-        if let Some(next) = Self::lift_stands(forge, run, row, facts).await? {
+        if let Some(next) = Self::lift_stands(forge, run, row, facts, true).await? {
             return Ok(next);
         }
         self.sending(attempt, false)?;
         // What the last look under the approvals lock ended the pass with.
         let stopped = std::sync::Mutex::new(None);
+        // GitLab asks for a further merge method inside the open window, where
+        // the MR owes no approval.
+        let asked = AtomicBool::new(false);
+        let window = forge.kind() == ForgeKind::GitLab;
         let report = {
             let step = &self.step;
             let (pr, head) = (attempt.pr.as_str(), attempt.expected.as_str());
             let (facts, stopped) = ((pr, head, target.as_deref()), &stopped);
+            let asked = &asked;
             let still = move || -> std::pin::Pin<
                 Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>,
             > {
                 Box::pin(async move {
-                    if let Some(next) = Self::lift_stands(forge, run, row, facts).await? {
+                    let owes = !(asked.swap(true, Ordering::Relaxed) && window);
+                    if let Some(next) = Self::lift_stands(forge, run, row, facts, owes).await? {
                         let why = match &next {
                             Next::Done(Some(Landing::Blocked(why))) => why.clone(),
                             _ => "the PR or its target changed".to_owned(),
@@ -1836,26 +1866,8 @@ impl Lander<'_> {
             }
             result => self.merged(attempt, Ok(result))?,
         };
-        // The binding's last read found the authorization gone: the same
-        // withdrawal as the second read's (rule 4.4).
-        let withdrawn = match &report.result {
-            MergeResult::ReviewRequired(review) => {
-                review.why.strip_prefix("no longer authorized: ")
-            }
-            _ => None,
-        };
-        let advanced = matches!(&report.result, MergeResult::ReviewRequired(review)
-            if review.why == lift::BASE_ADVANCED);
         let stopped = stopped.into_inner().unwrap_or_else(PoisonError::into_inner);
-        let end = match (stopped, withdrawn) {
-            (Some(next), _) => next,
-            (None, _) if advanced => Next::Again,
-            (None, Some(why)) => {
-                self.log("note", &format!("lift withdrawn {}: {why}", attempt.pr))?;
-                required(attempt, format!("lift withdrawn: {why}"))
-            }
-            (None, None) => merged,
-        };
+        let end = self.after_lift(attempt, &report, stopped, merged)?;
         if let Some(line) =
             left::end_left_lifted(self.forge, &self.step.name, &attempt.pr, &report).await
         {
@@ -1870,6 +1882,36 @@ impl Lander<'_> {
             )))));
         }
         Ok(end)
+    }
+
+    /// What a lift's report makes of the pass: `stopped`, what the last look
+    /// under the approvals lock ended it with; the next pass for a PR that
+    /// changed; the same withdrawal as the second read's (rule 4.4) for an
+    /// authorization the binding found gone; else `merged`, by its answer.
+    fn after_lift(
+        &self,
+        attempt: &Attempt,
+        report: &LiftReport,
+        stopped: Option<Next>,
+        merged: Next,
+    ) -> Result<Next, String> {
+        if let Some(next) = stopped {
+            return Ok(next);
+        }
+        if report.again {
+            return Ok(Next::Again);
+        }
+        let withdrawn = match &report.result {
+            MergeResult::ReviewRequired(review) => {
+                review.why.strip_prefix("no longer authorized: ")
+            }
+            _ => None,
+        };
+        let Some(why) = withdrawn else {
+            return Ok(merged);
+        };
+        self.log("note", &format!("lift withdrawn {}: {why}", attempt.pr))?;
+        Ok(required(attempt, format!("lift withdrawn: {why}")))
     }
 
     /// The landing's own merge choice for a lift: the methods it would try,

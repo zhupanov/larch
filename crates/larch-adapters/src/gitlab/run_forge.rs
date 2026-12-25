@@ -2899,7 +2899,7 @@ impl GitLabRunForge<'_> {
             clock: &LiftWallClock,
             signalled: &signalled,
         };
-        binding::merge_lifting_approval(&run, &request).await
+        Ok(binding::merge_lifting_approval(&run, &request).await)
     }
 
     /// Whether an approval is still owed: the merge request's

@@ -721,14 +721,6 @@ mod github_run_forge_tests {
             "the base is ahead of the head"
         );
         assert!(change.stale_base, "behind for a stale base alone");
-        let owing = routed(
-            r#"{"data":{"repository":{"pullRequest":{"reviewDecision":"REVIEW_REQUIRED","isMergeQueueEnabled":false,"reviewThreads":{"nodes":[]}}}}}"#,
-        );
-        let owed = GitHubRunForge::new(&owing, &cancellation)
-            .read_change("o/r#7")
-            .await
-            .expect("owed");
-        assert!(owed.behind, "whatever the forge names first");
         assert_eq!(change.merge_base.as_deref(), Some("base123"));
         assert_eq!(
             change.merge_base_head.as_deref(),
@@ -763,6 +755,33 @@ mod github_run_forge_tests {
             .expect_err("denied");
         assert_eq!(denied.kind, FailureKind::Denied);
         routed_squash_and_source(&forge).await;
+    }
+
+    #[test]
+    fn a_stale_base_only_the_compare_shows_hides_no_owed_review() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(stale_and_owing());
+    }
+
+    async fn stale_and_owing() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let owing = routed(
+            r#"{"data":{"repository":{"pullRequest":{"reviewDecision":"REVIEW_REQUIRED","isMergeQueueEnabled":false,"reviewThreads":{"nodes":[]}}}}}"#,
+        );
+        let owed = GitHubRunForge::new(&owing, &cancellation)
+            .read_change("o/r#7")
+            .await
+            .expect("owed");
+        assert!(owed.behind, "whatever the forge names first");
+        // GitHub says `clean` where no rule wants the PR up to date.
+        assert!(
+            matches!(&owed.mergeable, Mergeability::ReviewRequired(review)
+                if review.kind == ReviewKind::Approval),
+            "a stale base hides no owed review: {:?}",
+            owed.mergeable
+        );
+        assert!(owed.stale_base);
     }
 
     /// GitHub names one state alone: a PR that is behind and owes a review

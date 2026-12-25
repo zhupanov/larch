@@ -1481,12 +1481,14 @@ impl<'a> GitHubRunForge<'a> {
             (false, None)
         };
         let merge_base_head = merge_base.as_ref().map(|_| head.clone());
-        let mergeable = mergeability(
-            &text(&value, "mergeable_state"),
-            review,
-            open_thread(&extra),
-        );
-        let stale_base = behind && text(&value, "mergeable_state") != "behind";
+        let status = text(&value, "mergeable_state");
+        let mut mergeable = mergeability(&status, review, open_thread(&extra));
+        // Only the compare says a clean PR is behind: it reads as one GitHub
+        // says is behind, so as owing the review it still owes.
+        if behind && mergeable == Mergeability::Clean {
+            mergeable = mergeability("behind", review, open_thread(&extra));
+        }
+        let stale_base = behind && status != "behind";
         Ok((
             ChangeRequest {
                 reference: reference.to_owned(),
@@ -1508,7 +1510,7 @@ impl<'a> GitHubRunForge<'a> {
                 squash_commit: None,
                 url: text(&value, "html_url"),
                 global_id: None,
-                mergeable: larch_core::implement_epic::forge::with_stale_base(mergeable, behind),
+                mergeable,
                 stale_base,
                 behind,
                 queue,

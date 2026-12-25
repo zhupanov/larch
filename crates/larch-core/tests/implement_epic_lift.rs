@@ -9,7 +9,7 @@ use larch_core::implement_epic::{
     forge::{
         AccessTier, ApprovalSetting, Authorization, AutoMerge, ChangeState, Failure, FailureKind,
         ForgeKind, LiftKind, LiftMerge, LiftReport, LiftRequest, MergeMethod, MergeResult,
-        RunForge, StillAuthorized,
+        Mergeability, RunForge, StillAuthorized,
     },
     lift::{
         LiftPlace, LiftSettings, ReportLine, RestoreWord,
@@ -178,13 +178,23 @@ impl World {
     fn lift_with(
         &self,
         authorization: &Authorization,
-        still: Result<(), String>,
+        still: &Result<(), String>,
         alive: fn(u32) -> bool,
     ) -> LiftReport {
         self.forge.state().lift_env.alive = alive;
-        let still: &StillAuthorized<'_> = &move || Box::pin(std::future::ready(still.clone()));
+        self.lift_asking(authorization, vec![MergeMethod::Merge], &|| still.clone())
+    }
+
+    /// Lift PR 12 trying `methods` in order.
+    fn lift_asking(
+        &self,
+        authorization: &Authorization,
+        methods: Vec<MergeMethod>,
+        still: &(dyn Fn() -> Result<(), String> + Sync),
+    ) -> LiftReport {
+        let still: &StillAuthorized<'_> = &|| Box::pin(std::future::ready(still()));
         let merge = LiftMerge {
-            methods: vec![MergeMethod::Merge],
+            methods,
             squash: None,
         };
         let head = head();
@@ -200,7 +210,7 @@ impl World {
     }
 
     fn lift(&self) -> LiftReport {
-        self.lift_with(&answer(), Ok(()), alive)
+        self.lift_with(&answer(), &Ok(()), alive)
     }
 
     /// `approvals restore` of one state file, as `pid` with `alive`.
@@ -563,6 +573,132 @@ fn in_window(world: &World, operation: &str, edit: fn(&mut FakeLiftProject)) {
     );
 }
 
+/// What the MR can turn into while a lift runs, and the lift's words for it.
+const CHANGES: [(&str, &str); 5] = [
+    ("behind", "the target advanced past the head's base"),
+    ("moved", "head moved to cccccccccccccccccccccccccccccccccccccccc"),
+    ("closed", "not open"),
+    ("draft", "not ready"),
+    ("retargeted", "the MR's target is now release"),
+];
+
+/// Turn PR 12 into `what` just before the call of `operation` after `skip`
+/// more.
+fn turn(forge: &Arc<FakeRunForge>, operation: &'static str, skip: u32, what: &'static str) {
+    let next = Arc::clone(forge);
+    let hook = move || {
+        if skip > 0 {
+            return turn(&next, operation, skip - 1, what);
+        }
+        let mut state = next.state();
+        let item = state.changes.get_mut(PR).expect("pr");
+        match what {
+            "behind" => item.behind = true,
+            "moved" => item.head = "c".repeat(40),
+            "closed" => item.state = ChangeState::Closed,
+            "draft" => item.draft = true,
+            _ => "release".clone_into(&mut item.base),
+        }
+    };
+    forge
+        .state()
+        .before
+        .insert(operation.to_owned(), CallHook(Box::new(hook)));
+}
+
+#[test]
+fn an_mr_that_changed_before_the_first_note_is_not_lifted() {
+    for (what, why) in CHANGES {
+        let world = world();
+        world.add_other(13, "main");
+        turn(&world.forge, "approval_settings", 0, what);
+        let report = world.lift();
+        assert_eq!(
+            lines(&report),
+            ["paused\t!13".to_owned(), format!("lifted none\t{why}")]
+        );
+        assert!(not_sent(&report) && report.again, "{report:?}");
+        assert!(!report.left_lifted);
+        let calls = world.calls();
+        for sent in ["write approval", "merge "] {
+            assert!(!calls.iter().any(|call| call.starts_with(sent)), "{calls:?}");
+        }
+        assert!(
+            calls.iter().any(|call| call.starts_with("set auto-merge !13")),
+            "{calls:?}"
+        );
+        assert_eq!(world.notes(PR).len(), 0, "{what}");
+        assert_eq!(world.unrestored().len(), 0);
+    }
+}
+
+#[test]
+fn an_mr_that_changed_inside_the_window_is_not_merged() {
+    for (what, why) in CHANGES {
+        let world = world();
+        turn(&world.forge, "save_title", 0, what);
+        let report = world.lift();
+        assert!(lines(&report).contains(&format!("lifted none\t{why}")), "{report:?}");
+        assert!(not_sent(&report) && report.again, "{report:?}");
+        assert!(!world.merged());
+        assert_eq!(world.value("rule Security"), "2", "{what}: restored");
+        assert_eq!(world.unrestored().len(), 0);
+    }
+}
+
+#[test]
+fn a_further_method_in_the_window_is_sent_only_on_reads_of_its_own() {
+    for what in ["nothing", "behind", "hold"] {
+        let world = world();
+        // The project allows a merge commit alone.
+        world.forge.add_project("g/p");
+        if what == "behind" {
+            turn(&world.forge, "merge", 0, what);
+        }
+        let asked = AtomicU64::new(0);
+        let methods = vec![MergeMethod::Squash, MergeMethod::Merge];
+        let report = world.lift_asking(&answer(), methods, &|| {
+            let held = asked.fetch_add(1, Ordering::SeqCst) > 0 && what == "hold";
+            if held { Err("a hold on q4".to_owned()) } else { Ok(()) }
+        });
+        assert_eq!(asked.load(Ordering::SeqCst), 2, "{what}");
+        assert_eq!(world.merged(), what == "nothing", "{what}: {report:?}");
+        assert_eq!(report.again, what == "behind", "{report:?}");
+        assert_eq!(world.value("rule Security"), "2");
+        if what == "hold" {
+            assert_eq!(lines(&report)[0], "lifted none\tno longer authorized: a hold on q4");
+        }
+    }
+}
+
+/// A requirement that changed since the landing's check sends no merge of its
+/// own: the landing judges the MR again.
+#[test]
+fn a_refused_check_sends_no_merge_and_has_the_mr_read_again() {
+    for (behind, why) in [
+        (false, "the requirement is none"),
+        (true, "the target advanced past the head's base"),
+    ] {
+        let world = world();
+        let forge = Arc::clone(&world.forge);
+        world.forge.state().before.insert(
+            "approval_requirement".to_owned(),
+            CallHook(Box::new(move || {
+                let mut state = forge.state();
+                if behind {
+                    state.changes.get_mut(PR).expect("pr").mergeable = Mergeability::Behind;
+                } else {
+                    state.owed.insert(PR.to_owned(), false);
+                }
+            })),
+        );
+        let report = world.lift();
+        assert_eq!(lines(&report), [format!("lifted none\t{why}")]);
+        assert!(not_sent(&report) && report.again, "{report:?}");
+        assert_eq!(world.calls(), [format!("lift {PR}")]);
+    }
+}
+
 #[test]
 fn a_setting_changed_or_deleted_in_the_window_is_left_and_a_differing_read_back_aborts() {
     let changed = world();
@@ -711,7 +847,7 @@ fn the_mr_s_own_rules_are_left_on_a_merged_mr_and_a_satisfied_one_is_never_writt
 fn not_authorized_after_the_lock_writes_nothing() {
     let world = world();
     world.add_other(13, "main");
-    let report = world.lift_with(&answer(), Err("a hold".to_owned()), alive);
+    let report = world.lift_with(&answer(), &Err("a hold".to_owned()), alive);
     assert_eq!(lines(&report), ["lifted none\tno longer authorized: a hold"]);
     assert_eq!(world.calls(), ["lift g/p!12"]);
     assert!(!world.lock().exists());
@@ -749,7 +885,7 @@ fn a_grant_s_words_never_appear_in_any_note() {
         reference: "g1".to_owned(),
         words: "lift anything in private/secret-project".to_owned(),
     };
-    let report = world.lift_with(&grant, Ok(()), alive);
+    let report = world.lift_with(&grant, &Ok(()), alive);
     assert!(merged(&report), "{report:?}");
     let notes: Vec<String> = [PR, "g/p!13"]
         .iter()
@@ -781,7 +917,7 @@ fn an_earlier_run_s_leftover_lifts_nothing() {
     world.forge.state().changes.get_mut(PR).expect("pr").state = ChangeState::Open;
     world.forge.state().owed.insert(PR.to_owned(), true);
     // The earlier process died, so its lock is taken over.
-    let report = world.lift_with(&answer(), Ok(()), |pid| pid == PID + 100);
+    let report = world.lift_with(&answer(), &Ok(()), |pid| pid == PID + 100);
     assert_eq!(
         lines(&report),
         [format!(
@@ -839,6 +975,7 @@ fn left_report(lines: &[&str]) -> LiftReport {
         lines: lines.iter().map(|line| (*line).to_owned()).collect(),
         left_lifted: true,
         merge_failure: None,
+        again: false,
     }
 }
 

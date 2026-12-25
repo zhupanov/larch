@@ -327,7 +327,9 @@ pub struct ChangeRequest {
     /// says first: an owed approval hides no stale base. A comparison that
     /// can't be read fails the change's read.
     pub behind: bool,
-    /// The base branch merges through a merge queue or train.
+    /// The base branch merges through a GitHub merge queue. Always false on
+    /// GitLab: larch reads no merge train there and never enqueues. It brings
+    /// the target in itself, waits for CI on that head and merges it directly.
     pub queue: bool,
     /// The merge base of the head and its target, when the forge reports it.
     pub merge_base: Option<String>,
@@ -843,6 +845,9 @@ pub struct LiftReport {
     /// restore's lines, and `result` is `ReviewRequired` with that failure as
     /// its why. A failure that leaves the outcome open is `Unknown` there.
     pub merge_failure: Option<Failure>,
+    /// No merge was sent because the change, or what it owes, is no longer
+    /// what the lift was asked for: the landing reads it again.
+    pub again: bool,
 }
 
 impl LiftReport {
@@ -855,6 +860,7 @@ impl LiftReport {
             result: MergeResult::ReviewRequired(Review::new(ReviewKind::Approval, why)),
             left_lifted: false,
             merge_failure: None,
+            again: false,
         }
     }
 }

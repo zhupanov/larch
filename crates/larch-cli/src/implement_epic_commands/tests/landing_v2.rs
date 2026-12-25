@@ -4,7 +4,10 @@
 //! status, the checks before and under the lock, and protocol 1 kept.
 #[cfg(test)]
 mod landing_v2_tests {
-    use super::super::{FakeWorkspace, World, block_on, check, names, reviewed_at};
+    use super::super::{
+        FakeWorkspace, World, block_on, check, lifts_landing::lifts_landing_tests::at_call, names,
+        reviewed_at,
+    };
     use crate::implement_epic_commands::{
         Run,
         binding::Pace,
@@ -844,16 +847,7 @@ mod landing_v2_tests {
 
     /// Run `act` just before the CI read after `reads` more.
     fn at_ci_read(forge: &Arc<FakeRunForge>, reads: u32, act: Box<dyn FnOnce() + Send>) {
-        let hook: Box<dyn FnOnce() + Send> = if reads == 0 {
-            act
-        } else {
-            let next = forge.clone();
-            Box::new(move || at_ci_read(&next, reads - 1, act))
-        };
-        forge
-            .state()
-            .before
-            .insert("gating_ci".to_owned(), CallHook(hook));
+        at_call(forge, "gating_ci", reads, act);
     }
 
     /// The merge request's pipeline runs at `head`, as GitLab's push makes it.
@@ -1062,6 +1056,41 @@ mod landing_v2_tests {
             assert!(last(&lines).starts_with("blocked "), "{lines:?}");
             assert!(last(&lines).contains("review"), "{lines:?}");
             assert_eq!(landing.calls(), Vec::<String>::new());
+        }
+    }
+
+    /// No CI was enough when the landing waited for it, but the repository
+    /// stopped merging without checks meanwhile.
+    #[test]
+    fn no_ci_is_judged_by_the_settings_of_the_merge() {
+        for kind in KINDS {
+            for changes in [false, true] {
+                let landing = Landing::new(kind, &[("7", "feature", "main", &sha('a'))]);
+                let (pr, project) = (landing.pr("7"), landing.project.clone());
+                let mut state = landing.world.forge.state();
+                state.contents.clear();
+                state.checks.clear();
+                let settings = state.settings.get_mut(&project).expect("settings");
+                (settings.requires_checks, settings.merge_without_checks) = (false, true);
+                drop(state);
+                if changes {
+                    let forge = landing.world.forge.clone();
+                    let stop = move || {
+                        let mut state = forge.state();
+                        let settings = state.settings.get_mut(&project).expect("settings");
+                        settings.merge_without_checks = false;
+                        drop(state);
+                    };
+                    at_ci_read(&landing.world.forge, 0, Box::new(stop));
+                }
+                let lines = landing.land();
+                let none = format!(
+                    "review-required {pr} no CI and the repo does not merge without checks"
+                );
+                let want = if changes { none.as_str() } else { "merged s1" };
+                assert_eq!(last(&lines), want, "{kind:?}: {lines:?}");
+                assert_eq!(merges(&landing).len(), usize::from(!changes), "{kind:?}");
+            }
         }
     }
 
