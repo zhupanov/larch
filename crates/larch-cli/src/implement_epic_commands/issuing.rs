@@ -3,8 +3,8 @@
 //! keeps an open one's identity when another session takes it over.
 
 use super::{
-    Run, granting::read_ledger, lifting::loop_dir, operator_answers::pending,
-    recording::RecordLock, write_atomic,
+    Run, granting::read_ledger, ledger::run_root_dirs, lifting::loop_dir,
+    operator_answers::pending, recording::RecordLock, write_atomic,
 };
 use larch_core::implement_epic::{
     evidence::Evidence,
@@ -43,15 +43,9 @@ fn issued_row(run: &str, row: &WaitingRow) -> Issued {
 /// first: a run is named by its session's start.
 fn runs(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let epic = read_ledger(&dir.join("epic"))?;
-    let beside = dir
-        .parent()
-        .ok_or_else(|| format!("{} has no run root", dir.display()))?;
-    let unread = |error: std::io::Error| format!("{}: {error}", beside.display());
     let mut runs = Vec::new();
-    for entry in fs::read_dir(beside).map_err(unread)? {
-        let path = entry.map_err(unread)?.path();
-        if path.is_dir()
-            && path != dir
+    for path in run_root_dirs(dir)? {
+        if path != dir
             && path.join("session").exists()
             && read_ledger(&path.join("epic"))?.trim() == epic.trim()
         {

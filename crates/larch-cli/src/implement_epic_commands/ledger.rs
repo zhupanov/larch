@@ -1075,20 +1075,35 @@ pub fn session_run(
     session_runs(dir, epic, n, id).ok()?.pop()
 }
 
+/// Every directory of the run root that holds the loop directory `dir`,
+/// `dir` among them, in no order.
+///
+/// # Errors
+/// Names a run root that can't be read.
+pub(super) fn run_root_dirs(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let beside = dir
+        .parent()
+        .ok_or_else(|| format!("{} has no run root", dir.display()))?;
+    let unread = |error: std::io::Error| format!("{}: {error}", beside.display());
+    let mut found = Vec::new();
+    for entry in fs::read_dir(beside).map_err(unread)? {
+        let path = entry.map_err(unread)?.path();
+        if path.is_dir() {
+            found.push(path);
+        }
+    }
+    Ok(found)
+}
+
 /// Every run directory beside the loop's that is session `n`'s, oldest first:
 /// a `start-run` run again makes a further one.
 ///
 /// # Errors
 /// Names a run root that can't be read.
 pub fn session_runs(dir: &Path, epic: &str, n: u32, id: &str) -> Result<Vec<PathBuf>, String> {
-    let beside = dir
-        .parent()
-        .ok_or_else(|| format!("{} has no run root", dir.display()))?;
-    let unread = |error: std::io::Error| format!("{}: {error}", beside.display());
     let mut runs = Vec::new();
-    for entry in fs::read_dir(beside).map_err(unread)? {
-        let path = entry.map_err(unread)?.path();
-        if path.is_dir() && run_is(&path, epic, n, id) {
+    for path in run_root_dirs(dir)? {
+        if run_is(&path, epic, n, id) {
             let started = read_pairs(&path.join(RUN_TSV)).remove("started");
             runs.push((started.unwrap_or_default(), path));
         }
