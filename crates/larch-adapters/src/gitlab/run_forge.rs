@@ -44,9 +44,9 @@ use larch_core::{
             BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
             CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
             IssueClosure, IssueText, Kept, LastEditor, LiftReport, LiftRequest, MergeResult,
-            Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Requirement,
-            Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult,
-            base64_content, cached_account,
+            Mergeability, OpenChanges, Pipeline, RebaseResult, RebaseWait, RepoSettings,
+            Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult,
+            UpdateResult, base64_content, cached_account,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
@@ -618,19 +618,37 @@ pub fn default_job_reason(job: &GitLabJob, trace: Option<&str>) -> Option<String
         .map(|reason| gitlab_default_reason(reason.as_wire(), trace).to_owned())
 }
 
-/// A commit as read; one with no id or no committer time fails.
-fn branch_commit(commit: GitLabCommit) -> Result<BranchCommit, Failure> {
-    let time = commit.committed_date.as_deref().and_then(parse_utc);
-    let (Some(time), false) = (time, commit.id.is_empty()) else {
+/// A commit's id and parents; one with no id or no list of parents fails.
+fn commit_view(id: String, parents: Option<Vec<String>>) -> Result<Commit, Failure> {
+    if id.is_empty() {
         return Err(Failure::new(
             FailureKind::Other,
-            "a GitLab commit has no id or no committer time",
+            "the GitLab commit has no id",
+        ));
+    }
+    let Some(parents) = parents else {
+        return Err(Failure::new(
+            FailureKind::Other,
+            format!("GitLab commit {id} has no list of parents"),
+        ));
+    };
+    Ok(Commit { id, parents })
+}
+
+/// A commit as read: one with no id, no list of parents (which would read as
+/// a root) or no committer time fails.
+fn branch_commit(commit: GitLabCommit) -> Result<BranchCommit, Failure> {
+    let Commit { id, parents } = commit_view(commit.id, commit.parent_ids)?;
+    let Some(time) = commit.committed_date.as_deref().and_then(parse_utc) else {
+        return Err(Failure::new(
+            FailureKind::Other,
+            format!("GitLab commit {id} has no committer time"),
         ));
     };
     Ok(BranchCommit {
-        sha: commit.id,
+        sha: id,
         time,
-        parents: commit.parent_ids.unwrap_or_default(),
+        parents,
         message: commit.message.unwrap_or_default(),
     })
 }
@@ -2974,10 +2992,19 @@ impl GitLabRunForge<'_> {
                     .project(&path, self.cancellation)
                     .await
                     .map_err(|error| failure(&error))?;
+                let untold = |what: &str| {
+                    Failure::new(
+                        FailureKind::Other,
+                        format!("the answer for `{name}` in {project_path} does not say {what}"),
+                    )
+                };
+                let default = settings.default_branch.filter(|name| !name.is_empty());
                 Ok(Some(Branch {
                     head: branch.commit.id,
-                    protected: branch.protected,
-                    default: settings.default_branch.as_deref() == Some(name),
+                    protected: branch
+                        .protected
+                        .ok_or_else(|| untold("whether it is protected"))?,
+                    default: default.ok_or_else(|| untold("which branch is the default"))? == name,
                 }))
             }
             Err(error) if error.kind() == GitLabErrorKind::NotFoundOrNoAccess => Ok(None),
@@ -2985,7 +3012,54 @@ impl GitLabRunForge<'_> {
         }
     }
 
-    async fn delete_branch(&self, project_path: &str, name: &str) -> Result<(), Failure> {
+    async fn open_changes(&self, project_path: &str, name: &str) -> Result<OpenChanges, Failure> {
+        let path = project(project_path)?;
+        let home = self
+            .client
+            .project(&path, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let onto = self
+            .client
+            .open_merge_requests_onto(&path, name, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let mut open = OpenChanges {
+            from: Vec::new(),
+            onto: onto
+                .iter()
+                .map(|request| format!("{project_path}!{}", request.iid))
+                .collect(),
+            exists: None,
+        };
+        for request in self
+            .client
+            .open_merge_requests_of_source(home.id, name, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?
+        {
+            let target = if request.project_id == home.id {
+                project_path.to_owned()
+            } else {
+                self.client
+                    .project_by_id(request.project_id, self.cancellation)
+                    .await
+                    .map_err(|error| failure(&error))?
+                    .path_with_namespace
+            };
+            open.from.push(format!("{target}!{}", request.iid));
+        }
+        Ok(open)
+    }
+
+    /// GitLab deletes a branch wherever it points: the caller's own read just
+    /// before is the only check of `_tip`.
+    async fn delete_branch(
+        &self,
+        project_path: &str,
+        name: &str,
+        _tip: &str,
+    ) -> Result<(), Failure> {
         self.client
             .delete_branch(&project(project_path)?, name, self.cancellation)
             .await
@@ -3016,22 +3090,7 @@ impl GitLabRunForge<'_> {
             .commit(&project(project_path)?, sha, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
-        if commit.id.is_empty() {
-            return Err(Failure::new(
-                FailureKind::Other,
-                "the GitLab commit has no id",
-            ));
-        }
-        let Some(parents) = commit.parent_ids else {
-            return Err(Failure::new(
-                FailureKind::Other,
-                format!("GitLab commit {} has no list of parents", commit.id),
-            ));
-        };
-        Ok(Commit {
-            id: commit.id,
-            parents,
-        })
+        commit_view(commit.id, commit.parent_ids)
     }
 
     async fn commits_between(

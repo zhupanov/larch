@@ -26,9 +26,9 @@ use larch_core::implement_epic::{
         AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch, BranchCommit,
         ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, CommitRead, DefaultCi,
         EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, IssueText, Kept,
-        LastEditor, LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline, RebaseResult,
-        RebaseWait, RepoSettings, Requirement, Resolution, RunForge, RunFuture, SourceClone,
-        SquashPolicy, StartResult, UpdateResult,
+        LastEditor, LiftReport, LiftRequest, MergeResult, Mergeability, OpenChanges, Pipeline,
+        RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, RunForge, RunFuture,
+        SourceClone, SquashPolicy, StartResult, UpdateResult,
     },
     forge::{ApprovalLift, ApprovalSetting, AutoMerge, Review, ReviewKind},
     identity::{ObjectSource, TreeJudge},
@@ -319,6 +319,9 @@ pub struct FakeState {
     /// Comment posts and filed items that land and are refused all the same, as after a
     /// read-back that failed, this many more times.
     pub landed_refusals: u32,
+    /// Closes, status writes and branch deletions, by operation name, whose
+    /// next call lands and then fails: its answer is lost.
+    pub lost_answers: BTreeSet<String>,
     /// Scripted refusals per operation name, of any kind (a child limit, a
     /// timeout, a refusal whose text names a limit): each call pops one
     /// before anything else is checked.
@@ -610,7 +613,16 @@ impl FakeRunForge {
         Ok(())
     }
 
-    /// Lose the answer of a write that landed, when one is scripted.
+    /// Lose the answer of `operation`, which landed, when that is scripted.
+    fn answered(&self, operation: &str) -> Result<(), Failure> {
+        if self.state().lost_answers.remove(operation) {
+            let why = format!("{operation}'s answer was lost");
+            return Err(Failure::new(FailureKind::Other, why));
+        }
+        Ok(())
+    }
+
+    /// Lose the answer of a comment or item that landed, when one is scripted.
     fn landed(&self) -> Result<(), Failure> {
         let mut state = self.state();
         if state.landed_refusals == 0 {
@@ -1468,7 +1480,7 @@ impl RunForge for FakeRunForge {
                 .calls
                 .push(format!("status {issue} {}", status.as_str()));
             drop(state);
-            Ok(())
+            self.answered("set_status")
         }))
     }
 
@@ -2128,24 +2140,59 @@ impl RunForge for FakeRunForge {
                 .state = ChangeState::Closed;
             state.calls.push(format!("close-change {change}"));
             drop(state);
-            Ok(())
+            self.answered("close_change")
         }))
     }
 
     fn branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, Option<Branch>> {
-        let state = self.state();
-        boxed(Ok(state
-            .branches
-            .get(&format!("{project}:{name}"))
-            .cloned()))
+        boxed(self.check("branch").map(|()| {
+            self.state()
+                .branches
+                .get(&format!("{project}:{name}"))
+                .cloned()
+        }))
     }
 
-    fn delete_branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, ()> {
-        boxed(self.check("delete_branch").map(|()| {
+    fn open_changes<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, OpenChanges> {
+        boxed(self.check("open_changes").map(|()| {
+            let state = self.state();
+            let open = |needs: &dyn Fn(&FakeChange) -> bool| {
+                state
+                    .changes
+                    .iter()
+                    .filter(|(_, item)| item.state == ChangeState::Open && needs(item))
+                    .map(|(reference, _)| reference.clone())
+                    .collect()
+            };
+            OpenChanges {
+                from: open(&|item| {
+                    item.source_project.as_deref() == Some(project) && item.branch == name
+                }),
+                onto: open(&|item| item.project == project && item.base == name),
+                exists: (self.kind == ForgeKind::GitHub)
+                    .then(|| state.branches.contains_key(&format!("{project}:{name}"))),
+            }
+        }))
+    }
+
+    /// As the adapters do: GitHub refuses a tip that moved, GitLab does not.
+    fn delete_branch<'a>(
+        &'a self,
+        project: &'a str,
+        name: &'a str,
+        tip: &'a str,
+    ) -> RunFuture<'a, ()> {
+        boxed(self.check("delete_branch").and_then(|()| {
             let mut state = self.state();
-            state.branches.remove(&format!("{project}:{name}"));
+            let key = format!("{project}:{name}");
+            let found = state.branches.get(&key).ok_or_else(|| not_found(&key))?;
+            if self.kind == ForgeKind::GitHub && found.head != tip {
+                return Err(Failure::new(FailureKind::Rejected, "the ref moved"));
+            }
+            state.branches.remove(&key);
             state.calls.push(format!("delete-branch {project} {name}"));
             drop(state);
+            self.answered("delete_branch")
         }))
     }
 

@@ -32,9 +32,9 @@ use larch_core::{
             BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
             CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
             IssueClosure, IssueText, LastEditor, LiftReport, LiftRequest, MergeResult,
-            Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Requirement,
-            Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult,
-            base64_content, cached_account, is_github_login,
+            Mergeability, OpenChanges, Pipeline, RebaseResult, RebaseWait, RepoSettings,
+            Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult,
+            UpdateResult, base64_content, cached_account, is_github_login,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
@@ -3211,24 +3211,112 @@ impl GitHubRunForge<'_> {
         }
         let (_, repo) = self.repo(project).await?;
         let head = value.pointer("/commit/sha").and_then(Value::as_str);
+        let untold = |what: &str| {
+            failure(
+                FailureKind::Other,
+                format!("the answer for `{name}` in {project} does not say {what}"),
+            )
+        };
+        let protected = value.get("protected").and_then(Value::as_bool);
+        let default = repo.get("default_branch").and_then(Value::as_str);
         Ok(Some(Branch {
             head: head.unwrap_or_default().to_owned(),
-            protected: value
-                .get("protected")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            default: text(&repo, "default_branch") == name,
+            protected: protected.ok_or_else(|| untold("whether it is protected"))?,
+            default: default
+                .filter(|default| !default.is_empty())
+                .ok_or_else(|| untold("which branch is the default"))?
+                == name,
         }))
     }
 
-    async fn delete_branch(&self, project: &str, name: &str) -> Result<(), Failure> {
-        self.json(
-            Method::Delete,
-            &format!("/repos/{project}/git/refs/heads/{}", ref_path(name)),
-            None,
-        )
-        .await
-        .map(|_| ())
+    /// The branch's own pull requests come from its ref, which also lists
+    /// those a fork opened in another repository.
+    async fn open_changes(&self, project: &str, name: &str) -> Result<OpenChanges, Failure> {
+        let unread = |what: &str| {
+            failure(
+                FailureKind::Other,
+                format!("the open PRs of `{name}` in {project}: {what}"),
+            )
+        };
+        let based = format!(
+            "/repos/{project}/pulls?state=open&base={}",
+            encode_path_segment(name)
+        );
+        let mut open = OpenChanges::default();
+        for pull in self.pages_complete(&based, None).await? {
+            let number = pull.get("number").and_then(Value::as_u64);
+            let number = number.ok_or_else(|| unread("an entry has no number"))?;
+            open.onto.push(format!("{project}#{number}"));
+        }
+        let (owner, repository) = project.split_once('/').unwrap_or((project, ""));
+        let query = "query($o:String!,$r:String!,$b:String!,$c:String){repository(owner:$o,name:$r){ref(qualifiedName:$b){associatedPullRequests(states:OPEN,first:100,after:$c){nodes{number repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}";
+        let mut cursor = Value::Null;
+        open.exists = Some(true);
+        for _ in 0..PAGES {
+            let variables = json!({"o": owner, "r": repository, "b": format!("refs/heads/{name}"), "c": cursor});
+            let data = self.graphql(query, variables).await?;
+            let list = match data.pointer("/repository/ref") {
+                Some(Value::Null) if cursor.is_null() => {
+                    open.exists = Some(false);
+                    return Ok(open);
+                }
+                Some(Value::Null) => return Err(unread("the branch went missing between pages")),
+                Some(found) => found.get("associatedPullRequests"),
+                None => None,
+            };
+            let nodes = list
+                .and_then(|list| list.get("nodes"))
+                .and_then(Value::as_array)
+                .ok_or_else(|| unread("the answer is no list"))?;
+            for node in nodes {
+                let number = node.get("number").and_then(Value::as_u64);
+                let target = node
+                    .pointer("/repository/nameWithOwner")
+                    .and_then(Value::as_str);
+                let (Some(number), Some(target)) = (number, target) else {
+                    return Err(unread("an entry has no number or repository"));
+                };
+                open.from.push(format!("{target}#{number}"));
+            }
+            let page = list.and_then(|list| list.get("pageInfo"));
+            match page
+                .and_then(|page| page.get("hasNextPage"))
+                .and_then(Value::as_bool)
+            {
+                Some(false) => return Ok(open),
+                Some(true) => {
+                    cursor = page
+                        .and_then(|page| page.get("endCursor"))
+                        .filter(|next| next.is_string())
+                        .cloned()
+                        .ok_or_else(|| unread("the next page has no cursor"))?;
+                }
+                None => return Err(unread("the answer does not say whether it is whole")),
+            }
+        }
+        Err(unread(&format!("more than {} rows", PAGES * 100)))
+    }
+
+    /// REST deletes a ref wherever it points, so this is GraphQL's ref update
+    /// with the tip it must still have. An answer without the update's result
+    /// confirms nothing.
+    async fn delete_branch(&self, project: &str, name: &str, tip: &str) -> Result<(), Failure> {
+        let (_, repository) = self.repo(project).await?;
+        let mutation = "mutation($i:UpdateRefsInput!){updateRefs(input:$i){clientMutationId}}";
+        let update = json!({
+            "name": format!("refs/heads/{name}"),
+            "beforeOid": tip,
+            "afterOid": "0".repeat(tip.len()),
+        });
+        let input = json!({"repositoryId": text(&repository, "node_id"), "refUpdates": [update]});
+        let data = self.graphql(mutation, json!({"i": input})).await?;
+        if data.pointer("/updateRefs/clientMutationId").is_none() {
+            return Err(failure(
+                FailureKind::Other,
+                format!("the answer does not confirm the deletion of `{name}` in {project}"),
+            ));
+        }
+        Ok(())
     }
 
     async fn commit_tags(&self, project: &str, sha: &str) -> Result<Vec<String>, Failure> {
