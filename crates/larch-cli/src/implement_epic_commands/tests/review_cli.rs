@@ -13,10 +13,12 @@ mod review_cli_tests {
             bindings::set_test_var,
             carrying,
             clone::clone_step,
+            outstanding::settle,
             review_cli::{CallSetup, review_cli, review_cli_verb},
             reviewing::reviewed,
             round_files::{round_adopt, round_fetch, round_post, round_review, write_carried},
             steps,
+            watching::{CliCosts, cli_costs},
         },
     };
     use larch_adapters::forge::GitLabOrigin;
@@ -24,7 +26,11 @@ mod review_cli_tests {
         ChildEnvironment,
         gitlab::{GitLabHost, GitLabProjectPath},
         implement_epic::{
-            cost::cli::{parse_usage, total_file_name, total_line},
+            cost::{
+                Pricing,
+                cli::{parse_usage, total_file_name, total_line},
+                prices::PriceTable,
+            },
             forge::{Branch, ChangeState, Comment, FailureKind, ForgeKind},
             inputs,
             panel_pins::{PanelPins, Role},
@@ -5517,33 +5523,347 @@ fi
         }
     }
 
-    /// #9183 acceptance 4: a total that can't be written ends the call with
-    /// exit 1, no row and no answer.
+    /// #9794: a total that can't be written leaves the answer, and a charge
+    /// that is unknown, not zero: the thread's next total holds those tokens.
     #[test]
-    fn a_total_that_cannot_be_written_fails_the_call() {
+    fn a_total_that_cannot_be_written_leaves_the_charge_unknown() {
         for kind in KINDS {
             let setup = setup(kind);
             let clone = setup.clone();
-            fs::create_dir_all(setup.dir().join(one_turn_total("review", "1", 1)))
-                .expect("a directory at the total's path");
+            let blocked = setup.dir().join(one_turn_total("review", "1", 1));
+            setup.hook(&format!("mkdir '{}'\n", blocked.display()));
+            let outcome = setup.outcome(&setup.args(&clone, "review", "1"));
+            assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+            assert!(
+                outcome.lines.iter().any(|line| {
+                    line.starts_with("unrecorded the Codex total usage-review-1-codex-1-")
+                        && line.ends_with("is no regular file")
+                }),
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(tokens(&setup.rows()[0]), ["≥0"; 5]);
+            assert_eq!(setup.statuses(), ["ok"]);
             let why = setup
                 .outcome_in(
                     &setup.run,
-                    &setup.args(&clone, "review", "1"),
+                    &setup.args(&clone, "review", "2"),
                     std::future::pending(),
                 )
-                .expect_err("exit 1");
+                .expect_err("an unread baseline");
+            assert!(why.starts_with(&blocked.display().to_string()), "{why}");
+            assert_eq!(setup.rows().len(), 1, "no call");
+        }
+    }
+
+    /// The run's CLI costs at the shipped prices.
+    fn priced(setup: &Setup) -> CliCosts {
+        let table = PriceTable::shipped().expect("prices");
+        cli_costs(&setup.run, &Pricing::Table(table)).expect("priced")
+    }
+
+    fn records(setup: &Setup) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = fs::read_dir(setup.dir())
+            .expect("the step directory")
+            .map(|entry| entry.expect("entry").path())
+            .filter(|path| path.to_string_lossy().contains("/.cli-"))
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    /// #9794 acceptance 1: a row that can't be appended leaves the answer and
+    /// a gap in the price, and a later pricing records it once, no CLI called.
+    #[test]
+    fn a_row_that_was_not_appended_is_recorded_later_once() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let usage = setup.dir().join("cli-usage.tsv");
+            fs::create_dir(&usage).expect("a directory at the file's path");
+            let outcome = setup.outcome(&setup.args(&clone, "review", "1"));
+            assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+            for _ in 0..2 {
+                let costs = priced(&setup);
+                // The record gives its charge, and its ended-call file no gap.
+                assert_eq!(costs.rows.len(), 1);
+                assert_eq!((costs.rows[0].input, costs.rows[0].output), (6, 3));
+                assert_eq!(costs.gaps.len(), 2, "{:?}", costs.gaps);
+                assert!(
+                    costs.gaps[0].starts_with(
+                        "the panel's calls: the usage of the call cli:s1:review:1:codex:1:ok assignment "
+                    ),
+                    "{:?}",
+                    costs.gaps
+                );
+            }
+            // A model with no price stops it, its row in the file or not.
+            let record = &records(&setup)[0];
+            let text = fs::read_to_string(record).expect("record");
+            let model = text.split('\t').nth(5).expect("model");
+            let unpriced = text
+                .replace(model, "gpt-0.1-unpriced")
+                .replace("subscription", "metered");
+            fs::write(record, unpriced).expect("record");
+            let table = PriceTable::shipped().expect("prices");
+            let stopped = cli_costs(&setup.run, &Pricing::Table(table)).map(|_| ());
+            let why = stopped.expect_err("unpriced");
+            assert!(why.contains("gpt-0.1-unpriced"), "{why}");
+            fs::write(record, text).expect("record");
+            fs::remove_dir(&usage).expect("removed");
+            for _ in 0..2 {
+                let costs = priced(&setup);
+                assert_eq!(costs.gaps, [""; 0]);
+                assert_eq!(costs.rows.len(), 1);
+                assert!(costs.rows[0].cost.is_known());
+                assert_eq!(tokens(&setup.rows()[0]), ["6", "4", "0", "3", "0"]);
+            }
+            assert_eq!(records(&setup), [] as [PathBuf; 0]);
+        }
+    }
+
+    /// #9794 acceptance 2: a call under way is shown as such; one whose
+    /// process ended without a word is a charge unknown; a CLI refused before
+    /// it ran leaves nothing; and no CLI runs without a record of its start.
+    #[test]
+    fn a_call_is_under_way_lost_or_never_launched() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        let args = setup.args(&clone, "review", "1");
+        let kept = setup.record.with_extension("kept");
+        setup.hook(&format!(
+            "cp '{}'/.cli-call-* '{}'\nsleep 1\n",
+            setup.dir().display(),
+            kept.display()
+        ));
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (dir, ready, look) = (setup.dir(), kept.clone(), seen.clone());
+        let pricing_meanwhile = stop_once(move || {
+            if ready.exists() {
+                look.lock().expect("seen").push(settle(&dir).under_way);
+            }
+            false
+        });
+        let outcome = setup
+            .outcome_in(&setup.run, &args, pricing_meanwhile)
+            .expect("the call");
+        assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+        let path = setup.dir().join(".cli-call-1-1-1");
+        let key = "cli:s1:review:1:codex:1:lost";
+        let under_way = seen.lock().expect("seen").first().cloned().expect("seen");
+        assert_eq!(under_way.len(), 1);
+        assert!(
+            under_way[0].starts_with(&format!("{key} assignment ")),
+            "{under_way:?}"
+        );
+        assert_eq!(records(&setup), [] as [PathBuf; 0]);
+
+        // The very record the call held, its process gone.
+        fs::copy(&kept, &path).expect("a record left");
+        let held = fs::File::open(&path).expect("record");
+        held.lock().expect("held");
+        let costs = priced(&setup);
+        assert_eq!((costs.under_way, costs.gaps.len()), (under_way, 0));
+        assert_eq!(costs.rows.len(), 1);
+        drop(held);
+        for _ in 0..2 {
+            let costs = priced(&setup);
+            assert_eq!((costs.under_way.len(), costs.gaps.len()), (0, 0));
+            assert_eq!(costs.rows.len(), 2);
+            assert_eq!(tokens(&setup.rows()[1]), ["≥0"; 5]);
+        }
+        assert_eq!(setup.statuses(), ["ok", "lost"]);
+        assert_eq!(records(&setup), [] as [PathBuf; 0]);
+
+        // A start that can't be recorded starts no CLI.
+        fs::remove_file(setup.record.with_extension("started")).expect("removed");
+        let dir = setup.dir();
+        let mode = move |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode));
+        // Looked at last just before the start is recorded.
+        let read_only = mode.clone();
+        let blocked = stop_once(move || {
+            read_only(0o555).expect("read-only");
+            false
+        });
+        let next = setup.args(&clone, "review", "2");
+        let refused = setup.outcome_in(&setup.run, &next, blocked);
+        mode(0o755).expect("writable");
+        let why = refused.expect_err("no start recorded");
+        assert!(
+            why.starts_with("the call's start could not be recorded, so no CLI ran: "),
+            "{why}"
+        );
+        assert!(!setup.started(), "a CLI started");
+        assert_eq!(setup.rows().len(), 2);
+    }
+
+    /// #9794: a reviewer's own check and one it stands in for, outstanding at
+    /// once with equal times, are told apart and keep a row each.
+    #[test]
+    fn an_own_and_a_substitutes_outstanding_checks_are_two_calls() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        let kept = setup.record.with_extension("kept");
+        fs::create_dir(&kept).expect("kept");
+        setup.hook(&format!(
+            "cp '{}'/.cli-call-* '{}/'\n",
+            setup.dir().display(),
+            kept.display()
+        ));
+        let mut args = setup.args(&clone, "check", "2");
+        args.findings = Some(setup.raised_by_both(&["## 1. blocking: one"]));
+        args.before = Some(format!("{},{}", setup.head("low"), setup.head("up")));
+        setup.outcome(&args);
+        args.for_cli = Some("cursor".to_owned());
+        setup.outcome(&args);
+        let mut held = Vec::new();
+        for entry in fs::read_dir(&kept).expect("kept") {
+            let path = entry.expect("entry").path();
+            let text = fs::read_to_string(&path).expect("record");
+            let mut cells: Vec<&str> = text.split('\t').collect();
+            cells[12] = "2026-01-01T00:00:00Z";
+            cells[13] = "2026-01-01T00:00:00Z";
+            let record = setup.dir().join(path.file_name().expect("name"));
+            fs::write(&record, cells.join("\t")).expect("record");
+            let file = fs::File::open(&record).expect("record");
+            file.lock().expect("held");
+            held.push(file);
+        }
+        let mut under_way = priced(&setup).under_way;
+        under_way.sort_by_key(|call| call.ends_with(" for cursor"));
+        let [own, stood] = under_way.as_slice() else {
+            panic!("two calls: {under_way:?}");
+        };
+        assert!(!own.contains(" for "), "{own}");
+        assert!(stood.ends_with(" for cursor"), "{stood}");
+        for call in [own, stood] {
             assert!(
-                why.starts_with("the Codex total usage-review-1-codex-1-"),
-                "{why}"
-            );
-            assert!(why.contains("is no regular file"), "{why}");
-            assert!(setup.rows().is_empty(), "no row");
-            assert!(
-                !setup.dir().join("findings-1-codex.md").exists(),
-                "no answer"
+                call.starts_with("cli:s1:check:2:codex:1:lost assignment "),
+                "{call}"
             );
         }
+        drop(held);
+        for _ in 0..2 {
+            assert_eq!(priced(&setup).gaps, [""; 0]);
+            assert_eq!(setup.statuses(), ["ok", "ok", "lost", "lost"]);
+        }
+    }
+
+    /// #9794 behavior 6: an ended call with neither its row nor its record is a
+    /// gap, whether or not the usage file is there.
+    #[test]
+    fn an_ended_call_with_no_row_is_a_gap() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        setup.outcome(&setup.args(&clone, "review", "1"));
+        assert_eq!(priced(&setup).gaps, [""; 0]);
+        let usage = setup.dir().join("cli-usage.tsv");
+        let text = fs::read_to_string(&usage).expect("usage");
+        let header = text.lines().next().expect("header");
+        for left in [Some(format!("{header}\n")), None] {
+            match left {
+                Some(text) => fs::write(&usage, text).expect("usage"),
+                None => fs::remove_file(&usage).expect("removed"),
+            }
+            let gaps = priced(&setup).gaps;
+            assert_eq!(gaps.len(), 1, "{gaps:?}");
+            assert!(
+                gaps[0].starts_with("the panel's calls: no usage is recorded of codex's call for codex in round 1, attempt 1, started "),
+                "{gaps:?}"
+            );
+        }
+    }
+
+    /// #9794: a step directory that can't be listed may hide a baseline, so
+    /// the pricing has a gap and no Codex is launched.
+    #[test]
+    fn a_step_directory_that_cannot_be_listed_is_a_gap_and_a_refusal() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        setup.outcome(&setup.args(&clone, "review", "1"));
+        fs::remove_file(setup.record.with_extension("started")).expect("removed");
+        let dir = setup.dir();
+        let mode = move |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode));
+        mode(0o300).expect("unlisted");
+        let costs = priced(&setup);
+        let unlisted = mode.clone();
+        let blocked = stop_once(move || {
+            unlisted(0o300).expect("unlisted");
+            false
+        });
+        mode(0o755).expect("listed");
+        assert_eq!(costs.rows.len(), 1);
+        assert!(
+            costs.gaps[0].starts_with("the panel's calls: which calls are outstanding is unread: "),
+            "{:?}",
+            costs.gaps
+        );
+        let refused = setup.outcome_in(&setup.run, &setup.args(&clone, "review", "2"), blocked);
+        mode(0o755).expect("listed");
+        let why = refused.expect_err("an unread baseline");
+        assert!(why.starts_with(&setup.dir().display().to_string()), "{why}");
+        assert!(!setup.started(), "a CLI started");
+    }
+
+    /// #9794 acceptance 3 and 4: a stream cut before its usage charges an
+    /// unknown amount and no baseline, so the next whole total counts those
+    /// tokens once; a total that fell charges an unknown amount; a new thread
+    /// starts its own count; a failure before any turn is a known zero.
+    #[test]
+    fn an_incomplete_count_loses_and_doubles_no_tokens() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        let round = |n: &str| setup.outcome(&setup.args(&clone, "review", n));
+        // Usage within the kept part, then more past it, then the last.
+        let item = format!(
+            "{{\"type\":\"item.completed\",\"item\":{{\"type\":\"x\",\"text\":\"{}\"}}}}\n",
+            "x".repeat(5 * 1024 * 1024)
+        );
+        setup.usage(&format!("{}{item}{}", turn(10, 0, 1), turn(100, 0, 10)));
+        assert_eq!(last(&round("1")), "wrote findings-1-codex.md");
+        setup.usage(&turn(150, 0, 15));
+        assert_eq!(last(&round("2")), "wrote findings-2-codex.md");
+        setup.usage(&turn(120, 0, 12));
+        assert_eq!(last(&round("3")), "wrote findings-3-codex.md");
+        // A whole turn that reports zeros fell too.
+        setup.usage(&turn(0, 0, 0));
+        assert_eq!(last(&round("4")), "wrote findings-4-codex.md");
+        setup.usage(&turn(160, 0, 16));
+        assert_eq!(last(&round("5")), "wrote findings-5-codex.md");
+        // A failure before any turn, in the thread that has a baseline.
+        fs::write(
+            setup.bin.join("codex"),
+            "#!/bin/sh\ncat >/dev/null\necho 'no such model' >&2\nexit 1\n",
+        )
+        .expect("failing codex");
+        assert_eq!(last(&round("6")), "failed exit 1: no such model");
+        // A new thread reports its first total, all of it its own.
+        setup.fake_codex();
+        fs::remove_file(setup.dir().join("session-codex.md")).expect("removed");
+        fs::write(
+            setup.record.with_extension("thread"),
+            "0199a213-81c0-7800-8aa1-000000000000",
+        )
+        .expect("thread");
+        setup.usage(&turn(120, 0, 12));
+        assert_eq!(last(&round("7")), "wrote findings-7-codex.md");
+        let rows = setup.rows();
+        let counts: Vec<[&str; 2]> = rows
+            .iter()
+            .map(|row| [row["input"].as_str(), row["output"].as_str()])
+            .collect();
+        assert_eq!(
+            counts,
+            [
+                ["≥0", "≥0"],
+                ["150", "15"],
+                ["≥0", "≥0"],
+                ["≥0", "≥0"],
+                ["10", "1"],
+                ["0", "0"],
+                ["120", "12"],
+            ]
+        );
     }
 
     /// #9783 acceptance 1: a reviewer's own check and one it stands in for

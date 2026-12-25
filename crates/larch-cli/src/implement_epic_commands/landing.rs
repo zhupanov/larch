@@ -19,7 +19,8 @@ use larch_core::implement_epic::{
     forge::{
         Approvals, Authorization, ChangeRequest, ChangeState, DefaultCi, Failure, FailureKind,
         ForgeKind, Gate, LiftMerge, LiftReport, LiftRequest, MergeResult, Mergeability, RebaseWait,
-        RepoSettings, Review, ReviewKind, RunForge, RunFuture, StillAuthorized, UpdateResult,
+        Recovery, RepoSettings, Review, ReviewKind, RunForge, RunFuture, StillAuthorized,
+        UpdateResult,
     },
     identity::{StackResult, stack_change, step_prs},
     landing::{
@@ -35,7 +36,7 @@ use larch_core::implement_epic::{
     reviewed::Verdict,
     scheduler,
     settings::{MergeMethod, Settings, limits},
-    table::{Step, StepKind, StepState, project_of},
+    table::{Step, StepKind, StepState, one_line, project_of},
     timeline::{self, Holder, LandingNote, RequestKey, Stop, Waiter},
     utc_now, utc_seconds, waiting,
 };
@@ -47,9 +48,10 @@ use std::{
     fs,
     path::Path,
     sync::{
-        PoisonError,
+        Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
+    task::{Context, Poll, Waker},
 };
 
 /// Re-read a change until the forge has settled its mergeability, within
@@ -497,8 +499,8 @@ impl Stops {
         }
     }
 
-    /// The signal that stops the landing, when it comes; never for a test's
-    /// stop, which only a wait reads.
+    /// The signal that stops the landing, when it comes. A test's stop is
+    /// read whenever the landing's task runs.
     async fn next(&mut self) -> &'static str {
         match self {
             Self::Signals {
@@ -513,8 +515,24 @@ impl Stops {
                 }
             }
             #[cfg(test)]
-            Self::Test(_) => std::future::pending().await,
+            Self::Test(stop) => {
+                std::future::poll_fn(|_| {
+                    stop.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .map_or(Poll::Pending, Poll::Ready)
+                })
+                .await
+            }
             Self::Never => std::future::pending().await,
+        }
+    }
+
+    /// The signal that has come, asked without waiting.
+    fn arrived(&mut self) -> Option<&'static str> {
+        let next = std::pin::pin!(tokio::task::unconstrained(self.next()));
+        match next.poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(signal) => Some(signal),
+            Poll::Pending => None,
         }
     }
 
@@ -537,6 +555,44 @@ impl Stops {
             () = pace.sleep(limits::LOCK_POLL_SECONDS) => None,
             signal = self.next() => Some(signal),
         }
+    }
+}
+
+/// A stop signal while a landing holds its project's lock (#9774). It drops
+/// the landing at its next wait, except while a lift or a recovery may have
+/// changed an approval setting: the landing then ends itself once the
+/// settings are restored or their record is kept.
+struct Halt {
+    /// This landing's own look at the signals, beside `land_locked`'s wait.
+    stops: Mutex<Stops>,
+    seen: Mutex<Option<&'static str>>,
+    shielded: AtomicBool,
+}
+
+impl Halt {
+    const fn new(stops: Stops) -> Self {
+        Self {
+            stops: Mutex::new(stops),
+            seen: Mutex::new(None),
+            shielded: AtomicBool::new(false),
+        }
+    }
+
+    fn shield(&self, on: bool) {
+        self.shielded.store(on, Ordering::SeqCst);
+    }
+
+    /// `Err` once a stop signal has come, asked without waiting.
+    fn check(&self) -> Result<(), String> {
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        if seen.is_none() {
+            *seen = self
+                .stops
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .arrived();
+        }
+        seen.map_or(Ok(()), |signal| Err(format!("stopped by {signal}")))
     }
 }
 
@@ -793,6 +849,7 @@ struct Lander<'a> {
     pre: Before,
     /// The `approvals` lines of the lifts made, printed before the heads.
     approvals: Vec<String>,
+    halt: &'a Halt,
 }
 
 /// What a landing reads of its PRs before the project's lock.
@@ -883,6 +940,8 @@ struct Attempt {
     stale_start: Option<bool>,
     /// The advances of the target brought in.
     advances: u32,
+    /// The methods the forge refused a lift's merge by.
+    refused: Vec<MergeMethod>,
 }
 
 /// What a lift is sent on: the PR, its head and target, the optional checks
@@ -1269,9 +1328,7 @@ impl Lander<'_> {
             }
             return self.merged(attempt, result);
         }
-        Ok(Next::Done(Some(Landing::Blocked(
-            "no merge method was allowed".to_owned(),
-        ))))
+        Ok(Next::Done(Some(Landing::Blocked(NO_METHOD.to_owned()))))
     }
 
     /// Wait for the merge queue's merge, within the CI wait's limit.
@@ -1684,9 +1741,7 @@ impl Lander<'_> {
             }
             return self.merged(attempt, result);
         }
-        Ok(Next::Done(Some(Landing::Blocked(
-            "no merge method was allowed".to_owned(),
-        ))))
+        Ok(Next::Done(Some(Landing::Blocked(NO_METHOD.to_owned()))))
     }
 
     /// Turn a kept-commits MR's own squash off and read it again (rule 11).
@@ -1812,14 +1867,13 @@ impl Lander<'_> {
 
     /// Whether a lift's CI, its PR and the step's dependencies still stand as
     /// they were judged, read now: `Some` ends the pass, `Again` for CI that
-    /// is no longer settled, a PR that changed or whose target advanced, and,
-    /// where it still `owes`, one that no longer owes just an approval.
+    /// is no longer settled, a PR that changed or whose target advanced, and
+    /// one that no longer owes just an approval.
     async fn lift_stands(
         forge: &dyn RunForge,
         run: &Run,
         row: &Step,
         (pr, head, target, waived, absence): LiftFacts<'_>,
-        owes: bool,
     ) -> Result<Option<Next>, String> {
         let stands: Result<bool, String> = async {
             let project = project_of(pr).unwrap_or_default();
@@ -1836,7 +1890,7 @@ impl Lander<'_> {
             let change = forge.read_change(pr).await.map_err(read)?;
             let approval = matches!(&change.mergeable, Mergeability::ReviewRequired(review)
                 if review.kind == ReviewKind::Approval);
-            Ok(!change.behind && unchanged(&change, head, target, false) && (approval || !owes))
+            Ok(!change.behind && unchanged(&change, head, target, false) && approval)
         }
         .await;
         match stands {
@@ -1849,16 +1903,17 @@ impl Lander<'_> {
 
     /// The forge's privileged call for `attempt` at its head (#9204), the PR,
     /// the step's dependencies and the authorization asked once more just
-    /// before it. Each report line goes
-    /// into the step's log; `restored`, `merged in the window` and
-    /// `bypassed` are also printed. A lift that left something behind ends
-    /// the landing `blocked left-lifted`.
+    /// before it. Only the first method not yet refused is checked and sent;
+    /// where the forge refuses it, the next pass checks the next one. Each
+    /// report line goes into the step's log; `restored`, `merged in the
+    /// window` and `bypassed` are also printed. A lift that left something
+    /// behind ends the landing `blocked left-lifted`, whatever else fails.
     async fn privileged(
         &mut self,
         attempt: &mut Attempt,
         authorization: &Authorization,
     ) -> Result<Next, String> {
-        let merge = match self.lift_merge(attempt).await? {
+        let (merge, more) = match self.lift_merge(attempt).await? {
             Ok(merge) => merge,
             Err(end) => return Ok(Next::Done(Some(end))),
         };
@@ -1874,16 +1929,13 @@ impl Lander<'_> {
             &waived,
             absence.as_ref(),
         );
-        if let Some(next) = Self::lift_stands(forge, run, row, facts, true).await? {
+        if let Some(next) = Self::lift_stands(forge, run, row, facts).await? {
             return Ok(next);
         }
         self.sending(attempt, false)?;
         // What the last look under the approvals lock ended the pass with.
         let stopped = std::sync::Mutex::new(None);
-        // GitLab asks for a further merge method inside the open window, where
-        // the MR owes no approval.
-        let asked = AtomicBool::new(false);
-        let window = forge.kind() == ForgeKind::GitLab;
+        let halt = self.halt;
         let report = {
             let step = &self.step;
             let (pr, head) = (attempt.pr.as_str(), attempt.expected.as_str());
@@ -1891,13 +1943,11 @@ impl Lander<'_> {
                 (pr, head, target.as_deref(), &waived, absence.as_ref()),
                 &stopped,
             );
-            let asked = &asked;
             let still = move || -> std::pin::Pin<
                 Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>,
             > {
                 Box::pin(async move {
-                    let owes = !(asked.swap(true, Ordering::Relaxed) && window);
-                    if let Some(next) = Self::lift_stands(forge, run, row, facts, owes).await? {
+                    if let Some(next) = Self::lift_stands(forge, run, row, facts).await? {
                         let why = match &next {
                             Next::Done(Some(Landing::Blocked(why))) => why.clone(),
                             _ => "the PR or its target changed".to_owned(),
@@ -1905,7 +1955,11 @@ impl Lander<'_> {
                         *stopped.lock().unwrap_or_else(PoisonError::into_inner) = Some(next);
                         return Err(why);
                     }
-                    still_by(authorize(forge, run, step, pr, head).await, authorization)
+                    still_by(authorize(forge, run, step, pr, head).await, authorization)?;
+                    halt.check()?;
+                    // From here on the lift may change a setting.
+                    halt.shield(true);
+                    Ok(())
                 })
             };
             let still: &StillAuthorized<'_> = &still;
@@ -1920,6 +1974,15 @@ impl Lander<'_> {
                 })
                 .await
         };
+        // Before anything that can fail: what the lift left is reported.
+        if let Ok(report) = &report
+            && let Some(left) =
+                left::end_left_lifted(self.forge, &self.step.name, &attempt.pr, report).await
+        {
+            let end = self.left_behind(Some(attempt), report, left);
+            return Ok(Next::Done(Some(end)));
+        }
+        self.halt.shield(false);
         // A lift that fails sent no merge, or one refused for certain.
         let report = match report {
             Ok(report) => report,
@@ -1928,27 +1991,24 @@ impl Lander<'_> {
                 return Err(error.to_string());
             }
         };
-        for line in &report.lines {
-            self.log("note", &lift_log_note(line))?;
-        }
-        self.approvals.extend(printed_lift_lines(&report.lines));
+        self.lift_lines(&report.lines)?;
         let merged = match report.result.clone() {
             MergeResult::MethodNotAllowed => {
                 self.sent_known()?;
-                Next::Done(Some(Landing::Blocked(
-                    "no merge method was allowed".to_owned(),
-                )))
+                attempt.refused.push(merge.method);
+                if more {
+                    Next::Again
+                } else {
+                    Next::Done(Some(Landing::Blocked(NO_METHOD.to_owned())))
+                }
             }
             result => self.merged(attempt, Ok(result))?,
         };
+        if !matches!(merged, Next::Done(None)) {
+            self.halt.check()?;
+        }
         let stopped = stopped.into_inner().unwrap_or_else(PoisonError::into_inner);
         let end = self.after_lift(attempt, &report, stopped, merged)?;
-        if let Some(line) =
-            left::end_left_lifted(self.forge, &self.step.name, &attempt.pr, &report).await
-        {
-            let why = line.strip_prefix("blocked ").unwrap_or(&line).to_owned();
-            return Ok(Next::Done(Some(Landing::Blocked(why))));
-        }
         // A merge call that failed for certain, as for a missing right, owes
         // no approval.
         if let Some(failure) = &report.merge_failure {
@@ -1957,6 +2017,92 @@ impl Lander<'_> {
             )))));
         }
         Ok(end)
+    }
+
+    /// The end of a landing whose lift, or whose recovery of one, left
+    /// something behind, already reported as `line`. A log or a file that
+    /// can't be written, and an issue that couldn't be filed, are `approvals
+    /// not recorded` lines beside it.
+    fn left_behind(
+        &mut self,
+        attempt: Option<&mut Attempt>,
+        report: &LiftReport,
+        (line, unfiled): (String, Option<String>),
+    ) -> Landing {
+        let mut failed: Vec<String> = unfiled.into_iter().collect();
+        failed.extend(self.keep_lines(&report.lines));
+        if let Some(attempt) = attempt
+            && attempt.sent
+        {
+            if let MergeResult::Merged { commit, .. } = &report.result {
+                attempt.merge_commit = Some(commit.clone());
+            }
+            failed.extend(self.merged(attempt, Ok(report.result.clone())).err());
+        }
+        self.not_recorded(&failed);
+        Landing::Blocked(line.strip_prefix("blocked ").unwrap_or(&line).to_owned())
+    }
+
+    /// Log a report's lines and keep those `land` prints, whatever a log
+    /// write answers: why each line that couldn't be logged wasn't.
+    fn keep_lines(&mut self, lines: &[String]) -> Vec<String> {
+        self.approvals.extend(printed_lift_lines(lines));
+        lines
+            .iter()
+            .filter_map(|line| self.log("note", &lift_log_note(line)).err())
+            .collect()
+    }
+
+    fn not_recorded(&mut self, failed: &[String]) {
+        self.approvals.extend(
+            failed
+                .iter()
+                .map(|why| format!("approvals\tnot recorded {}", one_line(why))),
+        );
+    }
+
+    /// Restore what earlier lifts left in the project of `pr` (#9774), before
+    /// this landing changes or trusts anything there. `Some` ends the
+    /// landing: a project not known to be clean is not landed in. A stop
+    /// signal that came meanwhile ends it once the restore's lines are logged.
+    async fn recover(&mut self, pr: &str) -> Result<Option<Landing>, String> {
+        let settings = lift_settings(super::bindings::env)?;
+        self.halt.shield(true);
+        let recovery = self
+            .forge
+            .recover_approvals(pr, &settings)
+            .await
+            .unwrap_or_else(|failure| Recovery::Unknown {
+                lines: Vec::new(),
+                why: failure.to_string(),
+            });
+        let lines = match recovery {
+            Recovery::Clear(lines) => lines,
+            Recovery::Left { change, report } => {
+                let left = left::end_left_lifted(self.forge, "unknown", &change, &report).await;
+                return Ok(left.map(|left| self.left_behind(None, &report, left)));
+            }
+            Recovery::Unknown { lines, why } => {
+                let failed = self.keep_lines(&lines);
+                self.not_recorded(&failed);
+                return Ok(Some(Landing::Blocked(format!(
+                    "approvals not known to be restored: {why}"
+                ))));
+            }
+        };
+        self.halt.shield(false);
+        self.lift_lines(&lines)?;
+        self.halt.check()?;
+        Ok(None)
+    }
+
+    /// Log a lift's or a restore's report lines, and keep those `land` prints.
+    fn lift_lines(&mut self, lines: &[String]) -> Result<(), String> {
+        for line in lines {
+            self.log("note", &lift_log_note(line))?;
+        }
+        self.approvals.extend(printed_lift_lines(lines));
+        Ok(())
     }
 
     /// What a lift's report makes of the pass: `stopped`, what the last look
@@ -1989,11 +2135,15 @@ impl Lander<'_> {
         Ok(required(attempt, format!("lift withdrawn: {why}")))
     }
 
-    /// The landing's own merge choice for a lift: the methods it would try,
-    /// in order, and the squash flag it sends. A step that keeps its commits
+    /// The landing's own merge choice for a lift: the first method it would
+    /// try that no lift of this landing was refused, its squash flag, and
+    /// whether another method is left after it. A step that keeps its commits
     /// has its MR's squash turned off first, as its merge does. `Err` ends
     /// the landing.
-    async fn lift_merge(&self, attempt: &Attempt) -> Result<Result<LiftMerge, Landing>, String> {
+    async fn lift_merge(
+        &self,
+        attempt: &Attempt,
+    ) -> Result<Result<(LiftMerge, bool), Landing>, String> {
         let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
         let repo = self
             .forge
@@ -2007,13 +2157,19 @@ impl Lander<'_> {
             self.settings.merge_method.clone()
         };
         let blocked = |why: String| Landing::Blocked(why.trim_start_matches("blocked ").to_owned());
+        let next = |methods: Vec<MergeMethod>, squash| {
+            let mut left = methods
+                .into_iter()
+                .filter(|method| !attempt.refused.contains(method));
+            let method = left
+                .next()
+                .ok_or_else(|| Landing::Blocked(NO_METHOD.to_owned()))?;
+            Ok((LiftMerge { method, squash }, left.next().is_some()))
+        };
         if !self.step.keeps_commits() {
             return Ok(merge_methods(&order, &repo.methods, false)
-                .map(|methods| LiftMerge {
-                    methods,
-                    squash: None,
-                })
-                .map_err(blocked));
+                .map_err(blocked)
+                .and_then(|methods| next(methods, None)));
         }
         if kind == ForgeKind::GitLab {
             if let Err(line) = kept_commit_project(&attempt.pr, repo.squash) {
@@ -2024,11 +2180,8 @@ impl Lander<'_> {
             }
         }
         Ok(kept_commit_methods(kind, &order, &repo.methods)
-            .map(|methods| LiftMerge {
-                methods,
-                squash: kept_commit_squash(kind),
-            })
-            .map_err(blocked))
+            .map_err(blocked)
+            .and_then(|methods| next(methods, kept_commit_squash(kind))))
     }
 
     /// Land one PR: up to `TRIES` attempts. A pass that brought the base in
@@ -2039,6 +2192,7 @@ impl Lander<'_> {
         }
         let mut tries = 0;
         while tries < limits::LANDING_TRIES {
+            self.halt.check()?;
             match self.attempt(attempt).await? {
                 Next::Again => tries += 1,
                 Next::BroughtIn if attempt.stale_start == Some(true) => {
@@ -2217,6 +2371,9 @@ impl Lander<'_> {
         }
     }
 }
+
+/// The landing's end when the forge refused every merge method.
+const NO_METHOD: &str = "no merge method was allowed";
 
 fn merged_at(pr: &str, at: &str, not: &str) -> String {
     format!("{pr} merged at {at}, not at {not}")
@@ -2403,7 +2560,9 @@ async fn land_locked(
     let lock = locks.join(lock_name(host, &project));
     if run.protocol()? != 2 {
         acquire_v58(pace, run, &step.name, &lock, line).await?;
-        let result = land_held(forge, pace, run, workspace, row, step, settings, pre).await;
+        let halt = Halt::new(Stops::Never);
+        let held = (row, step, project.as_str(), &halt);
+        let result = land_held(forge, pace, run, workspace, held, settings, pre).await;
         unlock(&lock, line);
         return result;
     }
@@ -2422,11 +2581,24 @@ async fn land_locked(
         waiter,
     };
     let mut stops = Stops::catch();
+    let halt = Halt::new(Stops::catch());
     acquire(pace, run, &request, &mut stops).await?;
-    // A stop signal after the take ends the landing, and the lock is let go.
-    let result = tokio::select! {
-        result = land_held(forge, pace, run, workspace, row, step, settings, pre) => result,
-        signal = stops.next() => Err(format!("stopped by {signal}")),
+    // A stop signal after the take ends the landing, and the lock is let go,
+    // but not before a lift under way has restored its settings.
+    let result = {
+        let held = (row, step, project.as_str(), &halt);
+        let mut landing =
+            std::pin::pin!(land_held(forge, pace, run, workspace, held, settings, pre));
+        tokio::select! {
+            result = &mut landing => result,
+            signal = stops.next() => {
+                if halt.shielded.load(Ordering::SeqCst) {
+                    landing.await
+                } else {
+                    Err(format!("stopped by {signal}"))
+                }
+            }
+        }
     };
     unlock(&lock, line);
     result
@@ -2438,8 +2610,7 @@ async fn land_held(
     pace: &Pace,
     run: &Run,
     workspace: &dyn Workspace,
-    row: &Step,
-    step: Step,
+    (row, step, project, halt): (&Step, Step, &str, &Halt),
     settings: Settings,
     pre: Before,
 ) -> Result<Vec<String>, String> {
@@ -2472,11 +2643,23 @@ async fn land_held(
         lifts: table.protocol == 2 && may_lift(step.kind),
         pre,
         approvals: Vec::new(),
+        halt,
     };
+    // Only the project whose lock is held is recovered: a migrated step's
+    // merged PRs may be another's.
+    let pr = step
+        .mr
+        .iter()
+        .find(|pr| project_of(pr).unwrap_or_default() == project)
+        .ok_or_else(|| format!("the step has no PR in {project}"))?;
+    let mut outcome = lander.recover(pr).await?;
     let mut heads = Vec::new();
-    let mut outcome = None;
     let mut merged_any = false;
     for (pr, head) in step.mr.iter().zip(&step.head) {
+        if outcome.is_some() {
+            break;
+        }
+        halt.check()?;
         let mut attempt = Attempt {
             pr: pr.clone(),
             expected: head.clone(),
@@ -2489,6 +2672,7 @@ async fn land_held(
             absence: None,
             stale_start: None,
             advances: 0,
+            refused: Vec::new(),
         };
         // A merge still to be checked is checked even when this read fails.
         let before = match forge.read_change(pr).await {
@@ -2503,10 +2687,7 @@ async fn land_held(
             attempt.expected,
             attempt.merge_commit.as_deref().unwrap_or("-")
         ));
-        if end.is_some() {
-            outcome = end;
-            break;
-        }
+        outcome = end;
     }
     if let (2, Some(Landing::Conflict { pr, why })) = (table.protocol, &outcome) {
         let note = LandingNote::Conflict {

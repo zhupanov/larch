@@ -9,11 +9,11 @@ use larch_core::implement_epic::{
     forge::{
         AccessTier, ApprovalSetting, Authorization, AutoMerge, ChangeState, Failure, FailureKind,
         ForgeKind, LiftKind, LiftMerge, LiftReport, LiftRequest, MergeMethod, MergeResult,
-        Mergeability, RunForge, StillAuthorized,
+        Mergeability, Recovery, RunForge, StillAuthorized,
     },
     lift::{
         LiftPlace, LiftSettings, ReportLine, RestoreWord,
-        binding::{LiftRun, restore_state},
+        binding::{LiftRun, recover, restore_state},
         disk,
         left::{AUTO_MERGE_TITLE, SETTING_TITLE, end_left_lifted},
     },
@@ -129,6 +129,7 @@ fn world() -> World {
             alive,
             clock: Arc::clone(&clock),
             signalled: Arc::clone(&term),
+            waits: false,
         };
         state.lift_projects.insert(
             "g/p".to_owned(),
@@ -182,19 +183,19 @@ impl World {
         alive: fn(u32) -> bool,
     ) -> LiftReport {
         self.forge.state().lift_env.alive = alive;
-        self.lift_asking(authorization, vec![MergeMethod::Merge], &|| still.clone())
+        self.lift_asking(authorization, MergeMethod::Merge, &|| still.clone())
     }
 
-    /// Lift PR 12 trying `methods` in order.
+    /// Lift PR 12 by `method`.
     fn lift_asking(
         &self,
         authorization: &Authorization,
-        methods: Vec<MergeMethod>,
+        method: MergeMethod,
         still: &(dyn Fn() -> Result<(), String> + Sync),
     ) -> LiftReport {
         let still: &StillAuthorized<'_> = &|| Box::pin(std::future::ready(still()));
         let merge = LiftMerge {
-            methods,
+            method,
             squash: None,
         };
         let head = head();
@@ -220,19 +221,49 @@ impl World {
         pid: u32,
         alive: &(dyn Fn(u32) -> bool + Sync),
     ) -> (RestoreWord, Vec<ReportLine>) {
-        let signalled = || false;
+        let restored = self
+            .run_as(pid, alive, |run| block_on(restore_state(run, path)))
+            .expect("restore");
+        (restored.word, restored.lines)
+    }
+
+    fn run_as<T>(
+        &self,
+        pid: u32,
+        alive: &(dyn Fn(u32) -> bool + Sync),
+        act: impl FnOnce(&LiftRun<'_>) -> T,
+    ) -> T {
         let clock = FakeLiftClock(Arc::clone(&self.clock));
-        let run = LiftRun {
+        act(&LiftRun {
             forge: &*self.forge,
             lift: &*self.forge,
             settings: &self.settings,
             pid,
             alive,
             clock: &clock,
-            signalled: &signalled,
-        };
-        let restored = block_on(restore_state(&run, path)).expect("restore");
-        (restored.word, restored.lines)
+            signalled: &|| false,
+        })
+    }
+
+    /// A later landing's recovery of the project, the lifting process gone.
+    fn recover(&self) -> Recovery {
+        self.run_as(PID + 1, &nobody_alive, |run| block_on(recover(run, PR)))
+    }
+
+    /// Lift with the restore's write refused: the state file left behind.
+    fn left_lifted(&self) -> PathBuf {
+        self.forge.state().pass_first.insert("write_approval".to_owned(), 1);
+        self.forge.state().fail_times.insert("write_approval".to_owned(), 1);
+        assert!(self.lift().left_lifted);
+        self.unrestored().remove(0)
+    }
+
+    /// Run `act` just before the next call of `operation`.
+    fn before(&self, operation: &str, act: impl FnOnce() + Send + 'static) {
+        self.forge
+            .state()
+            .before
+            .insert(operation.to_owned(), CallHook(Box::new(act)));
     }
 
     fn restore(&self, path: &std::path::Path) -> (RestoreWord, Vec<ReportLine>) {
@@ -285,7 +316,7 @@ impl World {
     }
 
     fn unrestored(&self) -> Vec<PathBuf> {
-        disk::unrestored(&self.settings.state_dir, None)
+        disk::unrestored(&self.settings.state_dir, None).expect("listed")
     }
 }
 
@@ -522,7 +553,7 @@ fn a_lift_killed_in_the_window_is_put_back_by_approvals_restore() {
     world.forge.state().before.insert(
         "save_title".to_owned(),
         CallHook(Box::new(move || {
-            let mut files = disk::unrestored(&dir, None);
+            let mut files = disk::unrestored(&dir, None).expect("listed");
             files.push(lock.clone());
             let mut kept = keep.lock().expect("copied");
             for file in files {
@@ -647,28 +678,19 @@ fn an_mr_that_changed_inside_the_window_is_not_merged() {
 }
 
 #[test]
-fn a_further_method_in_the_window_is_sent_only_on_reads_of_its_own() {
-    for what in ["nothing", "behind", "hold"] {
-        let world = world();
-        // The project allows a merge commit alone.
-        world.forge.add_project("g/p");
-        if what == "behind" {
-            turn(&world.forge, "merge", 0, what);
-        }
-        let asked = AtomicU64::new(0);
-        let methods = vec![MergeMethod::Squash, MergeMethod::Merge];
-        let report = world.lift_asking(&answer(), methods, &|| {
-            let held = asked.fetch_add(1, Ordering::SeqCst) > 0 && what == "hold";
-            if held { Err("a hold on q4".to_owned()) } else { Ok(()) }
-        });
-        assert_eq!(asked.load(Ordering::SeqCst), 2, "{what}");
-        assert_eq!(world.merged(), what == "nothing", "{what}: {report:?}");
-        assert_eq!(report.again, what == "behind", "{report:?}");
-        assert_eq!(world.value("rule Security"), "2");
-        if what == "hold" {
-            assert_eq!(lines(&report)[0], "lifted none\tno longer authorized: a hold on q4");
-        }
-    }
+fn a_refused_method_ends_the_lift_and_restores() {
+    let world = world();
+    // The project allows a merge commit alone.
+    world.forge.add_project("g/p");
+    let asked = AtomicU64::new(0);
+    let report = world.lift_asking(&answer(), MergeMethod::Squash, &|| {
+        asked.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    });
+    assert_eq!(report.result, MergeResult::MethodNotAllowed);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert!(!world.merged(), "{report:?}");
+    assert_eq!(world.value("rule Security"), "2");
 }
 
 /// A requirement that changed since the landing's check sends no merge of its
@@ -766,6 +788,142 @@ fn term_before_the_lift_and_inside_the_window_both_restore() {
     assert!(!inside.merged());
     assert_eq!(inside.unrestored().len(), 0);
     assert!(!inside.lock().exists());
+}
+
+#[test]
+fn a_stop_during_the_rule_s_lookup_lifts_nothing() {
+    let world = world();
+    let term = Arc::clone(&world.term);
+    world.before("rule_id", move || term.store(true, Ordering::SeqCst));
+    let report = world.lift();
+    assert!(not_sent(&report), "{report:?}");
+    assert_eq!(
+        lines(&report)[0],
+        "lifted none\trule Security can't be lifted: failed: interrupted by a signal"
+    );
+    assert!(!world.calls().iter().any(|call| call.starts_with("write approval")));
+    assert_eq!(world.value("rule Security"), "2");
+    assert_eq!(world.unrestored().len(), 0);
+}
+
+#[test]
+fn a_paused_mr_is_restored_only_once_it_reads_back_set() {
+    // What the MR reads as after a set that answered success.
+    for what in ["paused", "moved", "merged", "unread"] {
+        let world = world();
+        world.add_other(13, "main");
+        let forge = Arc::clone(&world.forge);
+        world.before("set_auto_merge", move || {
+            let after = Arc::clone(&forge);
+            let read = move || {
+                let mut state = after.state();
+                let mr = state.changes.get_mut("g/p!13").expect("!13");
+                match what {
+                    "moved" => mr.head = "d".repeat(40),
+                    "merged" => mr.state = ChangeState::Merged,
+                    "unread" => {
+                        state.fail_times.insert("read_auto_merge".to_owned(), 1);
+                    }
+                    _ => {
+                        let project = state.lift_projects.get_mut("g/p").expect("project");
+                        project.auto_merge.get_mut(&13).expect("mr").set = false;
+                    }
+                }
+            };
+            let mut state = forge.state();
+            state
+                .before
+                .insert("read_auto_merge".to_owned(), CallHook(Box::new(read)));
+        });
+        let report = world.lift();
+        assert!(merged(&report), "{report:?}");
+        let found = lines(&report);
+        let not_set = |why: &str| found.contains(&format!("auto-merge not set again\t!13: {why}"));
+        match what {
+            "paused" => assert!(not_set("it reads back not set"), "{found:?}"),
+            "moved" => assert!(not_set("its head moved"), "{found:?}"),
+            "merged" => assert!(!found.iter().any(|line| line.contains("auto-merge")), "{found:?}"),
+            _ => assert!(
+                found.iter().any(|line| line.starts_with("auto-merge unresolved\t!13: ")),
+                "{found:?}"
+            ),
+        }
+        let left = what == "unread";
+        assert_eq!((report.left_lifted, world.unrestored().len()), (left, usize::from(left)));
+        if left {
+            // The next landing's recovery reads it back.
+            assert_eq!(world.recover(), Recovery::Clear(vec![
+                "restored\trule Security\t0".to_owned(),
+            ]));
+            assert_eq!(world.unrestored().len(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_recovery_writes_nothing_to_another_project_at_the_recorded_path() {
+    let world = world();
+    let left = world.left_lifted();
+    // The project moved to g/new, and another one took its old path.
+    let new = "g/new!12";
+    world.forge.add_change(new, "feature", &head());
+    let project = world.forge.state().lift_projects["g/p"].clone();
+    world.forge.state().lift_projects.insert("g/new".to_owned(), project);
+    world.project(|project| project.id = 43);
+    let calls = world.calls().len();
+    let recovery = world.run_as(PID + 1, &nobody_alive, |run| block_on(recover(run, new)));
+    let Recovery::Unknown { lines, why } = recovery else {
+        panic!("{recovery:?}");
+    };
+    assert_eq!(lines, Vec::<String>::new());
+    assert!(why.contains("g/p is now project 43 on gitlab.example.com, not 42"), "{why}");
+    assert_eq!(world.calls().len(), calls, "{:?}", world.calls());
+    assert_eq!(world.value("rule Security"), "0");
+    assert_eq!(world.unrestored(), [left]);
+}
+
+#[test]
+fn a_failed_recovery_names_the_paused_mrs_though_its_state_file_is_gone() {
+    let world = world();
+    world.add_other(13, "main");
+    let left = world.left_lifted();
+    world.forge.state().failing.insert("write_approval".to_owned());
+    world.before("write_approval", move || {
+        std::fs::remove_file(&left).expect("remove");
+        std::fs::create_dir(&left).expect("unreadable");
+    });
+    let recovery = world.recover();
+    let Recovery::Left { change, report } = recovery else {
+        panic!("{recovery:?}");
+    };
+    assert_eq!(change, PR);
+    assert_eq!(lines(&report)[0], "paused\t!13");
+    let (line, _) = block_on(end_left_lifted(&*world.forge, "unknown", &change, &report))
+        .expect("an incident");
+    assert!(
+        line.starts_with(
+            "blocked left-lifted g/p!12: rule Security 0 set `rule Security` back to 2; paused !13; "
+        ),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_recovery_that_fails_at_a_later_file_keeps_the_lines_of_the_first() {
+    let world = world();
+    let left = world.left_lifted();
+    world.project(|project| {
+        project.merged_at.insert(16, 1_800_000_000);
+    });
+    let later = left.with_file_name("gitlab.example.com_42.20990101T000000Z.1.json");
+    std::fs::write(&later, "{").expect("write");
+    let recovery = world.recover();
+    let Recovery::Unknown { lines, why } = recovery else {
+        panic!("{recovery:?}");
+    };
+    assert_eq!(lines, ["merged in the window\t!16", "restored\trule Security\t0"]);
+    assert!(why.contains("20990101T000000Z"), "{why}");
+    assert_eq!(world.unrestored(), [later]);
 }
 
 #[test]
@@ -988,7 +1146,7 @@ fn a_setting_left_lifted_files_an_issue_and_a_second_comments_on_it() {
     world.forge.state().fail_times.insert("write_approval".to_owned(), 1);
     let report = world.lift();
     assert!(report.left_lifted, "{report:?}");
-    let line = block_on(end_left_lifted(&*world.forge, "s1", PR, &report)).expect("left");
+    let (line, _) = block_on(end_left_lifted(&*world.forge, "s1", PR, &report)).expect("left");
     let issues = filed(&world, SETTING_TITLE);
     assert_eq!(issues.len(), 1, "{issues:?}");
     let (issue, body, _) = &issues[0];
@@ -1002,7 +1160,7 @@ fn a_setting_left_lifted_files_an_issue_and_a_second_comments_on_it() {
     assert!(body.contains("The lift paused the auto-merge of these MRs: !14."), "{body}");
     assert!(body.contains("on the machine that ran the landing"), "{body}");
     // A second left-lifted landing in the project while the issue is open.
-    let again = block_on(end_left_lifted(&*world.forge, "s2", PR, &report)).expect("left");
+    let (again, _) = block_on(end_left_lifted(&*world.forge, "s2", PR, &report)).expect("left");
     assert!(again.ends_with(&format!("issue https://forge.test/{issue}")), "{again}");
     let issues = filed(&world, SETTING_TITLE);
     assert_eq!(issues.len(), 1, "{issues:?}");
@@ -1025,7 +1183,7 @@ fn a_merge_call_that_fails_after_the_lift_keeps_the_report_and_blocks() {
     assert!(!world.merged());
     assert!(lines(&report).contains(&
         "left lifted\trule Security\t0\tset `rule Security` back to 2".to_owned()));
-    let line = block_on(end_left_lifted(&*world.forge, "s1", PR, &report)).expect("left");
+    let (line, _) = block_on(end_left_lifted(&*world.forge, "s1", PR, &report)).expect("left");
     assert!(
         line.starts_with(&format!(
             "blocked left-lifted {PR}: rule Security 0 set `rule Security` back to 2; issue https://"
@@ -1052,7 +1210,7 @@ fn unresolved_auto_merge_alone_files_the_auto_merge_issue() {
         "restored\trule Security\t3",
         "auto-merge unresolved\t!15: a read timed out",
     ]);
-    let line = block_on(end_left_lifted(&*world.forge, "s1", PR, &report)).expect("left");
+    let (line, _) = block_on(end_left_lifted(&*world.forge, "s1", PR, &report)).expect("left");
     let issues = filed(&world, AUTO_MERGE_TITLE);
     assert_eq!(issues.len(), 1, "{issues:?}");
     assert!(line.starts_with(&format!("blocked left-lifted {PR}: !15: a read timed out; issue ")));
@@ -1066,7 +1224,7 @@ fn unresolved_auto_merge_alone_files_the_auto_merge_issue() {
 fn an_unfinished_end_naming_neither_asks_only_for_the_restore() {
     let world = world();
     let report = left_report(&["paused\t!14"]);
-    let line = block_on(end_left_lifted(&*world.forge, "s1", PR, &report)).expect("left");
+    let (line, _) = block_on(end_left_lifted(&*world.forge, "s1", PR, &report)).expect("left");
     assert!(line.starts_with(&format!("blocked left-lifted {PR}: paused !14; issue https://")), "{line}");
     let issues = filed(&world, AUTO_MERGE_TITLE);
     assert_eq!(issues.len(), 1, "{issues:?}");
@@ -1083,7 +1241,7 @@ fn a_refused_filing_is_not_filed_and_still_blocks() {
         "paused\t!14",
         "left lifted\trule Security\t0\tset `rule Security` back to 2",
     ]);
-    let line = block_on(end_left_lifted(&*world.forge, "s1", PR, &report)).expect("left");
+    let (line, _) = block_on(end_left_lifted(&*world.forge, "s1", PR, &report)).expect("left");
     assert_eq!(
         line,
         format!("blocked left-lifted {PR}: rule Security 0 set `rule Security` back to 2; paused !14; issue not filed")

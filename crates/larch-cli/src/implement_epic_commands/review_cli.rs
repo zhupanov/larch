@@ -15,16 +15,18 @@
 //! Every call that ran a CLI leaves exactly one usage row in the step's
 //! `cli-usage.tsv`, stopped calls included (#9183): `TERM`, `INT` and `HUP`
 //! are held off from the CLI's start, so a stop is taken only after the
-//! row. A Codex call that took a turn keeps its thread's running total in a
+//! row. The call is first written down as started, and stays outstanding
+//! until its row is in the file (#9794). A Codex call that took a turn keeps its thread's running total in a
 //! file of its own and posts it after the row, so a resumed call in any
 //! run counts only its own tokens.
 
 use super::{
-    Outcome, ReviewCliArgs, Run, Verb,
+    Outcome, ReviewCliArgs, Run, Verb, all_file_names,
     binding::with_forge,
     bindings,
     clone::{Git, failed, git_ref},
     file_names, locks, looping, named_step,
+    outstanding::Started,
     posting::{self, UNCONFIRMED_EXIT},
     publishing::{Destination, establish},
     read_file, real_dir,
@@ -50,7 +52,8 @@ use larch_core::{
         calls::Calls,
         checks::checked_by,
         clone::parse_prs,
-        cost::cli::{USAGE_FILE, USAGE_HEADER, baseline, input_cell, total_file_name, total_line},
+        cost::cli::{LOST, USAGE_FILE, baseline, token_cells, total_file_name, total_line},
+        cost::prices::Billing,
         forge::{ChangeRequest, ChangeState, Comment, Issue, RunForge},
         inputs,
         panel_answer::{self, CheckGround, Grammar, VoteGround},
@@ -71,7 +74,6 @@ use larch_core::{
 use std::{
     ffi::OsString,
     fs,
-    io::Write as _,
     num::NonZeroUsize,
     path::{Path, PathBuf},
     pin::Pin,
@@ -409,7 +411,8 @@ fn check_args(
 ///
 /// # Errors
 /// Refuses, before anything is written or started, every case of the
-/// command's refusal list; and a Codex total that cannot be written.
+/// command's refusal list, a start that cannot be recorded and a kept Codex
+/// total that cannot be read. No CLI ran.
 pub async fn review_cli(
     forge: &dyn RunForge,
     run: &Run,
@@ -463,10 +466,15 @@ pub async fn review_cli(
         lines.push("stopped".to_owned());
         return Ok(Outcome::with_code(lines, STOPPED_EXIT));
     }
-    let (called, counted, total) =
-        run_cli(&target.dir, &request, setup, &staged, &taken, &mut stop).await?;
+    let from = (taken.handle.as_ref(), taken.posted.as_slice());
+    let ran = run_cli(&target.dir, &request, setup, &staged, from, &mut stop).await;
+    let (called, counted, total, started) = ran.inspect_err(|_| staged.remove())?;
+    if let Err(why) = &total {
+        lines.push(format!("unrecorded {why}"));
+    }
+    let total = total.ok().flatten();
     // A conversation the call started, before another call can learn its id.
-    let started = match &called.result.session_id {
+    let conversation = match &called.result.session_id {
         Some(id) if session.resume.is_none() && session.held.as_ref() != Some(id) => {
             apart.conversation(request.cli, id).await.ok()
         }
@@ -477,9 +485,10 @@ pub async fn review_cli(
         called: &called,
         counted,
         total,
+        started,
     };
     let outcome = answer(forge, &request, &staged, &target, &ended, &mut stop, lines).await;
-    drop((taken, started));
+    drop((taken, conversation));
     outcome
 }
 
@@ -640,27 +649,41 @@ async fn hold_session(
     }
 }
 
-/// Call the CLI, resuming the session taken from a Codex thread's baseline
-/// kept in `dir` or posted, count its tokens and keep a Codex total: the
-/// call, its count and its total file.
+/// A call that ran: the call, its count, its total file, and its
+/// record as started.
+type Ran = (Called, Counted, Result<Option<String>, String>, Started);
+
+/// Call the CLI, resuming `handle` from a Codex thread's baseline kept in `dir`
+/// or `posted`, count its tokens and keep a Codex total. A count
+/// whose total can't be kept is incomplete: the next call of the thread
+/// counts those tokens.
 ///
 /// # Errors
-/// A request the transport refuses, and a Codex total that cannot be
-/// written, the staging directory then removed.
+/// A start that cannot be recorded, a kept total that cannot be read, and a
+/// request the transport refuses; no CLI ran.
 async fn run_cli<F: Future<Output = ()>>(
     dir: &Path,
     request: &Request,
     setup: &CallSetup<'_>,
     staged: &Staged,
-    taken: &Taken,
+    (handle, posted): (Option<&VendorSessionHandle>, &[String]),
     stop: &mut Stop<F>,
-) -> Result<(Called, Counted, Option<String>), String> {
-    let mut totals = kept_totals(dir, request.cli);
-    totals.extend_from_slice(&taken.posted);
-    let handle = taken.handle.as_ref();
-    let called = call_cli(&totals, request, setup, staged, handle, stop).await?;
-    let (counted, total) = count_call(dir, &totals, request, &called, staged)?;
-    Ok((called, counted, total))
+) -> Result<Ran, String> {
+    let mut totals = kept_totals(dir, request.cli)?;
+    totals.extend_from_slice(posted);
+    let (started, at) = start(dir, request, setup, staged)?;
+    let mut called = call_cli(&totals, request, setup, staged, handle, stop)
+        .await
+        .inspect_err(|_| started.withdraw())?;
+    // The record's start, which so tells the call by its row, its ended-call
+    // file and a record that nothing replaced.
+    called.start = at;
+    let mut counted = count(&totals, request, &called);
+    let total = keep_total(dir, request, &counted);
+    if total.is_err() {
+        counted = Counted::unknown();
+    }
+    Ok((called, counted, total, started))
 }
 
 /// Call the CLI, resuming `handle` from its thread's baseline among
@@ -687,22 +710,29 @@ async fn call_cli<F: Future<Output = ()>>(
     call(request, setup, staged, &call_with, stop).await
 }
 
-/// Count a call's tokens and keep a Codex total: its count and its total
-/// file.
+/// Write the call down as started, by its assignment and the row it leaves if
+/// nothing more is ever known of it: the record, and the call's start in it.
 ///
 /// # Errors
-/// A Codex total that cannot be written, the staging directory then
-/// removed: the CLI ran, and the call has no row.
-fn count_call(
+/// The record could not be written: no CLI may start.
+fn start(
     dir: &Path,
-    totals: &[String],
     request: &Request,
-    called: &Called,
+    setup: &CallSetup<'_>,
     staged: &Staged,
-) -> Result<(Counted, Option<String>), String> {
-    let counted = count(totals, request, called);
-    let total = keep_total(dir, request, &counted).inspect_err(|_| staged.remove())?;
-    Ok((counted, total))
+) -> Result<(Started, String), String> {
+    let billing = request.cli.billing(setup.codex_env_key);
+    let now = utc_now();
+    let counted = Counted::unknown();
+    let row = usage_row(request, &counted, (0, &now, &now), LOST, billing);
+    // The row names the CLI that runs, not whom a substitute checks for.
+    let whose = request
+        .for_cli
+        .map_or_default(|cli| format!(" for {}", cli.as_str()));
+    let digest = staged.assignment.get(..12).unwrap_or(&staged.assignment);
+    Started::begin(dir, &row, &format!("assignment {digest}{whose}"))
+        .map(|started| (started, now))
+        .map_err(|why| format!("the call's start could not be recorded, so no CLI ran: {why}"))
 }
 
 /// What a call's resume takes: the session and a Codex thread's baseline.
@@ -713,14 +743,19 @@ struct CallWith<'a> {
 
 /// The Codex totals the step directory holds as a call starts: what the
 /// call is counted from, whatever another call keeps meanwhile (#9783).
-fn kept_totals(dir: &Path, cli: Cli) -> Vec<String> {
+///
+/// # Errors
+/// Names one, or the directory, that cannot be read: no CLI is called on an
+/// unknown baseline.
+fn kept_totals(dir: &Path, cli: Cli) -> Result<Vec<String>, String> {
     if cli != Cli::Codex {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    file_names(dir)
+    all_file_names(dir)
+        .map_err(|error| format!("{}: {error}", dir.display()))?
         .into_iter()
         .filter(|name| rounds::is_codex_total(name))
-        .filter_map(|name| fs::read_to_string(dir.join(name)).ok())
+        .map(|name| read_file(&dir.join(name)))
         .collect()
 }
 
@@ -733,15 +768,39 @@ fn thread_baseline(totals: &[String], thread: &str) -> PanelUsage {
 /// turn its thread and the thread's running total.
 struct Counted {
     usage: PanelUsage,
+    /// Whether that is all the call spent.
+    whole: bool,
     total: Option<(String, PanelUsage)>,
+}
+
+impl Counted {
+    /// Nothing reliable of the call's charge.
+    fn unknown() -> Self {
+        Self {
+            usage: PanelUsage::default(),
+            whole: false,
+            total: None,
+        }
+    }
 }
 
 /// Count the call's own tokens. A resumed Codex thread's running total less
 /// the highest total kept, as the call started, for the thread it reported
 /// (the one it resumed when it reported none, or a malformed one) is its
-/// own.
+/// own. A Codex count that is short, or a total below the thread's baseline,
+/// charges nothing known and is no baseline, so a later whole total of the
+/// thread counts those tokens once (#9794).
 fn count(totals: &[String], request: &Request, called: &Called) -> Counted {
     let result = &called.result;
+    if request.cli == Cli::Codex {
+        // A total of zero too may be below the baseline.
+        let resumed = result.codex_total.zip(result.codex_thread.as_deref());
+        let fell = resumed
+            .is_some_and(|(total, thread)| total.fell_below(&thread_baseline(totals, thread)));
+        if fell || !result.usage_whole {
+            return Counted::unknown();
+        }
+    }
     let total = result.codex_total.unwrap_or(result.usage);
     let thread = result
         .codex_thread
@@ -750,6 +809,7 @@ fn count(totals: &[String], request: &Request, called: &Called) -> Counted {
     let Some(thread) = thread else {
         return Counted {
             usage: result.usage,
+            whole: result.usage_whole,
             total: None,
         };
     };
@@ -760,6 +820,7 @@ fn count(totals: &[String], request: &Request, called: &Called) -> Counted {
     };
     Counted {
         usage,
+        whole: true,
         total: Some((thread, total)),
     }
 }
@@ -768,9 +829,8 @@ fn count(totals: &[String], request: &Request, called: &Called) -> Counted {
 /// linked into place whole: the name of the file, or none.
 ///
 /// # Errors
-/// A total that cannot be written: a row whose total isn't kept would be
-/// counted again at the next resume, so the call ends with no row and no
-/// answer.
+/// A total that cannot be written: the tokens of a row whose total isn't kept
+/// would be counted again at the next resume.
 fn keep_total(dir: &Path, request: &Request, counted: &Counted) -> Result<Option<String>, String> {
     let Some((thread, total)) = &counted.total else {
         return Ok(None);
@@ -802,6 +862,7 @@ struct Ended<'a> {
     called: &'a Called,
     counted: Counted,
     total: Option<String>,
+    started: Started,
 }
 
 /// The owner votes first (#9186): a vote's call is refused while the step
@@ -1851,7 +1912,17 @@ pub fn transport_reason(result: &PanelCallResult, cli: Cli, setting: &str) -> St
 /// replaces. The signals are caught from before the CLI starts, so no
 /// signal cuts the count or the row's write short.
 fn unrecorded(dir: &Path, request: &Request, ended: &Ended<'_>, status: &str) -> Option<String> {
-    record_usage(dir, request, ended, status)
+    let called = ended.called;
+    let row = usage_row(
+        request,
+        &ended.counted,
+        (called.seconds, &called.start, &called.end),
+        status,
+        called.result.billing,
+    );
+    ended
+        .started
+        .finish(dir, &row)
         .err()
         .map(|error| format!("unrecorded {USAGE_FILE} {error}"))
 }
@@ -1900,44 +1971,43 @@ fn record_kept(target: &Target, request: &Request) -> Option<String> {
         .map(|why: String| format!("unrecorded kept call: {why}"))
 }
 
-/// Append the call's usage row, as it was counted, to the step's
-/// `cli-usage.tsv`, the file's header written whole and linked into place
-/// first.
-fn record_usage(
-    dir: &Path,
+/// A call's row of `cli-usage.tsv`: its count, its seconds, start and end, its
+/// status and its billing mode.
+fn usage_row(
     request: &Request,
-    ended: &Ended<'_>,
+    counted: &Counted,
+    (seconds, start, end): (u64, &str, &str),
     status: &str,
-) -> std::io::Result<()> {
-    let called = ended.called;
-    let usage = ended.counted.usage;
-    let path = dir.join(USAGE_FILE);
-    locks::create(&path, &format!("{USAGE_HEADER}\n")).map_err(std::io::Error::other)?;
-    let row = [
+    billing: Billing,
+) -> String {
+    let [
+        input,
+        cache_read,
+        cache_write,
+        output,
+        reasoning,
+        cache_write_1h,
+    ] = token_cells(request.cli, &counted.usage, counted.whole);
+    [
         request.step.clone(),
         request.role.as_str().to_owned(),
         request.round_text.clone(),
         request.cli.as_str().to_owned(),
         request.attempt.to_string(),
         request.model.clone(),
-        input_cell(request.cli, &usage).to_string(),
-        usage.cache_read.to_string(),
-        usage.cache_write.to_string(),
-        usage.output.to_string(),
-        usage.reasoning.to_string(),
-        called.seconds.to_string(),
-        called.start.clone(),
-        called.end.clone(),
+        input,
+        cache_read,
+        cache_write,
+        output,
+        reasoning,
+        seconds.to_string(),
+        start.to_owned(),
+        end.to_owned(),
         status.to_owned(),
-        usage.cache_write_1h.to_string(),
-        called.result.billing.as_str().to_owned(),
+        cache_write_1h,
+        billing.as_str().to_owned(),
     ]
-    .join("\t");
-    fs::OpenOptions::new()
-        .append(true)
-        .open(&path)
-        .and_then(|mut file| file.write_all(format!("{row}\n").as_bytes()))
-        .map_err(|error| std::io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+    .join("\t")
 }
 
 /// What the forge gives for a step: its issue, the issue's comments, and

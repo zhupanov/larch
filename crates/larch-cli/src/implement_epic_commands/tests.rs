@@ -30,6 +30,7 @@ mod found_v2;
 mod gating;
 mod grants;
 mod handback_v2;
+mod interrupted_lifts;
 mod kept_installation;
 mod land_check;
 mod landing_queue;
