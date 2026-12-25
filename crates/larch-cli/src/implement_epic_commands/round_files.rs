@@ -16,16 +16,11 @@ use super::{
 };
 use larch_adapters::atomic_write_in_with;
 use larch_core::implement_epic::{
-    caps::REVIEW_CAP,
-    checks::Files,
-    forge::{ForgeKind, RunForge},
-    inputs, read_evidence, read_optional, reviewed, rounds,
-    settings::round_lock_seconds_setting,
-    settle,
-    table::reference_parts,
+    caps::REVIEW_CAP, checks::Files, forge::RunForge, inputs, read_evidence, read_optional,
+    reviewed, rounds, settings::round_lock_seconds_setting, settle, table::reference_parts,
     utc_now,
 };
-use larch_core::redact_issue_text_outbound;
+use larch_core::{is_public_comment_of, redact_issue_text_outbound};
 use std::{
     fs,
     io::{ErrorKind, Write as _},
@@ -689,29 +684,38 @@ pub(super) async fn post_once(
 ) -> Result<bool, String> {
     let what = what.map_or_else(|| rounds::describe(file), str::to_owned);
     let body = rounds::compose_protocol_two_comment(step, file, &what, content)?;
-    // The GitHub adapter posts the text redacted, GitLab's as written.
-    let kept = match forge.kind() {
-        ForgeKind::GitHub => {
-            redact_issue_text_outbound(&body).map_err(|error| error.to_string())?
-        }
-        ForgeKind::GitLab => body.clone(),
-    };
+    let kept = redact_issue_text_outbound(&body).map_err(|error| error.to_string())?;
     let account = run_account(forge).await?;
     let there = if rounds::triage_round(file).is_some() {
-        let comments = comments_of(forge, prs).await?;
+        let comments = public_comments(forge, prs).await?;
         rounds::triage_there(step, file, &kept, &comments, &account)
             .map_err(|why| format!("{file} was not posted: {why}"))?
     } else {
-        let comments = comments_of(forge, &[pr.to_owned()]).await?;
+        let comments = public_comments(forge, &[pr.to_owned()]).await?;
         rounds::posted_already(step, &kept, &comments, &account)
     };
     if !there {
         forge
-            .post_comment(pr, &body)
+            .post_comment(pr, &kept)
             .await
             .map_err(|error| error.to_string())?;
     }
     Ok(there)
+}
+
+/// [`comments_of`] in their public form, to compare a post with: an older
+/// GitLab comment holds its text as written, and is no other post for it.
+async fn public_comments(
+    forge: &dyn RunForge,
+    prs: &[String],
+) -> Result<Vec<rounds::IdComment>, String> {
+    let mut comments = comments_of(forge, prs).await?;
+    for comment in &mut comments {
+        if let Ok(body) = redact_issue_text_outbound(&comment.body) {
+            comment.body = body;
+        }
+    }
+    Ok(comments)
 }
 
 /// `round-fetch`: read every PR of the step.
@@ -856,7 +860,11 @@ pub(super) fn adopt_text(
         match chosen {
             Err(why) => format!("unadopted {file} {why}"),
             Ok(None) => format!("unadopted {file} no comment of it counts on {pr}"),
-            Ok(Some(text)) if current.as_deref() == Some(text.as_str()) => {
+            Ok(Some(text))
+                if current
+                    .as_deref()
+                    .is_some_and(|current| is_public_comment_of(&text, current)) =>
+            {
                 match check_heads(dir, file, &text) {
                     Ok(()) => format!("same {file}"),
                     Err(why) => format!("unadopted {file} {why}"),
@@ -900,7 +908,7 @@ pub fn round_adopt(args: &RoundAdoptArgs) -> Verb {
     } else {
         match chosen {
             None => "none",
-            Some(text) if text == local => {
+            Some(text) if is_public_comment_of(&text, &local) => {
                 check_heads(&context.dir, file, &text)?;
                 "same"
             }

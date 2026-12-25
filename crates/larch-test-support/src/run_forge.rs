@@ -42,7 +42,9 @@ use larch_core::implement_epic::{
     settings::MergeMethod,
     table::project_of,
 };
-use larch_core::{DONE_PREFIX, IMPLEMENTING_PREFIX, redact_issue_text_outbound};
+use larch_core::{
+    DONE_PREFIX, IMPLEMENTING_PREFIX, redact_issue_description_outbound, redact_issue_text_outbound,
+};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{
     Arc, Mutex, MutexGuard,
@@ -419,6 +421,12 @@ impl std::fmt::Debug for CallHook {
 pub struct FakeRunForge {
     kind: ForgeKind,
     state: Mutex<FakeState>,
+}
+
+/// An outbound text whose redaction could not be proved, as both adapters
+/// refuse it.
+fn unpublished(error: larch_core::IssueMutationError) -> Failure {
+    Failure::new(FailureKind::Rejected, error.to_string())
 }
 
 fn not_found(what: &str) -> Failure {
@@ -1335,6 +1343,8 @@ impl RunForge for FakeRunForge {
         after: &'a str,
     ) -> RunFuture<'a, ()> {
         boxed(self.check("write_epic_body").and_then(|()| {
+            // As both adapters' mutation owner does.
+            let after = redact_issue_description_outbound(after).map_err(unpublished)?;
             let mut state = self.state();
             if let Some(path) = state.watch.clone() {
                 state.watched.push(format!("write {}", path.exists()));
@@ -1357,7 +1367,7 @@ impl RunForge for FakeRunForge {
                 return Ok(());
             }
             let issue = state.issues.get_mut(epic).ok_or_else(|| not_found(epic))?;
-            after.clone_into(&mut issue.body);
+            issue.body = after;
             state.calls.push(format!("write-body {epic}"));
             drop(state);
             if lost == Some(LostWrite::Applied) {
@@ -1561,14 +1571,9 @@ impl RunForge for FakeRunForge {
 
     fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> RunFuture<'a, String> {
         boxed(self.check("post_comment").and_then(|()| {
-            self.refuse_quick_action(body)?;
-            // As the adapters do: GitHub's posts the text redacted, GitLab's
-            // as written.
-            let kept = match self.kind {
-                ForgeKind::GitHub => redact_issue_text_outbound(body)
-                    .map_err(|error| Failure::new(FailureKind::Rejected, error.to_string()))?,
-                ForgeKind::GitLab => body.to_owned(),
-            };
+            // As both adapters do.
+            let kept = redact_issue_text_outbound(body).map_err(unpublished)?;
+            self.refuse_quick_action(&kept)?;
             let id = self.new_number().to_string();
             let mut state = self.state();
             let comments =
@@ -1596,6 +1601,7 @@ impl RunForge for FakeRunForge {
         body: &'a str,
     ) -> RunFuture<'a, ()> {
         boxed(self.check("edit_comment").and_then(|()| {
+            let kept = redact_issue_text_outbound(body).map_err(unpublished)?;
             let mut state = self.state();
             let comments =
                 Self::comments_of(&mut state, target).ok_or_else(|| not_found(target))?;
@@ -1603,7 +1609,7 @@ impl RunForge for FakeRunForge {
                 .iter_mut()
                 .find(|comment| comment.id == id)
                 .ok_or_else(|| not_found(id))?;
-            body.clone_into(&mut comment.body);
+            comment.body = kept;
             state.calls.push(format!("edit-comment {target} {id}"));
             drop(state);
             Ok(())

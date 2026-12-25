@@ -24,6 +24,7 @@ use larch_core::implement_epic::{
     table::{Step, reference_parts},
     timeline, utc_now, waiting,
 };
+use larch_core::is_public_comment_of;
 use std::{fs, path::Path};
 
 /// The step's first PR: the state's, or `--pr` while the state lists none.
@@ -195,7 +196,10 @@ pub fn decide(args: &DecideArgs) -> Verb {
     );
     let posted = with_forge(&run.epic(), async |forge, _| {
         let mut posted = Vec::new();
-        if counting(forge, &step, &pr, &name).await?.as_deref() == Some(content.as_str()) {
+        if counting(forge, &step, &pr, &name)
+            .await?
+            .is_some_and(|text| is_public_comment_of(&text, &content))
+        {
             posted.push(format!("there {pr} {name}"));
         } else {
             let body = rounds::compose_protocol_two_comment(
@@ -214,7 +218,7 @@ pub fn decide(args: &DecideArgs) -> Verb {
         let there = comments_of(forge, std::slice::from_ref(&pr))
             .await?
             .iter()
-            .any(|seen| seen.author == account && seen.body == comment);
+            .any(|seen| seen.author == account && is_public_comment_of(&seen.body, &comment));
         if there {
             posted.push(format!("commented {pr} there already"));
         } else {

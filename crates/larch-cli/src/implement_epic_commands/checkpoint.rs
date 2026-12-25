@@ -617,13 +617,14 @@ pub(super) async fn write_comments(
     if content.is_empty() && !any {
         return Ok(());
     }
+    // Made public whole: a cut could part a token no part then shows as one.
+    let content = &larch_core::redact_issue_text_outbound(content)
+        .map_err(|error| format!("its text can't be made public: {error}"))?;
     if let Some(Ok(Some(current))) = found(1).map(|it| blocks::read_publication(name, &it.body)) {
         let parts = blocks::compose_publication(name, key, &current.id, content);
-        if parts
-            .iter()
-            .enumerate()
-            .all(|(index, part)| found(index + 1).is_some_and(|comment| holds(&comment.body, part)))
-        {
+        if parts.iter().enumerate().all(|(index, part)| {
+            found(index + 1).is_some_and(|comment| comment.body.trim_end() == part.trim_end())
+        }) {
             return Ok(());
         }
     }
@@ -641,13 +642,6 @@ pub(super) async fn write_comments(
         .map_err(|error| error.to_string())?;
     }
     Ok(())
-}
-
-/// Whether a comment's `body` is `part` as a forge keeps it: as written, or
-/// redacted.
-fn holds(body: &str, part: &str) -> bool {
-    let same = |text: &str| body.trim_end() == text.trim_end();
-    same(part) || larch_core::redact_issue_text_outbound(part).is_ok_and(|text| same(&text))
 }
 
 /// What a caller has for a session comment: text to publish, empty to retire
@@ -675,7 +669,8 @@ pub(super) fn update_from(run: &Run, name: &str) -> Update {
 
 /// The timeline comment: the run's log and each step's, then under
 /// protocol 2 the `### skill steps` tables of what this session's skill
-/// steps handed back and gathered. As an update it is `None` with no log
+/// steps handed back and gathered, each path in the run directory relative to
+/// it. As an update it is `None` with no log
 /// there and no table, and an error when a log can't be read.
 ///
 /// # Errors
@@ -694,7 +689,33 @@ fn timeline(run: &Run) -> Result<Update, String> {
     if !tables.is_empty() {
         text.push_str(&tables.render());
     }
-    Ok(Ok((logs.any || !text.is_empty()).then_some(text)))
+    Ok(Ok(
+        (logs.any || !text.is_empty()).then(|| in_run(&run.dir, &text))
+    ))
+}
+
+/// `text` with each path of the run directory `dir` relative to it, `dir`
+/// itself as `.`: in the directory's own spelling, its resolved one, and
+/// either without macOS's `/private`.
+fn in_run(dir: &std::path::Path, text: &str) -> String {
+    let mut spellings = Vec::new();
+    for path in [Some(dir.to_path_buf()), std::fs::canonicalize(dir).ok()] {
+        let Some(path) = path.filter(|path| path.is_absolute() && path.parent().is_some()) else {
+            continue;
+        };
+        let path = path.to_string_lossy().trim_end_matches('/').to_owned();
+        let bare = path.strip_prefix("/private").map(str::to_owned);
+        spellings.push(format!("/private{}", bare.as_deref().unwrap_or(&path)));
+        spellings.extend(bare);
+        spellings.push(path);
+    }
+    // The longest first, so none leaves another's beginning behind.
+    spellings.sort_by_key(|path| std::cmp::Reverse(path.len()));
+    let mut text = text.to_owned();
+    for path in spellings {
+        text = text.replace(&format!("{path}/"), "").replace(&path, ".");
+    }
+    text
 }
 
 /// Each skill step's ledgers in this session's run directory, each row led
@@ -1296,6 +1317,9 @@ async fn write_tries(
         // Under protocol 2 a closed epic's run has ended, flag or not.
         let (composed, changes, notes) =
             compose_body(forge, run, &unfolded, epic_closed || !open, Some(writer)).await?;
+        // Made public first: the parts' hashes and the body's size are those
+        // of the text the forge keeps.
+        let composed = blocks::public_body(&composed)?;
         let plan = parts::plan_fold(&composed, forge.kind())?;
         let ids = post_parts(forge, epic, &plan, &parts::listings(&before)?, &mut posted).await?;
         let body = plan.render(&ids)?;
@@ -1422,6 +1446,7 @@ pub async fn checkpoint_with(
             .map_err(|error| error.to_string())?;
         let (body, changes, notes) =
             compose_body(forge, run, &view.body, epic_closed, None).await?;
+        let body = blocks::public_body(&body)?;
         check_cap(&body)?;
         if body != view.body {
             forge

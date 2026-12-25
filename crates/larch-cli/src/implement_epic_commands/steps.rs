@@ -33,6 +33,7 @@ use larch_core::implement_epic::{
     },
     timeline, utc_now, waiting, watch,
 };
+use larch_core::is_public_comment_of;
 use std::{
     collections::BTreeMap,
     fs,
@@ -194,7 +195,7 @@ pub async fn post_comment_once(
         .await
         .map_err(|error| error.to_string())?
         .iter()
-        .any(|comment| comment.body == text);
+        .any(|comment| is_public_comment_of(&comment.body, text));
     if !posted {
         forge
             .post_comment(issue, text)

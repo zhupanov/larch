@@ -389,6 +389,21 @@ pub fn redact_issue_text_outbound(value: &str) -> Result<String, IssueMutationEr
     }
 }
 
+/// Whether `posted`, a comment as the forge gives it back, is `text` in its
+/// public form ([`redact_issue_text_outbound`]). An older GitLab comment holds
+/// the text as written, and is the same post.
+#[must_use]
+pub fn is_public_comment_of(posted: &str, text: &str) -> bool {
+    posted == text
+        || matches!(
+            (
+                redact_issue_text_outbound(posted),
+                redact_issue_text_outbound(text),
+            ),
+            (Ok(posted), Ok(text)) if posted == text
+        )
+}
+
 /// Accept a create read-back only when it names one concrete open issue.
 ///
 /// # Errors
@@ -423,15 +438,38 @@ pub fn redact_issue_mutation_request<P: Clone>(
     redacted.title = request
         .title
         .as_deref()
-        .map(redact_outbound)
+        .map(redact_issue_description_outbound)
         .transpose()?
         .map(|title| title.trim_end_matches(['\r', '\n']).to_owned());
-    redacted.body = request.body.as_deref().map(redact_outbound).transpose()?;
+    redacted.body = request
+        .body
+        .as_deref()
+        .map(redact_issue_description_outbound)
+        .transpose()?;
     Ok(redacted)
 }
 
-fn redact_outbound(value: &str) -> Result<String, IssueMutationError> {
-    let value = redact(value).text().to_owned();
+/// The public form of an issue's or an epic's description: session and
+/// operator paths and secret families redacted, failing closed.
+///
+/// A replacement can put a boundary before a path that had none, so the
+/// redaction runs until it changes nothing: the public form of a public form
+/// is the same bytes. Each pass that changes the text takes a path or a secret
+/// out of it, so it ends.
+///
+/// # Errors
+///
+/// Returns `redaction-failed` when a known secret survives the verification
+/// pass or when redaction had to truncate an unterminated private-key block.
+pub fn redact_issue_description_outbound(value: &str) -> Result<String, IssueMutationError> {
+    let mut value = value.to_owned();
+    loop {
+        let next = redact(&value).text().to_owned();
+        if next == value {
+            break;
+        }
+        value = next;
+    }
     if value.contains("[content truncated") || !redact_secrets(&value).findings().is_empty() {
         return Err(IssueMutationError::new("redaction-failed"));
     }
