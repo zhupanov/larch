@@ -2653,6 +2653,7 @@ impl GitLabRunForge<'_> {
             url: self.pipeline_url(&project, &pipeline),
             checks,
             retries,
+            ..DefaultCi::default()
         }))
     }
 
@@ -3021,9 +3022,15 @@ impl GitLabRunForge<'_> {
                 "the GitLab commit has no id",
             ));
         }
+        let Some(parents) = commit.parent_ids else {
+            return Err(Failure::new(
+                FailureKind::Other,
+                format!("GitLab commit {} has no list of parents", commit.id),
+            ));
+        };
         Ok(Commit {
             id: commit.id,
-            parents: commit.parent_ids.unwrap_or_default(),
+            parents,
         })
     }
 

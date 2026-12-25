@@ -592,6 +592,133 @@ fn counts(name: &str, text: &str, round: u32, thread: u32) -> bool {
 
 type Own<'a> = (usize, &'a IdComment, String, String);
 
+/// The round of a `triage-<n>.md` name, its number written plainly.
+#[must_use]
+pub fn triage_round(name: &str) -> Option<u32> {
+    super::settle::number(name.strip_prefix("triage-")?.strip_suffix(".md")?)
+}
+
+/// A triage's text from its first `## ` line on: what its votes read by item
+/// number.
+fn triage_items(text: &str) -> &str {
+    if text.starts_with("## ") {
+        return text;
+    }
+    text.find("\n## ").map_or("", |at| &text[at + 1..])
+}
+
+/// Why a triage posted after the round's first use of it does not count.
+const OTHER_ITEMS: &str =
+    "its items are not those the round used; only the lines before them can still be corrected";
+
+/// The choice for a triage (#9851): the latest in its form posted before the
+/// round's first use of it. A round uses its triage from its first thread,
+/// vote or compiled list on, so a correction posted before that counts, and a
+/// later one changes nothing the votes and checks were given. When none
+/// posted before the use is in its form, the first later one in its form
+/// whose items are the latest earlier one's counts: only the lines before
+/// them were corrected. With none posted before the use, the first in its
+/// form counts.
+fn choose_triage(
+    selection: &mut Selection,
+    name: &str,
+    own: &[Own<'_>],
+    of_name: &[&Own<'_>],
+    round: u32,
+) {
+    let key = |entry: &Own<'_>| order_key(entry.0, &entry.1.id);
+    let used = own
+        .iter()
+        .filter(|(_, _, file, content)| {
+            discuss_or_vote(file).is_some_and(|(_, other, _)| other == round)
+                || *file == format!("findings-{round}.md") && findings_in_form(content)
+        })
+        .map(key)
+        .min();
+    let in_form = |entry: &Own<'_>| super::settle::triage_in_form(round, &entry.3);
+    let (before, after) = of_name
+        .split_at(of_name.partition_point(|entry| used.is_none_or(|used| key(entry) < used)));
+    let in_time = before.iter().rfind(|entry| in_form(entry));
+    // The items the round used, when only a later triage can be in form.
+    let used_items = before
+        .last()
+        .filter(|_| in_time.is_none())
+        .map(|entry| triage_items(&entry.3));
+    let other_items = |entry: &Own<'_>| {
+        used.is_some_and(|used| key(entry) > used)
+            && used_items.is_some_and(|items| triage_items(&entry.3) != items)
+    };
+    let chosen = in_time.or_else(|| {
+        after
+            .iter()
+            .find(|entry| in_form(entry) && !other_items(entry))
+    });
+    for entry in of_name {
+        let why = match chosen {
+            Some(chosen) if key(chosen) == key(entry) => continue,
+            _ if !in_form(entry) => "not in its file's form",
+            _ if other_items(entry) => OTHER_ITEMS,
+            Some(chosen) if key(entry) < key(chosen) => "a later post of the file counts",
+            _ => "an earlier comment of the name counts",
+        };
+        selection
+            .skipped
+            .push(format!("skipped {name} comment {}: {why}", entry.1.id));
+    }
+    if let Some(chosen) = chosen {
+        selection.choose(name, chosen);
+    }
+}
+
+/// Whether the triage `file` that counts among `comments` is already the text
+/// of `sent`, its comment as the forge would keep it; when it is not, `sent`
+/// would count once posted after them (#9851).
+///
+/// # Errors
+/// Says why `sent` would not count: it can't be read back as `file`, it is not
+/// in its form, or the round used another triage.
+pub fn triage_there(
+    step: &str,
+    file: &str,
+    sent: &str,
+    comments: &[IdComment],
+    account: &str,
+) -> Result<bool, String> {
+    let Some((_, text)) = parse_comment(step, sent).filter(|(name, _)| name == file) else {
+        return Err("its comment, as the forge keeps it, can't be read back".to_owned());
+    };
+    if select(step, comments, account).files.get(file) == Some(&text) {
+        return Ok(true);
+    }
+    let mut after = comments.to_vec();
+    // No forge gives an empty id, and one that is no number orders last.
+    after.push(IdComment {
+        id: String::new(),
+        author: account.to_owned(),
+        body: sent.to_owned(),
+    });
+    let selection = select(step, &after, account);
+    match selection.chosen.get(file) {
+        Some(id) if id.is_empty() => Ok(false),
+        Some(id) => Err(format!(
+            "comment {id} of {file} counts: the round's thread, votes or list were made from it, so a later triage would change nothing; triage again in a new round"
+        )),
+        None => {
+            let line = format!("skipped {file} comment : ");
+            let why = selection
+                .skipped
+                .iter()
+                .find_map(|skipped| skipped.strip_prefix(&line))
+                .unwrap_or("no comment of it counts");
+            Err(if why == OTHER_ITEMS {
+                format!("{why}; triage again in a new round")
+            } else {
+                format!("as the forge keeps it, {why}")
+            })
+        }
+    }
+}
+
 /// Rule 5 for a vote: the latest marker, else the first ballots in their
 /// form (#9180), reading only comments posted before the round was counted.
 fn choose_vote(
@@ -653,7 +780,8 @@ fn latest_counts(name: &str) -> bool {
 ///
 /// A body whose redaction dropped its closing fence reads as no round file:
 /// a comment whose whole body it is stands for it. Where a file's latest comment counts, only that one is looked at, so a
-/// file that went back to an earlier text is posted again.
+/// file that went back to an earlier text is posted again. [`triage_there`]
+/// says it of a triage.
 #[must_use]
 pub fn posted_already(step: &str, sent: &str, comments: &[IdComment], account: &str) -> bool {
     let own = comments
@@ -730,6 +858,10 @@ pub fn select_by(step: &str, comments: &[IdComment], accounts: &[&str]) -> Selec
         };
         if let Some(("vote", round, thread)) = discuss_or_vote(name) {
             choose_vote(&mut selection, name, &own, &of_name, (round, thread));
+            continue;
+        }
+        if let Some(round) = triage_round(name) {
+            choose_triage(&mut selection, name, &own, &of_name, round);
             continue;
         }
         if latest_counts(name) {
@@ -1041,6 +1173,138 @@ mod tests {
             chosen.skipped,
             vec!["skipped answers-2.md comment 1: not in its file's form".to_owned()]
         );
+    }
+
+    /// #9851: the latest triage in form before the round's first use of it.
+    #[test]
+    fn a_corrected_triage_counts_until_the_round_uses_it() {
+        let good = |what: &str| {
+            format!(
+                "reviewers: codex\n## 1. accepted: {what}\nraised: codex-1\nseverity: blocking\nfix 1a (codex-1): x\n"
+            )
+        };
+        let bad = "reviewers: codex,opus\n";
+        let (a, b, c) = (good("a"), good("b"), good("c"));
+        let uses = [
+            ("discuss-2-1.md", "a\n"),
+            ("vote-2-1-owner.md", "none: x\n"),
+            ("findings-2.md", "## 1. blocking: a\n"),
+        ];
+        for (file, text) in uses {
+            let comments = [
+                own(1, "triage-2.md", bad),
+                own(2, "triage-2.md", &a),
+                // Another round's use fixes nothing here.
+                own(3, file.replace("-2", "-1").as_str(), text),
+                own(4, "triage-2.md", &b),
+                own(5, "triage-2.md", bad),
+                own(6, file, text),
+                own(7, "triage-2.md", &c),
+            ];
+            let chosen = select("7b", &comments, "bot");
+            assert_eq!(chosen.files["triage-2.md"], b, "{file}");
+            let skipped: Vec<&String> = chosen
+                .skipped
+                .iter()
+                .filter(|line| line.contains("triage-2.md"))
+                .collect();
+            assert_eq!(
+                skipped,
+                [
+                    "skipped triage-2.md comment 1: not in its file's form",
+                    "skipped triage-2.md comment 2: a later post of the file counts",
+                    "skipped triage-2.md comment 5: not in its file's form",
+                    "skipped triage-2.md comment 7: an earlier comment of the name counts",
+                ]
+            );
+            // Back to an earlier text before the use, it is posted again.
+            let sent = |text: &str| {
+                compose_protocol_two_comment("7b", "triage-2.md", "x", text).expect("body")
+            };
+            let there = |text: &str, comments: &[IdComment]| {
+                triage_there("7b", "triage-2.md", &sent(text), comments, "bot")
+            };
+            assert_eq!(there(&a, &comments[..5]), Ok(false));
+            assert_eq!(there(&b, &comments), Ok(true));
+            let refused = there(&c, &comments);
+            assert!(refused.is_err_and(|why| why.starts_with("comment 4 of triage-2.md counts")));
+            // With none posted before the use, the first in form counts.
+            let after = [
+                own(1, file, text),
+                own(2, "triage-2.md", bad),
+                own(3, "triage-2.md", &a),
+                own(4, "triage-2.md", &b),
+            ];
+            assert_eq!(select("7b", &after, "bot").files["triage-2.md"], a);
+        }
+    }
+
+    /// #9851: once the round used a triage that was never in its form, a later
+    /// one counts only with the same items, so no vote changes its finding.
+    #[test]
+    fn a_late_triage_corrects_only_the_lines_before_the_items() {
+        let item = |m: u32, what: &str| {
+            format!(
+                "## {m}. contested: {what}\nraised: codex-{what}\nseverity: blocking\nfix {m}a (codex-{what}): x\n"
+            )
+        };
+        let items = format!("{}{}", item(1, "1"), item(2, "2"));
+        let swapped = format!("{}{}", item(1, "2"), item(2, "1"));
+        let older = format!("reviewers: codex,opus\n{swapped}");
+        let first = format!("reviewers: codex,opus\n{items}");
+        let good = format!("heads: x\nreviewers: codex opus\n\n{items}");
+        let swap = format!("reviewers: codex opus\n{swapped}");
+        let used = [
+            own(1, "triage-2.md", &older),
+            own(2, "triage-2.md", &first),
+            own(3, "vote-2-1-codex.md", "## 1. keep\nseverity: blocking\n"),
+        ];
+        let there = |text: &str, comments: &[IdComment]| {
+            let sent = compose_protocol_two_comment("7b", "triage-2.md", "x", text).expect("body");
+            triage_there("7b", "triage-2.md", &sent, comments, "bot")
+        };
+        assert_eq!(there(&good, &used), Ok(false));
+        assert_eq!(
+            there(&swap, &used),
+            Err(format!("{OTHER_ITEMS}; triage again in a new round"))
+        );
+        assert_eq!(
+            there(&first, &used),
+            Err("as the forge keeps it, not in its file's form".to_owned())
+        );
+        let mut comments = used.to_vec();
+        comments.push(own(4, "triage-2.md", &swap));
+        assert!(
+            !select("7b", &comments, "bot")
+                .files
+                .contains_key("triage-2.md")
+        );
+        comments.push(own(5, "triage-2.md", &good));
+        comments.push(own(6, "triage-2.md", &swap));
+        let chosen = select("7b", &comments, "bot");
+        assert_eq!(chosen.files["triage-2.md"], good);
+        assert_eq!(
+            chosen.skipped,
+            [
+                "skipped triage-2.md comment 1: not in its file's form".to_owned(),
+                "skipped triage-2.md comment 2: not in its file's form".to_owned(),
+                format!("skipped triage-2.md comment 4: {OTHER_ITEMS}"),
+                format!("skipped triage-2.md comment 6: {OTHER_ITEMS}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_triage_names_its_round_plainly() {
+        assert_eq!(triage_round("triage-12.md"), Some(12));
+        for name in [
+            "triage-02.md",
+            "triage-0.md",
+            "triage-+2.md",
+            "triage-2-a.md",
+        ] {
+            assert_eq!(triage_round(name), None, "{name}");
+        }
     }
 
     #[test]

@@ -2551,10 +2551,11 @@ mod github_run_forge_tests {
             ),
         ]);
         let forge = GitHubRunForge::new(&service, &cancellation);
-        let (checks, retries) = forge
+        let read = forge
             .default_branch_checks("o/r", "c1")
             .await
             .expect("read");
+        let (checks, retries) = (read.checks, read.retries);
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].label(), "ci/build");
         assert_eq!(checks[0].infra.as_deref(), Some("system-failure"));
@@ -2566,6 +2567,434 @@ mod github_run_forge_tests {
                 .any(|line| line.contains("runs/2/") || line.contains("runs/3/")),
             "{sent:?}"
         );
+    }
+
+    /// A run of workflow 5 at the head: its number, status and conclusion.
+    fn run_of(number: u64, status: &str, conclusion: &str) -> Value {
+        json!({"id": number, "name": "ci", "workflow_id": 5, "run_number": number, "run_attempt": 1,
+            "head_repository": {"id": 1}, "head_branch": "f", "head_sha": "h1", "event": "pull_request",
+            "pull_requests": [{"number": 8}], "status": status, "conclusion": conclusion,
+            "html_url": format!("run/{number}")})
+    }
+
+    /// `run` with `change` laid over it.
+    fn with(mut run: Value, change: &Value) -> Value {
+        for (key, value) in change.as_object().expect("an object") {
+            run[key] = value.clone();
+        }
+        run
+    }
+
+    fn job_of(id: u64, name: &str, conclusion: &str) -> Value {
+        json!({"id": id, "name": name, "status": "completed", "conclusion": conclusion})
+    }
+
+    type Answer = (&'static str, &'static str, u16, Value);
+
+    /// The answers of a head's reads: its runs, then each run's jobs.
+    fn head_answers(runs: &[Value], jobs: Vec<(&'static str, Value)>) -> Vec<Answer> {
+        let mut answers = vec![
+            ("GET", "/repos/o/r", 200, json!({"default_branch": "main"})),
+            (
+                "GET",
+                "/repos/o/r/actions/runs",
+                200,
+                json!({"workflow_runs": runs}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/h1/status",
+                200,
+                json!({"statuses": []}),
+            ),
+        ];
+        answers.extend(
+            jobs.into_iter()
+                .map(|(path, jobs)| ("GET", path, 200, json!({"jobs": jobs}))),
+        );
+        answers
+    }
+
+    const JOBS_1: &str = "/repos/o/r/actions/runs/1/jobs";
+    const JOBS_2: &str = "/repos/o/r/actions/runs/2/jobs";
+
+    #[test]
+    fn the_newest_run_of_each_workflow_event_and_target_is_judged() {
+        let old = || run_of(1, "completed", "cancelled");
+        let new = || run_of(2, "completed", "success");
+        let left = |runs: Vec<Value>| -> Vec<u64> {
+            newest_runs(runs)
+                .0
+                .iter()
+                .filter_map(|run| run["id"].as_u64())
+                .collect()
+        };
+        assert_eq!(left(vec![old(), new()]), [2]);
+        assert_eq!(
+            left(vec![new(), old()]),
+            [2],
+            "whatever the listing's order"
+        );
+        let push = json!({"event": "push", "pull_requests": []});
+        assert_eq!(left(vec![with(old(), &push), with(new(), &push)]), [2]);
+        for (change, why) in [
+            (
+                json!({"workflow_id": 6}),
+                "another workflow of the same name",
+            ),
+            (json!({"event": "pull_request_target"}), "another event"),
+            (json!({"pull_requests": [{"number": 9}]}), "another PR"),
+            (json!({"head_repository": {"id": 2}}), "a fork's"),
+            (json!({"workflow_id": null}), "no workflow id"),
+            (json!({"run_number": null}), "no run number"),
+        ] {
+            assert_eq!(left(vec![old(), with(new(), &change)]), [1, 2], "{why}");
+        }
+        let tag = with(with(new(), &push), &json!({"head_branch": "v1"}));
+        assert_eq!(left(vec![with(old(), &push), tag]), [1, 2], "a tag's push");
+        let shared = json!({"pull_requests": [{"number": 8}, {"number": 9}]});
+        assert_eq!(
+            left(vec![with(old(), &shared), with(new(), &shared)]),
+            [1, 2],
+            "whose run it is can't be told"
+        );
+        let fork = json!({"pull_requests": [], "display_title": "Fix"});
+        assert_eq!(
+            left(vec![with(old(), &fork), with(new(), &fork)]),
+            [1, 2],
+            "no PR is known, and a title is none"
+        );
+        let again = with(old(), &json!({"run_attempt": 2}));
+        assert_eq!(
+            newest_runs(vec![old(), again.clone(), again.clone()]),
+            (vec![again], vec![]),
+            "one run listed again replaces none"
+        );
+        assert_eq!(newest_runs(vec![old(), new()]), (vec![new()], vec![old()]));
+    }
+
+    #[test]
+    fn a_forks_runs_are_told_apart_by_the_only_pr_of_their_head() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(fork_reads());
+    }
+
+    async fn fork_reads() {
+        const PULLS: &str = "/repos/o/r/pulls?state=all&head=fork%3Af";
+        let cancellation = crate::runtime::Cancellation::new();
+        let fork = |title: &str| {
+            json!({"pull_requests": [], "display_title": title,
+                "head_repository": {"id": 7, "owner": {"login": "fork"}}})
+        };
+        let pull = |number: u64, id: u64| json!({"number": number, "head": {"repo": {"id": id}}});
+        for (status, pulls, failed, why) in [
+            (200, json!([pull(8, 7)]), false, "one PR, its title changed"),
+            (200, json!([pull(8, 7), pull(9, 7)]), true, "two PRs"),
+            (200, json!([pull(8, 6)]), true, "another repository's PR"),
+            (200, json!([]), true, "no PR"),
+            (404, json!({}), true, "a failed read"),
+        ] {
+            let runs = [
+                with(run_of(2, "completed", "success"), &fork("New title")),
+                with(run_of(1, "completed", "failure"), &fork("Title")),
+            ];
+            let mut answers = head_answers(
+                &runs,
+                vec![
+                    (JOBS_1, json!([job_of(10, "a", "failure")])),
+                    (JOBS_2, json!([job_of(20, "a", "success")])),
+                ],
+            );
+            answers.push(("GET", PULLS, status, pulls));
+            let (service, _) = scripted(answers);
+            let read = GitHubRunForge::new(&service, &cancellation)
+                .all_checks("o/r", "h1")
+                .await
+                .expect("checks");
+            assert_eq!(read.iter().any(Check::failed), failed, "{why}");
+        }
+        let alone = [with(run_of(2, "completed", "success"), &fork("Title"))];
+        let (service, log) = scripted(head_answers(&alone, vec![(JOBS_2, json!([]))]));
+        GitHubRunForge::new(&service, &cancellation)
+            .all_checks("o/r", "h1")
+            .await
+            .expect("checks");
+        let sent = log.lock().expect("log").clone();
+        assert!(!sent.iter().any(|line| line.contains("/pulls")), "{sent:?}");
+    }
+
+    #[test]
+    fn a_waiting_run_keeps_its_jobs_beside_the_approval() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(waiting_reads());
+    }
+
+    async fn waiting_reads() {
+        use larch_core::implement_epic::ci::{CiVerdict, Decision, decide};
+        let cancellation = crate::runtime::Cancellation::new();
+        let open = |status: &str| json!({"id": 21, "name": "b", "status": status});
+        let manual = Decision::Final(CiVerdict::Manual);
+        for (jobs, checks, decision) in [
+            (json!([]), 1, manual.clone()),
+            (json!([job_of(20, "a", "success")]), 2, manual.clone()),
+            (json!([open("waiting")]), 1, manual),
+            (json!([open("in_progress")]), 2, Decision::Wait),
+            (
+                json!([job_of(20, "a", "failure")]),
+                2,
+                Decision::Final(CiVerdict::Red),
+            ),
+        ] {
+            let runs = [run_of(2, "waiting", "")];
+            let (service, _) = scripted(head_answers(&runs, vec![(JOBS_2, jobs.clone())]));
+            let read = GitHubRunForge::new(&service, &cancellation)
+                .all_checks("o/r", "h1")
+                .await
+                .expect("checks");
+            assert_eq!(read.len(), checks, "{jobs}");
+            assert_eq!(decide(&read, &BTreeMap::new(), 100, false), decision);
+        }
+    }
+
+    #[test]
+    fn a_label_change_that_starts_a_replacement_is_judged_by_the_replacement() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(replaced_reads());
+    }
+
+    async fn replaced_reads() {
+        use larch_core::implement_epic::ci::{CiVerdict, Decision, decide};
+        let cancellation = crate::runtime::Cancellation::new();
+        let old = || run_of(1, "completed", "cancelled");
+        let green = json!([
+            job_of(20, "a (1)", "success"),
+            job_of(21, "a (2)", "success")
+        ]);
+        let failed = json!([
+            job_of(20, "a (1)", "success"),
+            job_of(21, "a (2)", "failure")
+        ]);
+        let failing = Decision::Final(CiVerdict::Red);
+        for (new, jobs, checks, decision, why) in [
+            (
+                "success",
+                &green,
+                2,
+                Decision::Final(CiVerdict::Green),
+                "green",
+            ),
+            ("failure", &failed, 2, failing.clone(), "its own failure"),
+            ("", &json!([]), 1, Decision::Wait, "no job yet"),
+            ("", &green, 3, Decision::Wait, "the next job not listed yet"),
+            (
+                "cancelled",
+                &json!([]),
+                1,
+                failing.clone(),
+                "cancelled before a job",
+            ),
+            (
+                "startup_failure",
+                &json!([]),
+                1,
+                failing.clone(),
+                "never started",
+            ),
+        ] {
+            let status = if new.is_empty() {
+                "in_progress"
+            } else {
+                "completed"
+            };
+            let runs = vec![run_of(2, status, new), old()];
+            let (service, log) = scripted(head_answers(&runs, vec![(JOBS_2, jobs.clone())]));
+            let read = GitHubRunForge::new(&service, &cancellation)
+                .all_checks("o/r", "h1")
+                .await
+                .expect("checks");
+            assert_eq!(read.len(), checks, "{why}");
+            assert_eq!(
+                decide(&read, &BTreeMap::new(), 100, false),
+                decision,
+                "{why}"
+            );
+            let sent = log.lock().expect("log").clone();
+            assert!(!sent.iter().any(|line| line.contains("runs/1/")), "{why}");
+        }
+        let jobs = json!([job_of(10, "a", "cancelled")]);
+        let (service, _) = scripted(head_answers(&[old()], vec![(JOBS_1, jobs)]));
+        let read = GitHubRunForge::new(&service, &cancellation)
+            .all_checks("o/r", "h1")
+            .await
+            .expect("checks");
+        assert_eq!(
+            decide(&read, &BTreeMap::new(), 100, false),
+            failing,
+            "cancelled for good"
+        );
+    }
+
+    /// The default branch's CI of h1, whose `run` 1 with `jobs` was cancelled,
+    /// when the lookup of later pushes answers `later`.
+    async fn cancelled_push(
+        run: Value,
+        jobs: Value,
+        later: Option<(u16, Value)>,
+    ) -> Result<DefaultCi, Failure> {
+        const LATER: &str =
+            "/repos/o/r/actions/workflows/5/runs?branch=main&event=push&per_page=20";
+        const GATE: &str = "/repos/o/r/check-runs/11/annotations";
+        let cancellation = crate::runtime::Cancellation::new();
+        let failure = |message: &str| json!({"annotation_level": "failure", "message": message});
+        let messages = json!([
+            failure("Process completed with exit code 1."),
+            failure("publish result=cancelled")
+        ]);
+        let mut answers = head_answers(&[run], vec![(JOBS_1, jobs)]);
+        // Read once for the runner's messages and once whole, for the gate.
+        answers.extend([
+            ("GET", GATE, 200, messages.clone()),
+            ("GET", GATE, 200, messages),
+        ]);
+        answers.extend(later.map(|(status, runs)| ("GET", LATER, status, runs)));
+        let (service, _) = scripted(answers);
+        let read = GitHubRunForge::new(&service, &cancellation)
+            .default_ci("o/r", "h1", "main", None)
+            .await?;
+        Ok(read.expect("CI"))
+    }
+
+    fn push_run(number: u64, conclusion: &str) -> Value {
+        let push = json!({"event": "push", "head_branch": "main", "pull_requests": []});
+        with(run_of(number, "completed", conclusion), &push)
+    }
+
+    #[test]
+    fn a_push_the_next_one_cancelled_is_superseded() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(superseded_reads());
+    }
+
+    async fn superseded_reads() {
+        let step = |id: u64, name: &str, step: &str| {
+            json!({"id": id, "name": name, "status": "completed", "conclusion": "failure",
+                "steps": [{"name": step, "conclusion": "failure"}]})
+        };
+        let publish = job_of(10, "publish", "cancelled");
+        let none = json!([]);
+        let stopped = json!([publish, job_of(12, "build", "success")]);
+        let infra = json!([publish, step(12, "build", "Set up job")]);
+        let infra_only = json!([step(12, "build", "Set up job")]);
+        let ended = || push_run(1, "cancelled");
+        let gate = json!([publish, step(11, "gate", "Require publish to pass")]);
+        let next = json!({"head_sha": "h2"});
+        for (jobs, change, gone, left, why) in [
+            (&stopped, next.clone(), 1, 1, "the next push"),
+            (&none, next.clone(), 1, 0, "before a job started"),
+            (&gate, next.clone(), 2, 0, "a gate of the cancelled job"),
+            (&infra, next.clone(), 1, 1, "an infrastructure failure"),
+            (&infra_only, next.clone(), 0, 1, "no cancelled job"),
+            (&infra_only, json!({}), 0, 1, "a retry with no newer push"),
+            (
+                &stopped,
+                json!({"head_sha": "h0", "run_number": 0}),
+                0,
+                2,
+                "an older push",
+            ),
+            (
+                &stopped,
+                json!({"head_sha": "h2", "head_branch": "v1"}),
+                0,
+                2,
+                "a tag",
+            ),
+            (
+                &stopped,
+                json!({"head_sha": "h2", "event": "schedule"}),
+                0,
+                2,
+                "no push",
+            ),
+            (
+                &stopped,
+                json!({"head_sha": "h2", "workflow_id": 6}),
+                0,
+                2,
+                "another workflow",
+            ),
+            (&stopped, json!({}), 0, 2, "the same commit"),
+        ] {
+            let later = json!({"workflow_runs": [with(push_run(3, "success"), &change)]});
+            let read = cancelled_push(ended(), jobs.clone(), Some((200, later)))
+                .await
+                .expect("read");
+            let sizes = (read.superseded.len(), read.checks.len());
+            assert_eq!(sizes, (gone, left), "{why}");
+            assert!(read.superseded.iter().all(|check| check.url == "run/1"));
+            let superseded = change == next;
+            for check in &read.checks {
+                assert_eq!(read.no_rerun.contains(&check.job), superseded, "{why}");
+                let failed = check.failed() && check.name == "build";
+                assert_eq!(check.infra.is_some(), failed, "{why}");
+            }
+        }
+        // A run still going may list another job: it stays open by itself.
+        let going = with(
+            push_run(1, ""),
+            &json!({"status": "in_progress", "conclusion": null}),
+        );
+        for (jobs, left) in [(json!([publish]), 1), (stopped.clone(), 2)] {
+            let later = json!({"workflow_runs": [with(push_run(3, "success"), &next)]});
+            let read = cancelled_push(going.clone(), jobs, Some((200, later)))
+                .await
+                .expect("read");
+            assert_eq!((read.superseded.len(), read.checks.len()), (1, left));
+            let open = |check: &Check| check.state == CheckState::Running;
+            assert!(read.checks.iter().any(open));
+        }
+        let code = json!([publish, job_of(12, "build", "failure")]);
+        let read = cancelled_push(ended(), code, None)
+            .await
+            .expect("decided unasked");
+        assert_eq!((read.superseded.len(), read.checks.len()), (0, 2));
+        for status in [500, 200] {
+            let read = cancelled_push(ended(), stopped.clone(), Some((status, json!({})))).await;
+            assert!(read.is_err(), "an unread lookup settles nothing");
+        }
+    }
+
+    #[test]
+    fn a_replaced_push_run_is_named_and_its_jobs_are_not_read() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(async {
+                let cancellation = crate::runtime::Cancellation::new();
+                let runs = [push_run(2, "success"), push_run(1, "failure")];
+                let jobs = vec![(JOBS_2, json!([job_of(20, "a", "success")]))];
+                let mut answers = head_answers(&runs, jobs);
+                answers.push(("GET", JOBS_1, 500, json!({})));
+                let (service, log) = scripted(answers);
+                let read = GitHubRunForge::new(&service, &cancellation)
+                    .default_ci("o/r", "h1", "main", None)
+                    .await
+                    .expect("read")
+                    .expect("CI");
+                assert_eq!(read.replaced, BTreeSet::from(["1".to_owned()]));
+                let run = ("20".to_owned(), "2".to_owned());
+                assert_eq!(read.runs, BTreeMap::from([run]));
+                let sent = log.lock().expect("log").clone();
+                assert!(
+                    !sent.iter().any(|line| line.contains("runs/1/")),
+                    "{sent:?}"
+                );
+                let jobs: Vec<&str> = read.checks.iter().map(|check| check.job.as_str()).collect();
+                assert_eq!(jobs, ["20"]);
+            });
     }
 
     #[test]
@@ -2989,6 +3418,24 @@ mod github_run_forge_tests {
                 200,
                 json!({"sha": "root00", "parents": []}),
             ),
+            (
+                "GET",
+                "/repos/o/r/commits/bare",
+                200,
+                json!({"sha": "bare00"}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/null",
+                200,
+                json!({"sha": "null00", "parents": null}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/text",
+                200,
+                json!({"sha": "text00", "parents": "p1"}),
+            ),
             ("GET", "/repos/o/r/commits/list", 200, json!([{"sha": "x"}])),
             (
                 "GET",
@@ -3018,6 +3465,10 @@ mod github_run_forge_tests {
             forge.commit("o/r", "root").await.expect("root").parents,
             Vec::<String>::new()
         );
+        for sha in ["bare", "null", "text"] {
+            let read = forge.commit("o/r", sha).await;
+            assert!(read.is_err(), "{sha}: no list of parents");
+        }
         assert!(forge.commit("o/r", "list").await.is_err(), "not one object");
         assert!(forge.commit("o/r", "none").await.is_err(), "no id");
         assert_eq!(

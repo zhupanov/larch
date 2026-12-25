@@ -21,8 +21,10 @@ mod real_trees_tests {
     };
     use clap::Parser;
     use larch_core::implement_epic::{
+        caps::LastFix,
         forge::{ChangeState, ForgeKind},
         identity::{ObjectSource, Target},
+        reviewed as gate_rules,
         table::StepKind,
     };
     use std::{env, fs, os::unix::fs::PermissionsExt as _, path::PathBuf, process::Command};
@@ -311,6 +313,155 @@ mod real_trees_tests {
             repo.advance(&[("g", b"g grew\n")]);
             let head = repo.update(how);
             everywhere(&repo, &reviewed, &head, Want::Same);
+        }
+    }
+
+    /// The step's forge holds `ids`, commits of `repo`: each one's parents, and
+    /// the commits up to it that `main` lacks.
+    fn history(repo: &Repo, step: &Lifting, ids: &[&String]) {
+        let project = step.pr.split(['#', '!']).next().expect("project");
+        let mut state = step.world.forge.state();
+        let base = state.changes[&step.pr].base.clone();
+        let lines = |text: String| text.lines().map(str::to_owned).collect();
+        for id in ids {
+            let commits = lines(repo.git(&["rev-list", "--reverse", &format!("main..{id}")]));
+            let key = format!("{project}:{base}...{id}");
+            state.histories.insert(key, commits);
+            let parents = lines(repo.git(&["rev-parse", &format!("{id}^@")]));
+            state.parents.insert(format!("{project}@{id}"), parents);
+        }
+        drop(state);
+    }
+
+    /// What `decide` makes of the last fix `sha` for a finding kept at
+    /// `before`, the PR now at `head`.
+    fn last_fix(
+        step: &Lifting,
+        before: &str,
+        sha: &str,
+        head: &String,
+    ) -> Result<(String, String), String> {
+        let fix = LastFix {
+            round: 5,
+            sha: sha.to_owned(),
+            before: vec![before.to_owned()],
+            checked: None,
+        };
+        let files = std::collections::BTreeMap::new();
+        let judged = gate_rules::Step {
+            name: "s1",
+            kind: StepKind::Issue,
+            files: &files,
+            usage: None,
+            prs: std::slice::from_ref(&step.pr),
+            heads: std::slice::from_ref(head),
+            migrated: false,
+            recheck: None,
+        };
+        let forge = step.world.dyn_forge();
+        block_on(gate_rules::verify_fix(forge, &judged, &fix)).expect("read")
+    }
+
+    /// #9766: a commit the finding was kept at, rebased unchanged onto a
+    /// target that moved, is no last fix; a new commit on top of it is.
+    #[test]
+    fn an_unchanged_rebase_is_no_last_fix() {
+        let repo = Repo::new(&blocks(1, 1));
+        let first = repo.commit(&[("f", blocks(9, 1).as_bytes())]);
+        let kept = repo.commit(&[("h", b"h\n")]);
+        repo.advance(&[("g", b"g grew\n")]);
+        let rebased = repo.update("rebase");
+        let below = repo.git(&["rev-parse", "HEAD~1"]);
+        let head = repo.commit(&[("h", b"h, repaired\n")]);
+        for kind in KINDS {
+            let step = moved(&repo, kind, &kept, &head);
+            history(&repo, &step, &[&first, &kept, &below, &rebased, &head]);
+            let verify = |before: &str, sha: &str| last_fix(&step, before, sha, &head);
+            // Kept before the rebase and cited after it, and the other way.
+            for (before, sha) in [(&kept, &below), (&kept, &rebased), (&rebased, &first)] {
+                let fault = verify(before, sha).expect_err("a rebase alone");
+                assert!(
+                    fault.contains("already, where the finding was kept"),
+                    "{kind:?}: {fault}"
+                );
+            }
+            let found = verify(&kept, &head);
+            assert_eq!(found, Ok((head.clone(), step.pr.clone())), "{kind:?}");
+        }
+    }
+
+    /// #9850: a merge of the target alone, whichever parent comes first, is no
+    /// last fix. A fix before or after one is, as is a merge that brings a fix.
+    #[test]
+    fn a_merge_of_the_target_alone_is_no_last_fix() {
+        let repo = Repo::new(&blocks(1, 1));
+        let first = repo.commit(&[("f", blocks(9, 1).as_bytes())]);
+        let kept = repo.commit(&[("h", b"h\n")]);
+        repo.advance(&[("g", b"g grew\n")]);
+        let merge = repo.update("merge");
+        let fix = repo.commit(&[("h", b"h, repaired\n")]);
+        repo.advance(&[("g", b"g grew more\n")]);
+        let again = repo.update("merge");
+        repo.git(&["checkout", "-q", "-b", "side"]);
+        let side = repo.commit(&[("i", b"i\n")]);
+        repo.git(&["checkout", "-q", "topic"]);
+        repo.git(&["merge", "-q", "--no-ff", "--no-edit", "side"]);
+        let brought = repo.git(&["rev-parse", "HEAD"]);
+        repo.advance(&[("g", b"g grew most\n")]);
+        repo.git(&["merge", "-q", "--no-ff", "--no-commit", "main"]);
+        let edited = repo.commit(&[("h", b"h, repaired in a merge\n")]);
+        repo.advance(&[("g", b"g is done\n")]);
+        repo.git(&["checkout", "-q", "--detach", "main"]);
+        repo.git(&["merge", "-q", "--no-ff", "--no-edit", "topic"]);
+        let turned = repo.git(&["rev-parse", "HEAD"]);
+        repo.git(&["checkout", "-q", "-B", "topic"]);
+        let ids = [
+            &first, &kept, &merge, &fix, &again, &side, &brought, &edited, &turned,
+        ];
+        for kind in KINDS {
+            let step = moved(&repo, kind, &kept, &turned);
+            history(&repo, &step, &ids);
+            // The merge the only commit since, and later ones over a fix.
+            for (sha, head) in [(&merge, &merge), (&again, &again), (&turned, &turned)] {
+                let fault = last_fix(&step, &kept, sha, head).expect_err("a merge alone");
+                let why = format!("fix {sha} of answers-5.md only merges the target");
+                assert!(fault.starts_with(&why), "{kind:?}: {fault}");
+            }
+            for sha in [&fix, &side, &brought, &edited] {
+                let found = last_fix(&step, &kept, sha, &turned);
+                assert_eq!(found, Ok((sha.clone(), step.pr.clone())), "{kind:?}");
+            }
+        }
+    }
+
+    /// #9850: a merge of the target alone is no last fix either where the
+    /// target holds both its parents. A commit after it is, as is such a merge
+    /// that makes a change of its own.
+    #[test]
+    fn a_merge_whose_parents_the_target_holds_is_no_last_fix() {
+        let repo = Repo::new(&blocks(1, 1));
+        let kept = repo.commit(&[("h", b"h\n")]);
+        repo.git(&["checkout", "-q", "main"]);
+        repo.git(&["merge", "-q", "--ff-only", "topic"]);
+        repo.advance(&[("g", b"g grew\n")]);
+        let merge = repo.update("merge");
+        let fix = repo.commit(&[("h", b"h, repaired\n")]);
+        repo.git(&["checkout", "-q", "-B", "topic", &kept]);
+        repo.git(&["merge", "-q", "--no-ff", "--no-commit", "main"]);
+        let edited = repo.commit(&[("h", b"h, repaired in a merge\n")]);
+        for kind in KINDS {
+            let step = moved(&repo, kind, &kept, &fix);
+            history(&repo, &step, &[&kept, &merge, &fix]);
+            let fault = last_fix(&step, &kept, &merge, &fix).expect_err("a merge alone");
+            let why = format!("fix {merge} of answers-5.md only merges the target");
+            assert!(fault.starts_with(&why), "{kind:?}: {fault}");
+            let found = last_fix(&step, &kept, &fix, &fix);
+            assert_eq!(found, Ok((fix.clone(), step.pr)), "{kind:?}");
+
+            let step = moved(&repo, kind, &kept, &edited);
+            history(&repo, &step, &[&kept, &edited]);
+            let found = last_fix(&step, &kept, &edited, &edited);
+            assert_eq!(found, Ok((edited.clone(), step.pr)), "{kind:?}");
         }
     }
 

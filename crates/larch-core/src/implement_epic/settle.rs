@@ -8,7 +8,7 @@
 //! owner never counts votes. It reads only the files it is given; the CLI
 //! reads them from the step directory in one scan.
 
-use super::{caps, rounds, timeline::Settled};
+use super::{caps, finding_origin, inputs, rounds, timeline::Settled};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The owner's party name.
@@ -17,18 +17,19 @@ pub const OWNER: &str = "owner";
 /// The reviewer that stands in when every reviewer's call of a round failed.
 pub const STAND_IN: &str = "opus";
 
-/// Whether `settle` reads a file of this name: a findings, check, triage or
-/// vote file.
+/// Whether `settle` reads a file of this name: a findings, check, triage,
+/// or vote file, or a round's record.
 #[must_use]
 pub fn reads(name: &str) -> bool {
     rounds::is_round_file_name(name)
-        && ["findings-", "after-", "triage-", "vote-"]
+        && (["findings-", "after-", "triage-", "vote-"]
             .iter()
             .any(|prefix| name.starts_with(prefix))
+            || (name.starts_with("inputs-") && rounds::round_of_any(name).is_some()))
 }
 
 /// A number written plainly: digits with no leading zero, 1 or more.
-fn number(text: &str) -> Option<u32> {
+pub(super) fn number(text: &str) -> Option<u32> {
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) || text.starts_with('0') {
         return None;
     }
@@ -258,19 +259,36 @@ fn findings(text: &str) -> BTreeMap<u32, bool> {
     text.lines().filter_map(rounds::finding_heading).collect()
 }
 
-/// The last check before round `round`: the largest review round `m` below
-/// it whose `findings-<m>.md` is a check's. The check after agreement, marked
-/// by an `after:` line or an `after-<m>.md`, is no review round.
+/// The findings of the last check before round `round`.
 fn last_check(round: u32, files: &BTreeMap<String, String>) -> Option<BTreeMap<u32, bool>> {
-    caps::review_rounds(files)
-        .into_iter()
-        .filter(|m| *m < round)
-        .filter_map(|m| {
-            let text = files.get(&format!("findings-{m}.md"))?;
-            rounds::is_check(text).then(|| (m, findings(text)))
-        })
-        .max_by_key(|(m, _)| *m)
-        .map(|(_, findings)| findings)
+    let m = finding_origin::last_check(files, round)?;
+    files
+        .get(&format!("findings-{m}.md"))
+        .map(|text| findings(text))
+}
+
+/// Whether round `round`'s triage was completed before the severity rule: its
+/// list is compiled, and no record up to it is of a larch with the rule.
+fn completed(round: u32, files: &BTreeMap<String, String>) -> bool {
+    files.contains_key(&format!("findings-{round}.md")) && !inputs::holds_severity(files, round)
+}
+
+/// An accepted item keeps the highest severity its raisers gave: a lower one
+/// is a dispute, for the panel's vote. `raised` gives each finding's severity.
+fn lowered(triage: &Triage, raised: &BTreeMap<String, bool>, faults: &mut Vec<String>) {
+    for (m, item) in &triage.items {
+        if item.kind != Some(Kind::Accepted) || item.blocking || !item.severity_line {
+            continue;
+        }
+        let ids: BTreeSet<&String> = item.raised.iter().flatten().collect();
+        for id in ids {
+            if raised.get(id) == Some(&true) {
+                faults.push(format!(
+                    "item {m} is accepted as not blocking, and `{id}` is blocking: make it `contested`, for the vote on its severity"
+                ));
+            }
+        }
+    }
 }
 
 /// Check the reviewers' findings files and that every finding is in exactly
@@ -299,9 +317,11 @@ fn check_findings(
     };
     // Each known finding id, and whether it must be in an item.
     let mut known: BTreeMap<String, bool> = BTreeMap::new();
+    let mut severities: BTreeMap<String, bool> = BTreeMap::new();
     if let Some(check) = &check {
-        for number in check.keys() {
+        for (number, blocking) in check {
             known.insert(format!("check-{number}"), false);
+            severities.insert(format!("check-{number}"), *blocking);
         }
         end_path(round, triage, check, files, migrated, faults);
         let raised: BTreeMap<u32, Vec<String>> = triage
@@ -314,8 +334,9 @@ fn check_findings(
         for reviewer in &triage.reviewers {
             match present.get(reviewer.as_str()) {
                 Some(text) => {
-                    for number in findings(text).keys() {
+                    for (number, blocking) in findings(text) {
                         known.insert(format!("{reviewer}-{number}"), true);
+                        severities.insert(format!("{reviewer}-{number}"), blocking);
                     }
                 }
                 None => faults.push(format!(
@@ -336,6 +357,9 @@ fn check_findings(
         }
     }
     cover(round, triage, &known, faults);
+    if !completed(round, files) {
+        lowered(triage, &severities, faults);
+    }
     check.is_some()
 }
 
@@ -981,6 +1005,46 @@ pub fn settle(
     tally(round, files, migrated).map(|tallied| tallied.lines)
 }
 
+/// Round `round`'s triage, checked against the findings it triages, and
+/// whether the round is a panel round.
+fn read_triage(
+    round: u32,
+    files: &BTreeMap<String, String>,
+    migrated: bool,
+) -> Result<(Triage, bool), Vec<String>> {
+    let Some(text) = files.get(&format!("triage-{round}.md")) else {
+        return Err(vec![format!("no triage-{round}.md")]);
+    };
+    let mut faults = Vec::new();
+    let triage = parse_triage(round, text, &mut faults);
+    let panel = check_findings(round, &triage, files, migrated, &mut faults);
+    if faults.is_empty() {
+        Ok((triage, panel))
+    } else {
+        Err(faults)
+    }
+}
+
+/// What [`settle`] refuses round `round`'s triage for, its votes unread:
+/// `round-post` asks before it posts one (#9851).
+///
+/// # Errors
+/// Every fault found, one per entry.
+pub fn check_triage(
+    round: u32,
+    files: &BTreeMap<String, String>,
+    migrated: bool,
+) -> Result<(), Vec<String>> {
+    read_triage(round, files, migrated).map(drop)
+}
+
+/// Whether `text` alone, no other file read, is a triage in its form.
+pub(crate) fn triage_in_form(round: u32, text: &str) -> bool {
+    let mut faults = Vec::new();
+    parse_triage(round, text, &mut faults);
+    faults.is_empty()
+}
+
 /// [`settle`]'s tally, item by item, with the lines it prints.
 ///
 /// # Errors
@@ -990,15 +1054,8 @@ pub fn tally(
     files: &BTreeMap<String, String>,
     migrated: bool,
 ) -> Result<Round, Vec<String>> {
-    let Some(text) = files.get(&format!("triage-{round}.md")) else {
-        return Err(vec![format!("no triage-{round}.md")]);
-    };
+    let (triage, panel) = read_triage(round, files, migrated)?;
     let mut faults = Vec::new();
-    let triage = parse_triage(round, text, &mut faults);
-    let panel = check_findings(round, &triage, files, migrated, &mut faults);
-    if !faults.is_empty() {
-        return Err(faults);
-    }
     let contested: BTreeSet<u32> = triage
         .items
         .iter()

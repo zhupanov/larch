@@ -6,17 +6,18 @@
 mod round_files_tests {
     use super::super::{World, lines, names};
     use crate::implement_epic_commands::{
-        Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs, Run,
+        Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs, Run, SettleArgs,
         binding::set_test_forge,
         bindings::set_test_var,
         round_files::{
             read_carried, round, round_adopt, round_count, round_fetch, round_post, round_review,
             trusted_files, write_carried,
         },
+        steps::settle,
     };
     use larch_core::implement_epic::{
         forge::{Account, Comment, ForgeKind, RunForge},
-        rounds::{compose_comment, parse_comment},
+        rounds::{compose_comment, compose_protocol_two_comment, parse_comment},
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_core::redact_issue_text_outbound;
@@ -173,6 +174,222 @@ mod round_files_tests {
             assert_eq!(
                 parse_comment("s1", &posted[1]),
                 Some(("answers-1.md".to_owned(), String::new()))
+            );
+        }
+    }
+
+    fn try_post(world: &World, pr: &str, file: &str) -> Result<Outcome, String> {
+        round_post(&RoundPostArgs {
+            run: world.run.dir.clone(),
+            step: "s1".to_owned(),
+            file: file.to_owned(),
+            what: None,
+            pr: Some(pr.to_owned()),
+        })
+    }
+
+    /// A triage of codex's one finding, under the given `reviewers:` names.
+    fn triage(reviewers: &str, what: &str) -> String {
+        format!(
+            "heads: {}\nreviewers: {reviewers}\n\n## 1. accepted: {what}\nraised: codex-1\nseverity: blocking\nfix 1a (codex-1): do it\nwhy: so\n",
+            "a".repeat(40)
+        )
+    }
+
+    /// #9851: `round-post` refuses a triage `settle` refuses, for its form or
+    /// for a finding it leaves out, in `settle`'s words, and posts nothing.
+    #[test]
+    fn a_triage_settle_refuses_is_not_posted() {
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            let step_dir = dir(&world);
+            let write = |file: &str, text: &str| fs::write(step_dir.join(file), text).expect(file);
+            let one = "## 1. blocking: a\nwhere: x\n";
+            write("findings-2-codex.md", one);
+            write("findings-2-opus.md", "result: none\n");
+            let settled = || {
+                settle(&SettleArgs {
+                    dir: step_dir.clone(),
+                    round: 2,
+                })
+            };
+            for bad in [
+                triage("codex,opus", "a"),
+                triage("codex", "a"),
+                triage("codex opus", "a").replace("raised: codex-1", "raised: opus-1"),
+            ] {
+                write("triage-2.md", &bad);
+                let why = settled().expect_err("settle refuses it");
+                assert_eq!(
+                    try_post(&world, &pr, "triage-2.md").expect_err("not posted"),
+                    format!("triage-2.md was not posted: {why}")
+                );
+            }
+            assert_eq!(bodies(&world, &pr), [""; 0]);
+            write("triage-2.md", &triage("codex opus", "a"));
+            settled().expect("settle accepts it");
+            assert_eq!(
+                post(&world, &pr, "triage-2.md"),
+                [format!("posted {pr} triage-2.md")]
+            );
+            assert_eq!(
+                post(&world, &pr, "triage-2.md"),
+                [format!("there {pr} triage-2.md")]
+            );
+        }
+    }
+
+    /// #9851: `settle` reads no symlink, so a triage that is one is not posted,
+    /// whatever valid text it leads to.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_triage_is_not_posted() {
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            let step_dir = dir(&world);
+            let write = |file: &str, text: &str| fs::write(step_dir.join(file), text).expect(file);
+            write("findings-2-codex.md", "## 1. blocking: a\nwhere: x\n");
+            write("elsewhere.md", &triage("codex", "a"));
+            std::os::unix::fs::symlink(step_dir.join("elsewhere.md"), step_dir.join("triage-2.md"))
+                .expect("symlink");
+            let why = settle(&SettleArgs {
+                dir: step_dir.clone(),
+                round: 2,
+            })
+            .expect_err("settle reads no symlink");
+            assert_eq!(why, "no triage-2.md");
+            assert_eq!(
+                try_post(&world, &pr, "triage-2.md").expect_err("not posted"),
+                format!("triage-2.md was not posted: {why}")
+            );
+            assert_eq!(bodies(&world, &pr), [""; 0]);
+        }
+    }
+
+    /// #9851: a session that has none of a round's files fetches the corrected
+    /// triage, which `settle` accepts, whether an earlier larch posted the
+    /// first with a fault of form or of coverage. Once the round used it, no
+    /// other is posted, and one already there counts for nothing.
+    #[test]
+    fn a_new_session_fetches_the_corrected_triage() {
+        for kind in KINDS {
+            for first in [triage("codex,opus", "a"), triage("codex", "a")] {
+                let (world, pr, _) = world(kind);
+                own(&world, &pr, "findings-2-codex.md", "## 1. blocking: a\n");
+                own(&world, &pr, "findings-2-opus.md", "result: none\n");
+                own(&world, &pr, "triage-2.md", &first);
+                let good = triage("codex opus", "a");
+                own(&world, &pr, "triage-2.md", &good);
+                own(&world, &pr, "findings-2.md", "## 1. blocking: a\n");
+                let late = triage("codex opus", "another");
+                own(&world, &pr, "triage-2.md", &late);
+                lines(round_fetch(&fetch_args(&world, &[])));
+                let path = dir(&world).join("triage-2.md");
+                assert_eq!(fs::read_to_string(&path).expect("triage"), good);
+                let tallied = lines(settle(&SettleArgs {
+                    dir: dir(&world),
+                    round: 2,
+                }));
+                assert_eq!(tallied.last().map(String::as_str), Some("due compile"));
+                let before = bodies(&world, &pr);
+                fs::write(&path, &late).expect("late");
+                let why = try_post(&world, &pr, "triage-2.md").expect_err("counts for nothing");
+                assert!(
+                    why.contains("of triage-2.md counts") && why.contains("in a new round"),
+                    "{why}"
+                );
+                assert_eq!(bodies(&world, &pr), before);
+            }
+        }
+    }
+
+    /// #9851: a triage's name gives its round one way only, so no other name
+    /// passes the check of a valid one beside it.
+    #[test]
+    fn a_triage_of_another_name_is_not_posted() {
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            let write =
+                |file: &str, text: &str| fs::write(dir(&world).join(file), text).expect(file);
+            write("findings-2-codex.md", "## 1. blocking: a\nwhere: x\n");
+            write("triage-2.md", &triage("codex", "a"));
+            write("triage-02.md", &triage("codex,opus", "a"));
+            let why = try_post(&world, &pr, "triage-02.md").expect_err("not its name");
+            assert!(why.starts_with("triage-02.md was not posted: "), "{why}");
+            assert_eq!(bodies(&world, &pr), [""; 0]);
+        }
+    }
+
+    /// #9851: a triage whose redaction on GitHub drops the closing fence
+    /// would restore nothing, so it is not posted, nor said to be there when
+    /// an earlier larch posted it.
+    #[test]
+    fn a_triage_the_forge_would_cut_is_not_posted() {
+        let (world, pr, _) = world(ForgeKind::GitHub);
+        let write = |file: &str, text: &str| fs::write(dir(&world).join(file), text).expect(file);
+        write("findings-2-codex.md", "## 1. blocking: a\nwhere: x\n");
+        let key = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+        let text = format!("{}{key}\nsecret\n", triage("codex", "a"));
+        write("triage-2.md", &text);
+        let refused = || {
+            assert_eq!(
+                try_post(&world, &pr, "triage-2.md").expect_err("no readable comment"),
+                "triage-2.md was not posted: its comment, as the forge keeps it, can't be read back"
+            );
+        };
+        refused();
+        assert_eq!(bodies(&world, &pr), [""; 0]);
+        own(&world, &pr, "triage-2.md", &text);
+        let whole = compose_protocol_two_comment("s1", "triage-2.md", "Triage of round 2", &text)
+            .expect("body");
+        let cut = redact_issue_text_outbound(&whole).expect("redacted");
+        assert_eq!(parse_comment("s1", &cut), None, "{cut}");
+        world
+            .forge
+            .state()
+            .changes
+            .get_mut(&pr)
+            .expect("pr")
+            .comments[0]
+            .body = cut;
+        refused();
+        assert_eq!(bodies(&world, &pr).len(), 1);
+    }
+
+    /// #9851: a triage is judged by every PR of the step, as a fetch reads
+    /// them: the round's thread on one PR fixes the triage on the other.
+    #[test]
+    fn a_triage_is_judged_by_every_pr_of_the_step() {
+        for kind in KINDS {
+            let (world, first, second) = world(kind);
+            let mut table = world.run.table().expect("table");
+            let step = table.get_mut("s1").expect("s1");
+            step.mr = vec![first.clone(), second.clone()];
+            step.head = vec!["abcdef1".to_owned(), "abcdef2".to_owned()];
+            world.run.save_table(&table).expect("table");
+            let write =
+                |file: &str, text: &str| fs::write(dir(&world).join(file), text).expect(file);
+            write("findings-2-codex.md", "## 1. blocking: a\nwhere: x\n");
+            let used = triage("codex", "a");
+            own(&world, &first, "triage-2.md", &used);
+            own(&world, &second, "discuss-2-1.md", "a\n");
+            write("triage-2.md", &triage("codex", "another"));
+            for pr in [&first, &second] {
+                let why = try_post(&world, pr, "triage-2.md").expect_err("counts for nothing");
+                assert!(why.contains("of triage-2.md counts"), "{why}");
+            }
+            write("triage-2.md", &used);
+            assert_eq!(
+                post(&world, &second, "triage-2.md"),
+                [format!("there {second} triage-2.md")]
+            );
+            assert_eq!(bodies(&world, &first).len(), 1);
+            assert_eq!(bodies(&world, &second).len(), 1);
+            fs::remove_file(dir(&world).join("triage-2.md")).expect("removed");
+            lines(round_fetch(&fetch_args(&world, &[])));
+            assert_eq!(
+                fs::read_to_string(dir(&world).join("triage-2.md")).expect("triage"),
+                used
             );
         }
     }
@@ -427,7 +644,7 @@ mod round_files_tests {
         for kind in KINDS {
             let (world, first, second) = world(kind);
             let step_dir = dir(&world);
-            own(&world, &second, "triage-1.md", "triage\n");
+            own(&world, &second, "triage-1.md", "reviewers: codex\n");
             own(
                 &world,
                 &first,
@@ -478,7 +695,7 @@ mod round_files_tests {
             assert_eq!(read("vote-1-1-codex.md"), "none: codex failed\n");
             let carried = read_carried(&step_dir).expect("list");
             assert_eq!(carried.names, ["vote-1-1-codex.md"]);
-            assert_eq!(read("triage-1.md"), "triage\n");
+            assert_eq!(read("triage-1.md"), "reviewers: codex\n");
         }
     }
 
@@ -814,7 +1031,7 @@ mod round_files_tests {
             let lock = step_dir.join(".round.lock");
 
             set_test_var("LARCH_IMPLEMENT_EPIC_ROUND_LOCK_SECONDS", "x");
-            own(&world, &pr, "triage-1.md", "triage\n");
+            own(&world, &pr, "triage-1.md", "reviewers: codex\n");
             let refused = round(&round_args(&world.run, &[])).map(|outcome| outcome.lines);
             assert_eq!(
                 refused,
@@ -863,7 +1080,7 @@ mod round_files_tests {
     fn failures_write_nothing() {
         for kind in KINDS {
             let (world, pr, _) = world(kind);
-            own(&world, &pr, "triage-1.md", "triage\n");
+            own(&world, &pr, "triage-1.md", "reviewers: codex\n");
             world
                 .forge
                 .state()

@@ -126,7 +126,7 @@ Run `record --run $RUN --step <step>`, then `checkpoint --run $RUN`.
 
 By `next <verdict>`:
 
-- `merged`: `post-merge --run $RUN --project <project> --commit <commit>` for each `landed <project> <commit>` line, as a long helper. Exit 3 means ask again: run it again. A `red` with a failed job for the code's sake, or `diagnosed ... the code's, likely`, is a bug: `found --run $RUN --kind bug --step <step> --project <project> --title <title> --body-file <file> --against <step>`, said in the next checkpoint's note. An infrastructure red after its retries is an anomaly; a manual stop is none.
+- `merged`: `post-merge --run $RUN --project <project> --commit <commit>` for each `landed <project> <commit>` line, as a long helper. On GitHub it judges the newest run of each workflow, event and PR or ref. Exit 3 means ask again: run it again. A `red` with a failed job for the code's sake, or `diagnosed ... the code's, likely`, is a bug: `found --run $RUN --kind bug --step <step> --project <project> --title <title> --body-file <file> --against <step>`, said in the next checkpoint's note. An infrastructure red after its retries is an anomaly; a manual stop is none. `pipeline superseded cancelled <url>`: a newer push cancelled this commit's run, which says nothing about its code. Name the line in the next checkpoint's note and file no bug.
 - `review-required`: it waits on its approval row; act on its `approval <PR>` line as *Lifts* says.
 - `agreed`: land it when `next` says (*Landing what no owner landed*).
 - `more`: a successor `--why more` (`--why stale` for one asked to stop). `brief` writes its start line from the `next:` phase.

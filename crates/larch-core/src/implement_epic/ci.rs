@@ -104,7 +104,9 @@ impl Check {
         word(&label)
     }
 
-    const fn failed(&self) -> bool {
+    /// Whether the check ended without passing.
+    #[must_use]
+    pub const fn failed(&self) -> bool {
         matches!(self.state, CheckState::Done(conclusion) if !conclusion.passed())
     }
 
@@ -409,6 +411,18 @@ pub fn github_gate_step(step: &str) -> bool {
 /// the exit code 1 GitHub adds. A name may hold spaces.
 #[must_use]
 pub fn github_reported_needs(failed_steps: &[String], messages: &[String]) -> Option<Vec<String>> {
+    needs_with(failed_steps, messages, " result=failure")
+}
+
+/// Whether a failed GitHub Actions job says only that jobs it needs were
+/// cancelled: [`github_reported_needs`] with `<name> result=cancelled`.
+#[must_use]
+pub fn github_cancelled_needs(failed_steps: &[String], messages: &[String]) -> bool {
+    needs_with(failed_steps, messages, " result=cancelled").is_some()
+}
+
+/// The jobs a gate's messages name, each with `result` behind it.
+fn needs_with(failed_steps: &[String], messages: &[String], result: &str) -> Option<Vec<String>> {
     let [step] = failed_steps else {
         return None;
     };
@@ -422,7 +436,7 @@ pub fn github_reported_needs(failed_steps: &[String], messages: &[String]) -> Op
     needs
         .into_iter()
         .map(|message| {
-            let name = message.strip_suffix(" result=failure")?.trim();
+            let name = message.strip_suffix(result)?.trim();
             (!name.is_empty()).then(|| name.to_owned())
         })
         .collect()
@@ -1205,6 +1219,58 @@ pub enum Look {
     Retry(Vec<Check>),
     /// The pipeline is settled.
     Final(CiVerdict),
+    /// All that is left unsettled is what a newer push cancelled.
+    Superseded,
+}
+
+impl Look {
+    /// This look at the `checks` that count, when a newer push cancelled
+    /// others of the commit's: they are the result only where nothing else is.
+    #[must_use]
+    pub fn beside_superseded(self, checks: &[Check]) -> Self {
+        match self {
+            Self::Final(CiVerdict::Green | CiVerdict::None) => Self::Superseded,
+            Self::Wait(Unsettled::Running) if checks.is_empty() => Self::Superseded,
+            look => look,
+        }
+    }
+
+    /// This look at `checks` when the jobs `no_rerun`, those of superseded
+    /// runs, must not be retried: a retry of one is a wait while a job still
+    /// runs, else a red. A red of the infrastructure alone, its retries spent,
+    /// is a wait while one of them still runs, since its run may yet list a
+    /// failure of the code's.
+    #[must_use]
+    pub fn sparing(self, checks: &[Check], no_rerun: &BTreeSet<String>) -> Self {
+        let runs = |check: &Check| matches!(check.state, CheckState::Pending | CheckState::Running);
+        match self {
+            Self::Retry(jobs) if jobs.iter().any(|check| no_rerun.contains(&check.job)) => {
+                if checks.iter().any(runs) {
+                    Self::Wait(Unsettled::Running)
+                } else {
+                    Self::Final(CiVerdict::Red)
+                }
+            }
+            Self::Final(CiVerdict::Red)
+                if checks
+                    .iter()
+                    .all(|check| !check.failed() || check.infra.is_some())
+                    && checks
+                        .iter()
+                        .any(|check| runs(check) && no_rerun.contains(&check.job)) =>
+            {
+                Self::Wait(Unsettled::Running)
+            }
+            look => look,
+        }
+    }
+}
+
+/// The `pipeline` line of a commit whose CI a newer push cancelled: `url` is
+/// the cancelled run's page.
+#[must_use]
+pub fn superseded_line(url: &str) -> String {
+    format!("pipeline superseded cancelled {}", word(url))
 }
 
 /// Decide one look at the default branch's pipeline under protocol 2.
@@ -1559,6 +1625,13 @@ mod tests {
         ] {
             assert_eq!(needs(steps, messages), None, "{steps:?} {messages:?}");
         }
+        let cancelled = |messages: &[&str]| {
+            let messages: Vec<String> = messages.iter().map(|text| (*text).to_owned()).collect();
+            github_cancelled_needs(&[gate.to_owned()], &messages)
+        };
+        assert!(cancelled(&[exit, "rust-deny result=cancelled"]));
+        assert!(!cancelled(&[exit, "rust-deny result=cancelled", need]));
+        assert!(!cancelled(&[exit]));
     }
 
     #[test]
@@ -2091,6 +2164,57 @@ mod tests {
             checkout_error(None, &long).map(|line| line.len()),
             Some(200)
         );
+    }
+
+    #[test]
+    fn a_supersession_is_the_result_only_where_nothing_else_is() {
+        let build = [done("build", Conclusion::Success)];
+        let beside = |look: Look, checks: &[Check]| look.beside_superseded(checks);
+        for verdict in [CiVerdict::Green, CiVerdict::None] {
+            assert_eq!(beside(Look::Final(verdict), &build), Look::Superseded);
+        }
+        let running = Look::Wait(Unsettled::Running);
+        assert_eq!(beside(running.clone(), &[]), Look::Superseded);
+        for look in [
+            running,
+            Look::Wait(Unsettled::RetriedOpen),
+            Look::Retry(build.to_vec()),
+            Look::Final(CiVerdict::Red),
+            Look::Final(CiVerdict::Manual),
+        ] {
+            assert_eq!(beside(look.clone(), &build), look);
+        }
+        let mut again = done("build", Conclusion::Failure);
+        again.infra = Some("source-fetch".to_owned());
+        let other = Check {
+            job: "other".to_owned(),
+            state: CheckState::Running,
+            ..again.clone()
+        };
+        let retry = Look::Retry(vec![again.clone()]);
+        let held = BTreeSet::from([again.job.clone()]);
+        let checks = [again, other];
+        for (listed, no_rerun, look) in [
+            (&checks[..], &BTreeSet::new(), retry.clone()),
+            (&checks[..], &held, Look::Wait(Unsettled::Running)),
+            (&checks[..1], &held, Look::Final(CiVerdict::Red)),
+        ] {
+            assert_eq!(retry.clone().sparing(listed, no_rerun), look);
+        }
+        // With no retry left the red waits for the superseded run alone.
+        let red = Look::Final(CiVerdict::Red);
+        let going = BTreeSet::from([checks[1].job.clone()]);
+        let code = [done("code", Conclusion::Failure), checks[1].clone()];
+        for (listed, no_rerun, look) in [
+            (&checks[..], &going, Look::Wait(Unsettled::Running)),
+            (&checks[..], &held, red.clone()),
+            (&checks[..1], &held, red.clone()),
+            (&code[..], &going, red.clone()),
+        ] {
+            assert_eq!(red.clone().sparing(listed, no_rerun), look);
+        }
+        assert_eq!(superseded_line("u/r"), "pipeline superseded cancelled u/r");
+        assert_eq!(superseded_line(""), "pipeline superseded cancelled -");
     }
 
     #[test]
