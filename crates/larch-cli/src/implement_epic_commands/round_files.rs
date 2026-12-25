@@ -20,7 +20,7 @@ use larch_core::implement_epic::{
     reviewed, rounds, settings::round_lock_seconds_setting, settle, table::reference_parts,
     utc_now,
 };
-use larch_core::{is_public_comment_of, redact_issue_text_outbound};
+use larch_core::redact_issue_text_outbound;
 use std::{
     fs,
     io::{ErrorKind, Write as _},
@@ -863,7 +863,7 @@ pub(super) fn adopt_text(
             Ok(Some(text))
                 if current
                     .as_deref()
-                    .is_some_and(|current| is_public_comment_of(&text, current)) =>
+                    .is_some_and(|current| rounds::is_post_of(&text, current)) =>
             {
                 match check_heads(dir, file, &text) {
                     Ok(()) => format!("same {file}"),
@@ -908,7 +908,7 @@ pub fn round_adopt(args: &RoundAdoptArgs) -> Verb {
     } else {
         match chosen {
             None => "none",
-            Some(text) if is_public_comment_of(&text, &local) => {
+            Some(text) if rounds::is_post_of(&text, &local) => {
                 check_heads(&context.dir, file, &text)?;
                 "same"
             }

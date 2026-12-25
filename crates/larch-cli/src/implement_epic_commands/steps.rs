@@ -33,7 +33,7 @@ use larch_core::implement_epic::{
     },
     timeline, utc_now, waiting, watch,
 };
-use larch_core::is_public_comment_of;
+use larch_core::{is_public_comment_of, redact_issue_description_outbound};
 use std::{
     collections::BTreeMap,
     fs,
@@ -468,6 +468,10 @@ pub fn add_question(run: &Run, holds: &[String], why: &str) -> Result<String, St
     Ok(added.reference)
 }
 
+/// The refusal of a note the description's redaction would change: a rule in
+/// it would reach the next session in other words than the operator's.
+pub const NOTE_NEEDS_PUBLIC_WORDING: &str = "note needs public wording: the epic can't show this note as it is written, since a local path or a secret in it would be redacted; nothing was written, and the same text is refused again: where it quotes the operator, ask the operator for wording that can be published";
+
 pub fn set(args: &SetArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let lock = StateLock::take(&run, &args.step)?;
@@ -476,6 +480,9 @@ pub fn set(args: &SetArgs) -> Verb {
         let (column, value) = pair(field)?;
         let note = table.get(&args.step).map(|step| step.note.clone());
         set_field(&mut table, &args.step, &column, &value, args.force)?;
+        if column == "note" && redact_issue_description_outbound(&value).as_ref() != Ok(&value) {
+            return Err(NOTE_NEEDS_PUBLIC_WORDING.to_owned());
+        }
         if table.protocol == 2 && column == "note" {
             keep_person_holds(&mut table, &args.step, &note.unwrap_or_default());
         }

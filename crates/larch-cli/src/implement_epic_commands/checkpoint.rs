@@ -713,9 +713,23 @@ fn in_run(dir: &std::path::Path, text: &str) -> String {
     spellings.sort_by_key(|path| std::cmp::Reverse(path.len()));
     let mut text = text.to_owned();
     for path in spellings {
-        text = text.replace(&format!("{path}/"), "").replace(&path, ".");
+        text = text.replace(&format!("{path}/"), "");
+        text = dir_as_dot(&text, &path);
     }
     text
+}
+
+/// `text` with the directory `path` as `.`, but not where a longer name, as a
+/// sibling run's `<name>-2`, only begins with it.
+fn dir_as_dot(text: &str, path: &str) -> String {
+    let mut pieces = text.split(path);
+    let mut out = pieces.next().unwrap_or("").to_owned();
+    for piece in pieces {
+        let longer = |next: char| next.is_alphanumeric() || matches!(next, '.' | '_' | '-');
+        out.push_str(if piece.starts_with(longer) { path } else { "." });
+        out.push_str(piece);
+    }
+    out
 }
 
 /// Each skill step's ledgers in this session's run directory, each row led
@@ -761,18 +775,20 @@ struct Logs {
 }
 
 impl Logs {
-    /// Keep the first fault; a path that isn't there is none.
-    fn failed(&mut self, path: &std::path::Path, error: &std::io::Error) {
+    /// Keep the first fault, of `file` in the run directory; one that isn't
+    /// there is none.
+    fn failed(&mut self, file: &str, error: &std::io::Error) {
         use std::io::ErrorKind::{NotADirectory, NotFound};
         if !matches!(error.kind(), NotFound | NotADirectory) && self.fault.is_none() {
-            self.fault = Some(format!("{}: {error}", path.display()));
+            self.fault = Some(format!("{file}: {error}"));
         }
     }
 
-    fn add(&mut self, label: &str, path: &std::path::Path) {
-        let log = match std::fs::read_to_string(path) {
+    /// The log `file` of the run directory `dir`, under `label`.
+    fn add(&mut self, label: &str, dir: &std::path::Path, file: &str) {
+        let log = match std::fs::read_to_string(dir.join(file)) {
             Ok(log) => log,
-            Err(error) => return self.failed(path, &error),
+            Err(error) => return self.failed(file, &error),
         };
         self.any = true;
         if !log.trim().is_empty() {
@@ -786,16 +802,15 @@ impl Logs {
 
 fn read_logs(run: &Run) -> Logs {
     let mut logs = Logs::default();
-    logs.add("run", &run.dir.join("log.md"));
-    let steps = run.dir.join("steps");
-    match super::all_file_names(&steps) {
+    logs.add("run", &run.dir, "log.md");
+    match super::all_file_names(&run.dir.join("steps")) {
         Ok(mut names) => {
             names.sort();
             for name in names {
-                logs.add(&name, &steps.join(&name).join("log.md"));
+                logs.add(&name, &run.dir, &format!("steps/{name}/log.md"));
             }
         }
-        Err(error) => logs.failed(&steps, &error),
+        Err(error) => logs.failed("steps", &error),
     }
     logs
 }

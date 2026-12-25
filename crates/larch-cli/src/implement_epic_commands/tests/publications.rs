@@ -94,7 +94,7 @@ mod publications_tests {
             let dir = world.run.dir.to_string_lossy().into_owned();
             let real = std::fs::canonicalize(&dir).expect("real path");
             let written = format!(
-                "clone {dir}/steps/s1/clones/s1-1\nin {}/log.md, {dir}\n",
+                "clone {dir}/steps/s1/clones/s1-1\nin {}/log.md, {dir}\nnot {dir}-2/steps/s1\n",
                 real.display()
             );
             world.run.write("log.md", &written).expect("log");
@@ -108,7 +108,9 @@ mod publications_tests {
             });
             let timeline = timeline.expect("timeline");
             assert!(
-                timeline.contains("clone steps/s1/clones/s1-1\nin log.md, .\n"),
+                timeline.contains(&format!(
+                    "clone steps/s1/clones/s1-1\nin log.md, .\nnot {dir}-2/steps/s1\n"
+                )),
                 "{timeline}"
             );
             assert_eq!(world.run.read("log.md"), written);
@@ -267,6 +269,16 @@ mod publications_tests {
                         .iter()
                         .any(|line| line.starts_with("comment timeline refused "));
                     assert_eq!(refused, bytes.is_some() && kept, "{:?}", outcome.lines);
+                    if refused {
+                        let why = format!("comment timeline refused {log}: ");
+                        let dir = world.run.dir.to_string_lossy().into_owned();
+                        assert!(
+                            outcome.lines.iter().any(|line| line.starts_with(&why))
+                                && outcome.lines.iter().all(|line| !line.contains(&dir)),
+                            "{:?}",
+                            outcome.lines
+                        );
+                    }
                     let found = read(&world, epic);
                     let there = found
                         .sessions

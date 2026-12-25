@@ -13,6 +13,7 @@ use super::{
     finding_origin::{self, Origins},
     inputs, reviewed, rounds,
 };
+use crate::is_public_comment_of;
 use std::{collections::BTreeMap, fmt::Write as _};
 
 /// The review rounds a step may have, across all its owners.
@@ -171,7 +172,8 @@ pub fn panel_later_faults(files: &Files, round: u32, later: &[u32], what: &str) 
 pub struct Decision {
     /// The file's text with the decision in it.
     pub text: String,
-    /// Whether the file held the decision already, word for word.
+    /// Whether the file held the decision already, its words the same in their
+    /// public form.
     pub kept: bool,
 }
 
@@ -318,13 +320,18 @@ pub fn last_fix(files: &Files, round: u32, number: u32, migrated: bool) -> Resul
     fix_of(files, (panel, item), before, checked)
 }
 
-/// Whether `decided-<round>.md` decides finding `number` for `why` already.
+/// Whether `decided-<round>.md` decides finding `number` for `why` already:
+/// a fetched copy holds the words in their public form (#9784).
 #[must_use]
 pub fn decided(files: &Files, round: u32, number: u32, why: &str) -> bool {
-    let line = format!("## {number}. {}", why.trim());
+    let prefix = format!("## {number}. ");
     files
         .get(&format!("decided-{round}.md"))
-        .is_some_and(|text| text.lines().any(|there| there == line))
+        .is_some_and(|text| {
+            text.lines()
+                .filter_map(|line| line.strip_prefix(&prefix))
+                .any(|old| is_public_comment_of(old, why.trim()))
+        })
 }
 
 /// Refuse words [`decide`] can't record, before its last fix is read.
@@ -366,21 +373,21 @@ pub fn decide(
 }
 
 /// [`decide`]'s heading `## <number>. <why>` added to `decided-<round>.md`,
-/// or the file kept when it holds that heading already.
+/// or the file kept when it holds that heading already, in its public form too.
 fn record(files: &Files, round: u32, number: u32, why: &str) -> Result<Decision, String> {
     let name = format!("decided-{round}.md");
     let there = files.get(&name).cloned().unwrap_or_default();
     let prefix = format!("## {number}. ");
     if let Some(line) = there.lines().find(|line| line.starts_with(&prefix)) {
         let old = &line[prefix.len()..];
-        if old == why {
+        if is_public_comment_of(old, why) {
             return Ok(Decision {
                 text: there,
                 kept: true,
             });
         }
         return Err(format!(
-            "{name} decides finding {number} already, for `{old}`"
+            "{name} decides finding {number} already, with other words"
         ));
     }
     let mut text = there;

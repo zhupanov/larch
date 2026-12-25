@@ -4,14 +4,14 @@
 //! protocol 1's version-58 verbs on the version-58 fixture.
 #[cfg(test)]
 mod round_files_tests {
-    use super::super::{World, lines, names};
+    use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
         Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs, Run, SettleArgs,
         binding::set_test_forge,
         bindings::set_test_var,
         round_files::{
-            read_carried, round, round_adopt, round_count, round_fetch, round_post, round_review,
-            trusted_files, write_carried,
+            post_and_adopt, read_carried, round, round_adopt, round_count, round_fetch, round_post,
+            round_review, trusted_files, write_carried,
         },
         steps::settle,
     };
@@ -299,6 +299,74 @@ mod round_files_tests {
                     "{why}"
                 );
                 assert_eq!(bodies(&world, &pr), before);
+            }
+        }
+    }
+
+    /// #9784: an older GitLab triage holds a token as written. Its correction,
+    /// posted redacted, has the same items, so it counts and is fetched.
+    #[test]
+    fn a_correction_of_an_older_triage_with_a_token_counts() {
+        let (world, pr, _) = world(ForgeKind::GitLab);
+        let token = format!("ghp_{}", "a1".repeat(18));
+        own(&world, &pr, "findings-2-codex.md", "## 1. blocking: a\n");
+        own(&world, &pr, "findings-2-opus.md", "result: none\n");
+        let old = triage("codex", &token).replace("reviewers: codex\n", "");
+        own(&world, &pr, "triage-2.md", &old);
+        own(&world, &pr, "findings-2.md", "## 1. blocking: a\n");
+        lines(round_fetch(&fetch_args(&world, &[])));
+        let path = dir(&world).join("triage-2.md");
+        assert!(!path.exists(), "the older one is not in its form");
+        fs::write(&path, triage("codex opus", &token)).expect("corrected");
+        assert_eq!(
+            post(&world, &pr, "triage-2.md"),
+            [format!("posted {pr} triage-2.md")]
+        );
+        fs::remove_file(&path).expect("a new session's directory");
+        lines(round_fetch(&fetch_args(&world, &[])));
+        let fetched = fs::read_to_string(&path).expect("fetched");
+        let public = redact_issue_text_outbound(&triage("codex opus", &token)).expect("public");
+        assert_eq!(fetched, public);
+        assert_eq!(
+            post(&world, &pr, "triage-2.md"),
+            [format!("there {pr} triage-2.md")]
+        );
+    }
+
+    /// #9784: a file posted in its public form stays as it is here, byte for
+    /// byte, whether or not its last line is ended.
+    #[test]
+    fn adoption_keeps_a_private_file_byte_for_byte() {
+        for kind in KINDS {
+            for end in ["", "\n"] {
+                let (world, pr, _) = world(kind);
+                let file = "findings-2-codex.md";
+                let path = dir(&world).join(file);
+                let text = format!(
+                    "heads: {}\n## 1. blocking: a ghp_{}{end}",
+                    "a".repeat(40),
+                    "a1".repeat(18)
+                );
+                fs::write(&path, &text).expect("local");
+                post(&world, &pr, file);
+                assert_eq!(lines(adopt(&world, &pr, file)), [format!("same {file}")]);
+                let dir = dir(&world);
+                let again = block_on(post_and_adopt(
+                    world.dyn_forge(),
+                    "s1",
+                    &dir,
+                    &pr,
+                    file,
+                    1.0,
+                ));
+                assert_eq!(
+                    again,
+                    [
+                        format!("posted {file} there already"),
+                        format!("same {file}")
+                    ]
+                );
+                assert_eq!(fs::read_to_string(&path).expect("file"), text);
             }
         }
     }

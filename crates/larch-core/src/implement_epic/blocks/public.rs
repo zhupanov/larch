@@ -60,6 +60,9 @@ fn state_faults(state: &str, mut public: impl FnMut(&str) -> Option<String>) -> 
     let mut table: Option<(&str, String)> = None;
     let mut columns: Vec<&str> = Vec::new();
     let mut row = 0;
+    // A migration's line there names every step, so a row's own field is told
+    // first.
+    let mut before = None;
     for line in state.lines() {
         let kept = public(line);
         let ticks = line.len() - line.trim_start_matches('`').len();
@@ -75,7 +78,7 @@ fn state_faults(state: &str, mut public: impl FnMut(&str) -> Option<String>) -> 
         }
         let Some((name, _)) = &table else {
             if kept.as_deref() != Some(line) {
-                return Some(format!(
+                before.get_or_insert_with(|| format!(
                     "redaction would change a line before the state block's tables: take the private text out of it: {LEFT}"
                 ));
             }
@@ -117,7 +120,7 @@ fn state_faults(state: &str, mut public: impl FnMut(&str) -> Option<String>) -> 
             ));
         }
     }
-    None
+    before
 }
 
 #[cfg(test)]

@@ -265,6 +265,28 @@ mod tables_v2_tests {
         found_rows(&world, kind, &pr);
     }
 
+    /// #9784: a rule for one step whose public form would differ is refused in
+    /// its note, which stays as it is, and so does the epic.
+    #[test]
+    fn a_note_that_needs_public_wording_is_not_set() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let world = world(kind, 2);
+            draft(&world, kind);
+            set(&world, "s1", "note=\"merge by hand\" (2026-01-02, step s1)").expect("public");
+            let table = world.run.read("state.tsv");
+            let epic = world.forge.state().issues[names(kind).epic].body.clone();
+            for private in [
+                "\"use /Users/me/tools/run.sh\" (2026-01-02, step s1)".to_owned(),
+                format!("\"log in with ghp_{}\"", "a".repeat(24)),
+            ] {
+                let why = set(&world, "s1", &format!("note={private}")).expect_err("private");
+                assert_eq!(why, steps::NOTE_NEEDS_PUBLIC_WORDING);
+            }
+            assert_eq!(world.run.read("state.tsv"), table);
+            assert_eq!(world.forge.state().issues[names(kind).epic].body, epic);
+        }
+    }
+
     #[test]
     fn protocol_two_tables_on_github() {
         tables_under_protocol_two(ForgeKind::GitHub);
