@@ -14,13 +14,16 @@ use std::collections::BTreeSet;
 /// One ended call of a round.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Call<'a> {
+    /// Its round's role; none when the round's record is not the call's own.
+    pub role: Option<Role>,
     /// Whose part of the round it filled.
     pub reviewer: &'a str,
     /// Who ran it: another than `reviewer` for a substitute.
     pub by: &'a str,
     pub attempt: &'a str,
     pub start: &'a str,
-    pub end: &'a str,
+    /// None when its record, of an earlier larch, names no end.
+    pub end: Option<&'a str>,
     pub status: &'a str,
     /// Whether it found its answer in place and ran no CLI, as its record says
     /// (#9840). A `kept` one whose CLI ran may start and end in one second too.
@@ -52,11 +55,12 @@ impl<'a> Calls<'a> {
         let ran =
             |row: &&UsageRow| row.role == Role::Review && row.round == named && row.status != LOST;
         self.0.extend(rows.iter().filter(ran).map(|row| Call {
+            role: Some(row.role),
             reviewer: row.reviewer.as_str(),
             by: row.reviewer.as_str(),
             attempt: &row.attempt,
             start: &row.start,
-            end: &row.end,
+            end: Some(&row.end),
             status: &row.status,
             // A row is of a call that ran its CLI.
             ran_none: false,
@@ -132,7 +136,7 @@ impl<'a> Calls<'a> {
             .any(|call| call.attempt == "2" && call.status == "failed");
         self.newest(reviewer, by)
             .filter(|call| retried && !call.answered())
-            .map(|call| call.end)
+            .map(|call| call.end.unwrap_or(call.start))
     }
 
     /// The reviewers whose own newest call answered.

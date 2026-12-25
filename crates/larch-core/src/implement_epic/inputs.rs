@@ -11,7 +11,7 @@ use super::calls::Call;
 use super::checks::{self, Files, Share};
 use super::forge::{ChangeRequest, ChangeState, Failure, RunForge};
 use super::identity::same_change;
-use super::panel_pins::Cli;
+use super::panel_pins::{Cli, Role};
 use super::reviewed::{answers, heads_of, reviewer_file};
 use super::rounds::{after_of, is_check};
 use super::table::project_of;
@@ -835,14 +835,19 @@ pub fn all_ended(files: &Files) -> impl Iterator<Item = (u32, Call<'_>)> {
         if words.len() != 4 || !addition_in_form(&words, text) {
             return None;
         }
-        let start = value(text, "start")?;
+        let record = files
+            .get(&Inputs::file(round))
+            .filter(|record| value(text, "inputs") == Some(digest(record).as_str()));
         let call = Call {
+            role: record.and_then(|record| match value(record, "role")? {
+                "after" => Some(Role::Check),
+                role => Role::parse(role),
+            }),
             reviewer: value(text, "reviewer")?,
             by: value(text, "by")?,
             attempt: value(text, "attempt")?,
-            start,
-            // A file of an earlier larch names no end.
-            end: value(text, "end").unwrap_or(start),
+            start: value(text, "start")?,
+            end: value(text, "end"),
             status: value(text, "result")?,
             ran_none: value(text, "cli") == Some("none"),
         };
