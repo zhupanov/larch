@@ -26,7 +26,7 @@ use larch_core::implement_epic::{
     evidence::Evidence,
     ledger::{BROKEN, LedgerRow},
     operator_answers::{Answered, Occurrence},
-    table::{StateTable, StepKind, WaitingKind, one_line},
+    table::{StateTable, StepKind, WaitingKind, WaitingRow, one_line},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -610,15 +610,15 @@ fn names(why: &str, hold: &Hold) -> bool {
         && why.contains(&format!("({})", hold.who))
 }
 
-/// The listed question `reference`, as it was asked, once the operator's
-/// answer to it is recorded.
+/// The listed question `reference`, as it was asked, and the words of the
+/// operator's recorded answer to it.
 ///
 /// # Errors
 /// Names a ref that is no listed question, or one with no recorded answer.
 pub(super) fn answered_question(
     run: &Run,
     reference: &str,
-) -> Result<(larch_core::implement_epic::table::WaitingRow, Occurrence), String> {
+) -> Result<(WaitingRow, Occurrence, String), String> {
     let dir = &loop_of(run).ok_or_else(|| format!("no loop holds an answer to {reference}"))?;
     let row = run
         .waiting()?
@@ -627,18 +627,19 @@ pub(super) fn answered_question(
         .ok_or_else(|| format!("`{reference}` is no question on the waiting list"))?;
     let answered = Evidence::<Answered>::read(dir)?;
     let asked = super::issuing::occurrence(dir, Some(&run.dir), &row)?;
-    if answered.to(&asked).is_none() && pending(dir, &answered, &asked)?.is_none() {
-        return Err(format!(
-            "the operator's answer to {reference} is not recorded"
-        ));
-    }
-    Ok((row, asked))
+    let words = match answered.to(&asked) {
+        Some(answer) => Some(answer.words()),
+        None => pending(dir, &answered, &asked)?,
+    };
+    let words =
+        words.ok_or_else(|| format!("the operator's answer to {reference} is not recorded"))?;
+    Ok((row, asked, words))
 }
 
 /// Take the operator's recorded answer to the question `reference` as the end
 /// of the agents it names.
 fn confirm(run: &Run, dir: &Path, reference: &str) -> Result<(), String> {
-    let (row, _) = answered_question(run, reference)?;
+    let (row, ..) = answered_question(run, reference)?;
     if !row.why.starts_with("Session ") || !row.why.contains(") broke off, ") {
         return Err(format!("{reference} asks of no broken session's agents"));
     }

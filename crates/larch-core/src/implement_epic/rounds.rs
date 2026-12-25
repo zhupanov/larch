@@ -123,6 +123,56 @@ pub(crate) fn longest_backtick_run(text: &str) -> usize {
     longest
 }
 
+/// The length of the redaction mark, `<REDACTED-…>`, that `text` begins with.
+fn mark_length(text: &str) -> Option<usize> {
+    let kind = text.strip_prefix("<REDACTED-")?;
+    let end = kind.find(|next: char| !next.is_ascii_uppercase() && next != '-')?;
+    (end > 0 && kind[end..].starts_with('>')).then(|| "<REDACTED-".len() + end + 1)
+}
+
+/// `line` by character, `None` standing for a redaction mark.
+fn marked(line: &str) -> Vec<Option<char>> {
+    let mut rest = line;
+    let mut parts = Vec::new();
+    while let Some(next) = rest.chars().next() {
+        let mark = mark_length(rest);
+        parts.push(mark.is_none().then_some(next));
+        rest = &rest[mark.unwrap_or_else(|| next.len_utf8())..];
+    }
+    parts
+}
+
+/// Whether two texts differ at most where one of them has a redaction mark:
+/// another rule of redaction hid the same text otherwise, or not at all. A
+/// mark stands for one character or more of its own line.
+#[must_use]
+pub fn same_but_redacted(one: &str, other: &str) -> bool {
+    let same_line = |(one, other): (&str, &str)| {
+        if one == other {
+            return true;
+        }
+        let (one, other) = (marked(one), marked(other));
+        if !one.contains(&None) && !other.contains(&None) {
+            return false;
+        }
+        // Whether what is read of `one` matches each beginning of `other`.
+        let mut row = vec![false; other.len() + 1];
+        row[0] = true;
+        for part in &one {
+            let mut next = vec![false; row.len()];
+            for (at, against) in other.iter().enumerate() {
+                next[at + 1] = row[at] && (part == against || part.is_none() || against.is_none())
+                    || part.is_none() && next[at]
+                    || against.is_none() && row[at + 1];
+            }
+            row = next;
+        }
+        row[other.len()]
+    };
+    one.split('\n').count() == other.split('\n').count()
+        && one.split('\n').zip(other.split('\n')).all(same_line)
+}
+
 /// Read one comment back: its file name and the fenced content, if it is a
 /// well-formed round-file comment for `step`.
 ///
@@ -550,7 +600,9 @@ impl Selection {
     }
 }
 
-fn order_key(index: usize, id: &str) -> (u64, usize) {
+/// A comment's place among those of its PR, `index` its place in their list.
+#[must_use]
+pub fn order_key(index: usize, id: &str) -> (u64, usize) {
     (id.parse().unwrap_or(u64::MAX), index)
 }
 
@@ -909,6 +961,26 @@ pub fn select_by(step: &str, comments: &[IdComment], accounts: &[&str]) -> Selec
 mod tests {
     use super::*;
     use crate::redact_issue_text_outbound;
+
+    #[test]
+    fn texts_that_differ_only_where_one_is_redacted_are_the_same() {
+        for (one, other, same) in [
+            ("a\n", "a\n", true),
+            ("a\n", "b\n", false),
+            ("no, <REDACTED-TOKEN>\n", "no, (hidden)\n", true),
+            ("x <REDACTED-TOKEN> b", "x abc <REDACTED-PRIVATE-KEY>", true),
+            ("é <REDACTED-TOKEN>.", "é ü.", true),
+            ("no, <REDACTED-TOKEN>", "yes, (hidden)", false),
+            // A mark hides something, and nothing past its line.
+            ("no<REDACTED-TOKEN>", "no", false),
+            ("a <REDACTED-TOKEN>\n", "a x\nmore\n", false),
+            ("a <REDACTED->", "a x", false),
+            ("a <REDACTED-token>", "a x", false),
+        ] {
+            assert_eq!(same_but_redacted(one, other), same, "{one:?} {other:?}");
+            assert_eq!(same_but_redacted(other, one), same, "{other:?} {one:?}");
+        }
+    }
 
     #[test]
     fn rounds_number_from_both_kinds_of_file() {

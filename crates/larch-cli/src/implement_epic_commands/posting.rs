@@ -16,6 +16,9 @@ use larch_core::{
     hex_lower,
     implement_epic::{
         forge::{FailureKind, RunForge},
+        operator_answers::{POST_AGAIN, says_post_again},
+        panel_sessions::Writer,
+        publishing::Kind,
         read_optional,
         rounds::{self, IdComment},
     },
@@ -23,11 +26,13 @@ use larch_core::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use std::{fmt, fs, path::Path, time::Duration};
+use std::{fmt, fs, io::ErrorKind, path::Path, time::Duration};
 
 /// The step's directory of the records, one directory a file.
 const DIR: &str = "posting";
 const RECORD: &str = "record.json";
+/// Beside the record of a reviewer's answer: it is still to be posted.
+const OWED: &str = "owed";
 
 /// The exit of a command whose post is not confirmed.
 pub(super) const UNCONFIRMED_EXIT: u8 = 5;
@@ -61,7 +66,7 @@ struct Posting {
     state: State,
     /// How often it was sent.
     sends: u32,
-    /// The confirmed comment; none when another comment of the file counts.
+    /// The confirmed comment, or the one that counts in its place.
     comment: Option<String>,
     /// The account's comments of the file that were there before it.
     before: Vec<String>,
@@ -115,28 +120,89 @@ fn public(text: &str) -> String {
     redact_issue_text_outbound(text).unwrap_or_else(|_| text.to_owned())
 }
 
-/// The ids of `account`'s comments of `file` among `comments`.
-fn of_file(step: &str, file: &str, account: &str, comments: &[IdComment]) -> Vec<String> {
-    comments
+/// `account`'s comments of `file` among `comments`, the first posted first.
+fn of_file<'a>(
+    step: &str,
+    file: &str,
+    account: &str,
+    comments: &'a [IdComment],
+) -> Vec<&'a IdComment> {
+    let mut own: Vec<(usize, &IdComment)> = comments
         .iter()
-        .filter(|comment| comment.author == account)
-        .filter(|comment| {
+        .enumerate()
+        .filter(|(_, comment)| comment.author == account)
+        .filter(|(_, comment)| {
             rounds::parse_comment(step, &comment.body).is_some_and(|(name, _)| name == file)
         })
-        .map(|comment| comment.id.clone())
-        .collect()
+        .collect();
+    own.sort_by_key(|(index, comment)| rounds::order_key(*index, &comment.id));
+    own.into_iter().map(|(_, comment)| comment).collect()
+}
+
+fn ids(comments: &[&IdComment]) -> Vec<String> {
+    comments.iter().map(|comment| comment.id.clone()).collect()
+}
+
+/// Whether `file` is a reviewer's or a round's record: the comment of it that
+/// counts takes the place of any other, whatever its text.
+fn gives_way(file: &str) -> bool {
+    by_review_cli(file) || matches!(Kind::of(file), Some(Kind::Session))
+}
+
+/// Whether only `review-cli` posts `file`: a reviewer's answer or vote, or a
+/// round's record.
+fn by_review_cli(file: &str) -> bool {
+    match Kind::of(file) {
+        Some(Kind::Reviewer(..) | Kind::Inputs(_)) => true,
+        Some(Kind::Vote(..)) => !file.ends_with("-owner.md"),
+        _ => false,
+    }
+}
+
+/// Whether `why` is the question about a post that is not confirmed.
+pub(super) fn asks(why: &str) -> bool {
+    why.trim_start().starts_with("Whether ")
+        && why.contains(" is unknown: posting ")
+        && why.contains(", sha256 ")
 }
 
 impl Posting {
     /// Whether `comment` is this posting: by its account, as it was sent under
-    /// the rules of redaction then or now, and not there before it.
+    /// any rules of redaction, and not there before it.
     fn is(&self, comment: &IdComment) -> bool {
         // The file it holds, whatever its line says that it is.
         let held = |body: &str| rounds::parse_comment(&self.step, &public(body));
+        let same = |(file, text): (String, String)| {
+            held(&self.body)
+                .is_some_and(|(own, sent)| own == file && rounds::same_but_redacted(&text, &sent))
+        };
         comment.author == self.account
             && !self.before.contains(&comment.id)
-            && (digest(&comment.body) == self.digest
-                || held(&comment.body).is_some_and(|there| held(&self.body) == Some(there)))
+            && (digest(&comment.body) == self.digest || held(&comment.body).is_some_and(same))
+    }
+
+    /// Make this the post of `own[at]`, one of the account's comments of the
+    /// file, those before it there already.
+    fn import(&mut self, own: &[&IdComment], at: usize) {
+        self.before = ids(&own[..at]);
+        self.confirm(Some(own[at].id.clone()));
+    }
+
+    /// Refuse a record that is of another post than `file`'s on `to`, or whose
+    /// body, sent if the operator allows it, is not the one it names.
+    fn check(&self, to: &Destination, file: &str) -> Result<(), String> {
+        let marker = rounds::marker(&to.step, file);
+        let whole =
+            self.body.lines().next() == Some(marker.as_str()) && digest(&self.body) == self.digest;
+        if (&self.step, &self.pr, self.file.as_str()) == (&to.step, &to.pr, file)
+            && (whole || self.state == State::Posted)
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "{file} was not posted: its record is not of step {}'s post of it on {}",
+            to.step, to.pr
+        ))
     }
 
     fn confirm(&mut self, comment: Option<String>) {
@@ -148,7 +214,7 @@ impl Posting {
     /// The operator's question about its `send`th sending.
     fn question(&self, send: u32) -> String {
         format!(
-            "Whether {} holds step {}'s {} is unknown: posting {}, send {send}, sha256 {}, got no answer, and two whole readings of the PR's comments do not show it. Give the id of its comment, or allow one more post, which may be a duplicate. Without either, nothing is posted and the step stays held.",
+            "Whether {} holds step {}'s {} is unknown: posting {}, send {send}, sha256 {}, is not confirmed, and two whole readings of the PR's comments do not show it. Give the id of its comment, or answer `{POST_AGAIN}` to allow one more post, which may be a duplicate. After any other answer nothing is posted and the step stays held.",
             self.pr, self.step, self.file, self.occurrence, self.digest
         )
     }
@@ -219,6 +285,8 @@ async fn send(
     at: usize,
 ) -> Result<Confirmed, Unposted> {
     let file = rows[at].file.clone();
+    // An earlier send of it may have landed: a refusal says it of this one.
+    let unsure = rows[at].sends > 0 && rows[at].state == State::Unknown;
     rows[at].state = State::Unknown;
     rows[at].sends += 1;
     save(dir, &file, rows)?;
@@ -239,6 +307,7 @@ async fn send(
                 return Err(row.pending());
             }
         }
+        Err(_) if unsure => return Err(row.pending()),
         Err(failure) => {
             row.state = State::Refused;
             save(dir, &file, rows)?;
@@ -247,6 +316,30 @@ async fn send(
     }
     save(dir, &file, rows)?;
     Ok(Confirmed::Posted)
+}
+
+/// Confirm the unknown `row` by its comment. A reviewer's file gives way to the
+/// comment of it that counts, unless that one was there before `row` was sent.
+///
+/// # Errors
+/// The operator's question when neither is there.
+async fn settle_unknown(
+    forge: &dyn RunForge,
+    row: &mut Posting,
+    comments: &mut Vec<IdComment>,
+) -> Result<(), Unposted> {
+    if find(forge, row, comments).await? {
+        return Ok(());
+    }
+    let counts = rounds::select(&row.step, comments, &row.account)
+        .chosen
+        .remove(&row.file)
+        .filter(|id| gives_way(&row.file) && !row.before.contains(id));
+    if counts.is_none() {
+        return Err(row.pending());
+    }
+    row.confirm(counts);
+    Ok(())
 }
 
 /// Post `content` as `file` on `to`'s PR once: what is there already, by
@@ -278,12 +371,7 @@ pub(super) async fn publish(
         .map_err(|why| format!("what the PR holds is unknown: {why}"))?;
     let kept = composed.as_ref().ok().map(|(body, _)| body.as_str());
     if let Some(at) = last.filter(|at| rows[*at].state == State::Unknown) {
-        if !find(forge, &mut rows[at], &mut comments).await? {
-            if !there(kept, &comments, &account)? {
-                return Err(rows[at].pending());
-            }
-            rows[at].confirm(None);
-        }
+        settle_unknown(forge, &mut rows[at], &mut comments).await?;
         save(&to.dir, file, &rows)?;
         // A successor's copy may not be posted, and its post is confirmed.
         if kept.is_none() {
@@ -309,20 +397,29 @@ pub(super) async fn publish(
         before: Vec::new(),
         body,
     };
-    if stands {
-        // One an earlier larch posted has no record yet.
-        let found = comments.iter().rev().find(|comment| row.is(comment));
-        if let Some(id) = found.map(|comment| comment.id.clone())
-            && !rows.iter().any(|row| row.comment.as_ref() == Some(&id))
+    let latest = rounds::latest_counts(file) || rounds::triage_round(file).is_some();
+    let own = of_file(step, file, &account, &comments);
+    // One an earlier larch posted has no record yet, and may be redacted by
+    // another rule: it is the post all the same.
+    let from = if latest && !stands {
+        own.len().saturating_sub(1)
+    } else {
+        0
+    };
+    let found = own[from..].iter().rposition(|comment| row.is(comment));
+    if stands || last.is_none() && found.is_some() {
+        if let Some(at) = found.map(|at| from + at)
+            && !rows
+                .iter()
+                .any(|row| row.comment.as_ref() == Some(&own[at].id))
         {
-            row.confirm(Some(id));
+            row.import(&own, at);
             rows.push(row);
             save(&to.dir, file, &rows)?;
         }
         return Ok(Confirmed::There);
     }
-    row.before = of_file(step, file, &account, &comments);
-    let latest = rounds::latest_counts(file) || rounds::triage_round(file).is_some();
+    row.before = ids(&own);
     let confirmed = |had: &Posting| {
         let newer = |id: &String| !had.before.contains(id) && had.comment.as_ref() != Some(id);
         ours(had)
@@ -365,8 +462,9 @@ pub(super) fn is_unknown(dir: &Path, file: &str) -> Result<bool, String> {
 }
 
 /// Why a round of the step in `dir` can't go on: a file whose last post is
-/// unknown, or was refused while this run's own file is still there. A Codex
-/// total and a session file no comment has hold nothing up.
+/// unknown, or was refused while this run's own file is still there, or an
+/// answer that is still to be posted. A Codex total and a session file no
+/// comment has hold nothing up.
 ///
 /// # Errors
 /// Names a record that can't be read.
@@ -382,6 +480,7 @@ pub(super) fn unconfirmed(dir: &Path) -> Result<Option<String>, String> {
     names.sort();
     for name in names {
         let state = read(dir, &name)?.last().map(|row| row.state);
+        let answer = dir.join(&name).is_file() && owed(dir, &name)?.is_some();
         let owed = match state {
             Some(State::Unknown) => true,
             Some(State::Refused) => {
@@ -391,9 +490,14 @@ pub(super) fn unconfirmed(dir: &Path) -> Result<Option<String>, String> {
             }
             _ => false,
         };
-        if owed {
+        if owed || answer {
+            let again = if by_review_cli(&name) {
+                "make the same `review-cli` call again"
+            } else {
+                "run `round-post` for it again"
+            };
             return Ok(Some(format!(
-                "the post of {name} is not confirmed: run `round-post` for it again"
+                "the post of {name} is not confirmed: {again}"
             )));
         }
     }
@@ -402,26 +506,34 @@ pub(super) fn unconfirmed(dir: &Path) -> Result<Option<String>, String> {
 
 /// `round-post --answered <q> --comment <id>|--again`: settle a pending post by
 /// the operator's recorded answer to its question. The comment is verified; the
-/// allowed post is sent once, whatever comes of it.
+/// post an answer of [`POST_AGAIN`] allows is sent once, whatever comes of it.
 pub(super) fn resolve(args: &RoundPostArgs, question: &str, pr: &str) -> Verb {
     if args.comment.is_none() && !args.again {
         return Err("--answered needs --comment <id> or --again".to_owned());
     }
-    let run = Run::open(&args.run)?;
-    let (waiting, asked) = answered_question(&run, question)?;
     let file = &args.file;
+    // The name makes a path below.
+    let kind = Kind::of(file)
+        .ok_or_else(|| format!("{file} was not posted: its name is no public round file's"))?;
+    let run = Run::open(&args.run)?;
+    let (waiting, asked, answer) = answered_question(&run, question)?;
+    if args.again && !says_post_again(&answer) {
+        return Err(format!(
+            "{file} was not posted: the operator's answer to {question} is not `{POST_AGAIN}`"
+        ));
+    }
     let ended = with_forge(&run.epic(), async |forge, _| {
-        let to = establish(forge, &run, &args.step, pr, None).await?;
+        let to = establish(forge, &run, &args.step, pr, kind.round()).await?;
         let _lock = hold(&to.dir, file)?;
         let mut rows = read(&to.dir, file)?;
-        let of_question = |row: &Posting| {
-            (1..=row.sends).find(|send| asked.worded(&row.question(*send)) && row.pr == pr)
-        };
+        let of_question =
+            |row: &Posting| (1..=row.sends).find(|send| asked.worded(&row.question(*send)));
         let (at, sent) = rows
             .iter()
             .enumerate()
             .find_map(|(at, row)| of_question(row).map(|sent| (at, sent)))
             .ok_or_else(|| format!("{question} does not ask about a post of {file} on {pr}"))?;
+        rows[at].check(&to, file)?;
         if rows[at].state == State::Posted {
             return Ok(Ok(Confirmed::There));
         }
@@ -437,21 +549,14 @@ pub(super) fn resolve(args: &RoundPostArgs, question: &str, pr: &str) -> Verb {
             }
             row.confirm(Some(id.clone()));
         } else if !find(forge, &mut rows[at], &mut comments).await? {
-            // The answer allows the send after the one it was asked about.
-            return Ok(if sent == rows[at].sends {
-                let ended = send(forge, &to.dir, &mut rows, at).await;
-                if ended.is_err() && rows[at].state == State::Unknown {
-                    Err(rows[at].pending())
-                } else {
-                    ended
-                }
-            } else if rows[at].state == State::Refused {
-                Err(Unposted::Failed(format!(
-                    "{file} was refused: post it again"
-                )))
-            } else {
-                Err(rows[at].pending())
-            });
+            // The answer allows the send after the one it was asked about,
+            // which leaves the earlier ones unknown unless it lands.
+            if sent == rows[at].sends
+                && let Ok(posted) = send(forge, &to.dir, &mut rows, at).await
+            {
+                return Ok(Ok(posted));
+            }
+            return Ok(Err(rows[at].question(rows[at].sends)));
         }
         save(&to.dir, file, &rows)?;
         Ok(Ok(Confirmed::There))
@@ -460,16 +565,98 @@ pub(super) fn resolve(args: &RoundPostArgs, question: &str, pr: &str) -> Verb {
     let outcome = match ended {
         Ok(Confirmed::Posted) => Outcome::ok(vec![format!("posted {pr} {file}")]),
         Ok(_) => Outcome::ok(vec![format!("there {pr} {file}")]),
-        Err(Unposted::Pending(next)) => {
+        Err(next) => {
             let next = ask_once(&run, &waiting.holds, &next)?;
             let line = format!("pending {pr} {file} asked {next}");
-            Outcome::with_code(vec![line], UNCONFIRMED_EXIT)
-        }
-        Err(Unposted::Failed(why)) => {
-            let line = format!("unposted {pr} {file} {why}");
             Outcome::with_code(vec![line], UNCONFIRMED_EXIT)
         }
     };
     settle_two(&run, question, None, None, &Pace::real())?;
     Ok(outcome)
+}
+
+/// Save comment `id` among `comments` as the post of `file`, which `round-adopt`
+/// found or made its text: an unknown post is that one.
+///
+/// # Errors
+/// Names a record that can't be read or written.
+pub(super) fn adopted(
+    to: &Destination,
+    file: &str,
+    account: &str,
+    comments: &[IdComment],
+    id: &str,
+) -> Result<(), String> {
+    let _lock = hold(&to.dir, file)?;
+    let source = digest(&to.local(file)?);
+    let mut rows = read(&to.dir, file)?;
+    let ours = |row: &Posting| row.pr == to.pr && row.account == account;
+    let had = rows
+        .iter()
+        .rposition(ours)
+        .filter(|at| rows[*at].state == State::Unknown)
+        .or_else(|| {
+            rows.iter()
+                .rposition(|row| ours(row) && row.comment.as_deref() == Some(id))
+        });
+    if let Some(at) = had {
+        rows[at].confirm(Some(id.to_owned()));
+        rows[at].source = source;
+    } else {
+        let own = of_file(&to.step, file, account, comments);
+        let at = own
+            .iter()
+            .position(|comment| comment.id == id)
+            .ok_or_else(|| format!("comment {id} is none of {file}"))?;
+        let mut row = Posting {
+            step: to.step.clone(),
+            pr: to.pr.clone(),
+            account: account.to_owned(),
+            file: file.to_owned(),
+            occurrence: rows.len() + 1,
+            digest: digest(&own[at].body),
+            source,
+            state: State::Unknown,
+            sends: 0,
+            comment: None,
+            before: Vec::new(),
+            body: String::new(),
+        };
+        row.import(&own, at);
+        rows.push(row);
+    }
+    save(&to.dir, file, &rows)?;
+    paid(&to.dir, file)
+}
+
+/// Save that the answer `file`, by `writer`, is to be on the PR and is not
+/// known to be (#9525). A continuation carries this, and not the writer record.
+///
+/// # Errors
+/// Names the file that could not be written.
+pub(super) fn owe(dir: &Path, file: &str, writer: Option<&Writer>) -> Result<(), String> {
+    let text = writer.map_or_else(|| "-\n".to_owned(), Writer::text);
+    write_durable(dir, &format!("{DIR}/{file}/{OWED}"), text.as_bytes(), None)
+}
+
+/// What [`owe`] saved of `file`, as written; `None` when nothing is owed.
+///
+/// # Errors
+/// Names a file that can't be read.
+pub(super) fn owed(dir: &Path, file: &str) -> Result<Option<String>, String> {
+    read_optional(&dir.join(DIR).join(file).join(OWED))
+}
+
+/// End what [`owe`] saved: the PR has `file`, or it was set aside.
+///
+/// # Errors
+/// Names a file that can't be removed.
+pub(super) fn paid(dir: &Path, file: &str) -> Result<(), String> {
+    let path = dir.join(DIR).join(file).join(OWED);
+    match fs::remove_file(&path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(format!("{}: {error}", path.display()))
+        }
+        _ => Ok(()),
+    }
 }

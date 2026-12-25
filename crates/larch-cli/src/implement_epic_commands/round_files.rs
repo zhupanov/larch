@@ -969,13 +969,17 @@ pub fn round_adopt(args: &RoundAdoptArgs) -> Verb {
     let round = Kind::of(file).and_then(Kind::round);
     let local =
         read_evidence(&context.dir.join(file))?.ok_or_else(|| format!("the step has no {file}"))?;
-    let (skipped, chosen) = with_forge(&run.epic(), async |forge, _| {
-        establish(forge, &run, &args.step, &args.pr, round).await?;
+    let (to, account, comments) = with_forge(&run.epic(), async |forge, _| {
+        let to = establish(forge, &run, &args.step, &args.pr, round).await?;
         let account = run_account(forge).await?;
         let comments = comments_of(forge, std::slice::from_ref(&args.pr)).await?;
-        let mut selection = rounds::select(&args.step, &comments, &account);
-        Ok((selection.skipped, selection.files.remove(file)))
+        Ok((to, account, comments))
     })?;
+    let rounds::Selection {
+        skipped,
+        mut files,
+        chosen,
+    } = rounds::select(&args.step, &comments, &account);
     let prefix = format!("skipped {file} comment ");
     let mut lines: Vec<String> = skipped
         .into_iter()
@@ -984,7 +988,7 @@ pub fn round_adopt(args: &RoundAdoptArgs) -> Verb {
     let outcome = if rounds::is_vote(file) && rounds::is_marker_vote(&local) {
         "kept"
     } else {
-        match chosen {
+        match files.remove(file) {
             None => "none",
             Some(text) if rounds::is_post_of(&text, &local) => {
                 check_heads(&context.dir, file, &text)?;
@@ -999,6 +1003,11 @@ pub fn round_adopt(args: &RoundAdoptArgs) -> Verb {
             }
         }
     };
+    if matches!(outcome, "same" | "adopted")
+        && let Some(id) = chosen.get(file)
+    {
+        posting::adopted(&to, file, &account, &comments, id)?;
+    }
     lines.push(format!("{outcome} {file}"));
     Ok(Outcome::ok(lines))
 }

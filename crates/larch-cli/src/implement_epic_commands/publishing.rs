@@ -239,6 +239,12 @@ impl Destination {
     /// that is no regular file of the step directory, any link among them; a
     /// carried copy; and what [`Destination::check`] refuses.
     pub(super) fn read(&self, file: &str) -> Result<String, String> {
+        self.read_for(file, false)
+    }
+
+    /// [`Destination::read`], of a carried copy too when its post is `owed`:
+    /// its own run checked it and was to post it (#9525).
+    pub(super) fn read_for(&self, file: &str, owed: bool) -> Result<String, String> {
         let no = |why: &str| format!("{file} was not posted: {why}");
         let Some(kind) = Kind::of(file) else {
             self.check(file, "")?;
@@ -254,7 +260,7 @@ impl Destination {
             Ok(_) => {}
             Err(error) => return Err(no(&error.to_string())),
         }
-        if is_carried(&self.dir, file)? {
+        if !owed && is_carried(&self.dir, file)? {
             return Err(no(
                 "it is a carried copy nothing verified: run `round-fetch` first",
             ));

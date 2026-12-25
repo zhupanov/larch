@@ -594,10 +594,19 @@ async fn begin(
 ) -> Result<(Session, Option<VendorSessionHandle>, Option<Held>), Unheld> {
     let (mut session, mut held) = hold_session(apart, &target.dir, request).await?;
     let before = session.resume.clone();
-    let handle = session
-        .confirm(forge, request, target, lines)
-        .await
-        .map_err(Unheld::Unconfirmed)?;
+    let confirmed = match target.save_owed(request) {
+        Ok(()) => session.confirm(forge, request, target, lines).await,
+        Err(why) => Err(why),
+    };
+    let handle = confirmed.map_err(|why| {
+        // The answer there needs no other: the same call confirms both.
+        if target.is_there() {
+            lines.push(format!("unposted {} {why}", target.file));
+            Unheld::Unposted(target.file.clone())
+        } else {
+            Unheld::Unconfirmed(why)
+        }
+    })?;
     if let Some(id) = session.resume.as_deref()
         && session.resume != before
     {
@@ -891,9 +900,10 @@ impl Session {
 
     /// Before a resumed call given `--post` calls the CLI: read the PR's
     /// session; post the local one where the PR has none and read it back,
-    /// or adopt the PR's. A carried copy the PR has no comment of is never
-    /// posted: a new session takes its place. The transport's handle of the
-    /// session the call resumes, if any.
+    /// or adopt the PR's. A carried copy the PR has no comment of is not
+    /// posted, and a new session takes its place, unless its post is unknown or
+    /// it wrote a carried answer that is owed: then its post is settled. The
+    /// transport's handle of the session the call resumes, if any.
     ///
     /// # Errors
     /// The comments unread, the session not posted or not read back, or
@@ -916,7 +926,11 @@ impl Session {
             .map(|text| panel_sessions::session_id(&self.file, &text))
             .transpose()?;
         let id = match panel_sessions::session_choice(&local, there.as_deref()) {
-            SessionChoice::Post if is_carried(&target.dir, &self.file)? => {
+            SessionChoice::Post
+                if is_carried(&target.dir, &self.file)?
+                    && !target.carries_owed()
+                    && !posting::is_unknown(&target.dir, &self.file)? =>
+            {
                 *self = Self::replacing(&target.dir, request.cli, local);
                 return Ok(None);
             }
@@ -1001,6 +1015,44 @@ impl Target {
         self.dir.join(&self.file)
     }
 
+    fn is_there(&self) -> bool {
+        fs::symlink_metadata(self.path()).is_ok_and(|meta| meta.file_type().is_file())
+    }
+
+    /// Whether the answer is a carried copy whose own run was to post it
+    /// (#9525): it is posted, and not set aside for another paid call.
+    fn carries_owed(&self) -> bool {
+        self.is_there()
+            && is_carried(&self.dir, &self.file).unwrap_or(false)
+            && posting::owed(&self.dir, &self.file).is_ok_and(|owed| owed.is_some())
+    }
+
+    /// Before the forge is read for an answer that is there and that the call
+    /// posts, save that its post is owed. A carried copy is owed only when its
+    /// own run saved so: then its writer record is put back.
+    fn save_owed(&self, request: &Request) -> Result<(), String> {
+        if request.post.is_none() || self.to.is_none() || !self.is_there() {
+            return Ok(());
+        }
+        let owed = posting::owed(&self.dir, &self.file)?;
+        if is_carried(&self.dir, &self.file)? {
+            return match owed.as_deref().and_then(Writer::parse) {
+                Some(writer) if self.writer().is_none() => self.link_writer(&writer),
+                _ => Ok(()),
+            };
+        }
+        if owed.is_some() {
+            return Ok(());
+        }
+        posting::owe(&self.dir, &self.file, self.writer().as_ref())
+    }
+
+    /// The text of the step's `file` for its post, that of a carried copy too
+    /// while the answer is owed.
+    fn read(&self, to: &Destination, file: &str) -> Result<String, String> {
+        to.read_for(file, self.carries_owed())
+    }
+
     fn no_regular_file(&self) -> String {
         format!(
             "the file could not be written: {} is no regular file",
@@ -1009,11 +1061,12 @@ impl Target {
     }
 
     /// Under the round lock: nothing when a later round was reserved, else
-    /// link `text` into place, never through what is at the path. The lock
-    /// is released on return.
+    /// link `text` into place, never through what is at the path, and with
+    /// `--post` save first that its post is owed. The lock is released on
+    /// return.
     fn write(
         &self,
-        round: u32,
+        request: &Request,
         session: &Session,
         writer: &Writer,
         text: Result<String, String>,
@@ -1025,7 +1078,7 @@ impl Target {
         )
         .map_err(|_| format!("the step's round lock was not taken in {}s", self.seconds))?;
         let names = file_names(&self.dir);
-        if rounds::later_round(names.iter().map(String::as_str), round) {
+        if rounds::later_round(names.iter().map(String::as_str), request.round) {
             return Ok(Written::Late);
         }
         let path = self.path();
@@ -1037,6 +1090,9 @@ impl Target {
         }
         let text = text?;
         self.link_writer(writer)?;
+        if request.post.is_some() {
+            posting::owe(&self.dir, &self.file, Some(writer))?;
+        }
         make_own(&self.dir, &self.file)?;
         match locks::link_whole(&path, &text)
             .map_err(|why| format!("the file could not be written: {why}"))?
@@ -1094,8 +1150,33 @@ impl Target {
     /// Post the session file, then the file, on `--post` and read each
     /// back; nothing without it. The file is not posted while its session
     /// is on no comment of the PR, and an answer the PR has not yet is
-    /// posted only as the work of the PR's session, else set aside.
+    /// posted only as the work of the PR's session, else set aside. Until one
+    /// or the other is done, the answer's post is owed.
     async fn post(
+        &self,
+        forge: &dyn RunForge,
+        request: &Request,
+        session: &Session,
+        lines: &mut Vec<String>,
+    ) -> Posted {
+        let mut posted = match self.save_owed(request) {
+            Ok(()) => self.post_owed(forge, request, session, lines).await,
+            Err(why) => {
+                lines.push(format!("unposted {} {why}", self.file));
+                return Posted::Unconfirmed;
+            }
+        };
+        if matches!(posted, Posted::Done)
+            && request.post.is_some()
+            && let Err(why) = posting::paid(&self.dir, &self.file)
+        {
+            lines.push(format!("unposted {} {why}", self.file));
+            posted = Posted::Unconfirmed;
+        }
+        posted
+    }
+
+    async fn post_owed(
         &self,
         forge: &dyn RunForge,
         request: &Request,
@@ -1183,7 +1264,7 @@ impl Target {
                 return Err(Unconfirmed::Not(SESSION_UNPOSTED));
             }
         };
-        let post = to.read(file);
+        let post = self.read(to, file);
         let (posted, chosen) = post_text(forge, to, file, post.as_deref()).await;
         let went = posted.starts_with("posted ");
         lines.push(posted);
@@ -1237,8 +1318,8 @@ impl Target {
 
     /// Under the round lock, read the answer and its writer record, and
     /// post it or set it aside: the text to post, or how the post ended. The
-    /// PR has no comment of it, so a carried copy is set aside: nothing will
-    /// verify it.
+    /// PR has no comment of it, so a carried copy that is not owed is set
+    /// aside: nothing will verify it.
     async fn settle(
         &self,
         forge: &dyn RunForge,
@@ -1284,7 +1365,7 @@ impl Target {
             if marker {
                 return self.checked(to, lines);
             }
-            if is_carried(&self.dir, &self.file).unwrap_or(false) {
+            if is_carried(&self.dir, &self.file).unwrap_or(false) && !self.carries_owed() {
                 let writer = self.writer().map(|writer| writer.session);
                 let new_name = panel_sessions::set_aside_name(&self.file, writer.as_deref());
                 let line = format!(
@@ -1345,7 +1426,7 @@ impl Target {
     /// The answer's text, checked for its post; else the line that says why
     /// it is not posted, and it stays.
     fn checked(&self, to: &Destination, lines: &mut Vec<String>) -> Result<String, Posted> {
-        to.read(&self.file).map_err(|why| {
+        self.read(to, &self.file).map_err(|why| {
             lines.push(format!("unposted {} {why}", self.file));
             Posted::Unconfirmed
         })
@@ -1400,6 +1481,9 @@ impl Target {
         match fs::rename(self.path(), self.dir.join(new_name)) {
             Ok(()) => {
                 let _ = fs::remove_file(self.dir.join(panel_sessions::writer_file(&self.file)));
+                // Left there, it says nothing of the next answer, whose write
+                // saves its own.
+                let _ = posting::paid(&self.dir, &self.file);
                 Posted::SetAside(line)
             }
             Err(error) => Posted::Failed(format!(
@@ -1726,7 +1810,7 @@ fn write_answer(
     let checked = panel_answer::checked_text(answer, &staged.heads, &grammar);
     let fault = checked.as_ref().err().cloned();
     let text = checked.map_err(|fault| fault.to_string());
-    let written = target.write(request.round, session, writer, text);
+    let written = target.write(request, session, writer, text);
     // Only a refusal of its form in a session the step keeps.
     if let (Err(why), Some(fault)) = (&written, fault)
         && *why == fault.to_string()

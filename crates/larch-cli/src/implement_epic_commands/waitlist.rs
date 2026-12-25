@@ -8,6 +8,7 @@ use super::{
     issuing::{Numbering, occurrence},
     lifting::loop_dir,
     operator_answers::{consume, drop_marks, hold_run_ledger, settling},
+    posting,
     recording::StateLock,
     steps::{dashed, keep_count, park, parked, questions_given, step_local, step_status},
 };
@@ -117,6 +118,11 @@ pub fn add_row(
 /// # Errors
 /// As [`add_row`].
 pub fn ask_once(run: &Run, holds: &[String], why: &str) -> Result<String, String> {
+    add_once(run, holds, why).map(|added| added.reference)
+}
+
+/// [`ask_once`], and what its add did.
+fn add_once(run: &Run, holds: &[String], why: &str) -> Result<AddedTwo, String> {
     let lock = StateLock::take(run, "waiting-add")?;
     let asked = one_line(why);
     let dir = loop_dir(run);
@@ -139,7 +145,6 @@ pub fn ask_once(run: &Run, holds: &[String], why: &str) -> Result<String, String
         (row.reference.as_str(), row.holds.as_slice())
     });
     add_row_locked(run, &lock, WaitingKind::Question, reference, holds, why)
-        .map(|added| added.reference)
 }
 
 /// Record what each unfinished person step whose note says nothing of its
@@ -380,7 +385,13 @@ pub fn waiting_add(run: &Run, kind: WaitingKind, args: &WaitingAddArgs) -> Verb 
     } else {
         args.reference.as_str()
     };
-    let added = add_row(run, kind, reference, &holds, &args.why)?;
+    // A hand-back read again asks of the same post in the same words (#9525).
+    let added = if kind == WaitingKind::Question && reference.is_empty() && posting::asks(&args.why)
+    {
+        add_once(run, &holds, &args.why)?
+    } else {
+        add_row(run, kind, reference, &holds, &args.why)?
+    };
     let line = match added.change {
         Change::Added => format!("waiting {} added", added.reference),
         Change::Kept => format!("waiting {} kept", added.reference),

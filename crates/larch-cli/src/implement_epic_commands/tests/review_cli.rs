@@ -11,6 +11,7 @@ mod review_cli_tests {
             RoundFetchArgs, RoundPostArgs, Run, SettleArgs,
             binding::set_test_forge,
             bindings::set_test_var,
+            carrying,
             clone::clone_step,
             review_cli::{CallSetup, review_cli, review_cli_verb},
             reviewing::reviewed,
@@ -3905,7 +3906,7 @@ fi
 
     /// #9181 acceptance 7: with the PR's comments unreadable, a resumed
     /// call calls no CLI and records no row, exit 2, and a kept answer is
-    /// not posted.
+    /// not posted: the call ends `unconfirmed`, exit 5 (#9525).
     #[test]
     fn unreadable_comments_resume_nothing() {
         for kind in KINDS {
@@ -3926,12 +3927,20 @@ fi
                     setup.step_file("findings-1-codex.md", UNREAD);
                 }
                 let outcome = setup.outcome(&args);
-                assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+                let unread = "the PR's comments could not be read";
+                let (code, said, end) = if kept {
+                    let said = format!("unposted findings-1-codex.md {unread}");
+                    (5, said, "unconfirmed findings-1-codex.md")
+                } else {
+                    (2, format!("failed {unread}"), "failed ")
+                };
+                assert_eq!(outcome.code, code, "{:?}", outcome.lines);
                 assert!(
-                    last(&outcome).starts_with("failed the PR's comments could not be read"),
+                    outcome.lines.iter().any(|line| line.starts_with(&said)),
                     "{:?}",
                     outcome.lines
                 );
+                assert!(last(&outcome).starts_with(end), "{:?}", outcome.lines);
                 assert!(!setup.started(), "no CLI called");
                 assert!(setup.statuses().is_empty(), "no row");
                 assert!(setup.bodies(&pr).is_empty(), "nothing posted");
@@ -4093,7 +4102,8 @@ fi
 
                 fs::remove_file(setup.record.with_extension("started")).expect("started");
                 let outcome = setup.outcome(&args);
-                assert_ne!(outcome.code, 0, "{:?}", outcome.lines);
+                assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
+                assert_eq!(last(&outcome), format!("unconfirmed {FILE}"));
                 assert_eq!(read(&setup.dir(), FILE), answer);
                 assert_eq!(read(&setup.dir(), ".findings-1-codex.md.writer"), writer);
 
@@ -4123,6 +4133,101 @@ fi
                 );
                 assert_eq!(setup.on_pr(&pr, FILE), 1);
                 assert!(!setup.started(), "no CLI called");
+            }
+        }
+    }
+
+    /// #9525: an answer whose session was not posted, or whose first lookup
+    /// failed, holds the round though it has no post of its own yet. The same
+    /// call, a successor's too after a real continuation, puts both on the PR
+    /// and starts no CLI.
+    #[test]
+    fn an_owed_answer_holds_the_round_and_survives_a_continuation() {
+        const FILE: &str = "findings-1-codex.md";
+        const SESSION: &str = "session-codex.md";
+        for kind in KINDS {
+            for failure in ["unknown", "refused", "lookup"] {
+                for continued in [false, true] {
+                    let setup = setup(kind);
+                    let clone = setup.clone();
+                    let pr = setup.prs[0].clone();
+                    let mut args = setup.args(&clone, "review", "1");
+                    // The round's record is there already.
+                    args.post = Some(pr.clone());
+                    setup.outcome(&args);
+                    setup.clear_comments(&pr);
+                    for name in [FILE, ".findings-1-codex.md.writer", SESSION] {
+                        fs::remove_file(setup.dir().join(name)).expect("removed");
+                    }
+                    let forge = std::sync::Arc::clone(&setup.world.forge);
+                    let session_post = move || {
+                        let mut state = forge.state();
+                        match failure {
+                            "unknown" => state.landed_refusals = 1,
+                            "refused" => {
+                                state.denied.insert("post_comment".to_owned());
+                                return;
+                            }
+                            _ => {}
+                        }
+                        // The session is posted, and nothing is read after it.
+                        state.failing.insert("comments".to_owned());
+                    };
+                    setup.before_post_of(SESSION, session_post);
+                    let outcome = setup.outcome(&args);
+                    assert_eq!(last(&outcome), format!("unconfirmed {FILE}"));
+                    assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
+                    assert_eq!(setup.on_pr(&pr, FILE), 0);
+                    let answer = read(&setup.dir(), FILE);
+                    fs::remove_file(setup.record.with_extension("started")).expect("started");
+                    setup.forge_down(false);
+
+                    setup.held_for(&setup.run, FILE);
+
+                    let run = if continued {
+                        let run = setup.continued("run-b");
+                        setup.held_for(&run, FILE);
+                        run
+                    } else {
+                        Run {
+                            dir: setup.run.dir.clone(),
+                        }
+                    };
+                    args.run = Some(run.dir.clone());
+                    let dir = run.step_dir("s1").expect("dir");
+                    if continued {
+                        // Not confirmed yet: both stay as they are.
+                        setup.forge_down(true);
+                        let outcome = setup
+                            .outcome_in(&run, &args, std::future::pending())
+                            .expect("a call");
+                        assert_eq!(last(&outcome), format!("unconfirmed {FILE}"));
+                        assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
+                        setup.forge_down(false);
+                    }
+                    let outcome = setup
+                        .outcome_in(&run, &args, std::future::pending())
+                        .expect("a call");
+                    assert_eq!(
+                        last(&outcome),
+                        format!("kept {FILE}"),
+                        "{failure} {continued}: {:?}",
+                        outcome.lines
+                    );
+                    assert_eq!(read(&dir, FILE), answer);
+                    let writer = read(&dir, ".findings-1-codex.md.writer");
+                    assert_eq!(writer, format!("codex {THREAD}\n"));
+                    for file in [SESSION, FILE] {
+                        assert_eq!(setup.on_pr(&pr, file), 1, "{failure} {continued} {file}");
+                    }
+                    assert!(!setup.started(), "no CLI called");
+                    round_review(&RoundFetchArgs {
+                        run: run.dir,
+                        step: "s1".to_owned(),
+                        prs: setup.prs.to_vec(),
+                    })
+                    .expect("a round");
+                }
             }
         }
     }
@@ -4966,6 +5071,67 @@ fi
             run.save_table(&self.run.table().expect("table"))
                 .expect("table");
             run
+        }
+
+        /// A [`Self::successor`] that `continuation-read` carried the step's
+        /// files into.
+        fn continued(&self, name: &str) -> Run {
+            let run = self.successor(name);
+            for run in [&self.run, &run] {
+                run.write("run.tsv", &format!("epic\t{}\n", run.epic()))
+                    .expect("run.tsv");
+            }
+            let text = format!(
+                "#### Where the run stands\nBlocked.\n#### First\nCarry {}.\n#### Instructions\nnone.\n",
+                self.dir().display()
+            );
+            let file = self.world.scratch().join("next.md");
+            fs::write(&file, text).expect("continuation");
+            carrying::read(&run.dir, Some(&file)).expect("carried");
+            run
+        }
+
+        /// Whether the forge refuses posts and reads no comments.
+        fn forge_down(&self, down: bool) {
+            let mut state = self.world.forge.state();
+            state.denied.clear();
+            state.failing.clear();
+            if down {
+                state.denied.insert("post_comment".to_owned());
+                state.failing.insert("comments".to_owned());
+            }
+        }
+
+        /// The answer `file` in `run`, still owed, holds the next round and the
+        /// gate, which name the call that posts it.
+        fn held_for(&self, run: &Run, file: &str) {
+            set_test_forge(Some(self.world.forge.clone()));
+            let why = round_review(&RoundFetchArgs {
+                run: run.dir.clone(),
+                step: "s1".to_owned(),
+                prs: self.prs.to_vec(),
+            })
+            .map(drop)
+            .expect_err("held");
+            assert!(why.contains(file), "{why}");
+            assert!(why.contains("the same `review-cli` call"), "{why}");
+            let verdict = reviewed(&ReviewedArgs {
+                run: run.dir.clone(),
+                step: "s1".to_owned(),
+                prs: self.prs.to_vec(),
+                heads: vec![self.head("low"), self.head("up")],
+                merged: Vec::new(),
+                fetch: false,
+            })
+            .expect("a verdict");
+            assert!(
+                verdict
+                    .lines
+                    .concat()
+                    .contains(&format!("the post of {file}")),
+                "{:?}",
+                verdict.lines
+            );
         }
 
         /// Fetch the step's round files of the first PR into `run`.

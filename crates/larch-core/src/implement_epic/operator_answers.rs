@@ -400,12 +400,27 @@ pub fn parse_bound(text: &str) -> Result<Vec<Bound>, String> {
 /// spaces trimmed, one closing `.` or `!` allowed. Anything else is a hold.
 #[must_use]
 pub fn says_lift(answer: &str) -> bool {
+    says(answer, "lift")
+}
+
+/// The words that allow one more post of a file whose post is not confirmed
+/// (#9525).
+pub const POST_AGAIN: &str = "post again";
+
+/// Whether the operator's `answer` is exactly [`POST_AGAIN`], as
+/// [`says_lift`] reads its word. Anything else allows no post.
+#[must_use]
+pub fn says_post_again(answer: &str) -> bool {
+    says(answer, POST_AGAIN)
+}
+
+fn says(answer: &str, words: &str) -> bool {
     let trimmed = answer.trim();
     let word = trimmed
         .strip_suffix('.')
         .or_else(|| trimmed.strip_suffix('!'))
         .unwrap_or(trimmed);
-    word.eq_ignore_ascii_case("lift")
+    word.eq_ignore_ascii_case(words)
 }
 
 /// The grant a bound question's answer records: `lift` only when the
@@ -907,6 +922,16 @@ mod tests {
             holds: holds.iter().map(|step| (*step).to_owned()).collect(),
             since: "t".to_owned(),
             why: why.to_owned(),
+        }
+    }
+
+    #[test]
+    fn only_the_words_asked_for_allow_another_post() {
+        for words in ["post again", "Post Again.", " post again! "] {
+            assert!(says_post_again(words), "{words}");
+        }
+        for words in ["", "again", "do not post again", "post again.!", "lift"] {
+            assert!(!says_post_again(words), "{words}");
         }
     }
 
