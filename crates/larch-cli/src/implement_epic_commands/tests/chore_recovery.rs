@@ -152,12 +152,16 @@ mod chore_recovery_tests {
     }
 
     fn branch_at(forge: &FakeRunForge, project: &str, tip: &str) {
+        branch(forge, project, tip, false, false);
+    }
+
+    fn branch(forge: &FakeRunForge, project: &str, tip: &str, protected: bool, default: bool) {
         forge.state().branches.insert(
             format!("{project}:old"),
             Branch {
                 head: tip.to_owned(),
-                protected: false,
-                default: false,
+                protected,
+                default,
             },
         );
     }
@@ -205,14 +209,10 @@ mod chore_recovery_tests {
                 branch_at(forge, app, "bbb");
             }),
             ("protected or the default", |forge, app, _| {
-                let mut state = forge.state();
-                let found = state.branches.get_mut(&format!("{app}:old"));
-                found.expect("branch").protected = true;
+                branch(forge, app, TIP, true, false);
             }),
             ("protected or the default", |forge, app, _| {
-                let mut state = forge.state();
-                let found = state.branches.get_mut(&format!("{app}:old"));
-                found.expect("branch").default = true;
+                branch(forge, app, TIP, false, true);
             }),
             ("5 is open from the branch", |forge, _, pr| {
                 let mut state = forge.state();
