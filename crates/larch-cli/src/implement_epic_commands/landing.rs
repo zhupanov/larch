@@ -527,6 +527,15 @@ impl Stops {
         }
     }
 
+    /// The signal that has come, asked without waiting.
+    fn arrived(&mut self) -> Option<&'static str> {
+        let next = std::pin::pin!(tokio::task::unconstrained(self.next()));
+        match next.poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(signal) => Some(signal),
+            Poll::Pending => None,
+        }
+    }
+
     /// Sleep one lock poll; the signal that came meanwhile, if one did.
     async fn pause(&mut self, pace: &Pace) -> Option<&'static str> {
         #[cfg(test)]
@@ -577,11 +586,11 @@ impl Halt {
     fn check(&self) -> Result<(), String> {
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
         if seen.is_none() {
-            let mut stops = self.stops.lock().unwrap_or_else(PoisonError::into_inner);
-            let next = std::pin::pin!(tokio::task::unconstrained(stops.next()));
-            if let Poll::Ready(signal) = next.poll(&mut Context::from_waker(Waker::noop())) {
-                *seen = Some(signal);
-            }
+            *seen = self
+                .stops
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .arrived();
         }
         seen.map_or(Ok(()), |signal| Err(format!("stopped by {signal}")))
     }
@@ -1981,10 +1990,7 @@ impl Lander<'_> {
                 return Err(error.to_string());
             }
         };
-        for line in &report.lines {
-            self.log("note", &lift_log_note(line))?;
-        }
-        self.approvals.extend(printed_lift_lines(&report.lines));
+        self.lift_lines(&report.lines)?;
         let merged = match report.result.clone() {
             MergeResult::MethodNotAllowed => {
                 self.sent_known()?;
@@ -2061,11 +2067,17 @@ impl Lander<'_> {
             }
         };
         self.halt.shield(false);
-        for line in &lines {
+        self.lift_lines(&lines)?;
+        Ok(None)
+    }
+
+    /// Log a lift's or a restore's report lines, and keep those `land` prints.
+    fn lift_lines(&mut self, lines: &[String]) -> Result<(), String> {
+        for line in lines {
             self.log("note", &lift_log_note(line))?;
         }
-        self.approvals.extend(printed_lift_lines(&lines));
-        Ok(None)
+        self.approvals.extend(printed_lift_lines(lines));
+        Ok(())
     }
 
     /// What a lift's report makes of the pass: `stopped`, what the last look

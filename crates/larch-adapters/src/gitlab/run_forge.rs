@@ -2970,9 +2970,7 @@ impl GitLabRunForge<'_> {
             clock: &LiftWallClock,
             signalled: &|| false,
         };
-        binding::recover(&run, change)
-            .await
-            .map_err(|why| other(why))
+        binding::recover(&run, change).await.map_err(other)
     }
 
     /// Whether an approval is still owed: the merge request's

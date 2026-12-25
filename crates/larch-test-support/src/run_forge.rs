@@ -214,6 +214,9 @@ pub struct FakeLiftEnv {
     pub clock: Arc<AtomicU64>,
     /// Set to stand for a stop signal.
     pub signalled: Arc<AtomicBool>,
+    /// Whether a settings read and write answer only on a second poll, as a
+    /// real forge's do, so what waits beside the lift gets its turn.
+    pub waits: bool,
 }
 
 impl Default for FakeLiftEnv {
@@ -223,6 +226,7 @@ impl Default for FakeLiftEnv {
             alive: lift::alive,
             clock: Arc::new(AtomicU64::new(1_800_000_000)),
             signalled: Arc::new(AtomicBool::new(false)),
+            waits: false,
         }
     }
 }
@@ -1081,6 +1085,17 @@ impl FakeRunForge {
             .get(change)
             .is_some_and(|item| state.lift_projects.contains_key(&item.project))
             && state.owed.get(change).copied().unwrap_or(false)
+    }
+
+    /// A lift call's `answer`, as [`FakeLiftEnv::waits`] says.
+    fn lift_answer<'a, T: Send + 'a>(&self, answer: Result<T, Failure>) -> RunFuture<'a, T> {
+        let waits = self.state().lift_env.waits;
+        Box::pin(async move {
+            if waits {
+                tokio::task::yield_now().await;
+            }
+            answer
+        })
     }
 
     fn lift_project<'s>(
@@ -2653,7 +2668,7 @@ impl ApprovalLift for FakeRunForge {
     }
 
     fn approval_settings<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<ApprovalSetting>> {
-        boxed(self.check("approval_settings").and_then(|()| {
+        self.lift_answer(self.check("approval_settings").and_then(|()| {
             let mut state = self.state();
             let project = Self::lift_project(&mut state, change)?;
             let mut settings = project.settings.clone();
@@ -2668,7 +2683,7 @@ impl ApprovalLift for FakeRunForge {
         name: &'a str,
         value: &'a str,
     ) -> RunFuture<'a, ()> {
-        boxed(self.check("write_approval").and_then(|()| {
+        self.lift_answer(self.check("write_approval").and_then(|()| {
             let mut state = self.state();
             let merged = state
                 .changes

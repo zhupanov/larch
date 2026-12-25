@@ -70,6 +70,8 @@ impl Pace {
         match &self.fake {
             Some(clock) => {
                 clock.fetch_add(i64::try_from(seconds).unwrap_or(i64::MAX), Ordering::SeqCst);
+                // As a real sleep does, let the rest of the task look around.
+                tokio::task::yield_now().await;
             }
             None => tokio::time::sleep(std::time::Duration::from_secs(seconds)).await,
         }

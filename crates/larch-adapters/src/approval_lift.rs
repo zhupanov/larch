@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// HUP, INT and TERM, caught from a lift's start, so the lift stops and
 /// restores when one arrives. Tokio keeps a handler for the rest of the
 /// process once one is installed, as `loop-start`'s does.
-pub(crate) struct Stops {
+pub struct Stops {
     #[cfg(unix)]
     signals: std::sync::Mutex<Vec<tokio::signal::unix::Signal>>,
     seen: AtomicBool,
@@ -17,7 +17,7 @@ pub(crate) struct Stops {
 impl Stops {
     /// Catch the three signals, inside the runtime; `None` when one can't be
     /// caught.
-    pub(crate) fn catch() -> Option<Self> {
+    pub fn catch() -> Option<Self> {
         #[cfg(unix)]
         {
             use tokio::signal::unix::{SignalKind, signal};
@@ -44,7 +44,7 @@ impl Stops {
     }
 
     /// Whether one of them has arrived since the lift started.
-    pub(crate) fn seen(&self) -> bool {
+    pub fn seen(&self) -> bool {
         #[cfg(unix)]
         if !self.seen.load(Ordering::SeqCst) {
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
@@ -61,9 +61,10 @@ impl Stops {
     }
 }
 
-/// Whether `pid` may still hold an approvals lock: it lives and isn't shown
-/// to be another program than larch, as one is that was given a dead
-/// landing's number. A process whose program can't be read may be larch.
+/// Whether `pid` may still hold an approvals lock.
+///
+/// It does while it lives and isn't shown to be another program than larch,
+/// as one is that was given a dead landing's number. A process whose program can't be read may be larch.
 #[must_use]
 pub fn lift_holder(pid: u32) -> bool {
     alive(pid)

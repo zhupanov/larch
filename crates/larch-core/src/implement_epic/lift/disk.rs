@@ -40,7 +40,9 @@ pub fn read_state(path: &Path) -> Result<LiftState, String> {
 }
 
 /// The state files in `dir` not marked restored, oldest first, of one
-/// project when `project` names its host and id. A file that does not parse
+/// project when `project` names its host and id.
+///
+/// A file that does not parse
 /// counts as unrestored, so a damaged one is never passed over. A directory
 /// that is not there has none.
 ///

@@ -80,38 +80,12 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
             world.forge.add_project(n.lib);
             let issue = format!("{}#2", n.lib);
             world.forge.add_issue(&issue, "Do it", "Do it.\n");
-            let pr = format!("{}{}7", n.lib, n.change);
-            world.forge.add_change(&pr, "feature", head);
-            world.forge.state().contents.insert(
-                format!("{}:{head}:.gitlab-ci.yml", n.lib),
-                b"test: {}".to_vec(),
-            );
-            world.forge.set_head_pipeline(
-                &pr,
-                "90",
-                FakePipeline {
-                    change: pr.clone(),
-                    project: n.lib.to_owned(),
-                    sha: Some(head.to_owned()),
-                    read_sha: None,
-                    git_ref: "refs/merge-requests/7/head".to_owned(),
-                    created: None,
-                    seconds: None,
-                    notes: Vec::new(),
-                },
-            );
-            world
-                .forge
-                .script_checks(n.lib, head, vec![vec![check("test", Conclusion::Success)]]);
-            let mut step = Step::new("s1", step_kind, Some(&issue));
-            step.state = StepState::Agreed;
-            step.mr = vec![pr.clone()];
-            step.head = vec![head.to_owned()];
+            let step = agreed_step(&world, "s1", step_kind, &issue, 7, head);
+            let pr = step.mr[0].clone();
             world
                 .run
                 .save_table(&StateTable::new(vec![step]))
                 .expect("table");
-            reviewed_at(&world.run.step_dir("s1").expect("dir"), head);
             let lifting = Self {
                 world,
                 kind,
@@ -417,6 +391,44 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                 .expect("pr")
                 .url
         }
+    }
+
+    /// Step `name` agreed on `lib`'s PR `number`, green and reviewed at `head`.
+    pub(in crate::implement_epic_commands::tests) fn agreed_step(
+        world: &World,
+        name: &str,
+        step_kind: StepKind,
+        issue: &str,
+        number: u32,
+        head: &str,
+    ) -> Step {
+        let n = names(world.forge.kind());
+        let pr = format!("{}{}{number}", n.lib, n.change);
+        world.forge.add_change(&pr, "feature", head);
+        world.forge.state().contents.insert(
+            format!("{}:{head}:.gitlab-ci.yml", n.lib),
+            b"test: {}".to_vec(),
+        );
+        world.forge.set_head_pipeline(
+            &pr,
+            &(number + 83).to_string(),
+            FakePipeline {
+                change: pr.clone(),
+                project: n.lib.to_owned(),
+                sha: Some(head.to_owned()),
+                git_ref: format!("refs/merge-requests/{number}/head"),
+                ..FakePipeline::default()
+            },
+        );
+        world
+            .forge
+            .script_checks(n.lib, head, vec![vec![check("test", Conclusion::Success)]]);
+        let mut step = Step::new(name, step_kind, Some(issue));
+        step.state = StepState::Agreed;
+        step.mr = vec![pr];
+        step.head = vec![head.to_owned()];
+        reviewed_at(&world.run.step_dir(name).expect("dir"), head);
+        step
     }
 
     /// `project`'s `main` owes one approval: the run's account may lift it

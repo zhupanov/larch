@@ -161,10 +161,7 @@ pub(in crate::implement_epic_commands::tests) mod approvals_restore_tests {
             "{printed:?}"
         );
         assert_eq!(value(&world), "2");
-        assert_eq!(
-            disk::unrestored(&state_dir(&world), None),
-            Vec::<PathBuf>::new()
-        );
+        assert_eq!(disk::unrestored(&state_dir(&world), None), Ok(Vec::new()));
         // Restored once: the next start prints nothing.
         assert_eq!(approvals(&start(&world, "second", 2)), Vec::<String>::new());
     }
@@ -272,7 +269,7 @@ pub(in crate::implement_epic_commands::tests) mod approvals_restore_tests {
         assert!(printed[0].starts_with("checkpoint "), "{printed:?}");
         assert!(approvals(&printed).is_empty(), "{printed:?}");
         assert_eq!(value(&world), "0");
-        assert_eq!(disk::unrestored(&state_dir(&world), None), [file]);
+        assert_eq!(disk::unrestored(&state_dir(&world), None), Ok(vec![file]));
     }
 
     /// A protocol-2 run whose step `s1` is agreed at PR 12, its note `note`.

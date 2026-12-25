@@ -129,6 +129,7 @@ fn world() -> World {
             alive,
             clock: Arc::clone(&clock),
             signalled: Arc::clone(&term),
+            waits: false,
         };
         state.lift_projects.insert(
             "g/p".to_owned(),

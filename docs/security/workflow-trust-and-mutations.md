@@ -1239,6 +1239,10 @@ caps lifts at `APPROVALS_LIFTS` per PR (3 by default) and asks the caller's
 authorization once more. It sends the agreed head as the merge's expected
 `sha` and changes no repository, protection, or ruleset setting. Its PR notes
 name only the authorization's kind and reference, never the operator's words.
+A lift on either forge sends only the merge method its requirement and its
+authorization were checked for (#9774). A refusal of that method ends the
+lift, and another method is another lift, checked, authorized and counted
+afresh.
 
 The run's GitHub calls name a branch in a URL only percent-encoded (#9755), so
 a `#`, `?` or `%` in its name cannot make them read the protection, rulesets
@@ -1261,8 +1265,24 @@ outside every run directory. Every exit, including HUP, INT and TERM, writes
 back each setting that still holds the lifted value and sets the paused MRs
 again. A setting a person changed meanwhile is left as it is. A lift left
 unfinished keeps the lock, and every approval read of the project reports it
-until `approvals restore` puts it back. Its notes, like GitHub's, never carry
+until a restore puts it back. Its notes, like GitHub's, never carry
 the operator's words.
+
+A stop signal ends a landing at once at an ordinary wait. From the moment a
+lift may change a setting until its restore has ended, and while an earlier
+lift is being recovered, the landing keeps its project's lock and ends only
+afterwards (#9774). It looks for a signal just before each privileged change.
+
+A protocol-2 landing first recovers its project (#9774). Holding the project's
+landing lock, and before it trusts or changes anything there, it restores each
+state file of that host and numeric project id not marked restored. A state
+directory, lock or state file it can't read, or a live process that holds the
+approvals lock, ends the landing with nothing changed; only a state directory
+that was never made counts as clean. An approvals lock is abandoned when its
+process has ended or runs a program other than larch, and a process whose
+program can't be read still holds it. A landing killed in the window thus
+leaves its record, and no later landing on that machine merges under its
+lowered settings.
 
 Under protocol 2, every session's start and every checkpoint run that restore
 over every leftover state file on the machine (#9200). A restore that leaves
@@ -1270,7 +1290,9 @@ anything lifted, or can't run, stops the run for the operator, and so does a
 landing whose lift was left behind. That landing also files an issue in the
 MR's project naming each setting still lifted and the call that restores it,
 so the project's maintainers learn of it even when the operator isn't
-watching. The issue names no operator words and no other project.
+watching. It does so before any log or file write that could fail, and reports
+such a failure beside the incident, never in its place. The issue names no
+operator words and no other project.
 
 The active Rust `ship pr` path reads repository state through `gix`,
 executes fetch, rebase, and push only through the closed Git CLI adapter, and

@@ -45,7 +45,9 @@ pub enum LiveLift {
 }
 
 /// What a read of the project `<host>_<project id>` must take into account:
-/// `None` when no lift is under way and none is left. A state directory or a
+/// `None` when no lift is under way and none is left.
+///
+/// A state directory or a
 /// lock that can't be read counts as left: it proves nothing restored.
 ///
 /// A state file counts as the live lift's when the project's lock is held
