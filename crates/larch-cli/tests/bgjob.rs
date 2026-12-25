@@ -1435,7 +1435,7 @@ fn a_dead_daemons_epic_job_is_recovered_only_once_its_nested_child_is_gone() {
     // The grace outlasts every wait below, so the child lives until the test
     // ends the grace.
     let (row, file) = start_landing(&sandbox, step, "600", "60", owner, &script);
-    let mut entry = read_entry(&row).expect("registry entry");
+    let entry = read_entry(&row).expect("registry entry");
     let nested = written_pid(&file);
     kill_daemon(&entry);
     // On a loaded machine a short chunk can end before it sent its TERM.
@@ -1449,7 +1449,8 @@ fn a_dead_daemons_epic_job_is_recovered_only_once_its_nested_child_is_gone() {
     assert_chunk_leaves_the_recovery(&sandbox, step, "1", nested);
 
     // With the grace over, the recovery itself kills the child, and only then
-    // reports the end.
+    // reports the end. The row must still be there for it.
+    let mut entry = read_entry(&row).expect("the row a chunk left");
     entry.teardown_grace_ms = Some(0);
     write_entry_at(&entry, Some(&sandbox.registry())).expect("row with no grace left");
     let settled = wait_once(&sandbox, step, &sandbox.session(step), "64");
