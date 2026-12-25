@@ -336,10 +336,8 @@ mod landing_rules_tests {
             world
                 .forge
                 .state()
-                .settings
-                .get_mut(&project)
-                .expect("settings")
-                .requires_checks = false;
+                .requires_checks
+                .insert(project.clone(), false);
             assert_eq!(
                 landed(&world).last().map(String::as_str),
                 Some(

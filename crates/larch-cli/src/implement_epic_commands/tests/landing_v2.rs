@@ -1108,8 +1108,9 @@ mod landing_v2_tests {
         let mut state = landing.world.forge.state();
         state.contents.clear();
         state.checks.clear();
+        state.requires_checks.insert(landing.project.clone(), false);
         let settings = state.settings.get_mut(&landing.project).expect("settings");
-        (settings.requires_checks, settings.merge_without_checks) = (false, true);
+        settings.merge_without_checks = true;
         drop(state);
         landing
     }

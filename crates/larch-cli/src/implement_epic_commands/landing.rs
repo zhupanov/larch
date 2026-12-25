@@ -5,15 +5,17 @@ use super::{
     CiWaitArgs, LandArgs, LandRecordArgs, Outcome, PostMergeArgs, Run, Verb,
     authorizing::{Authorized, authorize},
     binding::{Pace, with_forge},
-    gating::gated_wait,
+    gating::{gated_wait, gated_wait_after},
     land_check::{check_one, ci_line},
     locks::{Taken, alive, lock_dir, take, try_lock, unlock},
     read_file,
     scripted::{GitWorkspace, MergeInFailure, Workspace, await_head, merge_target_in},
     steps::{question_reads, step_op},
 };
+use larch_core::hex_lower;
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
+    ci_absence::Evidence,
     forge::{
         Approvals, Authorization, ChangeRequest, ChangeState, DefaultCi, Failure, FailureKind,
         ForgeKind, Gate, LiftMerge, LiftReport, LiftRequest, MergeResult, Mergeability, RebaseWait,
@@ -37,6 +39,7 @@ use larch_core::implement_epic::{
     timeline::{self, Holder, LandingNote, RequestKey, Stop, Waiter},
     utc_now, utc_seconds, waiting,
 };
+use sha2::{Digest as _, Sha256};
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::{
@@ -130,7 +133,12 @@ pub struct CiResult {
     pub lines: Vec<String>,
     /// The optional checks, by id, a protocol-2 wait stopped waiting for.
     pub waived: BTreeSet<String>,
+    /// What showed a protocol-2 wait on GitHub no CI.
+    pub absence: Option<Evidence>,
 }
+
+/// How a wait or a landing says that checks which should come did not (#9771).
+pub(super) const CI_UNSTARTED: &str = "CI never started";
 
 /// What ended a CI wait without a verdict.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -144,6 +152,10 @@ pub enum CiStopKind {
     TimedOut,
     /// The input or a forge write was refused, or a write failed.
     Refused,
+    /// Checks that should come never registered (GitHub, #9771).
+    Unstarted,
+    /// What the target requires can't be read (GitHub, #9771).
+    Unread,
 }
 
 /// A CI wait that ended without a verdict; read as text, it is `why`.
@@ -151,11 +163,17 @@ pub enum CiStopKind {
 pub struct CiStop {
     pub kind: CiStopKind,
     pub why: String,
+    /// The head, the target and the evidence of [`CiStopKind::Unstarted`].
+    pub shown: String,
 }
 
 impl CiStop {
     pub(super) const fn new(kind: CiStopKind, why: String) -> Self {
-        Self { kind, why }
+        Self {
+            kind,
+            why,
+            shown: String::new(),
+        }
     }
 
     fn read(error: &larch_core::implement_epic::forge::Failure) -> Self {
@@ -169,7 +187,8 @@ impl CiStop {
             CiStopKind::Closed => "closed PR",
             CiStopKind::Read => "failed CI read",
             CiStopKind::TimedOut => "CI timeout",
-            CiStopKind::Refused => "failed CI wait",
+            CiStopKind::Refused | CiStopKind::Unstarted => "failed CI wait",
+            CiStopKind::Unread => "unread requirement",
         };
         format!("{kind}: {}", self.why)
     }
@@ -218,8 +237,8 @@ pub async fn ci_wait(
     let project = project_of(pr)
         .ok_or_else(|| CiStop::new(CiStopKind::Refused, format!("`{pr}` is no PR")))?
         .to_owned();
-    let settings = forge
-        .settings(&project)
+    let requires_checks = forge
+        .requires_checks(&project)
         .await
         .map_err(|error| CiStop::read(&error))?;
     let start = pace.now();
@@ -244,7 +263,7 @@ pub async fn ci_wait(
             .await
             .map_err(|error| CiStop::read(&error))?;
         let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
-        match ci::decide(&checks, &retries, elapsed, settings.requires_checks) {
+        match ci::decide(&checks, &retries, elapsed, requires_checks) {
             Decision::Final(verdict) => {
                 let base = if verdict == CiVerdict::Green {
                     forge
@@ -264,6 +283,7 @@ pub async fn ci_wait(
                     verdict,
                     lines,
                     waived: BTreeSet::new(),
+                    absence: None,
                 });
             }
             Decision::Retry(jobs) => {
@@ -857,11 +877,23 @@ struct Attempt {
     settled: Option<(String, CiVerdict)>,
     /// The optional checks that wait stopped waiting for, by id.
     waived: BTreeSet<String>,
+    /// What showed that wait no CI (GitHub), good for its head and target.
+    absence: Option<Evidence>,
     /// The first read found the base stale: bringing it in is no advance.
     stale_start: Option<bool>,
     /// The advances of the target brought in.
     advances: u32,
 }
+
+/// What a lift is sent on: the PR, its head and target, the optional checks
+/// its CI wait left out, and what showed that wait no CI.
+type LiftFacts<'a> = (
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+    &'a BTreeSet<String>,
+    Option<&'a Evidence>,
+);
 
 enum Next {
     Again,
@@ -924,15 +956,14 @@ impl Lander<'_> {
         };
         self.log("wait", &text)?;
         // Under protocol 2 a landing always starts CI a configured head lacks.
-        let result = ci_wait_for(
-            self.forge,
-            self.pace,
-            protocol,
-            &attempt.pr,
-            &attempt.expected,
-            true,
-        )
-        .await;
+        let (pr, head) = (attempt.pr.as_str(), attempt.expected.as_str());
+        let result = if protocol == 2 {
+            let prior = attempt.absence.as_ref();
+            let notes = &mut Vec::new();
+            gated_wait_after(self.forge, self.pace, (pr, head), true, prior, notes).await
+        } else {
+            ci_wait(self.forge, self.pace, pr, head).await
+        };
         let result = match result {
             Err(stop)
                 if protocol == 2
@@ -940,9 +971,16 @@ impl Lander<'_> {
             {
                 return Ok(Some(Next::Again));
             }
+            Err(stop) if matches!(stop.kind, CiStopKind::Unstarted | CiStopKind::Unread) => {
+                if stop.kind == CiStopKind::Unstarted {
+                    self.red.push(format!("unstarted {pr} {}", stop.shown));
+                }
+                return Ok(Some(Next::Done(Some(Landing::Blocked(stop.why)))));
+            }
             result => result?,
         };
         attempt.waived.clone_from(&result.waived);
+        attempt.absence.clone_from(&result.absence);
         let end = match result.verdict {
             CiVerdict::Green | CiVerdict::None
                 if allow_none || result.verdict == CiVerdict::Green =>
@@ -995,20 +1033,31 @@ impl Lander<'_> {
             .settings(project)
             .await
             .map_err(|error| error.to_string())?;
-        let checks = match &gate {
-            Gate::Ours { checks, .. } => ci::waive(checks, &attempt.waived, false),
-            Gate::Absent => Vec::new(),
+        let (checks, unshown, present) = match &gate {
+            Gate::Ours {
+                checks, unshown, ..
+            } => (
+                ci::waive(checks, &attempt.waived, false),
+                unshown,
+                ci::given(checks),
+            ),
+            Gate::Absent(unshown) => (Vec::new(), unshown, BTreeSet::new()),
             Gate::NotYet | Gate::NoHead => return Ok(false),
         };
         let now = if checks.is_empty() {
             CiVerdict::None
         } else {
-            match ci::decide(&checks, &BTreeMap::new(), 0, repo.requires_checks) {
+            match ci::decide(&checks, &BTreeMap::new(), 0, false) {
                 Decision::Final(now) => now,
                 _ => return Ok(false),
             }
         };
-        let allowed = now != CiVerdict::None || repo.merge_without_checks;
+        let target = attempt.target.as_deref().unwrap_or_default();
+        let shown = self.forge.kind() != ForgeKind::GitHub
+            || attempt.absence.as_ref().is_some_and(|evidence| {
+                evidence.is_of(&attempt.expected, target) && evidence.saw(unshown, &present)
+            });
+        let allowed = now != CiVerdict::None || (repo.merge_without_checks && shown);
         Ok(*head == attempt.expected && now == *verdict && allowed)
     }
 
@@ -1707,9 +1756,9 @@ impl Lander<'_> {
             self.pace,
             self.run,
             &self.step,
-            &attempt.pr,
-            &attempt.agreed,
+            (&attempt.pr, &attempt.agreed),
             &attempt.waived,
+            attempt.absence.as_ref(),
         )
         .await?;
         let stale = match Checked::parse(&line) {
@@ -1769,14 +1818,16 @@ impl Lander<'_> {
         forge: &dyn RunForge,
         run: &Run,
         row: &Step,
-        (pr, head, target, waived): (&str, &str, Option<&str>, &BTreeSet<String>),
+        (pr, head, target, waived, absence): LiftFacts<'_>,
         owes: bool,
     ) -> Result<Option<Next>, String> {
         let stands: Result<bool, String> = async {
             let project = project_of(pr).unwrap_or_default();
             let read = |error: Failure| error.to_string();
             let repo = forge.settings(project).await.map_err(read)?;
-            if ci_line(forge, &repo, (pr, head, pr), waived)
+            let absence =
+                absence.filter(|evidence| evidence.is_of(head, target.unwrap_or_default()));
+            if ci_line(forge, &repo, (pr, head, pr), waived, absence)
                 .await?
                 .is_some()
             {
@@ -1815,11 +1866,13 @@ impl Lander<'_> {
         let (forge, run, row) = (self.forge, self.run, self.row);
         let target = attempt.target.clone();
         let waived = attempt.waived.clone();
+        let absence = attempt.absence.clone();
         let facts = (
             attempt.pr.as_str(),
             attempt.expected.as_str(),
             target.as_deref(),
             &waived,
+            absence.as_ref(),
         );
         if let Some(next) = Self::lift_stands(forge, run, row, facts, true).await? {
             return Ok(next);
@@ -1834,7 +1887,10 @@ impl Lander<'_> {
         let report = {
             let step = &self.step;
             let (pr, head) = (attempt.pr.as_str(), attempt.expected.as_str());
-            let (facts, stopped) = ((pr, head, target.as_deref(), &waived), &stopped);
+            let (facts, stopped) = (
+                (pr, head, target.as_deref(), &waived, absence.as_ref()),
+                &stopped,
+            );
             let asked = &asked;
             let still = move || -> std::pin::Pin<
                 Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>,
@@ -2430,6 +2486,7 @@ async fn land_held(
             target: lander.pre.targets.remove(pr),
             settled: None,
             waived: BTreeSet::new(),
+            absence: None,
             stale_start: None,
             advances: 0,
         };
@@ -2652,8 +2709,43 @@ pub async fn record_landing(
             lines.push(format!("findings {name} findings-{round}.md"));
             lines.push(format!("owner {name} why={why}"));
         }
-        Landing::Blocked(why) => lines.push(format!("blocked {name} {why}")),
+        Landing::Blocked(why) => {
+            lines.push(format!("blocked {name} {why}"));
+            lines.extend(never_started(forge, run, name, output, why).await?);
+        }
     }
+    Ok(lines)
+}
+
+/// What a landing blocked by `CI never started <PR>` asks for (#9771): a review
+/// owner once for each head, target and evidence, whose digest the step's note
+/// keeps,
+/// then the operator, by a question row holding the step.
+async fn never_started(
+    forge: &dyn RunForge,
+    run: &Run,
+    name: &str,
+    output: &str,
+    why: &str,
+) -> Result<Vec<String>, String> {
+    let shown = output.lines().find(|line| line.starts_with("unstarted "));
+    let (2, true, Some(shown)) = (run.protocol()?, why.starts_with(CI_UNSTARTED), shown) else {
+        return Ok(Vec::new());
+    };
+    // Its names are the PR's own, and the note holds instructions.
+    let digest = hex_lower(&Sha256::digest(shown));
+    let asked = format!("owner asked: CI {digest}");
+    let mut table = run.table()?;
+    let step = table.get_mut(name)?;
+    if step.note.split("; ").any(|part| part == asked) {
+        let why = format!("{why}: nothing changed since an owner was asked to correct it");
+        let question = super::waitlist::ask_once(run, &[name.to_owned()], &why)?;
+        return Ok(vec![format!("question {name} {question}")]);
+    }
+    step.note = lift::with_note(&step.note, &asked);
+    run.save_table(&table)?;
+    let mut lines = step_op(forge, run, name, &Op::Review).await?.lines;
+    lines.push(format!("owner {name} why=other"));
     Ok(lines)
 }
 
@@ -2815,8 +2907,8 @@ pub async fn post_merge(
     project: &str,
     commit: &str,
 ) -> Result<Vec<String>, String> {
-    let settings = forge
-        .settings(project)
+    let requires_checks = forge
+        .requires_checks(project)
         .await
         .map_err(|error| error.to_string())?;
     let start = pace.now();
@@ -2827,7 +2919,7 @@ pub async fn post_merge(
             .await
             .map_err(|error| error.to_string())?;
         let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
-        match ci::decide(&checks, &retries, elapsed, settings.requires_checks) {
+        match ci::decide(&checks, &retries, elapsed, requires_checks) {
             Decision::Final(verdict) => break (verdict, checks),
             Decision::Retry(_) if elapsed >= limits::POST_MERGE_SECONDS => {
                 break (CiVerdict::Red, checks);
@@ -2853,6 +2945,25 @@ pub async fn post_merge(
         .map_err(|error| error.to_string())?;
     lines.extend(tags.into_iter().map(|tag| format!("tag {tag}")));
     Ok(lines)
+}
+
+/// Whether a wait of `project`'s default branch with no pipeline goes on.
+/// Only GitHub's required checks keep it going: on GitLab the setting is the
+/// merge request's pipeline, and the default branch may run none.
+async fn awaits_checks(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    limit_at: i64,
+    notes: &mut Vec<String>,
+    project: &str,
+) -> Result<bool, String> {
+    if forge.kind() != ForgeKind::GitHub {
+        return Ok(false);
+    }
+    patient(pace, limit_at, "required checks", notes, || {
+        forge.requires_checks(project)
+    })
+    .await
 }
 
 /// Protocol 2's wait for the default branch's own CI on a merge commit
@@ -2882,10 +2993,7 @@ pub async fn post_merge_v2(
     })
     .await?;
     let branch = settings.default_branch.clone();
-    // Only GitHub's required checks keep a wait with no pipeline going: on
-    // GitLab the setting is the merge request's pipeline, and the default
-    // branch may run none.
-    let requires_checks = settings.requires_checks && forge.kind() == ForgeKind::GitHub;
+    let requires_checks = awaits_checks(forge, pace, limit_at, &mut notes, project).await?;
     let mut own: BTreeMap<String, u32> = BTreeMap::new();
     // The latest retry of each job.
     let mut new_jobs: Vec<RetriedJob> = Vec::new();

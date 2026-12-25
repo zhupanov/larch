@@ -137,6 +137,7 @@ By `next <verdict>`:
 - `escalate infra`: a question row holding the step.
 - `escalate stuck no-reviewer <why>`: the outage rule, then a successor `--why stuck`.
 - `escalate stuck split <file>`: *A split*.
+- `escalate stuck CI never started <PR> …`: a question row holding the step, with the why. Start no successor.
 - Any other `escalate stuck`: a successor `--why stuck`, with the why in its context.
 - Each `found <text>` line: `found --run $RUN --kind work --step <step> --project <project> --title <title> --body-file <file> --against <step>` (`--against none` for work no merged step left).
 - `remainder linked <steps>` needs nothing. `remainder add <new> <issue> <step> <note>`: `add --run $RUN --step <new> --kind issue --issue <issue> --blocked-by <step> --note <note>`.
@@ -169,6 +170,8 @@ A `merge_after`, a check around the merge, an approval, a `blocked` landing and 
 - `review-required`: it waits on its approval row.
 - `owner <step> why=conflict|red`: the red is counted once; a reformat became an issue step (`fallback`); a review owner (*Act on every `next` line*) with that `--why`.
 - `blocked <step> no review of <head>: <why>`, a `<PR> retargeted` among them: the step is still agreed, and would only be landed again. Return it with `step --run $RUN review <step>`, then start a review owner `--why other`, the line in its context. With its 3 review rounds used it hands back `escalate: question`, for the operator. `its review unread`, an unmet `blocked_by` or `merge_after`, or `can't be read again`: land again later. A landing still running: wait. `tries 5` or `base keeps moving <PR>`: land again later. `merge outcome unknown <PR>`: land again later, up to 30 minutes on; it checks the PR and sends no second merge before then. `<PR> merged at <head>, not at <head>`: the merged head is not the agreed one; read the PR, record nothing as merged, and ask the operator. Each later landing says it again until the step agrees to the merged head, or the operator settles it and deletes `merge-sent.tsv` in the step's directory. `is queued at`: the same.
+- `blocked <step> CI never started <PR>`: checks that should run at the head never came. With `owner <step> why=other`, start a review owner `--why other`, the line in its context. With `question <step> <ref>`, nothing changed since such an owner: the operator has the question, so start none.
+- `blocked <step> <what> can't be read <PR>`, about what a branch requires or the PR's earlier heads: a question row holding the step.
 - `blocked <step> left-lifted <why>`: wind down `blocked` (*Ending early*), the line in its why.
 - A note asking for another round before landing: a review owner `--why other` (none while draining).
 

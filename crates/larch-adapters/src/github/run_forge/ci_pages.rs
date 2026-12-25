@@ -49,6 +49,16 @@ pub fn run_entry(run: &Value) -> Result<(), &'static str> {
     stated(run, &["startup_failure"])
 }
 
+/// [`run_entry`], and what the run was started for.
+///
+/// # Errors
+/// As [`run_entry`]; also `event` and `path`.
+pub fn started_run_entry(run: &Value) -> Result<(), &'static str> {
+    run_entry(run)?;
+    worded(run, "event")?;
+    worded(run, "path")
+}
+
 /// [`run_entry`], and what tells whether the run is the default branch's own.
 ///
 /// # Errors

@@ -3736,6 +3736,7 @@ mod gitlab_tests {
             seconds,
             project,
             notes,
+            unshown: _,
         } = harness
             .run(forge.gating_ci(change, HEAD))
             .expect("merged results")
@@ -3769,7 +3770,7 @@ mod gitlab_tests {
         );
         assert_eq!(
             harness.run(forge.gating_ci(change, HEAD)).expect("absent"),
-            Gate::Absent
+            Gate::Absent(larch_core::implement_epic::ci_absence::Unshown::default())
         );
         for (why, gate) in [
             ("neither head nor pipeline", Gate::NoHead),
