@@ -557,6 +557,7 @@ fn write_protocol(
 ) -> Result<(), String> {
     run.write("protocol", &format!("{protocol}\n"))?;
     if protocol == 2 {
+        run.write(super::unfinished::KEPT_HERE, "1\n")?;
         run.write(draft::PARALLEL_TSV, &draft::render_parallel(body))?;
         if let Some((_, started)) =
             blocks::read_block(body, "state").and_then(|content| blocks::read_writer(&content))

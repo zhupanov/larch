@@ -140,6 +140,7 @@ mod unfinished_tests {
     fn what_an_earlier_larch_left_is_told_or_asked_about() {
         let none = Traces {
             marked: false,
+            recorded: false,
             unlisted: false,
             approval: false,
         };
@@ -173,6 +174,14 @@ mod unfinished_tests {
             read(StepState::Agreed, 0, &agreed, marked),
             Earlier::Unclear(_)
         ));
+        let recorded = Traces {
+            recorded: true,
+            ..none
+        };
+        assert_eq!(
+            read(StepState::Agreed, 1, &agreed, recorded),
+            Earlier::Nothing
+        );
         let more = parsed("more", 1, "1");
         assert_eq!(read(StepState::Review, 1, &more, none), Earlier::Nothing);
         assert!(matches!(

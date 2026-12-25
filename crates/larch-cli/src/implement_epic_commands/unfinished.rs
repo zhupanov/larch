@@ -25,6 +25,10 @@ pub(super) const RECORDING: &str = "recording.json";
 /// The hand-back of that recording, as it was when it began.
 const HANDBACK_COPY: &str = "recording.md";
 
+/// The run's mark that every `record` in it keeps a [`RECORDING`]: a run an
+/// earlier larch started has none.
+pub(super) const KEPT_HERE: &str = "recordings-kept";
+
 /// The unfinished recording in the step directory `dir`; `None` once its
 /// receipt is there.
 ///
@@ -124,7 +128,7 @@ pub(super) fn resumed(
     let row = table.get(step);
     let refused = |why: &str, act: &str| {
         format!(
-            "{step} has an unfinished recording of a {} hand-back ({}): {why}. {act}. To give the recording up instead, move {} aside: the step then stays as the state has it",
+            "{step} has an unfinished recording of its `{}` hand-back ({}): {why}. {act}. To give the recording up instead, move {} aside: the step then stays as the state has it",
             kept.verdict,
             kept.left(row),
             dir.join(RECORDING).display()
@@ -162,7 +166,8 @@ pub(super) fn begin(
     moves: &[Move],
     identity: &Identity<'_>,
 ) -> Result<(), String> {
-    let rows = rows(&run.table()?, &run.lists(), handback, moves);
+    // After a forge failure, from the moves it kept.
+    let rows = rows(&run.saved_table()?, &run.lists(), handback, moves);
     write(run, dir, handback, moves, identity, rows)
 }
 
@@ -216,6 +221,10 @@ pub(super) fn adopt(
     };
     let carried = fs::read_to_string(dir.join(super::round_files::CARRIED)).unwrap_or_default();
     let ours = |name: &str| !carried.lines().any(|line| line == name);
+    // Each larch that records in a run it marked keeps what it begins.
+    if run.exists(KEPT_HERE) && ours("handback.md") {
+        return Ok(false);
+    }
     let written = super::recording::modified(&dir.join("handback.md"))?;
     // The mark has whole seconds, so an equal one proves nothing.
     let marked = ours(HANDBACK_RECORDED)
@@ -225,6 +234,9 @@ pub(super) fn adopt(
             .is_some_and(|mark| mark > written);
     let traces = Traces {
         marked,
+        // The step is where a receipt of the same text says it is.
+        recorded: last_record(&fs::read_to_string(dir.join(RECORDED)).unwrap_or_default())
+            .is_some_and(|last| last.digest == identity.digest),
         unlisted: ours("handback.md") && !run.lists().running.contains(step),
         approval: run.waiting()?.iter().any(|row| {
             row.kind == WaitingKind::Approval

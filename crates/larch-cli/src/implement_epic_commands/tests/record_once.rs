@@ -525,6 +525,179 @@ mod record_once_tests {
         assert_eq!(recorded(&world, "s3").len(), 1);
     }
 
+    /// Record `step` with no receipt possible, as a crash right after the
+    /// save of the state leaves it, and make the receipt possible again.
+    fn interrupted(world: &World, step: &str) {
+        let receipt = dir(world, step).join("recorded.tsv");
+        let earlier = fs::read(&receipt).ok();
+        let _ = fs::remove_file(&receipt);
+        fs::create_dir(&receipt).expect("no receipt");
+        record(world, step).expect_err("no receipt");
+        fs::remove_dir(&receipt).expect("receipt");
+        if let Some(bytes) = earlier {
+            fs::write(&receipt, bytes).expect("receipt");
+        }
+    }
+
+    /// The state as saved, an unfinished recording's too.
+    fn saved(world: &World, step: &str) -> Step {
+        StateTable::parse_for(&world.run.read("state.tsv"), 2)
+            .expect("table")
+            .get(step)
+            .expect("step")
+            .clone()
+    }
+
+    fn next_lines(world: &World) -> Vec<String> {
+        lines(steps::next(&world.run))
+    }
+
+    #[test]
+    fn an_interrupted_record_counts_its_reds_once_on_both_forges() {
+        for kind in KINDS {
+            let world = world(kind);
+            write(
+                &world,
+                "s3",
+                &form(kind, "s3", "agreed", &[("red_after", "1")]),
+            );
+            interrupted(&world, "s3");
+            assert_eq!(saved(&world, "s3").red_after, 1);
+            interrupted(&world, "s3");
+            // Another command's save keeps what the recording saved.
+            let table = world.run.table().expect("table");
+            assert_eq!(table.get("s3").expect("s3").state, StepState::Doing);
+            world.run.save_table(&table).expect("save");
+            assert_eq!(saved(&world, "s3").state, StepState::Agreed);
+
+            assert_eq!(lines(record(&world, "s3")), ["next agreed"]);
+            assert_eq!(row(&world, "s3").red_after, 1);
+            assert!(!dir(&world, "s3").join("recording.json").exists());
+            replays(&world, "s3", "agreed");
+            // A later owner's reds are added.
+            fs::write(dir(&world, "s3").join("brief-own-2.md"), "x").expect("brief");
+            let text = form(kind, "s3", "agreed", &[("red_after", "2")]);
+            write(&world, "s3", &text);
+            world.run.write("running", "s2\ns3\ns4\n").expect("running");
+            let mut table = world.run.table().expect("table");
+            table.get_mut("s3").expect("s3").state = StepState::Review;
+            world.run.save_table(&table).expect("save");
+            interrupted(&world, "s3");
+            assert_eq!(lines(record(&world, "s3")), ["next agreed"]);
+            assert_eq!(row(&world, "s3").red_after, 3);
+        }
+    }
+
+    #[test]
+    fn an_agreement_without_its_approval_row_lands_and_frees_nothing_on_both_forges() {
+        for kind in KINDS {
+            let world = world(kind);
+            let mr = pr(kind, 50);
+            let landing = format!("review-required {mr} needs a person");
+            let mut table = world.run.table().expect("table");
+            let mut dependent = Step::new("s5", StepKind::Issue, Some(&issue(kind, 5)));
+            dependent.blocked_by = vec!["s4:agreed".to_owned()];
+            table.steps.push(dependent);
+            world.run.save_table(&table).expect("table");
+            let owed = [("landing", landing.as_str()), ("blocking", "-")];
+            let text = form(kind, "s4", "review-required", &owed);
+            write(&world, "s4", &text);
+            interrupted(&world, "s4");
+            // As a larch that saved the agreement first would leave it.
+            world.run.write("waiting.tsv", "").expect("waiting");
+            assert_eq!(saved(&world, "s4").state, StepState::Agreed);
+            assert_eq!(world.run.lists().running, ["s2", "s3"]);
+            let next = next_lines(&world);
+            assert!(
+                next.iter().any(|line| line.starts_with(
+                    "recording s4 review-required: the state is saved; left its waiting row"
+                )) && !next.iter().any(|line| line.contains("land s4")
+                    || line.contains("start s5")
+                    || line.contains("review s4")),
+                "{next:?}"
+            );
+            assert_eq!(next.last().map(String::as_str), Some("wait"));
+
+            // An edited hand-back, or a later owner's, is not that one.
+            write(&world, "s4", &text.replace("contested: 0", "contested: 1"));
+            let why = record(&world, "s4").expect_err("edited");
+            assert!(
+                why.contains("not the hand-back whose recording began")
+                    && why.contains("left its waiting row"),
+                "{why}"
+            );
+            let step = dir(&world, "s4");
+            let copy = fs::read_to_string(step.join("recording.md")).expect("copy");
+            assert_eq!(copy, text);
+            write(&world, "s4", &copy);
+            fs::write(step.join("brief-own-2.md"), "x").expect("brief");
+            let why = record(&world, "s4").expect_err("later owner");
+            assert!(why.contains("`s4 own 2`"), "{why}");
+            fs::remove_file(step.join("brief-own-2.md")).expect("brief");
+
+            let lines = lines(record(&world, "s4"));
+            assert_eq!(
+                lines,
+                [format!("approval {mr}"), "next review-required".to_owned()]
+            );
+            let rows = world.run.waiting().expect("waiting");
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].holds, ["s4"]);
+            assert_eq!(row(&world, "s4").state, StepState::Agreed);
+            // A new hand-back can't use the exception on the agreed row.
+            write(&world, "s4", &text.replace("contested: 0", "contested: 1"));
+            let why = record(&world, "s4").expect_err("agreed");
+            assert!(why.contains("already in review"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_change_since_an_interrupted_record_is_refused_and_named() {
+        let world = world(ForgeKind::GitHub);
+        write(&world, "s3", &form(ForgeKind::GitHub, "s3", "agreed", &[]));
+        interrupted(&world, "s3");
+        let text = world.run.read("state.tsv");
+        let mut table = StateTable::parse_for(&text, 2).expect("table");
+        table.get_mut("s3").expect("s3").state = StepState::Dropped;
+        world
+            .run
+            .write("state.tsv", &table.render())
+            .expect("state");
+        let why = record(&world, "s3").expect_err("changed");
+        assert!(
+            why.starts_with(
+                "s3 has an unfinished recording of its `agreed` hand-back (left the fields"
+            ) && why.contains("something else changed the step, now dropped, since"),
+            "{why}"
+        );
+        world.run.write("state.tsv", &text).expect("state");
+        assert_eq!(lines(record(&world, "s3")), ["next agreed"]);
+    }
+
+    /// What a larch before #9790 left, which kept no `recording.json`.
+    #[test]
+    fn an_earlier_larchs_partial_record_is_finished_or_asked_about() {
+        for marked in [true, false] {
+            let world = world(ForgeKind::GitHub);
+            let red = [("red_after", "1")];
+            write(&world, "s3", &form(ForgeKind::GitHub, "s3", "agreed", &red));
+            interrupted(&world, "s3");
+            let step = dir(&world, "s3");
+            fs::remove_file(step.join("recording.json")).expect("earlier");
+            let mark = step.join("handback-recorded");
+            if marked {
+                fs::write(&mark, "2999-01-01T00:00:00Z\n").expect("mark");
+                assert_eq!(lines(record(&world, "s3")), ["next agreed"]);
+            } else {
+                fs::remove_file(&mark).expect("mark");
+                let why = record(&world, "s3").expect_err("unclear");
+                assert!(why.contains("holds the step"), "{why}");
+                assert_eq!(world.run.waiting().expect("waiting")[0].holds, ["s3"]);
+            }
+            assert_eq!(row(&world, "s3").red_after, 1);
+        }
+    }
+
     /// Acceptance 10: protocol 1 on a resumed version-58 fixture records
     /// twice, and a forge failure is exit 1.
     #[test]
