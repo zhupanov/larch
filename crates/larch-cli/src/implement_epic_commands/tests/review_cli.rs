@@ -1137,6 +1137,7 @@ fi
             let review = || setup.args(&clone, "review", "1");
             let names = names(kind);
             let missing = format!("{}{}99", names.app, names.change);
+            let with_missing = format!("{},{missing}", setup.prs[0]);
             let thread = findings.display().to_string();
             let before = format!("{full},{full}");
             for (role, field, value, why) in [
@@ -1157,8 +1158,8 @@ fi
                 ("check", "only", "x", "no finding number"),
                 ("check", "for", "gemini", "names no CLI"),
                 ("review", "step", "nope", "no step `nope`"),
-                ("review", "step", "s2", "has no issue"),
-                ("review", "prs", &missing, "cannot read"),
+                ("review", "step", "s2", "is step s1's, not step s2's"),
+                ("review", "prs", &with_missing, "cannot read"),
                 ("review", "post", &missing, "--post"),
                 ("review", "post", &setup.prs[1], "not the step's first PR"),
             ] {
@@ -2221,6 +2222,31 @@ fi
         }
     }
 
+    /// #9786: `--prs` and `--post` that name one foreign PR, with a reservation
+    /// of it made before the first hand-back, start no call and post nothing.
+    #[test]
+    fn a_foreign_pr_given_throughout_gets_no_evidence() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let mut table = setup.run.table().expect("table");
+            table.get_mut("s1").expect("s1").mr = Vec::new();
+            setup.run.save_table(&table).expect("table");
+            let foreign = setup.prs[0].clone();
+            setup.step_file("round-1", &format!("2026-12-01T00:00:00Z\t{foreign}\n"));
+            for post in [None, Some(foreign.clone())] {
+                let error = setup.refusal(&ReviewCliArgs {
+                    prs: Some(foreign.clone()),
+                    post,
+                    ..setup.args(&clone, "review", "1")
+                });
+                assert!(error.contains("is not shown to be step s1's"), "{error}");
+            }
+            assert!(!setup.started());
+            assert!(setup.bodies(&foreign).is_empty());
+        }
+    }
+
     /// A compiled list alone shows no head read, and a record whose answers are
     /// gone still holds its PRs' order.
     #[test]
@@ -2244,7 +2270,7 @@ fi
             fs::remove_file(setup.dir().join("findings-1-codex.md")).expect("lost");
             check.prs = Some(format!("{},{}", setup.prs[1], setup.prs[0]));
             let error = setup.refusal(&check);
-            assert!(error.contains("round 1 read "), "{error}");
+            assert!(error.contains("is not step s1's first PR"), "{error}");
         }
     }
 

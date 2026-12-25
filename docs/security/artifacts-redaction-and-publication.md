@@ -765,6 +765,19 @@ files keep their text as written. The timeline comment writes paths of the run
 directory, and of a sibling run's whose name begins with its name, relative to
 it.
 
+## `/implement-epic` round files
+
+Only a step's public round files are posted on its PR (#9786): findings,
+triages, threads, votes, outages, answers, decisions, marks, reviewers'
+sessions, Codex totals and a round's inputs. Each is told by its exact name and
+checked for what its kind must hold, on every path that posts one. The file is
+read only when it is a regular file directly in the step directory, so a link
+leads to nothing. Briefs, logs, hand-backs, raw reviewer output and transcripts
+have no public name and are never posted. A refusal names the file, its kind or
+the PR, never the text. What passes is posted through the shared redaction. The
+list and the destination are in
+[Round files on a PR](../implement-epic.md#round-files-on-a-pr).
+
 ## `/implement-epic` session comments and carried files
 
 Each write of a session's `timeline`, `anomalies` or `costs` comment is one

@@ -134,7 +134,9 @@ pub(super) async fn hold_prs(
     prs: &[String],
 ) -> Result<(), String> {
     let dir = run.step_dir(step)?;
-    let files = trusted(&dir)?;
+    // A list of carried copies that cannot be read, which the fetch mends,
+    // lets no local file show anything.
+    let files = trusted(&dir).unwrap_or_default();
     let known = known(run, step, &files)?;
     for pr in prs.iter().filter(|pr| !known.contains(pr)) {
         let change = forge.read_change(pr).await;

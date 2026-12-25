@@ -1,6 +1,8 @@
-//! Which files of a step are public round files (#9786): their names, by the
-//! exact grammar of each kind, and what each must hold. Every post and every
-//! file taken from a PR passes here, so a brief, a log or a hand-back is none.
+//! Which files of a step are public round files (#9786).
+//!
+//! Their names, by the exact grammar of each kind, and what each must hold.
+//! Every post and every file taken from a PR passes here, so a brief, a log or
+//! a hand-back is none.
 
 use super::{
     answers,
@@ -188,18 +190,26 @@ fn decided_in_form(text: &str) -> bool {
         && filled(text).all(|line| is_heading(line) || line.starts_with("fix: "))
 }
 
-/// Whether `text` tells discussion `k`'s outage: `settle`'s `outage <k> …`
-/// lines, or a failed party's `<party>: <why>` or `none: <why>` a line.
+/// Whether `text` tells discussion `k`'s outage: `settle`'s `outage <k> fix`,
+/// the open items' numbers, and why each party's call failed, a line each.
 fn outage_in_form(text: &str, k: u32) -> bool {
-    let settled = format!("outage {k} ");
-    let told = |line: &str| {
-        line.strip_prefix(&settled)
-            .is_some_and(|rest| matches!(rest.trim(), "opus due" | "opus voted" | "fix"))
-            || line.split_once(": ").is_some_and(|(party, why)| {
-                (party == "none" || Cli::parse(party).is_some()) && !why.trim().is_empty()
-            })
-    };
-    filled(text).next().is_some() && filled(text).all(told)
+    let mut lines = filled(text).map(str::trim_end);
+    let settled = lines.next() == Some(format!("outage {k} fix").as_str());
+    let items = lines
+        .next()
+        .and_then(|line| line.strip_prefix("items: "))
+        .is_some_and(|items| {
+            items
+                .split(',')
+                .all(|item| settle::number(item.trim()).is_some())
+        });
+    let failed: Vec<bool> = lines
+        .map(|line| {
+            line.split_once(": ")
+                .is_some_and(|(party, _)| Cli::parse(party).is_some())
+        })
+        .collect();
+    settled && items && !failed.is_empty() && !failed.contains(&false)
 }
 
 /// Whether `text` is in the form of a file named `name`, by the two alone: how

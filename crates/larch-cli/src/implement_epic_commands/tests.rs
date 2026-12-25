@@ -56,6 +56,7 @@ mod post_merge_v2;
 mod prices;
 mod protocol;
 mod publications;
+mod publishing;
 mod question_identity;
 mod real_paths;
 mod real_trees;
