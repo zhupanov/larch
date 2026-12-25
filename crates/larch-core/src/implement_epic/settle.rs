@@ -29,7 +29,7 @@ pub fn reads(name: &str) -> bool {
 }
 
 /// A number written plainly: digits with no leading zero, 1 or more.
-fn number(text: &str) -> Option<u32> {
+pub(super) fn number(text: &str) -> Option<u32> {
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) || text.starts_with('0') {
         return None;
     }

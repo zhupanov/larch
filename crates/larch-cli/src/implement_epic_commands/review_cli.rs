@@ -1456,7 +1456,11 @@ async fn post_codex_total(
     pr: &str,
     file: &str,
 ) -> String {
-    match post_once(forge, step, dir, (pr, file), None).await {
+    let posted = match read_file(&dir.join(file)) {
+        Ok(content) => post_once(forge, step, &[], (pr, file), &content, None).await,
+        Err(why) => Err(why),
+    };
+    match posted {
         Ok(true) => format!("posted {file} there already"),
         Ok(false) => format!("posted {file}"),
         Err(why) => format!("unposted {file} {why}"),

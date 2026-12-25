@@ -641,40 +641,50 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
         .as_deref()
         .ok_or_else(|| "round-post needs --pr under protocol 2".to_owned())?;
     check_pr(&run, pr)?;
-    let Context { dir, migrated, .. } = Context::new(&run, &args.step, &[])?;
+    let context = Context::new(&run, &args.step, &[pr.to_owned()])?;
     if !rounds::is_round_file_name(&args.file) {
         return Err(format!("`{}` is not a round file name", args.file));
     }
+    let text = read_file(&context.dir.join(&args.file))?;
     if let Some(round) = rounds::triage_round(&args.file) {
-        settle::check_triage(round, &settle_files(&dir)?, migrated)
+        let mut files = settle_files(&context.dir)?;
+        // The text checked is the one posted, whatever the file holds by then.
+        files.insert(args.file.clone(), text.clone());
+        settle::check_triage(round, &files, context.migrated)
             .map_err(|faults| format!("{} was not posted: {}", args.file, faults.join("; ")))?;
+    } else if args.file.starts_with("triage-") {
+        return Err(format!(
+            "{} was not posted: a triage is named `triage-<n>.md`, <n> a round's number with no leading zero",
+            args.file
+        ));
     }
     with_forge(&run.epic(), async |forge, _| {
         let what = args.what.as_deref();
-        let there = post_once(forge, &args.step, &dir, (pr, &args.file), what).await?;
+        let place = (pr, args.file.as_str());
+        let there = post_once(forge, &args.step, &context.prs, place, &text, what).await?;
         let word = if there { "there" } else { "posted" };
         Ok(Outcome::ok(vec![format!("{word} {pr} {}", args.file)]))
     })
 }
 
-/// Post `file` of the step directory on `pr`, once, saying what it is with
-/// `what` (else from its name): `true` when the run's account posted the same
-/// text of it there already, nothing posted. So a post that landed and was
-/// refused all the same is not posted twice (#9465).
+/// Post `content` as `file` on `pr`, once, saying what it is with `what` (else
+/// from its name): `true` when the run's account posted the same text of it
+/// there already, nothing posted. So a post that landed and was refused all
+/// the same is not posted twice (#9465). A triage is judged by the comments of
+/// `prs`, the step's PRs as [`fetch`] reads them, `pr` among them (#9851).
 ///
 /// # Errors
-/// A file that cannot be read, a triage that would not count, a forge read or
-/// post that fails.
+/// A triage that would not count, a forge read or post that fails.
 pub(super) async fn post_once(
     forge: &dyn RunForge,
     step: &str,
-    dir: &Path,
+    prs: &[String],
     (pr, file): (&str, &str),
+    content: &str,
     what: Option<&str>,
 ) -> Result<bool, String> {
-    let content = read_file(&dir.join(file))?;
     let what = what.map_or_else(|| rounds::describe(file), str::to_owned);
-    let body = rounds::compose_protocol_two_comment(step, file, &what, &content)?;
+    let body = rounds::compose_protocol_two_comment(step, file, &what, content)?;
     // The GitHub adapter posts the text redacted, GitLab's as written.
     let kept = match forge.kind() {
         ForgeKind::GitHub => {
@@ -683,13 +693,15 @@ pub(super) async fn post_once(
         ForgeKind::GitLab => body.clone(),
     };
     let account = run_account(forge).await?;
-    let comments = comments_of(forge, &[pr.to_owned()]).await?;
-    let there = rounds::posted_already(step, &kept, &comments, &account);
+    let there = if rounds::triage_round(file).is_some() {
+        let comments = comments_of(forge, prs).await?;
+        rounds::triage_there(step, file, &kept, &comments, &account)
+            .map_err(|why| format!("{file} was not posted: {why}"))?
+    } else {
+        let comments = comments_of(forge, &[pr.to_owned()]).await?;
+        rounds::posted_already(step, &kept, &comments, &account)
+    };
     if !there {
-        if rounds::triage_round(file).is_some() {
-            rounds::triage_would_count(step, &kept, &comments, &account)
-                .map_err(|why| format!("{file} was not posted: {why}"))?;
-        }
         forge
             .post_comment(pr, &body)
             .await

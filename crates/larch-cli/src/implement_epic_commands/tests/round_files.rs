@@ -17,7 +17,7 @@ mod round_files_tests {
     };
     use larch_core::implement_epic::{
         forge::{Account, Comment, ForgeKind, RunForge},
-        rounds::{compose_comment, parse_comment},
+        rounds::{compose_comment, compose_protocol_two_comment, parse_comment},
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_core::redact_issue_text_outbound;
@@ -273,6 +273,97 @@ mod round_files_tests {
                 );
                 assert_eq!(bodies(&world, &pr), before);
             }
+        }
+    }
+
+    /// #9851: a triage's name gives its round one way only, so no other name
+    /// passes the check of a valid one beside it.
+    #[test]
+    fn a_triage_of_another_name_is_not_posted() {
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            let write =
+                |file: &str, text: &str| fs::write(dir(&world).join(file), text).expect(file);
+            write("findings-2-codex.md", "## 1. blocking: a\nwhere: x\n");
+            write("triage-2.md", &triage("codex", "a"));
+            write("triage-02.md", &triage("codex,opus", "a"));
+            let why = try_post(&world, &pr, "triage-02.md").expect_err("not its name");
+            assert!(why.starts_with("triage-02.md was not posted: "), "{why}");
+            assert_eq!(bodies(&world, &pr), [""; 0]);
+        }
+    }
+
+    /// #9851: a triage whose redaction on GitHub drops the closing fence
+    /// would restore nothing, so it is not posted, nor said to be there when
+    /// an earlier larch posted it.
+    #[test]
+    fn a_triage_the_forge_would_cut_is_not_posted() {
+        let (world, pr, _) = world(ForgeKind::GitHub);
+        let write = |file: &str, text: &str| fs::write(dir(&world).join(file), text).expect(file);
+        write("findings-2-codex.md", "## 1. blocking: a\nwhere: x\n");
+        let key = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+        let text = format!("{}{key}\nsecret\n", triage("codex", "a"));
+        write("triage-2.md", &text);
+        let refused = || {
+            assert_eq!(
+                try_post(&world, &pr, "triage-2.md").expect_err("no readable comment"),
+                "triage-2.md was not posted: its comment, as the forge keeps it, can't be read back"
+            );
+        };
+        refused();
+        assert_eq!(bodies(&world, &pr), [""; 0]);
+        own(&world, &pr, "triage-2.md", &text);
+        let whole = compose_protocol_two_comment("s1", "triage-2.md", "Triage of round 2", &text)
+            .expect("body");
+        let cut = redact_issue_text_outbound(&whole).expect("redacted");
+        assert_eq!(parse_comment("s1", &cut), None, "{cut}");
+        world
+            .forge
+            .state()
+            .changes
+            .get_mut(&pr)
+            .expect("pr")
+            .comments[0]
+            .body = cut;
+        refused();
+        assert_eq!(bodies(&world, &pr).len(), 1);
+    }
+
+    /// #9851: a triage is judged by every PR of the step, as a fetch reads
+    /// them: the round's thread on one PR fixes the triage on the other.
+    #[test]
+    fn a_triage_is_judged_by_every_pr_of_the_step() {
+        for kind in KINDS {
+            let (world, first, second) = world(kind);
+            let mut table = world.run.table().expect("table");
+            let step = table.get_mut("s1").expect("s1");
+            step.mr = vec![first.clone(), second.clone()];
+            step.head = vec!["abcdef1".to_owned(), "abcdef2".to_owned()];
+            world.run.save_table(&table).expect("table");
+            let write =
+                |file: &str, text: &str| fs::write(dir(&world).join(file), text).expect(file);
+            write("findings-2-codex.md", "## 1. blocking: a\nwhere: x\n");
+            let used = triage("codex", "a");
+            own(&world, &first, "triage-2.md", &used);
+            own(&world, &second, "discuss-2-1.md", "a\n");
+            write("triage-2.md", &triage("codex", "another"));
+            for pr in [&first, &second] {
+                let why = try_post(&world, pr, "triage-2.md").expect_err("counts for nothing");
+                assert!(why.contains("of triage-2.md counts"), "{why}");
+            }
+            write("triage-2.md", &used);
+            assert_eq!(
+                post(&world, &second, "triage-2.md"),
+                [format!("there {second} triage-2.md")]
+            );
+            assert_eq!(bodies(&world, &first).len(), 1);
+            assert_eq!(bodies(&world, &second).len(), 1);
+            fs::remove_file(dir(&world).join("triage-2.md")).expect("removed");
+            lines(round_fetch(&fetch_args(&world, &[])));
+            assert_eq!(
+                fs::read_to_string(dir(&world).join("triage-2.md")).expect("triage"),
+                used
+            );
         }
     }
 
