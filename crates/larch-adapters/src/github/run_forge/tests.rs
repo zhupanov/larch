@@ -3416,6 +3416,12 @@ mod github_run_forge_tests {
             ("Build release", "cancelled"),
             ("Checkout gitleaks source", "cancelled"),
         ]);
+        let cleanup_failed = steps(&[
+            ("Set up job", "success"),
+            ("Run actions/checkout@v4", "success"),
+            ("Run tests", "cancelled"),
+            ("Post Run actions/checkout@v4", "failure"),
+        ]);
         let ended = json!([limit, stopped]);
         for (steps, notes, infra, why) in [
             (steps(&checkout), &ended, true, "the time limit"),
@@ -3442,6 +3448,24 @@ mod github_run_forge_tests {
                 &ended,
                 false,
                 "a step of its own ran before",
+            ),
+            (
+                changed(1, ("Build checkout service", "success")),
+                &ended,
+                false,
+                "a build named for a checkout ran before",
+            ),
+            (
+                changed(6, ("Post Checkout gitleaks source", "failure")),
+                &json!([stopped]),
+                false,
+                "a person's cancellation, then a failed cleanup",
+            ),
+            (
+                cleanup_failed,
+                &ended,
+                false,
+                "the limit reached in a test step, then a failed cleanup",
             ),
             (hung, &ended, false, "the limit reached in a test step"),
             (hung_first, &ended, false, "the limit reached in a build"),

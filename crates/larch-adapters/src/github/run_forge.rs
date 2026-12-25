@@ -781,19 +781,24 @@ fn gate_report(job: &Value, annotations: &[Value]) -> Option<(Vec<String>, Vec<S
     Some((steps, messages))
 }
 
-/// The checkout step a `cancelled` job was stopped in: the first of its
-/// `steps` that did not pass, itself `cancelled`.
+/// The step that stopped a job: the first of its `steps` that did not pass.
+fn stopped_step(steps: &[Value]) -> Option<usize> {
+    steps.iter().position(|step| {
+        matches!(
+            text(step, "conclusion").as_str(),
+            "failure" | "cancelled" | "timed_out"
+        )
+    })
+}
+
+/// The checkout step a `cancelled` job was stopped in ([`stopped_step`]),
+/// itself `cancelled`.
 fn cancelled_checkout(job: &Value) -> Option<usize> {
     if text(job, "conclusion") != "cancelled" {
         return None;
     }
     let steps = job.get("steps").and_then(Value::as_array)?;
-    let stopped = steps.iter().position(|step| {
-        matches!(
-            text(step, "conclusion").as_str(),
-            "failure" | "cancelled" | "timed_out"
-        )
-    })?;
+    let stopped = stopped_step(steps)?;
     let step = &steps[stopped];
     (text(step, "conclusion") == "cancelled" && github_checkout_step(&text(step, "name")))
         .then_some(stopped)
@@ -896,10 +901,15 @@ fn job_check_by(workflow: &str, job: &Value, messages: &[String], default_branch
     } else {
         messages
     };
+    // In a cancelled job only the step that stopped it can be the failed one,
+    // never a cleanup that failed after a cancelled step.
     let failed = limited.or_else(|| {
-        steps
-            .iter()
-            .position(|step| text(step, "conclusion") == "failure")
+        let failure = |step: &Value| text(step, "conclusion") == "failure";
+        if conclusion == Some(Conclusion::Cancelled) {
+            stopped_step(&steps).filter(|&index| failure(&steps[index]))
+        } else {
+            steps.iter().position(failure)
+        }
     });
     let failed_name = failed.map(|index| text(&steps[index], "name"));
     // GitHub builds container action images right after `Set up job`, ahead
@@ -917,10 +927,11 @@ fn job_check_by(workflow: &str, job: &Value, messages: &[String], default_branch
             return index >= lead;
         }
         steps[..index].iter().skip(lead).any(|step| {
-            let name = text(step, "name").to_ascii_lowercase();
+            let name = text(step, "name").trim().to_ascii_lowercase();
             text(step, "conclusion") == "success"
                 && name != "set up job"
-                && !name.contains("checkout")
+                && !github_checkout_step(&name)
+                && !name.ends_with("checkout timing")
         })
     });
     let failure = matches!(state, CheckState::Done(conclusion) if !conclusion.passed());
