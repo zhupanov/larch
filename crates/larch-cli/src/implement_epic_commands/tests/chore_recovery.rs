@@ -98,6 +98,12 @@ mod chore_recovery_tests {
             state.issues.get_mut(&self.issue).expect("issue").body = body;
         }
 
+        /// Put a secret in the note of the last action.
+        fn leak_in_issue_note(&self) {
+            let issue = self.close_issue().replace("stale", &leaked());
+            self.block(&[&self.close(), &self.delete(), &issue]);
+        }
+
         /// Leave a comment by the run's own account on the step's issue.
         fn record(&self, id: &str, body: String) {
             let mut state = self.world.forge.state();
@@ -116,7 +122,7 @@ mod chore_recovery_tests {
 
         /// Its output lines, each cut to its first two words, and all of it.
         /// A run that stopped or was refused holds the step with a question
-        /// that says how far every action came.
+        /// that says how far every action came. Neither shows a secret.
         fn run(&self) -> (Vec<String>, String) {
             let outcome =
                 block_on(run_chore(self.world.dyn_forge(), &self.world.run, "s1")).expect("chore");
@@ -130,10 +136,12 @@ mod chore_recovery_tests {
             assert_eq!(!questions.is_empty(), stopped, "{:?}", outcome.lines);
             for row in &questions {
                 assert_eq!(row.holds, ["s1"]);
+                assert!(!row.why.contains("ghp_"), "{}", row.why);
                 for line in &outcome.lines[..outcome.lines.len() - 1] {
                     assert!(row.why.contains(line.as_str()), "{line}: {}", row.why);
                 }
             }
+            assert!(!outcome.lines.join("\n").contains("ghp_"));
             self.world.run.save_waiting(&[]).expect("waiting");
             let short = |line: &String| {
                 let words: Vec<&str> = line.split(' ').take(2).collect();
@@ -179,19 +187,20 @@ mod chore_recovery_tests {
             state.fail_times.insert(operation.to_owned(), 1);
         }
 
-        /// Everything was done, each note, close and marker once.
+        /// A rerun finds everything done, each note, effect and marker once.
         fn assert_whole(&self) {
-            assert!(!self.has_branch());
-            assert_eq!(self.calls("close-change "), 1);
-            assert_eq!(self.calls("delete-branch "), 1);
-            assert_eq!(self.calls(&format!("comment {}", self.pr)), 1);
-            assert_eq!(self.calls(&format!("comment {}#9", self.app)), 1);
-            // An attempt and a done comment for each action.
-            assert_eq!(self.calls(&format!("comment {}", self.issue)), 6);
             assert_eq!(
                 self.run().0,
                 ["already 1", "already 2", "already 3", "chore s1"]
             );
+            assert!(!self.has_branch());
+            assert_eq!(self.calls("close-change "), 1);
+            assert_eq!(self.calls("delete-branch "), 1);
+            assert_eq!(self.calls(&format!("status {}#9 ", self.app)), 1);
+            assert_eq!(self.calls(&format!("comment {}", self.pr)), 1);
+            assert_eq!(self.calls(&format!("comment {}#9", self.app)), 1);
+            // An attempt and a done comment for each action.
+            assert_eq!(self.calls(&format!("comment {}", self.issue)), 6);
         }
     }
 
@@ -447,6 +456,7 @@ mod chore_recovery_tests {
         for kind in KINDS {
             // The close went through and its done comment did not.
             let chore = Chore::new(kind);
+            chore.leak_in_issue_note();
             chore.fail("post_comment", 2);
             assert_eq!(chore.run().0[0], "stopped 1");
             let written = chore.calls("");
@@ -484,6 +494,7 @@ mod chore_recovery_tests {
     fn a_refusal_names_every_effect_and_every_action_left() {
         for kind in KINDS {
             let chore = Chore::new(kind);
+            chore.leak_in_issue_note();
             chore.fail("post_comment", 2);
             assert_eq!(chore.run().0[0], "stopped 1");
             let written = chore.calls("");
@@ -494,6 +505,8 @@ mod chore_recovery_tests {
                 ["unmarked 1", "refused 2", "left 3", "chore s1"],
                 "{text}"
             );
+            let left = format!("left 3 close-issue {}#9 leaked", chore.app);
+            assert!(text.contains(&left), "{text}");
             assert_eq!(chore.calls(""), written);
         }
     }
@@ -514,6 +527,18 @@ mod chore_recovery_tests {
             let (short, text) = chore.run();
             assert_eq!(short, ["refused 1", "chore s1"], "{text}");
             assert!(text.contains("comment 91 is a malformed"), "{text}");
+
+            // The branch moved since an attempt whose digest was cut.
+            let chore = Chore::new(kind);
+            let action = delete(&chore);
+            chore.set_pr(ChangeState::Closed);
+            let mark = chore::attempt_marker("s1", 1, &action, Some(OTHER));
+            let key = mark.split(' ').nth(3).expect("digest");
+            chore.record("91", mark.replace(key, &key[..40]));
+            let (short, text) = chore.run();
+            assert_eq!(short, ["refused 1", "chore s1"], "{text}");
+            assert!(text.contains("comment 91 is a malformed"), "{text}");
+            assert!(chore.has_branch());
 
             // Two attempts at different tips.
             let chore = Chore::new(kind);

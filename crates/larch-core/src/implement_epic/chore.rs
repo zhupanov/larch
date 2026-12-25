@@ -67,6 +67,13 @@ impl Action {
             }
         }
     }
+
+    /// The action's line for a reader, with secrets and local paths redacted.
+    /// Nothing matches it.
+    #[must_use]
+    pub fn safe_line(&self) -> SafeText {
+        SafeText::from_untrusted(self.line())
+    }
 }
 
 fn is_branch(text: &str) -> bool {
@@ -367,12 +374,10 @@ pub fn note_marker(issue: &str, step: &str, number: usize, action: &Action) -> S
     marker("note", &format!("{issue} {step}"), number, action, "")
 }
 
-/// What a record says under its marker, for a reader: secrets and local paths
-/// in the action's line are redacted, and nothing matches it.
+/// What a record says under its marker, for a reader.
 #[must_use]
 pub fn record_text(step: &str, number: usize, action: &Action) -> String {
-    let line = SafeText::from_untrusted(action.line());
-    format!("{step} {number} {line}\n")
+    format!("{step} {number} {}\n", action.safe_line())
 }
 
 /// The first line of a comment's body.
@@ -450,7 +455,10 @@ pub fn attempts<'a>(
                 _ => ("", None),
             };
             let Some((number, action)) = own else {
-                return (!is_full_id(key)).then_some(((0, Attempt::Malformed), comment));
+                // A whole digest is another step's or line's; a cut one may be
+                // any action's.
+                let whole = key.len() == DIGEST && is_full_id(key);
+                return (!whole).then_some(((0, Attempt::Malformed), comment));
             };
             let whole = tip.is_some() == matches!(action, Action::DeleteBranch { .. })
                 && attempt_marker(step, number, action, tip) == first;
@@ -757,6 +765,12 @@ mod tests {
         assert!(at(OTHER).expect("moved").contains("comment 2"));
     }
 
+    /// `marker` with its digest cut to 40 digits.
+    fn cut_digest(marker: &str) -> String {
+        let key = marker.split(' ').nth(3).expect("digest");
+        marker.replace(key, &key[..40])
+    }
+
     #[test]
     fn an_attempt_that_is_not_whole_or_not_the_only_one_proves_nothing() {
         let actions = parse_block(BODY).expect("actions");
@@ -779,10 +793,13 @@ mod tests {
             assert!(why.contains("comment 1 is a malformed record"), "{why}");
             assert_eq!(of(&[bad], 1), Ok(None));
         }
-        // One that names no action may be any action's.
+        // One that names no action may be any action's, as may one whose
+        // digest is cut to the length of a commit id.
         let bare = format!("{ATTEMPT_PREFIX} -->\ns1 2 delete-branch o/r old-branch");
+        let cut = cut_digest(&whole);
         for number in [1, 2, 3] {
             of(std::slice::from_ref(&bare), number).expect_err("bare");
+            of(std::slice::from_ref(&cut), number).expect_err("cut");
         }
         let other = attempt_marker("s1", 2, &actions[1], Some(OTHER));
         let why = of(&[whole, other], 2).expect_err("conflict");

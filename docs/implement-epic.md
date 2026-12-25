@@ -958,7 +958,7 @@ The session agent runs it itself, with no agent and no review.
 - **Stopping partway.** A write whose answer is an error counts only once the forge shows it. Else the run stops at that action, does none after it, and holds the step with a question that says what is done, what is left and what is uncertain.
 - **A failed read.** Before anything was tried it fails the command: run it again. Once a done or attempt comment counts, or when the issue's comments can't be read, it holds the step with a question instead, and nothing is done.
 - The targets may be in other projects. The issue's author and last editor need write access to each of them, and to the issue's project ([Who may ask](#who-may-ask)), before any action runs.
-- Output: one line per action, then `chore <step> <done> <already>`, where `<done>` counts the adopted ones. Exit 1 after a refusal, a failed read or a stop.
+- Output: one line per action, its text redacted as in the records, then `chore <step> <done> <already>`, where `<done>` counts the adopted ones. Exit 1 after a refusal, a failed read or a stop.
   - A refusal or a failed read: `refused <n> <action> (<why>)` or `uncertain <n> <action> (<why>)`; `already` for each action with a done comment; `unmarked` for each that an earlier run did, with its done comment missing; and `left` for each other one. Nothing was done by this run, and the question holds the same lines.
   - Else `already`, `done`, `adopted` (an earlier attempt did it, and its done comment is there now), `stopped <n> <action> (<why>)`, and `left <n> <action>` for each after the stop.
 - After the actions, close the step once its Done-when holds. A refusal, a stop, or a Done-when that doesn't hold becomes a question row holding the step.

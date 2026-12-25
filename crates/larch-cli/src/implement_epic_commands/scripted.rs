@@ -1277,7 +1277,7 @@ impl ChoreRun<'_> {
         let mut count = 0;
         let mut stopped = false;
         for (number, action) in (1..).zip(actions) {
-            let line = action.line();
+            let line = action.safe_line();
             let Some(plan) = plans.get(&number) else {
                 lines.push(format!("already {number} {line}"));
                 continue;
@@ -1457,7 +1457,7 @@ async fn plan_all(
     let mut halted = false;
     for (index, action) in actions.iter().enumerate() {
         let number = index + 1;
-        let line = action.line();
+        let line = action.safe_line();
         if done.contains(&number) {
             lines.push(format!("already {number} {line}"));
             continue;
@@ -1549,7 +1549,7 @@ pub async fn run_chore(forge: &dyn RunForge, run: &Run, name: &str) -> Result<Ou
             let lines = (1..).zip(&actions).map(|(number, action)| {
                 format!(
                     "uncertain {number} {} (whether an earlier run did it is not known)",
-                    action.line()
+                    action.safe_line()
                 )
             });
             return hold_chore(run, name, &why, lines.collect(), 0);
