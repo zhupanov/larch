@@ -570,11 +570,15 @@ mod scripted_driver_tests {
     /// with `resume … --limit <left>`; `done` with the summary and the table.
     #[test]
     fn each_end_is_relayed_with_its_lines() {
-        let stop_rule = bullet("- `stop <blocked|tripwire|denied|limit> <why>`");
-        assert!(
-            stop_rule.contains("`tripped") && stop_rule.contains("`raise <command>`"),
-            "{stop_rule}"
-        );
+        let stop_rule = bullet("- `stop <blocked|tripwire|denied|limit|cancelled> <why>`");
+        assert!(stop_rule.contains("the `resume` line"), "{stop_rule}");
+        for line in [
+            "- `approvals <line>`",
+            "- `tripped <limit>",
+            "- `raise <command>`",
+        ] {
+            bullet(line);
+        }
         let limit = bullet("- `limit <n> <why>`");
         assert!(
             limit.contains("the per-step cost table after it, as printed"),
@@ -597,9 +601,10 @@ mod scripted_driver_tests {
             let relayed = relay(&looped.end());
             assert_eq!(relayed[0], "stop\ttripwire\ta reason");
             assert_eq!(relayed[1], "tripped\t20.00\tfinished\t25.00");
-            assert!(relayed[2].starts_with("raise\t"), "{relayed:?}");
-            assert!(relayed[2].ends_with("--set <dollars>"), "{relayed:?}");
-            assert!(relayed[3].starts_with("resume\t"), "{relayed:?}");
+            assert!(relayed[2].starts_with("explained\t"), "{relayed:?}");
+            assert!(relayed[3].starts_with("raise\t"), "{relayed:?}");
+            assert!(relayed[3].ends_with("--set <dollars>"), "{relayed:?}");
+            assert!(relayed[4].starts_with("resume\t"), "{relayed:?}");
 
             // A limited run's stop before its limit, then its end at it.
             let looped = Loop::new(kind);

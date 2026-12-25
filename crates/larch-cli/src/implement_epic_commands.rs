@@ -322,7 +322,7 @@ pub enum ImplementEpicCommand {
     LoopStart(LoopStartArgs),
     /// Read a session's hand-back and tell the loop what to do (section 7, The loop driver).
     #[command(name = "loop-end")]
-    LoopEnd(LoopDirArgs),
+    LoopEnd(LoopEndArgs),
     /// Record the operator's answer to one question (section 7, The loop driver). Under
     /// protocol 2 it also takes the operator's word on a person step: the
     /// ref is the person row's step (#9408).
@@ -1391,9 +1391,13 @@ pub struct MigrateArgs {
 }
 
 #[derive(Args)]
-pub struct LoopDirArgs {
+pub struct LoopEndArgs {
     #[arg(long = "loop")]
     dir: PathBuf,
+    /// The operator cancelled the invocation: a loop that would go on stops
+    /// as `cancelled` (protocol 2).
+    #[arg(long)]
+    cancel: bool,
 }
 
 #[derive(Args)]
@@ -1484,7 +1488,19 @@ pub type Verb = Result<Outcome, String>;
 
 /// Dispatch one verb.
 pub fn run(command: ImplementEpicCommand) -> ExitCode {
-    emit(dispatch(command))
+    // A refusal of either ends the driver's invocation (#9795).
+    let ends = matches!(
+        command,
+        ImplementEpicCommand::LoopStart(_) | ImplementEpicCommand::LoopEnd(_)
+    );
+    let result = dispatch(command);
+    if ends && result.is_err() {
+        println!(
+            "{}",
+            larch_core::implement_epic::looping::Terminal::Failed.line()
+        );
+    }
+    emit(result)
 }
 
 /// Print a verb's lines on stdout and exit with its code, or print

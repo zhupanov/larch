@@ -74,7 +74,30 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
     } else {
         Vec::new()
     };
-    with_restored(start_run_with(args, &epic, limit.as_ref()), restored)
+    let started = start_run_with(args, &epic, limit.as_ref());
+    if let Ok(outcome) = &started
+        && args.protocol == 2
+        && let Some(dir) = outcome
+            .lines
+            .iter()
+            .find_map(|line| line.strip_prefix("run "))
+    {
+        keep_restoration(&Run::open(std::path::Path::new(dir))?, &restored)?;
+    }
+    with_restored(started, restored)
+}
+
+/// Keep in the run what the last restore could not put back, each line as
+/// printed, for `loop-end` to report; empty when nothing is outstanding.
+fn keep_restoration(run: &Run, restored: &[String]) -> Result<(), String> {
+    let left: String = restored
+        .iter()
+        .filter(|line| {
+            line.starts_with("approvals\tleft ") || line.starts_with("approvals\tfailed ")
+        })
+        .map(|line| format!("{line}\n"))
+        .collect();
+    run.write(super::ledger::APPROVALS_LEFT, &left)
 }
 
 /// A verb's outcome with the start's or checkpoint's restore lines after
@@ -1722,7 +1745,9 @@ pub fn checkpoint_verb(args: &CheckpointArgs) -> Verb {
     // Protocol 2 (#9200): every checkpoint puts back what a killed or failed
     // lift left.
     let restored = if run.protocol()? == 2 {
-        super::approvals::restore_lines()
+        let restored = super::approvals::restore_lines();
+        keep_restoration(&run, &restored)?;
+        restored
     } else {
         Vec::new()
     };

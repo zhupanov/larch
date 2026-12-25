@@ -1662,6 +1662,11 @@ fn verdict(over: Option<(&str, u64)>, limit: u64, missing: &[String]) -> String 
     if missing.is_empty() {
         return format!("tripwire {limit} ok");
     }
+    format!("tripwire {limit} can't tell: {}", shown_missing(missing))
+}
+
+/// The first gaps the `missing` lines name, and how many more there are.
+pub(super) fn shown_missing(missing: &[String]) -> String {
     let shown: Vec<String> = missing
         .iter()
         .take(MISSING_SHOWN)
@@ -1671,7 +1676,7 @@ fn verdict(over: Option<(&str, u64)>, limit: u64, missing: &[String]) -> String 
         0 => String::new(),
         more => format!("; {more} more"),
     };
-    format!("tripwire {limit} can't tell: {}{more}", shown.join("; "))
+    format!("{}{more}", shown.join("; "))
 }
 
 /// Compute the three averages and check them against `limit` cents.
@@ -2017,6 +2022,25 @@ pub fn kept_trip_line(lines: &[String]) -> Option<String> {
             _ => None,
         },
     )
+}
+
+/// A [`kept_trip_record`]'s second line when its pricing lacked nothing.
+pub const KEPT_WHOLE: &str = "whole";
+
+/// The kept trip whole: its [`kept_trip_line`], then what the pricing that
+/// tripped lacked, a [`missing_line`] each, or [`KEPT_WHOLE`]. A record of an
+/// earlier release holds the first line alone (#9795).
+#[must_use]
+pub fn kept_trip_record(lines: &[String]) -> Option<String> {
+    let mut record = kept_trip_line(lines)?;
+    let missing = |line: &&String| parse_missing_line(line).is_some();
+    for line in lines.iter().filter(missing) {
+        record = format!("{record}\n{line}");
+    }
+    if !record.contains('\n') {
+        record = format!("{record}\n{KEPT_WHOLE}");
+    }
+    Some(record)
 }
 
 /// The figure in cents a [`kept_trip_line`] names; `None` for a session that

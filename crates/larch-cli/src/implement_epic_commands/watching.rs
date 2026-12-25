@@ -12,7 +12,7 @@ use larch_core::implement_epic::{
     cost::{
         AgentFile, AgentRow, CARRIED_FILE, CARRIED_PARTIAL_FILE, LOOP_AGENT, Members, Pricing,
         StepInputs, Trip, TripInputs, TripLine, add_loop_line, agent_id, check_priced, cli,
-        kept_trip_figure, kept_trip_line, measure, measure_tiered, owner_reading, owner_step,
+        kept_trip_figure, kept_trip_record, measure, measure_tiered, owner_reading, owner_step,
         parse_carried, parse_trip_line, prices::PriceTable, read_agents_in, rejudge, render_agents,
         session_kept, session_root, step_tripwire, tripwire, unpriced_trip_line,
     },
@@ -1283,7 +1283,7 @@ pub fn keep_priced(run: &Run, priced: &Result<(Vec<String>, bool), String>) -> R
 /// # Errors
 /// Fails on a file error.
 pub fn keep_verdict(run: &Run, lines: &[String]) -> Result<(), String> {
-    let line = kept_trip_line(lines).unwrap_or_else(|| "tripped - unread".to_owned());
+    let line = kept_trip_record(lines).unwrap_or_else(|| "tripped - unread".to_owned());
     keep_trip(run, &line)
 }
 
@@ -1328,7 +1328,7 @@ pub fn tripwire_verb(args: &TripwireArgs) -> Verb {
     // The trip's own figure decides whether it stands: a later reading may
     // have lost some of what it was made from (#9526).
     let record = run.read("tripped");
-    let record = record.trim_end();
+    let record = record.lines().next().unwrap_or("");
     let mut tripped = kept_trip_figure(record).is_some_and(|figure| figure > cents);
     if tripped {
         lines.push(format!("trip kept: {record}"));
@@ -1337,6 +1337,10 @@ pub fn tripwire_verb(args: &TripwireArgs) -> Verb {
     }
     if let Some(trip) = rejudge(&last, cents) {
         keep_lines(&run, &trip.lines);
+        if trip.tripped {
+            // The figures trip anew: they are the cause of this stop.
+            keep_verdict(&run, &trip.lines)?;
+        }
         lines.extend(trip.lines);
         tripped |= trip.tripped;
     }

@@ -1411,6 +1411,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                     &|_| Err("the forge is down".to_owned()),
                     &Pace::fake(0),
                     None,
+                    false,
                 )
                 .expect_err(verdict);
                 assert!(error.contains("the forge is down"), "{verdict}: {error}");
@@ -1966,8 +1967,8 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             let printed = end_at(&looped, root.path());
             assert_eq!(printed[0], "stop\ttripwire\ta reason");
             assert_eq!(printed[1], "tripped\t20.00\tfinished\t25.00");
-            assert!(printed[3].starts_with("resume\t"), "{printed:?}");
-            let command = printed[2]
+            assert!(printed[4].starts_with("resume\t"), "{printed:?}");
+            let command = printed[3]
                 .strip_prefix("raise\t")
                 .expect("raise line")
                 .replace("<dollars>", "25");
@@ -1987,10 +1988,10 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         }
     }
 
-    /// Acceptance 8: with no kept trip the run's last lines are read; with
+    /// Acceptance 8: with no kept trip the run's last lines are only named; with
     /// no run of the session, no `raise` line.
     #[test]
-    fn a_tripwire_stop_without_a_kept_trip_reads_the_last_lines() {
+    fn a_tripwire_stop_without_a_kept_trip_only_names_the_last_lines() {
         for kind in KINDS {
             let looped = Loop::new(kind);
             let id = value(&looped.start(), "id").to_owned();
@@ -2006,9 +2007,9 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             let printed = looped.end();
             assert_eq!(
                 printed[1],
-                "tripped\t20.00\tunread: its figures are under the limit, as last priced"
+                "tripped\t-\tunread: the session kept no trip; its last pricing, which may be later, says `tripwire 20.00 ok`"
             );
-            assert!(printed[2].starts_with("raise\t"), "{printed:?}");
+            assert!(printed[3].starts_with("resume\t"), "{printed:?}");
 
             looped.start();
             let elsewhere = looped.scratch().join("not-a-run");

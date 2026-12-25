@@ -12,7 +12,7 @@ use super::locks::{
 };
 use super::migrating::{Request as MigrationRequest, needs_migration, run_migration};
 use super::{
-    LoopAnswerArgs, LoopDirArgs, LoopStartArgs, Outcome, Verb,
+    LoopAnswerArgs, LoopEndArgs, LoopStartArgs, Outcome, Verb,
     binding::{normalize_epic, with_forge},
     read_file,
     reviewers::{probe, read_pins},
@@ -29,7 +29,8 @@ use larch_core::implement_epic::{
     ledger::loop_key,
     limit::parse_count,
     looping::{
-        End, SessionHandback, SessionVerdict, answer_entry, decide_end, end_lines, parse_session,
+        End, SessionHandback, SessionVerdict, Terminal, answer_entry, decide_end, end_lines,
+        parse_session,
     },
     origins::{Input, answering},
     panel_pins::ReviewerProbe,
@@ -723,34 +724,50 @@ fn conclude_checked(
     Ok(end_lines(&end, &epic, summary.as_deref()))
 }
 
-pub fn end(args: &LoopDirArgs) -> Verb {
+pub fn end(args: &LoopEndArgs) -> Verb {
     let lookup = |name: &str| super::bindings::env(name);
-    Ok(Outcome::ok(end_loop(&args.dir, &lookup, &Pace::real())?))
+    let (mut lines, terminal) = end_loop_as(&args.dir, &lookup, &Pace::real(), args.cancel)?;
+    lines.extend(terminal.map(Terminal::line));
+    Ok(Outcome::ok(lines))
 }
 
-/// `loop-end` (section 7, The loop driver). Under protocol 2 every end but `start` lets go
-/// of the loop's lock when it holds this loop's process.
-///
-/// # Errors
-/// Fails on a file error, or when the lock can't be let go.
+/// The lines of [`end_loop_as`] without the operator's cancellation.
+#[cfg(test)]
 pub fn end_loop(
     dir: &Path,
     lookup: &dyn Fn(&str) -> Option<String>,
     pace: &Pace,
 ) -> Result<Vec<String>, String> {
+    end_loop_as(dir, lookup, pace, false).map(|(lines, _)| lines)
+}
+
+/// `loop-end` (section 7, The loop driver). Under protocol 2 every end but `start` lets go
+/// of the loop's lock when it holds this loop's process, and names how the
+/// invocation ended (#9795). `cancel` is the operator's cancellation.
+///
+/// # Errors
+/// Fails on a file error, or when the lock can't be let go.
+pub fn end_loop_as(
+    dir: &Path,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    pace: &Pace,
+    cancel: bool,
+) -> Result<(Vec<String>, Option<Terminal>), String> {
     let pinned = read(dir, "protocol");
     if pinned.strip_suffix('\n').unwrap_or(&pinned) != "2" {
-        return conclude(dir);
+        return Ok((conclude(dir)?, None));
     }
     let epic = read(dir, "epic").trim().to_owned();
     let locks = epic_locks(&epic, dir, lookup)?;
     let own = loop_process(lookup, &SystemProcesses::new())?;
     // A trial loop of protocol 2 started before #9157 keeps no `sessions.tsv`.
-    let lines = if dir.join(ledger::LEDGER).exists() {
+    let (lines, terminal) = if dir.join(ledger::LEDGER).exists() {
         let root = lookup("CLAUDE_PLUGIN_ROOT");
-        ledger::conclude(dir, &ledger::read_epic, pace, root.as_deref())?
+        ledger::conclude(dir, &ledger::read_epic, pace, root.as_deref(), cancel)?
     } else {
-        conclude_checked(dir, Some(&ledger::read_epic))?
+        let lines = conclude_checked(dir, Some(&ledger::read_epic))?;
+        let terminal = Terminal::of(&lines, lines[0].starts_with("ask"));
+        (lines, terminal)
     };
     // What `scripts/larch.sh`, which reads no ledger for it, tells an
     // operator to resume a refused run with.
@@ -769,7 +786,7 @@ pub fn end_loop(
     if !goes_on {
         release_loop(pace, &locks, &epic, own)?;
     }
-    Ok(lines)
+    Ok((lines, terminal))
 }
 
 /// Record one answer verbatim: under protocol 2's ledger (#9159), with the

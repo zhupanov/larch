@@ -174,6 +174,8 @@ pub fn terminal(
     action: &'static str,
     outcome: LifecycleOutcome,
 ) -> ExitCode {
+    let print_terminal_failure =
+        |action: &str, error: &str| print_terminal_failure(action, outcome, error);
     let (repo_root, active, local, environment, homes) = match resolve(
         &arguments.repo_root,
         Some((&arguments.skill, &arguments.run_id)),
@@ -381,13 +383,18 @@ fn print_scrub_warning(violations: u64, files: u64, directory: &std::path::Path)
     );
 }
 
-fn print_terminal_failure(action: &str, error: &str) {
-    print!("{}", terminal_failure_stdout());
+/// The failed publication, beside the invocation's own `outcome`, which it
+/// does not change.
+fn print_terminal_failure(action: &str, outcome: LifecycleOutcome, error: &str) {
+    print!("{}", terminal_failure_stdout(outcome));
     eprintln!("run lifecycle {action} failed: {error}");
 }
 
-const fn terminal_failure_stdout() -> &'static str {
-    "RUN_LOG_PUBLICATION=failed\nLIFECYCLE_FLUSHED=false\nLIFECYCLE_TERMINALIZED=false\n"
+fn terminal_failure_stdout(outcome: LifecycleOutcome) -> String {
+    format!(
+        "OUTCOME={}\nRUN_LOG_PUBLICATION=failed\nLIFECYCLE_FLUSHED=false\nLIFECYCLE_TERMINALIZED=false\n",
+        outcome.as_str()
+    )
 }
 
 #[cfg(test)]
@@ -507,8 +514,8 @@ mod tests {
         assert!(output.contains("LIFECYCLE_TERMINALIZED=true\n"));
         assert!(!output.contains("REMOTE_KEY="));
         assert_eq!(
-            terminal_failure_stdout(),
-            "RUN_LOG_PUBLICATION=failed\nLIFECYCLE_FLUSHED=false\nLIFECYCLE_TERMINALIZED=false\n"
+            terminal_failure_stdout(LifecycleOutcome::Cancelled),
+            "OUTCOME=cancelled\nRUN_LOG_PUBLICATION=failed\nLIFECYCLE_FLUSHED=false\nLIFECYCLE_TERMINALIZED=false\n"
         );
     }
 }

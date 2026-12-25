@@ -74,10 +74,18 @@ Act on its first line:
 - `start <file>`: relay the hand-back's report in a few lines, then go to Step 1's later pass (`loop-start` with the epic alone).
 - `start broken <why>`: say the hand-back was missing or malformed, and why, then go to Step 1's later pass (`loop-start` with the epic alone). The next session holds the broken one's steps until its agents and jobs have ended, and may ask the operator to confirm that an agent stopped.
 - `stop broken <why>`: two broken hand-backs in a row. Relay why and the `resume` line; the loop ends.
-- `ask blocked <why>`, then `question <ref> <holds> <question>` lines, then the `resume` line: relay the report and why, then put each question to the operator (*Questions*, below). With one answer or grant recorded, go to Step 1's later pass (`loop-start` with the epic alone). With none, relay the `resume` line; the loop ends.
-- `stop <blocked|tripwire|denied|limit> <why>`: relay the report, the verdict, why, and the `resume` line; the loop ends. A `tripwire` stop has a `tripped <limit> <which average and figure>` line and a `raise <command>` line before `resume`. Relay both, and say that a new session's averages start from nothing, so an operator who wants a higher limit runs the `raise` command, with dollars above that average in place of `<dollars>`, before resuming; every later session of the loop starts at that limit.
+- `ask blocked <why>`, then `question <ref> <holds> <question>` lines, then the `resume` line and the `terminal` line, which hold only when no question gets an answer: relay the report and why, then put each question to the operator (*Questions*, below). With one answer or grant recorded, go to Step 1's later pass (`loop-start` with the epic alone). With none, relay the `resume` line; the loop ends.
+- `stop <blocked|tripwire|denied|limit|cancelled> <why>`: relay the report, the verdict, why, and the `resume` line; the loop ends.
 - `limit <n> <why>`: the run started its `n` steps and finished them. Relay the report, that the limit ended the run (no block, no trip), the `resume` line, which never carries `--limit` since none is left, and the per-step cost table after it, as printed; the loop ends.
-- `done`: relay the report, then print the lines after it as they are, the summary for the team's channel and the per-step cost table of every session of the epic, for the operator to post; the loop ends.
+- `done`: relay the report, then print the lines after it, but its last, `terminal`, as they are, the summary for the team's channel and the per-step cost table of every session of the epic, for the operator to post; the loop ends.
+
+What stopped the session may stand after the first line, in this order. Relay each line there is, all of them when a restore and a trip meet:
+
+- `approvals <line>` lines and `restore <command>`: approvals an interrupted lift left off. They come first: the operator runs the `restore` command, from a clone on the lift's GitLab host, before anything else.
+- `tripped <limit> <which> <figure>` and `explained <text>`: the child, the work item or the skills average that passed the limit, or why that can't be said.
+- `raise <command>`, only where a higher limit helps: a new session keeps a child's or work item's earlier charges, so the operator runs it, with dollars above the `tripped` figure in place of `<dollars>`, before resuming. With no `raise` line, offer no limit.
+
+When the operator cancels the invocation, run `loop-end --loop "$LOOP" --cancel` once and act on its lines. An end already reached stands.
 
 A `resume` line that ends with `--limit <left>` (after a `stop`, an `ask`, or a second break of a limited run) is relayed whole: the operator resumes the limited run with what is left of it.
 
@@ -124,7 +132,7 @@ An operator's turn and an agent's report never share a route. The host shows whi
   ```
 
 - **The cue.** After any of these recordings while a session runs, send the session agent under way (`session <n>`) the one word `inbox` by SendMessage, never the message itself. Between two sessions send nothing: the next one reads what was recorded, and an answer reaches each new session until its question is settled, so never record one again because a session broke off.
-- **A limit for the tripwire** (`raise to $150`). Record it with `loop-word`. After a `tripwire` stop, once that is recorded, also run the `raise` line's command with those dollars in place of `<dollars>`. Either way the limit holds for every later session of the loop, until another limit or `done`.
+- **A limit for the tripwire** (`raise to $150`). Record it with `loop-word`. After a stop with a `raise` line, once that is recorded, also run the `raise` line's command with those dollars in place of `<dollars>`. Either way the limit holds for every later session of the loop, until another limit or `done`.
 
 ### The standing grant
 
@@ -152,4 +160,4 @@ It prints `ended <g>` lines, or `ended none`; the hold is kept for the session e
 
 ## Step 4: Finish
 
-Run the shared lifecycle's success terminal command, then print the final line. Schedule no further turn.
+The last line of the command that ended the loop, `terminal <command>`, a refusal's too, names the one `run-log` terminal command of the shared lifecycle for this invocation (`lifecycle-failure` when the command could not print one). Run it once, and post it with nothing. Then print the final line: why the loop ended and, when the terminal command failed, its failure as a second fact beside that reason. Schedule no further turn.

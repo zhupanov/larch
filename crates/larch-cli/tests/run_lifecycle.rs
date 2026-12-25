@@ -576,7 +576,7 @@ fn lifecycle_finalize_failures_preserve_closed_cli_envelopes() {
     assert!(!missing_terminal.status.success());
     assert_eq!(
         String::from_utf8_lossy(&missing_terminal.stdout),
-        "RUN_LOG_PUBLICATION=failed\nLIFECYCLE_FLUSHED=false\nLIFECYCLE_TERMINALIZED=false\n"
+        "OUTCOME=success\nRUN_LOG_PUBLICATION=failed\nLIFECYCLE_FLUSHED=false\nLIFECYCLE_TERMINALIZED=false\n"
     );
 
     let started = harness.run(&[
@@ -613,6 +613,6 @@ fn lifecycle_finalize_failures_preserve_closed_cli_envelopes() {
     assert!(!terminal_failure.status.success());
     assert_eq!(
         String::from_utf8_lossy(&terminal_failure.stdout),
-        "RUN_LOG_PUBLICATION=failed\nLIFECYCLE_FLUSHED=false\nLIFECYCLE_TERMINALIZED=false\n"
+        "OUTCOME=success\nRUN_LOG_PUBLICATION=failed\nLIFECYCLE_FLUSHED=false\nLIFECYCLE_TERMINALIZED=false\n"
     );
 }
