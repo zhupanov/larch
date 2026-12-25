@@ -718,7 +718,11 @@ per 1,000 lines, the shared in                                         283.50";
             let summary = finished(&run);
             looped.hand_back(1, "done", &run, "none", &summary.display().to_string());
             let printed = looped.end();
-            assert_eq!(printed[..2], ["done", "FYI: Epic done: u"], "{printed:?}");
+            assert_eq!(printed[0], "done", "{printed:?}");
+            assert!(
+                printed[1].starts_with("FYI: Epic done: http"),
+                "{printed:?}"
+            );
             assert_eq!(printed[5..7], ["Summary: All done.", ""], "{printed:?}");
             assert!(
                 printed[7].starts_with(&format!(

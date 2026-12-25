@@ -1032,6 +1032,7 @@ mod grants_tests {
                     writeln!(reopened, "{}", cells.join("\t")).expect("line");
                 }
                 fs::write(&path, reopened).expect("reopen");
+                looped.reopen();
                 let id = value(&looped.start(), "id").to_owned();
                 let second = looped.run(2, &id);
                 table(&second, kind, &head('a'));

@@ -7,7 +7,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     use super::super::{World, lines, names, panel};
     use crate::implement_epic_commands::{
         Run, StartRunArgs, WaitingSettleArgs,
-        binding::Pace,
+        binding::{Pace, with_forge},
         bindings::bindings_dir,
         checkpoint::start_run,
         ledger::{self, RUN_TSV, read_pairs, v2_loop_dir},
@@ -219,6 +219,12 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             .expect("hand-back");
         }
 
+        /// Reopen the epic, for a new loop or as if `finish` was refused.
+        pub(in crate::implement_epic_commands::tests) fn reopen(&self) {
+            let mut state = self.world.forge.state();
+            state.issues.get_mut(self.epic).expect("epic").open = true;
+        }
+
         fn ledger(&self) -> Vec<(String, String, String)> {
             parse_ledger(&fs::read_to_string(self.dir().join("sessions.tsv")).expect("ledger"))
                 .expect("ledger rows")
@@ -252,8 +258,8 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             .unwrap_or_else(|| panic!("no `{key}` line in {printed:?}"))
     }
 
-    /// Finish `run` as `finish` leaves it: each step done, nothing waiting, and
-    /// the summary, whose path it gives.
+    /// Finish `run` as `finish` leaves it: each step done, nothing waiting, the
+    /// epic closed, and the summary, whose path it gives.
     pub(in crate::implement_epic_commands::tests) fn finished(run: &Path) -> PathBuf {
         let open = Run {
             dir: run.to_path_buf(),
@@ -264,8 +270,16 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         }
         open.save_table(&table).expect("state");
         open.save_waiting(&[]).expect("waiting");
+        let epic = read_pairs(&run.join("run.tsv"))
+            .remove("epic")
+            .expect("epic");
+        let url = with_forge(&epic, async |forge, _| {
+            forge.close_epic(&epic).await.expect("close");
+            Ok(forge.read_epic(&epic).await.expect("epic").url)
+        })
+        .expect("url");
         let summary = run.join("summary.md");
-        let text = blocks::summary_two("u", "Ship it", 1, &[], &[], "All done.");
+        let text = blocks::summary_two(&url, "Ship it", 1, &[], &[], "All done.");
         fs::write(&summary, text).expect("summary");
         summary
     }
@@ -649,9 +663,8 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 let run = looped.run(n, &id);
                 let file = run.join("continue.md");
                 fs::write(&file, CONTINUATION).expect("continuation");
-                let summary = finished(&run);
                 let (continuation, summary) = if verdict == "done" {
-                    ("none".to_owned(), summary.display().to_string())
+                    ("none".to_owned(), finished(&run).display().to_string())
                 } else {
                     (file.display().to_string(), "none".to_owned())
                 };
@@ -667,6 +680,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 expected.push((n.to_string(), verdict.to_owned(), "a reason".to_owned()));
             }
             assert_eq!(looped.ledger(), expected);
+            looped.reopen();
 
             // A `next` whose file is missing, then a `done` with an empty summary.
             looped.start();
@@ -1908,6 +1922,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             looped.hand_back(2, "done", &run, "none", &summary.display().to_string());
             assert_eq!(looped.end()[0], "done");
             assert!(!kept.exists());
+            looped.reopen();
             assert_eq!(value(&looped.start(), "tripwire"), "none");
         }
     }

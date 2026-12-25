@@ -1061,11 +1061,14 @@ pub fn summary_two(
     format!("{header}Summary: {}\n", text.trim())
 }
 
-/// Whether `text` is a summary as `finish` writes it (#9777): its header, then
-/// a `Summary: ` line.
+/// Whether `text` is a summary as `finish` writes it of the epic at `url`
+/// (#9777): its header, then a `Summary: ` line.
 #[must_use]
-pub fn is_done_summary(text: &str) -> bool {
-    text.starts_with(SUMMARY_OPENING)
+pub fn is_done_summary(text: &str, url: &str) -> bool {
+    text.lines()
+        .next()
+        .and_then(|line| line.strip_prefix(SUMMARY_OPENING))
+        == Some(url)
         && text
             .lines()
             .nth(2)

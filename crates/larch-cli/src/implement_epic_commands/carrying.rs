@@ -14,15 +14,16 @@ use super::{
     round_files::{
         CARRIED, RoundLock, listable, lock_seconds, mend_carried, write_carried, write_durable,
     },
-    steps::check_continuation_for,
+    steps::{HANDBACK_RECORDED, check_continuation_for, skill_brief_number},
 };
 use larch_core::implement_epic::{
     continuation::{Named, never_carried, trim_recorded},
     handback::{
-        recording::{RecordLine, digest},
+        recording::{self, RecordLine, digest},
         v2::{parse_owner_v2, prepare},
     },
-    table::StepState,
+    skill_step,
+    table::{StepKind, StepState},
 };
 use std::{
     collections::BTreeMap,
@@ -108,7 +109,8 @@ impl Plan<'_> {
         before: Option<jiff::Timestamp>,
     ) -> Result<(), String> {
         let name = rel.rsplit('/').next().unwrap_or(rel);
-        if never_carried(name) {
+        // A mark of a record the broken session's checkpoint may not hold.
+        if never_carried(name) || self.newer && name == HANDBACK_RECORDED {
             return Ok(());
         }
         let mut bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -411,7 +413,7 @@ fn ahead_line(
     let Ok(bytes) = fs::read(file) else {
         return Ok(None);
     };
-    let written = jiff::Timestamp::try_from(modified(file)?).map_err(|error| error.to_string())?;
+    let written = stamp(file)?;
     let digest = digest(&bytes);
     if recorded
         .lines()
@@ -420,6 +422,20 @@ fn ahead_line(
     {
         return Ok(None);
     }
+    if last_checkpoint(run).is_some_and(|time| written < time) {
+        return Ok(None);
+    }
+    outstanding(run, step, file, bytes)
+}
+
+/// The `ahead` or `invalid` line of the hand-back `bytes` of `file`, which no
+/// record is known of: none when the state is past the step.
+fn outstanding(
+    run: &Run,
+    step: &str,
+    file: &Path,
+    bytes: Vec<u8>,
+) -> Result<Option<String>, String> {
     let table = run.table()?;
     let Some(row) = table.get(step) else {
         return Ok(None);
@@ -427,59 +443,138 @@ fn ahead_line(
     if matches!(
         row.state,
         StepState::Merged | StepState::Done | StepState::Dropped
-    ) || last_checkpoint(run).is_some_and(|time| written < time)
-    {
+    ) {
         return Ok(None);
     }
     let checked = String::from_utf8(bytes)
         .map_err(|_| "not UTF-8 text".to_owned())
-        .and_then(|text| prepare(&table, &parse_owner_v2(&text, step)?));
+        .and_then(|text| {
+            if row.kind == StepKind::Skill {
+                let handback = skill_step::parse_for(&text, step, 2)?;
+                return Ok(if handback.finished {
+                    "finished"
+                } else {
+                    "unfinished"
+                });
+            }
+            let handback = prepare(&table, &parse_owner_v2(&text, step)?)?;
+            Ok(handback.owner.verdict.as_str())
+        });
     Ok(Some(match checked {
-        Ok(handback) => format!(
-            "ahead {step} {} {} {}",
+        Ok(verdict) => format!(
+            "ahead {step} {} {verdict} {}",
             row.state.as_str(),
-            handback.owner.verdict.as_str(),
             file.display()
         ),
         Err(why) => format!("invalid {step} {why}"),
     }))
 }
 
+fn stamp(path: &Path) -> Result<jiff::Timestamp, String> {
+    jiff::Timestamp::try_from(modified(path)?).map_err(|error| error.to_string())
+}
+
+/// Whether the run `of` accounted for the hand-back of `digest`, last written
+/// at `written`: it recorded it, `kept` saying whether a checkpoint after the
+/// record must have kept that, or moved it aside.
+fn accounted(of: &Run, step: &str, digest: &str, written: jiff::Timestamp, kept: bool) -> bool {
+    let dir = of.dir.join("steps").join(step);
+    let time = |name: &str| stamp(&of.dir.join(name)).ok();
+    let same = |name: &str| {
+        fs::read(dir.join(name)).is_ok_and(|bytes| recording::digest(&bytes) == digest)
+    };
+    let recorded = fs::read_to_string(dir.join(RECORDED)).unwrap_or_default();
+    let checkpoint = time("epic.md");
+    let recorded = if kept {
+        checkpoint
+            .and_then(|time| trim_recorded(&recorded, time))
+            .unwrap_or_default()
+    } else {
+        recorded
+    };
+    if recorded
+        .lines()
+        .filter_map(RecordLine::parse)
+        .any(|line| line.replays(digest, written))
+    {
+        return true;
+    }
+    // `skill-record` keeps no digest. Its mark, in whole seconds, counts in
+    // the run that made it; a later skill brief follows a record of the last
+    // agent's hand-back.
+    let mark = fs::read_to_string(dir.join(HANDBACK_RECORDED))
+        .ok()
+        .and_then(|text| text.trim().parse::<jiff::Timestamp>().ok())
+        .or_else(|| {
+            let number = skill_brief_number(&dir);
+            (number > 1)
+                .then(|| stamp(&dir.join(format!("brief-skill-{number}.md"))).ok())
+                .flatten()
+        });
+    let started = read_pairs(&of.dir.join(RUN_TSV))
+        .get("started")
+        .and_then(|text| text.parse::<jiff::Timestamp>().ok());
+    if let (Some(mark), Some(started)) = (mark, started)
+        && of.table().is_ok_and(|table| {
+            table
+                .get(step)
+                .is_some_and(|row| row.kind == StepKind::Skill)
+        })
+        && mark.as_second() >= started.as_second().max(written.as_second())
+        && (!kept || checkpoint.is_some_and(|time| mark.as_second() < time.as_second()))
+        && same("handback.md")
+    {
+        return true;
+    }
+    // The file moved aside, not a later one with the same text.
+    let aside = "handback-changed.md";
+    same(aside) && stamp(&dir.join(aside)).is_ok_and(|time| time <= written)
+}
+
 /// The `ahead` or `invalid` line of the hand-back a broken session's run `old`
 /// left for `step` (#9777), and whether [`carry_step`] has still to bring it
-/// into `run`. None once `run` recorded it, holds a newer one, or moved the
-/// carried one aside.
+/// into `run`. None once `run` holds a newer one, or a run accounted for it:
+/// `old`, `run`, or one of the runs `between` them.
+///
+/// The epic's last checkpoint accounts for none: it says when a session wrote
+/// the state, not that this hand-back is in it.
 ///
 /// # Errors
 /// Names a file that can't be read.
-pub fn left_handback(run: &Run, old: &Run, step: &str) -> Result<Option<(String, bool)>, String> {
+pub fn left_handback(
+    run: &Run,
+    old: &Run,
+    between: &[Run],
+    step: &str,
+) -> Result<Option<(String, bool)>, String> {
     let theirs = old.dir.join("steps").join(step).join("handback.md");
     let dir = run.dir.join("steps").join(step);
     let own = dir.join("handback.md");
     if !theirs.is_file() {
         return Ok(None);
     }
+    let mut to_carry = true;
     if own.is_file() {
         let (own_time, time) = (modified(&own)?, modified(&theirs)?);
         if own_time > time {
             return Ok(None);
         }
-        if own_time == time {
-            return Ok(ahead(run, &[step])?.pop().map(|line| (line, false)));
-        }
-    } else if fs::read_to_string(dir.join(CARRIED))
-        .is_ok_and(|text| text.lines().any(|line| line == "handback.md"))
+        to_carry = own_time < time;
+    } else if dir.join("handback-changed.md").is_file()
+        && fs::read_to_string(dir.join(CARRIED))
+            .is_ok_and(|text| text.lines().any(|line| line == "handback.md"))
     {
+        // Listed alone, it may be a copy cut short before the file was there.
         return Ok(None);
     }
-    // What the broken session recorded after its last checkpoint is lost.
-    let recorded = fs::read_to_string(theirs.with_file_name(RECORDED)).unwrap_or_default();
-    let recorded = modified(&old.dir.join("epic.md"))
-        .ok()
-        .and_then(|time| jiff::Timestamp::try_from(time).ok())
-        .and_then(|time| trim_recorded(&recorded, time))
-        .unwrap_or_default();
-    Ok(ahead_line(run, step, &theirs, &recorded)?.map(|line| (line, true)))
+    let bytes = fs::read(&theirs).map_err(|error| format!("{}: {error}", theirs.display()))?;
+    let (digest, written) = (digest(&bytes), stamp(&theirs)?);
+    let kept = |of: &Run| accounted(of, step, &digest, written, true);
+    if kept(old) || between.iter().any(kept) || accounted(run, step, &digest, written, false) {
+        return Ok(None);
+    }
+    let file = if to_carry { &theirs } else { &own };
+    Ok(outstanding(run, step, file, bytes)?.map(|line| (line, to_carry)))
 }
 
 /// Carry the directory of `step` from a broken session's run `old` into `run`,

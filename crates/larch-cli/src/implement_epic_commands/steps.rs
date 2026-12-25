@@ -1640,7 +1640,7 @@ fn skill_agent(dir: &Path, step: &str) -> String {
 
 /// The number of the skill step's latest agent's brief: `n` for the highest
 /// `brief-skill-<n>.md` in its directory, else 1 (`brief-skill.md`).
-fn skill_brief_number(dir: &Path) -> u32 {
+pub(super) fn skill_brief_number(dir: &Path) -> u32 {
     super::file_names(dir)
         .iter()
         .filter_map(|name| {

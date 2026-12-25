@@ -10,20 +10,23 @@ use super::{
     binding::Pace,
     bindings,
     carrying::{carry_step, left_handback},
-    ledger::{RUN_TSV, ledger, read_pairs, session_run},
+    ledger::{RUN_TSV, ledger, read_pairs, session_runs},
+    locks::{Processes as _, SystemProcesses},
     operator_answers::pending,
-    replying::{stop_step_jobs, swept},
+    replying::{modified, stop_step_jobs, swept},
+    round_files::CARRIED,
     waitlist::ask_once,
-    watching::{AgentEnd, agents_of_session, run_transcript, session_dir_of},
+    watching::{AgentEnd, SessionAgent, agents_of_session, run_transcript, session_dir_of},
     write_atomic,
 };
 use crate::bgjob_commands::jobs_left_under;
 use larch_core::implement_epic::{
+    brief::{Role, description},
     cost::owner_step,
     evidence::Evidence,
     ledger::{BROKEN, LedgerRow},
     operator_answers::Answered,
-    table::{StateTable, WaitingKind, one_line},
+    table::{StateTable, StepKind, WaitingKind, one_line},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -43,7 +46,7 @@ const STOP_REASON: &str = "its session broke off and its agents have ended";
 enum Kind {
     /// The agent's files still change.
     Running,
-    /// Whether the agent has ended can't be told: only the operator can.
+    /// Whether an agent or a job has ended can't be told: only the operator can.
     Unsure,
     /// A job not proven gone.
     Job,
@@ -66,12 +69,20 @@ struct Hold {
     kind: Kind,
     /// The steps of this run it holds, unfinished.
     steps: Vec<String>,
+    /// The finished ones, held against `clean` alone.
+    finished: Vec<String>,
     /// The agent's file stem, or the job's name.
     who: String,
     what: String,
+    /// The broken session's run that has a hand-back.
+    old: Option<PathBuf>,
 }
 
 impl Hold {
+    fn all_steps(&self) -> Vec<String> {
+        [self.steps.as_slice(), self.finished.as_slice()].concat()
+    }
+
     fn line(&self) -> String {
         let kind = match self.kind {
             Kind::Running => "running",
@@ -79,7 +90,7 @@ impl Hold {
             Kind::Job => "job",
             Kind::Handback(_) => "unrecorded",
         };
-        let steps = self.steps.join(",");
+        let steps = self.all_steps().join(",");
         format!(
             "recovering {steps} session {} {kind} {}: {}",
             self.session, self.who, self.what
@@ -127,123 +138,312 @@ fn settle(dir: &Path, id: &str, who: &str, why: &str) -> Result<(), String> {
     write_atomic(&path, &text)
 }
 
-/// This run's unfinished steps that the earlier run's step `name` is: the
-/// same name, or the same issue. `None` is every unfinished step.
-fn steps_now(now: &StateTable, then: Option<&StateTable>, name: Option<&str>) -> Vec<String> {
-    let issue = name.and_then(|name| then?.get(name)?.issue.clone());
-    now.steps
+/// This run's unfinished and finished steps that the step `name` of the broken
+/// session's runs is: the same name, or the same issue. `None` is every step.
+fn steps_now(
+    now: &StateTable,
+    then: &[StateTable],
+    name: Option<&str>,
+) -> (Vec<String>, Vec<String>) {
+    let issues: Vec<&String> = name.map_or_default(|name| {
+        then.iter()
+            .filter_map(|table| table.get(name)?.issue.as_ref())
+            .collect()
+    });
+    let (finished, open): (Vec<_>, Vec<_>) = now
+        .steps
         .iter()
-        .filter(|step| !step.state.is_finished())
         .filter(|step| {
-            name.is_none_or(|name| step.name == name) || (issue.is_some() && step.issue == issue)
+            name.is_none_or(|name| step.name == name)
+                || step
+                    .issue
+                    .as_ref()
+                    .is_some_and(|issue| issues.contains(&issue))
         })
-        .map(|step| step.name.clone())
-        .collect()
+        .partition(|step| step.state.is_finished());
+    let names = |steps: Vec<&larch_core::implement_epic::table::Step>| {
+        steps.into_iter().map(|step| step.name.clone()).collect()
+    };
+    (names(open), names(finished))
 }
 
-/// What of the broken session `row` may still act, its finished steps too
-/// (with no step of this run).
-fn left_by(run: &Run, dir: &Path, row: &LedgerRow) -> Result<Vec<Hold>, String> {
-    let epic = run.epic();
-    let now = run.table()?;
-    let old = session_run(dir, None, &epic, row.session, &row.id).map(|dir| Run { dir });
-    let then = old.as_ref().and_then(|old| old.table().ok());
-    let hold = |kind, name: Option<&str>, who: &str, what: &str| Hold {
-        session: row.session,
-        id: row.id.clone(),
-        kind,
-        steps: steps_now(&now, then.as_ref(), name),
-        who: who.to_owned(),
-        what: one_line(what),
-    };
-    let known = |word: &str| {
-        then.as_ref().is_some_and(|table| table.get(word).is_some())
-            || old
-                .as_ref()
-                .is_some_and(|old| old.dir.join("steps").join(word).is_dir())
-    };
-    // The binding of the issued id names the transcript even with no run.
-    let transcript = match (&old, bindings::read_binding(&row.id, &epic)) {
-        (_, Ok(Some(binding))) => super::watching::check_transcript(Path::new(&binding.transcript)),
-        (Some(old), _) => run_transcript(old),
-        (None, Ok(None)) => Err("no binding names its transcript".to_owned()),
-        (None, Err(why)) => Err(why),
-    };
-    let agents = transcript
-        .and_then(|path| agents_of_session(&session_dir_of(&path), row.session))
-        .and_then(|agents| {
-            if agents.is_empty() && old.is_some() {
-                Err("its transcript shows no agent of it, yet it has a run".to_owned())
-            } else {
-                Ok(agents)
-            }
-        });
-    let confirmed = settled(dir)?;
-    let mut holds = Vec::new();
-    match agents {
-        Err(why) => {
-            let who = format!("session-{}", row.session);
-            holds.push(hold(
-                Kind::Unsure,
-                None,
-                &who,
-                &format!("it and every agent it started: {why}"),
-            ));
-        }
-        Ok(agents) => {
-            for agent in agents {
-                let (kind, why) = match &agent.end {
-                    AgentEnd::Ended => continue,
-                    AgentEnd::Running => (Kind::Running, "still at work".to_owned()),
-                    AgentEnd::Unread(why) => (Kind::Unsure, why.clone()),
-                };
-                // Its step is that of the nearest agent above it that has
-                // one; an agent with none may act on every step.
-                let step = agent.chain.iter().find_map(|description| {
-                    owner_step(description)
-                        .or_else(|| description.split(' ').next().filter(|word| known(word)))
-                });
-                let what = format!("`{}` {why}", agent.chain[0]);
-                holds.push(hold(kind, step, &agent.stem, &what));
-            }
+/// The broken session `row` as this run's holds read it.
+struct Broken<'a> {
+    run: &'a Run,
+    dir: &'a Path,
+    row: &'a LedgerRow,
+    now: StateTable,
+    /// Its run directories: a `start-run` run again makes a further one.
+    runs: Vec<Run>,
+    then: Vec<StateTable>,
+}
+
+impl<'a> Broken<'a> {
+    fn read(run: &'a Run, dir: &'a Path, row: &'a LedgerRow) -> Result<Self, String> {
+        let runs: Vec<Run> = session_runs(dir, &run.epic(), row.session, &row.id)?
+            .into_iter()
+            .map(|dir| Run { dir })
+            .collect();
+        Ok(Self {
+            run,
+            dir,
+            row,
+            now: run.table()?,
+            then: runs.iter().filter_map(|old| old.table().ok()).collect(),
+            runs,
+        })
+    }
+
+    fn hold(&self, kind: Kind, name: Option<&str>, who: &str, what: &str) -> Hold {
+        let (steps, finished) = steps_now(&self.now, &self.then, name);
+        Hold {
+            session: self.row.session,
+            id: self.row.id.clone(),
+            kind,
+            steps,
+            finished,
+            who: who.to_owned(),
+            what: one_line(what),
+            old: None,
         }
     }
-    holds.retain(|hold| !confirmed.contains(&(hold.id.clone(), hold.who.clone())));
-    if let Some(old) = &old {
-        let registry = bindings::bgjob_registry_root();
+
+    /// The step of the agent whose descriptions, its own first, are `chain`:
+    /// that of the nearest that has one. An agent with none may act on every
+    /// step.
+    fn step_of<'c>(&self, chain: &'c [String]) -> Option<&'c str> {
+        let known = |word: &str| {
+            self.then.iter().any(|table| table.get(word).is_some())
+                || self
+                    .runs
+                    .iter()
+                    .any(|old| old.dir.join("steps").join(word).is_dir())
+        };
+        chain.iter().find_map(|description| {
+            owner_step(description)
+                .or_else(|| description.split(' ').next().filter(|word| known(word)))
+        })
+    }
+
+    fn agents(&self) -> Result<Vec<SessionAgent>, String> {
+        // The binding of the issued id names the transcript even with no run.
+        let transcript = match (
+            self.runs.last(),
+            bindings::read_binding(&self.row.id, &self.run.epic()),
+        ) {
+            (_, Ok(Some(binding))) => {
+                super::watching::check_transcript(Path::new(&binding.transcript))
+            }
+            (Some(old), _) => run_transcript(old),
+            (None, Ok(None)) => Err("no binding names its transcript".to_owned()),
+            (None, Err(why)) => Err(why),
+        }?;
+        let agents = agents_of_session(&session_dir_of(&transcript), self.row.session)?;
+        if agents.is_empty() && !self.runs.is_empty() {
+            return Err("its transcript shows no agent of it, yet it has a run".to_owned());
+        }
+        Ok(agents)
+    }
+
+    fn agent_holds(&self) -> Result<Vec<Hold>, String> {
+        let agents = match self.agents() {
+            Ok(agents) => agents,
+            Err(why) => {
+                let who = format!("session-{}", self.row.session);
+                let what = format!("it and every agent it started: {why}");
+                return Ok(vec![self.hold(Kind::Unsure, None, &who, &what)]);
+            }
+        };
+        let mut holds = Vec::new();
+        for agent in &agents {
+            let (kind, why) = match &agent.end {
+                AgentEnd::Ended => continue,
+                AgentEnd::Running => (Kind::Running, "still at work"),
+                AgentEnd::Unread(why) => (Kind::Unsure, why.as_str()),
+            };
+            let what = format!("`{}` {why}", agent.chain[0]);
+            holds.push(self.hold(kind, self.step_of(&agent.chain), &agent.stem, &what));
+        }
+        for old in &self.runs {
+            holds.extend(self.lost_starts(old, &agents)?);
+        }
+        Ok(holds)
+    }
+
+    /// The agents the run `old` shows were started, or about to be, that are
+    /// none of those read: by a brief newer than its hand-back, else by the
+    /// running list.
+    fn lost_starts(&self, old: &Run, agents: &[SessionAgent]) -> Result<Vec<Hold>, String> {
+        let mut holds = Vec::new();
         for (step, dir) in swept(old, None)? {
-            for (job, pid) in jobs_left_under(&dir, &registry) {
-                holds.push(hold(
-                    Kind::Job,
+            let carried = fs::read_to_string(dir.join(CARRIED)).unwrap_or_default();
+            for name in super::file_names(&dir) {
+                let Some((role, number)) = started_by(&name) else {
+                    continue;
+                };
+                let handback = match role {
+                    Role::Fixer => dir.join(format!("fixer-{number}.md")),
+                    _ => dir.join("handback.md"),
+                };
+                let done = modified(&handback) >= modified(&dir.join(&name));
+                let who = description(&step, role, number);
+                if done
+                    || carried.lines().any(|line| line == name)
+                    || agents.iter().any(|agent| agent.chain[0] == who)
+                {
+                    continue;
+                }
+                holds.push(self.hold(
+                    Kind::Unsure,
                     Some(&step),
-                    &job,
-                    &format!("process {pid} of {}", dir.display()),
+                    &format!("{step}/{name}"),
+                    &format!(
+                        "`{who}` has a brief and no hand-back, and no agent of that name is read"
+                    ),
                 ));
-            }
-            let lock =
-                fs::read_to_string(dir.join(super::scripted::SCRIPT_LOCK)).unwrap_or_default();
-            if let Some(pid) = larch_core::implement_epic::landing::lock_pid(&lock)
-                .filter(|pid| super::locks::alive(*pid))
-            {
-                holds.push(hold(
-                    Kind::Job,
-                    Some(&step),
-                    "script",
-                    &format!("process {pid} of {}", dir.display()),
-                ));
-            }
-            // A form no `record` takes is no result: the step goes on without.
-            if let Some((line, to_carry)) =
-                left_handback(run, old, &step)?.filter(|(line, _)| line.starts_with("ahead "))
-            {
-                holds.push(Hold {
-                    steps: vec![step.clone()],
-                    ..hold(Kind::Handback(to_carry), None, "handback.md", &line)
-                });
             }
         }
+        let table = old.table()?;
+        for step in old.lists().running {
+            let has_agent = table
+                .get(&step)
+                .is_some_and(|row| matches!(row.kind, StepKind::Issue | StepKind::Skill));
+            let read = agents
+                .iter()
+                .any(|agent| self.step_of(&agent.chain) == Some(step.as_str()));
+            let brief = format!("{step}/");
+            if has_agent && !read && !holds.iter().any(|hold| hold.who.starts_with(&brief)) {
+                holds.push(self.hold(
+                    Kind::Unsure,
+                    Some(&step),
+                    &format!("{step}/running"),
+                    &format!("the agent of {step}, which the session had running, is not read"),
+                ));
+            }
+        }
+        Ok(holds)
     }
-    Ok(holds)
+
+    /// The jobs and the scripted command of the step directory `dir` that are
+    /// not proven gone.
+    fn job_holds(&self, step: &str, dir: &Path) -> Vec<Hold> {
+        let hold = |kind, who: &str, what: &str| self.hold(kind, Some(step), who, what);
+        let (jobs, unread) = jobs_left_under(dir, &bindings::bgjob_registry_root());
+        let mut holds: Vec<Hold> = jobs
+            .iter()
+            .map(|(job, pid)| {
+                hold(
+                    Kind::Job,
+                    job,
+                    &format!("process {pid} of {}", dir.display()),
+                )
+            })
+            .collect();
+        if let Some(why) = unread {
+            let what = format!("the jobs of {}: {why}", dir.display());
+            holds.push(hold(Kind::Unsure, &format!("{step}/jobs"), &what));
+        }
+        let lock = dir.join(super::scripted::SCRIPT_LOCK);
+        let text = fs::read_to_string(&lock).unwrap_or_default();
+        if let Some(pid) = larch_core::implement_epic::landing::lock_pid(&text)
+            .filter(|pid| super::locks::alive(*pid))
+        {
+            let what = format!("process {pid} of {}", dir.display());
+            match took(pid, &lock) {
+                Some(true) => holds.push(hold(Kind::Job, "script", &what)),
+                Some(false) => {}
+                None => holds.push(hold(
+                    Kind::Unsure,
+                    &format!("{step}/script"),
+                    &format!("the scripted command, if it is {what}, whose start is unread"),
+                )),
+            }
+        }
+        holds
+    }
+
+    /// What of the session may still act, or is still to be recorded.
+    fn left(&self) -> Result<Vec<Hold>, String> {
+        let confirmed = settled(self.dir)?;
+        let mut holds = self.agent_holds()?;
+        for (at, old) in self.runs.iter().enumerate() {
+            let mut between: Vec<Run> = self.runs[at + 1..]
+                .iter()
+                .map(|run| Run {
+                    dir: run.dir.clone(),
+                })
+                .collect();
+            between.extend(self.later()?);
+            for (step, dir) in swept(old, None)? {
+                holds.extend(self.job_holds(&step, &dir));
+                if let Some((line, to_carry)) = left_handback(self.run, old, &between, &step)? {
+                    holds.push(Hold {
+                        steps: vec![step],
+                        finished: Vec::new(),
+                        old: Some(old.dir.clone()),
+                        ..self.hold(Kind::Handback(to_carry), None, "handback.md", &line)
+                    });
+                }
+            }
+        }
+        holds.retain(|hold| {
+            !hold.kind.agent() || !confirmed.contains(&(hold.id.clone(), hold.who.clone()))
+        });
+        Ok(holds)
+    }
+
+    /// The runs of the sessions between this one and the run's own.
+    fn later(&self) -> Result<Vec<Run>, String> {
+        let (_, key) = self.run.session();
+        let mut runs = Vec::new();
+        for row in ledger(self.dir)?
+            .iter()
+            .skip_while(|row| row.id != self.row.id)
+            .skip(1)
+            .take_while(|row| row.id != key)
+        {
+            let dirs = session_runs(self.dir, &self.run.epic(), row.session, &row.id)?;
+            runs.extend(dirs.into_iter().map(|dir| Run { dir }));
+        }
+        Ok(runs)
+    }
+}
+
+/// The agent whose brief the step file `name` is: an owner's, a skill agent's
+/// or a fixer's, and its number.
+fn started_by(name: &str) -> Option<(Role, u32)> {
+    let rest = name.strip_prefix("brief-")?.strip_suffix(".md")?;
+    [Role::Owner, Role::Skill, Role::Fixer]
+        .into_iter()
+        .find_map(|role| {
+            let number = match rest.strip_prefix(role.word())? {
+                "" => 1,
+                number => number.strip_prefix('-')?.parse().ok()?,
+            };
+            Some((role, number))
+        })
+}
+
+/// Whether the process `pid` can have taken `lock`, by its start: one that
+/// started later has only the number of the one that did. `None` when a time
+/// can't be read.
+fn took(pid: u32, lock: &Path) -> Option<bool> {
+    // The probe makes a runtime, and the caller may be on one.
+    let started = std::thread::scope(|scope| {
+        let probe = scope.spawn(|| SystemProcesses::new().start_time(pid));
+        probe.join().ok().flatten()
+    })?;
+    let started = jiff::fmt::strtime::parse("%a %b %d %H:%M:%S %Y", started)
+        .and_then(|time| time.to_datetime())
+        .and_then(|time| jiff::tz::TimeZone::system().to_timestamp(time))
+        .ok()?;
+    let taken = jiff::Timestamp::try_from(modified(lock)?).ok()?;
+    Some(started <= taken)
+}
+
+/// What of the broken session `row` may still act.
+fn left_by(run: &Run, dir: &Path, row: &LedgerRow) -> Result<Vec<Hold>, String> {
+    Broken::read(run, dir, row)?.left()
 }
 
 fn all_holds(run: &Run) -> Result<Vec<Hold>, String> {
@@ -254,7 +454,7 @@ fn all_holds(run: &Run) -> Result<Vec<Hold>, String> {
     for row in broken_before(run, &dir)? {
         holds.extend(left_by(run, &dir, &row)?);
     }
-    holds.retain(|hold| !hold.steps.is_empty());
+    holds.retain(|hold| !hold.steps.is_empty() || !hold.finished.is_empty());
     Ok(holds)
 }
 
@@ -279,18 +479,20 @@ pub fn start_lines(run: &Run) -> Vec<String> {
     )
 }
 
-/// Refuse to assign, land, close or clean a held step.
+/// Refuse to clean a held step, finished or not.
 ///
 /// # Errors
 /// That refusal, or [`held`]'s.
 pub fn refuse(run: &Run, step: &str) -> Result<(), String> {
-    refuse_for(run, step, |_| true)
+    refuse_for(run, step, |hold| {
+        hold.all_steps().iter().any(|name| name == step)
+    })
 }
 
-fn refuse_for(run: &Run, step: &str, counts: impl Fn(Kind) -> bool) -> Result<(), String> {
+fn refuse_for(run: &Run, step: &str, holds: impl Fn(&Hold) -> bool) -> Result<(), String> {
     all_holds(run)?
         .iter()
-        .find(|hold| counts(hold.kind) && hold.steps.iter().any(|name| name == step))
+        .find(|hold| holds(hold))
         .map_or(Ok(()), |hold| {
             Err(format!(
                 "step {step} is held for a broken session: {}",
@@ -299,7 +501,8 @@ fn refuse_for(run: &Run, step: &str, counts: impl Fn(Kind) -> bool) -> Result<()
         })
 }
 
-/// Refuse a command that would assign, land, close or clean a held step.
+/// Refuse a command that would assign, record, land, close or clean a held
+/// step.
 ///
 /// # Errors
 /// As [`refuse`].
@@ -310,15 +513,25 @@ pub fn admit(command: &super::ImplementEpicCommand) -> Result<(), String> {
         C::Brief(args) if args.work.is_none() => (&args.run, &args.step),
         C::Land(args) if !args.check => (&args.run, &args.step),
         C::Clean(args) => (&args.run, &args.step),
-        C::Chore(args) | C::ReformatDo(args) => (&args.run, &args.step),
+        C::Chore(args) | C::ReformatDo(args) | C::SkillRecord(args) => (&args.run, &args.step),
+        C::Record(args) if !args.check => (&args.run, &args.step),
         _ => return Ok(()),
     };
+    let clean = matches!(command, C::Clean(_));
+    let record = matches!(command, C::Record(_) | C::SkillRecord(_));
     // `record` may need the step back in review before it takes a hand-back.
     let review = matches!(command, C::Step(args) if args.operation == "review");
     // A path that is no run directory is left to the verb to refuse.
     Run::open(run).map_or(Ok(()), |run| {
-        refuse_for(&run, step, |kind| {
-            !(review && matches!(kind, Kind::Handback(false)))
+        if clean {
+            return refuse(&run, step);
+        }
+        refuse_for(&run, step, |hold| {
+            let free = match hold.kind {
+                Kind::Handback(to_carry) => record || review && !to_carry,
+                _ => false,
+            };
+            !free && hold.steps.iter().any(|name| name == step)
         })
     })
 }
@@ -331,7 +544,7 @@ fn question(holds: &[&Hold], steps: &str) -> String {
         .map(|hold| format!("{} ({})", hold.what, hold.who))
         .collect();
     format!(
-        "Session {} ({}) broke off, and larch can't tell whether these agents, which may act on {steps}, have stopped: {}. Stop each one, then say when each has stopped.",
+        "Session {} ({}) broke off, and larch can't tell whether these, which may act on {steps}, have stopped: {}. Stop each one, then say when each has stopped.",
         holds[0].session,
         holds[0].id,
         who.join("; ")
@@ -378,7 +591,7 @@ fn confirm(run: &Run, dir: &Path, reference: &str) -> Result<(), String> {
 
 /// Bring each hand-back no session recorded into this run, once nothing that
 /// may still act holds its step, for `record` to take.
-fn carry_handbacks(run: &Run, dir: &Path) -> Result<Vec<String>, String> {
+fn carry_handbacks(run: &Run) -> Result<Vec<String>, String> {
     let holds = all_holds(run)?;
     let busy: BTreeSet<&String> = holds
         .iter()
@@ -390,9 +603,8 @@ fn carry_handbacks(run: &Run, dir: &Path) -> Result<Vec<String>, String> {
         .iter()
         .filter(|hold| hold.kind == Kind::Handback(true))
     {
-        let old = session_run(dir, None, &run.epic(), hold.session, &hold.id);
+        let Some(old) = &hold.old else { continue };
         for step in hold.steps.iter().filter(|step| !busy.contains(step)) {
-            let Some(old) = &old else { continue };
             match carry_step(run, &Run { dir: old.clone() }, step) {
                 Ok(carried) => lines.extend(carried),
                 Err(why) => lines.push(format!("uncarried {step} {}", one_line(&why))),
@@ -420,32 +632,30 @@ pub fn recover(args: &RecoverArgs) -> Verb {
         confirm(&run, &dir, reference)?;
     }
     let mut lines = Vec::new();
-    let broken = broken_before(&run, &dir)?;
-    for row in &broken {
-        let holds = left_by(&run, &dir, row)?;
-        if let Some(old) = session_run(&dir, None, &run.epic(), row.session, &row.id) {
-            // A job goes once no agent that could still need it is left.
-            let old = Run { dir: old };
-            let busy = |step: &str| {
-                let steps = steps_now(
-                    &run.table().unwrap_or_default(),
-                    old.table().ok().as_ref(),
-                    Some(step),
-                );
-                holds.iter().any(|hold| {
-                    hold.kind.agent()
-                        && (steps.is_empty() || hold.steps.iter().any(|name| steps.contains(name)))
-                })
-            };
-            let free: Vec<_> = swept(&old, None)?
+    let rows = broken_before(&run, &dir)?;
+    for row in &rows {
+        let broken = Broken::read(&run, &dir, row)?;
+        let holds = broken.left()?;
+        // A job goes once no agent that could still need it is left.
+        let busy = |step: &str| {
+            let (mut steps, finished) = steps_now(&broken.now, &broken.then, Some(step));
+            steps.extend(finished);
+            holds.iter().any(|hold| {
+                hold.kind.agent()
+                    && (steps.is_empty()
+                        || hold.all_steps().iter().any(|name| steps.contains(name)))
+            })
+        };
+        for old in &broken.runs {
+            let free: Vec<_> = swept(old, None)?
                 .into_iter()
                 .filter(|(step, _)| !busy(step))
                 .collect();
-            lines.extend(stop_step_jobs(&old, &free, STOP_REASON)?);
+            lines.extend(stop_step_jobs(old, &free, STOP_REASON)?);
         }
     }
-    lines.extend(carry_handbacks(&run, &dir)?);
-    for row in &broken {
+    lines.extend(carry_handbacks(&run)?);
+    for row in &rows {
         if left_by(&run, &dir, row)?.is_empty() {
             settle(&dir, &row.id, "-", "its agents and jobs have ended")?;
             lines.push(format!("recovered session {}", row.session));
@@ -479,7 +689,7 @@ pub fn recover(args: &RecoverArgs) -> Verb {
         .filter(|hold| hold.kind == Kind::Unsure && !asked.iter().any(|why| names(why, hold)))
     {
         groups
-            .entry((hold.id.clone(), hold.steps.clone()))
+            .entry((hold.id.clone(), hold.all_steps()))
             .or_default()
             .push(hold);
     }

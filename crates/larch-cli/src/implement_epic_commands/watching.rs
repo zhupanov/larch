@@ -682,8 +682,9 @@ pub struct SessionAgent {
 
 /// The agent described `session <session>` under the session directory `dir`
 /// and every agent below it (#9777): none when the transcript is there and
-/// shows no such agent. An unread `.meta.json` may be any of them, unless its
-/// transcript started before the session agent's.
+/// shows no such agent. An agent whose `.meta.json` is unread or missing may
+/// be any of them, and so may one with no end whose parent is unread or
+/// missing, unless its transcript started before the session agent's.
 ///
 /// # Errors
 /// Names an unreadable `subagents/`, or a session agent that can't be found.
@@ -691,12 +692,19 @@ pub fn agents_of_session(dir: &Path, session: u32) -> Result<Vec<SessionAgent>, 
     if !dir.join("subagents").exists() && dir.with_extension("jsonl").is_file() {
         return Ok(Vec::new());
     }
-    let (metas, unread) = agent_metas(dir)?;
+    let (metas, mut unread) = agent_metas(dir)?;
+    unread.extend(without_meta(dir, &metas, &unread));
     let wanted = format!("session {session}");
     if unread.is_empty() && !metas.iter().any(|meta| meta.description == wanted) {
         return Ok(Vec::new());
     }
     let root = newest_described(dir, &metas, &wanted)?;
+    let older = |stem: &str| {
+        matches!(
+            (started_at(dir, stem), started_at(dir, &root.stem)),
+            (Ok(own), Ok(root)) if own < root
+        )
+    };
     let now = jiff::Timestamp::now().as_second();
     let mut agents = Vec::new();
     for meta in &metas {
@@ -716,6 +724,20 @@ pub fn agents_of_session(dir: &Path, session: u32) -> Result<Vec<SessionAgent>, 
             }
         }
         if at.id != root.id {
+            let lost = at
+                .parent
+                .as_ref()
+                .filter(|id| !metas.iter().any(|meta| &meta.id == *id))
+                .filter(|_| meta.finished != Finished::Ended && !older(&meta.stem));
+            if let Some(parent) = lost {
+                agents.push(SessionAgent {
+                    stem: meta.stem.clone(),
+                    chain,
+                    end: AgentEnd::Unread(format!(
+                        "has no end, and the agent {parent} above it has no readable .meta.json"
+                    )),
+                });
+            }
             continue;
         }
         let end = if meta.finished == Finished::Ended {
@@ -730,11 +752,7 @@ pub fn agents_of_session(dir: &Path, session: u32) -> Result<Vec<SessionAgent>, 
         });
     }
     for meta in unread {
-        let older = matches!(
-            (started_at(dir, &meta.stem), started_at(dir, &root.stem)),
-            (Ok(own), Ok(root)) if own < root
-        );
-        if !older {
+        if !older(&meta.stem) {
             agents.push(SessionAgent {
                 stem: meta.stem,
                 chain: vec!["an agent larch can't name".to_owned()],
@@ -743,6 +761,22 @@ pub fn agents_of_session(dir: &Path, session: u32) -> Result<Vec<SessionAgent>, 
         }
     }
     Ok(agents)
+}
+
+/// Each agent under a session directory with a transcript and no `.meta.json`.
+fn without_meta(dir: &Path, metas: &[AgentMeta], unread: &[UnreadMeta]) -> Vec<UnreadMeta> {
+    super::file_names(&dir.join("subagents"))
+        .iter()
+        .filter_map(|name| name.strip_suffix(".jsonl"))
+        .filter(|stem| stem.starts_with("agent-"))
+        .filter(|stem| !metas.iter().any(|meta| meta.stem == *stem))
+        .filter(|stem| !unread.iter().any(|meta| meta.stem == *stem))
+        .map(|stem| UnreadMeta {
+            stem: stem.to_owned(),
+            id: agent_id(stem).to_owned(),
+            error: "it has no .meta.json".to_owned(),
+        })
+        .collect()
 }
 
 /// The descriptions of every agent under a session directory, read from
