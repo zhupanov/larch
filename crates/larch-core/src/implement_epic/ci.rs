@@ -11,6 +11,7 @@ use super::settings::limits;
 use regex::Regex;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt,
     sync::LazyLock,
 };
 
@@ -68,7 +69,35 @@ pub enum CheckState {
     Running,
     /// A run waits on an environment approval (GitHub) or a manual job (GitLab).
     WaitingApproval,
+    /// A result the base branch requires and nobody it takes one from has
+    /// given ([`require`]).
+    Missing,
     Done(Conclusion),
+}
+
+/// Who gave a check, as a required check may be bound to it (#9770).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Producer {
+    /// The forge's app of this id.
+    App(u64),
+    #[default]
+    Unknown,
+    /// No one: the check stands for a run's own state, which no requirement
+    /// names.
+    Run,
+}
+
+/// Whether a check is shown not to be required (#9770).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Optional {
+    /// Not shown: it is required, unknown, or CI of the forge's own.
+    #[default]
+    No,
+    /// Shown by what an ordinary account can read: enough for an ordinary
+    /// landing only.
+    Ordinary,
+    /// Shown by the whole protection of the base branch.
+    Proven,
 }
 
 /// One check run or commit status on the commit.
@@ -90,6 +119,8 @@ pub struct Check {
     /// The forge's failure reason when `infra` is not set, shown in output
     /// lines; `None` when the forge gives none.
     pub cause: Option<String>,
+    pub producer: Producer,
+    pub optional: Optional,
 }
 
 impl Check {
@@ -108,6 +139,12 @@ impl Check {
     #[must_use]
     pub const fn failed(&self) -> bool {
         matches!(self.state, CheckState::Done(conclusion) if !conclusion.passed())
+    }
+
+    /// Whether the check is still to end.
+    #[must_use]
+    pub const fn running(&self) -> bool {
+        matches!(self.state, CheckState::Pending | CheckState::Running)
     }
 
     fn reason(&self) -> String {
@@ -133,6 +170,103 @@ fn word(text: &str) -> String {
     } else {
         joined
     }
+}
+
+/// A status check the base branch requires: its context, and the app it is
+/// bound to, `None` where any producer's result will do.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RequiredCheck {
+    pub context: String,
+    pub app: Option<u64>,
+}
+
+impl RequiredCheck {
+    /// Whether `check` has the required context, whoever gave it.
+    #[must_use]
+    pub fn names(&self, check: &Check) -> bool {
+        check.producer != Producer::Run && check.name == self.context
+    }
+
+    /// Whether `check` is a result this requirement takes: its context, from
+    /// the app it is bound to. An unknown producer is no bound app.
+    #[must_use]
+    pub fn takes(&self, check: &Check) -> bool {
+        self.names(check)
+            && self
+                .app
+                .is_none_or(|app| check.producer == Producer::App(app))
+    }
+}
+
+impl fmt::Display for RequiredCheck {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.context)?;
+        self.app
+            .map_or(Ok(()), |app| write!(formatter, " (app {app})"))
+    }
+}
+
+/// Mark the checks the base branch requires.
+pub fn mark_required(checks: &mut [Check], required: &[RequiredCheck]) {
+    for check in checks {
+        check.required |= required.iter().any(|rule| rule.takes(check));
+    }
+}
+
+/// [`mark_required`], and a [`CheckState::Missing`] check for each
+/// requirement no result answers.
+pub fn require(checks: &mut Vec<Check>, required: &[RequiredCheck]) {
+    mark_required(checks, required);
+    let missing = |rule: &&RequiredCheck| !checks.iter().any(|check| rule.takes(check));
+    let missing: Vec<Check> = required
+        .iter()
+        .filter(missing)
+        .map(|rule| Check {
+            job: "-".to_owned(),
+            workflow: "required".to_owned(),
+            name: rule.to_string(),
+            state: CheckState::Missing,
+            required: true,
+            started: None,
+            completed: None,
+            url: String::new(),
+            infra: None,
+            cause: None,
+            producer: Producer::Unknown,
+            optional: Optional::No,
+        })
+        .collect();
+    checks.extend(missing);
+}
+
+/// Whether nothing at all was observed: at most requirements no one answered.
+#[must_use]
+pub fn unobserved(checks: &[Check]) -> bool {
+    checks
+        .iter()
+        .all(|check| check.state == CheckState::Missing)
+}
+
+/// The checks to judge once a wait has `waived` some, by their ids.
+///
+/// Left out is one still running and shown to be optional, for a
+/// `privileged` merge by the whole protection. One that failed since, or is
+/// no longer shown optional, counts again.
+#[must_use]
+pub fn waive(checks: &[Check], waived: &BTreeSet<String>, privileged: bool) -> Vec<Check> {
+    let left_out = |check: &Check| {
+        let shown = match check.optional {
+            Optional::No => false,
+            Optional::Ordinary => !privileged,
+            Optional::Proven => true,
+        };
+        shown && check.running() && waived.contains(&check.job)
+    };
+    checks
+        .iter()
+        .filter(|check| !left_out(check))
+        .cloned()
+        .collect()
 }
 
 /// The final verdict on one commit.
@@ -205,16 +339,17 @@ pub fn decide(
         let waiting = checks
             .iter()
             .any(|check| check.state == CheckState::WaitingApproval);
-        let others_done = checks
-            .iter()
-            .all(|check| !open(&check) || check.state == CheckState::WaitingApproval);
+        // What a run held for an approval still owes is missing, not running.
+        let others_done = !checks.iter().any(Check::running);
         return if waiting && others_done {
             Decision::Final(CiVerdict::Manual)
         } else {
             Decision::Wait
         };
     }
-    if checks.iter().filter(open).any(|check| check.required) {
+    // A missing result takes nothing from a failure that is here.
+    let held = |check: &Check| check.required && check.state != CheckState::Missing;
+    if checks.iter().filter(open).any(held) {
         return Decision::Wait;
     }
     if failed.iter().any(|check| check.infra.is_none()) {
@@ -1391,6 +1526,8 @@ mod tests {
             url: format!("u/{name}"),
             infra: None,
             cause: None,
+            producer: Producer::Unknown,
+            optional: Optional::No,
         }
     }
 

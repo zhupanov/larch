@@ -29,7 +29,7 @@ use larch_core::implement_epic::{
     settings::{MergeMethod, limits},
     table::{Step, project_of},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Check step `name` landing `prs` at `heads` under protocol 2: one line a PR.
 ///
@@ -73,9 +73,11 @@ pub(super) async fn check_one(
     step: &Step,
     pr: &str,
     agreed: &str,
+    waived: &BTreeSet<String>,
 ) -> Result<String, String> {
     let mut checker = Checker::new(forge, pace, run, step).await?;
     checker.landing = true;
+    checker.waived.clone_from(waived);
     checker.line(pr, agreed).await
 }
 
@@ -88,23 +90,23 @@ async fn reviewed(forge: &dyn RunForge, run: &Run, step: &Step) -> Option<String
     }
 }
 
-/// The gating CI at `head`, read once: `Some` is the line that ends the
-/// check.
+/// The gating CI of `pr` at `head`, read once before a privileged merge:
+/// `Some` is the line that ends the check. `waived` are the optional checks
+/// the landing's own wait stopped waiting for.
 ///
 /// # Errors
 /// A forge error.
 pub(super) async fn ci_line(
     forge: &dyn RunForge,
     repo: &RepoSettings,
-    pr: &str,
-    head: &str,
-    url: &str,
+    (pr, head, url): (&str, &str, &str),
+    waived: &BTreeSet<String>,
 ) -> Result<Option<String>, String> {
     let gate = forge
         .gating_ci(pr, head)
         .await
         .map_err(|error| error.to_string())?;
-    gate_line(forge, repo, (pr, head, url), gate).await
+    gate_line(forge, repo, (pr, head, url), gate, waived).await
 }
 
 /// The line that `gate`, the gating CI of `pr` at `head`, ends the check with.
@@ -113,7 +115,27 @@ async fn gate_line(
     repo: &RepoSettings,
     (pr, head, url): (&str, &str, &str),
     gate: Gate,
+    waived: &BTreeSet<String>,
 ) -> Result<Option<String>, String> {
+    let gate = match gate {
+        Gate::Ours { checks, .. } if !checks.is_empty() && ci::unobserved(&checks) => {
+            return Ok(Some(format!("blocked pipeline missing {url}")));
+        }
+        Gate::Ours {
+            checks,
+            url,
+            seconds,
+            project,
+            notes,
+        } => Gate::Ours {
+            checks: ci::waive(&checks, waived, true),
+            url,
+            seconds,
+            project,
+            notes,
+        },
+        gate => gate,
+    };
     let status = match gate {
         Gate::NotYet | Gate::NoHead => Some("pending"),
         // The landing would start the CI a configured head lacks.
@@ -160,6 +182,8 @@ struct Checker<'a> {
     /// A landing under way with an authorized lift: a stale base comes before
     /// the owed approval.
     landing: bool,
+    /// The optional checks that landing's wait stopped waiting for, by id.
+    waived: BTreeSet<String>,
 }
 
 impl<'a> Checker<'a> {
@@ -195,6 +219,7 @@ impl<'a> Checker<'a> {
             order,
             gate,
             landing: false,
+            waived: BTreeSet::new(),
         })
     }
 
@@ -297,7 +322,8 @@ impl<'a> Checker<'a> {
             self.forge.gating_ci(pr, head)
         })
         .await?;
-        gate_line(self.forge, &self.repo, (pr, head, url), gate).await
+        let at = (pr, head, url);
+        gate_line(self.forge, &self.repo, at, gate, &self.waived).await
     }
 
     /// Whether a moved head is one rule 11 would take: the reviewed change,

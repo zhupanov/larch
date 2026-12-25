@@ -96,7 +96,7 @@ use super::{
     scripted::{Formatted, LocalFuture, MergedTarget, Workspace},
 };
 use larch_core::implement_epic::{
-    ci::{Check, CheckState, Conclusion},
+    ci::{Check, CheckState, Conclusion, Optional, Producer},
     forge::{ForgeKind, RunForge},
     reformat::Command,
 };
@@ -173,6 +173,8 @@ pub fn check(name: &str, conclusion: Conclusion) -> Check {
         url: format!("https://ci/{name}"),
         infra: None,
         cause: None,
+        producer: Producer::Unknown,
+        optional: Optional::No,
     }
 }
 

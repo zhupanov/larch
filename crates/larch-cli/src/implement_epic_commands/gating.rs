@@ -8,7 +8,7 @@ use super::{
     landing::{CiResult, CiStop, CiStopKind, fetch_related, patient},
 };
 use larch_core::implement_epic::{
-    ci::{self, Check, CiVerdict, Decision},
+    ci::{self, Check, CheckState, CiVerdict, Decision, Optional},
     forge::{
         ChangeRequest, ChangeState, FailureKind, ForgeKind, Gate, Mergeability, RepoSettings,
         RunForge, StartResult,
@@ -16,7 +16,7 @@ use larch_core::implement_epic::{
     settings::limits,
     table::project_of,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One protocol-2 wait's state.
 struct Waiter<'a> {
@@ -45,6 +45,10 @@ struct Waiter<'a> {
     /// What the last poll could not read or left out: a head the forge didn't
     /// give, or the gate's notes on its downstream pipelines.
     last_notes: Vec<String>,
+    /// When a poll first saw each check running, by its id.
+    first_seen: BTreeMap<String, i64>,
+    /// The optional checks this wait no longer waits for, by id.
+    waived: BTreeSet<String>,
 }
 
 impl<'a> Waiter<'a> {
@@ -125,12 +129,17 @@ impl<'a> Waiter<'a> {
         }
         // GitHub runs no PR CI at a head that conflicts with its target: a
         // conflict read twice in a row with no gating checks ends the wait.
-        let checked = matches!(&gate, Gate::Ours { checks, .. } if !checks.is_empty());
+        let checked = matches!(&gate, Gate::Ours { checks, .. } if !ci::unobserved(checks));
         if self.conflicts >= limits::CI_CONFLICT_POLLS && !checked {
             let line = ci::conflict_line(&change.url);
             return Ok(Some(self.result(CiVerdict::Conflict, vec![line])));
         }
         match gate {
+            // Nothing but requirements nobody answered yet.
+            Gate::Ours { checks, .. } if !checks.is_empty() && !checked => {
+                self.name_missing(&checks);
+                self.absent(settings, open, &checks).await
+            }
             Gate::Ours {
                 checks,
                 url,
@@ -139,13 +148,15 @@ impl<'a> Waiter<'a> {
                 notes,
             } => {
                 self.note(notes);
+                self.name_missing(&checks);
+                let checks = self.patience(&checks);
                 let url = url.unwrap_or_else(|| change.url.clone());
                 let runs_in = project.unwrap_or_else(|| self.project.clone());
                 self.decide(&change, settings, &checks, &url, seconds, &runs_in)
                     .await
             }
             Gate::NotYet | Gate::NoHead => Ok(None),
-            Gate::Absent => self.absent(settings, open).await,
+            Gate::Absent => self.absent(settings, open, &[]).await,
         }
     }
 
@@ -154,6 +165,37 @@ impl<'a> Waiter<'a> {
         self.conflicts = 0;
         self.note(vec![format!("{} was read with no head", self.pr)]);
         None
+    }
+
+    /// Keep the required checks no one has given for the timeout's message.
+    fn name_missing(&mut self, checks: &[Check]) {
+        let missing = checks
+            .iter()
+            .filter(|check| check.state == CheckState::Missing);
+        self.last_notes
+            .extend(missing.map(|check| format!("required check {} has no result", check.name)));
+    }
+
+    /// The `checks` to judge: an external one shown to be optional counts no
+    /// longer once it is still pending [`limits::CI_OPTIONAL_SECONDS`] after
+    /// the poll that first saw it.
+    fn patience(&mut self, checks: &[Check]) -> Vec<Check> {
+        let now = self.pace.now();
+        for check in checks.iter().filter(|check| check.running()) {
+            let first = *self.first_seen.entry(check.job.clone()).or_insert(now);
+            if check.optional != Optional::No
+                && now - first >= limits::CI_OPTIONAL_SECONDS
+                && self.waived.insert(check.job.clone())
+            {
+                self.say(format!(
+                    "optional check {} is still pending after {} s, judged without it: {}",
+                    check.label(),
+                    now - first,
+                    check.url
+                ));
+            }
+        }
+        ci::waive(checks, &self.waived, false)
     }
 
     async fn decide(
@@ -217,15 +259,21 @@ impl<'a> Waiter<'a> {
         if let Some((id, url)) = &self.started {
             lines.push(format!("started {id} {url}"));
         }
-        CiResult { verdict, lines }
+        CiResult {
+            verdict,
+            lines,
+            waived: self.waived.clone(),
+        }
     }
 
     /// No gating pipeline on the change; `open` when this poll found it open
-    /// at the reviewed head, the only state a start is sent in.
+    /// at the reviewed head, the only state a start is sent in, `missing` the
+    /// required checks nobody has given.
     async fn absent(
         &mut self,
         settings: &RepoSettings,
         open: bool,
+        missing: &[Check],
     ) -> Result<Option<CiResult>, CiStop> {
         let elapsed = self.elapsed();
         let due =
@@ -234,7 +282,7 @@ impl<'a> Waiter<'a> {
             if due {
                 self.try_start().await?;
             }
-            let decision = ci::decide(&[], &self.retries, elapsed, settings.requires_checks);
+            let decision = ci::decide(missing, &self.retries, elapsed, settings.requires_checks);
             return Ok(match decision {
                 Decision::Final(verdict) => Some(self.result(verdict, vec![none_line()])),
                 _ => None,
@@ -377,6 +425,9 @@ fn none_line() -> String {
 /// Fails when `head` is no full SHA or no longer the PR's head, the PR is
 /// closed, a read fails 5 times, the forge refuses a start or a retry for
 /// any other reason, or the limit passes.
+///
+/// An external check shown not to be required holds the wait for at most
+/// [`limits::CI_OPTIONAL_SECONDS`]; the result names those it left out.
 pub async fn gated_wait(
     forge: &dyn RunForge,
     pace: &Pace,
@@ -415,6 +466,8 @@ pub async fn gated_wait(
         unanswered: false,
         conflicts: 0,
         last_notes: Vec::new(),
+        first_seen: BTreeMap::new(),
+        waived: BTreeSet::new(),
     };
     let project = waiter.project.clone();
     let settings = waiter

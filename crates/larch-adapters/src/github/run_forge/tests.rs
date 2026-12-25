@@ -557,11 +557,19 @@ mod github_run_forge_tests {
             CheckState::Pending
         );
         let mut checks = vec![check, status];
-        mark_required(
-            &mut checks,
-            &BTreeSet::from(["deploy".to_owned(), "ci/test".to_owned()]),
+        let rule = |context: &str| RequiredCheck {
+            context: context.to_owned(),
+            app: None,
+        };
+        // A context is the check's own name, never larch's label for it.
+        mark_required(&mut checks, &[rule("deploy"), rule("ci/test")]);
+        assert_eq!(
+            checks
+                .iter()
+                .map(|check| check.required)
+                .collect::<Vec<_>>(),
+            [false, true]
         );
-        assert!(checks.iter().all(|check| check.required));
     }
 
     #[test]
@@ -2545,6 +2553,12 @@ mod github_run_forge_tests {
             ("GET", "/repos/o/r/actions/runs/1/jobs", 200, jobs),
             (
                 "GET",
+                "/repos/o/r/commits/c1/check-runs",
+                200,
+                json!({"total_count": 0, "check_runs": []}),
+            ),
+            (
+                "GET",
                 "/repos/o/r/commits/c1/status",
                 200,
                 listed("statuses", &json!([])),
@@ -2611,6 +2625,18 @@ mod github_run_forge_tests {
                 "/repos/o/r/commits/h1/status",
                 200,
                 listed("statuses", &json!([])),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/h1/check-runs",
+                200,
+                listed("check_runs", &json!([])),
+            ),
+            (
+                "GET",
+                "/repos/o/r/pulls/5",
+                200,
+                json!({"base": {"ref": "main"}}),
             ),
         ];
         answers.extend(
@@ -3292,9 +3318,10 @@ mod github_run_forge_tests {
             panic!("1000 of 1000 is whole: {gate:?}");
         };
         assert_eq!(checks.len(), 1000);
-        // The repository, its runs, ten pages, the statuses, and the two
-        // reads of the required checks.
-        assert_eq!(sent, 15);
+        // The PR, three reads of the required checks (the protection refused,
+        // then the branch, then its rules), the check runs, the workflow
+        // runs, ten pages, and the statuses.
+        assert_eq!(sent, 17);
     }
 
     #[test]
@@ -3325,6 +3352,12 @@ mod github_run_forge_tests {
             ("GET", "/repos/o/r", 200, json!({"default_branch": "main"})),
             ("GET", "/repos/o/r/actions/runs", 200, runs),
             ("GET", "/repos/o/r/actions/runs/1/jobs", 200, jobs),
+            (
+                "GET",
+                "/repos/o/r/commits/h1/check-runs",
+                200,
+                listed("check_runs", &json!([])),
+            ),
             (
                 "GET",
                 "/repos/o/r/commits/h1/status",
@@ -3482,6 +3515,30 @@ mod github_run_forge_tests {
             ("GET", "/repos/o/r", 200, repo),
             ("GET", "/repos/o/r/actions/runs", 200, runs),
             ("GET", "/repos/o/r/commits/h1/status", 200, status),
+            (
+                "GET",
+                "/repos/o/r/commits/h1/check-runs",
+                200,
+                json!({"total_count": 0, "check_runs": []}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/h1/check-runs",
+                200,
+                json!({"total_count": 0, "check_runs": []}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/pulls/5",
+                200,
+                json!({"base": {"ref": "main"}}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/pulls/5",
+                200,
+                json!({"base": {"ref": "main"}}),
+            ),
         ]);
         let forge = GitHubRunForge::new(&service, &cancellation);
         assert_eq!(
@@ -3871,8 +3928,15 @@ mod github_run_forge_tests {
         let forge = GitHubRunForge::new(&service, &cancellation);
         let repository = repository("o/r").expect("repository");
         assert_eq!(
-            forge.required_checks(&repository, ODD_REF).await,
-            BTreeSet::from(["classic".to_owned(), "rule".to_owned()])
+            forge
+                .required_checks(&repository, ODD_REF)
+                .await
+                .expect("required")
+                .checks
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["classic", "rule"]
         );
         let rulesets = forge.rulesets_of(&repository, ODD_REF).await;
         assert_eq!(rulesets.expect("rulesets"), []);
@@ -4857,7 +4921,12 @@ mod github_run_forge_tests {
                 enforce_admins: true,
                 bypass: true,
                 conversations: true,
-                checks: vec!["ci".to_owned(), "lint".to_owned()],
+                checks: ["ci", "lint"]
+                    .map(|context| RequiredCheck {
+                        context: context.to_owned(),
+                        app: None,
+                    })
+                    .to_vec(),
                 strict: false,
                 gates: Vec::new(),
             }
@@ -4883,7 +4952,8 @@ mod github_run_forge_tests {
         assert_eq!(rulesets.len(), 1, "one ruleset, its rules joined");
         assert!(rulesets[0].pull_request && rulesets[0].code_owners && rulesets[0].conversations);
         assert!(!rulesets[0].can_bypass);
-        assert_eq!(rulesets[0].checks, ["ci"]);
+        assert_eq!(rulesets[0].checks.len(), 1);
+        assert_eq!(rulesets[0].checks[0].to_string(), "ci");
         assert!(!rulesets[0].strict);
         assert_eq!(
             branch_rulesets(&[json!({"type": "deletion", "ruleset_id": 6})], &details),

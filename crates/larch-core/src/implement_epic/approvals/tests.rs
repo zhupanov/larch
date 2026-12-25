@@ -1,7 +1,11 @@
 #[cfg(test)]
 mod approvals_tests {
     use super::super::*;
-    use crate::implement_epic::{ci::Conclusion, forge::ForgeKind, landing::admin_merge_method};
+    use crate::implement_epic::{
+        ci::{Conclusion, Optional, Producer},
+        forge::ForgeKind,
+        landing::admin_merge_method,
+    };
     use MergeMethod::{Merge, Rebase, Squash};
 
     const HEAD: &str = "1111111111111111111111111111111111111111";
@@ -139,6 +143,8 @@ mod approvals_tests {
             url: String::new(),
             infra: None,
             cause: None,
+            producer: Producer::Unknown,
+            optional: Optional::No,
         }
     }
 
@@ -492,7 +498,10 @@ mod approvals_tests {
         resolve.protection = Some(Some(ClassicProtection {
             reviews: 1,
             conversations: true,
-            checks: vec!["build".to_owned()],
+            checks: vec![RequiredCheck {
+                context: "build".to_owned(),
+                app: None,
+            }],
             ..ClassicProtection::default()
         }));
         change = gh_change();

@@ -2,7 +2,7 @@
 //! newer push of the default branch superseded (#9768).
 
 use super::{default_branch_run, job_check, text};
-use larch_core::implement_epic::ci::{Check, CheckState, Conclusion};
+use larch_core::implement_epic::ci::{Check, CheckState, Conclusion, Producer};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -122,7 +122,10 @@ pub fn run_check(workflow: &str, run: &Value) -> Option<Check> {
         "conclusion": conclusion.as_str(),
         "html_url": text(run, "html_url"),
     });
-    Some(job_check(workflow, &own, &[]))
+    Some(Check {
+        producer: Producer::Run,
+        ..job_check(workflow, &own, &[])
+    })
 }
 
 /// A workflow run's id.
