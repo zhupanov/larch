@@ -5,8 +5,9 @@ use super::{
     Outcome, ReformatRecordArgs, Run, StepOnlyArgs, Verb,
     binding::{Pace, with_forge},
     landing::ci_wait_for,
+    recording::{StateLock, table_with},
     round_files::write_durable,
-    steps::{add_question, step_op},
+    steps::{add_question, step_local, step_op, step_status},
 };
 use crate::child_process::bounded_request_in;
 use larch_adapters::{
@@ -30,7 +31,7 @@ use larch_core::{
         ops::{ChildStatus, Op},
         read_optional,
         reformat::{self, Command, Verdict},
-        table::{StepKind, StepState, project_of, reference_parts},
+        table::{Step, StepKind, StepState, project_of, reference_parts},
     },
 };
 use std::{
@@ -1078,16 +1079,20 @@ fn keep_recheck(run: &Run, name: &str, line: &str) -> Result<(), String> {
 }
 
 /// Record a reformat verdict (section 3, Reformat steps): a match with green CI is agreed
-/// with zero rounds and findings; anything else falls back to the full path.
+/// with zero rounds and findings; anything else falls back to the full path. The step changes
+/// under one hold of the run's state lock, once it is still as `seen` and `accept` kept that the
+/// result was taken.
 ///
 /// # Errors
-/// Refuses output with no verdict line.
-pub async fn reformat_settle(
+/// Refuses output with no verdict line, and a step that changed since `seen` was read.
+pub async fn reformat_settle_seen(
     forge: &dyn RunForge,
     run: &Run,
-    name: &str,
+    seen: &Step,
     output: &str,
+    accept: impl FnOnce() -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
+    let name = seen.name.as_str();
     let last = last_line(output);
     if last.starts_with("held ") {
         // A held job recorded nothing: a question or a running job holds it.
@@ -1101,7 +1106,9 @@ pub async fn reformat_settle(
         .lines()
         .find_map(|line| line.strip_prefix("mr "))
         .map(|rest| rest.split(' ').collect::<Vec<_>>());
-    let mut table = run.table()?;
+    let lock = StateLock::take(run, name)?;
+    let mut table = table_with(run, &lock, seen)?;
+    accept()?;
     let step = table.get_mut(name)?;
     if let Some([pr, _, head]) = mr.as_deref() {
         step.mr = vec![(*pr).to_owned()];
@@ -1110,10 +1117,12 @@ pub async fn reformat_settle(
     match verdict {
         Verdict::Match { .. } if green => {
             run.save_table(&table)?;
-            let mut lines = Vec::new();
-            for op in [Op::Start, Op::Review, Op::Agreed] {
-                lines = step_op(forge, run, name, &op).await?.lines;
-            }
+            step_local(run, &lock, name, &Op::Start)?;
+            step_local(run, &lock, name, &Op::Review)?;
+            let (line, effect) = step_local(run, &lock, name, &Op::Agreed)?;
+            drop(lock);
+            let mut lines = vec![line];
+            lines.extend(step_status(forge, effect).await);
             lines.push(format!("next land {name}"));
             Ok(lines)
         }
@@ -1132,14 +1141,34 @@ pub async fn reformat_settle(
             let has_pr = !step.mr.is_empty();
             run.save_table(&table)?;
             let mut lines = Vec::new();
+            let mut effects = Vec::new();
             if has_pr {
-                lines.extend(step_op(forge, run, name, &Op::Start).await?.lines);
-                lines.extend(step_op(forge, run, name, &Op::Review).await?.lines);
+                for op in [Op::Start, Op::Review] {
+                    effects.push(step_local(run, &lock, name, &op)?);
+                }
+            }
+            drop(lock);
+            for (line, effect) in effects {
+                lines.push(line);
+                lines.extend(step_status(forge, effect).await);
             }
             lines.push(format!("fallback {name} {why}"));
             Ok(lines)
         }
     }
+}
+
+/// [`reformat_settle_seen`] on the step as it is.
+#[cfg(test)]
+pub async fn reformat_settle(
+    forge: &dyn RunForge,
+    run: &Run,
+    name: &str,
+    output: &str,
+) -> Result<Vec<String>, String> {
+    let table = run.table()?;
+    let step = table.get(name).ok_or("no such step")?;
+    reformat_settle_seen(forge, run, step, output, || Ok(())).await
 }
 
 pub fn reformat_do(args: &StepOnlyArgs) -> Verb {

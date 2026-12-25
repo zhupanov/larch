@@ -118,6 +118,19 @@ pub fn add_row(
 /// As [`add_row`].
 pub fn ask_once(run: &Run, holds: &[String], why: &str) -> Result<String, String> {
     let lock = StateLock::take(run, "waiting-add")?;
+    ask_once_locked(run, &lock, holds, why)
+}
+
+/// [`ask_once`] for a caller that holds the state lock.
+///
+/// # Errors
+/// As [`add_row`].
+pub(super) fn ask_once_locked(
+    run: &Run,
+    lock: &StateLock,
+    holds: &[String],
+    why: &str,
+) -> Result<String, String> {
     let asked = one_line(why);
     let dir = loop_dir(run);
     let mut listed = None;
@@ -138,7 +151,7 @@ pub fn ask_once(run: &Run, holds: &[String], why: &str) -> Result<String, String
     let (reference, holds) = listed.as_ref().map_or(("", holds), |row| {
         (row.reference.as_str(), row.holds.as_slice())
     });
-    add_row_locked(run, &lock, WaitingKind::Question, reference, holds, why)
+    add_row_locked(run, lock, WaitingKind::Question, reference, holds, why)
         .map(|added| added.reference)
 }
 

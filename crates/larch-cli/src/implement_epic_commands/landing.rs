@@ -9,8 +9,9 @@ use super::{
     land_check::{check_one, ci_line},
     locks::{self, Taken, lock_dir, started, take, try_lock, unlock},
     read_file,
+    recording::{StateLock, table_with},
     scripted::{GitWorkspace, MergeInFailure, Workspace, await_head, merge_target_in},
-    steps::{question_reads, step_op},
+    steps::{question_reads, step_local, step_status},
 };
 use larch_core::hex_lower;
 use larch_core::implement_epic::{
@@ -2863,11 +2864,17 @@ pub fn land_verb(args: &LandArgs) -> Verb {
 /// Put `pr` on the waiting list as an approval row holding `name`. Under
 /// protocol 2 a listed row gains the step, so a step owed the approval again
 /// is held once more; under protocol 1 a listed row is kept.
-fn hold_for_approval(run: &Run, name: &str, pr: &str, why: &str) -> Result<(), String> {
+fn hold_for_approval(
+    run: &Run,
+    lock: &StateLock,
+    name: &str,
+    pr: &str,
+    why: &str,
+) -> Result<(), String> {
     let kind = larch_core::implement_epic::table::WaitingKind::Approval;
     let holds = [name.to_owned()];
     if run.protocol()? == 2 {
-        return super::waitlist::add_row(run, kind, pr, &holds, why).map(drop);
+        return super::waitlist::add_row_locked(run, lock, kind, pr, &holds, why).map(drop);
     }
     let mut rows = run.waiting()?;
     waiting::add(&mut rows, kind, pr, &holds, why, &utc_now(), 0)?;
@@ -2927,26 +2934,29 @@ async fn same_change_heads(
 /// Record a landing's output (section 6, The landing's course): write each PR's last head when it
 /// makes the same change, then act on the last line.
 ///
+/// The step changes under one hold of the run's state lock, once it is still as `seen` and
+/// `accept` kept that the result was taken.
+///
 /// # Errors
-/// Refuses a landing output without a last line.
-pub async fn record_landing(
+/// Refuses a landing output without a last line, and a step that changed since `seen` was read.
+pub async fn record_landing_seen(
     forge: &dyn RunForge,
     run: &Run,
-    name: &str,
+    seen: &Step,
     output: &str,
+    accept: impl FnOnce() -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
+    let name = seen.name.as_str();
     let last = last_line(output);
     let landing = Landing::parse(last).ok_or_else(|| format!("`{last}` is no landing line"))?;
     // The approval row is written after the heads.
     if matches!(landing, Landing::ReviewRequired { .. }) {
         question_reads(run)?;
     }
-    let mut table = run.table()?;
-    let step = table
-        .get(name)
-        .ok_or_else(|| format!("no step `{name}`"))?
-        .clone();
-    let heads = same_change_heads(forge, run.protocol()?, &step, output).await?;
+    let heads = same_change_heads(forge, run.protocol()?, seen, output).await?;
+    let lock = StateLock::take(run, name)?;
+    let mut table = table_with(run, &lock, seen)?;
+    accept()?;
     if let Ok(step) = table.get_mut(name) {
         write_heads(step, &heads)?;
         // A lift that bypassed the review rules says so in the note (#9199),
@@ -2969,7 +2979,10 @@ pub async fn record_landing(
     }
     match &landing {
         Landing::Merged | Landing::AlreadyMerged => {
-            lines.extend(step_op(forge, run, name, &Op::Merged).await?.lines);
+            let (line, effect) = step_local(run, &lock, name, &Op::Merged)?;
+            drop(lock);
+            lines.push(line);
+            lines.extend(step_status(forge, effect).await);
             for line in output.lines().filter_map(|line| line.strip_prefix("head ")) {
                 let words: Vec<&str> = line.split(' ').collect();
                 if let [pr, _, commit] = words.as_slice()
@@ -2980,7 +2993,7 @@ pub async fn record_landing(
             }
         }
         Landing::ReviewRequired { pr, why } => {
-            hold_for_approval(run, name, pr, why)?;
+            hold_for_approval(run, &lock, name, pr, why)?;
             lines.push(format!("approval {pr}"));
         }
         Landing::Conflict { .. } | Landing::Red { .. } => {
@@ -2997,14 +3010,17 @@ pub async fn record_landing(
                 }
             }
             run.save_table(&table)?;
-            lines.extend(step_op(forge, run, name, &Op::Review).await?.lines);
+            let (line, effect) = step_local(run, &lock, name, &Op::Review)?;
+            drop(lock);
+            lines.push(line);
+            lines.extend(step_status(forge, effect).await);
             let why = if matches!(landing, Landing::Conflict { .. }) {
                 "conflict"
             } else {
                 "red"
             };
             let text = if run.protocol()? == 2 {
-                landing_findings_v2(forge, &step.head, &landing, output).await?
+                landing_findings_v2(forge, &seen.head, &landing, output).await?
             } else {
                 landing_findings_v1(&landing, output)
             };
@@ -3014,10 +3030,23 @@ pub async fn record_landing(
         }
         Landing::Blocked(why) => {
             lines.push(format!("blocked {name} {why}"));
-            lines.extend(never_started(forge, run, name, output, why).await?);
+            lines.extend(never_started(forge, run, lock, name, output, why).await?);
         }
     }
     Ok(lines)
+}
+
+/// [`record_landing_seen`] on the step as it is.
+#[cfg(test)]
+pub async fn record_landing(
+    forge: &dyn RunForge,
+    run: &Run,
+    name: &str,
+    output: &str,
+) -> Result<Vec<String>, String> {
+    let table = run.table()?;
+    let step = table.get(name).ok_or("no such step")?;
+    record_landing_seen(forge, run, step, output, || Ok(())).await
 }
 
 /// What a landing blocked by `CI never started <PR>` asks for (#9771): a review
@@ -3027,6 +3056,7 @@ pub async fn record_landing(
 async fn never_started(
     forge: &dyn RunForge,
     run: &Run,
+    lock: StateLock,
     name: &str,
     output: &str,
     why: &str,
@@ -3042,12 +3072,15 @@ async fn never_started(
     let step = table.get_mut(name)?;
     if step.note.split("; ").any(|part| part == asked) {
         let why = format!("{why}: nothing changed since an owner was asked to correct it");
-        let question = super::waitlist::ask_once(run, &[name.to_owned()], &why)?;
+        let question = super::waitlist::ask_once_locked(run, &lock, &[name.to_owned()], &why)?;
         return Ok(vec![format!("question {name} {question}")]);
     }
     step.note = lift::with_note(&step.note, &asked);
     run.save_table(&table)?;
-    let mut lines = step_op(forge, run, name, &Op::Review).await?.lines;
+    let (line, effect) = step_local(run, &lock, name, &Op::Review)?;
+    drop(lock);
+    let mut lines = vec![line];
+    lines.extend(step_status(forge, effect).await);
     lines.push(format!("owner {name} why=other"));
     Ok(lines)
 }

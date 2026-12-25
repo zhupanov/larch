@@ -8,19 +8,20 @@ use super::{
     Run,
     binding::Pace,
     bindings,
-    landing::{Given, land_given, record_landing as record_landed},
+    landing::{Given, land_given, record_landing_seen},
     locks,
     round_files::write_durable,
     scripted::{
         ScriptClaim, Workspace, from_project, merge_base, reformat_branch, reformat_make,
-        reformat_recheck, reformat_settle,
+        reformat_recheck, reformat_settle_seen,
     },
 };
 use crate::bgjob_commands::ENV_JOB;
 use larch_core::implement_epic::{
     attempt::{Attempt, AttemptEnd, AttemptVerb, attempt_line, digest, named, shown},
     forge::{ChangeState, RunForge},
-    is_token, landing, last_line, read_dir_optional, read_optional, reformat,
+    is_token, landing, last_line, read_dir_optional, read_optional,
+    reformat::{self, MrLine},
     table::{Step, StepKind, project_of},
 };
 use std::{
@@ -422,8 +423,7 @@ pub async fn record_landing(
             )));
         }
     }
-    accept(run, attempt)?;
-    record_landed(forge, run, name, output).await
+    record_landing_seen(forge, run, &step, output, || accept(run, attempt)).await
 }
 
 /// `reformat-record`: record a reformat's output once it is the result of the
@@ -450,7 +450,7 @@ pub async fn record_reformat(
             .ok_or_else(|| refused(format!("no job of the step printed it: {AGAIN}")))?,
     };
     let recheck = verb == AttemptVerb::ReformatCheck;
-    let mr = reformat::check_output(recheck, output).map_err(refused)?;
+    let mut mr = reformat::check_output(recheck, output).map_err(refused)?;
     let held = last_line(output).starts_with("held ");
     let accepted = attempt.as_ref().is_some_and(|attempt| attempt.accepted);
     if let Some(attempt) = attempt.as_ref().filter(|_| !held) {
@@ -468,6 +468,17 @@ pub async fn record_reformat(
     }
     if !held && !accepted && step.kind != StepKind::Reformat {
         return Err(refused(format!("{name} is no reformat step now")));
+    }
+    // A check that fell back before its `mr` line judged its attempt's PR.
+    if let Some(Attempt {
+        prs,
+        heads,
+        branch: Some(branch),
+        ..
+    }) = attempt.as_ref().filter(|_| recheck && !held)
+        && let ([pr], [head]) = (prs.as_slice(), heads.as_slice())
+    {
+        mr = mr.or(Some(MrLine { pr, branch, head }));
     }
     if let Some(mr) = mr {
         let made = || step.issue.as_deref().map(reformat_branch);
@@ -509,6 +520,5 @@ pub async fn record_reformat(
             )));
         }
     }
-    accept(run, attempt)?;
-    reformat_settle(forge, run, name, output).await
+    reformat_settle_seen(forge, run, &step, output, || accept(run, attempt)).await
 }

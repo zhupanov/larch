@@ -13,6 +13,7 @@ mod attempts_tests {
         forge::{ChangeState, ForgeKind, Mergeability},
         table::{StateTable, Step, StepKind, StepState},
     };
+    use larch_test_support::CallHook;
     use std::{fs, path::Path};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -491,6 +492,95 @@ mod attempts_tests {
             settle(&world, "r1", &checked).expect_err("no PR");
             edit(kept);
             settle(&world, "r1", &checked).expect("its own");
+        }
+    }
+
+    #[test]
+    fn a_recheck_with_no_mr_line_is_held_to_the_pr_it_judged() {
+        for kind in KINDS {
+            let (world, workspace) = reformats(kind);
+            let made = reformat(&world, &workspace, "r1", false);
+            settle(&world, "r1", &made).expect("made");
+            let pr = world.run.table().expect("table").get("r1").expect("r1").mr[0].clone();
+            let issue = format!("{}#30", names(kind).app);
+            let block = |body: &str| {
+                let issues = &mut world.forge.state().issues;
+                body.clone_into(&mut issues.get_mut(&issue).expect("issue").body);
+            };
+            block("no commands");
+            let checked = reformat(&world, &workspace, "r1", true);
+            assert!(
+                checked.contains("\nfull ") && !checked.contains("mr "),
+                "{checked}"
+            );
+            let edit = |head: &str, base: &str| {
+                let changes = &mut world.forge.state().changes;
+                let change = changes.get_mut(&pr).expect("pr");
+                let old = (change.head.clone(), change.merge_base.clone());
+                head.clone_into(&mut change.head);
+                change.merge_base = Some(base.to_owned());
+                old
+            };
+            let (head, base) = edit(&sha(9), "ba5e000");
+            settle(&world, "r1", &checked).expect_err("another head");
+            edit(&head, "ba5e111");
+            settle(&world, "r1", &checked).expect_err("another base");
+            let change = |base| {
+                let changes = &mut world.forge.state().changes;
+                changes.get_mut(&pr).expect("pr").merge_base = base;
+            };
+            change(base);
+            let lines = settle(&world, "r1", &checked).expect("its own");
+            assert!(
+                lines
+                    .last()
+                    .is_some_and(|line| line.starts_with("fallback r1"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_changed_during_the_forge_read_takes_no_result() {
+        for kind in KINDS {
+            let n = names(kind);
+            let (world, workspace) = reformats(kind);
+            let made = reformat(&world, &workspace, "r1", false);
+            settle(&world, "r1", &made).expect("made");
+            let checked = reformat(&world, &workspace, "r1", true);
+            let landings = stacks(kind);
+            let own = landed(&landings, "s1");
+            let issue = format!("{}#99", n.app);
+            let other = format!("{}{}99", n.app, n.change);
+            let changes: [fn(&mut Step, &str, &str); 2] = [
+                |step, issue, _| step.issue = Some(issue.to_owned()),
+                |step, _, pr| step.mr[0] = pr.to_owned(),
+            ];
+            for (world, name, output) in [(&world, "r1", &checked), (&landings, "s1", &own)] {
+                let before = world.run.table().expect("table");
+                for change in changes {
+                    let mut table = before.clone();
+                    change(table.get_mut(name).expect("step"), &issue, &other);
+                    let (run, given) = (world.run.clone(), table.clone());
+                    let hook = move || run.save_table(&given).expect("set");
+                    let hook = CallHook(Box::new(hook));
+                    let read = "read_change".to_owned();
+                    world.forge.state().before.insert(read, hook);
+                    let forge = world.dyn_forge();
+                    let (pace, run) = (&world.pace, &world.run);
+                    let why = if name == "r1" {
+                        block_on(record_reformat(forge, pace, run, name, output))
+                    } else {
+                        block_on(record_landing(forge, pace, run, name, output))
+                    };
+                    let why = why.expect_err("changed meanwhile");
+                    assert!(why.contains("changed while"), "{why}");
+                    assert_eq!(world.run.table().expect("table"), table);
+                    world.run.save_table(&before).expect("table");
+                }
+                assert!(!world.run.exists("state.lock"));
+            }
+            settle(&world, "r1", &checked).expect("its own");
+            record(&landings, "s1", &own).expect("its own");
         }
     }
 }

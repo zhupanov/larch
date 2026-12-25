@@ -117,6 +117,26 @@ impl StateLock {
     }
 }
 
+/// `run`'s table as it is under its state lock, its step `seen` still of the
+/// kind, state, issue, PRs and heads it had when `seen` was read.
+///
+/// # Errors
+/// A step that changed meanwhile, or a table that can't be read.
+pub(super) fn table_with(run: &Run, _lock: &StateLock, seen: &Step) -> Result<StateTable, String> {
+    let table = run.table()?;
+    let row = |step: &Step| {
+        let (issue, mr, head) = (step.issue.clone(), step.mr.clone(), step.head.clone());
+        (step.kind, step.state, issue, mr, head)
+    };
+    if table.get(&seen.name).map(row) == Some(row(seen)) {
+        return Ok(table);
+    }
+    Err(format!(
+        "step {} changed while its result was checked: record it again",
+        seen.name
+    ))
+}
+
 /// Why the walk stopped.
 enum Stop {
     /// A refusal: exit 1, the deadline kept.
