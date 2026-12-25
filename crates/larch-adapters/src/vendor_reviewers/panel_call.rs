@@ -88,8 +88,8 @@ struct Ran {
     timed_out: bool,
     stopped: bool,
     failed: Option<String>,
-    /// The process never ran.
-    unstarted: bool,
+    /// The runner's error, `Spawn` for a process that never ran.
+    error: Option<ProcessErrorKind>,
 }
 
 /// Run one reviewer call and classify it.
@@ -110,18 +110,7 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
     if call.cli == Cli::Codex {
         clear_last_message(&last_message)?;
     }
-    let mut result = PanelCallResult {
-        outcome: Outcome::Answered,
-        answer: String::new(),
-        session_id: call.session.map(|handle| handle.session_id().to_owned()),
-        usage: PanelUsage::default(),
-        usage_whole: true,
-        codex_total: None,
-        codex_thread: None,
-        billing: billing(call.cli, call.codex_env_key),
-        auth: environment.auth(),
-        stdout_truncated: false,
-    };
+    let mut result = before_output(call, environment.auth());
     let mut session = call.session.cloned();
     if call.cli == Cli::Cursor && session.is_none() {
         let created = match create_chat(runner, call, &environment, cancellation).await? {
@@ -151,15 +140,19 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         cancellation,
     )
     .await?;
-    let resumed = resumed_id.as_deref();
-    let read = read_output(call, &environment, &ran, &last_message, resumed);
-    let (answer, reported, usage, error_result) =
-        (read.answer, read.reported, read.usage, read.error_result);
+    let read = read_output(
+        call,
+        &environment,
+        &ran,
+        &last_message,
+        resumed_id.as_deref(),
+    );
+    let (answer, reported, error_result) = (read.answer, read.reported, read.error_result);
     result.codex_total = read.codex_total;
     if call.cli == Cli::Codex {
         result.codex_thread.clone_from(&reported);
     }
-    result.usage = usage;
+    result.usage = read.usage;
     result.usage_whole = read.spending == Spending::Reported && !ran.stdout_truncated;
     result.stdout_truncated = ran.stdout_truncated;
     if ran.stopped {
@@ -208,6 +201,22 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
     Ok(result)
 }
 
+/// A call's result before its CLI wrote anything.
+fn before_output(call: &PanelCall<'_>, auth: PanelAuth) -> PanelCallResult {
+    PanelCallResult {
+        outcome: Outcome::Answered,
+        answer: String::new(),
+        session_id: call.session.map(|handle| handle.session_id().to_owned()),
+        usage: PanelUsage::default(),
+        usage_whole: true,
+        codex_total: None,
+        codex_thread: None,
+        billing: billing(call.cli, call.codex_env_key),
+        auth,
+        stdout_truncated: false,
+    }
+}
+
 /// Whether a call that reported no usage is proven to have spent nothing: its
 /// process never ran, it was turned away before its turn, or its whole Codex
 /// stream ends in a failure with no item of a turn.
@@ -219,7 +228,8 @@ fn spent_nothing(cli: Cli, ran: &Ran, spending: Spending, outcome: &Outcome) -> 
         Outcome::Failed { status, .. } => cli == Cli::Codex && *status != Some(0),
         _ => false,
     };
-    ran.unstarted || (turned_away && spending == Spending::NoneSeen && !ran.stdout_truncated)
+    ran.error == Some(ProcessErrorKind::Spawn)
+        || (turned_away && spending == Spending::NoneSeen && !ran.stdout_truncated)
 }
 
 /// Check a call's request and give its CLI's environment.
@@ -526,7 +536,7 @@ async fn run<R: ExternalProcessRunner>(
         timed_out: false,
         stopped: false,
         failed: None,
-        unstarted: false,
+        error: None,
     };
     match runner.run(request, cancellation).await {
         Ok(output) => {
@@ -541,7 +551,7 @@ async fn run<R: ExternalProcessRunner>(
                 ran.stdout_truncated = output.stdout_truncated();
                 ran.stderr = String::from_utf8_lossy(output.stderr()).into_owned();
             }
-            ran.unstarted = error.kind() == ProcessErrorKind::Spawn;
+            ran.error = Some(error.kind());
             match error.kind() {
                 ProcessErrorKind::TimedOut => ran.timed_out = true,
                 ProcessErrorKind::Cancelled => ran.stopped = true,
