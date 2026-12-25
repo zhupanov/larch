@@ -1644,11 +1644,12 @@ impl<'a> GitHubRunForge<'a> {
         }
         let mut read = self.observed(&repository, sha, Some(&base)).await?;
         let required = self.required_checks(&repository, &base).await?;
-        // No PR is left to ask about, and nothing privileged follows.
-        let shown = if required.refused {
-            Optional::Ordinary
-        } else {
-            Optional::Proven
+        // No PR is left to ask about, and nothing privileged follows: the
+        // branch's summary will do, but something must show it.
+        let shown = match (required.refused, required.outlined) {
+            (false, _) => Optional::Proven,
+            (true, true) => Optional::Ordinary,
+            (true, false) => Optional::No,
         };
         mark_required(&mut read.checks, &required.checks);
         for check in unnamed(&mut read.checks, &required.checks) {

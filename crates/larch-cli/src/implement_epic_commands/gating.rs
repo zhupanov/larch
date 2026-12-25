@@ -164,9 +164,16 @@ impl<'a> Waiter<'a> {
             return Ok(self.no_head());
         }
         // GitHub runs no PR CI at a head that conflicts with its target: a
-        // conflict read twice in a row with no gating checks ends the wait.
+        // conflict read twice in a row with no gating checks, or with only
+        // missing required ones left, ends the wait.
         let checked = matches!(&gate, Gate::Ours { checks, .. } if !ci::unobserved(checks));
-        if self.conflicts >= limits::CI_CONFLICT_POLLS && !checked {
+        let comes = match &gate {
+            Gate::Ours { checks, .. } if checked => {
+                !ci::only_missing(&ci::waive(checks, &self.patience.waived, false))
+            }
+            _ => false,
+        };
+        if self.conflicts >= limits::CI_CONFLICT_POLLS && !comes {
             let line = ci::conflict_line(&change.url);
             return Ok(Some(self.result(CiVerdict::Conflict, vec![line])));
         }

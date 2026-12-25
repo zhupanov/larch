@@ -335,8 +335,9 @@ impl<'a> Checker<'a> {
 
     /// A review the forge wants: `approval` only when it owes an approval,
     /// the requirement is `lift`, and the landing's CI gate and merge method
-    /// pass (else their line); else the `review-required` line, a `kept`
-    /// requirement's reason first.
+    /// pass (else their line); the `blocked pipeline` line when all that keeps
+    /// an owed approval is a required check still to come; else the
+    /// `review-required` line, a `kept` requirement's reason first.
     async fn review(
         &self,
         pr: &str,
@@ -384,6 +385,13 @@ impl<'a> Checker<'a> {
                     (ForgeKind::GitLab, None) => "not approved".to_owned(),
                 };
                 format!("approval {why} {url}")
+            }
+            // CI may still give it: the landing waits, then asks again.
+            Ok(Requirement::Kept(Kept::RequiredCheck { state, .. }))
+                if review.kind == ReviewKind::Approval
+                    && matches!(state.as_str(), "missing" | "pending") =>
+            {
+                format!("blocked pipeline {state} {url}")
             }
             Ok(Requirement::Kept(why)) => format!("review-required {why} {url}"),
             _ => format!("review-required {} {url}", review.why),

@@ -812,6 +812,43 @@ mod gating_tests {
     }
 
     #[test]
+    fn a_conflict_with_a_missing_required_check_beside_green_ones_ends_conflict() {
+        let missing = |mut checks: Vec<larch_core::implement_epic::ci::Check>| {
+            let rule = RequiredCheck {
+                context: "ci".to_owned(),
+                app: None,
+            };
+            require(&mut checks, &[rule]);
+            checks
+        };
+        let scan = || check("scan", Conclusion::Success);
+        for (beside, verdict, seconds) in [
+            (vec![scan()], CiVerdict::Conflict, 30),
+            // The check that still runs is waited for first.
+            (vec![running("scan")], CiVerdict::Conflict, 60),
+            // One left out as optional no longer counts.
+            (
+                vec![scan(), stuck(Optional::Ordinary)],
+                CiVerdict::Conflict,
+                limits::CI_OPTIONAL_SECONDS + 30,
+            ),
+            (vec![check("scan", Conclusion::Failure)], CiVerdict::Red, 0),
+        ] {
+            let (world, pr, project) = world(ForgeKind::GitHub);
+            reads(&world, &pr, &[Mergeability::Conflict]);
+            let mut polls = vec![missing(beside.clone())];
+            if beside.len() == 1 && beside[0].state == CheckState::Running {
+                polls.push(missing(beside));
+                polls.push(missing(vec![scan()]));
+            }
+            world.forge.script_checks(&project, HEAD, polls);
+            let (result, _) = wait(&world, &pr, HEAD, false);
+            assert_eq!(result.expect("settled").verdict, verdict);
+            assert_eq!(waited(&world), seconds);
+        }
+    }
+
+    #[test]
     fn a_github_conflict_with_no_checks_ends_conflict() {
         a_conflict_with_no_checks_ends_the_wait(ForgeKind::GitHub);
     }

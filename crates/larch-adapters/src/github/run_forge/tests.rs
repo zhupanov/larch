@@ -5557,4 +5557,213 @@ mod github_run_forge_tests {
         assert_eq!(named(&read[0].checks), ["ci (app 7)"]);
         assert_eq!(ruleset(json!("x")), None);
     }
+
+    #[test]
+    fn a_malformed_protection_answer_is_unreadable() {
+        for value in [
+            Value::Null,
+            json!({}),
+            json!("none"),
+            json!(7),
+            json!([]),
+            json!({"checks": null, "contexts": null}),
+            json!({"checks": {}}),
+            json!({"contexts": "ci"}),
+        ] {
+            // The dedicated route.
+            let mut first = unprotected();
+            first[0] = ("GET", CLASSIC, 200, value.clone());
+            assert!(gate_of(first, &[], vec![]).is_err(), "{value}");
+            // The branch's summary and the whole protection, where null says
+            // that no check is required.
+            let unset = value.is_null();
+            let summary = json!({"protection": {"required_status_checks": value}});
+            let first = summarized(200, summary);
+            assert_eq!(gate_of(first, &[], vec![]).is_ok(), unset, "{value}");
+            let whole =
+                json!({"enforce_admins": {"enabled": false}, "required_status_checks": value});
+            let read = classic_protection(&whole, "");
+            assert_eq!(read.is_some(), unset, "{value}");
+        }
+        for (summary, read) in [
+            (json!({"name": "main"}), true),
+            (json!({"protection": "off"}), false),
+            (json!([]), false),
+        ] {
+            let gate = gate_of(summarized(200, summary.clone()), &[], vec![]);
+            assert_eq!(gate.is_ok(), read, "{summary}");
+        }
+        let none = json!({"enforce_admins": {"enabled": false}});
+        assert_eq!(classic_protection(&none, "").expect("read").checks, []);
+        assert_eq!(classic_checks(Some(&json!({"contexts": []}))), Some(vec![]));
+    }
+
+    /// The protection route refused, the branch's summary answered `status`
+    /// and `summary`, and rulesets that require no check.
+    fn summarized(status: u16, summary: Value) -> Vec<Answer> {
+        let refusal = json!({"message": "Resource not accessible"});
+        vec![
+            ("GET", CLASSIC, 403, refusal),
+            ("GET", "/repos/o/r/branches/main", status, summary),
+            ("GET", RULES, 200, json!([])),
+        ]
+    }
+
+    #[test]
+    fn a_check_run_with_no_app_is_told_by_its_job_url_or_its_suite() {
+        let runs = [
+            run_of(2, "completed", "success"),
+            with(
+                run_of(1, "completed", "cancelled"),
+                &json!({"check_suite_id": 901}),
+            ),
+        ];
+        let nobody = |row: Value| with(row, &json!({"app": null}));
+        let in_suite = |id: u64| {
+            json!({"html_url": format!("https://github.com/o/r/runs/{id}"),
+                "check_suite": {"id": 901}})
+        };
+        for (row, counted) in [
+            (nobody(actions_check(1, 10, "old", "failure")), false),
+            (nobody(actions_check(2, 19, "gate", "failure")), false),
+            (
+                with(
+                    nobody(actions_check(1, 11, "old", "failure")),
+                    &in_suite(11),
+                ),
+                false,
+            ),
+            (nobody(actions_check(3, 30, "other", "failure")), true),
+            // Another app's is never an Actions run's.
+            (
+                with(
+                    actions_check(1, 12, "old", "failure"),
+                    &json!({"app": {"id": 9, "slug": "app9"}}),
+                ),
+                true,
+            ),
+            (
+                with(
+                    app_check(13, 9, "old", "completed", Some("failure")),
+                    &in_suite(13),
+                ),
+                true,
+            ),
+        ] {
+            let mut first = unprotected();
+            let rows = listed("check_runs", &json!([row]));
+            first.push(("GET", CHECKS, 200, rows));
+            let jobs = vec![(JOBS_2, json!([job_of(20, "a", "success")]))];
+            let (checks, _) = gate_of(first, &runs, jobs).expect("gate");
+            let red = decided(&checks) == Decision::Final(CiVerdict::Red);
+            assert_eq!((checks.len() == 2, red), (counted, counted), "{row}");
+        }
+    }
+
+    #[test]
+    fn an_earlier_attempt_s_gate_is_no_failure_while_the_rerun_goes_on() {
+        let rerun = |status: &str| with(run_of(1, status, ""), &json!({"run_attempt": 2}));
+        let retried = json!([{"id": 20, "name": "x", "status": "in_progress"}]);
+        for (run, jobs) in [
+            (rerun("in_progress"), retried),
+            (rerun("queued"), json!([])),
+        ] {
+            let mut first = unprotected();
+            let rows = json!([actions_check(1, 11, "gate", "failure")]);
+            first.push(("GET", CHECKS, 200, listed("check_runs", &rows)));
+            let (checks, _) = gate_of(first, &[run], vec![(JOBS_1, jobs)]).expect("gate");
+            assert_eq!(checks.len(), 1, "{checks:?}");
+            assert_eq!(decided(&checks), Decision::Wait);
+        }
+    }
+
+    #[test]
+    fn a_pending_check_of_an_app_no_requirement_takes_is_optional() {
+        let scan = |id: u64, app: u64, status: &str, end: Option<&str>| {
+            app_check(id, app, "scan", status, end)
+        };
+        let passed = scan(70, 7, "completed", Some("success"));
+        let other = scan(80, 8, "in_progress", None);
+        let nobody = with(other.clone(), &json!({"app": null}));
+        for (required, pending, optional) in [
+            (Some(7), other.clone(), Optional::Proven),
+            (Some(7), nobody, Optional::No),
+            (Some(8), other.clone(), Optional::No),
+            (None, other, Optional::No),
+        ] {
+            let mut first = requiring(true, &[("scan", required)]);
+            let rows = listed("check_runs", &json!([passed, pending]));
+            first.push(("GET", CHECKS, 200, rows));
+            let (checks, _) = gate_of(first, &[], vec![]).expect("gate");
+            assert_eq!(checks[1].optional, optional, "{required:?} {pending}");
+        }
+    }
+
+    #[test]
+    fn a_status_named_like_a_check_run_s_id_keeps_its_own_answer() {
+        let status = json!({"id": 3, "context": "check-90", "state": "pending"});
+        let run = json!({"databaseId": 90, "isRequired": true});
+        let context = json!({"context": "check-90", "isRequired": false});
+        for nodes in [json!([run, context]), json!([context, run])] {
+            let mut first = summarized(200, json!({"name": "main"}));
+            let check = app_check(90, 9, "scan", "in_progress", None);
+            let contexts = json!({"pageInfo": {"hasNextPage": false}, "nodes": nodes});
+            first.extend([
+                ("GET", CHECKS, 200, listed("check_runs", &json!([check]))),
+                ("GET", STATUSES, 200, listed("statuses", &json!([status]))),
+                (
+                    "POST",
+                    "/graphql",
+                    200,
+                    json!({"data": {"repository": {"object": {"statusCheckRollup":
+                        {"contexts": contexts}}}}}),
+                ),
+            ]);
+            let (checks, _) = gate_of(first, &[], vec![]).expect("gate");
+            let read: Vec<(&str, bool, Optional)> = checks
+                .iter()
+                .map(|check| (check.job.as_str(), check.required, check.optional))
+                .collect();
+            assert_eq!(
+                read,
+                [
+                    ("check-90", true, Optional::No),
+                    ("status-check-90", false, Optional::Ordinary),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn post_merge_waives_a_check_only_where_something_shows_it_optional() {
+        let summary = || json!({"protection": {"required_status_checks": {"contexts": []}}});
+        let refusal = || json!({"message": "Resource not accessible"});
+        let mut no_rules = summarized(200, summary());
+        no_rules[2] = ("GET", RULES, 403, refusal());
+        let mut nothing = summarized(403, refusal());
+        nothing[2] = no_rules[2].clone();
+        for (mut answers, optional) in [
+            (unprotected(), Optional::Proven),
+            (summarized(200, summary()), Optional::Ordinary),
+            (summarized(403, refusal()), Optional::No),
+            (no_rules, Optional::No),
+            (nothing, Optional::No),
+        ] {
+            let rows = json!([app_check(90, 9, "scan", "in_progress", None)]);
+            answers.push(("GET", CHECKS, 200, listed("check_runs", &rows)));
+            answers.extend(head_answers(&[], vec![]));
+            let read = async {
+                let (service, _) = scripted(answers);
+                let cancellation = crate::runtime::Cancellation::new();
+                let forge = GitHubRunForge::new(&service, &cancellation);
+                forge.default_branch_checks("o/r", "h1").await
+            };
+            let read = crate::runtime::LarchRuntime::new()
+                .expect("runtime")
+                .block_on(read)
+                .expect("read");
+            assert_eq!(read.checks.len(), 1);
+            assert_eq!(read.checks[0].optional, optional);
+        }
+    }
 }
