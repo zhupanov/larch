@@ -158,8 +158,17 @@ fn key_text(secret: &str) -> Regex {
         for unit in character.encode_utf16(&mut [0; 2]) {
             let _ = write!(pattern, r"\\+u(?i:{unit:04x})");
         }
-        if matches!(character, '"' | '\\' | '/') {
-            let _ = write!(pattern, r"|\\+{literal}");
+        let short = match character {
+            '"' | '\\' | '/' => Some(literal.as_str()),
+            '\u{8}' => Some("b"),
+            '\u{c}' => Some("f"),
+            '\n' => Some("n"),
+            '\r' => Some("r"),
+            '\t' => Some("t"),
+            _ => None,
+        };
+        if let Some(short) = short {
+            let _ = write!(pattern, r"|\\+{short}");
         }
         pattern.push(')');
     }

@@ -525,5 +525,20 @@ mod panel_tests {
         for text in [r#"aXK/"\é"#, r#"A.K/"\é"#, r"\u0041.K"] {
             assert_eq!(made.masked(text), text);
         }
+
+        let given = [(
+            ChildEnvironment::CursorApiKey,
+            OsString::from("a\tb\u{8}\u{c}z"),
+        )];
+        let made = PanelEnvironment::new(Cli::Cursor, false, &given).expect("environment");
+        for text in [
+            "a\tb\u{8}\u{c}z",
+            r"a\tb\b\fz",
+            r"a\\tb\\b\\fz",
+            r"a\u0009b\u0008\u000cz",
+        ] {
+            assert_eq!(made.masked(&format!("<{text}>")), "<<REDACTED-TOKEN>>");
+        }
+        assert_eq!(made.masked(r"atb\b\fz"), r"atb\b\fz");
     }
 }

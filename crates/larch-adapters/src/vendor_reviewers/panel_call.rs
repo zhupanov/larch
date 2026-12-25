@@ -345,11 +345,14 @@ fn read_output(
     let total = codex_usage(&ran.stdout);
     // A resumed thread reports its running total: the call's own tokens are
     // that total less the caller's baseline. Its id is the one its
-    // `thread.started` event reports, else the one given.
+    // `thread.started` event reports, else the one given. An id is kept and
+    // posted, so one that holds the key is none.
     let (usage, codex_total) = resumed_id.map_or((total, None), |_| {
         (total.less_baseline(&call.codex_baseline), Some(total))
     });
-    let reported = codex_thread_id(&ran.stdout).or_else(|| resumed_id.map(str::to_owned));
+    let reported = codex_thread_id(&ran.stdout)
+        .filter(|id| environment.masked(id) == *id)
+        .or_else(|| resumed_id.map(str::to_owned));
     Read {
         answer: answer.trim().to_owned(),
         reported,

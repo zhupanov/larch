@@ -768,8 +768,9 @@ The process's own key is replaced by `<REDACTED-TOKEN>` in its captured output
 and answer before either is kept or posted. The CLI's result is parsed first,
 then the decoded answer and error text are masked, so neither a JSON-escaped
 key nor one that equals a protocol word escapes or breaks the call. A Codex
-answer file that can be neither written over nor removed fails its call, which
-names the file.
+thread id or a new Cursor chat id that holds the key is dropped, never kept or
+posted. A Codex answer file that can be neither written over nor removed fails
+its call, which names the file.
 
 The panel's probe (`implement-epic reviewers` and run admission) gives each
 login and model-list command the same variables, plus what its login takes: a

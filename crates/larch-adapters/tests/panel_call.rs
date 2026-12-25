@@ -913,6 +913,45 @@ exit 1"#;
     assert_eq!(result.outcome.reason(), "exit 1: HTTP 500 for <REDACTED-TOKEN>");
     let kept = raw("call.stdout");
     assert!(!kept.contains("entinel-openai"), "{kept}");
+
+    // The CLI writes the key's tab as `\t`.
+    let body = format!(
+        r#"[ "$2" = create-chat ] && echo {CHAT} && exit 0
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"it is sentinel\tcursor","session_id":"{CHAT}"}}'"#
+    );
+    fake(&dir.join("bin"), "cursor", &body);
+    let result = call_keyed(&dir, Cli::Cursor, "sentinel\tcursor");
+    assert_eq!(result.outcome, Outcome::Answered, "{result:?}");
+    assert_eq!(result.answer, "it is <REDACTED-TOKEN>");
+    let kept = raw("call.stdout");
+    assert!(kept.contains("it is <REDACTED-TOKEN>"), "{kept}");
+    assert!(!kept.contains("sentinel"), "{kept}");
+}
+
+/// #9785: a thread id is kept, printed and posted, so one that holds the key
+/// is no session, whether or not the CLI escaped it.
+#[test]
+fn a_codex_thread_id_that_holds_the_key_is_no_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    let escaped = format!(r"\u0030{}", &THREAD[1..]);
+    for id in [THREAD, escaped.as_str()] {
+        let body = format!(
+            r#"while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out="$2"; shift; done
+cat >/dev/null
+echo answered > "$out"
+printf '%s\n' '{{"type":"thread.started","thread_id":"{id}"}}'
+printf '%s\n' '{TURN}'"#
+        );
+        fake(&dir.join("bin"), "codex", &body);
+        let result = call_keyed(&dir, Cli::Codex, THREAD);
+        assert_eq!(result.outcome, Outcome::NoSession, "{result:?}");
+        assert_eq!((&result.session_id, &result.codex_thread), (&None, &None));
+        assert_eq!(result.usage.output, 3);
+        assert!(!format!("{result:?}").contains(&THREAD[1..]), "{result:?}");
+        let kept = fs::read_to_string(dir.join("out/call.stdout")).expect("raw output");
+        assert!(!kept.contains(&THREAD[1..]), "{kept}");
+    }
 }
 
 /// #9785: Codex's own answer file never keeps the key. One that cannot be
