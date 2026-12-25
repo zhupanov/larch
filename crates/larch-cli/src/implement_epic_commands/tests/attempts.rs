@@ -10,7 +10,7 @@ mod attempts_tests {
     };
     use larch_core::implement_epic::{
         ci::Conclusion,
-        forge::{ChangeState, ForgeKind, Mergeability},
+        forge::{ChangeState, ChildStatus, ForgeKind, Mergeability},
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::CallHook;
@@ -380,8 +380,12 @@ mod attempts_tests {
             push(&sha(9));
             settle(&world, "r1", &checked).expect_err("a head it never checked");
             push(&sha(77));
+            let child = format!("{}#30", names(kind).app);
+            let status = || world.forge.state().issues[&child].status;
+            assert_ne!(status(), Some(ChildStatus::InProgress));
             let lines = settle(&world, "r1", &checked).expect("its own");
-            assert_eq!(lines.last().map(String::as_str), Some("next land r1"));
+            assert_eq!(lines, ["step r1 agreed", "next land r1"]);
+            assert_eq!(status(), Some(ChildStatus::InProgress));
         }
     }
 

@@ -1113,10 +1113,12 @@ pub async fn reformat_settle_checked(
     match verdict {
         Verdict::Match { .. } if green => {
             run.save_table(&table)?;
-            step_local(run, &lock, name, &Op::Start)?;
+            let (_, started) = step_local(run, &lock, name, &Op::Start)?;
             step_local(run, &lock, name, &Op::Review)?;
             let (line, effect) = step_local(run, &lock, name, &Op::Agreed)?;
             drop(lock);
+            // The child's status is written; only the last move is printed.
+            step_status(forge, started).await;
             let mut lines = vec![line];
             lines.extend(step_status(forge, effect).await);
             lines.push(format!("next land {name}"));
