@@ -27,9 +27,9 @@ use larch_core::implement_epic::{
         AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch, BranchCommit,
         ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, CommitRead, DefaultCi,
         EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, IssueText, Kept,
-        LastEditor, LiftReport, LiftRequest, MergeResult, Mergeability, OpenChanges, Pipeline,
-        RebaseResult, RebaseWait, Recovery, RepoSettings, Requirement, Resolution, RunForge,
-        RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
+        LastEditor, LiftReport, LiftRequest, MergeResult, Mergeability, OpenChanges, Parent,
+        Pipeline, RebaseResult, RebaseWait, Recovery, RepoSettings, Requirement, Resolution,
+        RunForge, RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
     },
     forge::{ApprovalLift, ApprovalSetting, AutoMerge, Review, ReviewKind},
     identity::{ObjectSource, TreeJudge},
@@ -1577,6 +1577,36 @@ impl RunForge for FakeRunForge {
                 issue.open && issue.title == title && reference.starts_with(&format!("{project}#"))
             })
             .map(|(reference, _)| reference.clone())))
+    }
+
+    fn open_issues<'a>(&'a self, project: &'a str) -> RunFuture<'a, Vec<Issue>> {
+        boxed(self.check("open_issues").map(|()| {
+            self.state()
+                .issues
+                .iter()
+                .filter(|(reference, issue)| {
+                    issue.open && reference.starts_with(&format!("{project}#"))
+                })
+                .map(|(reference, issue)| Self::issue_view(reference, issue))
+                .collect()
+        }))
+    }
+
+    fn parent_of<'a>(&'a self, issue: &'a str, epic: &'a str) -> RunFuture<'a, Parent> {
+        boxed(self.check("parent_of").and_then(|()| {
+            let parent = self
+                .state()
+                .issues
+                .get(issue)
+                .ok_or_else(|| not_found(issue))?
+                .parent
+                .clone();
+            Ok(match parent.as_deref() {
+                None => Parent::None,
+                Some(parent) if parent == epic => Parent::This,
+                Some(_) => Parent::Other,
+            })
+        }))
     }
 
     fn comments<'a>(&'a self, target: &'a str) -> RunFuture<'a, Vec<Comment>> {

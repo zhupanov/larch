@@ -22,11 +22,12 @@ use larch_core::{
     gitlab::{
         GitLabAccessLevel, GitLabBridge, GitLabCiStatus, GitLabCommit, GitLabCompare,
         GitLabDetailedMergeStatus, GitLabDiff, GitLabDownstreamPipeline, GitLabError,
-        GitLabErrorKind, GitLabFailureClass, GitLabFailureReason, GitLabJob, GitLabLifecycle,
-        GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest, GitLabNamespacePath,
-        GitLabPipeline, GitLabProjectPath, GitLabReference, GitLabSquashOption, GitLabState,
-        GitLabStateEvent, GitLabStateEventInput, GitLabWorkItem, GitLabWorkItemState,
-        GitLabWorkItemUpdate, branch_pipeline, classify_failure_reason, default_branch_candidates,
+        GitLabErrorKind, GitLabFailureClass, GitLabFailureReason, GitLabIssue, GitLabJob,
+        GitLabLifecycle, GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest,
+        GitLabNamespacePath, GitLabPipeline, GitLabProjectPath, GitLabReference,
+        GitLabSquashOption, GitLabState, GitLabStateEvent, GitLabStateEventInput, GitLabWorkItem,
+        GitLabWorkItemState, GitLabWorkItemUpdate, branch_pipeline, classify_failure_reason,
+        default_branch_candidates,
     },
     implement_epic::{
         approvals::{
@@ -46,9 +47,9 @@ use larch_core::{
             BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
             CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
             IssueClosure, IssueText, Kept, LastEditor, LiftReport, LiftRequest, MergeResult,
-            Mergeability, OpenChanges, Pipeline, RebaseResult, RebaseWait, Recovery, RepoSettings,
-            Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult,
-            UpdateResult, base64_content, cached_account,
+            Mergeability, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, Recovery,
+            RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy,
+            StartResult, UpdateResult, base64_content, cached_account,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
@@ -2473,6 +2474,76 @@ impl GitLabRunForge<'_> {
             .iter()
             .find(|issue| issue.title == title)
             .map(|issue| format!("{project_path}#{}", issue.iid)))
+    }
+
+    /// One walk of the project's open issues, refused when it was cut.
+    async fn walked_open_issues(&self, project_path: &str) -> Result<Vec<GitLabIssue>, Failure> {
+        let page = self
+            .client
+            .all_open_issues(&project(project_path)?, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        if page.truncated {
+            return Err(other(format!(
+                "{project_path} has more open issues than the {} read",
+                page.issues.len()
+            )));
+        }
+        Ok(page.issues)
+    }
+
+    async fn open_issues(&self, project_path: &str) -> Result<Vec<Issue>, Failure> {
+        let issues = self.walked_open_issues(project_path).await?;
+        // One that leaves the list during the walk moves a later row onto a
+        // page already read, unseen. The second read shows that it left.
+        let again: BTreeSet<_> = self
+            .walked_open_issues(project_path)
+            .await?
+            .iter()
+            .map(|issue| issue.iid)
+            .collect();
+        if let Some(gone) = issues.iter().find(|issue| !again.contains(&issue.iid)) {
+            return Err(other(format!(
+                "{project_path}#{} left the open issues of {project_path} while they were read: run it again",
+                gone.iid
+            )));
+        }
+        // An issue filed during the walk moves the rows, so one can come twice.
+        let mut seen = BTreeSet::new();
+        Ok(issues
+            .into_iter()
+            .filter(|issue| seen.insert(issue.iid))
+            .map(|issue| Issue {
+                reference: format!("{project_path}#{}", issue.iid),
+                title: issue.title,
+                body: issue.description.unwrap_or_default(),
+                open: issue.state != GitLabState::Closed,
+                status: None,
+                labels: issue.labels,
+                url: issue.web_url,
+                author: issue.author.as_ref().map(account),
+                resolution: None,
+            })
+            .collect())
+    }
+
+    async fn parent_of(&self, issue: &str, epic: &str) -> Result<Parent, Failure> {
+        let (project, iid) = issue_parts(issue)?;
+        let item = self
+            .client
+            .work_item(&namespace(&project)?, iid, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        if !item.has_hierarchy_widget {
+            return Err(other(format!(
+                "GitLab gave no hierarchy of {issue}, so its parent is unknown"
+            )));
+        }
+        Ok(match item.parent {
+            None => Parent::None,
+            Some(parent) if parent == self.epic_id(epic).await? => Parent::This,
+            Some(_) => Parent::Other,
+        })
     }
 
     async fn comments(&self, target: &str) -> Result<Vec<Comment>, Failure> {
