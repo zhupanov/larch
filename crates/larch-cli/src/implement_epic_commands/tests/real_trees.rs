@@ -434,6 +434,37 @@ mod real_trees_tests {
         }
     }
 
+    /// #9850: a merge of the target alone is no last fix either where the
+    /// target holds both its parents. A commit after it is, as is such a merge
+    /// that makes a change of its own.
+    #[test]
+    fn a_merge_whose_parents_the_target_holds_is_no_last_fix() {
+        let repo = Repo::new(&blocks(1, 1));
+        let kept = repo.commit(&[("h", b"h\n")]);
+        repo.git(&["checkout", "-q", "main"]);
+        repo.git(&["merge", "-q", "--ff-only", "topic"]);
+        repo.advance(&[("g", b"g grew\n")]);
+        let merge = repo.update("merge");
+        let fix = repo.commit(&[("h", b"h, repaired\n")]);
+        repo.git(&["checkout", "-q", "-B", "topic", &kept]);
+        repo.git(&["merge", "-q", "--no-ff", "--no-commit", "main"]);
+        let edited = repo.commit(&[("h", b"h, repaired in a merge\n")]);
+        for kind in KINDS {
+            let step = moved(&repo, kind, &kept, &fix);
+            history(&repo, &step, &[&kept, &merge, &fix]);
+            let fault = last_fix(&step, &kept, &merge, &fix).expect_err("a merge alone");
+            let why = format!("fix {merge} of answers-5.md only merges the target");
+            assert!(fault.starts_with(&why), "{kind:?}: {fault}");
+            let found = last_fix(&step, &kept, &fix, &fix);
+            assert_eq!(found, Ok((fix.clone(), step.pr.clone())), "{kind:?}");
+
+            let step = moved(&repo, kind, &kept, &edited);
+            history(&repo, &step, &[&kept, &edited]);
+            let found = last_fix(&step, &kept, &edited, &edited);
+            assert_eq!(found, Ok((edited.clone(), step.pr.clone())), "{kind:?}");
+        }
+    }
+
     #[test]
     fn a_changed_mode_binary_or_git_link_after_an_update_is_another_change() {
         let link = format!("160000,{},sub", "1".repeat(40));

@@ -1035,7 +1035,8 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
     }
 
     /// Whether commit `id` only merges the PR's target into it: a merge whose
-    /// one parent that the target lacks, first or not, makes its change too.
+    /// one parent that the target lacks, first or not, makes its change too, or
+    /// whose first parent does where the target holds them all.
     async fn merges_alone(&mut self, pr: &str, project: &str, id: &str) -> Result<bool, Failure> {
         let parents = self.forge.commit(project, id).await?.parents;
         if parents.len() < 2 {
@@ -1044,10 +1045,12 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
         let from = self.base_of(pr).await?;
         let commits = self.forge.commits_between(project, &from, id).await?;
         let mut own = parents.iter().filter(|parent| commits.contains(parent));
-        match (own.next(), own.next()) {
-            (Some(parent), None) => same_change(self.forge, pr, parent, id).await,
-            _ => Ok(false),
-        }
+        let parent = match (own.next(), own.next()) {
+            (Some(parent), None) => parent,
+            (None, _) => &parents[0],
+            _ => return Ok(false),
+        };
+        same_change(self.forge, pr, parent, id).await
     }
 
     /// Whether commit `id` is `head` or in its history.
