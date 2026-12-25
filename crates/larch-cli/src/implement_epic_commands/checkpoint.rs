@@ -172,6 +172,9 @@ fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> 
             }
             None => lines.push("state none".to_owned()),
         }
+        if let (Some(dir), 2) = (&args.loop_dir, args.protocol) {
+            relist(&run, dir)?;
+        }
         let limit_at = lines.len();
         if let Some(limit) = limit {
             allowance::open(&run, limit)?;
@@ -194,6 +197,21 @@ fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> 
         }
         Ok(Outcome::ok(lines))
     })
+}
+
+/// List again in `run` each answered question of an earlier session of the
+/// loop `dir` that ended before it published it, so that a settle finds it.
+fn relist(run: &Run, dir: &std::path::Path) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let (table, mut rows) = (run.table()?, run.waiting()?);
+    let more = super::issuing::unpublished(dir, &rows, &|step| table.get(step).is_some())?;
+    if more.is_empty() {
+        return Ok(());
+    }
+    rows.extend(more);
+    run.save_waiting(&rows)
 }
 
 /// Keep the description's continuation in the run, and the line that says so.

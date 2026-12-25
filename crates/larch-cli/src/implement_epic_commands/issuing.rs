@@ -2,13 +2,16 @@
 //! `questions.tsv`, which numbers a new question above every earlier one and
 //! keeps an open one's identity when another session takes it over.
 
-use super::{Run, granting::read_ledger, lifting::loop_dir, recording::RecordLock, write_atomic};
+use super::{
+    Run, granting::read_ledger, lifting::loop_dir, operator_answers::pending,
+    recording::RecordLock, write_atomic,
+};
 use larch_core::implement_epic::{
     evidence::Evidence,
     operator_answers::{
-        Answered, Asked, Bound, ISSUED, Issued, Occurrence, parse_issued, render_issued,
+        Answered, Asked, Bound, ISSUED, Issued, Occurrence, answerable, parse_issued, render_issued,
     },
-    table::{WaitingRow, parse_waiting_for},
+    table::{WaitingKind, WaitingRow, parse_waiting_for},
     timeline::parse_timeline,
     waiting::question_number,
     work,
@@ -163,6 +166,40 @@ pub(super) fn occurrence(
     issued.extend(listing.iter().map(|run| issued_row(run, row)));
     write_atomic(&dir.join(ISSUED), &render_issued(&issued))?;
     found(&issued).ok_or_else(|| format!("{}: {} has no wording", dir.display(), row.reference))
+}
+
+/// The rows of the epic's earlier runs that are no longer in the list `open`
+/// but have an answer no settle has finished with: their session ended before
+/// it published them. The next session is given the answer and lists the row
+/// again as it was. A row whose ref `open` has, or a person row whose step
+/// `has` doesn't know, is left out.
+///
+/// # Errors
+/// Names a record that can't be read or written.
+pub(super) fn unpublished(
+    dir: &Path,
+    open: &[WaitingRow],
+    has: &dyn Fn(&str) -> bool,
+) -> Result<Vec<WaitingRow>, String> {
+    let answered = Evidence::<Answered>::read(dir)?;
+    let mut found: Vec<WaitingRow> = Vec::new();
+    for run in runs(dir)? {
+        for row in listed(&run)? {
+            let taken = |other: &WaitingRow| other.reference == row.reference;
+            if !answerable(row.kind)
+                || !answered.mentions(&row.reference, &row.why)
+                || (row.kind == WaitingKind::Person && !has(&row.reference))
+                || open.iter().chain(&found).any(taken)
+            {
+                continue;
+            }
+            let asked = occurrence(dir, Some(&run), &row)?;
+            if answered.to(&asked).is_some() || pending(dir, &answered, &asked)?.is_some() {
+                found.push(row);
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// The occurrence a row of `asked.tsv` names.

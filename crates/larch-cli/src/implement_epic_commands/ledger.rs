@@ -10,10 +10,10 @@ use super::{
     allowance::{self, Left, loop_limit},
     binding::{Pace, with_forge},
     bindings::{bindings_dir, state_dir, write_binding},
-    issuing::{occurrence, occurrence_asked},
+    issuing::{occurrence, occurrence_asked, unpublished},
     locks::{EpicLocks, hold_blocking, unlock, write_line},
     looping::loop_dir,
-    operator_answers::{hold_ledger, owed},
+    operator_answers::{hold_ledger, owed, reopen},
     read_file,
     steps::check_continuation_file,
     write_atomic,
@@ -658,8 +658,7 @@ pub fn start_session(
         || "steps\tnone".to_owned(),
         |state| tabbed(&blocks::steps_line(&state.table)),
     );
-    let open = state.map_or_default(|state| state.waiting);
-    let given = delivery(dir, &open)?;
+    let given = delivery(dir, state.as_ref())?;
     let spend = spend_line(start.comments);
     let transcript = start.transcript.display().to_string();
     let transcript_id = transcript_id_of(start.transcript)?;
@@ -813,14 +812,22 @@ fn kept_limit(dir: &Path) -> String {
 }
 
 /// What the next session is told of the operator's words: `answers.md`, and
-/// each answer that no settle has finished with to a question of the epic's
-/// list `open` or of the last end's `asked.tsv`, whoever it was given to
-/// before (#9782). Empty when there is nothing.
-fn delivery(dir: &Path, open: &[WaitingRow]) -> Result<String, String> {
+/// each answer no settle has finished with, whoever it was given to before
+/// (#9782): to a question of the epic's `state`, to one whose session ended
+/// before it published it, or to one of the last end's `asked.tsv`. Empty
+/// when there is nothing.
+fn delivery(dir: &Path, state: Option<&blocks::DurableState>) -> Result<String, String> {
     let answers = super::granting::read_ledger(&dir.join("answers.md"))?;
-    let mut asked: Vec<Occurrence> = Vec::new();
+    let open = state.map_or(&[][..], |state| &state.waiting);
+    let mut listed = Vec::new();
     for row in open.iter().filter(|row| answerable(row.kind)) {
-        asked.push(occurrence(dir, None, row)?);
+        listed.push((row, occurrence(dir, None, row)?));
+    }
+    reopen(dir, &listed)?;
+    let mut asked: Vec<Occurrence> = listed.into_iter().map(|(_, asked)| asked).collect();
+    let has = |step: &str| state.is_some_and(|state| state.table.get(step).is_some());
+    for row in unpublished(dir, open, &has)? {
+        asked.push(occurrence(dir, None, &row)?);
     }
     for row in parse_asked(&super::granting::read_ledger(&dir.join(ASKED))?)? {
         asked.push(occurrence_asked(dir, &row)?);

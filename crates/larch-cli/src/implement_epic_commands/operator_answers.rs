@@ -159,6 +159,26 @@ pub(super) fn owed(dir: &Path, asked: &[Occurrence], answers: &str) -> Result<St
     Ok(entries)
 }
 
+/// Take up again each answer a settle used while the epic still lists its
+/// question `open`: that settle was never published, so its effects may be
+/// lost with its session, and it must finish again (#9782). It is marked in
+/// `settling` as one cut short. The caller holds the ledger lock.
+///
+/// # Errors
+/// Names a ledger that can't be read or written.
+pub(super) fn reopen(dir: &Path, open: &[(&WaitingRow, Occurrence)]) -> Result<(), String> {
+    let answered = Evidence::<Answered>::read(dir)?;
+    for (row, asked) in open {
+        let Some(answer) = answered.last(asked).filter(|answer| !answer.open()) else {
+            continue;
+        };
+        let (reference, since, question) = (&row.reference, &row.since, &row.why);
+        let mark = format!("{reference}\t{since}\t{question}\t{}\n", answer.used);
+        replace_marks(dir, reference, &mark)?;
+    }
+    Ok(())
+}
+
 /// The loop directory's ledger lock, held until dropped.
 pub struct LedgerLock {
     path: PathBuf,

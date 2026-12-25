@@ -401,6 +401,24 @@ impl Evidence<Answered> {
             .map(|index| self.checked(index))
     }
 
+    /// The newest answer to `asked`, used or not.
+    #[must_use]
+    pub fn last(&self, asked: &Occurrence) -> Option<Checked<'_, Answered>> {
+        self.rows()
+            .iter()
+            .rposition(|row| asked.is(&row.run, &row.reference, &row.question))
+            .map(|index| self.checked(index))
+    }
+
+    /// Whether an answer has this ref and wording, whichever asking it was to.
+    #[must_use]
+    pub fn mentions(&self, reference: &str, question: &str) -> bool {
+        let question = cell_text(question);
+        self.rows()
+            .iter()
+            .any(|row| row.reference == reference && row.question == question)
+    }
+
     /// Whether an open answer has the ref and wording of `asked`, and nothing
     /// shows which asking it was given to.
     #[must_use]
