@@ -57,7 +57,7 @@ use super::ledger::cell_text;
 use super::looping::recorded_entry;
 use super::operator_answers::{
     ANSWERED, Answered, BOUND, Bound, LIFTS, Lift, Occurrence, parse_answered, parse_bound,
-    parse_lifts, put_lift, render_answered, render_bound, render_lifts,
+    parse_lifts, put_lift, render_answered, render_bound, render_lifts, shown_as,
 };
 use super::table::project_of;
 use super::utc_past;
@@ -407,13 +407,12 @@ impl Evidence<Answered> {
         self.rows().iter().filter(theirs).count()
     }
 
-    /// The newest open answer to `asked`.
+    /// The newest answer to `asked`, while it is open. An older one left open
+    /// is superseded: an earlier larch could take the question the epic shows
+    /// redacted for another, and settle it with an answer of its own (#9870).
     #[must_use]
     pub fn to(&self, asked: &Occurrence) -> Option<Checked<'_, Answered>> {
-        self.rows()
-            .iter()
-            .rposition(|row| row.open() && asked.answered(row))
-            .map(|index| self.checked(index))
+        self.last(asked).filter(|answer| answer.open())
     }
 
     /// The newest answer to `asked`, used or not.
@@ -425,21 +424,22 @@ impl Evidence<Answered> {
             .map(|index| self.checked(index))
     }
 
-    /// Whether an answer has this ref and wording, whichever asking it was to.
+    /// Whether an answer has this ref, and this wording or one the epic shows
+    /// so, whichever asking it was to.
     #[must_use]
     pub fn mentions(&self, reference: &str, question: &str) -> bool {
         let question = cell_text(question);
         self.rows()
             .iter()
-            .any(|row| row.reference == reference && row.question == question)
+            .any(|row| row.reference == reference && shown_as(&row.question, &question))
     }
 
-    /// Whether an open answer has the ref and wording of `asked`, and nothing
-    /// shows which asking it was given to.
+    /// Whether an open answer has the ref and wording of `asked`, or one the
+    /// epic shows so, and nothing shows which asking it was given to.
     #[must_use]
     pub fn unmatched(&self, asked: &Occurrence) -> bool {
         self.rows().iter().any(|row| {
-            row.open() && asked.asks(&row.reference, &row.question) && !asked.answered(row)
+            row.open() && asked.may_ask(&row.reference, &row.question) && !asked.answered(row)
         })
     }
 
@@ -588,7 +588,7 @@ impl Evidence<Bound> {
             .iter()
             .rposition(|row| {
                 row.reference == lift.question
-                    && row.why == question
+                    && shown_as(&row.why, &question)
                     && row.pr == lift.pr
                     && row.head == lift.head
             })

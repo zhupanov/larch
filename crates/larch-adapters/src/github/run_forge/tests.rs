@@ -3708,7 +3708,10 @@ mod github_run_forge_tests {
         let forge = GitHubRunForge::new(&service, &cancellation);
         assert_eq!(
             forge.gating_ci("o/r#5", "h1").await.expect("no checks"),
-            Gate::Absent
+            Gate::Absent(Unshown {
+                unread: Some("what checks main requires can't be read".to_owned()),
+                refused: Some("the whole protection of main can't be read".to_owned()),
+            })
         );
         let Gate::Ours {
             checks,
@@ -3716,6 +3719,7 @@ mod github_run_forge_tests {
             seconds,
             project,
             notes,
+            unshown: _,
         } = forge.gating_ci("o/r#5", "h1").await.expect("a status")
         else {
             panic!("a status on the head gates it");
@@ -5300,6 +5304,94 @@ mod github_run_forge_tests {
         assert_eq!(deleted.kind, FailureKind::NotFound);
     }
 
+    /// #9793: a split's part is sought in the whole list or not at all.
+    #[test]
+    fn open_issues_are_read_whole_and_a_parent_by_its_reference() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(open_issues_and_parents());
+    }
+
+    async fn open_issues_and_parents() {
+        let row = |number: usize| {
+            json!({"number": number, "title": "The verb", "state": "open", "body": "B",
+                "repository_url": "https://api.github.com/repos/o/r"})
+        };
+        let page = |page: usize| -> &'static str {
+            format!("/repos/o/r/issues?state=open&per_page=100&page={page}").leak()
+        };
+        let mut first: Vec<Value> = (1..=100).map(row).collect();
+        first[1]["pull_request"] = json!({});
+        let full: Vec<Value> = (1..=100).map(row).collect();
+        let pages: Vec<&str> = (1..=50).map(page).collect();
+        let cancellation = crate::runtime::Cancellation::new();
+
+        // Row 100 moved to the second page while it was read.
+        let (service, _log) = scripted(vec![
+            ("GET", pages[0], 200, json!(first)),
+            ("GET", pages[1], 200, json!([row(100), row(101)])),
+            ("GET", pages[0], 200, json!(first)),
+            ("GET", pages[1], 200, json!([row(101)])),
+        ]);
+        let issues = GitHubRunForge::new(&service, &cancellation)
+            .open_issues("o/r")
+            .await
+            .expect("whole");
+        assert_eq!(issues.len(), 100);
+        assert_eq!(issues[99].reference, "o/r#101");
+        assert_eq!(issues[0].body, "B");
+
+        // PR 2 closed between the pages, so row 101 was on neither.
+        let mut moved = first.clone();
+        moved.remove(1);
+        moved.push(row(101));
+        let (service, _log) = scripted(vec![
+            ("GET", pages[0], 200, json!(first)),
+            ("GET", pages[1], 200, json!([row(102)])),
+            ("GET", pages[0], 200, json!(moved)),
+            ("GET", pages[1], 200, json!([row(102)])),
+        ]);
+        let skipped = GitHubRunForge::new(&service, &cancellation)
+            .open_issues("o/r")
+            .await
+            .expect_err("a row was skipped");
+        assert!(
+            skipped.detail.starts_with("o/r#2 left the open issues"),
+            "{}",
+            skipped.detail
+        );
+
+        let (service, _log) = scripted(
+            pages
+                .iter()
+                .map(|page| ("GET", *page, 200, json!(full)))
+                .collect(),
+        );
+        let cut = GitHubRunForge::new(&service, &cancellation)
+            .open_issues("o/r")
+            .await
+            .expect_err("cut");
+        assert!(cut.detail.contains("more than 5000 rows"), "{}", cut.detail);
+
+        let parent = "/repos/o/r/issues/5/parent";
+        let (service, _log) = scripted(vec![
+            ("GET", parent, 200, row(1)),
+            ("GET", parent, 200, row(2)),
+            ("GET", parent, 404, json!({"message": "Not Found"})),
+            ("GET", parent, 200, json!({})),
+            ("GET", parent, 403, json!({"message": "Forbidden"})),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        for expected in [Parent::This, Parent::Other, Parent::None] {
+            assert_eq!(
+                forge.parent_of("o/r#5", "O/r#1").await.expect("read"),
+                expected
+            );
+        }
+        assert!(forge.parent_of("o/r#5", "o/r#1").await.is_err());
+        assert!(forge.parent_of("o/r#5", "o/r#1").await.is_err());
+    }
+
     #[test]
     fn a_commit_is_read_with_every_path_it_changed() {
         crate::runtime::LarchRuntime::new()
@@ -5684,8 +5776,7 @@ mod github_run_forge_tests {
         // An account refused the protection route goes by the branch's
         // summary, the rules and the check's own answer.
         let refused = |answer: Option<bool>| {
-            let summary =
-                json!({"protection": {"required_status_checks": {"contexts": [], "checks": []}}});
+            let summary = json!({"protected": true, "protection": {"required_status_checks": {"contexts": [], "checks": []}}});
             let row = json!([{"databaseId": 90, "isRequired": answer}]);
             vec![
                 (
@@ -5775,7 +5866,8 @@ mod github_run_forge_tests {
             // The branch's summary and the whole protection, where null says
             // that no check is required.
             let unset = value.is_null();
-            let summary = json!({"protection": {"required_status_checks": value}});
+            let summary =
+                json!({"protected": true, "protection": {"required_status_checks": value}});
             let first = summarized(200, summary);
             assert_eq!(gate_of(first, &[], vec![]).is_ok(), unset, "{value}");
             let whole =
@@ -5784,8 +5876,9 @@ mod github_run_forge_tests {
             assert_eq!(read.is_some(), unset, "{value}");
         }
         for (summary, read) in [
-            (json!({"name": "main"}), true),
-            (json!({"protection": "off"}), false),
+            (json!({"protected": false}), true),
+            (json!({"name": "main"}), false),
+            (json!({"protected": true, "protection": "off"}), false),
             (json!([]), false),
         ] {
             let gate = gate_of(summarized(200, summary.clone()), &[], vec![]);
@@ -5903,7 +5996,7 @@ mod github_run_forge_tests {
         let run = json!({"databaseId": 90, "isRequired": true});
         let context = json!({"context": "check-90", "isRequired": false});
         for nodes in [json!([run, context]), json!([context, run])] {
-            let mut first = summarized(200, json!({"name": "main"}));
+            let mut first = summarized(200, json!({"protected": false}));
             let check = app_check(90, 9, "scan", "in_progress", None);
             let contexts = json!({"pageInfo": {"hasNextPage": false}, "nodes": nodes});
             first.extend([
@@ -5934,7 +6027,7 @@ mod github_run_forge_tests {
 
     #[test]
     fn post_merge_waives_a_check_only_where_something_shows_it_optional() {
-        let summary = || json!({"protection": {"required_status_checks": {"contexts": []}}});
+        let summary = || json!({"protected": true, "protection": {"required_status_checks": {"contexts": []}}});
         let refusal = || json!({"message": "Resource not accessible"});
         let mut no_rules = summarized(200, summary());
         no_rules[2] = ("GET", RULES, 403, refusal());
@@ -5963,5 +6056,720 @@ mod github_run_forge_tests {
             assert_eq!(read.checks.len(), 1);
             assert_eq!(read.checks[0].optional, optional);
         }
+    }
+
+    fn pushed(after: &str, at: &str) -> absence::Push {
+        absence::Push {
+            after: after.to_owned(),
+            at: format!("2026-01-01T{at}Z"),
+        }
+    }
+
+    #[test]
+    fn earlier_heads_are_those_of_the_open_pr_and_its_target() {
+        let pushes = [
+            pushed("h4", "13:00:00"),
+            pushed("h3", "12:00:00"),
+            pushed("h2", "11:58:00"),
+            pushed("h1", "10:00:00"),
+            pushed("h0", "09:00:00"),
+        ];
+        let heads = |opened: &str, retargeted: Option<&str>| {
+            let opened = format!("2026-01-01T{opened}Z");
+            let retargeted = retargeted.map(|at| format!("2026-01-01T{at}Z"));
+            absence::earlier_heads(&pushes, "h4", &opened, retargeted.as_deref())
+                .into_iter()
+                .map(|head| (head.sha, head.pushed, head.stood))
+                .collect::<Vec<_>>()
+        };
+        let head = |sha: &str, pushed, stood| (sha.to_owned(), pushed, stood);
+        let latest = [head("h3", true, true), head("h2", true, false)];
+        // The PR was opened with `h1`; `h0` was replaced before.
+        let opened = heads("10:30:00", None);
+        assert_eq!(opened[..2], latest);
+        assert_eq!(opened[2..], [head("h1", false, true)]);
+        // `h3` was there when the target changed.
+        assert_eq!(
+            heads("10:30:00", Some("12:30:00")),
+            [head("h3", false, true)]
+        );
+        assert_eq!(heads("10:30:00", Some("13:30:00")), []);
+        assert_eq!(absence::earlier_heads(&pushes, "gone", "", None), []);
+    }
+
+    use larch_core::implement_epic::ci_absence::{Evidence, Expected, Unshown};
+
+    type Answers = Vec<(&'static str, &'static str, u16, Value)>;
+
+    /// The branch's pushes `h0` and `h1`, with nothing run at either.
+    fn quiet_history() -> Answers {
+        vec![
+            (
+                "GET",
+                "/repos/o/r/activity",
+                200,
+                json!([
+                    {"after": "h1", "timestamp": "2026-01-01T12:00:00Z", "activity_type": "push"},
+                    {"after": "h0", "timestamp": "2026-01-01T11:00:00Z", "activity_type": "push"}
+                ]),
+            ),
+            ("GET", "/repos/o/r/issues/5/events", 200, json!([])),
+            (
+                "GET",
+                "/repos/o/r/actions/runs",
+                200,
+                listed("workflow_runs", &json!([])),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/h1/check-runs",
+                200,
+                listed("check_runs", &json!([])),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/h1/status",
+                200,
+                listed("statuses", &json!([])),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/h0/check-runs",
+                200,
+                listed("check_runs", &json!([])),
+            ),
+            (
+                "GET",
+                "/repos/o/r/actions/runs",
+                200,
+                listed("workflow_runs", &json!([])),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/h0/status",
+                200,
+                listed("statuses", &json!([])),
+            ),
+        ]
+    }
+
+    /// What GitHub answers for PR 5 of `o/r` into `rel`, whose head `h1` has
+    /// the workflow `text`: `first` before the usual answers.
+    fn late_pr(first: Answers, text: &str) -> Answers {
+        let own = json!({"full_name": "o/r", "default_branch": "main"});
+        let pull = json!({"base": {"ref": "rel", "repo": own}, "head": {"ref": "fix", "sha": "h1", "repo": own},
+            "created_at": "2026-01-01T10:00:00Z", "merge_commit_sha": "m1"});
+        let tree = |path: &str, kind: &str, sha: &str| json!({"tree": [{"path": path, "type": kind, "mode": "1", "sha": sha}]});
+        let mut answers = first;
+        answers.extend([
+            ("GET", "/repos/o/r/pulls/5", 200, pull.clone()),
+            ("GET", "/repos/o/r/pulls/5", 200, pull),
+            not_protected("/repos/o/r/branches/rel/protection/required_status_checks"),
+            ("GET", "/repos/o/r/rules/branches/rel", 200, json!([])),
+            (
+                "GET",
+                "/repos/o/r/pulls/5/files",
+                200,
+                json!([{"filename": "docs/a.md"}]),
+            ),
+            (
+                "GET",
+                "/repos/o/r/git/commits/m1",
+                200,
+                json!({"parents": [{"sha": "b1"}, {"sha": "h1"}]}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/git/trees/m1",
+                200,
+                tree(".github", "tree", "t1"),
+            ),
+            (
+                "GET",
+                "/repos/o/r/git/trees/h1",
+                200,
+                tree(".github", "tree", "t1"),
+            ),
+            ("GET", "/repos/o/r/git/trees/main", 200, json!({"tree": []})),
+            (
+                "GET",
+                "/repos/o/r/git/trees/t1",
+                200,
+                tree("workflows", "tree", "t2"),
+            ),
+            (
+                "GET",
+                "/repos/o/r/git/trees/t2",
+                200,
+                tree("ci.yml", "blob", "b9"),
+            ),
+            (
+                "GET",
+                "/repos/o/r/git/blobs/b9",
+                200,
+                json!({"encoding": "utf-8", "content": text}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/git/trees/h0",
+                200,
+                tree(".github", "tree", "t1"),
+            ),
+        ]);
+        answers.extend(quiet_history());
+        answers
+    }
+
+    #[test]
+    fn the_evidence_is_the_targets_and_the_workflows() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(late_evidence());
+    }
+
+    async fn late_evidence() {
+        const RULES: &str = "/repos/o/r/rules/branches/rel";
+        const CLASSIC: &str = "/repos/o/r/branches/rel/protection/required_status_checks";
+        const PAID: &str =
+            "Upgrade to GitHub Pro or make this repository public to enable this feature.";
+        let cancellation = crate::runtime::Cancellation::new();
+        let any = "on: pull_request\n";
+        let checks = |what: &str| Expected::Checks(what.to_owned());
+        let runs = checks("the workflow .github/workflows/ci.yml applies");
+        let disabled = json!([{"path": ".github/workflows/ci.yml", "state": "disabled_manually"}]);
+        let status = json!([{"id": 1, "context": "ext", "state": "success"}]);
+        let quiet = Expected::Unsure {
+            what: ".github/workflows/ci.yml".to_owned(),
+            quiet: true,
+        };
+        let paid = || json!({"message": PAID});
+        for (first, text, expected, (refused, unread)) in [
+            (vec![], any, runs.clone(), (false, false)),
+            (
+                vec![],
+                "on:\n  push:\n    branches: [main]\n",
+                Expected::Nothing,
+                (false, false),
+            ),
+            (
+                vec![],
+                "on:\n  pull_request:\n    paths: [src/**]\n",
+                Expected::Nothing,
+                (false, false),
+            ),
+            (
+                vec![],
+                "on:\n  pull_request:\n    branches: [main]\n",
+                Expected::Nothing,
+                (false, false),
+            ),
+            (vec![], "on: {pull_request: {}}\n", quiet, (false, false)),
+            (
+                vec![(
+                    "GET",
+                    "/repos/o/r/actions/permissions",
+                    200,
+                    json!({"enabled": false}),
+                )],
+                any,
+                Expected::Nothing,
+                (false, false),
+            ),
+            (
+                vec![(
+                    "GET",
+                    "/repos/o/r/actions/workflows",
+                    200,
+                    listed("workflows", &disabled),
+                )],
+                any,
+                Expected::Nothing,
+                (false, false),
+            ),
+            (
+                vec![(
+                    "GET",
+                    "/repos/o/r/commits/h0/status",
+                    200,
+                    listed("statuses", &status),
+                )],
+                "on: push\n",
+                runs.clone(),
+                (false, false),
+            ),
+            (
+                vec![(
+                    "GET",
+                    "/repos/o/r/commits/h0/status",
+                    200,
+                    listed("statuses", &status),
+                )],
+                "on: schedule\n",
+                checks("an earlier head had the check ext"),
+                (false, false),
+            ),
+            // The summary and the rules stand in for a refused protection.
+            (
+                vec![
+                    (
+                        "GET",
+                        CLASSIC,
+                        403,
+                        json!({"message": "Resource not accessible"}),
+                    ),
+                    (
+                        "GET",
+                        "/repos/o/r/branches/rel",
+                        200,
+                        json!({"protected": true, "protection": {"enabled": false}}),
+                    ),
+                ],
+                any,
+                runs.clone(),
+                (true, false),
+            ),
+            (
+                vec![(
+                    "GET",
+                    RULES,
+                    403,
+                    json!({"message": "Resource not accessible"}),
+                )],
+                any,
+                Expected::Nothing,
+                (true, true),
+            ),
+            // A plan with no protection requires nothing.
+            (
+                vec![("GET", CLASSIC, 403, paid()), ("GET", RULES, 403, paid())],
+                any,
+                runs.clone(),
+                (false, false),
+            ),
+        ] {
+            let (service, _) = scripted(late_pr(first, text));
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            let evidence = forge.ci_evidence("o/r#5").await.expect("evidence");
+            assert_eq!(evidence.expected, expected, "{text}");
+            assert_eq!(evidence.target, "rel");
+            let facts = (
+                evidence.unshown.refused.is_some(),
+                evidence.unshown.unread.is_some(),
+            );
+            assert_eq!(facts, (refused, unread), "{evidence:?}");
+        }
+        for (path, status) in [
+            (CLASSIC, 502),
+            (RULES, 500),
+            (RULES, 200),
+            ("/repos/o/r/activity", 502),
+            ("/repos/o/r/commits/h1/status", 502),
+        ] {
+            let (service, _) = scripted(late_pr(vec![("GET", path, status, json!({}))], any));
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            let read = forge.ci_evidence("o/r#5").await;
+            assert!(read.is_err(), "{path} {status} is no evidence");
+        }
+    }
+
+    /// The evidence of `o/r#5`, `first` answered before the usual reads.
+    fn evidence_of(first: Answers, text: &str) -> Result<Evidence, Failure> {
+        let read = async {
+            let (service, _) = scripted(late_pr(first, text));
+            let cancellation = crate::runtime::Cancellation::new();
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            forge.ci_evidence("o/r#5").await
+        };
+        let runtime = crate::runtime::LarchRuntime::new().expect("runtime");
+        runtime.block_on(read)
+    }
+
+    /// What [`evidence_of`] expects.
+    fn expects(first: Answers, text: &str) -> Result<Expected, Failure> {
+        evidence_of(first, text).map(|evidence| evidence.expected)
+    }
+
+    const UNSURE: &str = "on: {pull_request: {}}\n";
+    const CI_FILE: &str = ".github/workflows/ci.yml";
+
+    fn unsure_ci(quiet: bool) -> Expected {
+        Expected::Unsure {
+            what: CI_FILE.to_owned(),
+            quiet,
+        }
+    }
+
+    /// No run at `h1`, and at `h0` one of `path` for `event`.
+    fn ran_before(event: &str, path: &str) -> Answers {
+        const RUNS: &str = "/repos/o/r/actions/runs";
+        let run = json!([{"id": 7, "status": "completed", "conclusion": "success", "event": event, "path": path}]);
+        vec![
+            ("GET", RUNS, 200, listed("workflow_runs", &json!([]))),
+            ("GET", RUNS, 200, listed("workflow_runs", &run)),
+        ]
+    }
+
+    #[test]
+    fn a_requirement_the_evidence_finds_itself_is_expected() {
+        const RULES: &str = "/repos/o/r/rules/branches/rel";
+        let check = json!([{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "build"}]}}]);
+        let workflow =
+            json!([{"type": "workflows", "parameters": {"workflows": [{"path": "w.yml"}]}}]);
+        for (rules, what) in [
+            (check, "rel requires build"),
+            (workflow, "rel requires workflow w.yml"),
+        ] {
+            let read = expects(vec![("GET", RULES, 200, rules)], "on: schedule\n");
+            assert_eq!(read.expect(what), Expected::Checks(what.to_owned()));
+        }
+    }
+
+    #[test]
+    fn a_malformed_rule_or_branch_summary_is_no_answer() {
+        const CLASSIC: &str = "/repos/o/r/branches/rel/protection/required_status_checks";
+        const RULES: &str = "/repos/o/r/rules/branches/rel";
+        let no_path = json!([{"type": "workflows", "parameters": {"workflows": [{}]}}]);
+        for rules in [json!([{}]), json!([{"type": ""}]), no_path] {
+            let read = expects(vec![("GET", RULES, 200, rules)], "on: push\n");
+            assert_eq!(read.expect_err("a rule").kind, FailureKind::Other);
+        }
+        for summary in [
+            json!({}),
+            json!({"protected": null}),
+            json!({"protected": true}),
+            json!({"protected": true, "protection": null}),
+        ] {
+            let refused = json!({"message": "Resource not accessible"});
+            let first = vec![
+                ("GET", CLASSIC, 403, refused),
+                ("GET", "/repos/o/r/branches/rel", 200, summary),
+            ];
+            let read = expects(first, "on: push\n");
+            assert_eq!(read.expect_err("a summary").kind, FailureKind::Other);
+        }
+        assert_eq!(
+            producers::summary_checks(&json!({"protected": false})),
+            Some(vec![])
+        );
+    }
+
+    #[test]
+    fn a_workflow_for_synchronize_applies_at_a_head_pushed_to_the_pr() {
+        let text = "on:\n  pull_request:\n    types: [synchronize]\n";
+        let applies = Expected::Checks(format!("the workflow {CI_FILE} applies"));
+        assert_eq!(expects(vec![], text).expect("evidence"), applies);
+        // The target changed after the push: no event of the new one brought
+        // the head.
+        let changed =
+            json!([{"id": 1, "event": "base_ref_changed", "created_at": "2026-01-01T12:30:00Z"}]);
+        let first = vec![("GET", "/repos/o/r/issues/5/events", 200, changed)];
+        assert_eq!(expects(first, text).expect("evidence"), unsure_ci(false));
+    }
+
+    #[test]
+    fn what_brought_the_head_is_told_by_its_push() {
+        use larch_core::implement_epic::ci_absence::Activity;
+        let pushes = [pushed("h1", "12:00:00"), pushed("h0", "09:00:00")];
+        let brought = |head: &str, changed: Option<&str>| {
+            let changed = changed.map(|at| format!("2026-01-01T{at}Z"));
+            absence::brought(&pushes, head, "2026-01-01T10:00:00Z", changed.as_deref())
+        };
+        assert_eq!(brought("h1", None), Activity::Synchronize);
+        assert_eq!(brought("h1", Some("11:00:00")), Activity::Synchronize);
+        assert_eq!(brought("h1", Some("12:30:00")), Activity::Unknown);
+        assert_eq!(brought("h0", None), Activity::Opened);
+        assert_eq!(brought("gone", None), Activity::Unknown);
+    }
+
+    #[test]
+    fn an_earlier_run_counts_for_its_event_and_file_only() {
+        let ran = Expected::Checks(format!("the workflow {CI_FILE} ran at an earlier head"));
+        let file = ".github/workflows/ci.yml@refs/pull/5/merge";
+        for (event, want) in [
+            ("pull_request", ran),
+            ("workflow_dispatch", unsure_ci(true)),
+        ] {
+            let read = expects(ran_before(event, file), UNSURE);
+            assert_eq!(read.expect("evidence"), want, "{event}");
+        }
+        // The file was another one, or not there, at the earlier head.
+        for older in [
+            json!({"tree": []}),
+            json!({"tree": [{"path": ".github", "type": "tree", "mode": "1", "sha": "t8"}]}),
+        ] {
+            let mut first = ran_before("pull_request", file);
+            let entry = |path: &str, kind: &str, sha: &str| json!({"tree": [{"path": path, "type": kind, "mode": "1", "sha": sha}]});
+            first.extend([
+                ("GET", "/repos/o/r/git/trees/h0", 200, older),
+                (
+                    "GET",
+                    "/repos/o/r/git/trees/t8",
+                    200,
+                    entry("workflows", "tree", "t9"),
+                ),
+                (
+                    "GET",
+                    "/repos/o/r/git/trees/t9",
+                    200,
+                    entry("ci.yml", "blob", "b8"),
+                ),
+            ]);
+            let read = expects(first, UNSURE);
+            assert_eq!(read.expect("evidence"), unsure_ci(false));
+        }
+    }
+
+    #[test]
+    fn a_run_of_githubs_own_is_proof_from_a_head_pushed_to_the_pr() {
+        let own = "dynamic/copilot/review";
+        let read = expects(ran_before("dynamic", own), "on: schedule\n");
+        let want = Expected::Checks(format!("an earlier head had the check {own}"));
+        assert_eq!(read.expect("evidence"), want);
+        // The PR was opened with `h0`.
+        let repo = json!({"full_name": "o/r", "default_branch": "main"});
+        let pull = json!({"base": {"ref": "rel", "repo": repo},
+            "head": {"ref": "fix", "sha": "h1", "repo": repo},
+            "created_at": "2026-01-01T11:00:01Z", "merge_commit_sha": "m1"});
+        let mut first = ran_before("dynamic", own);
+        first.push(("GET", "/repos/o/r/pulls/5", 200, pull));
+        let read = expects(first, "on: schedule\n");
+        let want = Expected::Unsure {
+            what: own.to_owned(),
+            quiet: false,
+        };
+        assert_eq!(read.expect("evidence"), want);
+    }
+
+    #[test]
+    fn a_check_that_is_at_this_head_too_is_not_expected() {
+        const HERE: &str = "/repos/o/r/commits/h1/status";
+        const BEFORE: &str = "/repos/o/r/commits/h0/status";
+        let status = |context: &str| {
+            let row = json!([{"id": 1, "context": context, "state": "pending"}]);
+            listed("statuses", &row)
+        };
+        let missing = Expected::Checks("an earlier head had the check ext".to_owned());
+        for (here, want) in [("ext", Expected::Nothing), ("other", missing)] {
+            let first = vec![
+                ("GET", HERE, 200, status(here)),
+                ("GET", BEFORE, 200, status("ext")),
+            ];
+            let read = expects(first, "on: schedule\n");
+            assert_eq!(read.expect("evidence"), want, "{here}");
+        }
+    }
+
+    /// Whatever its result, for the wait to see that its gate missed it.
+    #[test]
+    fn the_evidence_names_the_checks_at_its_head() {
+        let failed = json!([{"id": 1, "context": "ext", "state": "failure"}]);
+        let scan = json!([app_check(4, 7, "scan", "in_progress", None)]);
+        let first = vec![
+            (
+                "GET",
+                "/repos/o/r/commits/h1/status",
+                200,
+                listed("statuses", &failed),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/h1/check-runs",
+                200,
+                listed("check_runs", &scan),
+            ),
+        ];
+        let read = evidence_of(first, "on: schedule\n").expect("evidence");
+        assert_eq!(read.expected, Expected::Nothing);
+        let present = [
+            ("check-4".to_owned(), true),
+            ("status-ext".to_owned(), false),
+        ];
+        assert_eq!(read.present, present.into());
+        let read = evidence_of(vec![], "on: schedule\n").expect("evidence");
+        assert!(read.present.is_empty(), "{read:?}");
+    }
+
+    #[test]
+    fn a_pr_that_moves_while_its_evidence_is_read_gives_none() {
+        for (head, target) in [("h2", "rel"), ("h1", "main")] {
+            let repo = json!({"full_name": "o/r", "default_branch": "main"});
+            let pull = |head: &str, target: &str| {
+                json!({"base": {"ref": target, "repo": repo},
+                "head": {"ref": "fix", "sha": head, "repo": repo},
+                "created_at": "2026-01-01T10:00:00Z", "merge_commit_sha": "m1"})
+            };
+            let first = vec![
+                ("GET", "/repos/o/r/pulls/5", 200, pull("h1", "rel")),
+                ("GET", "/repos/o/r/pulls/5", 200, pull(head, target)),
+            ];
+            let read = evidence_of(first, "on: schedule\n");
+            let why = read.expect_err("moved").to_string();
+            assert!(why.contains("o/r#5 moved"), "{why}");
+        }
+    }
+
+    #[test]
+    fn an_earlier_run_whose_file_is_refused_is_unread() {
+        let unread = format!("the file of {CI_FILE} at an earlier head can't be read");
+        for (event, want) in [
+            ("pull_request", Expected::Unread(unread)),
+            ("workflow_dispatch", unsure_ci(false)),
+        ] {
+            let mut first = ran_before(event, CI_FILE);
+            first.push(("GET", "/repos/o/r/git/trees/h0", 403, json!({})));
+            let read = expects(first, UNSURE);
+            assert_eq!(read.expect("evidence"), want, "{event}");
+        }
+    }
+
+    #[test]
+    fn a_refused_history_is_unread_unless_a_workflow_applies() {
+        let unread = Expected::Unread("the earlier heads of o/r#5 can't be read".to_owned());
+        let applies = Expected::Checks(format!("the workflow {CI_FILE} applies"));
+        for route in ["/repos/o/r/activity", "/repos/o/r/issues/5/events"] {
+            for (text, want) in [
+                ("on: pull_request\n", &applies),
+                (UNSURE, &unread),
+                ("on: schedule\n", &unread),
+            ] {
+                let read = expects(vec![("GET", route, 403, json!({}))], text);
+                assert_eq!(&read.expect("evidence"), want, "{route}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_failing_default_branch_keeps_no_pr_of_another_target() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(failing_default());
+    }
+
+    async fn failing_default() {
+        const MAIN: &str = "/repos/o/r/branches/main/protection/required_status_checks";
+        let cancellation = crate::runtime::Cancellation::new();
+        let empty = |route, key: &str| ("GET", route, 200, listed(key, &json!([])));
+        let repo = || {
+            let repo = json!({"default_branch": "main", "allow_squash_merge": true});
+            ("GET", "/repos/o/r", 200, repo)
+        };
+        let (service, _) = scripted(vec![
+            repo(),
+            repo(),
+            ("GET", MAIN, 502, json!({})),
+            (
+                "GET",
+                "/repos/o/r/pulls/5",
+                200,
+                json!({"base": {"ref": "rel"}}),
+            ),
+            not_protected("/repos/o/r/branches/rel/protection/required_status_checks"),
+            ("GET", "/repos/o/r/rules/branches/rel", 200, json!([])),
+            empty("/repos/o/r/commits/h1/check-runs", "check_runs"),
+            empty("/repos/o/r/actions/runs", "workflow_runs"),
+            empty("/repos/o/r/commits/h1/status", "statuses"),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let settings = forge.settings("o/r").await.expect("settings");
+        assert_eq!(settings.default_branch, "main");
+        let gate = forge.gating_ci("o/r#5", "h1").await.expect("gate");
+        assert_eq!(gate, Gate::Absent(Unshown::default()));
+        assert!(forge.requires_checks("o/r").await.is_err());
+    }
+
+    /// A required workflow stays missing beside a green or a pending check of
+    /// another app, until it has a run itself.
+    #[test]
+    fn an_unrelated_check_does_not_hide_a_required_workflow() {
+        let rules = |path: &str| {
+            let rule =
+                json!([{"type": "workflows", "parameters": {"workflows": [{"path": path}]}}]);
+            let none = json!({"message": "Branch not protected"});
+            vec![("GET", CLASSIC, 404, none), ("GET", RULES, 200, rule)]
+        };
+        let file = ".github/workflows/w.yml";
+        for (status, conclusion) in [("completed", Some("success")), ("in_progress", None)] {
+            let mut first = rules(file);
+            let other = json!([app_check(1, 7, "scan", status, conclusion)]);
+            first.push(("GET", CHECKS, 200, listed("check_runs", &other)));
+            let (checks, _) = gate_of(first, &[], vec![]).expect("gate");
+            let names: Vec<_> = checks.iter().map(|check| check.name.as_str()).collect();
+            assert_eq!(names, ["scan", "workflow .github/workflows/w.yml"]);
+            assert_eq!(checks[1].state, CheckState::Missing);
+        }
+        // Nor does a status that has the missing check's own name.
+        let mut first = rules(file);
+        let name = format!("workflow {file}");
+        let named = json!([{"id": 1, "context": name, "state": "success"}]);
+        let route = "/repos/o/r/commits/h1/status";
+        first.push(("GET", route, 200, listed("statuses", &named)));
+        let (checks, _) = gate_of(first, &[], vec![]).expect("gate");
+        let states: Vec<_> = checks.iter().map(|check| check.state).collect();
+        let passed = CheckState::Done(Conclusion::Success);
+        assert_eq!(states, [passed, CheckState::Missing]);
+        for (path, runs) in [
+            (".github/workflows/w.yml@refs/heads/fix", true),
+            ("o/rules/.github/workflows/w.yml@refs/heads/main", true),
+            (".github/workflows/other.yml", false),
+        ] {
+            let required = producers::BranchRequired {
+                workflows: vec![file.to_owned()],
+                ..producers::BranchRequired::default()
+            };
+            let ran = [run_file(&json!({"path": path}))].into();
+            assert_eq!(
+                required.workflows_without(&ran).next().is_none(),
+                runs,
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_workflow_a_ruleset_requires_is_missing_until_something_runs() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(required_workflow());
+    }
+
+    async fn required_workflow() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let rule = json!([{"type": "workflows", "parameters": {"workflows": [{"path": "w.yml"}]}}]);
+        let empty = json!([]);
+        let (service, _) = scripted(vec![
+            (
+                "GET",
+                "/repos/o/r/pulls/5",
+                200,
+                json!({"base": {"ref": "rel"}}),
+            ),
+            not_protected("/repos/o/r/branches/rel/protection/required_status_checks"),
+            ("GET", "/repos/o/r/rules/branches/rel", 200, rule),
+            (
+                "GET",
+                "/repos/o/r/commits/h1/check-runs",
+                200,
+                listed("check_runs", &empty),
+            ),
+            (
+                "GET",
+                "/repos/o/r/actions/runs",
+                200,
+                listed("workflow_runs", &empty),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/h1/status",
+                200,
+                listed("statuses", &empty),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let gate = forge.gating_ci("o/r#5", "h1").await.expect("gate");
+        let Gate::Ours { checks, .. } = gate else {
+            panic!("a required workflow is no absence");
+        };
+        assert_eq!(checks[0].name, "workflow w.yml");
+        assert!(ci::unobserved(&checks));
     }
 }

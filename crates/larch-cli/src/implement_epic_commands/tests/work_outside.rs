@@ -1013,4 +1013,34 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             .expect_err("protocol 1");
         assert!(error.contains("protocol 2's"), "{error}");
     }
+
+    /// #9785 acceptance 2: a work's calls, `create-chat` included, each get
+    /// their own CLI's key alone.
+    #[test]
+    fn a_works_call_has_only_its_own_clis_key() {
+        use super::super::spied_clis::{CURSOR, OPENAI, call, no_sentinel, spied, spy};
+        for kind in KINDS {
+            let setup = setup(kind, 2);
+            for (cli, key, count) in [
+                ("codex", ("OPENAI_API_KEY", OPENAI), 1),
+                ("cursor", ("CURSOR_API_KEY", CURSOR), 2),
+            ] {
+                spy(&setup.bin, cli);
+                let args = setup.args(cli, 1, 1);
+                let outcome = call(&setup.world, &setup.bin, OPENAI, &args);
+                assert_eq!(last(&outcome), format!("wrote answer-1-{cli}.md"));
+                assert_eq!(spied(&setup.bin, Some(key)).len(), count);
+                no_sentinel(&setup.world, &outcome.lines);
+                setup.checkpoint();
+            }
+        }
+    }
+
+    #[test]
+    fn no_works_call_has_the_operators_agent_or_forge_credentials() {
+        super::super::spied_clis::again_with_ambient(
+            module_path!(),
+            "a_works_call_has_only_its_own_clis_key",
+        );
+    }
 }

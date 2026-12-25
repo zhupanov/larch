@@ -25,15 +25,16 @@ use larch_core::{
             github_action_build, github_cancelled_needs, github_checkout_error,
             github_checkout_step, github_default_infra, github_gate_step, github_infra,
             github_reported_needs, github_time_limit, inherit_infra, landed_change, mark_required,
-            require, unexplained, wall_seconds,
+            missing_check, require, unexplained, wall_seconds,
         },
+        ci_absence::Evidence,
         first_parents::FirstParents,
         forge::{
             AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch,
             BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
             CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
             IssueClosure, IssueText, LastEditor, LiftReport, LiftRequest, MergeResult,
-            Mergeability, OpenChanges, Pipeline, RebaseResult, RebaseWait, RepoSettings,
+            Mergeability, OpenChanges, Parent, Pipeline, RebaseResult, RebaseWait, RepoSettings,
             Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult,
             UpdateResult, base64_content, cached_account, is_github_login,
         },
@@ -55,6 +56,7 @@ use std::{
     time::Duration,
 };
 
+mod absence;
 mod ci_pages;
 use ci_pages::{
     CiList, EntryCheck, annotation_entry, check_run_entry, default_run_entry, first_entries,
@@ -76,6 +78,10 @@ macro_rules! edit_fields {
 
 /// Pages read from a paginated list.
 const PAGES: usize = 10;
+
+/// Most pages of 100 of a project's open issues and PRs, which must be read
+/// whole: GitLab's own bound, 5,000 rows.
+const OPEN_ISSUE_PAGES: usize = 50;
 /// The most files GitHub lists of one commit.
 const COMMIT_FILES: usize = 3000;
 /// The id of git's empty tree.
@@ -193,6 +199,23 @@ fn repository(project: &str) -> Result<GitHubRepositoryRef, Failure> {
 
 fn route(repository: &GitHubRepositoryRef, rest: &str) -> String {
     format!("/repos/{}/{}/{rest}", repository.owner(), repository.name())
+}
+
+/// The file of the workflow of `run`, without the ref it was read at. One of
+/// another repository's has that before it.
+fn run_file(run: &Value) -> String {
+    let path = text(run, "path");
+    path.split('@').next().unwrap_or_default().to_owned()
+}
+
+/// The bytes of a blob's answer.
+fn blob_content(blob: &Value) -> Result<Vec<u8>, Failure> {
+    let content = text(blob, "content");
+    if text(blob, "encoding") != "base64" {
+        return Ok(content.into_bytes());
+    }
+    base64_content(&content)
+        .ok_or_else(|| failure(FailureKind::Other, "a GitHub blob is not base64"))
 }
 
 /// A ref name as a URL path: each part percent-encoded, `/` kept (#9755).
@@ -1320,17 +1343,27 @@ impl<'a> GitHubRunForge<'a> {
 
     /// Read every page of a list route, at most `PAGES` pages of 100.
     async fn pages(&self, route: &str, key: Option<&str>) -> Result<Vec<Value>, Failure> {
-        Ok(self.paged(route, key, false).await?.0)
+        Ok(self.paged(route, key, false, PAGES).await?.0)
     }
 
     /// [`Self::pages`], refusing a list the page limit would cut, one whose
     /// last page read, page `PAGES`, is full, and an answer that is no list.
     async fn pages_complete(&self, route: &str, key: Option<&str>) -> Result<Vec<Value>, Failure> {
-        let (items, cut) = self.paged(route, key, true).await?;
+        self.pages_whole(route, key, PAGES).await
+    }
+
+    /// [`Self::pages_complete`] of at most `limit` pages.
+    async fn pages_whole(
+        &self,
+        route: &str,
+        key: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Value>, Failure> {
+        let (items, cut) = self.paged(route, key, true, limit).await?;
         if cut {
             return Err(failure(
                 FailureKind::Other,
-                format!("{route} holds more than {} rows", PAGES * 100),
+                format!("{route} holds more than {} rows", limit * 100),
             ));
         }
         Ok(items)
@@ -1346,7 +1379,7 @@ impl<'a> GitHubRunForge<'a> {
         usable: EntryCheck,
     ) -> Result<Vec<Value>, Failure> {
         let mut list = CiList::new(key, usable);
-        self.walk(route, |paged, page, size| {
+        self.walk(route, PAGES, |paged, page, size| {
             let whole = list
                 .take(page, size)
                 .map_err(|why| failure(FailureKind::Other, format!("{paged}: {why}")))?;
@@ -1356,7 +1389,7 @@ impl<'a> GitHubRunForge<'a> {
         Ok(list.rows)
     }
 
-    /// The rows of up to `PAGES` pages of 100, and whether the last was full.
+    /// The rows of up to `limit` pages of 100, and whether the last was full.
     /// An answer that holds no list is a failure when `strict`, else an empty
     /// page.
     async fn paged(
@@ -1364,10 +1397,11 @@ impl<'a> GitHubRunForge<'a> {
         route: &str,
         key: Option<&str>,
         strict: bool,
+        limit: usize,
     ) -> Result<(Vec<Value>, bool), Failure> {
         let mut items = Vec::new();
         let cut = self
-            .walk(route, |paged, page, size| {
+            .walk(route, limit, |paged, page, size| {
                 let list = key.map_or(page, |key| page.get(key).unwrap_or(&Value::Null));
                 if strict && !list.is_array() {
                     return Err(failure(
@@ -1385,18 +1419,19 @@ impl<'a> GitHubRunForge<'a> {
     }
 
     /// Hand each page of a list route, its own route and its size to `take`,
-    /// up to `PAGES` pages of 100. `take` answers the rows held so far, or
+    /// up to `limit` pages of 100. `take` answers the rows held so far, or
     /// `None` to end there. Whether the limit ended the walk. A page past the
     /// response cap is asked again in smaller pages ([`LIST_PAGE_SIZES`]),
     /// down to one row a page.
     async fn walk(
         &self,
         route: &str,
+        limit: usize,
         mut take: impl FnMut(&str, &Value, usize) -> Result<Option<usize>, Failure> + Send,
     ) -> Result<bool, Failure> {
         let separator = if route.contains('?') { '&' } else { '?' };
         let (mut read, mut size) = (0, LIST_PAGE_SIZES[0]);
-        while read < PAGES * LIST_PAGE_SIZES[0] {
+        while read < limit * LIST_PAGE_SIZES[0] {
             let page = read / size + 1;
             let paged = format!("{route}{separator}per_page={size}&page={page}");
             let Some((status, value)) = self.exchange_capped(Method::Get, &paged, None).await?
@@ -1752,7 +1787,10 @@ impl<'a> GitHubRunForge<'a> {
             });
         }
         self.name_pulls(repository, &mut runs).await;
-        let mut read = DefaultCi::default();
+        let mut read = DefaultCi {
+            workflows: runs.iter().map(run_file).collect(),
+            ..DefaultCi::default()
+        };
         let mut groups = Vec::new();
         let (newest, replaced) = newest_runs(runs);
         read.replaced = replaced.iter().filter_map(run_id).collect();
@@ -2708,6 +2746,66 @@ impl GitHubRunForge<'_> {
             .map(|number| format!("{project}#{number}")))
     }
 
+    async fn open_issues(&self, project: &str) -> Result<Vec<Issue>, Failure> {
+        let list = format!("/repos/{project}/issues?state=open");
+        let rows = self.pages_whole(&list, None, OPEN_ISSUE_PAGES).await?;
+        // One that leaves the list during the walk moves a later row onto a
+        // page already read, unseen. The second read shows that it left.
+        let again: BTreeSet<String> = self
+            .pages_whole(&list, None, OPEN_ISSUE_PAGES)
+            .await?
+            .iter()
+            .map(|row| issue_view(row).reference)
+            .collect();
+        // An issue filed during the walk moves the rows, so one can come twice.
+        let mut seen = BTreeSet::new();
+        let mut issues = Vec::new();
+        for row in &rows {
+            let issue = issue_view(row);
+            if parts(&issue.reference).is_err() {
+                return Err(failure(
+                    FailureKind::Other,
+                    format!("an open issue of {project} has no readable reference"),
+                ));
+            }
+            if !again.contains(&issue.reference) {
+                return Err(failure(
+                    FailureKind::Other,
+                    format!(
+                        "{} left the open issues of {project} while they were read: run it again",
+                        issue.reference
+                    ),
+                ));
+            }
+            if row.get("pull_request").is_none() && seen.insert(issue.reference.clone()) {
+                issues.push(issue);
+            }
+        }
+        Ok(issues)
+    }
+
+    /// GitHub answers 404 for an issue with no parent.
+    async fn parent_of(&self, issue: &str, epic: &str) -> Result<Parent, Failure> {
+        let (repository, number) = parts(issue)?;
+        let path = route(&repository, &format!("issues/{number}/parent"));
+        let parent = match self.get(&path).await {
+            Ok(parent) => issue_view(&parent).reference,
+            Err(error) if error.kind == FailureKind::NotFound => return Ok(Parent::None),
+            Err(error) => return Err(error),
+        };
+        if parts(&parent).is_err() {
+            return Err(failure(
+                FailureKind::Other,
+                format!("the parent of {issue} has no readable reference"),
+            ));
+        }
+        Ok(if parent.eq_ignore_ascii_case(epic) {
+            Parent::This
+        } else {
+            Parent::Other
+        })
+    }
+
     async fn comments(&self, target: &str) -> Result<Vec<Comment>, Failure> {
         let (repository, number) = parts(target)?;
         // Comments come oldest first: a cut list would lose the newest.
@@ -2908,13 +3006,7 @@ impl GitHubRunForge<'_> {
         let blob = self
             .get(&format!("/repos/{project}/git/blobs/{sha}"))
             .await?;
-        let content = text(&blob, "content");
-        if text(&blob, "encoding") != "base64" {
-            return Ok(Some(content.into_bytes()));
-        }
-        base64_content(&content)
-            .map(Some)
-            .ok_or_else(|| failure(FailureKind::Other, "a GitHub blob is not base64"))
+        blob_content(&blob).map(Some)
     }
 
     async fn checks(&self, project: &str, sha: &str) -> Result<Vec<Check>, Failure> {
@@ -2992,15 +3084,19 @@ impl GitHubRunForge<'_> {
             .filter(|base| !base.is_empty())
             .ok_or_else(|| failure(FailureKind::Other, format!("{change} names no base branch")))?;
         let required = self.required_checks(&repository, base).await?;
-        let mut checks = self.observed(&repository, head, None).await?.checks;
+        let read = self.observed(&repository, head, None).await?;
+        let (mut checks, ran) = (read.checks, read.workflows);
         self.name_producers(&repository, head, &mut checks, &required.checks)
             .await?;
         let notes = self
             .mark_optional((&repository, number, head), &mut checks, &required)
             .await;
         require(&mut checks, &required.checks);
+        // By its runs alone: another provider's check may have its name.
+        checks.extend(required.workflows_without(&ran).map(missing_check));
+        let unshown = required.unshown(base);
         if checks.is_empty() {
-            return Ok(Gate::Absent);
+            return Ok(Gate::Absent(unshown));
         }
         let seconds = Some(wall_seconds(&checks));
         Ok(Gate::Ours {
@@ -3009,10 +3105,15 @@ impl GitHubRunForge<'_> {
             seconds,
             project: None,
             notes,
+            unshown,
         })
     }
 
-    /// GitHub's `none` rule reads no configuration.
+    async fn ci_evidence(&self, change: &str) -> Result<Evidence, Failure> {
+        self.evidence(change).await
+    }
+
+    /// [`Self::ci_evidence`] decides on GitHub, not a configuration.
     #[allow(clippy::unused_self)] // `impl_run_forge!` calls each operation as a method.
     fn ci_configured(
         &self,
@@ -3063,7 +3164,7 @@ impl GitHubRunForge<'_> {
     }
 
     async fn settings(&self, project: &str) -> Result<RepoSettings, Failure> {
-        let (repository, value) = self.repo(project).await?;
+        let (_, value) = self.repo(project).await?;
         let default_branch = text(&value, "default_branch");
         let mut methods = Vec::new();
         for (key, method) in [
@@ -3075,11 +3176,6 @@ impl GitHubRunForge<'_> {
                 methods.push(method);
             }
         }
-        let requires_checks = !self
-            .required_checks(&repository, &default_branch)
-            .await?
-            .checks
-            .is_empty();
         let squash = squash_policy(
             methods.contains(&MergeMethod::Squash),
             methods.contains(&MergeMethod::Merge),
@@ -3088,11 +3184,19 @@ impl GitHubRunForge<'_> {
         Ok(RepoSettings {
             default_branch,
             methods,
-            requires_checks,
-            merge_without_checks: !requires_checks,
+            // No setting of a repository's says so: what a PR's own target
+            // requires does, as checks of its gate.
+            merge_without_checks: true,
             clone_url: text(&value, "clone_url"),
             squash,
         })
+    }
+
+    async fn requires_checks(&self, project: &str) -> Result<bool, Failure> {
+        let (repository, value) = self.repo(project).await?;
+        let base = text(&value, "default_branch");
+        let required = self.required_checks(&repository, &base).await?;
+        Ok(!required.checks.is_empty())
     }
 
     async fn update_branch(

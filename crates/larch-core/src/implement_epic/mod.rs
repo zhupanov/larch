@@ -76,6 +76,7 @@ pub mod caps;
 pub mod checks;
 pub mod chore;
 pub mod ci;
+pub mod ci_absence;
 pub mod clone;
 pub mod conflict_round;
 pub mod continuation;

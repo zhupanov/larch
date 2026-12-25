@@ -130,20 +130,21 @@ pub fn review_cli_verb(args: &ReviewCliArgs) -> Verb {
 }
 
 /// What a call takes beyond its arguments: the pins, the time limits, and
-/// the CLI's environment.
+/// what its CLI's environment is made from.
 pub struct CallSetup<'a> {
     pub pins: &'a PanelPins,
     pub limits: &'a ProbeLimits,
-    /// The CLI's environment: `PATH`, homes and credentials, explicit.
+    /// The caller's variables; the transport gives the CLI only its own.
     pub environment: &'a [(ChildEnvironment, OsString)],
     /// Codex goes through the `OPENAI_API_KEY` override.
     pub codex_env_key: bool,
 }
 
-/// The environment a reviewer CLI runs with: the caller's `PATH`, homes,
-/// locale and temporary directory, and its CLI credentials, nothing else.
+/// What a reviewer CLI's environment is made from: the caller's `PATH`,
+/// homes, locale and temporary directory, and both keys. The transport
+/// gives each process only the key its own CLI logs in by (#9785).
 pub fn call_environment() -> (Vec<(ChildEnvironment, OsString)>, bool) {
-    let mut environment: Vec<(ChildEnvironment, OsString)> = [
+    let environment = [
         (ChildEnvironment::Path, "PATH"),
         (ChildEnvironment::Home, "HOME"),
         (ChildEnvironment::User, "USER"),
@@ -157,7 +158,6 @@ pub fn call_environment() -> (Vec<(ChildEnvironment, OsString)>, bool) {
     .into_iter()
     .filter_map(|(key, name)| bindings::env_os(name).map(|value| (key, value)))
     .collect();
-    environment.push((ChildEnvironment::NoOpenBrowser, OsString::from("1")));
     let key = bindings::env("OPENAI_API_KEY");
     let codex_env_key = codex_env_auth_from_key(key.as_deref()) == CodexEnvAuth::Include;
     (environment, codex_env_key)
@@ -1550,8 +1550,8 @@ fn end_of(
         }
         CallOutcome::Stopped => End::Stopped,
         CallOutcome::SessionLost => End::Failed(mark_lost(request, target, ended.session)),
-        other => End::Failed(transport_reason(
-            other,
+        _ => End::Failed(transport_reason(
+            result,
             request.cli,
             "LARCH_IMPLEMENT_EPIC_CLI_SECONDS",
         )),
@@ -1715,14 +1715,18 @@ fn discussion_round(round: &str) -> u32 {
 }
 
 /// The transport's class of a call with no answer, as the `failed` line
-/// says it; `setting` is the variable of the call's time limit.
-pub fn transport_reason(outcome: &CallOutcome, cli: Cli, setting: &str) -> String {
+/// says it; `setting` is the variable of the call's time limit. A login
+/// that failed is named by its method, never by its value.
+pub fn transport_reason(result: &PanelCallResult, cli: Cli, setting: &str) -> String {
+    let outcome = &result.outcome;
     match outcome {
         CallOutcome::TimedOut { seconds } => {
             format!("timed out after {seconds}s ({setting})")
         }
         CallOutcome::Failed { .. } | CallOutcome::RunnerError { .. } => outcome.reason(),
-        CallOutcome::NotLoggedIn => format!("not logged in ({})", cli.as_str()),
+        CallOutcome::NotLoggedIn => {
+            format!("not logged in ({}): {}", cli.as_str(), result.auth.method())
+        }
         other => format!("{} ({})", other.as_str(), cli.as_str()),
     }
 }

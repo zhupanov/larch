@@ -61,10 +61,11 @@ impl Panel {
     }
 
     /// A fake CLI whose `<first> <second>` arguments pick a branch; every
-    /// call is recorded in `home/calls`.
+    /// call is recorded in `home/calls`, and the names of its variables in
+    /// `home/variables`.
     fn fake(&self, name: &str, branches: &[(&str, &str)]) {
         let mut body =
-            format!("#!/bin/sh\necho \"{name} $*\" >> \"$HOME/calls\"\ncase \"$1 $2\" in\n");
+            format!("#!/bin/sh\necho \"{name} $*\" >> \"$HOME/calls\"\necho \"{name}\" $(env | cut -d= -f1 | sort) >> \"$HOME/variables\"\ncase \"$1 $2\" in\n");
         for (arguments, script) in branches {
             let _ = write!(body, "\"{arguments}\")\n{script}\n;;\n");
         }
@@ -185,6 +186,63 @@ fn every_cli_installed_logged_in_and_listed_is_ok() {
     }
     // Opus and Fable are one claude, asked once.
     assert_eq!(calls.matches("claude auth status").count(), 1, "{calls}");
+}
+
+/// #9785: whatever the operator's shell holds, a probe's process has only the
+/// allowed variables and its own login's.
+#[test]
+fn a_probe_has_only_the_allowed_variables_and_its_own_login() {
+    let ambient = [
+        ("USER", "fixture"),
+        ("LOGNAME", "fixture"),
+        ("LANG", "C"),
+        ("LC_ALL", "C"),
+        ("SSH_AUTH_SOCK", "/tmp/sentinel-agent"),
+        ("SSH_AGENT_PID", "4242"),
+        ("SHELL", "/bin/sentinel-shell"),
+        ("TERM", "sentinel-term"),
+        ("GPG_TTY", "sentinel-tty"),
+        ("GH_TOKEN", "sentinel-forge"),
+        ("GITLAB_TOKEN", "sentinel-forge"),
+        ("ANTHROPIC_API_KEY", "sentinel-anthropic"),
+    ];
+    for (openai, codex_calls) in [(" ", 2), ("sentinel-openai", 1)] {
+        let panel = Panel::new();
+        let settings: Vec<_> = ambient.into_iter().chain([("OPENAI_API_KEY", openai)]).collect();
+        let (code, lines, stderr) = panel.run(&settings);
+        assert_eq!((code, &lines[..4]), (0, &ALL_OK.map(str::to_owned)[..4]), "{stderr}");
+        let recorded = fs::read_to_string(panel.path("home").join("variables")).expect("calls");
+        for (name, own, calls) in [
+            ("codex", &["CODEX_HOME"][..], codex_calls),
+            (
+                "cursor",
+                &["CURSOR_API_KEY", "CURSOR_CONFIG_DIR", "NO_OPEN_BROWSER"],
+                2,
+            ),
+            ("claude", &[], 1),
+        ] {
+            let mut want = vec!["HOME", "LANG", "LC_ALL", "LOGNAME", "PATH", "TMPDIR", "USER"];
+            want.extend(own);
+            want.sort_unstable();
+            let had: Vec<Vec<&str>> = recorded
+                .lines()
+                .filter_map(|line| line.strip_prefix(name))
+                .map(|variables| {
+                    let mut variables: Vec<_> = variables
+                        .split_whitespace()
+                        // What the shell and macOS set themselves.
+                        .filter(|name| {
+                            !["PWD", "OLDPWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"]
+                                .contains(name)
+                        })
+                        .collect();
+                    variables.sort_unstable();
+                    variables
+                })
+                .collect();
+            assert_eq!(had, vec![want; calls], "{name}");
+        }
+    }
 }
 
 #[test]

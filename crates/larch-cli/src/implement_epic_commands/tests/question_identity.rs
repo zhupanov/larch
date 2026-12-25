@@ -16,11 +16,12 @@ mod question_identity_tests {
         operator_answers::publishing,
         origins::read_inbox,
         steps::{waiting_add, waiting_settle},
+        waitlist::ask_once,
     };
     use larch_core::implement_epic::{
         forge::{FailureKind, ForgeKind},
         grants::{GRANTS_HEADER, hold_entry},
-        operator_answers::{ANSWERED_HEADER_60, BOUND_HEADER},
+        operator_answers::{ANSWERED_HEADER_60, BOUND_HEADER, ISSUED_HEADER},
         table::{Step, StepKind, WaitingKind, WaitingRow},
     };
     use std::fs;
@@ -51,12 +52,16 @@ mod question_identity_tests {
     }
 
     fn ask(run: &Run) -> Vec<String> {
+        ask_words(run, WHY)
+    }
+
+    fn ask_words(run: &Run, why: &str) -> Vec<String> {
         lines(waiting_add(&WaitingAddArgs {
             run: run.dir.clone(),
             kind: "question".to_owned(),
             reference: "-".to_owned(),
             holds: "a".to_owned(),
-            why: WHY.to_owned(),
+            why: why.to_owned(),
             lift: None,
         }))
     }
@@ -135,6 +140,281 @@ mod question_identity_tests {
                 assert_eq!(sixth.waiting().expect("rows"), []);
                 assert_eq!(ask(&sixth), ["waiting q2 added"], "a number of its own");
                 assert_eq!(inbox(&sixth), ["empty"], "the words match, no more");
+            }
+        }
+    }
+
+    /// Words the epic shows redacted: a local path and a token, the token
+    /// built here so that no scanner reads one.
+    fn private(repo: &str) -> String {
+        format!(
+            "Go on with /Users/sam/{repo}/notes.md and ghp_{}?",
+            "a".repeat(24)
+        )
+    }
+
+    /// Ask `why` in the loop's first run, as `q1`, long before the next run
+    /// starts. When both fall in one second and an earlier larch's records are
+    /// left, either run may have asked it.
+    fn ask_earlier(looped: &Loop, first: &Run, why: &str) {
+        assert_eq!(ask_words(first, why), ["waiting q1 added"]);
+        let mut rows = first.waiting().expect("rows");
+        let since = std::mem::replace(&mut rows[0].since, "2026-01-01T00:00:00Z".to_owned());
+        first.save_waiting(&rows).expect("rows");
+        let issued = looped.dir().join("questions.tsv");
+        let text = fs::read_to_string(&issued).expect("issued");
+        fs::write(&issued, text.replace(&since, &rows[0].since)).expect("issued");
+    }
+
+    /// #9870: a question whose words the epic shows redacted takes its answer
+    /// in the next session, given between the sessions or in either of them,
+    /// and the epic never shows its private words. So it does when only an
+    /// earlier larch's lists and ledger show the question.
+    #[test]
+    fn a_question_with_redacted_words_takes_its_answer() {
+        for kind in KINDS {
+            for (when, earlier_larch) in [(0, false), (1, false), (2, false), (0, true), (1, true)]
+            {
+                let looped = epic(kind);
+                let (first, _) = session(&looped, 1);
+                let why = private("one");
+                ask_earlier(&looped, &first, &why);
+                checkpoint(&first);
+                if when == 0 {
+                    answer(&looped, "Yes.", None).expect("in the session that asked");
+                }
+                looped.end();
+                if when == 1 {
+                    answer(&looped, "Yes.", None).expect("between sessions");
+                }
+                if earlier_larch {
+                    fs::remove_file(looped.dir().join("questions.tsv")).expect("issued");
+                    let run = first.dir.display();
+                    let row = format!("{ANSWERED_HEADER_60}\n{run}\tq1\t-\t-\t-\t-\tYes.\t{why}\n");
+                    fs::write(looped.dir().join("answered.tsv"), row).expect("answered");
+                }
+                let (second, given) = session(&looped, 2);
+                let rows = second.waiting().expect("rows");
+                assert_eq!(rows.len(), 1);
+                assert_ne!(rows[0].why, why, "the epic shows it redacted");
+                let shown = format!("#### q1\n\nQuestion: {}\n\nAnswer: Yes.\n\n", rows[0].why);
+                if when == 2 {
+                    assert_eq!(given, "");
+                    answer(&looped, "Yes.", None).expect("in the next session");
+                } else {
+                    assert_eq!(given, shown);
+                }
+                answer(&looped, "No.", None).expect_err("answered already");
+                assert_eq!(inbox(&second), ["answer\tq1\tYes."]);
+                assert_eq!(settle(&second, None), Ok(vec!["settled\tq1".to_owned()]));
+                looped.end();
+                let (third, given) = session(&looped, 3);
+                assert_eq!(given, shown, "its settle was never published");
+                settle(&third, None).expect("settled again");
+                checkpoint(&third);
+                looped.end();
+                let (fourth, given) = session(&looped, 4);
+                assert_eq!((given.as_str(), fourth.waiting()), ("", Ok(Vec::new())));
+                // A comment's public form keeps its paths, as #9784 has it.
+                assert!(!body(&looped).contains("/Users/sam"));
+                let published = format!("{:?}", *looped.world.forge.state());
+                assert!(!published.contains("ghp_"), "a token is published");
+            }
+        }
+    }
+
+    /// #9870: an answer given again in the next session, after an end that
+    /// kept the redacted question, is the same question's.
+    #[test]
+    fn a_redacted_question_kept_by_a_later_end_takes_its_answer() {
+        for kind in KINDS {
+            let looped = epic(kind);
+            let (first, _) = session(&looped, 1);
+            ask_words(&first, &private("one"));
+            checkpoint(&first);
+            looped.end();
+            let (second, _) = session(&looped, 2);
+            checkpoint(&second);
+            looped.end();
+            answer(&looped, "Yes.", None).expect("between sessions");
+            answer(&looped, "No.", None).expect_err("answered already");
+            let (third, given) = session(&looped, 3);
+            assert!(given.contains("Answer: Yes."), "{given}");
+            settle(&third, None).expect("settled");
+        }
+    }
+
+    /// #9870: two questions the epic shows in the same words stay two. Each
+    /// takes its own answer, and one asked again in its private words is
+    /// known by them.
+    #[test]
+    fn two_questions_shown_in_the_same_words_stay_apart() {
+        for kind in KINDS {
+            let looped = epic(kind);
+            let (first, _) = session(&looped, 1);
+            ask_words(&first, &private("one"));
+            ask_words(&first, &private("two"));
+            checkpoint(&first);
+            looped.end();
+            record_answer(&looped.dir(), "q2", "Two.", None, &Pace::fake(0)).expect("answer");
+            let (second, _) = session(&looped, 2);
+            let rows = second.waiting().expect("rows");
+            assert_eq!(rows[0].why, rows[1].why);
+            assert_eq!(inbox(&second), ["answer\tq2\tTwo."]);
+            settle(&second, None).expect_err("q1 has no answer");
+            let holds = ["a".to_owned()];
+            let again = |repo: &str| ask_once(&second, &holds, &private(repo)).expect("asked");
+            assert_eq!(again("one"), "q1");
+            assert_eq!(again("two"), "q2");
+            assert_eq!(again("three"), "q3", "another question");
+            // In the very words the epic shows the first two in.
+            let literal = || ask_once(&second, &holds, &rows[0].why).expect("asked");
+            assert_eq!(literal(), "q4", "neither was asked in those words");
+            assert_eq!(literal(), "q4", "its own words");
+        }
+    }
+
+    /// Put `q1`, asked in `why` at `since`, in `run`'s list, holding `holds`.
+    fn listing(run: &Run, why: &str, since: &str, holds: &[&str]) {
+        ask_words(run, why);
+        let mut rows = run.waiting().expect("rows");
+        "q1".clone_into(&mut rows[0].reference);
+        since.clone_into(&mut rows[0].since);
+        rows[0].holds = holds.iter().map(|step| (*step).to_owned()).collect();
+        run.save_waiting(&rows).expect("rows");
+    }
+
+    /// #9870: when two askings of an earlier larch, of one ref and at no
+    /// known time, differ only in what the epic redacts, an answer to one is
+    /// reported and not taken, in whatever order each lists its steps.
+    #[test]
+    fn an_answer_two_redacted_questions_may_own_is_reported() {
+        for kind in KINDS {
+            for held in [["a", "b"], ["b", "a"]] {
+                let looped = epic(kind);
+                plan(kind, &looped, &["a", "b"]);
+                let (first, _) = session(&looped, 1);
+                looped.end();
+                let (second, _) = session(&looped, 2);
+                listing(&first, &private("one"), "-", &["a", "b"]);
+                listing(&second, &private("two"), "-", &held);
+                checkpoint(&second);
+                looped.end();
+                let dir = looped.dir();
+                fs::remove_file(dir.join("questions.tsv")).expect("an earlier larch");
+                // The epic lists the steps as the second run does.
+                let (run, why) = (second.dir.display(), private("two"));
+                let row = format!("{ANSWERED_HEADER_60}\n{run}\tq1\t-\t-\t-\t-\tYes.\t{why}\n");
+                fs::write(dir.join("answered.tsv"), row).expect("answered");
+                let (third, given) = session(&looped, 3);
+                assert!(!given.contains("Yes."), "{given}");
+                let told = inbox(&third);
+                assert!(told[0].starts_with("unmatched\tq1\t"), "{told:?}");
+                settle(&third, None).expect_err("held");
+                answer(&looped, "No.", None).expect("asked again");
+                settle(&third, None).expect("settled");
+            }
+        }
+    }
+
+    /// #9870: an earlier larch recorded a question only in the words the epic
+    /// shows. After an upgrade the question takes the answer given in its own
+    /// words. When a settle used a later answer to the words shown, and was
+    /// published, the older answer brings nothing back.
+    #[test]
+    fn a_question_recorded_only_as_shown_is_reconciled() {
+        for kind in KINDS {
+            for (settled, both) in [(false, false), (true, false), (true, true)] {
+                let looped = epic(kind);
+                let (first, _) = session(&looped, 1);
+                let (why, since) = (private("one"), "2026-01-01T00:00:00Z");
+                listing(&first, &why, since, &["a"]);
+                checkpoint(&first);
+                looped.end();
+                let (second, _) = session(&looped, 2);
+                let shown = second.waiting().expect("rows")[0].why.clone();
+                assert_ne!(shown, why);
+                let dir = looped.dir();
+                let (one, two) = (first.dir.display(), second.dir.display());
+                let issued =
+                    |run: &str, why: &str| format!("q1\t{since}\tquestion\ta\t{run}\t{why}\n");
+                let mut questions = format!("{ISSUED_HEADER}\n");
+                if both {
+                    questions += &issued(&one.to_string(), &why);
+                }
+                questions += &issued(&two.to_string(), &shown);
+                fs::write(dir.join("questions.tsv"), questions).expect("issued");
+                let mut answers =
+                    format!("{ANSWERED_HEADER_60}\n{one}\tq1\t-\t-\t-\t-\tYes.\t{why}\n");
+                if settled {
+                    second.save_waiting(&[]).expect("settled");
+                    checkpoint(&second);
+                    let used = format!("{two}\tq1\t-\t-\t-\t2026-01-02T00:00:00Z\tNo.\t{shown}\n");
+                    answers.push_str(&used);
+                }
+                looped.end();
+                fs::write(dir.join("answered.tsv"), answers).expect("answered");
+                for n in [3, 4] {
+                    let (run, given) = session(&looped, n);
+                    let rows = run.waiting().expect("rows");
+                    if settled {
+                        assert_eq!((given.as_str(), rows), ("", Vec::new()));
+                        assert_eq!(inbox(&run), ["empty"]);
+                    } else {
+                        assert!(given.contains("Answer: Yes."), "{given}");
+                        // The fourth finishes the third's settle, never published.
+                        let told = if n == 3 { "answer\tq1\tYes." } else { "empty" };
+                        assert_eq!(inbox(&run), [told], "session {n}");
+                        assert_eq!(ask_once(&run, &[], &why).expect("asked"), "q1");
+                        settle(&run, None).expect("settled");
+                    }
+                    looped.end();
+                }
+            }
+        }
+    }
+
+    /// #9870: an answer given right after an upgrade, before any session, is
+    /// refused when the question the last end kept redacted has an open one in
+    /// its own words, whether an earlier larch recorded the question as shown
+    /// or not at all.
+    #[test]
+    fn an_answer_right_after_an_upgrade_is_not_taken_twice() {
+        for kind in KINDS {
+            for recorded in [true, false] {
+                let looped = epic(kind);
+                let (first, _) = session(&looped, 1);
+                let why = private("one");
+                ask_earlier(&looped, &first, &why);
+                checkpoint(&first);
+                looped.end();
+                let (second, _) = session(&looped, 2);
+                let row = second.waiting().expect("rows").remove(0);
+                assert_ne!(row.why, why);
+                checkpoint(&second);
+                looped.end();
+                let dir = looped.dir();
+                let asked = fs::read_to_string(dir.join("asked.tsv")).expect("asked");
+                assert!(asked.contains(&row.why) && !asked.contains(&why), "{asked}");
+                let questions = dir.join("questions.tsv");
+                if recorded {
+                    let (since, run) = (&row.since, second.dir.display());
+                    let shown = format!("q1\t{since}\tquestion\ta\t{run}\t{}\n", row.why);
+                    fs::write(&questions, format!("{ISSUED_HEADER}\n{shown}")).expect("issued");
+                } else {
+                    fs::remove_file(&questions).expect("an earlier larch");
+                }
+                let run = first.dir.display();
+                let answers = format!("{ANSWERED_HEADER_60}\n{run}\tq1\t-\t-\t-\t-\tYes.\t{why}\n");
+                fs::write(dir.join("answered.tsv"), &answers).expect("answered");
+                let refused = answer(&looped, "No.", None).expect_err("answered already");
+                assert!(refused.contains("is answered already"), "{refused}");
+                let kept = fs::read_to_string(dir.join("answered.tsv")).expect("answered");
+                assert_eq!(kept, answers);
+                let (third, given) = session(&looped, 3);
+                assert!(given.contains("Answer: Yes."), "{given}");
+                assert_eq!(inbox(&third), ["answer\tq1\tYes."]);
+                settle(&third, None).expect("settled");
             }
         }
     }

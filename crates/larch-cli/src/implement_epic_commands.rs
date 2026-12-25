@@ -107,10 +107,12 @@ pub enum ImplementEpicCommand {
     ///
     /// Reads `split.md` and each `part-<i>.md` from the step's directory and
     /// checks them all first: a fault prints `split refused <why>` and exits
-    /// 1 with nothing posted, filed or changed. Then posts the split on the
-    /// step's issue once, files parts 2 up once each as children of the
-    /// epic, adds their steps first, adds them to every dependent of the
-    /// step, and notes the split on the step. Safe to run again.
+    /// 1 with nothing posted, filed or changed. So does `split unsettled part
+    /// <i>: <why>`, when which issue is a part, or whose, is for a person to
+    /// settle. Then posts the split on the step's issue once, files parts 2 up
+    /// once each as children of the epic, adds their steps first, adds them to
+    /// every dependent of the step, and notes the split on the step. Safe to
+    /// run again.
     #[command(name = "split-start")]
     SplitStart(StepOnlyArgs),
     /// Move a step through one transition and sync its child issue (section 3, Transitions).
