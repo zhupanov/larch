@@ -35,6 +35,12 @@ pub fn split_start(line: &str) -> (&str, Option<&str>) {
     (rest, whole.then_some(start))
 }
 
+/// Whether a line says a start, readable or not.
+#[must_use]
+pub fn says_start(line: &str) -> bool {
+    line.contains(STARTED)
+}
+
 /// A line as a message names its holder: without its start.
 #[must_use]
 pub fn shown(line: &str) -> &str {
@@ -102,6 +108,7 @@ mod tests {
             let other = |_| Some("darwin:9:9".to_owned());
             assert!(held(line, &other, &|_| true), "{line:?}");
             assert!(!held(line, &other, &|_| false), "{line:?}");
+            assert_eq!(says_start(line), line.contains("darwin"), "{line:?}");
         }
         assert!(!held("", &|_| None, &|_| true));
         assert_eq!(with_start("7 x\n", None), "7 x\n");

@@ -33,9 +33,6 @@ use std::{
 /// The lock's file in the step directory.
 const LOCK: &str = ".round.lock";
 
-/// The lock under which a dead holder's lock is removed.
-const RECLAIM: &str = ".round.lock.reclaim";
-
 /// A step's list of the files `continuation-read` carried into it and no
 /// fetch verified, one path a line. A file is listed before it is there. The
 /// first line is the list's [`GENERATION`].
@@ -510,28 +507,9 @@ fn release(path: &Path, line: &str) {
     }
 }
 
-/// Remove a dead holder's lock under the reclaim lock, re-reading it there
-/// and removing it only while it is still the dead one's. Returns whether it
-/// was removed.
-fn reclaim(dir: &Path, path: &Path, dead: &str) -> Result<bool, String> {
-    let reclaim = dir.join(RECLAIM);
-    let pid = std::process::id();
-    let mark = uuid::Uuid::new_v4().simple();
-    let line = locks::started(pid, &format!("{pid} reclaim {mark}"));
-    if !locks::create(&reclaim, &line)? {
-        if let Some(stale) = dead_holder(&reclaim) {
-            release(&reclaim, &stale);
-        }
-        return Ok(false);
-    }
-    let removed = dead_holder(path).as_deref() == Some(dead) && fs::remove_file(path).is_ok();
-    release(&reclaim, &line);
-    Ok(removed)
-}
-
 impl RoundLock {
     /// Take `dir`'s round lock, waiting up to `seconds` while a live process
-    /// holds it and reclaiming a dead holder's.
+    /// holds it and taking over a dead holder's ([`locks::take_over`]).
     ///
     /// # Errors
     /// Names the holder when the wait runs out, or the file that failed.
@@ -549,9 +527,9 @@ impl RoundLock {
                 return Ok(Self { path, line });
             }
             if let Some(dead) = dead_holder(&path)
-                && reclaim(dir, &path, &dead)?
+                && locks::take_over(&path, &dead, &line)? != locks::Taken::No
             {
-                continue;
+                return Ok(Self { path, line });
             }
             let left = deadline.map_or(Duration::MAX, |deadline| {
                 deadline.saturating_duration_since(Instant::now())

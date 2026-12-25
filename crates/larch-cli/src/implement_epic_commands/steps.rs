@@ -1282,20 +1282,36 @@ fn given_deadline(dir: &Path) -> Option<watch::Deadline> {
         .then_some(given)
 }
 
+/// The time a new owner starts at: a second after that of its predecessor's
+/// hand-back in `dir`, waited for where the two are the same, so the cutoff
+/// tells them apart and is never in the future.
+fn owner_start(dir: &Path) -> i64 {
+    let handback = super::watching::mtime(&dir.join("handback.md"));
+    loop {
+        let now = Pace::real().now();
+        if handback != Some(now) {
+            return now;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// `deadline`: a new owner's first deadline, or more time for the owner under
 /// way, whose hand-back written since its start is named instead, by the
 /// watcher's own test.
 pub fn deadline(args: &DeadlineArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let minutes = watch::deadline_minutes(args.minutes, args.ci);
-    let now = Pace::real().now();
     let dir = run.step_dir(&args.step)?;
     let next = match given_deadline(&dir) {
         Some(given) if given.handed_back(super::watching::mtime(&dir.join("handback.md"))) => {
             return Ok(Outcome::ok(vec![format!("handback {}", args.step)]));
         }
-        Some(given) => given.renewed(now, minutes, now),
-        None => watch::Deadline::new(now, minutes),
+        Some(given) => {
+            let now = Pace::real().now();
+            given.renewed(now, minutes, now)
+        }
+        None => watch::Deadline::new(owner_start(&dir), minutes),
     };
     super::write_atomic(&dir.join("deadline"), &next.text())?;
     Ok(Outcome::ok(vec![format!(

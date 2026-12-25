@@ -69,11 +69,11 @@ pub(super) fn started(pid: u32, line: &str) -> String {
 }
 
 /// Whether the process that wrote a lock's or a ticket's `line` still runs.
-/// A line without its start is judged by its pid alone; one whose start can't
-/// be compared is held unless its process is proven gone.
+/// A line without a start is judged by its pid alone; one whose start can't
+/// be read or compared is held unless its process is proven gone.
 pub(super) fn held(line: &str) -> bool {
     let living = |pid| {
-        if holder::split_start(line).1.is_some() {
+        if holder::says_start(line) {
             lift::alive(pid)
         } else {
             alive(pid)

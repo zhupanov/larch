@@ -560,8 +560,9 @@ impl Stops {
         }
     }
 
-    /// Sleep one lock poll; the signal that came meanwhile, if one did.
-    async fn pause(&mut self, pace: &Pace) -> Option<&'static str> {
+    /// Sleep one lock poll, of `seconds`; the signal that came meanwhile, if
+    /// one did.
+    async fn pause(&mut self, pace: &Pace, seconds: u64) -> Option<&'static str> {
         #[cfg(test)]
         {
             let millis = TEST_POLL_MILLIS.with(std::cell::Cell::get);
@@ -569,14 +570,14 @@ impl Stops {
                 std::thread::sleep(std::time::Duration::from_millis(millis));
             }
             if let Self::Test(stop) = self {
-                pace.sleep(limits::LOCK_POLL_SECONDS).await;
+                pace.sleep(seconds).await;
                 return *stop
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         }
         tokio::select! {
-            () = pace.sleep(limits::LOCK_POLL_SECONDS) => None,
+            () = pace.sleep(seconds) => None,
             signal = self.next() => Some(signal),
         }
     }
@@ -794,7 +795,15 @@ async fn wait_in_turn(
     let mut placed: Option<Placed> = None;
     let mut noted = asked;
     let mut waits_noted = false;
+    let left = || {
+        let waited = u64::try_from(pace.now() - asked).unwrap_or(0);
+        queue_seconds().saturating_sub(waited)
+    };
     loop {
+        // Before each try, so none takes the lock once the limit is reached.
+        if left() == 0 {
+            return Ok(Waited::TimedOut);
+        }
         let tickets = queue(dir)?;
         if placed.is_some() && !tickets.contains(&own) {
             note(LandingNote::TicketGone {
@@ -872,11 +881,8 @@ async fn wait_in_turn(
             waits_noted = true;
             note(wait)?;
         }
-        let waited = u64::try_from(pace.now() - asked).unwrap_or(0);
-        if waited >= queue_seconds() {
-            return Ok(Waited::TimedOut);
-        }
-        if let Some(signal) = stops.pause(pace).await {
+        let poll = limits::LOCK_POLL_SECONDS.min(left());
+        if let Some(signal) = stops.pause(pace, poll).await {
             return Ok(Waited::Stopped(signal));
         }
     }

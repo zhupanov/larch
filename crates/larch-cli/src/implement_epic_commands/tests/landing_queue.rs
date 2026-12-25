@@ -726,6 +726,69 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
     }
 
     #[test]
+    fn a_line_with_an_unreadable_start_keeps_another_users_live_process() {
+        // Process 1 is another user's, so a signal to it is refused, unless
+        // the tests run as root.
+        assert!(held("1 s8 of e\tstarted ?\n"));
+        assert!(held("1 s8 of e\tstarted darwin:5"));
+        assert!(!held(&format!("{} s8 of e\tstarted ?\n", gone_pid())));
+    }
+
+    #[test]
+    fn a_lock_let_go_in_the_last_poll_is_not_taken_past_the_limit() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            // The time waited when the landing looks again, and whether the
+            // lock and the landing's ticket are gone by then. At 7195 s the
+            // lock is still held, and the last pause is of 5 s.
+            for (waited, freed, ticket_gone) in [
+                (7_200, true, false),
+                (7_200, true, true),
+                (7_195, false, false),
+            ] {
+                let n = names(kind);
+                let world = world(kind, &[("s1", n.lib)]);
+                let held = hold(&world, n.lib);
+                let sleeper = Sleeper::new();
+                let clock = Arc::new(Pace::fake(START));
+                let stop = Arc::new(Mutex::new(None));
+                // The landing's first pause ends once the test lets go of
+                // `stop`.
+                let paused = stop.lock().expect("stop");
+                let landing = spawn(
+                    &world,
+                    "s1",
+                    As {
+                        pid: sleeper.pid(),
+                        clock: Some(clock.clone()),
+                        stop: Some(stop.clone()),
+                        ..As::default()
+                    },
+                );
+                until("the first pause", || clock.now() == START + 10);
+                block_on(clock.sleep(waited - 10));
+                if freed {
+                    fs::remove_file(&held).expect("let go");
+                }
+                let queue = tickets(&world, n.lib);
+                if ticket_gone {
+                    fs::remove_file(queue.join(format!("{START}.{}", sleeper.pid())))
+                        .expect("remove");
+                }
+                drop(paused);
+                let lines = landing.join().expect("thread").expect("land");
+                assert_eq!(
+                    last(&lines),
+                    format!("blocked landing queue timeout {}", n.lib)
+                );
+                assert_eq!(clock.now() - START, 7_200);
+                assert_eq!(held.exists(), !freed);
+                assert_eq!(count_tickets(&queue), 0);
+                notes_parse(&world, "s1");
+            }
+        }
+    }
+
+    #[test]
     fn a_wait_past_its_limit_gives_up_and_leaves_the_step_agreed() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);

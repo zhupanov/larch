@@ -101,4 +101,33 @@ mod deadlines_tests {
         assert!(run()[0].starts_with("deadline s1 "));
         assert!(read().cutoff >= now);
     }
+
+    #[test]
+    fn a_hand_back_of_the_second_a_successor_starts_in_is_its_predecessors() {
+        let (world, dir) = world();
+        let args = DeadlineArgs {
+            run: world.run.dir.clone(),
+            step: "s1".to_owned(),
+            minutes: 10,
+            ci: false,
+        };
+        let handback = dir.join("handback.md");
+        let now = Pace::real().now();
+        write_at(&dir.join("deadline"), "700 10 100 100\n", 100);
+        write_at(&dir.join("brief-own-2.md"), "x", now);
+        write_at(&handback, "step: s1\n", now);
+        let lines = deadline(&args).expect("deadline").lines;
+        assert!(lines[0].starts_with("deadline s1 "), "{lines:?}");
+        let seen = owners(&world.run);
+        let cutoff = seen[0].deadline.cutoff;
+        assert!(cutoff > now && cutoff <= Pace::real().now(), "{cutoff}");
+        assert_eq!(look(&seen, cutoff, None, 600).0, Event::Waiting);
+        // The successor's own, however quick, is found.
+        fs::write(&handback, "step: s1\n").expect("write");
+        assert_eq!(
+            look(&owners(&world.run), cutoff, None, 600).0,
+            Event::Handback("s1".to_owned())
+        );
+        assert_eq!(deadline(&args).expect("deadline").lines, ["handback s1"]);
+    }
 }
