@@ -74,6 +74,9 @@ pub mod limits {
     /// with its target, with no gating checks at its head, before the wait
     /// ends `conflict`.
     pub const CI_CONFLICT_POLLS: u32 = 2;
+    /// Protocol 2: how long a wait gives an external check shown not to be
+    /// required, from the first poll that saw it pending (#9770).
+    pub const CI_OPTIONAL_SECONDS: i64 = 600;
     /// A job is slow when it is more than this factor and this many seconds
     /// over the base branch's same-named job.
     pub const SLOW_FACTOR: u64 = 2;

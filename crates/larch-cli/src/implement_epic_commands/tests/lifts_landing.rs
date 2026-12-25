@@ -13,7 +13,7 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     };
     use larch_core::implement_epic::{
         approvals::{ClassicProtection, GitHubBranch, GitLabBranch, ProjectRule, RuleKind},
-        ci::{CheckState, Conclusion},
+        ci::{Check, CheckState, Conclusion, Optional, Producer, RequiredCheck, require},
         forge::{
             AccessTier, Account, ApprovalSetting, ForgeKind, MergeResult, Mergeability,
             RebaseResult, Review, ReviewKind, RunForge as _, UpdateResult,
@@ -488,6 +488,26 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
         }
     }
 
+    /// The GitHub base branch `key`, `<project>:<branch>`, requires the check
+    /// `context`, of `app` where one is named.
+    pub(in crate::implement_epic_commands::tests) fn require_check(
+        world: &World,
+        key: &str,
+        context: &str,
+        app: Option<u64>,
+    ) {
+        let mut state = world.forge.state();
+        let Some(FakeApprovalBranch::GitHub(branch)) = state.approval_branches.get_mut(key) else {
+            panic!("{key} is no GitHub branch");
+        };
+        let protection = branch.protection.as_mut().and_then(Option::as_mut);
+        protection.expect("protection").checks = vec![RequiredCheck {
+            context: context.to_owned(),
+            app,
+        }];
+        drop(state);
+    }
+
     /// Run `act` just before the call of `operation` after `skip` more.
     pub(in crate::implement_epic_commands::tests) fn at_call(
         forge: &Arc<FakeRunForge>,
@@ -620,6 +640,96 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
             };
             assert_eq!(note, expected, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn a_lift_goes_past_a_stuck_check_only_when_the_whole_protection_shows_it_optional() {
+        for (optional, lifts) in [(Optional::Proven, true), (Optional::Ordinary, false)] {
+            let lifting = Lifting::new(ForgeKind::GitHub, StepKind::Issue, By::Answer);
+            let mut scan = check("scan", Conclusion::Success);
+            scan.state = CheckState::Running;
+            scan.optional = optional;
+            let checks = vec![check("test", Conclusion::Success), scan];
+            lifting
+                .world
+                .forge
+                .script_checks(lifting.lib(), &lifting.head, vec![checks]);
+            let lines = lifting.land();
+            assert_eq!(lifting.lifted(), lifts, "{lines:?}");
+            assert_eq!(last(&lines) == "merged s1", lifts, "{lines:?}");
+        }
+    }
+
+    /// The app the base branch takes `ci` from, and another one.
+    const CI_APP: u64 = 7;
+    const OTHER_APP: u64 = 8;
+
+    /// A green `ci` given by `app`.
+    fn ci_from(app: u64) -> Check {
+        let mut ci = check("ci", Conclusion::Success);
+        ci.job = format!("ci-{app}");
+        ci.producer = Producer::App(app);
+        ci.required = app == CI_APP;
+        ci
+    }
+
+    /// A lift whose base branch requires `ci` of [`CI_APP`], its head read as `snapshots`.
+    fn requiring_ci(snapshots: Vec<Vec<Check>>) -> Lifting {
+        let lifting = Lifting::new(ForgeKind::GitHub, StepKind::Issue, By::Answer);
+        let lib = lifting.lib();
+        require_check(&lifting.world, &format!("{lib}:main"), "ci", Some(CI_APP));
+        lifting
+            .world
+            .forge
+            .script_checks(lib, &lifting.head, snapshots);
+        lifting
+    }
+
+    #[test]
+    fn a_lift_waits_for_a_required_check_until_its_own_app_gives_it() {
+        // Another app's green `ci` is there from the start.
+        let others = vec![check("test", Conclusion::Success), ci_from(OTHER_APP)];
+        let mut missing = others.clone();
+        let rule = RequiredCheck {
+            context: "ci".to_owned(),
+            app: Some(CI_APP),
+        };
+        require(&mut missing, &[rule]);
+        let mut given = others.clone();
+        given.push(ci_from(CI_APP));
+
+        // It comes later: the landing waits, reads again and lifts.
+        let mut snapshots = vec![missing.clone(); 4];
+        snapshots.push(given);
+        let lifting = requiring_ci(snapshots);
+        let start = lifting.world.pace.now();
+        merged_by_lift(&lifting, &lifting.land());
+        assert_eq!(lifting.world.pace.now() - start, 90);
+
+        // It never comes: the CI wait's limit ends the landing.
+        let lifting = requiring_ci(vec![missing]);
+        set_test_locks(Some(lifting.world.scratch().join("locks")));
+        let landed = block_on(land(
+            lifting.world.dyn_forge(),
+            &lifting.world.pace,
+            &lifting.world.run,
+            &super::super::FakeWorkspace::default(),
+            "s1",
+        ));
+        set_test_locks(None);
+        let why = landed.expect_err("no result");
+        assert!(
+            why.contains("required check ci (app 7) has no result"),
+            "names it: {why}"
+        );
+        assert!(!lifting.lifted());
+
+        // The wait ends green though the requirement still misses it: the
+        // tries end the landing.
+        let lifting = requiring_ci(vec![others]);
+        let lines = lifting.land();
+        assert_eq!(last(&lines), "blocked tries 5", "{lines:?}");
+        assert!(!lifting.lifted());
     }
 
     #[test]

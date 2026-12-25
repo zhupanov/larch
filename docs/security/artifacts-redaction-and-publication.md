@@ -80,7 +80,10 @@ operator paths and then every secret family the Rust redactor knows, which is a
 superset of the families the retired Python owner scrubbed on this path: Slack,
 Google API, Stripe live, and GitLab tokens are now removed from published batch
 payloads in addition to the Anthropic/OpenAI, GitHub, AWS, JWT, Cursor, and PEM
-families. Debate batches additionally refuse, rather than redact, a recognized
+families. An operator path is one under a user's directory in `/Users` or
+`/home`, whatever ends its first name there: a `/`, white space, closing
+punctuation, a backtick, a quote, or the end of the text. One form stays as it
+is: a JSON string that is one path with a `}` inside its name, ending in `"}`. Debate batches additionally refuse, rather than redact, a recognized
 session-tmpdir pointer, including one that appears only inside decoded JSON.
 
 Before content crosses into a committed or public artifact, the owning

@@ -40,7 +40,7 @@ use larch_core::implement_epic::{
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
     sync::{
@@ -128,6 +128,8 @@ pub async fn settle_change(
 pub struct CiResult {
     pub verdict: CiVerdict,
     pub lines: Vec<String>,
+    /// The optional checks, by id, a protocol-2 wait stopped waiting for.
+    pub waived: BTreeSet<String>,
 }
 
 /// What ended a CI wait without a verdict.
@@ -258,7 +260,11 @@ pub async fn ci_wait(
                     .unwrap_or_default();
                 let fetch_changed = diff.keys().any(|path| fetch_related(path));
                 let lines = ci::render(verdict, &checks, &rerun, &base, &change.url, fetch_changed);
-                return Ok(CiResult { verdict, lines });
+                return Ok(CiResult {
+                    verdict,
+                    lines,
+                    waived: BTreeSet::new(),
+                });
             }
             Decision::Retry(jobs) => {
                 for job in jobs {
@@ -849,6 +855,8 @@ struct Attempt {
     /// The head's CI verdict, green or none, as this landing last waited for
     /// it.
     settled: Option<(String, CiVerdict)>,
+    /// The optional checks that wait stopped waiting for, by id.
+    waived: BTreeSet<String>,
     /// The first read found the base stale: bringing it in is no advance.
     stale_start: Option<bool>,
     /// The advances of the target brought in.
@@ -934,6 +942,7 @@ impl Lander<'_> {
             }
             result => result?,
         };
+        attempt.waived.clone_from(&result.waived);
         let end = match result.verdict {
             CiVerdict::Green | CiVerdict::None
                 if allow_none || result.verdict == CiVerdict::Green =>
@@ -986,15 +995,18 @@ impl Lander<'_> {
             .settings(project)
             .await
             .map_err(|error| error.to_string())?;
-        let now = match &gate {
-            Gate::Ours { checks, .. } if !checks.is_empty() => {
-                match ci::decide(checks, &BTreeMap::new(), 0, repo.requires_checks) {
-                    Decision::Final(now) => now,
-                    _ => return Ok(false),
-                }
-            }
-            Gate::Ours { .. } | Gate::Absent => CiVerdict::None,
+        let checks = match &gate {
+            Gate::Ours { checks, .. } => ci::waive(checks, &attempt.waived, false),
+            Gate::Absent => Vec::new(),
             Gate::NotYet | Gate::NoHead => return Ok(false),
+        };
+        let now = if checks.is_empty() {
+            CiVerdict::None
+        } else {
+            match ci::decide(&checks, &BTreeMap::new(), 0, repo.requires_checks) {
+                Decision::Final(now) => now,
+                _ => return Ok(false),
+            }
         };
         let allowed = now != CiVerdict::None || repo.merge_without_checks;
         Ok(*head == attempt.expected && now == *verdict && allowed)
@@ -1697,6 +1709,7 @@ impl Lander<'_> {
             &self.step,
             &attempt.pr,
             &attempt.agreed,
+            &attempt.waived,
         )
         .await?;
         let stale = match Checked::parse(&line) {
@@ -1756,14 +1769,17 @@ impl Lander<'_> {
         forge: &dyn RunForge,
         run: &Run,
         row: &Step,
-        (pr, head, target): (&str, &str, Option<&str>),
+        (pr, head, target, waived): (&str, &str, Option<&str>, &BTreeSet<String>),
         owes: bool,
     ) -> Result<Option<Next>, String> {
         let stands: Result<bool, String> = async {
             let project = project_of(pr).unwrap_or_default();
             let read = |error: Failure| error.to_string();
             let repo = forge.settings(project).await.map_err(read)?;
-            if ci_line(forge, &repo, pr, head, pr).await?.is_some() {
+            if ci_line(forge, &repo, (pr, head, pr), waived)
+                .await?
+                .is_some()
+            {
                 return Ok(false);
             }
             let change = forge.read_change(pr).await.map_err(read)?;
@@ -1798,10 +1814,12 @@ impl Lander<'_> {
         let settings = lift_settings(super::bindings::env)?;
         let (forge, run, row) = (self.forge, self.run, self.row);
         let target = attempt.target.clone();
+        let waived = attempt.waived.clone();
         let facts = (
             attempt.pr.as_str(),
             attempt.expected.as_str(),
             target.as_deref(),
+            &waived,
         );
         if let Some(next) = Self::lift_stands(forge, run, row, facts, true).await? {
             return Ok(next);
@@ -1816,7 +1834,7 @@ impl Lander<'_> {
         let report = {
             let step = &self.step;
             let (pr, head) = (attempt.pr.as_str(), attempt.expected.as_str());
-            let (facts, stopped) = ((pr, head, target.as_deref()), &stopped);
+            let (facts, stopped) = ((pr, head, target.as_deref(), &waived), &stopped);
             let asked = &asked;
             let still = move || -> std::pin::Pin<
                 Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>,
@@ -2411,6 +2429,7 @@ async fn land_held(
             sent: false,
             target: lander.pre.targets.remove(pr),
             settled: None,
+            waived: BTreeSet::new(),
             stale_start: None,
             advances: 0,
         };
@@ -2872,17 +2891,16 @@ pub async fn post_merge_v2(
     let mut new_jobs: Vec<RetriedJob> = Vec::new();
     // After a retry the wait follows the retried pipeline by its id (rule 2).
     let mut followed: Option<String> = None;
+    let mut patience = super::gating::Patience::default();
     let (verdict, read, retries) = loop {
-        let read = patient(pace, limit_at, "default-branch CI", &mut notes, || {
+        let mut read = patient(pace, limit_at, "default-branch CI", &mut notes, || {
             forge.default_ci(project, commit, &branch, followed.as_deref())
         })
         .await?
         .unwrap_or_default();
-        let mut retries = read.retries.clone();
-        for (label, count) in &own {
-            let listed = retries.entry(label.clone()).or_default();
-            *listed = (*listed).max(*count);
-        }
+        let mut say = |note: String| eprintln!("{note}");
+        read.checks = patience.judged(pace.now(), &read.checks, &mut say);
+        let retries = most_retries(&read.retries, &own);
         let after_retry = !own.is_empty() || retries.values().any(|count| *count > 0);
         let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
         // A retried job has ended once a newer push cancelled it, or a newer
@@ -2960,6 +2978,20 @@ pub async fn post_merge_v2(
     .await?;
     let lines = ci::post_merge_lines(verdict, status, url, &read.checks, &diagnosed);
     with_tags(forge, pace, limit_at, &mut notes, (project, commit), lines).await
+}
+
+/// Each label's retries: the forge's `listed` ones or this wait's `own`,
+/// whichever are more.
+fn most_retries(
+    listed: &BTreeMap<String, u32>,
+    own: &BTreeMap<String, u32>,
+) -> BTreeMap<String, u32> {
+    let mut retries = listed.clone();
+    for (label, count) in own {
+        let listed = retries.entry(label.clone()).or_default();
+        *listed = (*listed).max(*count);
+    }
+    retries
 }
 
 /// A settled post-merge's `lines`, then one `tag` line per tag on the commit.

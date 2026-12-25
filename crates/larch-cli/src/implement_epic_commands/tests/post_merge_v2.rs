@@ -9,7 +9,7 @@ mod post_merge_v2_tests {
         landing::{post_merge_retry, post_merge_v2, post_merge_verb},
     };
     use larch_core::implement_epic::{
-        ci::{ChangedFile, Check, CheckState, Conclusion, Unsettled},
+        ci::{ChangedFile, Check, CheckState, Conclusion, Optional, Unsettled},
         forge::{DefaultCi, FailureKind, ForgeKind},
         settings::limits,
     };
@@ -358,6 +358,24 @@ mod post_merge_v2_tests {
             result.expect("post-merge").lines[0],
             format!("pipeline red failed {URL}")
         );
+    }
+
+    #[test]
+    fn a_stuck_optional_check_holds_the_wait_for_ten_minutes_only() {
+        for (optional, settles) in [(Optional::Ordinary, true), (Optional::No, false)] {
+            let (world, project) = world();
+            let mut scan = check("scan", Conclusion::Success);
+            scan.state = CheckState::Running;
+            scan.optional = optional;
+            let checks = vec![check("build", Conclusion::Success), scan];
+            script(&world, &project, vec![read("running", checks, &[])]);
+            let started = world.pace.now();
+            let outcome = wait(&world, &project).0.expect("outcome");
+            let green = |line: &String| line.starts_with("pipeline green ");
+            assert_eq!(outcome.lines.iter().any(green), settles);
+            let waited = world.pace.now() - started;
+            assert_eq!(waited == limits::CI_OPTIONAL_SECONDS, settles, "{waited}");
+        }
     }
 
     #[test]
