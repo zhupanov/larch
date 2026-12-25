@@ -6,6 +6,7 @@ mod land_check_tests {
     use super::super::{World, block_on, check, names, reviewed_at};
     use crate::implement_epic_commands::{
         LandArgs, Run,
+        land_check::land_check,
         landing::{land, land_verb},
         locks::set_test_locks,
     };
@@ -283,6 +284,38 @@ mod land_check_tests {
                 [format!("blocked pipeline failed {}", url(&world, &pr))],
                 "{kind:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_gating_ci_that_cannot_be_read_is_asked_again_and_never_passes() {
+        for kind in KINDS {
+            for (failures, lands) in [(4, true), (5, false)] {
+                let (world, pr) = agreed(kind);
+                owe_approval(&world, kind, &pr);
+                world
+                    .forge
+                    .state()
+                    .fail_times
+                    .insert("gating_ci".to_owned(), failures);
+                let began = world.pace.now();
+                let checked = block_on(land_check(
+                    world.dyn_forge(),
+                    &world.pace,
+                    &world.run,
+                    "s1",
+                    std::slice::from_ref(&pr),
+                    &[head()],
+                ));
+                assert_eq!(world.pace.now() - began, 120, "{kind:?}: four pauses");
+                if lands {
+                    let lines = checked.expect("read at the fifth try");
+                    assert!(lines[0].starts_with("approval "), "{kind:?}: {lines:?}");
+                } else {
+                    let why = checked.expect_err("unreadable");
+                    assert_eq!(why, "failed: gating_ci returned 502", "{kind:?}");
+                }
+            }
         }
     }
 
