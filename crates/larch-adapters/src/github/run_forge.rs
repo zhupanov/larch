@@ -32,9 +32,9 @@ use larch_core::{
             BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
             CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
             IssueClosure, IssueText, LastEditor, LiftReport, LiftRequest, MergeResult,
-            Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Requirement,
-            Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult,
-            base64_content, cached_account, is_github_login,
+            Mergeability, OpenChanges, Pipeline, RebaseResult, RebaseWait, RepoSettings,
+            Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult,
+            UpdateResult, base64_content, cached_account, is_github_login,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
@@ -54,6 +54,11 @@ use std::{
     time::Duration,
 };
 
+mod ci_pages;
+use ci_pages::{
+    CiList, EntryCheck, annotation_entry, default_run_entry, first_entries, job_entry,
+    later_run_entry, run_entry, status_entry,
+};
 mod workflow_runs;
 use workflow_runs::{
     RunChecks, newer_push, newest_runs, only_pull, run_check, run_id, unlisted_head, unlisted_heads,
@@ -754,6 +759,28 @@ pub fn source_clone(pull: &Value) -> Result<SourceClone, Failure> {
     })
 }
 
+/// The failed steps and failure messages of a failed `job` whose failed step
+/// is a gate's ([`github_gate_step`]), of all its `annotations`.
+fn gate_report(job: &Value, annotations: &[Value]) -> Option<(Vec<String>, Vec<String>)> {
+    let steps: Vec<String> = job
+        .get("steps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|step| text(step, "conclusion") == "failure")
+        .map(|step| text(step, "name"))
+        .collect();
+    if !steps.iter().any(|step| github_gate_step(step)) {
+        return None;
+    }
+    let messages = annotations
+        .iter()
+        .filter(|annotation| text(annotation, "annotation_level") == "failure")
+        .map(|annotation| text(annotation, "message"))
+        .collect();
+    Some((steps, messages))
+}
+
 /// Map one Actions job to a check, classifying an infrastructure failure.
 #[must_use]
 pub fn job_check(workflow: &str, job: &Value, messages: &[String]) -> Check {
@@ -1285,21 +1312,68 @@ impl<'a> GitHubRunForge<'a> {
         Ok(items)
     }
 
+    /// Every entry of a list CI is judged by: the rows under `key`, each
+    /// judged by `usable`, or a failure that says why the list is not known
+    /// to be whole and readable ([`CiList::take`]).
+    async fn ci_rows(
+        &self,
+        route: &str,
+        key: &'static str,
+        usable: EntryCheck,
+    ) -> Result<Vec<Value>, Failure> {
+        let mut list = CiList::new(key, usable);
+        self.walk(route, |paged, page, size| {
+            let whole = list
+                .take(page, size)
+                .map_err(|why| failure(FailureKind::Other, format!("{paged}: {why}")))?;
+            Ok((!whole).then_some(list.rows.len()))
+        })
+        .await?;
+        Ok(list.rows)
+    }
+
     /// The rows of up to `PAGES` pages of 100, and whether the last was full.
-    /// A page past the response cap is asked again in smaller pages
-    /// ([`LIST_PAGE_SIZES`]), down to one row a page. An answer that holds no
-    /// list is a failure when `strict`, else an empty page.
+    /// An answer that holds no list is a failure when `strict`, else an empty
+    /// page.
     async fn paged(
         &self,
         route: &str,
         key: Option<&str>,
         strict: bool,
     ) -> Result<(Vec<Value>, bool), Failure> {
-        let separator = if route.contains('?') { '&' } else { '?' };
         let mut items = Vec::new();
-        let mut size = LIST_PAGE_SIZES[0];
-        while items.len() < PAGES * LIST_PAGE_SIZES[0] {
-            let page = items.len() / size + 1;
+        let cut = self
+            .walk(route, |paged, page, size| {
+                let list = key.map_or(page, |key| page.get(key).unwrap_or(&Value::Null));
+                if strict && !list.is_array() {
+                    return Err(failure(
+                        FailureKind::Other,
+                        format!("{paged}: the answer is no list"),
+                    ));
+                }
+                let batch = list.as_array().cloned().unwrap_or_default();
+                let full = batch.len() == size;
+                items.extend(batch);
+                Ok(full.then_some(items.len()))
+            })
+            .await?;
+        Ok((items, cut))
+    }
+
+    /// Hand each page of a list route, its own route and its size to `take`,
+    /// up to `PAGES` pages of 100. `take` answers the rows held so far, or
+    /// `None` to end there. Whether the limit ended the walk. A page past the
+    /// response cap is asked again in smaller pages ([`LIST_PAGE_SIZES`]),
+    /// down to one row a page.
+    async fn walk(
+        &self,
+        route: &str,
+        mut take: impl FnMut(&str, &Value, usize) -> Result<Option<usize>, Failure> + Send,
+    ) -> Result<bool, Failure> {
+        let separator = if route.contains('?') { '&' } else { '?' };
+        let (mut read, mut size) = (0, LIST_PAGE_SIZES[0]);
+        while read < PAGES * LIST_PAGE_SIZES[0] {
+            let page = read / size + 1;
             let paged = format!("{route}{separator}per_page={size}&page={page}");
             let Some((status, value)) = self.exchange_capped(Method::Get, &paged, None).await?
             else {
@@ -1308,7 +1382,7 @@ impl<'a> GitHubRunForge<'a> {
                         FailureKind::Other,
                         format!(
                             "{route}: row {} alone passes the {}-byte response cap",
-                            items.len() + 1,
+                            read + 1,
                             self.service.policy.limits().body_bytes()
                         ),
                     )
@@ -1316,21 +1390,12 @@ impl<'a> GitHubRunForge<'a> {
                 continue;
             };
             let value = success(status, value, &paged)?;
-            let list = key.map_or(&value, |key| value.get(key).unwrap_or(&Value::Null));
-            if strict && !list.is_array() {
-                return Err(failure(
-                    FailureKind::Other,
-                    format!("{paged}: the answer is no list"),
-                ));
-            }
-            let batch = list.as_array().cloned().unwrap_or_default();
-            let full = batch.len() == size;
-            items.extend(batch);
-            if !full {
-                return Ok((items, false));
-            }
+            let Some(rows) = take(&paged, &value, size)? else {
+                return Ok(false);
+            };
+            read = rows;
         }
-        Ok((items, true))
+        Ok(true)
     }
 
     async fn graphql(&self, query: &str, variables: Value) -> Result<Value, Failure> {
@@ -1630,10 +1695,23 @@ impl<'a> GitHubRunForge<'a> {
     ) -> Result<DefaultCi, Failure> {
         let (repository, value) = self.repo(project).await?;
         let base = text(&value, "default_branch");
+        let usable = if default_branch {
+            // No run would be found to be the default branch's own.
+            if base.is_empty() {
+                return Err(failure(
+                    FailureKind::Other,
+                    format!("/repos/{project} names no default branch"),
+                ));
+            }
+            default_run_entry
+        } else {
+            run_entry
+        };
         let mut runs = self
-            .pages(
+            .ci_rows(
                 &route(&repository, &format!("actions/runs?head_sha={sha}")),
-                Some("workflow_runs"),
+                "workflow_runs",
+                usable,
             )
             .await?;
         if default_branch {
@@ -1655,12 +1733,13 @@ impl<'a> GitHubRunForge<'a> {
             groups.push(group);
         }
         let statuses: Vec<Check> = self
-            .get(&route(&repository, &format!("commits/{sha}/status")))
+            .ci_rows(
+                &route(&repository, &format!("commits/{sha}/status")),
+                "statuses",
+                status_entry,
+            )
             .await?
-            .get("statuses")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
+            .iter()
             .map(status_check)
             .collect();
         // A failure of the code's own decides without the newer push.
@@ -1702,22 +1781,15 @@ impl<'a> GitHubRunForge<'a> {
         let mut gates = BTreeMap::new();
         for job in self.run_jobs(repository, &run).await? {
             let failed = text(&job, "conclusion") == "failure";
-            let messages = if failed {
-                let job_id = job.get("id").and_then(Value::as_u64).unwrap_or(0);
-                self.get(&route(
-                    repository,
-                    &format!("check-runs/{job_id}/annotations"),
-                ))
-                .await
-                .ok()
-                .and_then(|value| value.as_array().cloned())
-                .unwrap_or_default()
-                .iter()
-                .map(|annotation| text(annotation, "message"))
-                .collect()
+            let annotations = if failed {
+                self.annotations(repository, &job).await?
             } else {
                 Vec::new()
             };
+            let messages: Vec<String> = annotations
+                .iter()
+                .map(|annotation| text(annotation, "message"))
+                .collect();
             let check = if default_branch {
                 default_job_check(&workflow, &job, &messages)
             } else {
@@ -1725,7 +1797,7 @@ impl<'a> GitHubRunForge<'a> {
             };
             if failed
                 && check.infra.is_none()
-                && let Some((steps, messages)) = self.gate_report(repository, &job).await
+                && let Some((steps, messages)) = gate_report(&job, &annotations)
             {
                 if let Some(needs) = github_reported_needs(&steps, &messages) {
                     gates.insert(check.job.clone(), needs);
@@ -1769,7 +1841,7 @@ impl<'a> GitHubRunForge<'a> {
     ) -> Result<Vec<Value>, Failure> {
         let id = run.get("id").and_then(Value::as_u64).unwrap_or(0);
         let jobs = route(repository, &format!("actions/runs/{id}/jobs"));
-        self.pages(&jobs, Some("jobs")).await
+        self.ci_rows(&jobs, "jobs", job_entry).await
     }
 
     /// Name the pull request of the runs that list none, where telling them
@@ -1798,65 +1870,58 @@ impl<'a> GitHubRunForge<'a> {
     }
 
     /// Whether a later push to the default branch `base` started `run`'s
-    /// workflow again. An answer that lists no runs is a failed read, never a
-    /// "no".
+    /// workflow again. A `run` without what places it among them, or an
+    /// answer that is not the newest runs, whole and usable, is a failed read,
+    /// never a "no".
     async fn superseded(
         &self,
         repository: &GitHubRepositoryRef,
         run: &Value,
         base: &str,
     ) -> Result<bool, Failure> {
-        let Some(workflow) = run.get("workflow_id").and_then(Value::as_u64) else {
-            return Ok(false);
-        };
+        const NEWEST: usize = 20;
+        later_run_entry(run).map_err(|field| {
+            let id = run_id(run).unwrap_or_default();
+            let why = format!("the cancelled run {id} has no usable `{field}`");
+            failure(FailureKind::Other, why)
+        })?;
+        let workflow = run.get("workflow_id").and_then(Value::as_u64).unwrap_or(0);
         let newest = route(
             repository,
             &format!(
-                "actions/workflows/{workflow}/runs?branch={}&event=push&per_page=20",
+                "actions/workflows/{workflow}/runs?branch={}&event=push&per_page={NEWEST}",
                 encode_path_segment(base)
             ),
         );
         let answer = self.get(&newest).await?;
-        let runs = answer
-            .get("workflow_runs")
-            .and_then(Value::as_array)
-            .ok_or_else(|| {
-                failure(
-                    FailureKind::Other,
-                    format!("{newest}: the answer is no list"),
-                )
-            })?;
+        let runs = first_entries(&answer, "workflow_runs", later_run_entry, NEWEST)
+            .map_err(|why| failure(FailureKind::Other, format!("{newest}: {why}")))?;
         Ok(runs.iter().any(|newer| newer_push(run, newer, base)))
     }
 
-    /// The failed steps and failure messages of a failed `job` whose failed
-    /// step is a gate's ([`github_gate_step`]). Its annotations are all read,
-    /// and only for such a step; a failed or cut read gives none.
-    async fn gate_report(
+    /// Every annotation of a failed `job`. A refused read is the forge's
+    /// answer that there is none to see; any other failed read, or one that
+    /// is no list, is cut short or holds an unusable entry, is a failure.
+    async fn annotations(
         &self,
         repository: &GitHubRepositoryRef,
         job: &Value,
-    ) -> Option<(Vec<String>, Vec<String>)> {
-        let steps: Vec<String> = job
-            .get("steps")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|step| text(step, "conclusion") == "failure")
-            .map(|step| text(step, "name"))
-            .collect();
-        if !steps.iter().any(|step| github_gate_step(step)) {
-            return None;
-        }
+    ) -> Result<Vec<Value>, Failure> {
         let id = job.get("id").and_then(Value::as_u64).unwrap_or(0);
         let annotations = route(repository, &format!("check-runs/{id}/annotations"));
-        let annotations = self.pages_complete(&annotations, None).await.ok()?;
-        let messages = annotations
-            .iter()
-            .filter(|annotation| text(annotation, "annotation_level") == "failure")
-            .map(|annotation| text(annotation, "message"))
-            .collect();
-        Some((steps, messages))
+        let read = match self.pages_complete(&annotations, None).await {
+            Err(error) if matches!(error.kind, FailureKind::Denied | FailureKind::NotFound) => {
+                return Ok(Vec::new());
+            }
+            read => read?,
+        };
+        read.iter()
+            .try_for_each(annotation_entry)
+            .map_err(|field| {
+                let why = format!("{annotations}: an annotation has no usable `{field}`");
+                failure(FailureKind::Other, why)
+            })?;
+        Ok(read)
     }
 
     async fn durations(
@@ -3146,24 +3211,112 @@ impl GitHubRunForge<'_> {
         }
         let (_, repo) = self.repo(project).await?;
         let head = value.pointer("/commit/sha").and_then(Value::as_str);
+        let untold = |what: &str| {
+            failure(
+                FailureKind::Other,
+                format!("the answer for `{name}` in {project} does not say {what}"),
+            )
+        };
+        let protected = value.get("protected").and_then(Value::as_bool);
+        let default = repo.get("default_branch").and_then(Value::as_str);
         Ok(Some(Branch {
             head: head.unwrap_or_default().to_owned(),
-            protected: value
-                .get("protected")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            default: text(&repo, "default_branch") == name,
+            protected: protected.ok_or_else(|| untold("whether it is protected"))?,
+            default: default
+                .filter(|default| !default.is_empty())
+                .ok_or_else(|| untold("which branch is the default"))?
+                == name,
         }))
     }
 
-    async fn delete_branch(&self, project: &str, name: &str) -> Result<(), Failure> {
-        self.json(
-            Method::Delete,
-            &format!("/repos/{project}/git/refs/heads/{}", ref_path(name)),
-            None,
-        )
-        .await
-        .map(|_| ())
+    /// The branch's own pull requests come from its ref, which also lists
+    /// those a fork opened in another repository.
+    async fn open_changes(&self, project: &str, name: &str) -> Result<OpenChanges, Failure> {
+        let unread = |what: &str| {
+            failure(
+                FailureKind::Other,
+                format!("the open PRs of `{name}` in {project}: {what}"),
+            )
+        };
+        let based = format!(
+            "/repos/{project}/pulls?state=open&base={}",
+            encode_path_segment(name)
+        );
+        let mut open = OpenChanges::default();
+        for pull in self.pages_complete(&based, None).await? {
+            let number = pull.get("number").and_then(Value::as_u64);
+            let number = number.ok_or_else(|| unread("an entry has no number"))?;
+            open.onto.push(format!("{project}#{number}"));
+        }
+        let (owner, repository) = project.split_once('/').unwrap_or((project, ""));
+        let query = "query($o:String!,$r:String!,$b:String!,$c:String){repository(owner:$o,name:$r){ref(qualifiedName:$b){associatedPullRequests(states:OPEN,first:100,after:$c){nodes{number repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}";
+        let mut cursor = Value::Null;
+        open.exists = Some(true);
+        for _ in 0..PAGES {
+            let variables = json!({"o": owner, "r": repository, "b": format!("refs/heads/{name}"), "c": cursor});
+            let data = self.graphql(query, variables).await?;
+            let list = match data.pointer("/repository/ref") {
+                Some(Value::Null) if cursor.is_null() => {
+                    open.exists = Some(false);
+                    return Ok(open);
+                }
+                Some(Value::Null) => return Err(unread("the branch went missing between pages")),
+                Some(found) => found.get("associatedPullRequests"),
+                None => None,
+            };
+            let nodes = list
+                .and_then(|list| list.get("nodes"))
+                .and_then(Value::as_array)
+                .ok_or_else(|| unread("the answer is no list"))?;
+            for node in nodes {
+                let number = node.get("number").and_then(Value::as_u64);
+                let target = node
+                    .pointer("/repository/nameWithOwner")
+                    .and_then(Value::as_str);
+                let (Some(number), Some(target)) = (number, target) else {
+                    return Err(unread("an entry has no number or repository"));
+                };
+                open.from.push(format!("{target}#{number}"));
+            }
+            let page = list.and_then(|list| list.get("pageInfo"));
+            match page
+                .and_then(|page| page.get("hasNextPage"))
+                .and_then(Value::as_bool)
+            {
+                Some(false) => return Ok(open),
+                Some(true) => {
+                    cursor = page
+                        .and_then(|page| page.get("endCursor"))
+                        .filter(|next| next.is_string())
+                        .cloned()
+                        .ok_or_else(|| unread("the next page has no cursor"))?;
+                }
+                None => return Err(unread("the answer does not say whether it is whole")),
+            }
+        }
+        Err(unread(&format!("more than {} rows", PAGES * 100)))
+    }
+
+    /// REST deletes a ref wherever it points, so this is GraphQL's ref update
+    /// with the tip it must still have. An answer without the update's result
+    /// confirms nothing.
+    async fn delete_branch(&self, project: &str, name: &str, tip: &str) -> Result<(), Failure> {
+        let (_, repository) = self.repo(project).await?;
+        let mutation = "mutation($i:UpdateRefsInput!){updateRefs(input:$i){clientMutationId}}";
+        let update = json!({
+            "name": format!("refs/heads/{name}"),
+            "beforeOid": tip,
+            "afterOid": "0".repeat(tip.len()),
+        });
+        let input = json!({"repositoryId": text(&repository, "node_id"), "refUpdates": [update]});
+        let data = self.graphql(mutation, json!({"i": input})).await?;
+        if data.pointer("/updateRefs/clientMutationId").is_none() {
+            return Err(failure(
+                FailureKind::Other,
+                format!("the answer does not confirm the deletion of `{name}` in {project}"),
+            ));
+        }
+        Ok(())
     }
 
     async fn commit_tags(&self, project: &str, sha: &str) -> Result<Vec<String>, Failure> {

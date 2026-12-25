@@ -232,8 +232,8 @@ pub fn migrate_now(request: &Request<'_>) -> Result<Migrated, String> {
 ///
 /// # Errors
 /// Refuses an epic with no state block, one already at protocol 2 (or, for
-/// an answer, one still at protocol 1), a forge or git failure, or a body
-/// write that fails.
+/// an answer, one still at protocol 1), a record its public form would
+/// change, a forge or git failure, or a body write that fails.
 async fn migrate_epic(
     forge: &dyn RunForge,
     request: &Request<'_>,
@@ -293,7 +293,8 @@ async fn migrate_epic(
     if let Some((key, started)) = writer {
         content = format!("{}\n{content}", blocks::writer_line(&key, &started));
     }
-    let body = blocks::write_block(&unfolded, "state", Some(&content))?;
+    // Made public before it is folded and hashed, and handed on so (#9784).
+    let body = blocks::public_body(&blocks::write_block(&unfolded, "state", Some(&content))?)?;
     blocks::read_state(&body, 2)
         .map_err(|why| format!("the migrated records are not protocol 2's: {why}"))?;
     if !request.dry_run {

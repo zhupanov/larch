@@ -2868,9 +2868,8 @@ pub async fn post_merge_v2(
     // branch may run none.
     let requires_checks = settings.requires_checks && forge.kind() == ForgeKind::GitHub;
     let mut own: BTreeMap<String, u32> = BTreeMap::new();
-    // The latest retry's new job id of each label: a later retry of the same
-    // job replaces it, since the forge lists only the latest jobs.
-    let mut new_jobs: BTreeMap<String, RetriedJob> = BTreeMap::new();
+    // The latest retry of each job.
+    let mut new_jobs: Vec<RetriedJob> = Vec::new();
     // After a retry the wait follows the retried pipeline by its id (rule 2).
     let mut followed: Option<String> = None;
     let (verdict, read, retries) = loop {
@@ -2894,10 +2893,16 @@ pub async fn post_merge_v2(
                 || read.superseded.iter().any(|check| check.job == retried.job)
         };
         let latest: Vec<String> = new_jobs
-            .values()
-            .filter(|retried| !ended(retried))
+            .iter()
+            .filter(|retried| retried.known && !ended(retried))
             .map(|retried| retried.job.clone())
             .collect();
+        // The rerun of a job whose new id is not known has not shown yet.
+        let stale = new_jobs.iter().any(|retried| {
+            !retried.known
+                && !ended(retried)
+                && read.checks.iter().any(|check| check.job == retried.job)
+        });
         let mut look = ci::post_merge_look(
             &read.checks,
             &retries,
@@ -2910,6 +2915,9 @@ pub async fn post_merge_v2(
         .sparing(&read.checks, &read.no_rerun);
         if !read.superseded.is_empty() {
             look = look.beside_superseded(&read.checks);
+        }
+        if stale {
+            look = ci::Look::Wait(ci::Unsettled::RetriedOpen);
         }
         let unsettled = match look {
             ci::Look::Final(verdict) => break (verdict, read, retries),
@@ -2971,18 +2979,31 @@ async fn with_tags(
     Ok(Outcome::ok(lines))
 }
 
-/// A job a retry started: its id, and the workflow run it belongs to
-/// (GitHub), kept since a later attempt of the run no longer lists the job.
+/// A job a retry started: its id, or the retried job's where the new one is
+/// not `known`, and the workflow run it belongs to (GitHub), kept since a
+/// later attempt of the run no longer lists the job.
 pub(super) struct RetriedJob {
+    label: String,
     job: String,
+    known: bool,
     run: Option<String>,
 }
 
-/// Post-merge's own retries, each label's count and latest new job, and the
+impl RetriedJob {
+    /// Whether the retry `next` replaces this one: it retried this very job,
+    /// or this one's new job is of the same label and run, since the forge
+    /// lists only a run's latest jobs. Two workflows can share a label, and a
+    /// job whose new id is not known is waited for by its own.
+    fn replaced_by(&self, next: &Self, old: &str) -> bool {
+        self.job == old || (self.known && self.label == next.label && self.run == next.run)
+    }
+}
+
+/// Post-merge's own retries, each label's count and each job's latest, and the
 /// pipeline the wait follows after a retry.
 type OwnRetries<'a> = (
     &'a mut BTreeMap<String, u32>,
-    &'a mut BTreeMap<String, RetriedJob>,
+    &'a mut Vec<RetriedJob>,
     &'a mut Option<String>,
 );
 
@@ -3009,13 +3030,14 @@ pub(super) async fn post_merge_retry(
                 if followed.is_none() && !read.pipeline.is_empty() {
                     *followed = Some(read.pipeline.clone());
                 }
-                match new_job {
-                    Some(id) => {
-                        let run = read.runs.get(&job.job).cloned();
-                        new_jobs.insert(job.label(), RetriedJob { job: id, run })
-                    }
-                    None => new_jobs.remove(&job.label()),
+                let retried = RetriedJob {
+                    label: job.label(),
+                    known: new_job.is_some(),
+                    run: read.runs.get(&job.job).cloned(),
+                    job: new_job.unwrap_or_else(|| job.job.clone()),
                 };
+                new_jobs.retain(|earlier| !earlier.replaced_by(&retried, &job.job));
+                new_jobs.push(retried);
             }
             Err(error) if error.kind == FailureKind::StillRunning => {
                 eprintln!(

@@ -21,7 +21,9 @@ use larch_core::implement_epic::{
     settings::{Settings, limits},
     utc_now,
 };
-use larch_core::{DescriptionWriter, check_shared_description_write};
+use larch_core::{
+    DescriptionWriter, check_shared_description_write, redact_issue_description_outbound,
+};
 use std::path::PathBuf;
 
 /// The refusal after 5 tries of which at least one found the description
@@ -57,10 +59,15 @@ pub fn rule(args: &RuleArgs) -> Verb {
     })
 }
 
+/// The refusal of a rule the description's redaction would change: the run
+/// would obey other words than the operator's.
+pub const NEEDS_PUBLIC_WORDING: &str = "rule needs public wording: the epic can't show this entry as it is written, since a local path or a secret in it would be redacted; nothing was written, and the same text is refused again: ask the operator for wording that can be published";
+
 /// Write `entry` into `epic`'s description under the epic's write lock.
 ///
 /// # Errors
-/// Refuses as [`tries`] does, and when the lock can't be had.
+/// Refuses an entry its publication would change, before any read or write,
+/// as [`tries`] does, and when the lock can't be had.
 pub async fn write_rule(
     forge: &dyn RunForge,
     pace: &Pace,
@@ -68,6 +75,10 @@ pub async fn write_rule(
     epic: &str,
     entry: &[String],
 ) -> Result<Outcome, String> {
+    let shown = entry.join("\n") + "\n";
+    if redact_issue_description_outbound(&shown).as_ref() != Ok(&shown) {
+        return Err(NEEDS_PUBLIC_WORDING.to_owned());
+    }
     let owned = env("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
     let locks = EpicLocks::new(
         &lock_dir(settings, &owned),
@@ -100,7 +111,7 @@ fn compose(
     entry: &[String],
     forge: &dyn RunForge,
 ) -> Result<parts::FoldPlan, String> {
-    let body = rules::insert_entry(unfolded, entry)?;
+    let body = blocks::public_body(&rules::insert_entry(unfolded, entry)?)?;
     let protocol = blocks::read_block(unfolded, "state")
         .map(|content| blocks::state_protocol(&content))
         .transpose()?;

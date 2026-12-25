@@ -985,6 +985,49 @@ mod landing_v2_tests {
     }
 
     #[test]
+    fn a_ci_that_cannot_be_read_merges_nothing() {
+        const FAILED: &str = "failed: gating_ci returned 502";
+        for kind in KINDS {
+            // Unreadable from the start: the CI wait ends unread.
+            let landing = piped(kind);
+            let failing = "gating_ci".to_owned();
+            landing.world.forge.state().failing.insert(failing);
+            let why = block_on(land(
+                landing.world.dyn_forge(),
+                &landing.world.pace,
+                &landing.world.run,
+                &FakeWorkspace::default(),
+                "s1",
+            ))
+            .expect_err("unreadable");
+            assert!(why.contains(FAILED), "{kind:?}: {why}");
+            assert_eq!(landing.calls(), Vec::<String>::new());
+
+            // Unreadable once it was green, at the read before the merge.
+            let landing = piped(kind);
+            let forge = landing.world.forge.clone();
+            let unread = move || {
+                forge.state().failing.insert("gating_ci".to_owned());
+            };
+            at_ci_read(&landing.world.forge, 1, Box::new(unread));
+            let lines = landing.land();
+            let pr = landing.pr("7");
+            assert_eq!(
+                last(&lines),
+                format!("blocked {pr} can't be read again before its merge: {FAILED}")
+            );
+            assert_eq!(landing.calls(), Vec::<String>::new());
+
+            // A read that recovers settles it.
+            let landing = piped(kind);
+            let mut state = landing.world.forge.state();
+            state.fail_times.insert("gating_ci".to_owned(), 4);
+            drop(state);
+            assert_eq!(last(&landing.land()), "merged s1", "{kind:?}");
+        }
+    }
+
+    #[test]
     fn what_changes_during_ci_is_judged_again_before_a_merge() {
         for kind in KINDS {
             // A merge queue the base branch now has takes the PR, stale or not.

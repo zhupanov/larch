@@ -10,6 +10,7 @@ mod caps;
 mod checks;
 mod checks_after;
 mod child_issues;
+mod chore_recovery;
 mod cleanup;
 mod clone;
 mod comment_writers;

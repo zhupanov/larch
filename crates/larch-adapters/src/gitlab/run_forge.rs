@@ -44,9 +44,9 @@ use larch_core::{
             BranchCommit, ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit,
             CommitRead, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
             IssueClosure, IssueText, Kept, LastEditor, LiftReport, LiftRequest, MergeResult,
-            Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Requirement,
-            Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult,
-            base64_content, cached_account,
+            Mergeability, OpenChanges, Pipeline, RebaseResult, RebaseWait, RepoSettings,
+            Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult,
+            UpdateResult, base64_content, cached_account,
         },
         identity::{TreeJudge, no_judge},
         landing::{Change, parse_patch},
@@ -1993,6 +1993,13 @@ pub fn file_content(file: &larch_core::gitlab::GitLabRepositoryFile) -> Result<V
         .ok_or_else(|| Failure::new(FailureKind::Other, "a GitLab file's content is not base64"))
 }
 
+/// A comment's public form, the one the GitHub adapter sends. Redaction that
+/// can't be proved refuses the post, naming no text.
+fn public_comment(body: &str) -> Result<String, Failure> {
+    redact_issue_text_outbound(body)
+        .map_err(|error| Failure::new(FailureKind::Rejected, error.to_string()))
+}
+
 /// The merge methods a project's merge method allows.
 #[must_use]
 pub fn project_methods(method: &GitLabMergeMethod) -> Vec<MergeMethod> {
@@ -2461,6 +2468,7 @@ impl GitLabRunForge<'_> {
     }
 
     async fn post_comment(&self, target: &str, body: &str) -> Result<String, Failure> {
+        let body = &public_comment(body)?;
         if target.contains('&') {
             let id = self.epic_id(target).await?;
             return self
@@ -2484,6 +2492,7 @@ impl GitLabRunForge<'_> {
     }
 
     async fn edit_comment(&self, target: &str, id: &str, body: &str) -> Result<(), Failure> {
+        let body = &public_comment(body)?;
         if target.contains('&') {
             return self
                 .client
@@ -2992,10 +3001,19 @@ impl GitLabRunForge<'_> {
                     .project(&path, self.cancellation)
                     .await
                     .map_err(|error| failure(&error))?;
+                let untold = |what: &str| {
+                    Failure::new(
+                        FailureKind::Other,
+                        format!("the answer for `{name}` in {project_path} does not say {what}"),
+                    )
+                };
+                let default = settings.default_branch.filter(|name| !name.is_empty());
                 Ok(Some(Branch {
                     head: branch.commit.id,
-                    protected: branch.protected,
-                    default: settings.default_branch.as_deref() == Some(name),
+                    protected: branch
+                        .protected
+                        .ok_or_else(|| untold("whether it is protected"))?,
+                    default: default.ok_or_else(|| untold("which branch is the default"))? == name,
                 }))
             }
             Err(error) if error.kind() == GitLabErrorKind::NotFoundOrNoAccess => Ok(None),
@@ -3003,7 +3021,54 @@ impl GitLabRunForge<'_> {
         }
     }
 
-    async fn delete_branch(&self, project_path: &str, name: &str) -> Result<(), Failure> {
+    async fn open_changes(&self, project_path: &str, name: &str) -> Result<OpenChanges, Failure> {
+        let path = project(project_path)?;
+        let home = self
+            .client
+            .project(&path, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let onto = self
+            .client
+            .open_merge_requests_onto(&path, name, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let mut open = OpenChanges {
+            from: Vec::new(),
+            onto: onto
+                .iter()
+                .map(|request| format!("{project_path}!{}", request.iid))
+                .collect(),
+            exists: None,
+        };
+        for request in self
+            .client
+            .open_merge_requests_of_source(home.id, name, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?
+        {
+            let target = if request.project_id == home.id {
+                project_path.to_owned()
+            } else {
+                self.client
+                    .project_by_id(request.project_id, self.cancellation)
+                    .await
+                    .map_err(|error| failure(&error))?
+                    .path_with_namespace
+            };
+            open.from.push(format!("{target}!{}", request.iid));
+        }
+        Ok(open)
+    }
+
+    /// GitLab deletes a branch wherever it points: the caller's own read just
+    /// before is the only check of `_tip`.
+    async fn delete_branch(
+        &self,
+        project_path: &str,
+        name: &str,
+        _tip: &str,
+    ) -> Result<(), Failure> {
         self.client
             .delete_branch(&project(project_path)?, name, self.cancellation)
             .await

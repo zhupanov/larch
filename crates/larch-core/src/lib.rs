@@ -420,10 +420,11 @@ pub use issue::{
 pub use issue_mutation::{
     CreatedIssue, EPIC_PROPOSAL_MARKER, IssueCreateRequest, IssueMutationError, IssueMutationField,
     IssueMutationLease, IssueMutationRequest, IssueMutationSnapshot, PlanReceiptIdentity,
-    UMBRELLA_PROPOSAL_MARKER, VerifiedIssueMutation, has_proposal_marker, mutation_postcondition,
-    mutation_would_change, parse_plan_receipt_identity, redact_issue_create_request,
-    redact_issue_mutation_request, redact_issue_text_outbound, same_mutation_identity,
-    snapshot_is_strictly_newer, validate_issue_mutation_request, verify_authorized_body_change,
+    UMBRELLA_PROPOSAL_MARKER, VerifiedIssueMutation, has_proposal_marker, is_public_comment_of,
+    mutation_postcondition, mutation_would_change, parse_plan_receipt_identity,
+    redact_issue_create_request, redact_issue_description_outbound, redact_issue_mutation_request,
+    redact_issue_text_outbound, same_mutation_identity, snapshot_is_strictly_newer,
+    validate_issue_mutation_request, verify_authorized_body_change,
     verify_authorized_body_change_for, verify_created_issue,
 };
 pub use logging_util::{emit_kv, sanitize_diagnostic_line};

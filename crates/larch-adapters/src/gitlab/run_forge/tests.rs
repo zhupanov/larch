@@ -557,6 +557,49 @@ pub(super) mod gitlab_run_forge_tests {
         }
     }
 
+    /// A note holds the text GitHub's adapter would send (#9784): the stub
+    /// takes only a body without the token.
+    #[tokio::test]
+    async fn a_note_is_posted_and_edited_redacted() {
+        use larch_test_support::IssueServiceStub;
+        use serde_json::json;
+        let stub = IssueServiceStub::start_with_handler(|request| {
+            let sent = String::from_utf8_lossy(request.body.as_ref()).into_owned();
+            let (status, body) = if sent.contains("ghp_") || !sent.contains("see ") {
+                (400, json!({"message": "private"}))
+            } else {
+                let author = json!({"id": 1, "username": "me"});
+                (
+                    200,
+                    json!({"id": 9, "body": "see", "author": author,
+                    "created_at": "2026-01-02T00:00:00Z", "system": false}),
+                )
+            };
+            larch_test_support::HttpResponseBuilder::new(status)
+                .header("content-type", "application/json")
+                .expect("content type")
+                .body(body.to_string())
+                .build()
+                .expect("response")
+        })
+        .expect("stub");
+        let client = stub_client(stub.base_url()).await;
+        let cancellation = crate::runtime::Cancellation::new();
+        let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
+        let text = format!("see ghp_{}", "a".repeat(24));
+        for target in ["g/p#7", "g/p!8"] {
+            assert_eq!(forge.post_comment(target, &text).await.as_deref(), Ok("9"));
+        }
+        assert_eq!(forge.edit_comment("g/p#7", "9", &text).await, Ok(()));
+        let inline = "see -----BEGIN RSA PRIVATE KEY-----";
+        let refused = forge
+            .post_comment("g/p#7", inline)
+            .await
+            .expect_err("refused");
+        assert_eq!(refused.kind, FailureKind::Rejected);
+        assert!(!refused.to_string().contains("BEGIN"), "{refused}");
+    }
+
     #[tokio::test]
     async fn the_first_parent_listing_is_filtered_by_gitlab() {
         use larch_test_support::IssueServiceStub;

@@ -107,6 +107,69 @@ mod post_merge_v2_tests {
         );
     }
 
+    /// #9769: with the new job's id not known, the old failure still listed
+    /// neither settles the wait nor spends another retry.
+    #[test]
+    fn a_retry_whose_new_job_is_not_known_waits_until_the_rerun_shows() {
+        let (world, project) = world();
+        world.forge.state().lost_retry_ids = true;
+        let old = || read("failed", vec![infra("build", "runner_system_failure")], &[]);
+        let retried = Check {
+            job: "build-1-retried".to_owned(),
+            ..check("build", Conclusion::Success)
+        };
+        let settled = read("success", vec![retried], &[("ci/build", 1)]);
+        script(&world, &project, vec![old(), old(), old(), settled]);
+        let (result, emitted) = wait(&world, &project);
+        assert_eq!(
+            emitted,
+            ["retried build-1 ci/build runner_system_failure -"]
+        );
+        let outcome = result.expect("post-merge");
+        assert_eq!(outcome.lines, [format!("pipeline green success {URL}")]);
+    }
+
+    /// #9769: two workflows can share a label; each one's retry is waited for.
+    #[test]
+    fn two_retries_that_share_a_label_are_each_waited_for() {
+        let names = names(ForgeKind::GitHub);
+        for lost in [true, false] {
+            let world = World::new(ForgeKind::GitHub, names.epic);
+            world.forge.add_project(names.lib);
+            world.forge.state().lost_retry_ids = lost;
+            let old = |job: &str| Check {
+                job: job.to_owned(),
+                ..infra("build", "system-failure")
+            };
+            let new = |job: &str| Check {
+                job: format!("{job}-retried"),
+                ..check("build", Conclusion::Success)
+            };
+            let github = |checks| DefaultCi {
+                runs: ["11", "12"]
+                    .iter()
+                    .flat_map(|job| [(*job).to_owned(), format!("{job}-retried")])
+                    .map(|job| (job.clone(), format!("run-{}", &job[..2])))
+                    .collect(),
+                superseded: Vec::new(),
+                ..superseded(checks, &[])
+            };
+            let reads = vec![
+                github(vec![old("11"), old("12")]),
+                github(vec![old("11"), new("12")]),
+                github(vec![new("11"), new("12")]),
+            ];
+            script(&world, names.lib, reads);
+            let (result, emitted) = wait(&world, names.lib);
+            assert_eq!(emitted.len(), 2, "lost ids: {lost}: {emitted:?}");
+            assert_eq!(
+                result.expect("post-merge").lines,
+                ["pipeline green success https://ci/build"],
+                "lost ids: {lost}"
+            );
+        }
+    }
+
     #[test]
     fn a_job_retried_twice_in_one_call_settles_on_its_latest_retry() {
         let (world, project) = world();
@@ -259,7 +322,7 @@ mod post_merge_v2_tests {
         world
             .forge
             .script_refusal("retry_job", FailureKind::StillRunning, HELD);
-        let (mut own, mut new_jobs, mut followed) = (BTreeMap::new(), BTreeMap::new(), None);
+        let (mut own, mut new_jobs, mut followed) = (BTreeMap::new(), Vec::new(), None);
         let mut emitted = Vec::new();
         let unsettled = block_on(post_merge_retry(
             world.dyn_forge(),
