@@ -377,9 +377,7 @@ mod panel_tests {
             ..ended(0, false, "", "")
         };
         assert_eq!(classify(&signalled).reason(), "killed by a signal");
-        let empty_answer = CallEnd {
-            ..ended(0, true, "", "")
-        };
+        let empty_answer = ended(0, true, "", "");
         assert_eq!(
             classify(&empty_answer),
             Outcome::Failed {

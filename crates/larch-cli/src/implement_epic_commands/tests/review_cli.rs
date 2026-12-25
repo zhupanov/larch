@@ -5048,8 +5048,8 @@ fi
                 let forge = setup.world.dyn_forge();
                 review_cli(forge, &setup.run, args, &with, std::future::pending())
             };
-            let (a, b, c) = block_on(async { tokio::join!(call(&a), call(&b), call(&c)) });
-            for outcome in [a, b, c] {
+            let ended = block_on(async { tokio::join!(call(&a), call(&b), call(&c)) });
+            for outcome in <[_; 3]>::from(ended) {
                 let outcome = outcome.expect("a call");
                 assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
             }
@@ -5099,7 +5099,7 @@ fi
             assert_eq!(busy.code, 1, "{:?}", busy.lines);
             assert!(last(&busy).starts_with("busy a call of an older larch runs in "));
             assert!(!setup.started());
-            assert!(setup.rows().is_empty());
+            assert_eq!(setup.rows().len(), 0);
             assert!(legacy.is_dir(), "another call's files stay");
             fs::write(output.join("answer.md"), "").expect("answered");
             assert_eq!(last(&call()), "wrote findings-1-codex.md");

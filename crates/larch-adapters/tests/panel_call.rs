@@ -473,10 +473,10 @@ fn a_failed_codex_first_call_says_why() {
 }
 
 /// #9400: a Cursor ask that exits 1 with no output, in the chat its
-/// `create-chat` just made, is a failed call; resuming a chat, it is a lost
-/// session.
+/// `create-chat` just made, is a failed call; resuming a chat, it is one too,
+/// for nothing says the session is lost (#9783).
 #[test]
-fn a_failed_cursor_first_call_is_failed_and_a_failed_resume_is_session_lost() {
+fn a_cursor_call_failing_with_no_output_keeps_its_session() {
     let temp = tempfile::tempdir().expect("temp");
     let dir = temp.path().canonicalize().expect("canonical");
     fake(
@@ -507,7 +507,7 @@ fn a_failed_cursor_first_call_is_failed_and_a_failed_resume_is_session_lost() {
         &limits,
         &Cancellation::new(),
     );
-    assert_eq!(resumed.outcome, Outcome::SessionLost, "{resumed:?}");
+    assert_eq!(resumed.outcome, first.outcome, "{resumed:?}");
 }
 
 const CLAUDE_SESSION: &str = "4f1c2a3b-5d6e-4f70-8a9b-0c1d2e3f4a5b";
