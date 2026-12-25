@@ -1110,16 +1110,17 @@ mod tests {
             own(2, "findings-2-codex.md", "free text\n"),
             own(3, "findings-2-codex.md", "## 1. blocking: real\n"),
             own(4, "findings-2-codex.md", "## 1. blocking: late twin\n"),
-            own(5, "discuss-2-1.md", "a\n"),
-            own(6, "discuss-2-1.md", "a\nb\n"),
-            own(7, "discuss-2-1.md", "a\nb\nc\n"),
+            own(5, "discuss-2-1.md", "## 1. a\n"),
+            own(6, "discuss-2-1.md", "## 1. a\nb\n"),
+            own(7, "discuss-2-1.md", "## 1. a\nb\nc\n"),
+            own(8, "discuss-2-1.md", "no item\n"),
         ];
         let chosen = select("7b", &comments, "bot");
         assert_eq!(
             chosen.files["findings-2-codex.md"],
             "## 1. blocking: real\n"
         );
-        assert_eq!(chosen.files["discuss-2-1.md"], "a\nb\nc\n");
+        assert_eq!(chosen.files["discuss-2-1.md"], "## 1. a\nb\nc\n");
         assert_eq!(
             chosen.skipped[0],
             "skipped findings-2-codex.md comment 1: by mallory, not the run's own account bot"
@@ -1200,7 +1201,7 @@ mod tests {
         let bad = "reviewers: codex,opus\n";
         let (a, b, c) = (good("a"), good("b"), good("c"));
         let uses = [
-            ("discuss-2-1.md", "a\n"),
+            ("discuss-2-1.md", "## 1. a\n"),
             ("vote-2-1-owner.md", "none: x\n"),
             ("findings-2.md", "## 1. blocking: a\n"),
         ];
