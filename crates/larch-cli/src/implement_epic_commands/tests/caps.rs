@@ -460,6 +460,7 @@ mod caps_tests {
         let args = |answer: &str, counts: [usize; 2]| {
             fs::write(dir(&world).join("answers-5.md"), answer).expect("answers");
             CheckWorkerArgs {
+                prs: None,
                 file: Some(dir(&world).join("answers-5.md")),
                 kind: "answers".to_owned(),
                 counts: None,

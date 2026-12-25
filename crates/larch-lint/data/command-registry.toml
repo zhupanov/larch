@@ -7049,6 +7049,15 @@ clean_install_test = "clean-install-implement-epic-merge-target"
 
 [[commands]]
 domain = "implement-epic"
+verb = "resolution"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9910
+migration_issue = 9910
+clean_install_test = "clean-install-implement-epic-resolution"
+
+[[commands]]
+domain = "implement-epic"
 verb = "lift-carry"
 machine_stdout = false
 owner = "rust"

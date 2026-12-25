@@ -4,11 +4,12 @@
 //! and settled; a finding still open after its 2 check rounds, with the
 //! step at its 3 review rounds, goes once to the panel, which keeps it. Its
 //! last fix, made by a fixer past the owner's fixer limit, has no check left,
-//! and the owner decides it alone.
+//! and the owner decides it alone. The target merged in after it is resolved
+//! by hand, and Codex reads that resolution past the caps (#9910).
 use super::{
     panel::Call,
     play::{Counts, Owner},
-    served::{commit, open_pr, push},
+    served::{advance, commit, git, open_pr, project_of, push},
 };
 use serde_json::json;
 use std::{fmt::Write as _, fs, path::Path};
@@ -371,11 +372,12 @@ pub fn every_round(owner: &Owner, issue: &str) -> (String, Counts) {
         Some("decided 4 2"),
         "{decided:?}"
     );
+    let last = resolved_by_hand(owner, &clone, &last);
     (
         last,
         Counts {
             risk: "hard the parser's count".to_owned(),
-            reviewers: "review 1 codex cursor opus; check 2 codex; check 3 codex; panel 4 codex cursor opus".to_owned(),
+            reviewers: "review 1 codex cursor opus; check 2 codex; check 3 codex; panel 4 codex cursor opus; check 6 codex".to_owned(),
             contested: 2,
             settled: "accepted 2 agreed 2 majority 0 tie 0 dropped 1".to_owned(),
             rounds: 3,
@@ -385,6 +387,37 @@ pub fn every_round(owner: &Owner, issue: &str) -> (String, Counts) {
             decided_alone: 1,
         },
     )
+}
+
+/// The target merged in after the last fix `fix`, resolved by hand: a round of
+/// its own by `resolution`, and its one check. The merge.
+fn resolved_by_hand(owner: &Owner, clone: &Path, fix: &str) -> String {
+    let (harness, file) = (owner.session.harness, format!("{}.txt", owner.step));
+    advance(harness, project_of(owner.pr), &file, "theirs\n");
+    git(clone, &["fetch", "--quiet", "origin", "main"]);
+    // Git leaves this a conflict; the owner's commit keeps both sides.
+    let ours = [
+        "merge",
+        "--quiet",
+        "-s",
+        "ours",
+        "--no-commit",
+        "origin/main",
+    ];
+    git(clone, &ours);
+    commit(clone, &file, "counted from 1, header first\ntheirs\n");
+    let head = push(harness, clone, owner.pr);
+    let round = reserve(owner, "round");
+    let found = owner.verb("resolution", &["--round", &round, "--prs", owner.pr]);
+    assert_eq!(found[1], format!("read {} {fix} {head} {file}", owner.pr));
+    owner.post(&format!("findings-{round}.md"));
+    let answers = format!("answers-{round}.md");
+    let text = format!("## 1. fixed in {head}: resolved by owner; both sides kept\n");
+    write(owner, &answers, &text);
+    owner.post(&answers);
+    owner.check_after(&round, fix);
+    owner.green(&head);
+    head
 }
 
 /// Round 1 at `first`, to its compiled list: Codex finds two blocking

@@ -2379,13 +2379,25 @@ impl RunForge for FakeRunForge {
         from: &'a str,
         to: &'a str,
     ) -> RunFuture<'a, Vec<String>> {
-        boxed(self.check("commits_between").and_then(|()| {
-            let key = format!("{project}:{from}...{to}");
-            self.state()
-                .histories
-                .get(&key)
-                .cloned()
-                .ok_or_else(|| not_found(&key))
+        boxed(self.check("commits_between").map(|()| {
+            let state = self.state();
+            if let Some(history) = state.histories.get(&format!("{project}:{from}...{to}")) {
+                return history.clone();
+            }
+            // None set: the commits with known parents, `to` back to `from`.
+            let mut history: Vec<String> = Vec::new();
+            let mut next = vec![to.to_owned()];
+            while let Some(id) = next.pop() {
+                if id != from
+                    && !history.contains(&id)
+                    && let Some(parents) = state.parents.get(&format!("{project}@{id}"))
+                {
+                    next.extend(parents.iter().cloned());
+                    history.push(id);
+                }
+            }
+            drop(state);
+            history
         }))
     }
 

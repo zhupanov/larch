@@ -17,10 +17,10 @@ use larch_core::implement_epic::{
     checks::Files,
     ci::full_sha,
     cost::cli::USAGE_FILE,
-    forge::RunForge,
+    forge::{ChangeRequest, ChangeState, RunForge},
     inputs::drop_strays,
     read_evidence,
-    reviewed::{self, Verdict},
+    reviewed::{self, Resolution, Verdict},
     rounds,
     table::{Step, StepKind},
 };
@@ -138,6 +138,72 @@ fn unconfirmed(step: &Step, dir: &Path, heads: &[String]) -> Result<Option<Verdi
         head: heads.join(","),
         why,
     }))
+}
+
+/// `prs` as the forge has them now, and the heads to land: `-` for a merged one.
+pub(super) async fn current(
+    forge: &dyn RunForge,
+    prs: &[String],
+) -> Result<(Vec<ChangeRequest>, Vec<String>), String> {
+    let mut changes = Vec::new();
+    for pr in prs {
+        let change = forge.read_change(pr).await;
+        changes.push(change.map_err(|failure| failure.to_string())?);
+    }
+    let heads = changes
+        .iter()
+        .map(|change| match change.state {
+            ChangeState::Merged => "-".to_owned(),
+            _ => change.head.clone(),
+        })
+        .collect();
+    Ok((changes, heads))
+}
+
+/// The unread resolutions that alone keep `heads` from landing (#9910).
+///
+/// # Errors
+/// What else blocks the step, or a failed read.
+pub(super) async fn resolutions(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+    prs: &[String],
+    heads: &[String],
+) -> Result<Vec<Resolution>, String> {
+    let (files, usage, recheck, _) = inputs(step, &run.step_dir(&step.name)?)?;
+    let texts = (usage.as_deref(), recheck.as_deref());
+    let step = judged(step, &files, texts, prs, heads, migrated(run, step));
+    reviewed::resolutions(forge, &step)
+        .await
+        .map_err(|failure| failure.to_string())?
+}
+
+/// What the landing would refuse of `answers`, round `round`'s, at the PRs'
+/// heads now, and a `read` line for each resolution a reviewer has to read.
+///
+/// # Errors
+/// A failed read.
+pub(super) async fn answered(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &Step,
+    prs: &[String],
+    (round, answers): (u32, &str),
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let (_, heads) = current(forge, prs).await?;
+    let (mut files, usage, recheck, _) = inputs(step, &run.step_dir(&step.name)?)?;
+    files.insert(format!("answers-{round}.md"), answers.to_owned());
+    let texts = (usage.as_deref(), recheck.as_deref());
+    let step = judged(step, &files, texts, prs, &heads, migrated(run, step));
+    let (faults, unread) = reviewed::answered_heads(forge, &step, round)
+        .await
+        .map_err(|failure| failure.to_string())?;
+    let unread = unread
+        .iter()
+        .map(|item| format!("unread {}", item.why(&prs[item.index])))
+        .collect();
+    Ok((faults, unread))
 }
 
 /// A step directory's files the gate reads: the trusted round files, the CLI
