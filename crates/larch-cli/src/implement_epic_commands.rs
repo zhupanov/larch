@@ -46,6 +46,7 @@ mod recording;
 mod recovering;
 mod replying;
 mod reports;
+mod resolving;
 pub mod review_cli;
 pub mod reviewers;
 mod reviewing;
@@ -65,6 +66,7 @@ mod work;
 
 pub use ledger::suffix as id_suffix;
 pub use merge_target::MergeTargetArgs;
+pub use resolving::ResolutionArgs;
 pub use rows::RowsArgs;
 
 #[cfg(test)]
@@ -367,6 +369,12 @@ pub enum ImplementEpicCommand {
     /// round's `findings-<n>.md` and records a `conflict` note.
     #[command(name = "merge-target")]
     MergeTarget(MergeTargetArgs),
+    /// Give a merge of the target resolved by hand after the last fix a round
+    /// of its own, its resolution to be read alone (#9910).
+    ///
+    /// Writes the reserved round's `findings-<n>.md` and prints
+    /// `read <PR> <from> <head> <paths>` for each PR.
+    Resolution(ResolutionArgs),
     /// Decide whether the operator's lift of a PR at `--from` carries to a
     /// conflict round's head `--to` (#9202); print `carry <PR> <from> <to>:
     /// carried` or `...: not carried: <why>`, and record it in the step's
@@ -854,6 +862,10 @@ pub struct CheckWorkerArgs {
     /// Protocol 2's `answers`: the owner's decisions a fixer's answers follow.
     #[arg(long, requires = "findings")]
     decisions: Option<PathBuf>,
+    /// Protocol 2's `answers`: the step's PRs, to hold the answers to their
+    /// heads as the landing will.
+    #[arg(long, requires_all = ["run", "findings"])]
+    prs: Option<String>,
     /// Protocol 2's `checked`: the claimed blocking count.
     #[arg(long)]
     blocking: Option<u32>,
@@ -1621,6 +1633,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::Finish(FileArgs { run, .. })
         | C::ContinuationRead(ContinuationReadArgs { run, .. })
         | C::MergeTarget(MergeTargetArgs { run, .. })
+        | C::Resolution(ResolutionArgs { run, .. })
         | C::Panel(PanelArgs { run, .. })
         | C::WorkRound(WorkRoundArgs { run, .. })
         | C::Table(TableArgs { run, .. }) => Some(run),
@@ -1735,6 +1748,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Migrate(args) => migrating::migrate(&args),
         C::Rows(args) => rows::rows(&args),
         C::MergeTarget(args) => merge_target::merge_target_verb(&args),
+        C::Resolution(args) => resolving::resolution(&args),
         C::LiftCarry(args) => lift_carry::lift_carry(&args),
         C::Rule(args) => rule::rule(&args),
         C::Reviewers(args) => reviewers::reviewers(args.run.as_deref()),

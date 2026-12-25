@@ -36,17 +36,19 @@ How:
 
 1. A fix goes on the branch of the PR whose change it fixes. Then merge that branch up into each stacked branch above it, in order.
 2. A settled fix that can't be made as written, because the code moved: make the nearest change that does what the finding asks, and say the difference in its answer.
-3. A conflict with the target: merge the target in, and say in the answer what was kept from each side. Never rewrite pushed history.
-4. A failed job: read its log at the URL on the line under the finding's heading, and fix what failed. When it failed for the infrastructure, answer it `disputed`, quoting the log line.
+3. A conflict with the target: merge the target in, and say in the answer what was kept from each side. Never rewrite pushed history. The answer still names the fix's own last commit, never the merge, except for a finding that is itself `a conflict with …` or a failed job the merge repaired. A merge resolved by hand gets its own reading, which your owner arranges.
+4. A failed job: read its log at the URL on the line under the finding's heading, and fix what failed. When the target's own fix repairs it, merge the target in and name that merge. When it failed for the infrastructure, answer it `disputed`, quoting the log line.
 5. Run the checks the repo's rules name for what changed, in the foreground with the timeout. Commit messages carry no closing keyword.
 6. Log each check and each push as a note, at once:
    `"/plugins/larch/59.0.0/scripts/larch.sh" implement-epic log --run <scratch>/run --step s1 --phase note --text 'ran <target>: <result>'`, and for a push `--text 'pushed <sha>: <what>'`.
 
 ## Answers
 
-Write the answers into `<scratch>/run/steps/s1/candidate-answers-1.md` with a heredoc, one numbered heading per finding, each followed by one line of text: `## <m>. fixed in <sha>`, `## <m>. later: <why>` or `## <m>. disputed: <why>`. `<sha>` is the commit that repairs that finding, pushed to its PR: a later decision on the finding rests on it. Check them, and correct and check again until the check passes:
+Write the answers into `<scratch>/run/steps/s1/candidate-answers-1.md` with a heredoc, one numbered heading per finding, each followed by one line of text: `## <m>. fixed in <sha>`, `## <m>. later: <why>` or `## <m>. disputed: <why>`. `<sha>` is the commit that repairs that finding, the last one where it took several, pushed to its PR: a later decision on the finding rests on it, and past the review cap so does the landing. Nothing but a merge of the target goes on a PR after the last commit you name. Push before you check. Check them, and correct and check again until the check passes:
 
-`"/plugins/larch/59.0.0/scripts/larch.sh" implement-epic check-worker --kind answers --run <scratch>/run --step s1 --file <scratch>/run/steps/s1/candidate-answers-1.md --fixed <n> --disputed <n> --later <n> --findings <scratch>/run/steps/s1/findings-1.md --decisions <scratch>/run/steps/s1/decisions-1.md`
+`"/plugins/larch/59.0.0/scripts/larch.sh" implement-epic check-worker --kind answers --run <scratch>/run --step s1 --file <scratch>/run/steps/s1/candidate-answers-1.md --fixed <n> --disputed <n> --later <n> --findings <scratch>/run/steps/s1/findings-1.md --decisions <scratch>/run/steps/s1/decisions-1.md --prs <the PRs above, in order, comma-separated>`
+
+An `unread …` line is no fault: it names a merge you resolved by hand. Copy it into your hand-back's `changed:` line.
 
 ## Hand-back
 

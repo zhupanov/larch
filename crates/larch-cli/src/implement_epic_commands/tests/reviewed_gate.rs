@@ -4,7 +4,7 @@
 //! fetch, a capped fix taken to its landing, a comment by another account, a
 //! forge read that fails, and protocol 1 unchanged.
 #[cfg(test)]
-mod reviewed_gate_tests {
+pub(in crate::implement_epic_commands::tests) mod reviewed_gate_tests {
     use super::super::{FakeWorkspace, World, block_on, check, lines, names, reviewed_at};
     use crate::implement_epic_commands::{
         Outcome, ReviewedArgs, StepArgs, StepOnlyArgs,
@@ -30,7 +30,7 @@ mod reviewed_gate_tests {
     }
 
     /// One protocol-2 step `s1` in `state` on one PR at `head`.
-    struct Gate {
+    pub(in crate::implement_epic_commands::tests) struct Gate {
         world: World,
         project: String,
         pr: String,
@@ -87,19 +87,24 @@ mod reviewed_gate_tests {
             );
         }
 
-        /// Three review rounds at `read`, a fourth's panel finding answered
-        /// `fixed in <fix>`, the fix a commit on `read`.
-        fn capped(&self, read: &str, fix: &str) {
-            reviewed_at(&self.dir(), read);
-            self.file(
+        /// The round files in `dir` of three review rounds at `read`, a fourth's
+        /// panel finding answered `fixed in <fix>`.
+        pub(in crate::implement_epic_commands::tests) fn capped_at(
+            dir: &std::path::Path,
+            read: &str,
+            fix: &str,
+        ) {
+            let file = |name: &str, text: &str| fs::write(dir.join(name), text).expect("file");
+            reviewed_at(dir, read);
+            file(
                 "findings-1-codex.md",
                 &format!("heads: {read}\n\n## 1. blocking: a bug\n\nx\n"),
             );
-            self.file(
+            file(
                 "triage-1.md",
                 "reviewers: codex\n\n## 1. accepted: a bug\nraised: codex-1\nseverity: blocking\nfix 1a (codex-1): mend it\n",
             );
-            self.file(
+            file(
                 "findings-1.md",
                 &format!(
                     "heads: {read}\n\n## 1. blocking: a bug\nFix 1a: mend it\nsettled: accepted\n"
@@ -108,27 +113,35 @@ mod reviewed_gate_tests {
             for m in [2, 3] {
                 let open = format!("## 1. blocking: a bug (open after round {m})");
                 let head = format!("heads: {read}\nsettled: none\nlater: none\n{open}\n");
-                self.file(&format!("findings-{m}-codex.md"), &format!("{head}x\n"));
-                self.file(
+                file(&format!("findings-{m}-codex.md"), &format!("{head}x\n"));
+                file(
                     &format!("findings-{m}.md"),
                     &format!("{head}raised by: codex\nx\n"),
                 );
             }
-            self.file(
+            file(
                 "triage-4.md",
                 "reviewers: codex\n\n## 1. contested: a bug\nraised: check-1\nseverity: blocking\nfix 1a (check-1): mend it\n",
             );
             for party in ["owner", "codex"] {
-                self.file(
+                file(
                     &format!("vote-4-1-{party}.md"),
                     "## 1. keep: it is real\nseverity: blocking\n",
                 );
             }
-            self.file(
+            file(
                 "findings-4.md",
-                &format!("heads: {read}\n\n## 1. blocking: a bug\nFix 1a: mend it\nsettled: agreed in round 1\n"),
+                &format!(
+                    "heads: {read}\n\n## 1. blocking: a bug\nFix 1a: mend it\nsettled: agreed in round 1\n"
+                ),
             );
-            self.file("answers-4.md", &format!("## 1. fixed in {fix}\n"));
+            file("answers-4.md", &format!("## 1. fixed in {fix}\n"));
+        }
+
+        /// Three review rounds at `read`, a fourth's panel finding answered
+        /// `fixed in <fix>`, the fix a commit on `read`.
+        fn capped(&self, read: &str, fix: &str) {
+            Self::capped_at(&self.dir(), read, fix);
             self.world
                 .forge
                 .state()

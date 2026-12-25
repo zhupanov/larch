@@ -25,7 +25,9 @@ use super::{
     binding::with_forge,
     bindings,
     clone::{Git, failed, git_ref},
-    file_names, locks, looping, named_step,
+    file_names,
+    lift_carry::merged_tree,
+    locks, looping, named_step,
     outstanding::Started,
     publishing::{Destination, establish},
     read_file, real_dir,
@@ -39,8 +41,8 @@ use super::{
     write_atomic,
 };
 use larch_adapters::{
-    CheckoutRequest, ExactDiffRequest, GitPath, GixRepository, NoopProcessObserver,
-    TokioProcessRunner,
+    CheckoutRequest, ExactDiffRequest, GitPath, GixRepository, MergeTreeRequest,
+    NoopProcessObserver, TokioProcessRunner,
     runtime::Cancellation,
     vendor_reviewers::{PanelCall, PanelCallResult, run_panel_call},
 };
@@ -51,6 +53,7 @@ use larch_core::{
         calls::Calls,
         checks::checked_by,
         clone::parse_prs,
+        conflict_round::path_list,
         cost::cli::{LOST, USAGE_FILE, baseline, token_cells, total_file_name, total_line},
         cost::prices::Billing,
         forge::{ChangeRequest, ChangeState, Comment, Issue, RunForge},
@@ -71,7 +74,9 @@ use larch_core::{
     reviewer_panel::{Outcome as CallOutcome, PanelUsage, check_request},
 };
 use std::{
+    collections::BTreeSet,
     ffi::OsString,
+    fmt::Write as _,
     fs,
     num::NonZeroUsize,
     path::{Path, PathBuf},
@@ -2492,8 +2497,87 @@ impl ReviewClone {
         Ok(result.output().stdout().to_vec())
     }
 
+    /// What the PR's own merges past `before` changed of what git makes of
+    /// their parents, the oldest first, as `git log --remerge-diff` shows it,
+    /// then each path git left in conflict against both parents: a fix patch
+    /// hides a side that a resolution dropped (#9910).
+    async fn resolutions(
+        &self,
+        base: &str,
+        before: &str,
+        head: &str,
+        paths: &[String],
+    ) -> Result<String, String> {
+        let merges = {
+            let repository = self.repository()?;
+            let id = |name: &str| {
+                repository
+                    .resolve_revision(&Revision::new(name))
+                    .map_err(|error| format!("cannot read {name} in the clone: {error}"))
+            };
+            let head = id(head)?;
+            let past = |from: &str| {
+                repository
+                    .walk_commits_range(&id(from)?, &head, usize::MAX)
+                    .map_err(|error| format!("cannot read the commits past {from}: {error}"))
+            };
+            let own: BTreeSet<String> = past(base)?
+                .iter()
+                .map(|commit| commit.id.to_hex())
+                .collect();
+            let mut merges: Vec<[String; 3]> = Vec::new();
+            for commit in past(before)?.iter().rev() {
+                if let [first, second] = commit.parents.as_slice()
+                    && own.contains(&commit.id.to_hex())
+                {
+                    merges.push([&commit.id, first, second].map(larch_core::ObjectId::to_hex));
+                }
+            }
+            merges
+        };
+        let mut text = String::new();
+        for [merge, first, second] in merges {
+            let request = MergeTreeRequest {
+                first: git_ref(&first)?,
+                second: git_ref(&second)?,
+            };
+            let made = self
+                .git
+                .cli()?
+                .merge_tree(request, &self.git.cancellation)
+                .await;
+            let (made, mut conflicts) = merged_tree(made)?;
+            conflicts.retain(|path| {
+                let within = |limit: &String| paths_collide(path.as_bytes(), limit.as_bytes());
+                paths.is_empty() || paths.iter().any(within)
+            });
+            let diff = self.diff(&made, &merge, paths, false).await?;
+            if diff.is_empty() && conflicts.is_empty() {
+                continue;
+            }
+            let _ = writeln!(text, "merge {merge} of {second} into {first}");
+            text.push_str(&String::from_utf8_lossy(&diff));
+            if conflicts.is_empty() {
+                continue;
+            }
+            // Git's tree can hold the very side the resolution kept.
+            let listed = path_list(&conflicts);
+            // A name git would read as an option, a pattern or a pathspec's magic.
+            let conflicts: Vec<String> = conflicts
+                .iter()
+                .map(|p| format!(":(top,literal){p}"))
+                .collect();
+            for parent in [&first, &second] {
+                let _ = writeln!(text, "conflict in {listed}: from {parent} to {merge}");
+                let side = self.diff(parent, &merge, &conflicts, false).await?;
+                text.push_str(&String::from_utf8_lossy(&side));
+            }
+        }
+        Ok(text)
+    }
+
     /// Each open PR's `diff-<i>.patch`, with `--paths` its `diff-<i>.stat`,
-    /// and for a check its `fix-<i>.patch`.
+    /// and for a check its `fix-<i>.patch` and `resolution-<i>.patch`.
     async fn stage_texts(
         &self,
         request: &Request,
@@ -2525,6 +2609,10 @@ impl ReviewClone {
                     format!("fix-{number}.patch"),
                     String::from_utf8_lossy(&fix).into_owned(),
                 ));
+                let resolved = self.resolutions(base, before, head, &paths).await?;
+                if !resolved.is_empty() {
+                    files.push((format!("resolution-{number}.patch"), resolved));
+                }
             }
         }
         Ok(files)

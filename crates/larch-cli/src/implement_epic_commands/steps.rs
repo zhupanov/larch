@@ -1573,16 +1573,48 @@ fn check_answers(args: &CheckWorkerArgs, file: &Path) -> Verb {
         None => Vec::new(),
     };
     match answers::check(&text, claim, findings.as_deref(), decisions.as_deref()) {
-        Ok(counts) if panel.is_empty() => Ok(Outcome::ok(vec![format!(
-            "{name}: {} fixed, {} disputed, {} later",
-            counts.fixed, counts.disputed, counts.later
-        )])),
+        Ok(counts) if panel.is_empty() => {
+            let (faults, unread) = landing_answers(args, &text)?;
+            if !faults.is_empty() {
+                return Ok(Outcome::with_code(faults, 1));
+            }
+            let mut lines = vec![format!(
+                "{name}: {} fixed, {} disputed, {} later",
+                counts.fixed, counts.disputed, counts.later
+            )];
+            lines.extend(unread);
+            Ok(Outcome::ok(lines))
+        }
         Ok(_) => Ok(Outcome::with_code(panel, 1)),
         Err(mut faults) => {
             faults.extend(panel);
             Ok(Outcome::with_code(faults, 1))
         }
     }
+}
+
+/// With `--prs`, what the landing would refuse of the answers at the PRs'
+/// heads now, and the resolutions it would hold for a reading (#9910).
+fn landing_answers(
+    args: &CheckWorkerArgs,
+    text: &str,
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let (Some(prs), Some(run), Some(step)) = (&args.prs, &args.run, &args.step) else {
+        return Ok(Default::default());
+    };
+    let round = args
+        .findings
+        .as_deref()
+        .and_then(Path::file_name)
+        .and_then(|name| larch_core::implement_epic::reviewed::list_round(name.to_str()?))
+        .ok_or("--prs needs --findings <step dir>/findings-<n>.md")?;
+    let run = Run::open(run)?;
+    let table = run.table()?;
+    let step = named_step(&table, step)?;
+    with_forge(&run.epic(), async |forge, _| {
+        let prs = larch_core::implement_epic::clone::parse_prs(prs, forge.kind())?;
+        super::reviewing::answered(forge, &run, step, &prs, (round, text)).await
+    })
 }
 
 /// Rule 6 of the caps (#9189): the faults of `later` answers to a panel

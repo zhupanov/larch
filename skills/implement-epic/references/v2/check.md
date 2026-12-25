@@ -24,6 +24,7 @@ Staged beside this brief:
 - `findings.md`: the findings you raised, or those of the reviewer you stand in for, each with its settled fix;
 - `answers.md`: the answer to each of them;
 - `fix-<i>.patch`: each open PR's change since the head last read, the fix and anything pushed with it;
+- `resolution-<i>.patch`: only where a merge in that change met a conflict or is not what git makes of its two parents, how it differs, and each path in conflict against both parents, so a side it dropped shows here and not in `fix-<i>.patch`;
 - `highest`: the highest finding number of the step so far;
 - `heads`: each PR's head, one a line, `-` for a merged PR.
 
@@ -37,7 +38,7 @@ For each finding:
 - answered `later`: was it settled not blocking?
 - answered `disputed` (a checker's new finding): is the owner right? If so, the finding is withdrawn and settled.
 
-A conflict with the target (`## <m>. blocking: a conflict with …`) has no settled fix: judge whether the resolution keeps both the agreed change and the target's. In a fix patch that merged the target in, the target's own changes are not the fix.
+A conflict with the target (`## <m>. blocking: a conflict with …`) has no settled fix: judge from `resolution-<i>.patch` whether the resolution keeps both the agreed change and the target's. In a fix patch that merged the target in, the target's own changes are not the fix.
 
 A failed job answered `disputed` is settled when the quoted log line shows a failure of the infrastructure's, and open otherwise.
 

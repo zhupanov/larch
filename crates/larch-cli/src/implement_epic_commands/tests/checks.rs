@@ -254,6 +254,7 @@ mod checks_tests {
         only: Option<&str>,
     ) -> Verb {
         steps::check_worker(&CheckWorkerArgs {
+            prs: None,
             file: Some(dir.join(file)),
             kind: "checked".to_owned(),
             counts: None,
@@ -321,6 +322,7 @@ mod checks_tests {
             )
         );
         let v58 = steps::check_worker(&CheckWorkerArgs {
+            prs: None,
             file: Some(dir.join("findings-1-codex.md")),
             kind: "findings".to_owned(),
             counts: Some("1,3".to_owned()),
