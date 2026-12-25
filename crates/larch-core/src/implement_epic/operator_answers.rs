@@ -41,6 +41,36 @@ pub struct Asked {
     pub kind: Option<WaitingKind>,
 }
 
+impl Asked {
+    /// The rows of `issued` that this one's run listed in its words.
+    fn own<'a>(&self, issued: &'a [Issued]) -> Vec<&'a Issued> {
+        let question = cell_text(&self.question);
+        issued
+            .iter()
+            .filter(|own| {
+                own.reference == self.reference
+                    && own.run == self.run
+                    && shown_as(&own.question, &question)
+                    && self.kind.is_none_or(|kind| own.kind == kind)
+            })
+            .collect()
+    }
+
+    /// The waiting row this names, in its words, as its run listed it in
+    /// `issued` with the same scope.
+    #[must_use]
+    pub fn row_in(&self, issued: &[Issued]) -> Option<WaitingRow> {
+        let theirs = self.own(issued);
+        let scope = scope(theirs.last()?.kind, &list(&self.holds));
+        let own = theirs
+            .iter()
+            .rfind(|own| self::scope(own.kind, &own.holds) == scope)?;
+        let mut row = own.row();
+        row.why = cell_text(&self.question);
+        Some(row)
+    }
+}
+
 /// Whether the operator answers a waiting row of `kind`: a question, or a
 /// person step, which is done on the operator's word (#9408).
 #[must_use]
@@ -722,15 +752,7 @@ impl Occurrence {
     #[must_use]
     pub fn asked(issued: &[Issued], asked: &Asked, unknown: &str) -> Self {
         let question = cell_text(&asked.question);
-        let theirs: Vec<&Issued> = issued
-            .iter()
-            .filter(|own| {
-                own.reference == asked.reference
-                    && own.run == asked.run
-                    && shown_as(&own.question, &question)
-                    && asked.kind.is_none_or(|kind| own.kind == kind)
-            })
-            .collect();
+        let theirs = asked.own(issued);
         let issued_as = theirs.last().map(|own| own.kind);
         let kind = asked.kind.or(issued_as).unwrap_or_else(|| {
             if question_number(&asked.reference).is_some() {
@@ -740,14 +762,9 @@ impl Occurrence {
             }
         });
         let scope = scope(kind, &list(&asked.holds));
-        theirs
-            .iter()
-            .rfind(|own| self::scope(own.kind, &own.holds) == scope)
-            .and_then(|own| {
-                let mut row = own.row();
-                row.why.clone_from(&question);
-                Self::of(issued, &row)
-            })
+        asked
+            .row_in(issued)
+            .and_then(|row| Self::of(issued, &row))
             .unwrap_or_else(|| Self {
                 reference: asked.reference.clone(),
                 question,

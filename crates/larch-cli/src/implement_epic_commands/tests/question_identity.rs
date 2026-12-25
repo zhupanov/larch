@@ -361,6 +361,51 @@ mod question_identity_tests {
         }
     }
 
+    /// #9870: an answer given right after an upgrade, before any session, is
+    /// refused when the question the last end kept redacted has an open one in
+    /// its own words, whether an earlier larch recorded the question as shown
+    /// or not at all.
+    #[test]
+    fn an_answer_right_after_an_upgrade_is_not_taken_twice() {
+        for kind in KINDS {
+            for recorded in [true, false] {
+                let looped = epic(kind);
+                let (first, _) = session(&looped, 1);
+                let why = private("one");
+                ask_words(&first, &why);
+                checkpoint(&first);
+                looped.end();
+                let (second, _) = session(&looped, 2);
+                let row = second.waiting().expect("rows").remove(0);
+                assert_ne!(row.why, why);
+                checkpoint(&second);
+                looped.end();
+                let dir = looped.dir();
+                let asked = fs::read_to_string(dir.join("asked.tsv")).expect("asked");
+                assert!(asked.contains(&row.why) && !asked.contains(&why), "{asked}");
+                let questions = dir.join("questions.tsv");
+                if recorded {
+                    let (since, run) = (&row.since, second.dir.display());
+                    let shown = format!("q1\t{since}\tquestion\ta\t{run}\t{}\n", row.why);
+                    fs::write(&questions, format!("{ISSUED_HEADER}\n{shown}")).expect("issued");
+                } else {
+                    fs::remove_file(&questions).expect("an earlier larch");
+                }
+                let run = first.dir.display();
+                let answers = format!("{ANSWERED_HEADER_60}\n{run}\tq1\t-\t-\t-\t-\tYes.\t{why}\n");
+                fs::write(dir.join("answered.tsv"), &answers).expect("answered");
+                let refused = answer(&looped, "No.", None).expect_err("answered already");
+                assert!(refused.contains("is answered already"), "{refused}");
+                let kept = fs::read_to_string(dir.join("answered.tsv")).expect("answered");
+                assert_eq!(kept, answers);
+                let (third, given) = session(&looped, 3);
+                assert!(given.contains("Answer: Yes."), "{given}");
+                assert_eq!(inbox(&third), ["answer\tq1\tYes."]);
+                settle(&third, None).expect("settled");
+            }
+        }
+    }
+
     /// A question asked, answered and settled in one session that publishes
     /// none of it is asked and answered again in the next. A question no
     /// longer asked is not.

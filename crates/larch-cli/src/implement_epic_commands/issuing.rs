@@ -301,13 +301,29 @@ pub(super) fn unpublished(
     Ok(found)
 }
 
-/// The occurrence a row of `asked.tsv` names.
+/// The occurrence a row of `asked.tsv` names: that of the row its run is
+/// recorded as listing, or its own list has, reconciled as [`occurrence`]
+/// does. An answer may come after an upgrade and before the next session.
 ///
 /// # Errors
-/// Names `questions.tsv` when it can't be read.
+/// As [`occurrence`].
 pub(super) fn occurrence_asked(dir: &Path, asked: &Asked) -> Result<Occurrence, String> {
+    let issued = read_issued(dir)?;
+    let run = Path::new(&asked.run);
+    let row = match asked.row_in(&issued) {
+        None if runs(dir)?.iter().any(|own| own == run) => {
+            let rows = listed(run)?;
+            let rows = rows.iter().filter(|row| answerable(row.kind));
+            let own: Vec<Issued> = rows.map(|row| Issued::new(&asked.run, row)).collect();
+            asked.row_in(&own)
+        }
+        row => row,
+    };
+    if let Some(row) = row {
+        return occurrence(dir, Some(run), &row);
+    }
     let unknown = dir.display().to_string();
-    Ok(Occurrence::asked(&read_issued(dir)?, asked, &unknown))
+    Ok(Occurrence::asked(&issued, asked, &unknown))
 }
 
 /// The `ask` of a question in a session's timeline.
